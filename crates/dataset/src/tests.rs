@@ -226,3 +226,29 @@ fn item_r3_11_hours_at_the_ends_of_the_range_chunk_and_sort_without_overflow() {
     crate::write_manifest(&cache, &manifest(2)).unwrap();
     assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [wide, manifest(2)], "the widest manifest comes first");
 }
+
+fn identity_named(name: &str) -> crate::Identity {
+    crate::Identity { name: TextValue::from_option(Some(name), Reason::new("no name").unwrap()), paint: Paint::Series(1), art: None }
+}
+
+#[test]
+fn item_r3_12_identity_is_never_carried_across_hours_where_it_was_unknown() {
+    let mut identities = crate::Identities::default();
+    identities.known(0, 9);
+    identities.known(20, 29);
+    identities.push("AAA", 0, identity_named("Alpha"));
+    assert_eq!(identities.at("AAA", 5), identity_named("Alpha"));
+    let unknown = identities.at("AAA", 12);
+    assert!(matches!(&unknown.name, TextValue::Partial { text, .. } if text.as_str() == "AAA"), "an hour with unknown identity shows the tag with its reason: {:?}", unknown.name);
+    assert_eq!((unknown.paint, unknown.art), (Paint::Role(scene_style::ColourRole::Missing), None), "no colour or flag is carried into the unknown hours");
+    assert_eq!(identities.at("AAA", 25), identity_named("Alpha"));
+    assert!(identities.changes_in(9, 10) && identities.changes_in(19, 20), "both edges of the unknown hours are changes");
+    assert!(!identities.changes_in(10, 19));
+    let mut late = crate::Identities::default();
+    late.known(0, 99);
+    late.push("BBB", 10, identity_named("Bravo"));
+    late.push("BBB", 20, identity_named("Bravo the Second"));
+    late.push("BBB", 0, identity_named("Bravo the Second"));
+    assert_eq!(late.at("BBB", 5), identity_named("Bravo the Second"), "an earlier insertion equal to the last stored identity was dropped");
+    assert_eq!(late.at("BBB", 15), identity_named("Bravo"));
+}
