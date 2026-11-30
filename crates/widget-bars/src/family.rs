@@ -67,7 +67,12 @@ impl Family for Bars {
     }
 
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
-        let list = (layout.caption.is_some() && model.spec.0.ranks && model.spec.0.unranked.is_some()).then(|| Drawn { subject: std::sync::Arc::from(""), fact: "ranking".into(), shown: widget_core::Shown::Withheld });
+        let spec = &model.spec.0;
+    let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
+    let list = (layout.caption.is_some() && spec.ranks && spec.unranked.is_some())
+        .then(|| Drawn { subject: std::sync::Arc::from(""), fact: "ranking".into(), shown: widget_core::Shown::Withheld })
+        .into_iter()
+        .chain(spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) }));
         layout
             .visible
             .iter()
@@ -121,5 +126,6 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
-    Some(Tooltip { title, hour: Some(model.hour), rows, note: None, anchor })
+    let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
+    Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor })
 }

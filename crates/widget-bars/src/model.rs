@@ -35,7 +35,7 @@ pub struct BarsSpec {
     pub scale_max: Option<Fixed>,
     pub axis_format: Format,
     pub unit: Option<Arc<str>>,
-    pub caption: Option<Arc<str>>,
+    pub caption: Option<TextValue>,
     pub caption_right: Option<Arc<str>>,
     pub left_header: Option<Arc<str>>,
     pub right_header: Option<Arc<str>>,
@@ -572,8 +572,8 @@ impl BarsBuilder {
         self
     }
 
-    pub fn caption(&mut self, caption: &str, right: Option<&str>) -> &mut Self {
-        self.spec.caption = Some(caption.into());
+    pub fn caption(&mut self, caption: TextValue, right: Option<&str>) -> &mut Self {
+        self.spec.caption = Some(caption);
         self.spec.caption_right = right.map(Into::into);
         self
     }
@@ -682,7 +682,8 @@ impl Codec for BarsSpec {
         w.u8(AXES.iter().position(|f| *f == self.axis).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
         w.opt(&self.scale_max, |w, f| f.encode(w));
         self.axis_format.encode(w);
-        for s in [&self.unit, &self.caption, &self.caption_right, &self.left_header, &self.right_header, &self.readout_header] {
+        w.opt(&self.caption, |w, t| t.encode(w));
+        for s in [&self.unit, &self.caption_right, &self.left_header, &self.right_header, &self.readout_header] {
             w.opt(s, |w, s| w.str(s));
         }
         w.bool(self.ranks);
@@ -699,8 +700,8 @@ impl Codec for BarsSpec {
         let axis = *AXES.get(usize::from(tag)).ok_or(CodecError::BadTag(tag))?;
         let scale_max = r.opt(Fixed::decode)?;
         let axis_format = Format::decode(r)?;
+        let caption = r.opt(TextValue::decode)?;
         let unit = r.opt(Reader::str)?;
-        let caption = r.opt(Reader::str)?;
         let caption_right = r.opt(Reader::str)?;
         let left_header = r.opt(Reader::str)?;
         let right_header = r.opt(Reader::str)?;
