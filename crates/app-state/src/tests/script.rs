@@ -300,6 +300,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Notice(NoticeEvent::Raise(crate::notice::Notice::refusal("pages", "x"))),
         AppEvent::Notice(NoticeEvent::Applied("pages".into())),
         AppEvent::Library(LibraryEvent::SetFolder("/x".into())),
+        AppEvent::Library(LibraryEvent::Clear),
         AppEvent::SettingsWrite(SaveEvent::Change(Settings::default())),
         AppEvent::Playback(PlaybackEvent::Open { branch: 0, extent, at: 0 }),
         AppEvent::Playback(PlaybackEvent::Close),
@@ -308,7 +309,8 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Pages(PagesEvent::NotWritten("x".into())),
         AppEvent::Frames(FramesEvent::Chosen(PlacementId(1), Change::Zoom(100))),
         AppEvent::Frames(FramesEvent::Gone(PlacementId(1))),
-        AppEvent::Export(ExportEvent::Configure { recording: RecordingId("r".into()), extent, target: Target::Map }),
+        AppEvent::Export(ExportEvent::Configure { recording: RecordingId("r".into()), branch: 0, extent, target: Target::Map }),
+        AppEvent::Export(ExportEvent::Moved { recording: RecordingId("r".into()), branch: 1, extent }),
         AppEvent::Export(ExportEvent::Closed(RecordingId("r".into()))),
         AppEvent::Update(UpdateEvent::Install),
         AppEvent::Update(UpdateEvent::ChannelChanged),
@@ -319,12 +321,12 @@ fn internal_events() -> Vec<AppEvent> {
 const INTERNAL: [(&str, &[&str]); 16] = [
     ("campaign", &["choose-join", "rejoin"]),
     ("header country", &["at", "reset"]),
-    ("library", &["set-folder"]),
+    ("library", &["set-folder", "clear"]),
     ("persisted document", &["change"]),
     ("playback", &["open", "close"]),
     ("pages", &["change", "written", "not-written"]),
-    ("widget frames", &["chosen", "reset", "gone"]),
-    ("export", &["configure", "closed"]),
+    ("widget frames", &["chosen", "reset", "gone", "shown"]),
+    ("export", &["configure", "moved", "closed"]),
     ("update", &["install", "channel-changed"]),
     ("leaving", &["request", "unsaved", "restart-failed"]),
     ("theme editor", &[]),
@@ -430,12 +432,16 @@ fn a_scripted_session_replayed_from_its_serialised_events_reaches_the_same_snaps
     send(&mut app, AppEvent::Frames(FramesEvent::Open(id, Popover::Time)));
     send(&mut app, AppEvent::Load(second.clone()));
     let opening = awaited(&app, &Request::Campaign { role: Role(1) });
-    send(&mut app, AppEvent::Campaign(Role(1), CampaignEvent::Opened { token: opening, recording: recording(&second, 3) }));
+    let mut wide = recording(&second, 3);
+    wide.branches[2].extent = Extent { first: 0, last: 250 };
+    send(&mut app, AppEvent::Campaign(Role(1), CampaignEvent::Opened { token: opening, recording: wide }));
     send(&mut app, AppEvent::Show(Role(1)));
+    send(&mut app, AppEvent::Playback(PlaybackEvent::ScrubBegin(51.248178375505404)));
     let snapshot = app.snapshot();
+    assert_eq!(snapshot.playback.position, Some(51.248178375505404), "a fractional scrub is held exactly");
     assert_eq!(snapshot.shown.as_ref().map(|shown| (&shown.recording, shown.branch)), Some((&RecordingId(format!("id-{}", second.display())), 2)));
     assert!(snapshot.maps.iter().any(|map| map.surface == MapSurface::Page && map.state == "creating" && map.recording == snapshot.shown.as_ref().map(|shown| shown.recording.clone())));
-    assert_eq!(snapshot.notices.iter().map(|notice| &notice.about).collect::<Vec<_>>(), [&About::Refusal("playback".into())]);
+    assert!(snapshot.notices.is_empty(), "the scrub, the next playback step, ended the playback refusal: {:?}", snapshot.notices);
     assert!(snapshot.page.widgets.iter().any(|widget| widget.placement == id && widget.frame == "open" && widget.popover == Some(Popover::Time)));
     let text = serde_json::to_string_pretty(&script).unwrap();
     let replayed: Vec<AppEvent> = serde_json::from_str(&text).unwrap();
@@ -459,4 +465,11 @@ fn the_snapshot_names_are_a_contract() {
     assert_eq!(keys(&value["playback"]), names(&["state", "branch", "position", "hour", "playing", "hours_per_second", "speed", "first", "last"]));
     let awaited = serde_json::to_value(Awaited { request: Request::Map { surface: MapSurface::Widget(PlacementId(4)) }, token: Token::raw(9) }).unwrap();
     assert_eq!(awaited, serde_json::json!({ "for": "Map", "surface": { "Widget": 4 }, "token": 9 }));
+}
+
+#[test]
+fn fractional_scrubs_replay_exactly() {
+    let event = AppEvent::Playback(PlaybackEvent::ScrubBegin(51.248178375505404));
+    let back: AppEvent = serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
+    assert_eq!(back, event, "a scrub position reads back to the same bits");
 }

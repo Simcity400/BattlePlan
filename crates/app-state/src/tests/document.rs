@@ -44,6 +44,9 @@ fn a_persisted_document_keeps_the_newest_value_and_never_sticks() {
             if let Save::Saving { writing, newest, .. } = slot.state() {
                 assert!(slot.value() == newest && (writing != newest || slot.awaiting().len() == 1));
             }
+            if let Save::Failed { value, disk, .. } = slot.state() {
+                assert_ne!(value, disk, "a failure that matches the disk is nothing failed: {slot:?}");
+            }
         },
     }
     .run();
@@ -63,4 +66,19 @@ fn a_failed_write_keeps_the_value_for_retry_and_a_newer_value_supersedes_it() {
     let [SaveEffect::Write { token: third, .. }] = slot.step(SaveEvent::Retry).effects()[..] else { panic!() };
     slot.step(SaveEvent::Written(third));
     assert_eq!(slot.status(), WriteStatus::Saved);
+}
+
+#[test]
+fn a_failed_value_changed_again_is_a_retry_and_a_change_back_to_the_disk_is_nothing_failed() {
+    let mut slot = Persisted::loaded(notes(0));
+    let [SaveEffect::Write { token, .. }] = slot.step(SaveEvent::Change(notes(1))).effects()[..] else { panic!() };
+    slot.step(SaveEvent::NotWritten(token, "full".into()));
+    let again = slot.step(SaveEvent::Change(notes(1))).effects();
+    let [SaveEffect::Write { token, ref document }] = again[..] else { panic!("the same value after a failure is a retry and writes: {again:?}") };
+    assert_eq!(document.0, notes(1));
+    slot.step(SaveEvent::NotWritten(token, "full".into()));
+    assert_eq!(slot.disk(), &notes(0), "a failed write leaves the disk as it was");
+    assert_eq!(slot.step(SaveEvent::Change(notes(0))), Outcome::none());
+    assert_eq!((slot.status(), slot.value()), (WriteStatus::Saved, &notes(0)), "back to what is on disk, nothing is failed any more");
+    assert_eq!(slot.step(SaveEvent::Retry), Outcome::Ignored(Ignored::NotNow), "and a retry has nothing to write");
 }

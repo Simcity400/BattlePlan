@@ -36,6 +36,8 @@ pub struct Library {
 pub enum LibraryEvent {
     #[serde(skip)]
     SetFolder(PathBuf),
+    #[serde(skip)]
+    Clear,
     Refresh,
     Retry,
     Listed { token: Token, entries: Vec<Entry> },
@@ -51,6 +53,7 @@ impl Kind for LibraryEvent {
     fn kind(&self) -> &'static str {
         match self {
             LibraryEvent::SetFolder(_) => "set-folder",
+            LibraryEvent::Clear => "clear",
             LibraryEvent::Refresh => "refresh",
             LibraryEvent::Retry => "retry",
             LibraryEvent::Listed { .. } => "listed",
@@ -134,6 +137,9 @@ impl Machine for Library {
         "reading", "listed" => "reading" ["list"];
         "reading", "not-listed" => "failed";
         "reading", "not-listed" => "reading" ["list"];
+        "reading", "clear" => "no-folder";
+        "listed", "clear" => "no-folder";
+        "failed", "clear" => "no-folder";
     };
     const RESTING: &'static [&'static str] = &["no-folder", "reading", "listed", "failed"];
 
@@ -162,7 +168,11 @@ impl Machine for Library {
                     Outcome::none()
                 }
             },
-            (Listing::NoFolder, LibraryEvent::Refresh) => Outcome::Ignored(Ignored::NotNow),
+            (Listing::NoFolder, LibraryEvent::Refresh | LibraryEvent::Clear) => Outcome::Ignored(Ignored::NotNow),
+            (_, LibraryEvent::Clear) => {
+                self.state = Listing::NoFolder;
+                Outcome::none()
+            }
             (_, LibraryEvent::Refresh) => self.reread(),
             (Listing::Failed { .. }, LibraryEvent::Retry) => self.reread(),
             (Listing::Reading { folder, then, .. }, LibraryEvent::Listed { entries, .. }) => {

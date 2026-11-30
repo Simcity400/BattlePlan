@@ -24,7 +24,7 @@ use super::session::recording;
 
 pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 26.0, gap: 6.0 };
 
-fn start() -> App {
+pub fn start() -> App {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
     let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
@@ -189,7 +189,7 @@ fn a_single_country_widget_closes_its_countries_popover_on_choose() {
     app.step(AppEvent::Frames(FramesEvent::Open(id, crate::frame::Popover::Countries)));
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Chosen(id, germany.clone()))), Outcome::Ignored(Ignored::NotNow), "only the app decides a choice is final");
     app.step(AppEvent::Frames(FramesEvent::Set(id, germany)));
-    assert_eq!(*app.frames(), crate::frame::Frames::Resting);
+    assert_eq!(app.frames().kind(), "resting");
     let overview = crate::layout::PageId("overview".into());
     app.step(AppEvent::Pages(PagesEvent::Show(overview)));
     let many = app.pages().placements()[0].id;
@@ -414,7 +414,7 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     assert!(matches!(app.export().state(), Exporting::Cancelled { .. }));
 }
 
-fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
+pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let role = Role((pick % 3) as u16);
     let awaited = |tokens: Vec<Token>| crate::check::token(&tokens, pick);
     let slot_token = app.campaigns().slot(role).map_or(Vec::new(), Machine::awaiting);
@@ -553,4 +553,167 @@ fn no_folder_that_is_not_a_full_path_here_is_ever_stored_or_listed_under_either_
             Ok(())
         });
     }
+}
+
+fn writes(effects: &[AppEffect]) -> Vec<Token> {
+    effects.iter().filter_map(|e| match e {
+        AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some(*token),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn failed_layout_retry_writes_the_current_draft() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
+    assert_eq!(app.pages().kind(), "not-saved");
+    let again = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects();
+    assert_eq!(writes(&again).len(), 1, "saving again after a failure writes again: {again:?}");
+    assert_eq!(app.pages().kind(), "saving");
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(writes(&again)[0], "The disk is full.".into())));
+    app.step(AppEvent::Pages(PagesEvent::Discard));
+    app.step(AppEvent::Pages(PagesEvent::Confirm));
+    assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"), "the discarded draft is no longer what a retry would write");
+    assert_eq!(app.layouts().value(), app.pages().document());
+    assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)), Outcome::Ignored(Ignored::NotNow), "nothing failed is left to retry");
+}
+
+#[test]
+fn undo_cannot_overwrite_another_page() {
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(150)))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    let token = layout_write(&app.step(AppEvent::ResetWidget(id)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    assert_eq!(app.frames().kind(), "undoable");
+    let land = crate::layout::PageId("land".into());
+    if let Some(token) = writes(&app.step(AppEvent::Pages(PagesEvent::Show(land.clone()))).effects()).first() {
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(*token)));
+    }
+    assert_eq!(app.pages().placements()[0].id, id, "Land has a widget with the same id");
+    let before = app.pages().placements()[0].clone();
+    assert_eq!(app.frames().kind(), "resting", "leaving the page ends its undo");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements()[0], before, "Land's widget keeps its own settings");
+    assert_eq!(app.layouts().kind(), "saved", "and nothing is queued for disk");
+}
+
+#[test]
+fn closing_a_campaign_invalidates_its_header_request() {
+    use crate::country::{Followed, HeaderEffect, HeaderEvent};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
+    let moved = app.step(AppEvent::Playback(PlaybackEvent::Seek(120))).effects();
+    let Some(token) = moved.iter().find_map(|e| match e {
+        AppEffect::Header(_, HeaderEffect::Resolve { token, .. }) => Some(*token),
+        _ => None,
+    }) else { panic!("{moved:?}") };
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None })), Outcome::Ignored(Ignored::Stale), "the closed recording's answer is stale");
+    assert_eq!(app.followed(role), Followed::Player);
+    let again = open(&mut app, 1);
+    assert_eq!(again, role, "the role is reused for the next recording");
+    assert_eq!(app.followed(role), Followed::Player, "and starts from its player's country");
+}
+
+#[test]
+fn restart_cannot_discard_edits_made_after_confirmation() {
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let [AppEffect::Update(UpdateEffect::Check { token })] = app.step(AppEvent::Update(UpdateEvent::Check)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
+    let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
+    assert!(matches!(app.step(AppEvent::Leave(Leave::Restart)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
+    let draft = Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() };
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })), Outcome::refuse(crate::leaving::LEAVING_NOW), "new work while the restart is pending is refused by name, not lost");
+    assert_eq!(app.theme().kind(), "closed");
+    let mut next = app.settings().value().clone();
+    next.sidebar.shown = false;
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::leaving::LEAVING_NOW));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Close)).effects(), [AppEffect::Exit], "nothing is unsaved now, so closing exits");
+}
+
+#[test]
+fn clearing_the_folder_invalidates_its_listing() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let token = app.library().awaiting()[0];
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = None;
+    app.step(AppEvent::Settings(next));
+    assert_eq!(app.library().kind(), "no-folder");
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("/moved/campaign-0.battleplan"), name: recording.name }];
+    assert_eq!(app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })), Outcome::Ignored(Ignored::Stale), "the cleared folder's listing is stale");
+    assert!(app.library().entries().is_empty());
+}
+
+#[test]
+fn an_export_identifies_its_branch() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
+    assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
+    app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
+    assert_eq!(app.export().kind(), "configuring");
+    assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
+    let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
+}
+
+#[test]
+fn a_refused_clock_open_cannot_split_the_shown_branch() {
+    let mut app = start();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let mut held = recording(&path(0), 2);
+    held.branches[1].extent = playback_clock::Extent { first: 30, last: 9 };
+    held.branches[1].main = false;
+    held.branches[0].main = true;
+    let broken = held.branches[1].clone();
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: held })).applied());
+    assert!(matches!(app.campaigns().slot(role).map(crate::session::Slot::state), Some(Campaign::Failed { why, .. }) if *why == crate::session::inverted(&broken)), "a branch that ends before it starts is refused by name where the recording enters");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(1))), Outcome::Ignored(Ignored::NotNow), "no machine holds it, so there is nothing to choose");
+    assert_eq!((app.playback().kind(), app.campaigns().shown().is_none()), ("closed", true));
+    assert!(app.map(crate::map::MapSurface::Page).is_none_or(|map| map.closed()));
+}
+
+#[test]
+fn scripted_edits_obey_the_same_checks() {
+    use crate::session::{NoteEdit, NO_JOIN};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let notes = app.notes().clone();
+    assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p9".into())))), Outcome::refuse(NO_JOIN), "a play the recording does not list is refused by name");
+    assert_eq!(*app.notes(), notes);
+    let chosen = app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p1".into())))).effects();
+    assert!(chosen.iter().any(|e| matches!(e, AppEffect::Campaign(_, CampaignEffect::Open { joins, .. }) if joins.get("s1").map(String::as_str) == Some("p1"))), "the live campaign takes the play it was given: {chosen:?}");
+    assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(crate::session::RecordingId("elsewhere".into()), "s1".into(), None))), Outcome::refuse(crate::app::OPEN_TO_CHOOSE_A_PLAY));
+    let id = app.pages().placements()[0].id;
+    let mut reading = app.pages().placements()[0].clone();
+    reading.reads = Reads::Role(Role(9));
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(reading)))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
+    let mut next = app.settings().value().clone();
+    next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), dark: Default::default(), light: Default::default() });
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::settings::built_in("battleplan")), "a settings document is checked like the theme editor's save");
+}
+
+#[test]
+fn an_import_cannot_succeed_without_delivering_its_theme() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })), Outcome::refuse(crate::app::WAIT_FOR_IMPORT), "the editor waits for the import it would hide");
+    assert!(app.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
+    assert!(matches!(app.theme(), crate::settings::ThemeEditor::Editing { draft, .. } if draft.id == "b"), "the imported theme is delivered: {:?}", app.theme());
 }

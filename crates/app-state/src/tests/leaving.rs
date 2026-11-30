@@ -65,10 +65,14 @@ fn an_export_alone_asks_to_cancel_it_and_discarding_cancels_it_first() {
 }
 
 #[test]
-fn closing_while_a_restart_waits_closes_and_nothing_unsaved_leaves_at_once() {
+fn closing_while_a_restart_waits_asks_about_what_is_unsaved_now_and_nothing_unsaved_leaves_at_once() {
     let mut leaving = Leaving::Staying;
     assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Restart, unsaved: Unsaved::NONE }).effects(), [LeavingEffect::Restart]);
-    assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Close, unsaved: unsaved(1) }).effects(), [LeavingEffect::Exit]);
+    assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Close, unsaved: unsaved(1) }), Outcome::none());
+    assert_eq!(leaving.kind(), "asking", "closing asks about what is unsaved now, even with a restart pending");
+    leaving.step(LeavingEvent::Stay);
+    assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Restart, unsaved: Unsaved::NONE }).effects(), [LeavingEffect::Restart]);
+    assert_eq!(leaving.step(LeavingEvent::Request { kind: Leave::Close, unsaved: Unsaved::NONE }).effects(), [LeavingEffect::Exit]);
     let theme = Unsaved { theme: Some("Dusk".into()), writes: WriteStatus::Failed, ..Unsaved::NONE };
     assert_eq!(theme.detail(), "The theme “Dusk” isn’t saved. A settings change isn’t saved.");
 }
