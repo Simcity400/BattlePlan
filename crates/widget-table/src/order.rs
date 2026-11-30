@@ -16,13 +16,22 @@ pub enum LineKind {
     Gap(u16),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LineId {
+    Row(RowKey),
+    Group { pane: u16, group: Option<Arc<str>> },
+    Gap { pane: u16, first: i32 },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub kind: LineKind,
+    pub id: LineId,
     pub row: u32,
-    pub level: u8,
+    pub level: u32,
     pub rank: u32,
     pub pane: u16,
+    pub members: u32,
     pub key: RowKey,
     pub name: Option<Text>,
 }
@@ -44,6 +53,7 @@ pub struct Ordered {
     pub keys: Vec<Compact>,
     pub ties: Arc<[u32]>,
     pub revealing: bool,
+    pub unplaced: Vec<u16>,
 }
 
 pub const HIDDEN: u32 = u32::MAX;
@@ -53,9 +63,17 @@ impl Ordered {
         self.at.get(row).filter(|&&l| l != HIDDEN).map(|&l| l as usize)
     }
 
-    pub fn position(&self, key: &RowKey) -> Option<usize> {
-        self.lines.iter().position(|l| &l.key == key)
+    pub fn position(&self, id: &LineId) -> Option<usize> {
+        self.lines.iter().position(|l| &l.id == id)
     }
+}
+
+pub fn same_store(a: &Store, b: &Store) -> bool {
+    matches!((a, b), (Store::Keyed(_), Store::Keyed(_)) | (Store::Tail(_), Store::Tail(_)))
+}
+
+pub fn sortable(spec: &TableSpec, column: usize) -> bool {
+    spec.order != Order::Product && spec.looks.get(column).is_some_and(|l| l.sortable && l.kind.sortable() && l.missing.is_none())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +97,7 @@ pub fn shown_rows(store: &Store, hour: i32) -> Option<Vec<bool>> {
 
 pub fn scales(model: &TableModel, columns: &[usize], shown: Option<&[bool]>) -> Vec<Scale> {
     let signed: Vec<bool> = columns.iter().map(|&c| matches!(model.look(c).kind, Kind::TwoWay | Kind::Shaded)).collect();
-    let mut out: Vec<(Option<widget_core::Fixed>, bool)> = vec![(None, true); columns.len()];
+    let mut out: Vec<(Option<(u128, u8)>, bool)> = vec![(None, true); columns.len()];
     for i in 0..model.rows.len() {
         if shown.is_some_and(|s| !s[i]) {
             continue;
@@ -96,16 +114,24 @@ pub fn scales(model: &TableModel, columns: &[usize], shown: Option<&[bool]>) -> 
             }
             *complete &= f.value.exact().is_some() || matches!(f.value, widget_core::Value::NotApplicable(_));
             let Some(v) = f.value.measured() else { continue };
-            let v = if signed { v.abs().unwrap_or(v) } else { v };
-            if v.is_negative() {
+            if !signed && v.is_negative() {
                 continue;
             }
-            if best.is_none_or(|b| if b.scale() == v.scale() { v.units() > b.units() } else { v > b }) {
-                *best = Some(v);
+            let m = (v.units().unsigned_abs(), v.scale());
+            if best.is_none_or(|b| larger(m, b)) {
+                *best = Some(m);
             }
         }
     }
-    out.into_iter().map(|(best, complete)| Scale { max: best.map(widget_core::Fixed::approx_f64).filter(|m| *m > 0.0), complete }).collect()
+    out.into_iter().map(|(best, complete)| Scale { max: best.map(approx).filter(|m| *m > 0.0), complete }).collect()
+}
+
+fn approx((m, scale): (u128, u8)) -> f64 {
+    m as f64 * widget_core::Fixed::new(1, scale).map_or(0.0, widget_core::Fixed::approx_f64)
+}
+
+fn larger(a: (u128, u8), b: (u128, u8)) -> bool {
+    if a.1 == b.1 { a.0 > b.0 } else { approx(a) > approx(b) }
 }
 
 pub fn revealed(store: &Store, hour: i32) -> Vec<bool> {
@@ -285,10 +311,7 @@ pub fn wanted(model: &TableModel, state: &Option<(Arc<str>, Direction)>) -> Opti
 }
 
 pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Option<(u16, Direction)> {
-    if spec.order == Order::Product {
-        return None;
-    }
-    state.or(spec.sort).filter(|(c, _)| spec.looks.get(usize::from(*c)).is_some_and(|l| l.sortable))
+    state.or(spec.sort).filter(|(c, _)| sortable(spec, usize::from(*c)))
 }
 
 pub fn is_open(store: &Store, row: usize, choices: &BTreeMap<RowKey, bool>) -> bool {
@@ -303,7 +326,7 @@ pub fn fresh(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap
 pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<RowKey, bool>, before: &TableModel, before_open: &BTreeMap<RowKey, bool>, mut o: Ordered) -> Ordered {
     let sort = effective_sort(model.spec(), sort);
     let (now, was) = (&model.rows, &before.rows);
-    if o.sort != sort || open != before_open || model.spec != before.spec || now.columns() != was.columns() || now.len() != was.len() {
+    if o.sort != sort || open != before_open || model.spec != before.spec || !same_store(now, was) || now.columns() != was.columns() || now.len() != was.len() {
         return build(model, sort, open, tie_order(now));
     }
     if std::ptr::eq(model, before) {
@@ -340,9 +363,56 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
     o
 }
 
-fn line_for(store: &Store, row: usize, level: u8, pane: u16) -> Line {
+pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Option<u32>) -> (Option<Vec<u32>>, Option<usize>) {
+    let Some(n) = top else { return (None, None) };
+    let lines = &o.lines[range.clone()];
+    let followed = model.spec().followed.as_ref().and_then(|k| model.rows.position(k)).and_then(|r| o.line_of(r)).filter(|l| range.contains(l)).map(|mut root| {
+        while root > range.start && o.lines[root].level > 1 {
+            root -= 1;
+        }
+        root
+    });
+    let mut keep = vec![false; lines.len()];
+    let (mut roots, mut ghost, mut root_kept, mut dropped) = (0u32, None, true, false);
+    for (k, l) in lines.iter().enumerate() {
+        if !l.is_row() {
+            continue;
+        }
+        let at = range.start + k;
+        if l.level <= 1 {
+            let total = model.rows.info(l.row as usize).total;
+            root_kept = total || roots < n || followed == Some(at);
+            if !total {
+                if !root_kept && ghost.is_none() {
+                    ghost = Some(at);
+                }
+                roots += 1;
+            }
+        }
+        keep[k] = root_kept;
+        dropped |= !root_kept;
+    }
+    if !dropped {
+        return (None, None);
+    }
+    let mut after = false;
+    for (k, l) in lines.iter().enumerate().rev() {
+        match l.kind {
+            LineKind::Row => after |= keep[k],
+            LineKind::Group(_) => {
+                keep[k] = after;
+                after = false;
+            }
+            LineKind::Gap(_) => keep[k] = after,
+        }
+    }
+    let pick = keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| (range.start + i) as u32).collect();
+    (Some(pick), ghost)
+}
+
+fn line_for(store: &Store, row: usize, level: u32, pane: u16) -> Line {
     let info = store.info(row);
-    Line { kind: LineKind::Row, row: row as u32, level, rank: 0, pane, key: store.key(row).clone(), name: info.name.text().cloned() }
+    Line { kind: LineKind::Row, id: LineId::Row(store.key(row).clone()), row: row as u32, level, rank: 0, pane, members: 0, key: store.key(row).clone(), name: info.name.text().cloned() }
 }
 
 fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<RowKey, bool>, ties: Arc<[u32]>) -> Ordered {
@@ -413,9 +483,10 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
             });
             for g in order {
                 let gi = g.map_or(u16::MAX, |x| u16::try_from(x).unwrap_or(u16::MAX));
-                let gkey = g.map_or_else(|| "group:".to_owned(), |x| format!("group:{}", spec.groups[x].key));
+                let id = LineId::Group { pane: p16, group: g.map(|x| spec.groups[x].key.clone()) };
                 let name = g.and_then(|x| spec.groups[x].label.text().cloned());
-                lines.push(Line { kind: LineKind::Group(gi), row: HIDDEN, level: 0, rank: 0, pane: p16, key: RowKey::new(gkey), name });
+                let members = u32::try_from(mine.iter().filter(|&&r| group_of(r) == g).count()).unwrap_or(u32::MAX);
+                lines.push(Line { kind: LineKind::Group(gi), id, row: HIDDEN, level: 0, rank: 0, pane: p16, members, key: RowKey::new(""), name });
                 for &r in mine.iter().filter(|&&r| group_of(r) == g) {
                     emit(store, r, 1, p16, &children, toggled, &mut lines, &mut seen);
                 }
@@ -429,13 +500,9 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
         panes.push(start..lines.len() as u32);
     }
 
-    if !spec.gaps.is_empty() && sort.is_none() && spec.panes.is_empty() {
-        lines = interleave_gaps(model, lines);
-        panes.truncate(1);
-        panes[0] = 0..lines.len() as u32;
-    }
+    let unplaced = if spec.gaps.is_empty() { Vec::new() } else { place_gaps(model, &mut lines, &mut panes) };
 
-    let mut o = Ordered { sort, lines, at: vec![HIDDEN; n], panes, specials: Vec::new(), flat, keys: Vec::new(), ties: Arc::from([]), revealing };
+    let mut o = Ordered { sort, lines, at: vec![HIDDEN; n], panes, specials: Vec::new(), flat, keys: Vec::new(), ties: Arc::from([]), revealing, unplaced };
     o.reindex(0..o.lines.len());
     rank(&mut o, &sorter);
     o.keys = sorter.keys;
@@ -444,7 +511,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
 }
 
 #[expect(clippy::too_many_arguments, reason = "a recursive emit carries the shared accumulators")]
-fn emit(store: &Store, row: usize, level: u8, pane: u16, children: &HashMap<usize, Vec<usize>>, toggled: &BTreeMap<RowKey, bool>, lines: &mut Vec<Line>, seen: &mut HashSet<usize>) {
+fn emit(store: &Store, row: usize, level: u32, pane: u16, children: &HashMap<usize, Vec<usize>>, toggled: &BTreeMap<RowKey, bool>, lines: &mut Vec<Line>, seen: &mut HashSet<usize>) {
     if !seen.insert(row) {
         return;
     }
@@ -458,37 +525,81 @@ fn emit(store: &Store, row: usize, level: u8, pane: u16, children: &HashMap<usiz
     }
 }
 
-fn interleave_gaps(model: &TableModel, rows: Vec<Line>) -> Vec<Line> {
-    let spec = model.spec();
-    let mut gaps: Vec<(usize, i32, i32)> = spec.gaps.iter().enumerate().filter(|(_, g)| g.first <= model.hour).map(|(i, g)| (i, g.first, g.last.min(model.hour))).collect();
-    gaps.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
-    let gap_line = |(i, _, _): (usize, i32, i32)| Line {
-        kind: LineKind::Gap(u16::try_from(i).unwrap_or(u16::MAX)),
-        row: HIDDEN,
-        level: 0,
-        rank: 0,
-        pane: 0,
-        key: RowKey::new(format!("gap:{i}")),
-        name: None,
-    };
-    let mut out = Vec::with_capacity(rows.len() + gaps.len());
-    let mut g = gaps.into_iter().peekable();
-    for line in rows {
-        if line.is_row()
-            && line.level == 1
-            && let info = model.rows.info(line.row as usize)
-            && !info.live
-            && let Some(h) = info.hour
-        {
-            while let Some(&next) = g.peek().filter(|x| x.2 >= h) {
-                out.push(gap_line(next));
-                g.next();
+fn chronology(model: &TableModel, lines: &[Line]) -> Option<Direction> {
+    let (mut up, mut down) = (false, false);
+    let mut last = None;
+    for l in lines {
+        if !l.is_row() {
+            if matches!(l.kind, LineKind::Group(_)) {
+                return None;
             }
+            continue;
         }
-        out.push(line);
+        let info = model.rows.info(l.row as usize);
+        if l.level != 1 || info.total || info.live {
+            continue;
+        }
+        let Some(h) = info.hour else { continue };
+        if let Some(p) = last {
+            up |= h > p;
+            down |= h < p;
+        }
+        last = Some(h);
     }
-    out.extend(g.map(gap_line));
-    out
+    match (up, down) {
+        (true, true) => None,
+        (true, false) => Some(Direction::Ascending),
+        _ => Some(Direction::Descending),
+    }
+}
+
+fn place_gaps(model: &TableModel, lines: &mut Vec<Line>, panes: &mut [Range<u32>]) -> Vec<u16> {
+    let spec = model.spec();
+    let gaps: Vec<(u16, i32, i32)> = spec.gaps.iter().enumerate().filter(|(_, g)| g.first <= model.hour).map(|(i, g)| (u16::try_from(i).unwrap_or(u16::MAX), g.first, g.last.min(model.hour))).collect();
+    if gaps.is_empty() {
+        return Vec::new();
+    }
+    let range = |r: &Range<u32>| r.start as usize..r.end as usize;
+    let dated = spec.log.is_some() || lines.iter().any(|l| l.is_row() && model.rows.info(l.row as usize).hour.is_some());
+    let directions = if dated { panes.iter().map(|r| chronology(model, &lines[range(r)])).collect::<Option<Vec<_>>>() } else { None };
+    let Some(directions) = directions else {
+        return gaps.into_iter().map(|g| g.0).collect();
+    };
+    let all = std::mem::take(lines);
+    let mut out = Vec::with_capacity(all.len() + gaps.len() * panes.len());
+    let mut rows = all.into_iter();
+    for (pane, (r, direction)) in panes.iter_mut().zip(directions).enumerate() {
+        let start = out.len() as u32;
+        let p16 = u16::try_from(pane).unwrap_or(u16::MAX);
+        let mut mine = gaps.clone();
+        let newest = direction == Direction::Descending;
+        if newest {
+            mine.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        } else {
+            mine.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
+        }
+        let gap_line = |(i, first, _): (u16, i32, i32)| Line { kind: LineKind::Gap(i), id: LineId::Gap { pane: p16, first }, row: HIDDEN, level: 0, rank: 0, pane: p16, members: 0, key: RowKey::new(""), name: None };
+        let mut g = mine.into_iter().peekable();
+        for line in rows.by_ref().take(r.len()) {
+            if line.is_row()
+                && line.level == 1
+                && let info = model.rows.info(line.row as usize)
+                && !info.live
+                && !info.total
+                && let Some(h) = info.hour
+            {
+                while let Some(&next) = g.peek().filter(|x| if newest { x.2 >= h } else { x.1 <= h }) {
+                    out.push(gap_line(next));
+                    g.next();
+                }
+            }
+            out.push(line);
+        }
+        out.extend(g.map(gap_line));
+        *r = start..out.len() as u32;
+    }
+    *lines = out;
+    Vec::new()
 }
 
 impl Ordered {
