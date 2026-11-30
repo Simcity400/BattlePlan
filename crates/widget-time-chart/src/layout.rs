@@ -345,7 +345,8 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
     let target = (axis.lo as f32, axis.hi as f32);
     let domain = Domain { key: axis_key(), target, data: if fixed { Tween::from(target) } else { Tween::new(as32(data), as32(data_next)) } };
 
-    let y_ticks: Vec<(Decimal, ShapedText)> = axis.ticks.iter().map(|d| (*d, cx.shape(&tick_label(*d, &spec.format), st.tick_font, None))).collect();
+    let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
+    let y_ticks: Vec<(Decimal, ShapedText)> = axis.ticks.iter().map(|d| (*d, cx.shape(&tick_label(*d, &tick_format), st.tick_font, None))).collect();
     let widest = y_ticks.iter().map(|(_, t)| t.width).fold(0.0f32, f32::max);
     let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap + st.plot_gap).ceil();
 

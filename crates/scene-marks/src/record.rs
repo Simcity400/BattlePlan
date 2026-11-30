@@ -39,6 +39,7 @@ pub mod flag {
     pub const SQUARE_TOP_RIGHT: u8 = 32;
     pub const SQUARE_BOTTOM_RIGHT: u8 = 64;
     pub const SQUARE_BOTTOM_LEFT: u8 = 128;
+    pub const TILED: u8 = SQUARE_TOP_LEFT;
 }
 
 #[repr(C)]

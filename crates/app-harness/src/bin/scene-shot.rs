@@ -18,6 +18,7 @@ fn main() {
     let mut sample: Option<Mode> = None;
     let mut darken: Option<(f32, f32)> = None;
     let mut bench: Option<usize> = None;
+    let mut every: Option<usize> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
@@ -41,6 +42,7 @@ fn main() {
                 darken = Some((d.parse().expect("darkening"), l.parse().expect("darkening")));
             }
             "--bench" => bench = Some(v().parse().expect("batches")),
+            "--every" => every = Some(v().parse().expect("frames between pictures")),
             "--text-sample" => sample = Some(if v() == "light" { Mode::Light } else { Mode::Dark }),
             "--crop" => {
                 let p: Vec<u32> = v().split(',').map(|x| x.parse().expect("crop")).collect();
@@ -100,8 +102,18 @@ fn main() {
     }
     let ids: Vec<_> = page.placements().into_iter().map(|p| off.renderer.add_widget(p)).collect();
     let frames = (seconds * 60.0).round().max(1.0) as usize;
-    for _ in 0..frames {
+    for f in 0..frames {
         page.step(1.0 / 60.0, &text, &mut |i, _, p| off.renderer.apply(ids[i], &p, &text));
+        if let Some(n) = every.filter(|n| *n > 0 && (f + 1) % n == 0) {
+            let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
+            let path = out.with_file_name(format!("{stem}-{:05}.png", (f + 1) / n));
+            let shot = off.shot(&gpu);
+            let shot = match crop {
+                Some([x, y, w, h]) => shot.crop(x, y, w, h),
+                None => shot,
+            };
+            shot.write_png(&path).expect("write frame");
+        }
     }
     let shot = off.shot(&gpu);
     let shot = match crop {

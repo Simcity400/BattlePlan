@@ -348,11 +348,18 @@ impl SceneBuilder {
     }
 
     pub fn area(&mut self, key: Key, area: impl Into<Tween<Area>>, paint: &AreaPaint) {
-        let t = area.into();
+        self.trapezoid(key, area.into(), paint, 0);
+    }
+
+    pub fn tiled_area(&mut self, key: Key, area: impl Into<Tween<Area>>, paint: &AreaPaint) {
+        self.trapezoid(key, area.into(), paint, flag::TILED);
+    }
+
+    fn trapezoid(&mut self, key: Key, t: Tween<Area>, paint: &AreaPaint, extra: u8) {
         self.begin(key);
         let arr = |a: Area| [a.x0, a.x1, a.top0, a.top1];
         let (a, f, two) = Self::two(arr(t.to), arr(t.from));
-        let mut r = Record { a, f, kind: kind::TRAPEZOID, flags: two, ..Record::default() };
+        let mut r = Record { a, f, kind: kind::TRAPEZOID, flags: two | extra, ..Record::default() };
         match *paint {
             AreaPaint::Solid(c) => {
                 r.color = c.0;

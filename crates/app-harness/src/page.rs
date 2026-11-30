@@ -384,8 +384,8 @@ impl DemoPage {
                 let f = &mut stats.family_bytes[w.family as usize];
                 f.0 += b;
                 f.1 += 1;
-                stats.marks += live.panel.scene().mark_count();
-                stats.records += live.panel.scene().record_count();
+                stats.marks += live.scene().mark_count();
+                stats.records += live.scene().record_count();
                 out(i, &w.placement, p);
                 continue;
             }

@@ -32,9 +32,9 @@ pub enum Role {
     Tail,
 }
 
-const FORMS: [Form; 3] = [Form::Lines, Form::Stacked, Form::Share];
-const INTERPOLATIONS: [Interpolation; 2] = [Interpolation::Linear, Interpolation::Step];
-const ROLES: [Role; 4] = [Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail];
+const FORMS: &[Form] = &[Form::Lines, Form::Stacked, Form::Share];
+const INTERPOLATIONS: &[Interpolation] = &[Interpolation::Linear, Interpolation::Step];
+const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::Tail];
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct AxisRule {
@@ -562,13 +562,17 @@ impl ChartStep<'_> {
     }
 
     pub fn marker(&mut self, key: &str, title: &str) -> &mut Self {
-        let Ok(t) = text_cell(title) else {
+        self.marker_with(key, title, None, None)
+    }
+
+    pub fn marker_with(&mut self, key: &str, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
+        let (Ok(t), Ok(d)) = (text_cell(title), detail.map_or(Ok(Cell::Empty), text_cell)) else {
             self.error.get_or_insert(BuildError::BlankText);
             return self;
         };
         let hour = self.hour;
         let log = self.markers.get_or_insert_with(|| self.model.markers.clone());
-        if log.append(RowKey::from(key), vec![Cell::Int(i64::from(hour)), t, Cell::Empty, Cell::Empty, Cell::Empty]).is_err() {
+        if log.append(RowKey::from(key), vec![Cell::Int(i64::from(hour)), t, d, art.map_or(Cell::Empty, Cell::Art), Cell::Empty]).is_err() {
             self.error.get_or_insert(BuildError::DuplicateKey(RowKey::from(key)));
         }
         self
@@ -599,8 +603,8 @@ fn pick<T: Copy>(all: &[T], r: &mut Reader<'_>) -> Result<T, CodecError> {
 
 impl Codec for ChartSpec {
     fn encode(&self, w: &mut Writer) {
-        w.u8(tag(&FORMS, &self.form));
-        w.u8(tag(&INTERPOLATIONS, &self.interpolation));
+        w.u8(tag(FORMS, &self.form));
+        w.u8(tag(INTERPOLATIONS, &self.interpolation));
         w.str(&self.measure);
         self.format.encode(w);
         w.opt(&self.unit, |w, u| w.str(u));
@@ -618,8 +622,8 @@ impl Codec for ChartSpec {
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let form = pick(&FORMS, r)?;
-        let interpolation = pick(&INTERPOLATIONS, r)?;
+        let form = pick(FORMS, r)?;
+        let interpolation = pick(INTERPOLATIONS, r)?;
         let measure = r.str()?;
         let format = Format::decode(r)?;
         let unit = r.opt(Reader::str)?;

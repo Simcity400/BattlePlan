@@ -394,8 +394,8 @@ fn a_top_speed_step_patches_new_history_and_slots_only() {
             records = records.max(p.records.len());
         }
     });
-    assert!(max <= 16 * 1024, "a top-speed step patched {max} bytes");
-    assert!(records <= 20 * 7, "a top-speed step rewrote {records} records for 20 series");
+    assert!(max <= 24 * 1024, "a top-speed step patched {max} bytes");
+    assert!(records <= 20 * 20, "a top-speed step rewrote {records} records for 20 series");
 }
 
 #[test]

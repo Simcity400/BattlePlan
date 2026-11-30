@@ -215,7 +215,7 @@ impl Series {
             return Err(SeriesError::Backwards { hour });
         }
         let delta = SeriesDelta { hour: (hour != self.hour).then_some(hour), ..SeriesDelta::default() };
-        Ok(SeriesStep { base: self, hour, delta, at: HashMap::new() })
+        Ok(SeriesStep { base: self, hour, delta, at: HashMap::new(), raw: Vec::new(), fresh: Vec::new() })
     }
 
     pub fn encode_keyframe(&self, w: &mut Writer, sink: &mut dyn FnMut(&Arc<Block>)) {
@@ -280,7 +280,9 @@ pub struct SeriesStep<'a> {
     base: &'a Series,
     hour: i32,
     delta: SeriesDelta,
-    at: HashMap<RowKey, (usize, i32)>,
+    at: HashMap<RowKey, i32>,
+    raw: Vec<(usize, i32, RowKey, Value)>,
+    fresh: Vec<RowKey>,
 }
 
 impl SeriesStep<'_> {
@@ -291,23 +293,24 @@ impl SeriesStep<'_> {
         if hour <= self.base.hour {
             return Err(SeriesError::Past { key: key.clone(), hour });
         }
-        let base = &self.base.reasons;
-        let fresh = &mut self.delta.reasons;
-        let reading = to_reading(value, &mut |r| intern(base, fresh, r)).ok_or(SeriesError::OutOfRange { key: key.clone(), hour })?;
-        let slot = match self.at.get(key) {
-            Some(&(i, last)) => {
-                if hour <= last {
-                    return Err(SeriesError::OutOfOrder { key: key.clone(), hour });
-                }
-                i
-            }
+        if self.at.get(key).is_some_and(|last| hour <= *last) {
+            return Err(SeriesError::OutOfOrder { key: key.clone(), hour });
+        }
+        if to_reading(value, &mut |_| 0).is_none() {
+            return Err(SeriesError::OutOfRange { key: key.clone(), hour });
+        }
+        let line = match self.base.position(key) {
+            Some(i) => i,
             None => {
-                self.delta.appended.push((key.clone(), Vec::new()));
-                self.delta.appended.len() - 1
+                let i = self.fresh.iter().position(|k| k == key).unwrap_or_else(|| {
+                    self.fresh.push(key.clone());
+                    self.fresh.len() - 1
+                });
+                self.base.lines.len() + i
             }
         };
-        self.delta.appended[slot].1.push((hour, reading));
-        self.at.insert(key.clone(), (slot, hour));
+        self.at.insert(key.clone(), hour);
+        self.raw.push((line, hour, key.clone(), value.clone()));
         Ok(self)
     }
 
@@ -323,7 +326,25 @@ impl SeriesStep<'_> {
         self
     }
 
-    pub fn finish(self) -> SeriesDelta {
+    pub fn finish(mut self) -> SeriesDelta {
+        let mut raw = std::mem::take(&mut self.raw);
+        raw.sort_by_key(|(line, hour, _, _)| (*hour, *line));
+        let base = &self.base.reasons;
+        let mut slots: HashMap<usize, usize> = HashMap::new();
+        let mut order: Vec<usize> = Vec::new();
+        for (line, hour, key, value) in raw {
+            let fresh = &mut self.delta.reasons;
+            let Some(reading) = to_reading(&value, &mut |r| intern(base, fresh, r)) else { continue };
+            let slot = *slots.entry(line).or_insert_with(|| {
+                self.delta.appended.push((key, Vec::new()));
+                order.push(line);
+                self.delta.appended.len() - 1
+            });
+            self.delta.appended[slot].1.push((hour, reading));
+        }
+        let mut by_line: Vec<(usize, (RowKey, Stamped))> = order.into_iter().zip(std::mem::take(&mut self.delta.appended)).collect();
+        by_line.sort_by_key(|(line, _)| *line);
+        self.delta.appended = by_line.into_iter().map(|(_, a)| a).collect();
         self.delta
     }
 }
