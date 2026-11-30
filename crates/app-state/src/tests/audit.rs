@@ -443,7 +443,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
     let page = PageId(["overview", "land"][pick as usize % 2].into());
     let dirty = app.pages().dirty(app.pages().shown());
     let zoomed = AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::Zoom(150)));
-    match choice % 17 {
+    match choice % 21 {
         0..=3 => match (app.pages().kind(), pick % 5) {
             (_, 0) => AppEvent::Pages(PagesEvent::Show(page)),
             ("viewing", _) => AppEvent::Pages(PagesEvent::Edit),
@@ -489,6 +489,19 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
                 (_, "viewing" | "editing") if zoom != 150 => zoomed,
                 (_, "viewing" | "editing") => AppEvent::ResetWidget(first),
                 _ => AppEvent::Pages(PagesEvent::Back),
+            }
+        }
+        17..=20 => {
+            let failed = |request: Request| token_for(app, |r| *r == request, pick | 1);
+            match (app.leaving().kind(), app.files().kind(), pick % 3) {
+                ("staying", "idle", 0) => AppEvent::Note(NoteEdit::Rename(RecordingId("r".into()), format!("Name {}", pick % 7))),
+                ("staying", "idle", _) => AppEvent::Files(FilesEvent::Start([Job::StoreImage { from: "/images/a.png".into(), use_for: ImageUse::Backdrop }, Job::ExportTheme { theme: theme.clone(), to: "/themes/x.json".into() }][pick as usize / 3 % 2].clone())),
+                ("staying", ..) => AppEvent::Leave(Leave::Close),
+                ("asking", ..) => AppEvent::Leaving([LeavingEvent::Discard, LeavingEvent::Discard, LeavingEvent::Save][pick as usize % 3].clone()),
+                (_, "busy", 0) => AppEvent::Files(FilesEvent::NotDone { token: failed(Request::Files), why: "Unreadable.".into() }),
+                (_, "busy", _) => AppEvent::Files(FilesEvent::Stored { token: failed(Request::Files), image: "img".into() }),
+                (_, _, 0) => AppEvent::NotesWrite(SaveEvent::NotWritten(failed(Request::Notes), "full".into())),
+                _ => AppEvent::SettingsWrite(SaveEvent::NotWritten(failed(Request::Settings), "full".into())),
             }
         }
         _ => {
