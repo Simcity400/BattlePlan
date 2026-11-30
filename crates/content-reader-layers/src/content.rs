@@ -1777,7 +1777,7 @@ impl ResolvedLayer {
                     .chain(std::iter::once(DESCRIPTOR_ROOT));
                 let mut paths = BTreeSet::new();
                 for directory in walked {
-                    if let Some(path) = folded_path(root, directory)? {
+                    for path in folded_paths(root, directory)? {
                         collect_folder(
                             root,
                             &path,
@@ -4687,31 +4687,32 @@ fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
 }
 
 fn folded_path(root: &Path, relative: &str) -> io::Result<Option<PathBuf>> {
-    let mut path = root.to_path_buf();
+    Ok(folded_paths(root, relative)?.into_iter().next())
+}
+
+fn folded_paths(root: &Path, relative: &str) -> io::Result<Vec<PathBuf>> {
+    let mut paths = vec![root.to_path_buf()];
     for part in relative.split('/') {
-        let entries = match fs::read_dir(&path) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let mut found = None;
-        for entry in entries {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(part)
-            {
-                found = Some(entry.file_name());
-                break;
+        let mut next = Vec::new();
+        for path in &paths {
+            let entries = match fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let mut found = Vec::new();
+            for entry in entries {
+                let name = entry?.file_name();
+                if name.to_string_lossy().eq_ignore_ascii_case(part) {
+                    found.push(name);
+                }
             }
+            found.sort_unstable();
+            next.extend(found.into_iter().map(|name| path.join(name)));
         }
-        match found {
-            Some(name) => path.push(name),
-            None => return Ok(None),
-        }
+        paths = next;
     }
-    Ok(Some(path))
+    Ok(paths)
 }
 
 fn listed_files(
@@ -4747,10 +4748,9 @@ fn listed_files(
     }
     match &layer.source {
         LayerSource::Folder(root) => {
-            let Some(directory) = folded_path(root, folder_text(prefix)?)? else {
-                return Ok(paths);
-            };
-            if !directory.is_dir() {
+            let directories: Vec<PathBuf> =
+                folded_paths(root, folder_text(prefix)?)?.into_iter().filter(|directory| directory.is_dir()).collect();
+            if directories.is_empty() {
                 return Ok(paths);
             }
             let covered_inventory = layer
@@ -4767,18 +4767,20 @@ fn listed_files(
                     }
                 }
             } else {
-                walk_folder(
-                    root,
-                    &directory,
-                    overlay,
-                    &entry_kind,
-                    &mut |relative, _| {
-                        if layer.fact_path(&relative) {
-                            return Ok(());
-                        }
-                        admit(relative)
-                    },
-                )?;
+                for directory in &directories {
+                    walk_folder(
+                        root,
+                        directory,
+                        overlay,
+                        &entry_kind,
+                        &mut |relative, _| {
+                            if layer.fact_path(&relative) {
+                                return Ok(());
+                            }
+                            admit(relative)
+                        },
+                    )?;
+                }
             }
         }
         LayerSource::Archive(_) => {

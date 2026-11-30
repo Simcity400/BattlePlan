@@ -1286,6 +1286,9 @@ fn uncovered_reads_follow_load_order_replacement_and_folder_case() {
     );
     assert_eq!(folded_path(&base, "gfx/world/absent.fnt").unwrap(), None);
     assert_eq!(folded_path(&base, "no/such/dir.fnt").unwrap(), None);
+    fs::create_dir_all(base.join("gfx/world")).unwrap();
+    fs::write(base.join("gfx/world/extra.fnt"), b"base").unwrap();
+    assert!(folded_path(&base, "GFX/WORLD/EXTRA.FNT").unwrap().is_some_and(|path| path.is_file()));
 
     let mut layers = ResolvedLayers {
         layers: vec![
@@ -1385,6 +1388,7 @@ fn descriptor_paths_list_nested_files_in_layer_order_and_honour_replace_path() {
             fs::write(path, b"x").unwrap();
         }
     }
+    let folds_case = base.join("GFX").exists();
     let mut layers = ResolvedLayers {
         layers: vec![
             folder_layer("base", &base, Vec::new()),
@@ -1397,7 +1401,7 @@ fn descriptor_paths_list_nested_files_in_layer_order_and_honour_replace_path() {
             .descriptor_paths("gfx/particles", &[".asset"])
             .unwrap(),
         [
-            "gfx/Particles/deep/b.ASSET",
+            if folds_case { "gfx/Particles/deep/b.ASSET" } else { "gfx/particles/deep/b.ASSET" },
             "gfx/Particles/a.asset",
             "gfx/particles/A.asset",
             "gfx/particles/z.asset"
