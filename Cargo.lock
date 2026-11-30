@@ -157,6 +157,7 @@ dependencies = [
  "platform",
  "png 0.18.1",
  "pollster 1.0.1",
+ "replay-columnar",
  "scene-marks",
  "scene-render",
  "scene-style",
@@ -329,6 +330,7 @@ dependencies = [
  "views",
  "widget-bars",
  "widget-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5897,6 +5899,7 @@ dependencies = [
  "blake3",
  "linkme",
  "proptest",
+ "replay-columnar",
  "scene-marks",
  "scene-style",
  "timeline",
@@ -9858,6 +9861,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "playback-clock"
+version = "0.1.0"
+
+[[package]]
 name = "playhead"
 version = "0.1.0"
 dependencies = [
@@ -10279,6 +10286,7 @@ dependencies = [
  "getrandom 0.4.3",
  "job-priority",
  "num-traits",
+ "platform",
  "recorder-derive",
  "recorder-derived",
  "recorder-metrics",
@@ -12662,6 +12670,7 @@ dependencies = [
  "engine-native-land",
  "getrandom 0.4.3",
  "gilrs",
+ "platform",
  "png 0.18.1",
  "recorder-derive",
  "replay",
@@ -15388,6 +15397,7 @@ dependencies = [
  "map-snow",
  "once_cell",
  "platform",
+ "playback-clock",
  "playhead",
  "png 0.18.1",
  "pollster 1.0.1",

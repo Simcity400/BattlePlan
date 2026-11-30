@@ -6,7 +6,9 @@ use windows_sys::Win32::System::Memory::{
 pub(super) const ALIGNMENT: usize = 64 << 10;
 
 pub(super) fn map(bytes: usize) -> *mut u8 {
-    let reserved = (bytes * 2).next_multiple_of(ALIGNMENT);
+    let Some(reserved) = bytes.checked_mul(2).and_then(|doubled| doubled.checked_next_multiple_of(ALIGNMENT)) else {
+        return std::ptr::null_mut();
+    };
     // SAFETY: a fresh reservation at an address the system picks touches no existing memory.
     let base = unsafe { VirtualAlloc(std::ptr::null(), reserved, MEM_RESERVE, PAGE_READWRITE) };
     if base.is_null() {
@@ -51,7 +53,7 @@ pub(super) unsafe fn grow(base: *mut u8, held: usize, wanted: usize) -> bool {
 
 /// # Safety
 /// `base` is a block [`map`] returned that nothing uses again.
-pub(super) unsafe fn unmap(base: *mut u8, _bytes: usize) {
+pub(super) unsafe fn unmap(base: *mut u8, _bytes: usize) -> bool {
     // SAFETY: the base of the block's reservation.
-    unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+    unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) != 0 }
 }

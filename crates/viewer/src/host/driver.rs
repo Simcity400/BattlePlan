@@ -45,88 +45,63 @@ impl<T> Drop for Released<T> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Transport {
-    clock: Option<embed::Clock>,
-    hours_per_second: f64,
-    held: Vec<egui::Key>,
+    clock: playback_clock::Clock,
+    advanced: Option<Instant>,
+    down: Vec<(egui::Key, bool)>,
 }
 
 impl Default for Transport {
     fn default() -> Self {
-        Self { clock: None, hours_per_second: 24.0, held: Vec::new() }
+        Self { clock: playback_clock::Clock::new(24.0).expect("24 hours a second can play"), advanced: None, down: Vec::new() }
     }
-}
-
-fn fresh_press(held: &mut Vec<egui::Key>, key: egui::Key, pressed: bool) -> bool {
-    let down = held.contains(&key);
-    if !pressed {
-        held.retain(|held| *held != key);
-    } else if !down {
-        held.push(key);
-    }
-    pressed && !down
 }
 
 impl Transport {
-    fn position(clock: &embed::Clock, now: Instant) -> (i32, f64) {
-        let elapsed = if clock.playing { now.saturating_duration_since(clock.at) } else { Duration::ZERO };
-        advanced(clock.hour, clock.fraction, clock.hours_per_second, elapsed)
+    fn advance(&mut self, now: Instant) {
+        if let Some(before) = self.advanced.replace(now) {
+            self.clock.advance(now.saturating_duration_since(before).as_secs_f64());
+        }
     }
 
-    fn anchor(&mut self, head: Option<embed::Head>, playing: bool, now: Instant) {
-        let (branch, hour, fraction, seek) = match (&self.clock, head) {
-            (Some(clock), Some(head)) if clock.playing && !head.playing && head.branch == clock.branch => (head.branch, head.hour, head.fraction, clock.seek),
-            (Some(clock), _) => {
-                let (hour, fraction) = Self::position(clock, now);
-                (clock.branch, hour, fraction, clock.seek)
-            }
-            (None, Some(head)) => (head.branch, head.hour, head.fraction, 0),
-            (None, None) => return,
-        };
-        self.clock = Some(embed::Clock { branch, hour, fraction, at: now, playing, hours_per_second: self.hours_per_second, seek });
-    }
-
-    pub(crate) fn key(&mut self, event: &egui::Event, head: Option<embed::Head>, now: Instant) -> bool {
+    pub(crate) fn key(&mut self, event: &egui::Event, now: Instant) -> bool {
         let egui::Event::Key { key, pressed, modifiers, .. } = event else { return false };
-        if !matches!(key, egui::Key::Space | egui::Key::PageUp | egui::Key::PageDown) {
-            return false;
-        }
+        let owner = self.down.iter().position(|(held, _)| held == key).map(|at| self.down[at].1);
         if !pressed {
-            let held = self.held.contains(key);
-            self.held.retain(|held| held != key);
-            return held || modifiers.ctrl;
+            self.down.retain(|(held, _)| held != key);
+            return owner.unwrap_or(false);
         }
-        if !modifiers.ctrl {
+        if let Some(ours) = owner {
+            return ours;
+        }
+        let ours = modifiers.ctrl && matches!(key, egui::Key::Space | egui::Key::PageUp | egui::Key::PageDown);
+        self.down.push((*key, ours));
+        if !ours {
             return false;
         }
-        if fresh_press(&mut self.held, *key, true) {
-            let playing = self.clock.is_some_and(|clock| clock.playing);
-            match key {
-                egui::Key::Space => self.anchor(head, !playing, now),
-                egui::Key::PageUp => {
-                    self.hours_per_second = (self.hours_per_second * 2.0).min(1440.0);
-                    self.anchor(head, playing, now);
-                }
-                _ => {
-                    self.hours_per_second = (self.hours_per_second / 2.0).max(0.25);
-                    self.anchor(head, playing, now);
-                }
-            }
+        self.advance(now);
+        let speed = self.clock.hours_per_second();
+        match key {
+            egui::Key::Space if self.clock.sample().is_some_and(|sample| sample.playing) => self.clock.pause(),
+            egui::Key::Space => self.clock.play(),
+            egui::Key::PageUp => drop(self.clock.set_speed((speed * 2.0).min(1440.0))),
+            _ => drop(self.clock.set_speed((speed / 2.0).max(0.25))),
         }
         true
     }
 
-    pub(crate) fn clock(&self) -> Option<&embed::Clock> {
-        self.clock.as_ref()
+    pub(crate) fn sample(&mut self, head: Option<embed::Head>, extent: Option<embed::Extent>, now: Instant) -> Option<embed::Sample> {
+        if self.clock.sample().is_none()
+            && let (Some(head), Some(extent)) = (head, extent)
+        {
+            drop(self.clock.open(head.branch, extent, f64::from(head.hour) + head.fraction));
+        }
+        self.advance(now);
+        self.clock.sample()
     }
 
     fn release_keys(&mut self) {
-        self.held.clear();
+        self.down.clear();
     }
-}
-
-fn advanced(hour: i32, fraction: f64, hours_per_second: f64, elapsed: Duration) -> (i32, f64) {
-    let at = f64::from(hour) + fraction + elapsed.as_secs_f64() * hours_per_second;
-    (at.floor() as i32, at.fract())
 }
 
 pub(crate) fn run(
@@ -143,11 +118,14 @@ pub(crate) fn run(
     let mut surface = Released(Some(renderer_host::WindowSurface::new(surface.ok_or("The map’s window gave no surface")?)));
     let wake = window.clone();
     let mut map = embed::Map::with_failure(state.clone(), setup, failure, move |delay| wake.repaint(delay));
+    if transport.is_some() {
+        map.drive_privately();
+    }
     let repaint = map.context().clone();
     lost.watch(&state.device, move || repaint.request_repaint());
     window.attach(map.context());
     let mut transport = transport;
-    let mut head = None;
+    let (mut head, mut extent) = (None, None);
     let mut due = Some(Instant::now());
     let mut limited = viewer_runtime::frame_limit::Grid::default();
     let mut focused = false;
@@ -167,7 +145,7 @@ pub(crate) fn run(
         for input in input.into_iter().chain(inputs.received.try_iter()) {
             match input {
                 Input::Event(event) => {
-                    if !transport.as_mut().is_some_and(|transport| transport.key(&event, head, Instant::now())) {
+                    if !transport.as_mut().is_some_and(|transport| transport.key(&event, Instant::now())) {
                         map.input(event);
                     }
                     due = Some(Instant::now());
@@ -208,9 +186,9 @@ pub(crate) fn run(
             area: embed::Area { x: 0, y: 0, width: size[0], height: size[1] },
             pixels_per_point,
             focused,
-            clock: transport.as_ref().and_then(Transport::clock),
+            sample: transport.as_mut().and_then(|transport| transport.sample(head, extent, Instant::now())),
         });
-        head = output.head;
+        (head, extent) = (output.head, output.extent);
         if let Some(grab) = output.grab {
             window.capture(grab);
         }
@@ -236,8 +214,10 @@ pub(crate) fn run(
                         drop(std::mem::replace(&mut surface, Released(None)));
                         surface = Released(Some(renderer_host::WindowSurface::new(window.renew_surface()?)));
                     }
-                    let retry = Instant::now() + Duration::from_secs_f64(1.0 / viewer_runtime::display_refresh::rate());
-                    due = Some(due.map_or(retry, |due| due.min(retry)));
+                    if !matches!(skipped, renderer_host::Acquire::Occluded) {
+                        let retry = Instant::now() + Duration::from_secs_f64(1.0 / viewer_runtime::display_refresh::rate());
+                        due = Some(due.map_or(retry, |due| due.min(retry)));
+                    }
                     renderer_host::Painted { acquire: 0.0, presented: false }
                 }
             };
@@ -316,49 +296,41 @@ pub(crate) fn run_headless(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_held_transport_key_acts_once_until_it_is_released() {
-        let mut held = Vec::new();
-        assert!(fresh_press(&mut held, egui::Key::Space, true));
-        assert!(!fresh_press(&mut held, egui::Key::Space, true), "the key's repeat does not toggle again");
-        assert!(!fresh_press(&mut held, egui::Key::Space, false));
-        assert!(fresh_press(&mut held, egui::Key::Space, true), "a new press after the release acts");
-    }
-
-    fn key(key: egui::Key, pressed: bool, ctrl: bool) -> egui::Event {
+    fn key(key: egui::Key, pressed: bool, repeat: bool, ctrl: bool) -> egui::Event {
         let modifiers = if ctrl { egui::Modifiers::CTRL } else { egui::Modifiers::NONE };
-        egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+        egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers }
     }
 
     #[test]
-    fn a_transport_key_released_after_its_modifier_acts_again_on_its_next_press() {
+    fn a_key_belongs_to_whoever_took_it_down_until_it_is_released() {
         let now = Instant::now();
         let head = Some(embed::Head { branch: 1, hour: 10, fraction: 0.0, playing: false });
         let mut transport = Transport::default();
-        assert!(transport.key(&key(egui::Key::Space, true, true), head, now));
-        assert!(transport.clock().is_some_and(|clock| clock.playing));
-        transport.key(&key(egui::Key::Space, false, false), head, now);
-        assert!(transport.key(&key(egui::Key::Space, true, true), head, now));
-        assert!(transport.clock().is_some_and(|clock| !clock.playing), "the second Ctrl+Space pauses");
+        assert_eq!(transport.sample(head, Some(embed::Extent { first: 0, last: 20 }), now).map(|sample| sample.playing), Some(false));
+        let playing = |transport: &mut Transport| transport.sample(None, None, now).is_some_and(|sample| sample.playing);
+        assert!(transport.key(&key(egui::Key::Space, true, false, true), now));
+        assert!(playing(&mut transport));
+        assert!(transport.key(&key(egui::Key::Space, true, true, false), now), "a repeat after Ctrl was let go is still the transport's");
+        assert!(playing(&mut transport), "and does not toggle again");
+        assert!(transport.key(&key(egui::Key::Space, false, false, false), now), "so is its release");
+        assert!(!transport.key(&key(egui::Key::Space, true, false, false), now), "a Space pressed without Ctrl is the map's");
+        assert!(!transport.key(&key(egui::Key::Space, true, true, true), now), "and so is its repeat once Ctrl is down");
+        assert!(!transport.key(&key(egui::Key::Space, false, false, true), now), "and its release");
+        assert!(transport.key(&key(egui::Key::Space, true, false, true), now));
+        assert!(!playing(&mut transport), "the next Ctrl+Space pauses");
     }
 
     #[test]
-    fn a_transport_that_ran_past_the_maps_end_takes_the_maps_head() {
-        let at = Instant::now();
-        let mut transport = Transport { clock: Some(embed::Clock { branch: 1, hour: 100, fraction: 0.0, at, playing: true, hours_per_second: 24.0, seek: 1 }), ..Transport::default() };
-        let stopped = Some(embed::Head { branch: 1, hour: 110, fraction: 0.0, playing: false });
-        transport.key(&key(egui::Key::Space, true, true), stopped, at + Duration::from_secs(10));
-        assert_eq!(transport.clock().map(|clock| (clock.hour, clock.playing)), Some((110, false)), "paused where the map stopped, not at hour 340");
-        transport.key(&key(egui::Key::Space, false, true), stopped, at + Duration::from_secs(10));
-        let running = Some(embed::Head { branch: 1, hour: 110, fraction: 0.0, playing: true });
-        transport.key(&key(egui::Key::Space, true, true), running, at + Duration::from_secs(11));
-        assert_eq!(transport.clock().map(|clock| (clock.hour, clock.playing)), Some((110, true)));
-    }
-
-    #[test]
-    fn the_standalone_clock_runs_on_from_its_anchor_at_its_speed() {
-        assert_eq!(advanced(100, 0.5, 24.0, Duration::from_secs(2)), (148, 0.5), "two seconds at 24 hours a second");
-        assert_eq!(advanced(100, 0.75, 0.5, Duration::from_millis(500)), (101, 0.0));
-        assert_eq!(advanced(100, 0.25, 1440.0, Duration::ZERO), (100, 0.25), "an anchor stands where it was placed");
+    fn the_standalone_clock_stops_itself_at_the_end_of_the_branch() {
+        let now = Instant::now();
+        let head = Some(embed::Head { branch: 1, hour: 10, fraction: 0.0, playing: false });
+        let mut transport = Transport::default();
+        transport.sample(head, Some(embed::Extent { first: 0, last: 11 }), now);
+        transport.key(&key(egui::Key::Space, true, false, true), now);
+        transport.key(&key(egui::Key::Space, false, false, true), now);
+        let stopped = transport.sample(None, None, now + Duration::from_secs(10)).expect("an open clock");
+        assert_eq!((stopped.position, stopped.playing), (11.0, false));
+        transport.key(&key(egui::Key::Space, true, false, true), now + Duration::from_secs(11));
+        assert_eq!(transport.sample(None, None, now + Duration::from_secs(11)).map(|sample| (sample.position, sample.playing)), Some((11.0, false)), "a stopped clock at the end cannot play");
     }
 }

@@ -3,12 +3,12 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::catalogue::FACTORY_GROUPS;
 use widget_bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
-use widget_core::model::{Cell, Paint, RowKey};
+use widget_core::model::{Cell, Paint};
 use widget_core::value::Direction;
 use widget_core::{Reason, TextValue, Value};
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, countries};
-use crate::{Family, OptionKind, OptionSpec, Options, Program, Read, View, register};
+use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View, register};
 
 const MODE: OptionSpec = OptionSpec {
     name: "mode",
@@ -37,6 +37,7 @@ pub static RACE: View = View {
     family: Family::Bars,
     reads: READS,
     options: &[MODE, SPLIT, TOP, FOLLOW, COUNTRIES],
+    choose: None,
     program: Program::Bars(race),
 };
 register!(RACE);
@@ -50,6 +51,7 @@ pub static MIX: View = View {
     family: Family::Bars,
     reads: READS,
     options: &[MODE, TOP, FOLLOW, COUNTRIES],
+    choose: None,
     program: Program::Bars(|o| countries(Bind::shares(&format!("all.{}", o.choice(MODE.name)), groups(o)), o)),
 };
 register!(MIX);
@@ -59,7 +61,7 @@ const NO_COUNTRY: &str = "Choose a country to see its factories";
 fn one_country(o: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
     let tag = o.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
     let table = &state.table;
-    let row = table.position(&RowKey::from(tag)).ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;
+    let row = dataset::rows::holder(table, tag)?.ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;
     let mode = o.choice(MODE.name);
     let total = table.column(&format!("all.{mode}")).ok_or("The dataset holds no factory totals")?;
     let spec = &table.columns()[total];
@@ -88,5 +90,6 @@ pub static COUNTRY_VIEW: View = View {
     reads: READS,
     options: &[COUNTRY, MODE],
     program: Program::BarsAt(one_country),
+    choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
 register!(COUNTRY_VIEW);

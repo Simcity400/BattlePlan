@@ -20,6 +20,7 @@ pub static RACE: View = View {
     family: Family::Bars,
     reads: READS,
     options: OPTIONS,
+    choose: None,
     program: Program::Bars(|o| Bind { ranks: true, ..countries(Bind::race("battalions"), o) }),
 };
 register!(RACE);
@@ -33,6 +34,7 @@ pub static MIX: View = View {
     family: Family::Bars,
     reads: READS,
     options: OPTIONS,
+    choose: None,
     program: Program::Bars(|o| countries(Bind::shares("battalions", Parts::Prefix("part:".into())), o)),
 };
 register!(MIX);

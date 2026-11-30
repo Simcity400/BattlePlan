@@ -623,14 +623,15 @@ fn run(request: Request, window: Window) -> io::Result<()> {
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
     let _locks = lock(&output)?;
-    let mut config = dashboard_core::config::Config::load()?;
+    let user = platform::Folders::from_env();
+    let mut config = dashboard_core::config::Config::load_in(&user)?;
     if let Some(path) = &options.game_dir {
         config.game_dir = path.clone();
     }
     if let Some(path) = &options.user_dir {
         config.user_dir = path.clone();
     }
-    let mut resolve = config.resolve_options()?;
+    let mut resolve = config.resolve_options_in(&user)?;
     resolve.cache_dir = output.join("cache/content");
     fs::create_dir_all(&resolve.cache_dir)?;
     let local = output.join("cache/local");
@@ -641,10 +642,8 @@ fn run(request: Request, window: Window) -> io::Result<()> {
         Some(seed) => Some(copy_tree(Path::new(&seed), &output.join("cache"))?),
         None => None,
     };
-    unsafe {
-        std::env::set_var("LOCALAPPDATA", local);
-        std::env::set_var("APPDATA", roaming);
-    }
+    platform::enter(platform::Folders::under(&roaming, &local))?;
+    shader_pipeline::cache::persist_in(platform::process());
     let lean = schedule.lean;
     if !lean {
         cpu::enable();

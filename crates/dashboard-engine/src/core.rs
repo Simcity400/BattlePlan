@@ -132,6 +132,7 @@ pub(crate) struct Source {
     pub(crate) answers: Vec<Answered>,
     pub(crate) picture: Option<Reading>,
     pub(crate) verdict: Option<Final>,
+    ahead: Vec<Reading>,
 }
 
 impl Source {
@@ -173,22 +174,15 @@ impl Source {
                 self.picture.take_if(|r| r.generation != generation);
             }
         }
-        let best = self
-            .answers
-            .iter()
-            .filter(|a| a.hour <= hour)
-            .filter_map(|a| match &a.answer {
-                Answer::Reading(r) if r.picture() => Some(r),
-                _ => None,
-            })
-            .max_by_key(|r| r.rank());
-        let Some(best) = best else { return };
+        let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.hour <= hour);
+        self.ahead = ahead;
+        let Some(best) = due.into_iter().max_by_key(Reading::rank) else { return };
         let better = match &self.picture {
             Some(r) if r.generation == generation => best.rank() > r.rank(),
             _ => true,
         };
         if better {
-            self.picture = Some(best.clone());
+            self.picture = Some(best);
         }
     }
 }
@@ -226,7 +220,7 @@ impl Engine {
         if let Some(at) = self.sources.iter().position(|s| s.instance == instance) {
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new() });
         self.sources.len() - 1
     }
 
@@ -268,6 +262,7 @@ impl Engine {
             for source in &mut self.sources {
                 source.asked.clear();
                 source.answers.clear();
+                source.ahead.clear();
             }
         }
         let mut cadence = cadence(clock);
@@ -319,6 +314,11 @@ impl Engine {
             Found::Outside => Answer::Outside,
             Found::Failed(why) => Answer::Failed(why),
         };
+        if let Answer::Reading(r) = &answer
+            && r.picture()
+        {
+            source.ahead.push(r.clone());
+        }
         source.answers.retain(|a| a.hour != request.hour);
         source.answers.push(Answered { hour: request.hour, answer, issued: asked.issued });
         if let Some(hour) = hour {

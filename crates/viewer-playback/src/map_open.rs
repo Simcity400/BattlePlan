@@ -147,8 +147,8 @@ impl ForMap {
         side.set_sight(Arc::clone(&document));
         side.set_overlay(Box::new(Overlay::new(Arc::clone(&document))));
         if !anchored {
-            let (hour, playing, speed) = at.map_or((hour, false, 0.0), |at| (at.hour, at.playing, at.speed));
-            entry.anchor(hour, playing, speed, true);
+            let (position, playing, speed) = at.map_or((f64::from(hour), false, 0.0), |at| (f64::from(at.hour) + at.fraction, at.playing, at.speed));
+            entry.follow(position, playing, speed, std::time::Instant::now(), true);
         }
         Ok(side)
     }

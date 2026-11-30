@@ -1151,9 +1151,15 @@ fn required(document: &Document, key: &[u8]) -> io::Result<String> {
         .ok_or_else(|| crate::content_error(format!("descriptor lacks {}", String::from_utf8_lossy(key))))
 }
 
-fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Option<&Path>, remote: Option<&str>) -> io::Result<PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Location {
+    Folder,
+    Archive,
+}
+
+fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Option<&Path>, remote: Option<&str>, location: Location) -> io::Result<PathBuf> {
     if absolute_allowed && !cfg!(windows) && windows_absolute(value) {
-        return same_mod_here(value, base, workshop, remote);
+        return same_mod_here(value, base, workshop, remote, location);
     }
     let path = Path::new(value);
     if path.is_absolute() {
@@ -1176,67 +1182,75 @@ pub(super) fn windows_parts(value: &str) -> Vec<&str> {
     value.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect()
 }
 
-fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: Option<&str>) -> io::Result<PathBuf> {
+fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: Option<&str>, location: Location) -> io::Result<PathBuf> {
     let parts = windows_parts(value);
     let same = |part: &str, name: &str| part.eq_ignore_ascii_case(name);
     let under = |folder: &Path, rest: &[&str]| {
         (!rest.is_empty() && !rest.contains(&"..")).then(|| rest.iter().fold(folder.to_path_buf(), |path, part| path.join(part)))
     };
-    let missing = || {
-        invalid(format!(
-            "its descriptor names the Windows path {value}, and no mod of the same id is installed in this system's mod or Workshop folder"
-        ))
-    };
+    let refused = |why: String| invalid(format!("its descriptor names the Windows path {value}, {why}"));
+    let missing = || refused("and no mod of the same id is installed in this system's mod or Workshop folder".to_owned());
     let installed = |path: Option<PathBuf>| path.and_then(|path| fs::canonicalize(path).ok()).ok_or_else(missing);
-    let in_workshop = parts
-        .windows(4)
-        .rposition(|window| same(window[0], "workshop") && same(window[1], "content"))
-        .and_then(|at| {
-            let root = workshop?;
-            same(parts[at + 2], root.file_name()?.to_str()?).then_some((root, at + 3))
-        });
-    if let Some((root, at)) = in_workshop {
-        let item = parts[at];
-        if let Some(remote) = remote.filter(|remote| !same_mod_id(remote, item)) {
-            return Err(invalid(format!(
-                "its descriptor names the Windows path {value} in Workshop item {item}, but its own id is {remote}"
-            )));
-        }
-        return installed(under(root, &parts[at..]));
-    }
-    let at = parts.iter().rposition(|part| same(part, "mod")).ok_or_else(missing)?;
-    let mods = user_dir.join("mod");
-    let path = under(&mods, &parts[at + 1..]);
-    if let (Some(remote), Some(_)) = (remote, &path) {
-        let descriptor = mods.join(parts[at + 1]).join("descriptor.mod");
-        let unreadable = |error: io::Error| {
-            invalid(format!(
-                "its descriptor names the Windows path {value}, and the installed descriptor {} cannot be read: {error}",
-                descriptor.display()
-            ))
-        };
-        match fs::read(&descriptor) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            read => {
-                let document = parser::parse(&read.map_err(unreadable)?).map_err(unreadable)?;
-                let id = scalar(&document, b"remote_file_id").map_err(unreadable)?;
-                if id.is_some_and(|id| !id.is_empty() && !same_mod_id(remote, &id)) {
-                    return Err(missing());
-                }
+    let claimed = |folder: &Path, own: &str| -> io::Result<()> {
+        match installed_mod_id(folder).map_err(|error| refused(format!("and {error}")))? {
+            Some(installed) if !same_mod_id(&installed, own) => {
+                Err(refused(format!("whose installed descriptor names mod {installed}, not {own}")))
             }
+            _ => Ok(()),
         }
+    };
+    if let Some(at) = parts.windows(2).position(|window| same(window[0], "workshop") && same(window[1], "content")) {
+        let (Some(app), Some(item)) = (parts.get(at + 2), parts.get(at + 3)) else {
+            return Err(missing());
+        };
+        let Some(root) = workshop else {
+            return Err(refused(format!("Workshop app {app} item {item}, and no Workshop folder is installed here")));
+        };
+        let here = root.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        if !same(app, here) {
+            return Err(refused(format!("in Workshop app {app}, but this system's Workshop folder is for app {here}")));
+        }
+        if let Some(remote) = remote.filter(|remote| !same_mod_id(remote, item)) {
+            return Err(refused(format!("in Workshop item {item}, but its own id is {remote}")));
+        }
+        let path = installed(under(root, &parts[at + 3..]))?;
+        claimed(&root.join(item), item)?;
+        return Ok(path);
     }
-    installed(path)
+    let roots: Vec<usize> = (0..parts.len()).filter(|&at| same(parts[at], "mod")).collect();
+    let at = match roots.as_slice() {
+        [] => return Err(missing()),
+        [at] => *at,
+        _ => return Err(refused(format!("whose mod folder is ambiguous: {} of its folders are named mod", roots.len()))),
+    };
+    let mods = user_dir.join("mod");
+    let path = installed(under(&mods, &parts[at + 1..]))?;
+    if let (Some(remote), Location::Folder) = (remote, location) {
+        claimed(&mods.join(parts[at + 1]), remote)?;
+    }
+    Ok(path)
 }
 
-fn same_mod_id(left: &str, right: &str) -> bool {
-    fn decimal(id: &str) -> Option<&str> {
-        (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.trim_start_matches('0'))
+pub(super) fn installed_mod_id(folder: &Path) -> io::Result<Option<String>> {
+    let Some(descriptor) = folded_path(folder, "descriptor.mod")? else {
+        return Ok(None);
+    };
+    let unreadable = |error: io::Error| invalid(format!("the installed descriptor {} cannot be read: {error}", descriptor.display()));
+    let document = parser::parse(&fs::read(&descriptor).map_err(unreadable)?).map_err(unreadable)?;
+    Ok(scalar(&document, b"remote_file_id").map_err(unreadable)?.filter(|id| !id.is_empty()))
+}
+
+pub(super) fn mod_id_key(id: &str) -> &str {
+    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
+        let trimmed = id.trim_start_matches('0');
+        if trimmed.is_empty() { "0" } else { trimmed }
+    } else {
+        id
     }
-    match (decimal(left), decimal(right)) {
-        (Some(left), Some(right)) => left == right,
-        _ => left == right,
-    }
+}
+
+pub(super) fn same_mod_id(left: &str, right: &str) -> bool {
+    mod_id_key(left) == mod_id_key(right)
 }
 
 fn descriptor_layer(
@@ -1261,8 +1275,9 @@ fn descriptor_layer(
             is_mod,
             workshop,
             remote,
+            Location::Folder,
         )?),
-        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod, workshop, remote)?),
+        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod, workshop, remote, Location::Archive)?),
         _ => {
             return Err(invalid(format!(
                 "{} must declare exactly one of path or archive",
@@ -4712,14 +4727,18 @@ fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
 #[cfg(not(windows))]
 fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
     let path = root.join(relative);
-    let (file, path) = match File::open(&path) {
-        Ok(file) => (file, path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let path =
-                folded_path(root, relative)?.ok_or_else(|| not_found(relative.as_bytes()))?;
+    let exact = match File::open(&path) {
+        Ok(file) if file.metadata()?.is_file() => Some(file),
+        Ok(_) => None,
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => None,
+        Err(error) => return Err(error),
+    };
+    let (file, path) = match exact {
+        Some(file) => (file, path),
+        None => {
+            let path = folded_path(root, relative)?.ok_or_else(|| not_found(relative.as_bytes()))?;
             (File::open(&path)?, path)
         }
-        Err(error) => return Err(error),
     };
     if !file.metadata()?.is_file() {
         return Err(not_found(relative.as_bytes()));
@@ -4747,16 +4766,30 @@ fn folded_candidates(root: &Path, relative: &str, folder: bool) -> io::Result<Ve
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            let mut found = Vec::new();
+            let (mut found, mut unfolded) = (Vec::new(), None);
             for entry in entries {
                 let name = entry?.file_name();
-                if name.to_string_lossy().eq_ignore_ascii_case(part)
-                    && fs::metadata(path.join(&name)).is_ok_and(|kind| if wanted_folder { kind.is_dir() } else { kind.is_file() })
-                {
+                let text = name.to_string_lossy();
+                let candidate = path.join(&name);
+                if !text.eq_ignore_ascii_case(part) {
+                    if text.to_lowercase() == part.to_lowercase() {
+                        unfolded.get_or_insert(candidate);
+                    }
+                    continue;
+                }
+                let kind = fs::metadata(&candidate)
+                    .map_err(|error| io::Error::new(error.kind(), format!("{} cannot be read: {error}", candidate.display())))?;
+                if if wanted_folder { kind.is_dir() } else { kind.is_file() } {
                     found.push(name);
                 }
             }
-            found.sort_unstable();
+            if let (true, Some(candidate)) = (found.is_empty(), unfolded) {
+                return Err(invalid(format!(
+                    "{} matches {part} only by a case change outside ASCII, which is not folded",
+                    candidate.display()
+                )));
+            }
+            found.sort_unstable_by_key(|name| (name.as_os_str() != std::ffi::OsStr::new(part), name.clone()));
             next.extend(found.into_iter().map(|name| path.join(name)));
         }
         paths = next;
@@ -5596,7 +5629,7 @@ fn layer_display_name(layer: &facts::PackLayer, identity: &Identity) -> String {
         LayerRole::Mod => identity
             .mods
             .iter()
-            .find(|recorded| recorded.id == layer.id)
+            .find(|recorded| same_mod_id(&recorded.id, &layer.id))
             .map_or_else(|| layer.id.clone(), |recorded| recorded.display_name.clone()),
         _ => layer.id.clone(),
     }
@@ -5609,7 +5642,7 @@ fn layer_name(layer: &facts::PackLayer, identity: &Identity) -> String {
         LayerRole::Mod => identity
             .mods
             .iter()
-            .find(|recorded| recorded.id == layer.id)
+            .find(|recorded| same_mod_id(&recorded.id, &layer.id))
             .map_or_else(
                 || format!("mod {}", layer.id),
                 |recorded| format!("mod {}", recorded.display_name),
@@ -5677,8 +5710,8 @@ impl Descriptors {
             .mods
             .iter()
             .filter(|candidate| {
-                candidate.item.recorded_id == id
-                    || candidate.workshop_item.as_deref() == Some(id)
+                same_mod_id(&candidate.item.recorded_id, id)
+                    || candidate.workshop_item.as_deref().is_some_and(|item| same_mod_id(item, id))
             })
             .collect();
         match matched.as_slice() {
@@ -6004,7 +6037,7 @@ fn gather_selected(
                 .file_name()
                 .ok_or_else(|| invalid(format!("Mod {id}: descriptor has no file name")))?;
             mod_descriptors.push(text_path(Path::new(file))?.to_owned());
-            if !mod_ids.insert(id.clone()) {
+            if !mod_ids.insert(mod_id_key(&id).to_owned()) {
                 return Err(invalid(format!("duplicate enabled mod id: {id}")));
             }
             let display_name = required(&document, b"name")?;
@@ -6018,7 +6051,7 @@ fn gather_selected(
                 .map_err(|error| named_error("Mod", &id, error))?;
             if let Some(identity) = recorded {
                 let expected = &identity.mods[index];
-                if id != expected.id {
+                if !same_mod_id(&id, &expected.id) {
                     return Err(invalid(format!(
                         "Mod {}: descriptor id changed during resolution to {id}",
                         expected.id

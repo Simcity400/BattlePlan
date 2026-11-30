@@ -125,3 +125,35 @@ fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
     assert_eq!(cell_of(&split, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(122)));
     assert!(parts.iter().all(|p| cell_of(&split, "BBB", p).measured().is_none()), "the split race withholds the same breakdown");
 }
+
+#[test]
+fn item_r3_17_an_unbound_country_is_its_own_outcome_not_a_missing_reading() {
+    let view = find("factories", "country").unwrap();
+    let none = view.options(Vec::new()).unwrap();
+    assert_eq!(view.unbound(&none), Some(crate::Choose { option: "country", prompt: "Choose a country to see its factories" }), "no country chosen is a choice to make");
+    let ccc = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("CCC"))))]).unwrap();
+    assert_eq!(view.unbound(&ccc), None);
+    let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
+    assert_eq!(view.unbound(&gone), None, "a chosen country with no reading is not unbound");
+    for other in all().filter(|v| v.id() != "factories/country") {
+        assert_eq!(other.unbound(&other.options(Vec::new()).unwrap()), None, "{}", other.id());
+    }
+}
+
+#[test]
+fn item_r3_13_the_one_country_view_refuses_a_tag_with_two_holders_by_name() {
+    let view = find("factories", "country").unwrap();
+    let Program::BarsAt(program) = view.program else { panic!("the one-country view is per hour") };
+    let mut state = factories();
+    let width = state.table.columns().len();
+    for key in ["DDD#3", "DDD#7"] {
+        let mut cells = vec![Cell::Value(Value::known(Fixed::integer(4))); width];
+        cells[0] = Cell::Text(TextValue::from_option(Some(key), Reason::new("no name").unwrap()));
+        cells[1] = Cell::Paint(Paint::Series(0));
+        cells[2] = Cell::Empty;
+        state.table.push(RowKey::from(key), cells).unwrap();
+    }
+    let ddd = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("DDD"))))]).unwrap();
+    let refused = program(&ddd, &state, 0).unwrap_err();
+    assert!(refused.contains("DDD#3") && refused.contains("DDD#7"), "{refused}");
+}

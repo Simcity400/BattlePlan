@@ -137,6 +137,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
         Input::Release { at, over, button: Button::Primary } => {
             let dragged = s.drag.take().is_some_and(|d| d.moved);
             match over {
+                Some(ChartTarget::LegendMore) => s.legend_from = l.legend_next,
                 Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => {
                     s.focus = if s.focus.as_ref() == Some(k) { None } else { Some(k.clone()) };
                 }
@@ -249,6 +250,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).swatch(model.paint(k)).at(hour)];
             Some(Tooltip { title: name_of(model.name(k)).drawn, hour: Some(hour), rows, note: None, anchor: l.plot })
         }
+        ChartTarget::LegendMore => None,
         ChartTarget::Gap(k) => {
             let g = model.gap_spans().into_iter().find(|g| &g.key == k)?;
             let last = g.last.unwrap_or(model.hour()).min(model.hour());

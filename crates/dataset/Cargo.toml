@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 blake3.workspace = true
 linkme = "0.3.33"
+replay-columnar.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 timeline.workspace = true

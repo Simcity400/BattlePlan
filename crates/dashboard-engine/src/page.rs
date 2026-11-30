@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::State;
 use scene_marks::{Fades, Patch, Rect};
-use views::{OptionKind, Options, Program, View, ViewError};
+use views::{Options, Program, View, ViewError};
 use widget_bars::{Bars, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
@@ -93,10 +93,8 @@ impl BuiltProgram {
 
 impl Widget {
     fn unbound(&self) -> Option<Body> {
-        let per_hour = matches!(self.built, BuiltProgram::PerHour(_));
-        let selection = views::common::COUNTRY.name;
-        let declared = self.placement.view.options.iter().any(|o| o.name == selection && matches!(o.kind, OptionKind::Country));
-        (per_hour && declared && self.placement.options.country(selection).is_none()).then_some(Body::Choose { choice: Choice::Country { prompt: None } })
+        let choose = self.placement.view.unbound(&self.placement.options)?;
+        Some(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } })
     }
 
     fn clear(&mut self) {
