@@ -86,6 +86,7 @@ pub struct PlacedLane {
     pub signature: (usize, Option<RowKey>, usize, Option<Run>),
     pub done_stamp: Stamp,
     pub live_stamp: Stamp,
+    pub done_reach: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -321,14 +322,16 @@ struct Frame<'a> {
     census: &'a Census,
 }
 
-fn tile_rect(geo: &Geo, track: Rect, (first, last): (i32, i32), edge: i32, cx: &Ctx<'_>) -> Rect {
+fn tile_rect(geo: &Geo, track: Rect, (first, last): (i32, i32), edge: Option<i32>, playhead: f32, cx: &Ctx<'_>) -> (Rect, f32) {
     let x0 = geo.x(first);
-    let x1 = geo.x(last + 1).max(x0 + cx.hairline()).min(geo.x(edge));
-    Rect::new(x0.min(x1 - cx.hairline()), track.y0, x1, track.y1)
+    let want = geo.x(last + 1).max(x0 + cx.hairline());
+    let reach = edge.map_or(want, |e| want.min(geo.x(e)));
+    let x1 = reach.min(playhead);
+    (Rect::new(x0.min(x1 - cx.hairline()), track.y0, x1, track.y1), reach)
 }
 
-fn edge_after(m: &LanesModel, last: i32) -> i32 {
-    if facts::gap_at(m, last + 1).is_some() { last + 1 } else { m.hour + 1 }
+fn edge_after(m: &LanesModel, last: i32) -> Option<i32> {
+    facts::gap_at(m, last + 1).map(|_| last + 1)
 }
 
 fn readout(f: &Frame<'_>, runs: &[&Run], rect: Rect, cx: &Ctx<'_>) -> PlacedReadout {
@@ -388,6 +391,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             signature: (0, None, 0, None),
             done_stamp: Stamp::fresh(),
             live_stamp: Stamp::fresh(),
+            done_reach: f32::MIN,
         };
     }
     let mut x = g.body.x0 + st.pad;
@@ -411,6 +415,8 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     let kept = reuse.is_some();
     let mut done = reuse.unwrap_or_default();
     let mut live = Vec::new();
+    let playhead = g.x(m.hour + 1);
+    let mut done_reach = f32::MIN;
     for r in &runs {
         if kept && r.end.is_some() {
             continue;
@@ -421,25 +427,28 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         let parts = facts::pieces(m, r);
         if r.end.is_some() {
             for (part, (a, b)) in parts.into_iter().enumerate() {
-                done.push(PlacedTile { target: target.clone(), part, rect: tile_rect(g, track, (a, b), edge_after(m, b), cx).into(), look: look.clone(), shown });
+                let (rect, reach) = tile_rect(g, track, (a, b), edge_after(m, b), playhead, cx);
+                done_reach = done_reach.max(reach);
+                done.push(PlacedTile { target: target.clone(), part, rect: rect.into(), look: look.clone(), shown });
             }
         } else {
             let then = f.next.zip(next_runs.iter().find(|n| n.start == r.start && n.tile == r.tile)).map(|(n, nr)| (n, facts::pieces(n, nr))).filter(|(_, p)| p.len() == parts.len());
             for (part, (a, b)) in parts.iter().copied().enumerate() {
-                let rect = tile_rect(g, track, (a, b), edge_after(m, b), cx);
-                let to = then.as_ref().map_or(rect, |(n, p)| tile_rect(g, track, p[part], edge_after(n, p[part].1), cx));
+                let (rect, _) = tile_rect(g, track, (a, b), edge_after(m, b), playhead, cx);
+                let to = then.as_ref().map_or(rect, |(n, p)| tile_rect(g, track, p[part], edge_after(n, p[part].1), g.x(n.hour + 1), cx).0);
                 live.push(PlacedTile { target: target.clone(), part, rect: Tween::new(rect, to), look: look.clone(), shown });
             }
         }
     }
     let settled = runs.iter().filter(|r| r.end.is_some()).map(|r| r.last(m.hour)).max();
     for (a, b, why) in facts::uncovered(m, &runs) {
-        let rect = tile_rect(g, track, (a, b), m.hour + 1, cx);
+        let (rect, reach) = tile_rect(g, track, (a, b), None, playhead, cx);
         let tile = PlacedTile { target: LaneTarget::Hole(key.clone(), a), part: 0, rect: rect.into(), look: TileLook::Hatch, shown: Shown::Missing };
         let _ = why;
         match settled {
             Some(s) if b < s => {
                 if !kept {
+                    done_reach = done_reach.max(reach);
                     done.push(tile);
                 }
             }
@@ -474,6 +483,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         signature,
         done_stamp: Stamp::fresh(),
         live_stamp: Stamp::fresh(),
+        done_reach,
     }
 }
 
@@ -536,11 +546,13 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
             let head = row_stamp((&model.lanes, i), Some(((&pm.lanes, *j), p.done_stamp)), None, p.top == tops[i].0 && p.height == tops[i].1);
             let closed_now = index.runs(model, key).filter(|r| r.end.is_some());
             let closed_then = pix.runs(pm, key).filter(|r| r.end.is_some());
-            (head == p.done_stamp && closed_now.eq(closed_then)).then(|| p.done.clone())
+            let unclamped = p.done_reach <= geo.x(pm.hour + 1) && p.done_reach <= geo.x(model.hour + 1);
+            (head == p.done_stamp && unclamped && closed_now.eq(closed_then)).then(|| p.done.clone())
         });
         let mut placed = place_lane(&frame, &index, i, tops[i], done.clone(), cx);
         if let (Some(_), Some((_, _, p))) = (done, held) {
             placed.done_stamp = p.done_stamp;
+            placed.done_reach = p.done_reach;
             if placed.live == p.live && placed.readout == p.readout && placed.name == p.name && placed.spoken == p.spoken {
                 placed.live_stamp = p.live_stamp;
             }
