@@ -161,10 +161,14 @@ impl Entry {
         matches!(lock(&self.anchors).1, Some((false, _)))
     }
 
-    fn exact(&self, hour: Hour) {
+    fn exact(&self, hour: Hour, decided: u64) -> bool {
         let mut held = lock(&self.anchors);
+        if self.playhead.epoch() != decided {
+            return false;
+        }
         self.playhead.seek(hour);
         held.0 = Some(hour);
+        true
     }
 
     pub fn anchored(&self) -> bool {
@@ -1704,8 +1708,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             if self.applied.is_some_and(|applied| applied > head)
                 || (self.applied.is_none_or(|applied| applied < head) && passed())
             {
-                self.entry.exact(head);
-                frame.exact = true;
+                frame.exact = self.entry.exact(head, self.epoch);
             } else if self.applied == Some(head) && !self.allow_lag && self.orders_policy.may_lag()
                 && passed() && let Some(layer) = self.mirrors.as_deref().and_then(|mirrors| {
                     self.layers.iter().enumerate().find(|&(at, layer)| self.reads[at].is_ok() && self.ready[at] && !layer.rows_reach(head, mirrors))
@@ -1715,9 +1718,10 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if self.rebuilt_rows == Some((head, self.epoch)) {
                     return Err(io::Error::other(format!("The map's {layer} tables could not be rebuilt at hour {head}")));
                 }
-                self.entry.exact(head);
-                self.rebuilt_rows = Some((head, playhead.epoch()));
-                frame.exact = true;
+                frame.exact = self.entry.exact(head, self.epoch);
+                if frame.exact {
+                    self.rebuilt_rows = Some((head, playhead.epoch()));
+                }
             }
         }
         frame.composing = self.composing || self.superseded;
