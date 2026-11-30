@@ -16,6 +16,7 @@ pub(crate) const RECORD_HEADER: usize = 32;
 pub(crate) const ENTRY: usize = 24;
 pub(crate) const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"BPTR");
 pub(crate) const MAX_ENTRIES: usize = 64;
+pub(crate) const MAX_RECORD: usize = RECORD_HEADER + MAX_ENTRIES * ENTRY;
 pub(crate) const NONE: u32 = u32::MAX;
 pub(crate) const DAY_BASE: u8 = u8::MAX;
 pub(crate) const MAX_KEY_BYTES: usize = 1 << 20;
@@ -106,8 +107,8 @@ pub(crate) struct Ref {
 }
 
 impl Ref {
-    pub(crate) fn end(self) -> u64 {
-        self.offset + u64::from(self.len)
+    pub(crate) fn end(self) -> Option<u64> {
+        self.offset.checked_add(u64::from(self.len))
     }
 }
 
@@ -206,6 +207,10 @@ impl Header {
         Ok(header)
     }
 
+    pub(crate) fn initial_end(&self) -> u64 {
+        self.initial.offset.saturating_add(u64::from(self.initial.len))
+    }
+
     pub(crate) fn dir_offset(&self, pass: Pass, day: u32) -> u64 {
         self.directory + u64::from(day) * DIR_ENTRY as u64 + pass.slot() as u64
     }
@@ -264,7 +269,7 @@ impl Commit {
     }
 
     pub(crate) fn fits(&self, header: &Header, file_len: u64) -> bool {
-        let initial_end = header.initial.end();
+        let initial_end = header.initial_end();
         header.span.contains(self.fine_frontier)
             && self.coarse_days <= header.span.day_count()
             && self.data_end >= initial_end
