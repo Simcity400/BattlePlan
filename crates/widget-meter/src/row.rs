@@ -9,7 +9,7 @@ use widget_core::model::Cell;
 use widget_core::paint::{hatch, missing_stub};
 use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 
-use crate::facts::{AT_LEAST, Facts, Heading, fraction, name_of, shown_of, text_of};
+use crate::facts::{AT_LEAST, Facts, Heading, fill_shown, fraction, name_of, shown_of, text_of};
 use crate::model::{Media, MeterModel, MeterSpec};
 
 const PAIRED: &str = "\u{203a}";
@@ -287,11 +287,8 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         }
         match fraction(&facts.fill) {
             Some(now) => {
-                let mut shown = shown_of(&facts.fill);
-                if shown == Shown::AtLeast && facts.fill.measured().is_some_and(|r| r.numerator() >= r.denominator()) {
-                    shown = Shown::Exact;
-                }
-                let moving = next.filter(|n| shown_of(&n.fill) == shown_of(&facts.fill));
+                let shown = fill_shown(&facts.fill);
+                let moving = next.filter(|n| fill_shown(&n.fill) == shown);
                 let then = moving.and_then(|n| fraction(&n.fill)).unwrap_or(now);
                 let bar = |f: f64| Rect::new(track_x0, ty, along(f), ty + st.track_height);
                 let fill = Tween::new(bar(now), bar(then));

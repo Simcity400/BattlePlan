@@ -95,6 +95,13 @@ pub fn shown_of<T: widget_core::value::Scalar>(v: &Value<T>) -> Shown {
     }
 }
 
+pub fn fill_shown(fill: &Value<Ratio>) -> Shown {
+    match shown_of(fill) {
+        Shown::AtLeast if fill.measured().is_some_and(|r| r.numerator() >= r.denominator()) => Shown::Exact,
+        shown => shown,
+    }
+}
+
 pub fn fraction(v: &Value<Ratio>) -> Option<f64> {
     v.measured().map(|r| (r.numerator() as f64 / r.denominator() as f64).clamp(0.0, 1.0))
 }
