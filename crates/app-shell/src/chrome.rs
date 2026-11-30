@@ -143,7 +143,7 @@ impl Chrome {
 
     pub fn find(&self, label: &str) -> Option<egui::Pos2> {
         let tree = self.tree();
-        let named = |node: &&A11y| node.label.as_deref() == Some(label) && node.bounds.is_some();
+        let named = |node: &&A11y| (node.label.as_deref() == Some(label) || node.value.as_deref() == Some(label)) && node.bounds.is_some();
         tree.iter().filter(named).rfind(|node| node.role != "Label" && node.role != "Group").or_else(|| tree.iter().filter(named).next_back()).and_then(|node| node.bounds).map(|bounds| bounds.center())
     }
 
