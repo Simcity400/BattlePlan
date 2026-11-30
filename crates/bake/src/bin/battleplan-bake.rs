@@ -10,7 +10,7 @@ use serde_json::json;
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--game DIR --user DIR --content-cache DIR] [--dataset NAME[?k=v&...]]... \
-[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list]";
+[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -31,23 +31,39 @@ fn instance(text: &str) -> io::Result<Instance> {
     descriptor.params(given).map(|p| descriptor.instance(p)).map_err(|e| io::Error::other(e.to_string()))
 }
 
+const SKIPPED: i32 = 3;
+
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("battleplan-bake: {error}");
-        std::process::exit(1);
+    match run() {
+        Ok(0) => {}
+        Ok(skipped) => {
+            eprintln!("battleplan-bake: {skipped} timelines were held by another writer and were not baked");
+            std::process::exit(SKIPPED);
+        }
+        Err(error) => {
+            eprintln!("battleplan-bake: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn run() -> io::Result<()> {
+fn run() -> io::Result<u64> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
         for d in dataset::all() {
             let registered = dashboard_base::datasets::evaluator(d.name).is_some();
             println!("{}\tv{}\t{}\t{}", d.name, d.version, d.title, if registered { "evaluator" } else { "no evaluator" });
         }
-        return Ok(());
+        return Ok(0);
     }
     let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
+    if args.iter().any(|a| a == "--identity") {
+        let (cpu, bytes) = (platform::meter::thread_cpu_ns(), std::fs::metadata(&recording)?.len());
+        let identity = dataset::recording_identity(&recording)?;
+        let spent = platform::meter::thread_cpu_ns() - cpu;
+        println!("{{\"identity\":\"{}\",\"bytes\":{bytes},\"cpuMs\":{:.1}}}", identity.iter().map(|b| format!("{b:02x}")).collect::<String>(), spent as f64 / 1e6);
+        return Ok(0);
+    }
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     let content = match (value(&args, "--game"), value(&args, "--user"), value(&args, "--content-cache")) {
         (Some(game), Some(user), Some(cache)) => Some(Content { game: game.into(), user: user.into(), cache: cache.into() }),
@@ -91,7 +107,7 @@ fn run() -> io::Result<()> {
     }
     let mut compared = Vec::new();
     if let Some(other) = value(&args, "--compare") {
-        let other = timeline::Cache::new(PathBuf::from(other), u64::MAX)?;
+        let other = bake::other_cache_root(&PathBuf::from(other));
         for instance in &plan.instances {
             let v = bake::compare(&opened, &cache, &other, instance)?;
             compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "firstDifference": v.first_difference }));
@@ -103,6 +119,7 @@ fn run() -> io::Result<()> {
         pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
     }
     let hours = opened.span.last() - opened.span.first() + 1;
+    let skipped: u64 = report.iter().flat_map(|r| r.costs.values()).map(|c| c.skipped).sum();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
         "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
         "skipped": c.skipped, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
@@ -121,7 +138,8 @@ fn run() -> io::Result<()> {
         "verified": verified,
         "pictures": pictures,
         "comparedWith": compared,
+        "skipped": skipped,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
-    Ok(())
+    Ok(skipped)
 }

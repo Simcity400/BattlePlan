@@ -9,7 +9,7 @@ pub use descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, N
 pub use identity::{Identities, Identity};
 pub use linkme;
 pub use state::{State, StateCodec, StateDelta};
-pub use store::{CHUNK_HOURS, Manifest, Recording, cache_key, chunk_of, chunks, read_manifests, recording_identity, write_manifest};
+pub use store::{CHUNK_HOURS, Manifest, Recording, cache_key, chunk_of, chunks, read_manifests, recording_identity, recording_identity_of, write_manifest};
 
 #[linkme::distributed_slice]
 pub static DATASETS: [&'static Descriptor];

@@ -80,12 +80,12 @@ fn verify_in(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, 
     Ok(out)
 }
 
-pub fn compare(opened: &Opened, cache: &Cache, other: &Cache, instance: &Instance) -> io::Result<Verified> {
+pub fn compare(opened: &Opened, cache: &Cache, other: &ReadOnly, instance: &Instance) -> io::Result<Verified> {
     let mut out = Verified::default();
     for chunk in dataset::chunks(opened.span) {
         let key = dataset::cache_key(&opened.recording, instance, chunk);
-        let open = |cache: &Cache| cache.open(&key, chunk, StateCodec).map_err(|e| io::Error::other(e.to_string()));
-        let (Some(mut a), Some(mut b)) = (open(cache)?, open(other)?) else {
+        let mine = cache.open(&key, chunk, StateCodec).map_err(|e| io::Error::other(e.to_string()))?;
+        let (Some(mut a), Some(mut b)) = (mine, read_only(other, &key, chunk)?) else {
             out.not_exact += 1;
             continue;
         };
@@ -100,4 +100,22 @@ pub fn compare(opened: &Opened, cache: &Cache, other: &Cache, instance: &Instanc
         }
     }
     Ok(out)
+}
+
+pub struct ReadOnly {
+    root: std::path::PathBuf,
+}
+
+pub fn other_cache_root(path: &std::path::Path) -> ReadOnly {
+    ReadOnly { root: path.to_path_buf() }
+}
+
+pub fn read_only(other: &ReadOnly, key: &timeline::CacheKey, span: timeline::Span) -> io::Result<Option<timeline::Cursor<StateCodec>>> {
+    let path = other.root.join("timelines").join(format!("v{}", timeline::FORMAT_VERSION)).join(key.recording_dir()).join(key.file_name());
+    match timeline::Cursor::open(&path, key, span, StateCodec) {
+        Ok(cursor) => Ok(Some(cursor)),
+        Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(timeline::Error::Mismatch(_) | timeline::Error::Corrupt(_) | timeline::Error::Codec(_) | timeline::Error::InUse) => Ok(None),
+        Err(error) => Err(io::Error::other(error.to_string())),
+    }
 }

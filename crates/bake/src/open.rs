@@ -65,14 +65,31 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
         .iter()
         .filter_map(|s| pages.run_of(s.run).map(|run| Piece { run, first: s.first, last: s.last }))
         .collect();
-    let first = pieces.first().map_or(chosen.first_hour, |p| p.first);
-    let last = pieces.last().map_or(chosen.last_hour, |p| p.last);
-    let span = Span::new(first, last).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
+    let stretches: Vec<(u32, i32, i32)> = query.timeline.stretches.iter().map(|s| (s.run, s.first, s.last)).collect();
+    let (span, _coverage) = extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     drop(query);
-    let identity = dataset::recording_identity(path)?;
-    let recording = Recording { identity, branch: u32::try_from(branch).unwrap_or(u32::MAX), content: content_key(&source, &load) };
+    let identity = snapshot_identity(path, &source)?;
+    let recording = recording(identity, branch, &stretches, content_key(&source, &load));
     let identities = Arc::new(dashboard_world::datasets::identities(&source, &load, branch));
     Ok(Opened { source, load, branch, span, pieces, pages, recording, identities })
+}
+
+pub fn extent(first_hour: i32, last_hour: i32, stretches: &[(u32, i32, i32)]) -> Option<(Span, Vec<Span>)> {
+    let first = stretches.first().map_or(first_hour, |s| s.1.min(first_hour));
+    let last = stretches.last().map_or(last_hour, |s| s.2.max(last_hour));
+    let coverage = stretches.iter().filter_map(|s| Span::new(s.1, s.2)).collect();
+    Some((Span::new(first, last)?, coverage))
+}
+
+pub fn recording(identity: Vec<u8>, branch: u64, stretches: &[(u32, i32, i32)], content: Option<([u8; 32], String)>) -> Recording {
+    Recording { identity, branch, segments: stretches.to_vec(), content }
+}
+
+fn snapshot_identity(path: &Path, source: &Source) -> io::Result<Vec<u8>> {
+    let revision = source.replay_ref().recording().revision();
+    let file = std::fs::File::open(path)?;
+    replay_columnar::container::root_at(&file, revision).map_err(|_| io::Error::other("the recording file no longer holds the snapshot the bake opened"))?;
+    dataset::recording_identity_of(path, revision.length)
 }
 
 impl Opened {

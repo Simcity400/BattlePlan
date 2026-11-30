@@ -318,6 +318,7 @@ dependencies = [
  "platform",
  "playhead",
  "proptest",
+ "replay-columnar",
  "scene-marks",
  "scene-style",
  "serde_json",
