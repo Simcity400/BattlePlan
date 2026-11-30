@@ -33,6 +33,9 @@ mod test_fold;
 #[cfg(test)]
 mod resume_tests;
 
+#[cfg(test)]
+mod fold_property;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
     WriterBusy,
