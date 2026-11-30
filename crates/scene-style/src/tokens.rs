@@ -55,8 +55,8 @@ impl Tokens {
             blur: appearance.blurs(Blurs::at(scale)),
             elevation: Elevations::at(theme.mode(), scale),
             glass_saturation: GLASS_SATURATION,
-            motion: MOTIONS,
-            followers: FOLLOWERS,
+            motion: appearance.motions(MOTIONS),
+            followers: appearance.followers(FOLLOWERS),
             appearance,
         }
     }
