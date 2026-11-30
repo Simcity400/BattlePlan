@@ -310,3 +310,14 @@ fn canonically_equal_strings_share_one_cache_entry() {
     let after = text.stats();
     assert_eq!((after.shaped, after.cached), (before.shaped, before.cached + 1), "the decomposed spelling was shaped again");
 }
+
+#[test]
+fn the_bundled_faces_cover_every_symbol_the_widgets_print() {
+    let fonts = crate::fonts::Fonts::new(false);
+    let symbols = ['\u{b7}', '\u{d7}', '\u{2007}', '\u{2013}', '\u{2014}', '\u{2019}', '\u{2026}', '\u{2212}', '\u{2265}'];
+    let missing: Vec<String> = symbols.iter().filter(|&&c| !fonts.faces.iter().any(|f| f.covers(c))).map(|c| format!("U+{:04X}", u32::from(*c))).collect();
+    assert!(missing.is_empty(), "no bundled face holds {missing:?}");
+    let text = TextSystem::bundled_only();
+    let at_least = text.shape("\u{2265}", &style(12.5, 400, false), None);
+    assert!(text.raster(at_least.glyphs[0].id, Ink::Dark).width > 0, "the at-least sign rasterised blank");
+}
