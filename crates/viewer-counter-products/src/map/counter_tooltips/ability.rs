@@ -239,7 +239,7 @@ fn communications(context: &Context<'_>, leader: &UnitLeaderRow) -> Result<Strin
     let features = features
         .first()
         .ok_or("SimulationFeatures singleton is absent")?;
-    if features.dlc_mask & engine_dlc::dlc_feature_state::THUNDER_AT_OUR_GATES == 0 {
+    if features.dlc_mask & engine_dlc_features::dlc_feature_state::THUNDER_AT_OUR_GATES == 0 {
         return Ok(String::new());
     }
     let reference = formation_reference(leader)?;

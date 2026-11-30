@@ -1,4 +1,4 @@
-use eframe::egui;
+use egui;
 use std::collections::BTreeMap;
 
 pub fn warning_list(ui: &mut egui::Ui, warnings: &[String], max_height: f32) {

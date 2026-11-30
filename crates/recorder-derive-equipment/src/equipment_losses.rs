@@ -45,7 +45,7 @@ const NOT_RECORDED: &str = Coverage::DRAIN_NOT_RECORDED;
 const NOT_READ: &str = Coverage::DRAIN_NOT_READ;
 const LOST: &str = Coverage::DRAIN_LOST;
 
-const EQUIPMENT_LOSSES_MASK: u32 = engine_dlc::dlc_feature_state::EQUIPMENT_LOSSES_MASK;
+const EQUIPMENT_LOSSES_MASK: u32 = engine_dlc_features::dlc_feature_state::EQUIPMENT_LOSSES_MASK;
 
 const FREED: usize = 2;
 

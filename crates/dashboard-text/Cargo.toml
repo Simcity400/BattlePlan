@@ -25,6 +25,7 @@ content-reader-military.workspace = true
 content-reader-parser.workspace = true
 content-reader-politics.workspace = true
 content-reader-script.workspace = true
+platform.workspace = true
 replay.workspace = true
 replay-recording.workspace = true
 game-model.workspace = true

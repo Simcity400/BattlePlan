@@ -53,12 +53,7 @@ pub fn prepare_desktop() -> io::Result<()> {
 }
 
 pub fn local_folder() -> io::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| io::Error::other("LOCALAPPDATA is not set"))?,
-    )
-    .join("BattlePlan")
-    .join("artwork"))
+    Ok(platform::cache_dir()?.join("artwork"))
 }
 
 pub fn base() -> &'static str {

@@ -260,7 +260,7 @@ class Crates(unittest.TestCase):
                 "crates/mid/Cargo.toml": '[package]\nname = "mid"\n[dev-dependencies]\nshared-core = { workspace = true }\n',
                 "crates/top/Cargo.toml": '[package]\nname = "top"\n[target."cfg(windows)".dependencies]\nm = { package = "mid", path = "../mid" }\n'
                                          '[dependencies]\ntao = { path = "../../vendor/tao" }\n'
-                                         '[target.\'cfg(all())\'.dev-dependencies]\nshared-core = { workspace = true, features = ["x"] }\n'
+                                         '[target.\'cfg(all(windows))\'.dev-dependencies]\nshared-core = { workspace = true, features = ["x"] }\n'
                                          'test-unify = { path = "../test-unify" }\n',
                 "crates/test-unify/Cargo.toml": '[package]\nname = "test-unify"\n',
                 "crates/gone/Cargo.toml": '[package]\nname = "gone"\n',

@@ -47,7 +47,7 @@ replay-frame.workspace = true
 dashboard-core.workspace = true
 dashboard-effects.workspace = true
 dashboard-text.workspace = true
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+egui.workspace = true
 
 [dev-dependencies]
 content-reader-key-names = { workspace = true, features = ["test-support"] }

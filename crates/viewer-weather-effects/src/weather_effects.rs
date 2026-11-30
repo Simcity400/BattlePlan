@@ -9,7 +9,7 @@ mod fade;
 mod motion;
 mod native;
 mod sort;
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::parser::{self, Item, Value};
 use content_reader_mesh::particles::Catalog;

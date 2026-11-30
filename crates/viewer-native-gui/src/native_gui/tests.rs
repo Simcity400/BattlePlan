@@ -2855,11 +2855,11 @@ fn compiled_gui_past_the_dynamic_offset_limit_is_refused_and_counted() {
     let _serial = serial();
     let instance = shader_pipeline::gpu::instance();
     let adapter = pollster::block_on(
-        instance.request_adapter(&eframe::wgpu::RequestAdapterOptions::default()),
+        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
     )
     .unwrap();
     let mut descriptor = device_descriptor(&adapter);
-    let limit = eframe::wgpu::Limits::default().max_dynamic_uniform_buffers_per_pipeline_layout;
+    let limit = wgpu::Limits::default().max_dynamic_uniform_buffers_per_pipeline_layout;
     descriptor
         .required_limits
         .max_dynamic_uniform_buffers_per_pipeline_layout = limit;
@@ -3191,7 +3191,7 @@ Effect Up { VertexShader = V PixelShader = P }
     assert_eq!(native.vertices.len() / native.stride, 4);
     assert_eq!(
         native.topology,
-        eframe::wgpu::PrimitiveTopology::TriangleStrip
+        wgpu::PrimitiveTopology::TriangleStrip
     );
     let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
     let (pixels, refused, _) = crate::sprites::oracle::render_batch(&device, &queue, &batch);

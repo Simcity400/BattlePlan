@@ -23,7 +23,7 @@ viewer-gpu.workspace = true
 viewer-runtime.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 content-reader-image.workspace = true
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+wgpu.workspace = true
 job-priority.workspace = true
 map-display-data.workspace = true
 replay-data.workspace = true

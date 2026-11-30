@@ -1,6 +1,6 @@
 use super::*;
 use crate::{native_gui as gui, sprites};
-use eframe::wgpu;
+use wgpu;
 use content_reader_image::{Rgba8Image, dds};
 use std::sync::Arc;
 

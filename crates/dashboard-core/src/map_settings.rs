@@ -91,12 +91,7 @@ impl<'de> serde::Deserialize<'de> for Scopes {
 }
 
 fn path() -> io::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| crate::invalid("LOCALAPPDATA is not set"))?,
-    )
-    .join("BattlePlan")
-    .join("map-settings.json"))
+    Ok(platform::data_dir()?.join("map-settings.json"))
 }
 
 impl Store {

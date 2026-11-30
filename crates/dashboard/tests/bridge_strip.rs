@@ -11,7 +11,7 @@ use std::{
 fn the_browser_bridge_answers_finished_strips_without_opening_the_disk_store() {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let local = root.join("local");
-    let captures = local.join("BattlePlan/captures");
+    let captures = local.join(platform::Layout::CURRENT.app_folder()).join("captures");
     fs::create_dir_all(&captures).unwrap();
     let (recorded, load) = source_with_content(vec![source(1, 100, Some(100))], &root.join("game"));
     let options = load.content.unwrap().options;
@@ -19,8 +19,7 @@ fn the_browser_bridge_answers_finished_strips_without_opening_the_disk_store() {
     fs::write(&recording, recorded.replay_ref().bytes()).unwrap();
     drop(recorded);
     let mut bridge = Command::new(env!("CARGO_BIN_EXE_dashboard-bridge"))
-        .env("LOCALAPPDATA", &local)
-        .env("APPDATA", root.join("roaming"))
+        .envs(platform::redirect(&root.join("roaming"), &local))
         .env("BATTLEPLAN_CACHE", root.join("cache"))
         .arg("--game-dir").arg(options.game_dir)
         .arg("--user-dir").arg(options.user_dir)

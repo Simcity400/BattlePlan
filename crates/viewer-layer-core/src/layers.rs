@@ -1,5 +1,5 @@
 use crate::playhead_host::mirror::Mirrors;
-use eframe::wgpu;
+use wgpu;
 use playhead::Step;
 use replay_columnar::state::Kind;
 use replay_data::{Hour, rows::TableId};

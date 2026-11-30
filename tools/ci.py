@@ -43,7 +43,7 @@ EXIT = {"success": 0, "failure": 1, "error": 2}
 UNCHANGED = "no input changed since the base"
 BUILT_FROM = "ci-built-from"
 SETTLED = 946684800
-UNIFIED = "cfg(all())"
+UNIFIED = frozenset({"cfg(all(windows))", 'cfg(all(target_os = "linux"))'})
 UNIFY = "test-unify"
 WEIGHTS = ROOT / "tools" / "ci-weights.json"
 LEG_SLACK = 240
@@ -198,7 +198,7 @@ def crates_from_manifests(root):
     dependency of any kind or target, and those its library itself builds on (normal and build
     dependencies, not dev ones), read from the manifests themselves so that planning needs no Rust
     toolchain; None when the root manifest cannot be read. The dev-dependencies that
-    `tools/check-feature-unification.py` generates under `cfg(all())` are not edges, bar `test-unify`
+    `tools/check-feature-unification.py` generates under its `cfg(all(..))` tables are not edges, bar `test-unify`
     which they alone reach: the rest only set features on crates the member's tests already build
     through its own dependencies."""
     root = Path(root)
@@ -228,7 +228,7 @@ def crates_from_manifests(root):
         for platform, target in data.get("target", {}).items():
             for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
                 table = target.get(kind, {})
-                pinned = (platform, kind) == (UNIFIED, "dev-dependencies")
+                pinned = platform in UNIFIED and kind == "dev-dependencies"
                 sections.append((kind, {name: spec for name, spec in table.items() if name == UNIFY} if pinned else table))
         deps, libraries = set(), set()
         for kind, section in sections:

@@ -33,8 +33,7 @@ fn read_at(file: &File, mut at: u64, mut bytes: &mut [u8]) -> io::Result<()> {
         };
         #[cfg(unix)]
         let count = {
-            use std::os::unix::fs::FileExt;
-            file.read_at(bytes, at)?
+            std::os::unix::fs::FileExt::read_at(file, bytes, at)?
         };
         if count == 0 {
             return Err(io::Error::other("The recording's file ends before its committed length"));

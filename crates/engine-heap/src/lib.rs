@@ -1,8 +1,9 @@
 
 mod pages;
+#[cfg(windows)]
 mod windows_heap;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
 use std::alloc::{GlobalAlloc, Layout};
@@ -10,7 +11,10 @@ use std::ffi::{c_int, c_long, c_void};
 use libmimalloc_sys as _;
 
 pub struct Heap;
+#[cfg(windows)]
 pub struct SegmentHeap;
+#[cfg(not(windows))]
+pub use Heap as SegmentHeap;
 
 // SAFETY: a block goes back the way it came, which its layout alone decides.
 unsafe impl GlobalAlloc for Heap {
@@ -74,6 +78,7 @@ unsafe impl GlobalAlloc for Heap {
 }
 
 // SAFETY: the layout and the process's fixed private heap select the same backend at allocation and free.
+#[cfg(windows)]
 unsafe impl GlobalAlloc for SegmentHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         match windows_heap::for_layout(layout) {
@@ -206,9 +211,13 @@ pub fn committed() -> Option<usize> {
     stats[1] = STATS_VERSION;
     // SAFETY: stats supplies the size and version of the pinned mimalloc stats structure.
     let read = unsafe { mi_stats_get(stats.as_mut_ptr()) };
+    #[cfg(windows)]
+    let private = windows_heap::committed();
+    #[cfg(not(windows))]
+    let private = Some(0);
     read.then_some(stats[COMMITTED] as usize + pages::committed())
-        .zip(windows_heap::committed())
-        .map(|(mimalloc_and_pages, windows)| mimalloc_and_pages + windows)
+        .zip(private)
+        .map(|(mimalloc_and_pages, private)| mimalloc_and_pages + private)
 }
 
 pub fn large_blocks() -> (u64, u64, u64) {

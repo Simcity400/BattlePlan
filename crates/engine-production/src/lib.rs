@@ -1,5 +1,5 @@
 
-use engine_dlc::dlc_feature_state;
+use engine_dlc_features::dlc_feature_state;
 use engine_executable::modifier_keys;
 #[cfg(test)]
 use engine_land_inputs::carmy_attrition;

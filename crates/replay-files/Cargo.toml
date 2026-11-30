@@ -14,13 +14,9 @@ test-support = []
 
 [target.'cfg(windows)'.dependencies]
 engine-allocation = { workspace = true, features = ["zstd"] }
-replay.workspace = true
-replay-columnar.workspace = true
-replay-data.workspace = true
-replay-settings.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
 recorder-derive.workspace = true
 replay = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
@@ -29,6 +25,10 @@ replay-recording.workspace = true
 
 [dependencies]
 engine-allocation.workspace = true
+replay.workspace = true
+replay-columnar.workspace = true
+replay-data.workspace = true
+replay-settings.workspace = true
 
 [lints]
 workspace = true

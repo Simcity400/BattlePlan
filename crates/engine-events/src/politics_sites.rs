@@ -1032,7 +1032,9 @@ mod capture_tests {
     }
 }
 
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 pub struct NativeOperands(engine_native_memory::memory::LiveMemory);
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 impl NativeOperands {
     /// # Safety
     /// As `LiveMemory::new`: the reads are of foreign game memory under the caller's consistency
@@ -1042,6 +1044,7 @@ impl NativeOperands {
         Self(unsafe { engine_native_memory::memory::LiveMemory::new() })
     }
 }
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 impl Memory for NativeOperands {
     #[inline(always)]
     fn copy(&self, address: usize, output: &mut [u8]) -> bool {
@@ -1053,7 +1056,7 @@ impl Memory for NativeOperands {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows, target_env = "msvc", target_arch = "x86_64"))]
 mod operand_guard_tests {
     use super::*;
     #[test]

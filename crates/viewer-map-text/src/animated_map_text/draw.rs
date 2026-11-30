@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_gui::pdxshader::{DepthStencilState, program::Stage};
 use shader_pipeline::{
     gpu,

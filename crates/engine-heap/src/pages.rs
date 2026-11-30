@@ -1,15 +1,16 @@
+#[cfg(windows)]
+#[path = "pages/windows.rs"]
+mod os;
+#[cfg(unix)]
+#[path = "pages/unix.rs"]
+mod os;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE,
-    VirtualAlloc, VirtualFree, VirtualQuery,
-};
 
 pub(crate) const LARGE: usize = 64 << 10;
 const PAGE: usize = 4 << 10;
-const GRANULE: usize = 64 << 10;
 
 static COMMITTED: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,7 +21,7 @@ static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
 pub(crate) fn own(size: usize, align: usize) -> bool {
-    size > LARGE && align <= GRANULE
+    size > LARGE && align <= os::ALIGNMENT
 }
 
 pub(crate) fn rounded(size: usize) -> usize {
@@ -245,8 +246,8 @@ fn reuse(bytes: usize, class: usize, now: Instant) -> Option<(usize, usize)> {
 }
 
 fn release(base: *mut u8, bytes: usize) {
-    // SAFETY: the base of a reservation [`alloc`] made.
-    unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+    // SAFETY: a block [`alloc`] made whose current size is `bytes`, which nobody uses again.
+    unsafe { os::unmap(base, bytes) };
     COMMITTED.fetch_sub(bytes, Relaxed);
 }
 
@@ -267,8 +268,8 @@ unsafe fn alloc_at(size: usize, zeroed: bool, now: Instant) -> *mut u8 {
     if let Some((base, held)) = reused {
         let base = base as *mut u8;
         if held > bytes {
-            // SAFETY: committed pages past the block, in its own reservation.
-            unsafe { VirtualFree(base.add(bytes).cast(), held - bytes, MEM_DECOMMIT) };
+            // SAFETY: a kept block of `held` bytes whose part past `bytes` nobody uses.
+            unsafe { os::trim(base, held, bytes) };
             COMMITTED.fetch_sub(held - bytes, Relaxed);
         }
         if zeroed {
@@ -276,17 +277,11 @@ unsafe fn alloc_at(size: usize, zeroed: bool, now: Instant) -> *mut u8 {
         }
         return base;
     }
-    let reserved = (bytes * 2).next_multiple_of(GRANULE);
-    let base = unsafe { VirtualAlloc(std::ptr::null(), reserved, MEM_RESERVE, PAGE_READWRITE) };
-    if base.is_null() {
-        return std::ptr::null_mut();
+    let base = os::map(bytes);
+    if !base.is_null() {
+        COMMITTED.fetch_add(bytes, Relaxed);
     }
-    if unsafe { VirtualAlloc(base, bytes, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
-        release(base.cast(), 0);
-        return std::ptr::null_mut();
-    }
-    COMMITTED.fetch_add(bytes, Relaxed);
-    base.cast()
+    base
 }
 
 /// # Safety
@@ -326,30 +321,14 @@ pub(crate) unsafe fn resize(pointer: *mut u8, old: usize, new: usize) -> bool {
     let (held, wanted) = (rounded(old), rounded(new));
     if wanted <= held {
         if wanted < held {
-            // SAFETY: committed pages past the shrunk block, in its own reservation.
-            unsafe { VirtualFree(pointer.add(wanted).cast(), held - wanted, MEM_DECOMMIT) };
+            // SAFETY: the live block of `held` bytes, whose part past `wanted` the caller gave up.
+            unsafe { os::trim(pointer, held, wanted) };
             COMMITTED.fetch_sub(held - wanted, Relaxed);
         }
         return true;
     }
-    let tail = unsafe { pointer.add(held) };
-    let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    let read = unsafe {
-        VirtualQuery(
-            tail.cast(),
-            &raw mut region,
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    };
-    if read == 0
-        || region.AllocationBase != pointer.cast()
-        || region.State != MEM_RESERVE
-        || region.RegionSize < wanted - held
-    {
-        return false;
-    }
-    // SAFETY: reserved, uncommitted pages of the block's own reservation.
-    if unsafe { VirtualAlloc(tail.cast(), wanted - held, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
+    // SAFETY: the live block [`alloc`] returned, currently `held` bytes.
+    if !unsafe { os::grow(pointer, held, wanted) } {
         return false;
     }
     COMMITTED.fetch_add(wanted - held, Relaxed);
@@ -378,11 +357,15 @@ fn release_expired_at(now: Instant) {
 }
 
 #[cfg(test)]
+pub(crate) static EXCLUSIVE: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_class_holds_one_octave_and_every_higher_class_fits_a_lower_request() {
+        let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(class_of(rounded(LARGE + 1)), 0);
         assert_eq!(class_of(2 * LARGE), 1);
         assert_eq!(class_of(2 * LARGE - PAGE), 0);
@@ -400,7 +383,8 @@ mod tests {
     #[test]
     fn large_blocks_are_their_own_pages_reused_by_size_and_given_back() {
         use std::collections::BTreeSet;
-        use std::sync::Mutex;
+        let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        release_expired_at(Instant::now() + DELAY);
         let started = Instant::now();
         let before = committed();
         let size = 500 * LARGE + PAGE;

@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use eframe::wgpu;
+use wgpu;
 use shader_pipeline::gpu;
 
 use super::{Assets, Style, draw};

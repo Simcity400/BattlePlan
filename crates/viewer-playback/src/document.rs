@@ -1454,8 +1454,8 @@ pub fn same_quads(a: &[Quad], b: &[Quad]) -> bool {
 
 pub fn select_movement(
     scene: &mut viewer_world::scene::Scene,
-    device: &eframe::wgpu::Device,
-    queue: &eframe::wgpu::Queue,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
     content: &Content,
     frame: &DecodedFrame,
     ours: u32,

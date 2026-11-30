@@ -141,6 +141,27 @@ impl ResolvedContent {
 
 const CHANGED_LAYER: &str = "changed since the recording (content hash mismatch)";
 
+pub const WINDOWS_EXECUTABLE: &str = "hoi4.exe";
+pub const NATIVE_EXECUTABLE: &str = "hoi4";
+pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GameExecutable {
+    Windows(PathBuf),
+    Native(PathBuf),
+}
+
+impl GameExecutable {
+    pub fn find(game_dir: &Path) -> Option<Self> {
+        let windows = game_dir.join(WINDOWS_EXECUTABLE);
+        if windows.is_file() {
+            return Some(Self::Windows(windows));
+        }
+        let native = game_dir.join(NATIVE_EXECUTABLE);
+        native.is_file().then_some(Self::Native(native))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedLayer {
     pub kind: &'static str,
@@ -876,6 +897,7 @@ pub struct GatheredContent {
     pub expected_mounts: Vec<String>,
     pub mod_descriptors: Vec<String>,
     pub changed: Vec<ChangedLayer>,
+    pub notes: Vec<String>,
 }
 
 impl GatheredContent {
@@ -1129,7 +1151,10 @@ fn required(document: &Document, key: &[u8]) -> io::Result<String> {
         .ok_or_else(|| crate::content_error(format!("descriptor lacks {}", String::from_utf8_lossy(key))))
 }
 
-fn source_path(base: &Path, value: &str, absolute_allowed: bool) -> io::Result<PathBuf> {
+fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Option<&Path>) -> io::Result<PathBuf> {
+    if absolute_allowed && !cfg!(windows) && windows_absolute(value) {
+        return same_mod_here(value, base, workshop);
+    }
     let path = Path::new(value);
     if path.is_absolute() {
         if !absolute_allowed {
@@ -1141,11 +1166,47 @@ fn source_path(base: &Path, value: &str, absolute_allowed: bool) -> io::Result<P
     fs::canonicalize(base.join(relative))
 }
 
+fn windows_absolute(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\');
+    drive || value.starts_with("\\\\") || value.starts_with("//")
+}
+
+fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>) -> io::Result<PathBuf> {
+    let parts: Vec<&str> = value.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect();
+    let same = |part: &str, name: &str| part.eq_ignore_ascii_case(name);
+    let under = |folder: PathBuf, rest: &[&str]| {
+        (!rest.contains(&"..")).then(|| rest.iter().fold(folder, |path, part| path.join(part)))
+    };
+    let in_workshop = parts
+        .windows(4)
+        .rposition(|window| same(window[0], "workshop") && same(window[1], "content"))
+        .and_then(|at| {
+            let root = workshop?;
+            let app = root.file_name()?.to_str()?;
+            same(parts[at + 2], app).then(|| under(root.join(parts[at + 3]), &parts[at + 4..])).flatten()
+        });
+    let in_mods = || {
+        let at = parts.iter().rposition(|part| same(part, "mod"))?;
+        let name = parts.get(at + 1)?;
+        under(user_dir.join("mod").join(name), &parts[at + 2..])
+    };
+    in_workshop
+        .or_else(in_mods)
+        .and_then(|path| fs::canonicalize(path).ok())
+        .ok_or_else(|| {
+            invalid(format!(
+                "its descriptor names the Windows path {value}, and no mod of the same id is installed in this system's mod or Workshop folder"
+            ))
+        })
+}
+
 fn descriptor_layer(
     id: String,
     path: PathBuf,
     base: &Path,
     is_mod: bool,
+    workshop: Option<&Path>,
     coverage: CoveragePolicy,
 ) -> io::Result<(ResolvedLayer, Document)> {
     let descriptor_bytes = generation::metadata(&path)?;
@@ -1158,8 +1219,9 @@ fn descriptor_layer(
             base,
             folder.trim_end_matches(['/', '\\']),
             is_mod,
+            workshop,
         )?),
-        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod)?),
+        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod, workshop)?),
         _ => {
             return Err(invalid(format!(
                 "{} must declare exactly one of path or archive",
@@ -5340,7 +5402,7 @@ pub fn resolve_cancellable(
         layers: content.layers,
         stats: content.stats,
         changed: content.changed,
-        notes: Vec::new(),
+        notes: content.notes,
     })
 }
 
@@ -5609,7 +5671,7 @@ fn installed_source(
         }
         LayerRole::Dlc => {
             let path = one(descriptors.dlc.get(&layer.id))?;
-            descriptor_layer(layer.id.clone(), path, game_dir, false, coverage)
+            descriptor_layer(layer.id.clone(), path, game_dir, false, None, coverage)
         }
         LayerRole::Mod => return descriptors.find_mod(&layer.id),
         LayerRole::UserDirectory | LayerRole::Visual => {
@@ -5635,6 +5697,7 @@ fn gather_selected(
         .unwrap_or_default();
     let started = Instant::now();
     let game_dir = fs::canonicalize(&options.game_dir)?;
+    let workshop = visual::workshop_root(&game_dir);
     let user_dir = fs::canonicalize(&options.user_dir)?;
     let (launcher, language) = if let Some(identity) = recorded {
         (
@@ -5663,16 +5726,22 @@ fn gather_selected(
     let result = (|| {
         let mut stats = HashStats::default();
         let mut changed = Vec::new();
+        let mut notes = Vec::new();
         if let Some(identity) = recorded {
-            let executable = game_dir.join("hoi4.exe");
-            fs::metadata(&executable).map_err(|error| named_error("Game", "hoi4.exe", error))?;
-            check_hash(
-                &mut changed,
-                "Game",
-                "hoi4.exe",
-                cache.file(&executable, &mut stats)?,
-                identity.exe_hash,
-            );
+            match GameExecutable::find(&game_dir) {
+                Some(GameExecutable::Windows(executable)) => check_hash(
+                    &mut changed,
+                    "Game",
+                    WINDOWS_EXECUTABLE,
+                    cache.file(&executable, &mut stats)?,
+                    identity.exe_hash,
+                ),
+                Some(GameExecutable::Native(_)) => notes.push(NATIVE_EXECUTABLE_UNPROVEN.to_owned()),
+                None => {
+                    let missing = fs::metadata(game_dir.join(WINDOWS_EXECUTABLE)).err().unwrap_or_else(|| io::ErrorKind::NotFound.into());
+                    return Err(named_error("Game", WINDOWS_EXECUTABLE, missing));
+                }
+            }
         }
         let mut vanilla = ResolvedLayer {
             content_digest: [0; 32],
@@ -5792,7 +5861,7 @@ fn gather_selected(
                 .ok_or_else(|| invalid("DLC descriptor lacks a folder id"))?
                 .to_owned();
             let (mut layer, document) =
-                descriptor_layer(id.clone(), path, &game_dir, false, coverage)
+                descriptor_layer(id.clone(), path, &game_dir, false, None, coverage)
                     .map_err(|error| named_error("DLC", &id, error))?;
             has_dependencies |= document
                 .get(b"dependencies")
@@ -5864,7 +5933,7 @@ fn gather_selected(
                 .map(|identity| identity.mods[index].id.as_str())
                 .unwrap_or(&descriptor);
             let (layer, document) =
-                descriptor_layer(String::new(), path, &user_dir, true, coverage)
+                descriptor_layer(String::new(), path, &user_dir, true, workshop.as_deref(), coverage)
                     .map_err(|error| named_error("Mod", requested_id, error))?;
             selected.push((descriptor, layer, document));
         }
@@ -5968,6 +6037,7 @@ fn gather_selected(
             expected_mounts,
             mod_descriptors,
             changed,
+            notes,
         })
     })();
     let unsaved = if cache.dirty {

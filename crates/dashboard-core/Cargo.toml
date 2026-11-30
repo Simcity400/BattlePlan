@@ -17,6 +17,7 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-script = { workspace = true, optional = true, features = ["test-support"] }
+platform.workspace = true
 synthetic-game = { workspace = true, optional = true }
 replay-capture-spool = { workspace = true, optional = true }
 replay.workspace = true

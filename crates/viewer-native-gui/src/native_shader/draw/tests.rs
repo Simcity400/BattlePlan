@@ -116,7 +116,7 @@ fn a_recordless_animated_technique_draws_the_plain_sprite() {
 #[test]
 fn each_draw_submits_its_native_records_and_topology() {
     content_reader_script::test_game::enter();
-    use eframe::wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
+    use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
     let sheets = Sheets(sprites::SpriteSheet {
         name: "fixture".into(),
         texture: 7,

@@ -1,6 +1,6 @@
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use super::{arrow_shader::Arrow, order_pass::NativeInputs};
-use eframe::wgpu;
+use wgpu;
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, io, sync::Arc};
