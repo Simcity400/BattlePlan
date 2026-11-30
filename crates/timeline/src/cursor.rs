@@ -300,33 +300,30 @@ impl<C: Codec> Cursor<C> {
         self.timeline.refresh()?;
         let view = self.timeline.view();
         let mut checked = 0;
-        let mut fine_ends = Vec::new();
-        for pass in [Pass::Fine, Pass::Coarse] {
-            let mut state = self.codec.decode_full(&view.initial()?)?;
-            let days = view.baked_days(pass);
-            for day in 0..days {
-                if let Some(record) = view.day_record(pass, day)? {
-                    for entry in record.entries().filter(|entry| entry.is(READING) || entry.is(DAY)) {
-                        self.codec.apply_delta(&mut state, &view.payload(entry.payload)?)?;
-                    }
-                    if let Some(key) = record.find(KEY) {
-                        if self.codec.decode_full(&view.payload(key.payload)?)? != state {
-                            return Err(Error::WrongDelta { hour: view.header.span.day_end(day) });
-                        }
-                        checked += 1;
-                    }
+        let passes = [Pass::Fine, Pass::Coarse];
+        let days = passes.map(|pass| view.baked_days(pass));
+        let mut states = [self.codec.decode_full(&view.initial()?)?, self.codec.decode_full(&view.initial()?)?];
+        for day in 0..days[0].max(days[1]) {
+            for (at, pass) in passes.into_iter().enumerate() {
+                let Some(record) = (day < days[at]).then(|| view.day_record(pass, day)).transpose()?.flatten() else { continue };
+                for entry in record.entries().filter(|entry| entry.is(READING) || entry.is(DAY)) {
+                    self.codec.apply_delta(&mut states[at], &view.payload(entry.payload)?)?;
                 }
-                match pass {
-                    Pass::Fine => fine_ends.push(state.clone()),
-                    Pass::Coarse if fine_ends.get(day as usize).is_some_and(|fine| *fine != state) => return Err(Error::WrongDelta { hour: view.header.span.day_end(day) }),
-                    Pass::Coarse => {}
+                if let Some(key) = record.find(KEY) {
+                    if self.codec.decode_full(&view.payload(key.payload)?)? != states[at] {
+                        return Err(Error::WrongDelta { hour: view.header.span.day_end(day) });
+                    }
+                    checked += 1;
                 }
             }
-            let open = pass == Pass::Fine && view.header.span.day_of(view.commit.fine_frontier) == days;
-            if let Some(record) = if open { view.fine_record(days)? } else { None } {
-                for entry in record.entries().filter(|entry| entry.is(READING)) {
-                    self.codec.apply_delta(&mut state, &view.payload(entry.payload)?)?;
-                }
+            if day < days[0] && day < days[1] && states[0] != states[1] {
+                return Err(Error::WrongDelta { hour: view.header.span.day_end(day) });
+            }
+        }
+        let open = view.header.span.day_of(view.commit.fine_frontier) == days[0];
+        if let Some(record) = if open { view.fine_record(days[0])? } else { None } {
+            for entry in record.entries().filter(|entry| entry.is(READING)) {
+                self.codec.apply_delta(&mut states[0], &view.payload(entry.payload)?)?;
             }
         }
         Ok(checked)
