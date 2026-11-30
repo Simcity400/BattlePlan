@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::catalogue::FACTORY_GROUPS;
@@ -17,24 +17,31 @@ use widget_core::{Body, Ctx, Direction, Family, Fixed, Format, Panel, Reason, Te
 use widget_table::{TableBuilder, TableFamily, TableModel};
 
 use crate::cadence::{Clock, on_grid, stride};
-use crate::core::{Delivery, Found, Progress, Request};
+use crate::core::{Damage, Delivery, Found, Progress, Request};
 use crate::hosted::{BuiltProgram, model};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
 const FIRST: i32 = 1_000;
-const LAST: i32 = 1_599;
+const LAST: i32 = 2_499;
+const UNIT: i32 = 168;
 const LATE: u64 = 3;
+const QUIET: usize = 6;
+const JUDGED: u64 = 8;
 const SPEEDS: [f64; 7] = [0.0, 15.0, 30.0, 60.0, 240.0, 720.0, 1_440.0];
 const FAILURE: &str = "the store could not read this hour";
 const WIDGETS: usize = 3;
-const SOURCE: [usize; WIDGETS] = [0, 0, 1];
-const SOURCES: usize = 2;
+const TABLE_WIDGET: usize = 2;
 const DT: f32 = 1.0 / 60.0;
 const RECT: Rect = Rect::new(0.0, 0.0, 480.0, 300.0);
 
-fn unit() -> Span {
-    Span::new(FIRST, LAST).unwrap()
+fn unit_of(hour: i32) -> Span {
+    let first = FIRST + (hour - FIRST).div_euclid(UNIT) * UNIT;
+    Span::new(first, (first + UNIT - 1).min(LAST)).unwrap()
+}
+
+fn within(unit: Span, hour: i32) -> bool {
+    (unit.first()..=unit.last()).contains(&hour)
 }
 
 fn refused(hour: i32) -> bool {
@@ -100,12 +107,12 @@ impl Drawn {
     }
 
     fn code(self) -> Fixed {
-        Fixed::from((i64::try_from(self.generation).unwrap() * 1_000 + i64::from(self.shows - FIRST)) * 10 + i64::from(self.grade))
+        Fixed::from((i64::try_from(self.generation).unwrap() * 10_000 + i64::from(self.shows - FIRST)) * 10 + i64::from(self.grade))
     }
 
     fn decode(value: Fixed) -> Option<Drawn> {
         let units = i64::try_from(value.units()).ok()?;
-        Some(Drawn { generation: u64::try_from(units / 10_000).ok()?, shows: FIRST + i32::try_from(units / 10 % 1_000).ok()?, grade: u8::try_from(units % 10).ok()? })
+        Some(Drawn { generation: u64::try_from(units / 100_000).ok()?, shows: FIRST + i32::try_from(units / 10 % 10_000).ok()?, grade: u8::try_from(units % 10).ok()? })
     }
 }
 
@@ -125,9 +132,14 @@ impl Frontiers {
 struct World {
     now: Frontiers,
     states: HashMap<(u64, i32, u8), Arc<State>>,
+    damaged: Vec<Span>,
 }
 
 impl World {
+    fn new(now: Frontiers) -> Self {
+        World { now, states: HashMap::new(), damaged: Vec::new() }
+    }
+
     fn state(&mut self, generation: u64, shows: i32, quality: Quality) -> Arc<State> {
         let drawn = Drawn { generation, shows, grade: grade(quality) };
         Arc::clone(self.states.entry((generation, shows, drawn.grade)).or_insert_with(|| {
@@ -147,8 +159,16 @@ impl World {
     }
 
     fn answer(&mut self, at: Frontiers, hour: i32, generation: u64) -> Found {
+        let damaged = self.damaged.clone();
+        self.answer_with(at, &damaged, hour, generation)
+    }
+
+    fn answer_with(&mut self, at: Frontiers, damaged: &[Span], hour: i32, generation: u64) -> Found {
         if !recorded(hour) {
             return Found::Outside;
+        }
+        if let Some(unit) = damaged.iter().find(|u| within(**u, hour)) {
+            return Found::Damaged(*unit);
         }
         if hour <= at.fine {
             return Found::Reading { shows: hour, quality: Quality::Exact, state: self.state(generation, hour, Quality::Exact) };
@@ -186,6 +206,7 @@ enum How {
 #[derive(Clone, Debug)]
 enum Op {
     Play { advance: f64, speed: usize, playing: bool },
+    Rate { thirty: bool },
     Seek { to: i32, playing: bool },
     Bake { fine: i32, coarse: i32, report: bool },
     Report,
@@ -194,14 +215,19 @@ enum Op {
     Damage { pick: usize },
     DeliverAll,
     Retry,
+    Repair,
     Place { pick: usize },
     Hide { pick: usize },
     Show { pick: usize },
+    Remove,
+    Restore,
+    Reopt,
 }
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (0.0f64..30.0, 0..SPEEDS.len(), any::<bool>()).prop_map(|(advance, speed, playing)| Op::Play { advance, speed, playing }),
+        1 => any::<bool>().prop_map(|thirty| Op::Rate { thirty }),
         1 => (FIRST - 40..LAST + 40, any::<bool>()).prop_map(|(to, playing)| Op::Seek { to, playing }),
         1 => (0..60i32, 0..90i32, any::<bool>()).prop_map(|(fine, coarse, report)| Op::Bake { fine, coarse, report }),
         1 => Just(Op::Report),
@@ -210,9 +236,13 @@ fn op() -> impl Strategy<Value = Op> {
         1 => any::<usize>().prop_map(|pick| Op::Damage { pick }),
         1 => Just(Op::DeliverAll),
         1 => Just(Op::Retry),
+        1 => Just(Op::Repair),
         1 => any::<usize>().prop_map(|pick| Op::Place { pick }),
         1 => any::<usize>().prop_map(|pick| Op::Hide { pick }),
         1 => any::<usize>().prop_map(|pick| Op::Show { pick }),
+        1 => Just(Op::Remove),
+        1 => Just(Op::Restore),
+        1 => Just(Op::Reopt),
     ]
 }
 
@@ -284,6 +314,7 @@ fn expected(clock: &Clock) -> Expected {
     Expected { hour, grid, slot, stride, playing, generation, next: None, fraction: 0.0, interval }
 }
 
+#[derive(Debug, PartialEq)]
 struct Shown {
     body: Body,
     chip: Option<TimeChip>,
@@ -293,27 +324,42 @@ struct Shown {
     fraction: f32,
 }
 
+#[derive(Clone, Debug)]
+struct Pending {
+    tag: u64,
+    request: Request,
+    then: Frontiers,
+    damaged: Vec<Span>,
+}
+
 struct Run {
     page: Page,
     kit: Kit,
     fades: bool,
+    floor: u64,
     views: Vec<(&'static View, Options)>,
+    present: [bool; WIDGETS],
     world: World,
     clock: Clock,
-    pending: Vec<(Request, Frontiers)>,
+    pending: Vec<Pending>,
+    tags: u64,
+    live: HashMap<u64, (Request, u64)>,
     coverage: Progress,
     revision: u64,
-    outstanding: HashMap<(usize, i32, u64), u64>,
     told: HashMap<(usize, i32, u64), Told>,
     delivered: Vec<(usize, Drawn)>,
     best: [Option<(u64, (i32, u8))>; WIDGETS],
     newest: [Option<u64>; WIDGETS],
-    reported: std::collections::HashSet<(usize, u64)>,
-    owed: Vec<usize>,
-    motion: Option<(f64, bool)>,
+    reports: Vec<Damage>,
+    owed: Vec<(Instance, Span)>,
+    motion: Option<(f64, bool, f64)>,
     hidden: [bool; WIDGETS],
     blind: [Vec<Drawn>; WIDGETS],
-    due: std::collections::HashSet<(usize, Drawn)>,
+    due: HashSet<(usize, Drawn)>,
+}
+
+fn placements(views: &[(&'static View, Options)], present: &[bool; WIDGETS]) -> Vec<Placement> {
+    views.iter().zip(0..).filter(|(_, key)| present[usize::try_from(*key).unwrap()]).map(|((view, options), key)| Placement { key, view, options: options.clone(), rect: RECT }).collect()
 }
 
 impl Run {
@@ -321,69 +367,103 @@ impl Run {
         let race = views::find("factories", "race").unwrap();
         let country = views::find("factories", "country").unwrap();
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap())];
-        let placements = views.iter().zip(0..).map(|((view, options), key)| Placement { key, view, options: options.clone(), rect: RECT }).collect();
-        let mut page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
+        let present = [true; WIDGETS];
+        let mut page = Page::new(placements(&views, &present), Span::new(FIRST, LAST).unwrap()).unwrap();
         page.set_late(case.floor);
         let clock = Clock { position: f64::from(case.start), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
-        let world = World { now: Frontiers { fine: case.fine, coarse: case.coarse.max(case.fine) }, states: HashMap::new() };
         Run {
             page,
             kit: Kit::new(),
             fades: case.fades,
+            floor: case.floor,
             views,
-            world,
+            present,
+            world: World::new(Frontiers { fine: case.fine, coarse: case.coarse.max(case.fine) }),
             clock,
             pending: Vec::new(),
+            tags: 0,
+            live: HashMap::new(),
             coverage: Progress::default(),
             revision: 0,
-            outstanding: HashMap::new(),
             told: HashMap::new(),
             delivered: Vec::new(),
             best: [None; WIDGETS],
             newest: [None; WIDGETS],
-            reported: std::collections::HashSet::new(),
+            reports: Vec::new(),
             owed: Vec::new(),
             motion: None,
             hidden: [false; WIDGETS],
             blind: std::array::from_fn(|_| Vec::new()),
-            due: std::collections::HashSet::new(),
+            due: HashSet::new(),
         }
+    }
+
+    fn index(&self, widget: usize) -> usize {
+        (0..widget).filter(|&w| self.present[w]).count()
+    }
+
+    fn source_of(&self, widget: usize) -> usize {
+        self.page.hosted(self.index(widget)).source()
+    }
+
+    fn shown_widgets(&self) -> Vec<usize> {
+        (0..WIDGETS).filter(|&w| self.present[w] && !self.hidden[w]).collect()
+    }
+
+    fn sources(&self) -> Vec<usize> {
+        self.page.sources().map(|(s, _)| s).collect()
+    }
+
+    fn known_damaged(&self, source: usize, hour: i32) -> Option<Span> {
+        let instance = self.page.engine().instance(source);
+        self.reports.iter().map(|d| (&d.instance, d.chunk)).chain(self.owed.iter().map(|(i, c)| (i, *c))).find(|(i, c)| *i == instance && within(*c, hour)).map(|(_, c)| c)
     }
 
     fn told(&self, source: usize, hour: i32) -> Option<&Told> {
         self.told.get(&(source, hour, self.clock.generation)).filter(|t| !t.retried)
     }
 
+    fn outstanding(&self, source: usize) -> impl Iterator<Item = i32> + '_ {
+        let g = self.clock.generation;
+        self.live.values().filter(move |(r, _)| r.source == source && r.generation == g).map(|(r, _)| r.hour)
+    }
+
     fn at(&self, source: usize, at: &Expected) -> i32 {
         let g = self.clock.generation;
         let within = |h: &i32| (at.slot..=at.hour).contains(h);
         let answered = self.told.iter().filter(|((s, _, generation), t)| *s == source && *generation == g && t.kept).map(|((_, h, _), _)| *h).filter(within).max();
-        answered.or_else(|| self.outstanding.keys().filter(|(s, _, generation)| *s == source && *generation == g).map(|(_, h, _)| *h).filter(within).max()).unwrap_or(at.hour)
+        answered.or_else(|| self.outstanding(source).filter(within).max()).unwrap_or(at.hour)
     }
 
     fn delivered(&self, source: usize) -> impl Iterator<Item = &Drawn> {
         self.delivered.iter().filter(move |(s, _)| *s == source).map(|(_, d)| d)
     }
 
+    fn forget_source(&mut self, source: usize) {
+        self.live.retain(|_, (r, _)| r.source != source);
+        self.told.retain(|(s, _, _), _| *s != source);
+        self.delivered.retain(|(s, _)| *s != source);
+        self.due.retain(|(s, _)| *s != source);
+    }
+
     fn asked(&mut self) -> Result<Vec<Request>, String> {
         let frame = self.page.frame(&self.clock);
-        for damage in &frame.damaged {
-            let Some(at) = self.owed.iter().position(|&s| s == damage.source) else { return Err(format!("the damage of {} for {:?} is reported again, or was never found", damage.instance, damage.chunk)) };
+        for damage in frame.damaged {
+            let Some(at) = self.owed.iter().position(|(i, c)| *i == damage.instance && *c == damage.chunk) else {
+                return Err(format!("the damage of {} for {:?} is reported again without a repair, or was never found", damage.instance, damage.chunk));
+            };
             self.owed.remove(at);
-            if damage.chunk != unit() || *self.page.engine().instance(damage.source) != damage.instance {
-                return Err(format!("the damage of {} for {:?} names another unit", damage.instance, damage.chunk));
-            }
+            self.reports.push(damage);
         }
-        if !self.owed.is_empty() {
-            return Err(format!("damage found by sources {:?} is not reported in the next frame", self.owed));
+        if let Some((instance, chunk)) = self.owed.first() {
+            return Err(format!("damage of {instance} for {chunk:?} found by a reply the engine took is not reported in the next frame"));
         }
         let requests = frame.requests;
         let at = expected(&self.clock);
-        let motion = (self.clock.speed, self.clock.playing);
+        let motion = (self.clock.speed, self.clock.playing, self.clock.frame_rate);
         let changed = self.motion.replace(motion).is_some_and(|m| m != motion);
         let (kept, g) = (at.slot.min(LAST), self.clock.generation);
         let ahead = |hour: i32| changed && hour > at.hour;
-        self.outstanding.retain(|(_, hour, generation), _| *generation != g || *hour >= kept && !ahead(*hour));
         self.told.retain(|(_, hour, generation), _| *generation != g || !ahead(*hour));
         self.delivered.retain(|(_, d)| d.generation != g || !ahead(d.shows));
         for ((_, hour, _), t) in &mut self.told {
@@ -392,6 +472,19 @@ impl Run {
         invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
         self.come_due();
         Ok(requests)
+    }
+
+    fn ask(&mut self, requests: Vec<Request>) -> Vec<u64> {
+        let snapshot = self.world.now;
+        requests
+            .into_iter()
+            .map(|request| {
+                self.tags += 1;
+                self.live.insert(self.tags, (request, self.revision));
+                self.pending.push(Pending { tag: self.tags, request, then: snapshot, damaged: self.world.damaged.clone() });
+                self.tags
+            })
+            .collect()
     }
 
     fn bars(&self, widget: usize, state: &State, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, String> {
@@ -404,15 +497,7 @@ impl Run {
     }
 
     fn shown(&self, widget: usize) -> Shown {
-        let hosted = self.page.hosted(widget);
-        let (hour, value) = if let Some(panel) = self.page.panel_of::<Bars>(widget) {
-            let model = panel.model();
-            (model.map(|m| m.hour), model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured)))
-        } else {
-            let model = self.page.panel_of::<TableFamily>(widget).expect("a table widget").model();
-            (model.map(|m| m.hour()), model.and_then(|m| m.column("value").filter(|_| !m.is_empty()).and_then(|c| m.rows().cell(0, c).value()).and_then(Value::measured)))
-        };
-        Shown { body: hosted.body().clone(), chip: hosted.frame().time, hour, drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
+        shown_on(&self.page, self.index(widget))
     }
 
     fn report(&mut self) {
@@ -426,24 +511,23 @@ impl Run {
 
     fn frame(&mut self) -> Result<(), String> {
         let requests = self.asked()?;
-        let snapshot = self.world.now;
-        self.pending.extend(requests.into_iter().map(|r| (r, snapshot)));
+        self.ask(requests);
         self.check()
     }
 
     fn deliver(&mut self, at: usize, how: How) -> Result<(), String> {
-        self.hand(at, how);
+        self.hand(at, how)?;
         self.check()
     }
 
     fn show(&mut self, widget: usize, shown: bool) -> Result<(), String> {
-        if self.hidden[widget] == !shown {
+        if !self.present[widget] || self.hidden[widget] == !shown {
             return Ok(());
         }
-        self.page.show(widget, shown);
+        self.page.show(self.index(widget), shown);
         self.hidden[widget] = !shown;
         if shown {
-            let (source, g, clock) = (SOURCE[widget], self.clock.generation, expected(&self.clock).hour);
+            let (source, g, clock) = (self.source_of(widget), self.clock.generation, expected(&self.clock).hour);
             let best = self.delivered(source).filter(|d| d.generation == g && d.shows <= clock).max_by_key(|d| d.rank()).copied();
             if let Some(best) = best.filter(|b| drawable(widget, b.shows)) {
                 self.blind[widget].retain(|d| *d != best);
@@ -452,74 +536,137 @@ impl Run {
         self.check()
     }
 
+    fn arrange(&mut self) -> Result<(), String> {
+        let before: Vec<usize> = self.sources();
+        self.page.arrange(placements(&self.views, &self.present)).map_err(|e| e.to_string())?;
+        let after = self.sources();
+        for source in before.into_iter().filter(|s| !after.contains(s)) {
+            self.forget_source(source);
+        }
+        Ok(())
+    }
+
+    fn fresh_widget(&mut self, widget: usize) {
+        self.best[widget] = None;
+        self.newest[widget] = None;
+        self.blind[widget].clear();
+    }
+
     fn come_due(&mut self) {
         let clock = expected(&self.clock).hour;
         let g = self.clock.generation;
         let now: Vec<(usize, Drawn)> = self.delivered.iter().filter(|(s, d)| d.generation == g && d.shows <= clock && !self.due.contains(&(*s, *d))).copied().collect();
         for (source, d) in now {
             self.due.insert((source, d));
-            for widget in (0..WIDGETS).filter(|&w| SOURCE[w] == source && self.hidden[w]) {
+            let blind: Vec<usize> = (0..WIDGETS).filter(|&w| self.present[w] && self.hidden[w] && self.source_of(w) == source).collect();
+            for widget in blind {
                 self.blind[widget].push(d);
             }
         }
     }
 
-    fn hand_request(&mut self, request: Request) {
-        if let Some(at) = self.pending.iter().position(|(r, _)| *r == request) {
-            self.hand(at, How::Now);
+    fn hand_tag(&mut self, tag: u64) -> Result<(), String> {
+        match self.pending.iter().position(|p| p.tag == tag) {
+            Some(at) => self.hand(at, How::Now),
+            None => Ok(()),
         }
     }
 
-    fn hand(&mut self, at: usize, how: How) {
-        let (request, then) = self.pending.remove(at);
+    fn hand(&mut self, at: usize, how: How) -> Result<(), String> {
+        let Pending { tag, request, then, damaged } = self.pending.remove(at);
         let found = match how {
             How::Now => self.world.answer(self.world.now, request.hour, request.generation),
-            How::Then => self.world.answer(then, request.hour, request.generation),
+            How::Then => self.world.answer_with(then, &damaged, request.hour, request.generation),
             How::Fail => Found::Failed(FAILURE.into()),
-            How::Damage => Found::Damaged(unit()),
+            How::Damage => {
+                let unit = unit_of(request.hour);
+                if recorded(request.hour) && !self.world.damaged.contains(&unit) {
+                    self.world.damaged.push(unit);
+                }
+                self.world.answer(self.world.now, request.hour, request.generation)
+            }
         };
-        let key = (request.source, request.hour, request.generation);
-        if request.generation == self.clock.generation
-            && let Some(issued) = self.outstanding.remove(&key)
-        {
-            if let Found::Reading { shows, quality, state } = &found
-                && state.missing.is_none()
-            {
-                self.delivered.push((request.source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
+        let live = self.live.remove(&tag).filter(|(r, _)| r.generation == self.clock.generation);
+        let taken = self.page.deliver(Delivery { request, found: found.clone() });
+        match (taken, live) {
+            (true, None) => return Err(format!("a reply to {request:?} was taken although the asking it answers was abandoned, superseded, retried, repaired or released")),
+            (true, Some((_, issued))) => {
+                let source = request.source;
+                if let Found::Reading { shows, quality, state } = &found
+                    && state.missing.is_none()
+                {
+                    self.delivered.push((source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
+                }
+                if let Found::Damaged(chunk) = &found {
+                    let instance = self.page.engine().instance(source).clone();
+                    let known = self.reports.iter().any(|d| d.instance == instance && d.chunk == *chunk) || self.owed.contains(&(instance.clone(), *chunk));
+                    if !known {
+                        self.owed.push((instance, *chunk));
+                    }
+                }
+                self.told.insert((source, request.hour, request.generation), Told { found, issued, retried: false, kept: true });
             }
-            if matches!(found, Found::Damaged(_)) && self.reported.insert((request.source, request.generation)) {
-                self.owed.push(request.source);
-            }
-            self.told.insert(key, Told { found: found.clone(), issued, retried: false, kept: true });
+            (false, _) => {}
         }
-        self.page.deliver(Delivery { request, found });
         self.come_due();
+        Ok(())
     }
 
     fn retry(&mut self) -> Result<(), String> {
-        let Some(widget) = (0..WIDGETS).rev().find(|&w| !self.hidden[w] && matches!(self.page.hosted(w).body(), Body::Failed { .. })) else { return Ok(()) };
-        if !self.page.retry(widget) {
+        let Some(widget) = self.shown_widgets().into_iter().rev().find(|&w| matches!(self.page.hosted(self.index(w)).body(), Body::Failed { .. })) else { return Ok(()) };
+        let source = self.source_of(widget);
+        let damaged = self.known_damaged(source, self.at(source, &expected(&self.clock))).is_some();
+        let retried = self.page.retry(self.index(widget));
+        if damaged {
+            if retried {
+                return Err("a retry cleared a failure of a damaged unit the host has not repaired".into());
+            }
+            return self.check();
+        }
+        if !retried {
             return Err("the retry the failure advertises does nothing".into());
         }
-        let (source, g) = (SOURCE[widget], self.clock.generation);
-        let key = (source, self.at(source, &expected(&self.clock)), g);
-        self.told.get(&key).ok_or("a retry for an hour never answered")?;
+        let g = self.clock.generation;
         for ((s, _, generation), t) in &mut self.told {
-            if *s == source && *generation == g && matches!(t.found, Found::Failed(_) | Found::Damaged(_)) {
+            if *s == source && *generation == g && matches!(t.found, Found::Failed(_)) {
                 t.retried = true;
+            }
+        }
+        self.live.retain(|_, (r, _)| r.source != source);
+        self.check()
+    }
+
+    fn repair(&mut self, everything: bool) -> Result<(), String> {
+        if everything {
+            self.world.damaged.clear();
+        }
+        for damage in std::mem::take(&mut self.reports) {
+            self.world.damaged.retain(|u| *u != damage.chunk);
+            if let Some(index) = (0..self.page.len()).find(|&i| self.page.hosted(i).source() == damage.source) {
+                self.page.retry(index);
+            }
+            let sources: Vec<usize> = self.sources().into_iter().filter(|&s| *self.page.engine().instance(s) == damage.instance).collect();
+            for source in sources {
+                self.live.retain(|_, (r, _)| r.source != source);
+                for ((s, hour, _), t) in &mut self.told {
+                    if *s == source && within(damage.chunk, *hour) && matches!(t.found, Found::Damaged(_)) {
+                        t.retried = true;
+                    }
+                }
             }
         }
         self.check()
     }
 
     fn check(&mut self) -> Result<(), String> {
-        let decisions: Vec<_> = (0..SOURCES).map(|source| self.page.engine().decide(source, self.clock.playing)).collect();
+        let sources = self.sources();
+        let decisions: Vec<_> = sources.iter().map(|&source| (source, self.page.engine().decide(source, self.clock.playing))).collect();
         let at = expected(&self.clock);
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
         let fades = if self.fades { Fades { enter: self.kit.tokens.motion.enter.seconds(), exit: self.kit.tokens.motion.exit.seconds() } } else { Fades::NONE };
         self.page.update(&cx, &self.clock, DT, fades, |_, _| {});
-        for (source, decision) in decisions.iter().enumerate() {
-            let read = self.at(source, &at);
+        for (source, decision) in &decisions {
+            let read = self.at(*source, &at);
             if decision.at != read {
                 return Err(format!("source {source}: the decision is for hour {} where the stride {}..={} is read at {read}", decision.at, at.slot, at.hour));
             }
@@ -527,8 +674,7 @@ impl Run {
                 return Err(format!("source {source}: a failure in generation {} names {:?}", at.generation, decision.generation));
             }
         }
-        let hidden = self.hidden;
-        for widget in (0..WIDGETS).filter(|&w| !hidden[w]) {
+        for widget in self.shown_widgets() {
             let shown = self.shown(widget);
             let tag = |e: String| format!("widget {widget}: {e}");
             invariant_1_shown_says_what_it_is(self, widget, &shown, &at).map_err(tag)?;
@@ -539,21 +685,23 @@ impl Run {
     }
 
     fn cut_is_clean(&self, widget: usize, at: &Expected) -> Result<(), String> {
-        match self.page.panel_of::<Bars>(widget) {
+        let index = self.index(widget);
+        match self.page.panel_of::<Bars>(index) {
             Some(panel) => self.clean(widget, panel, at, |s, n| self.bars(widget, s, n)),
-            None => self.clean(widget, self.page.panel_of::<TableFamily>(widget).expect("a table widget"), at, |s, n| table(&self.views[widget].1, s, &dataset::rows::population(s), n)),
+            None => self.clean(widget, self.page.panel_of::<TableFamily>(index).expect("a table widget"), at, |s, n| table(&self.views[widget].1, s, &dataset::rows::population(s), n)),
         }
     }
 
     fn clean<F: Family<Model: Clone>>(&self, widget: usize, panel: &Panel<F>, at: &Expected, project: impl Fn(&State, i32) -> Result<widget_core::model::Valid<F::Model>, String>) -> Result<(), String> {
         let Some(model) = panel.model() else { return Ok(()) };
-        let next = self.page.lookahead(widget).and_then(|n| self.told(SOURCE[widget], n).and_then(|t| t.exact(n)).and_then(|s| project(s, n).ok()));
+        let index = self.index(widget);
+        let next = self.page.lookahead(index).and_then(|n| self.told(self.source_of(widget), n).and_then(|t| t.exact(n)).and_then(|s| project(s, n).ok()));
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
         let mut fresh = Panel::<F>::new(panel.frame().clone(), panel.subject().clone(), panel.size());
         fresh.set_model(model.clone(), next);
         fresh.set_body(panel.body().clone());
         fresh.rebuild(&cx, Fades::NONE);
-        let fraction = self.page.fraction(widget);
+        let fraction = self.page.fraction(index);
         fresh.pose(&cx, &widget_core::Clock { dt: DT, fraction, interval: at.interval, playing: self.clock.playing, reduced: false, reset: true });
         let top = panel.body_rect().map_or(0.0, |r| r.y0);
         let body = |p: &Panel<F>| p.scene().draw_list().into_iter().filter(|(r, _)| r.a[1] >= top).map(|(r, s)| (Record { slot: 0, clip: 0, ..r }, s)).collect::<Vec<_>>();
@@ -565,8 +713,20 @@ impl Run {
     }
 }
 
+fn shown_on(page: &Page, index: usize) -> Shown {
+    let hosted = page.hosted(index);
+    let (hour, value) = if let Some(panel) = page.panel_of::<Bars>(index) {
+        let model = panel.model();
+        (model.map(|m| m.hour), model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured)))
+    } else {
+        let model = page.panel_of::<TableFamily>(index).expect("a table widget").model();
+        (model.map(|m| m.hour()), model.and_then(|m| m.column("value").filter(|_| !m.is_empty()).and_then(|c| m.rows().cell(0, c).value()).and_then(Value::measured)))
+    };
+    Shown { body: hosted.body().clone(), chip: hosted.frame().time, hour, drawn: value.and_then(Drawn::decode), lookahead: page.lookahead(index), fraction: page.fraction(index) }
+}
+
 fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
-    let source = SOURCE[widget];
+    let source = run.source_of(widget);
     let (clock, hour, g) = (at.hour, run.at(source, at), at.generation);
     let told = run.told(source, hour);
     let playing = run.clock.playing;
@@ -617,9 +777,10 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             }
         }
         Body::Failed { failure, retry } => {
-            let why = match told.map(|t| &t.found) {
-                Some(Found::Failed(why)) => Some(why.clone()),
-                Some(Found::Damaged(chunk)) => Some(dataset::Failure::Damaged { instance: run.page.engine().instance(source).clone(), chunk: *chunk }.to_string()),
+            let instance = run.page.engine().instance(source).clone();
+            let why = match (run.known_damaged(source, hour), told.map(|t| &t.found)) {
+                (Some(chunk), _) | (None, Some(&Found::Damaged(chunk))) => Some(dataset::Failure::Damaged { instance, chunk }.to_string()),
+                (None, Some(Found::Failed(why))) => Some(why.clone()),
                 _ => None,
             };
             if why.is_none() || failure.reason != why || Some(&failure.detail) != why.as_ref() || *retry != Retry::Local || s.chip != Some(TimeChip::Reading { hour, spinner: false }) || !undrawn {
@@ -643,16 +804,19 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
 }
 
 fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
-    let source = SOURCE[widget];
+    let source = run.source_of(widget);
     let (clock, hour, g) = (at.hour, run.at(source, at), at.generation);
-    if let Some(t) = run.told(source, hour) {
+    let damaged = run.known_damaged(source, hour).is_some();
+    if damaged || run.told(source, hour).is_some() {
+        let t = run.told(source, hour);
         let outranked = run.delivered(source).any(|d| d.generation == g && d.shows <= clock && d.rank() > (hour, 2));
-        let refused = t.exact(hour).is_some_and(|state| state.missing.is_some());
-        let instead = match &t.found {
-            Found::Outside => Some(matches!(s.body, Body::OutsideRecording { .. })),
-            Found::Failed(_) | Found::Damaged(_) => Some(matches!(s.body, Body::Failed { .. })),
-            _ if refused || t.exact(hour).is_some() && !outranked && !drawable(widget, hour) => Some(matches!(s.body, Body::NotRecorded { .. })),
-            _ if t.drawable_exact(widget, hour) && !outranked && !matches!(s.body, Body::Picture) => return Err(format!("the exact reading for {hour} is presented as {:?}", s.body)),
+        let refused = t.and_then(|t| t.exact(hour)).is_some_and(|state| state.missing.is_some());
+        let instead = match t.map(|t| &t.found) {
+            _ if damaged => Some(matches!(s.body, Body::Failed { .. })),
+            Some(Found::Outside) => Some(matches!(s.body, Body::OutsideRecording { .. })),
+            Some(Found::Failed(_) | Found::Damaged(_)) => Some(matches!(s.body, Body::Failed { .. })),
+            _ if refused || t.is_some_and(|t| t.exact(hour).is_some()) && !outranked && !drawable(widget, hour) => Some(matches!(s.body, Body::NotRecorded { .. })),
+            _ if t.is_some_and(|t| t.drawable_exact(widget, hour)) && !outranked && !matches!(s.body, Body::Picture) => return Err(format!("the exact reading for {hour} is presented as {:?}", s.body)),
             _ => None,
         };
         match instead {
@@ -660,7 +824,7 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
                 run.best[widget].take_if(|(generation, _)| *generation < g);
                 return Ok(());
             }
-            Some(false) => return Err(format!("the answer {:?} for the clock hour {hour} is not presented; presented {:?}", t.found, s.body)),
+            Some(false) => return Err(format!("the answer {:?} (damaged: {damaged}) for the clock hour {hour} is not presented; presented {:?}", t.map(|t| &t.found), s.body)),
             None => {}
         }
     }
@@ -708,54 +872,91 @@ fn invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(run: &mu
         if r.generation != run.clock.generation {
             return Err(format!("{key:?} asked in generation {}", run.clock.generation));
         }
-        if run.outstanding.contains_key(&key) {
-            return Err(format!("{key:?} asked while its request is outstanding"));
+        if let Some(chunk) = run.known_damaged(r.source, r.hour) {
+            return Err(format!("{key:?} asked inside {chunk:?}, which is damaged and not repaired"));
         }
         if let Some(t) = run.told.get(&key)
             && (t.is_final(r.hour) || run.revision <= t.issued && !t.retried)
         {
             return Err(format!("{key:?} asked again after {:?} (issued at coverage {}, now {}, retried {})", t.found, t.issued, run.revision, t.retried));
         }
-        run.outstanding.insert(key, run.revision);
+        run.live.retain(|_, (old, _)| (old.source, old.hour, old.generation) != key);
     }
     Ok(())
 }
 
-fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), String> {
-    for widget in 0..WIDGETS {
-        run.show(widget, true)?;
+fn invariant_5_at_rest_equals_fresh(run: &mut Run, seed: u64) -> Result<(), String> {
+    if !run.present[TABLE_WIDGET] && seed % 2 == 0 {
+        run.present[TABLE_WIDGET] = true;
+        run.fresh_widget(TABLE_WIDGET);
+        run.arrange()?;
     }
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
     run.report();
-    run.clock = Clock { playing: false, speed: 0.0, ..run.clock };
-    let mut fail = fail;
-    let hour = expected(&run.clock).hour;
-    for _ in 0..6 {
-        run.frame()?;
-        run.retry()?;
-        while !run.pending.is_empty() {
-            let (request, _) = run.pending[0];
-            let how = if fail && request.hour == hour && request.generation == run.clock.generation {
-                fail = false;
-                How::Fail
-            } else if then {
-                How::Then
-            } else {
-                How::Now
-            };
-            run.deliver(0, how)?;
-        }
+    run.frame()?;
+    let mut seed = seed | 1;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut order = std::mem::take(&mut run.pending);
+    let copies: Vec<(usize, Pending)> = order.iter().enumerate().filter(|_| next() % 3 == 0).map(|(i, p)| (i, p.clone())).collect();
+    for (i, p) in copies.into_iter().rev() {
+        order.insert(i, p);
     }
-    for widget in 0..WIDGETS {
-        let body = run.page.hosted(widget).body();
-        let ok = match body {
-            Body::Picture => recorded(hour) && drawable(widget, hour),
-            Body::NotRecorded { .. } => recorded(hour) && !drawable(widget, hour),
-            Body::OutsideRecording { .. } => !recorded(hour),
-            _ => false,
-        };
-        if !ok {
-            return Err(format!("stopped at {hour} with everything baked, widget {widget} shows {body:?}"));
+    let half = order.len() / 2;
+    for round in 0..2 {
+        while order.len() > if round == 0 { half } else { 0 } {
+            let at = usize::try_from(next() % order.len() as u64).unwrap();
+            run.pending.push(order.remove(at));
+            let last = run.pending.len() - 1;
+            run.hand(last, if next() % 2 == 0 { How::Then } else { How::Now })?;
+        }
+        run.frame()?;
+        run.repair(true)?;
+    }
+    run.clock = Clock { playing: false, speed: 0.0, ..run.clock };
+    let mut quiet = false;
+    for _ in 0..QUIET {
+        let requests = run.asked()?;
+        if requests.is_empty() && run.pending.is_empty() && run.owed.is_empty() {
+            run.check()?;
+            quiet = true;
+            break;
+        }
+        run.ask(requests);
+        while !run.pending.is_empty() {
+            run.hand(0, How::Now)?;
+        }
+        run.check()?;
+        run.repair(true)?;
+    }
+    if !quiet {
+        return Err(format!("paused with everything answered and repaired, the engine still asks after {QUIET} frames"));
+    }
+    let mut fresh = Page::new(placements(&run.views, &run.present), Span::new(FIRST, LAST).unwrap()).map_err(|e| e.to_string())?;
+    fresh.set_late(run.floor);
+    fresh.progress(&mut run.world);
+    let cx = Ctx::new(&run.kit.tokens, &run.kit.styles, &run.kit.text, 0);
+    for _ in 0..QUIET {
+        let frame = fresh.frame(&run.clock);
+        if frame.requests.is_empty() {
+            break;
+        }
+        for request in frame.requests {
+            let delivery = run.world.read(fresh.engine().instance(request.source), &request);
+            fresh.deliver(delivery);
+        }
+        fresh.update(&cx, &run.clock, DT, Fades::NONE, |_, _| {});
+    }
+    fresh.update(&cx, &run.clock, DT, Fades::NONE, |_, _| {});
+    for widget in run.shown_widgets() {
+        let index = run.index(widget);
+        let (rested, clean) = (shown_on(&run.page, index), shown_on(&fresh, index));
+        if rested != clean {
+            return Err(format!("widget {widget} at rest presents {rested:?} where a fresh page presents {clean:?}"));
         }
     }
     Ok(())
@@ -769,9 +970,15 @@ enum Pacing {
 }
 
 fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), String> {
+    if !run.present[TABLE_WIDGET] {
+        run.present[TABLE_WIDGET] = true;
+        run.fresh_widget(TABLE_WIDGET);
+        run.arrange()?;
+    }
     for widget in 0..WIDGETS {
         run.show(widget, true)?;
     }
+    run.repair(true)?;
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
     run.report();
     let speed = SPEEDS[case.pace];
@@ -781,76 +988,48 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
         Pacing::Uneven => (60.0, &[1.0 / 60.0, 1.0 / 30.0]),
     };
     run.clock = Clock { position: f64::from(case.from) + 0.25, speed, frame_rate, playing: true, generation: run.clock.generation + 1 };
-    let mut due: Vec<(u64, u64, Request)> = Vec::new();
+    let warm = 3 * case.late + 4;
+    let mut due: Vec<(u64, u64)> = Vec::new();
     let mut seed = case.seed | 1;
-    let mut longest = speed / frame_rate;
-    let mut known = [case.floor; SOURCES];
-    let mut grew: Vec<(usize, u64, u64)> = (0..SOURCES).map(|s| (s, 0, case.floor)).collect();
-    let mut issued: HashMap<Request, u64> = HashMap::new();
-    let mut held: Vec<(u64, usize, Body, i32)> = Vec::new();
-    let mut ran = 0;
-    for frame in 0..2 * case.late + 16 {
+    let mut judged = 0;
+    for frame in 0..=warm + JUDGED {
         if frame > 0 {
-            let step = speed * steps[usize::try_from(frame).unwrap() % steps.len()];
-            run.clock.position += step;
-            if step > longest + 1e-9 {
-                longest = step;
-                grew.extend((0..SOURCES).map(|s| (s, frame, known[s])));
-            }
+            run.clock.position += speed * steps[usize::try_from(frame).unwrap() % steps.len()];
         }
         let at = expected(&run.clock);
         if at.hour >= LAST {
-            break;
+            return Err(format!("the steady phase reached the end of the recording at frame {frame}; it needs {} frames", warm + JUDGED + 1));
         }
-        ran = frame;
-        let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _, _)| *at <= frame);
+        let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _)| *at <= frame);
         due = later;
-        for (_, delay, request) in now {
-            let s = request.source;
-            if run.outstanding.contains_key(&(s, request.hour, request.generation)) && delay > known[s] {
-                known[s] = delay;
-                grew.push((s, frame, delay));
-            }
-            issued.remove(&request);
-            run.hand_request(request);
+        for (_, tag) in now {
+            run.hand_tag(tag)?;
         }
-        let kept = at.slot.min(LAST);
-        for (request, at) in issued.iter().filter(|(r, _)| r.hour < kept && run.outstanding.contains_key(&(r.source, r.hour, r.generation))) {
-            let s = request.source;
-            if frame - at + 1 > known[s] {
-                known[s] = frame - at + 1;
-                grew.push((s, frame, known[s]));
-            }
-        }
-        issued.retain(|r, _| r.hour >= kept);
         let requests = run.asked()?;
-        let snapshot = run.world.now;
-        for request in requests {
+        for tag in run.ask(requests) {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            let delay = case.floor + seed % (case.late - case.floor + 1);
-            issued.insert(request, frame);
-            run.pending.push((request, snapshot));
+            let delay = if frame <= case.late { case.late } else { case.floor + seed % (case.late - case.floor + 1) };
             if delay == 0 {
-                run.hand_request(request);
+                run.hand_tag(tag)?;
             } else {
-                due.push((frame + delay, delay, request));
+                due.push((frame + delay, tag));
             }
         }
         run.check()?;
-        for widget in 0..WIDGETS {
-            let body = run.page.hosted(widget).body();
-            if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
-                held.push((frame, widget, body.clone(), at.hour));
+        if frame > warm {
+            judged += 1;
+            for widget in run.shown_widgets() {
+                let body = run.page.hosted(run.index(widget)).body();
+                if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
+                    return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers {}..={} frames late, frame {frame}, after every lateness and step could have been learnt (frame {warm}), presents {body:?} at hour {}", case.pacing, case.floor, case.late, at.hour));
+                }
             }
         }
     }
-    for (frame, widget, body, hour) in held.into_iter().filter(|(frame, ..)| *frame + case.late <= ran) {
-        let learning = grew.iter().any(|&(s, at, late)| s == SOURCE[widget] && at <= frame + late && frame <= at + late);
-        if !learning {
-            return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers {}..={} frames late, frame {frame} presents {body:?} at hour {hour} while the lateness was known: {grew:?}", case.pacing, case.floor, case.late));
-        }
+    if judged < JUDGED {
+        return Err(format!("only {judged} frames of the steady phase were judged"));
     }
     Ok(())
 }
@@ -881,6 +1060,10 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.clock = Clock { position: run.clock.position + advance, speed, playing: playing && speed > 0.0, ..run.clock };
                 run.frame()?;
             }
+            Op::Rate { thirty } => {
+                run.clock.frame_rate = if thirty { 30.0 } else { 60.0 };
+                run.frame()?;
+            }
             Op::Seek { to, playing } => {
                 run.clock = Clock { position: f64::from(to) + 0.25, generation: run.clock.generation + 1, playing: playing && run.clock.speed > 0.0, ..run.clock };
                 run.frame()?;
@@ -901,6 +1084,7 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 let how = match op {
                     Op::Fail { .. } => How::Fail,
                     Op::Damage { .. } => How::Damage,
+                    _ if case.then => How::Then,
                     _ => How::Now,
                 };
                 run.deliver(at, how)?;
@@ -909,23 +1093,53 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
             Op::DeliverAll => {
                 while !run.pending.is_empty() {
                     let last = run.pending.len() - 1;
-                    run.hand(last, How::Now);
+                    run.hand(last, How::Now)?;
                 }
                 run.check()?;
             }
             Op::Retry => run.retry()?,
+            Op::Repair => run.repair(false)?,
             Op::Place { pick } => {
                 let widget = pick % WIDGETS;
-                let rect = if run.page.rect(widget) == RECT { Rect::new(12.0, 40.0, 732.0, 300.0) } else { RECT };
-                run.page.place(widget, rect);
-                run.check()?;
+                if run.present[widget] {
+                    let index = run.index(widget);
+                    let rect = if run.page.rect(index) == RECT { Rect::new(12.0, 40.0, 732.0, 300.0) } else { RECT };
+                    run.page.place(index, rect);
+                    run.check()?;
+                }
             }
             Op::Hide { pick } => run.show(pick % WIDGETS, false)?,
             Op::Show { pick } => run.show(pick % WIDGETS, true)?,
+            Op::Remove if run.present[TABLE_WIDGET] => {
+                run.present[TABLE_WIDGET] = false;
+                run.arrange()?;
+                run.check()?;
+            }
+            Op::Restore if !run.present[TABLE_WIDGET] => {
+                run.present[TABLE_WIDGET] = true;
+                run.fresh_widget(TABLE_WIDGET);
+                run.hidden[TABLE_WIDGET] = false;
+                run.arrange()?;
+                run.check()?;
+            }
+            Op::Remove | Op::Restore => {}
+            Op::Reopt => {
+                let top = if run.views[0].1.count("top") == Some(5) { 10 } else { 5 };
+                run.views[0].1 = run.views[0].0.options([("top".to_owned(), OptionValue::Count(Some(top)))]).unwrap();
+                run.fresh_widget(0);
+                run.arrange()?;
+                run.check()?;
+            }
         }
     }
-    invariant_6_ahead_of_the_clock(&mut run, case)?;
-    invariant_5_ends_exact(&mut run, case.then, case.fail)
+    if case.fail {
+        invariant_6_ahead_of_the_clock(&mut run, case)?;
+    }
+    invariant_5_at_rest_equals_fresh(&mut run, case.seed)?;
+    if !case.fail {
+        invariant_6_ahead_of_the_clock(&mut run, case)?;
+    }
+    Ok(())
 }
 
 fn case() -> impl Strategy<Value = Case> {
@@ -938,7 +1152,6 @@ fn case() -> impl Strategy<Value = Case> {
 fn quiet(start: i32, fine: i32, coarse: i32) -> Case {
     Case { start, fine, coarse, then: false, fail: false, fades: true, floor: 0, late: 0, pace: 1, pacing: Pacing::Sixty, from: FIRST, seed: 1 }
 }
-
 #[test]
 fn every_frame_at_top_speed_shows_the_slots_picture_when_answers_come_a_frame_late() {
     for pacing in [Pacing::Sixty, Pacing::Thirty, Pacing::Uneven] {
@@ -1022,7 +1235,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
     let cx = Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
     let race = views::find("factories", "race").unwrap();
     let mut page = Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
-    let mut world = World { now: Frontiers { fine: LAST, coarse: LAST }, states: HashMap::new() };
+    let mut world = World::new(Frontiers { fine: LAST, coarse: LAST });
     let chunk = Span::new(FIRST, FIRST + 167).unwrap();
     let instance = page.engine().instance(0).clone();
     let named = dataset::Failure::Damaged { instance: instance.clone(), chunk }.to_string();
