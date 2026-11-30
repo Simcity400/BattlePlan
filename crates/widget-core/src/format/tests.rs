@@ -460,8 +460,16 @@ fn display_precision_rules_for_units_signs_shares_progress_and_recorded_percent(
         .unwrap(),
         Compact {
             text: "597K".into(),
-            exact: "597,999".into(),
+            exact: "597,999.6103515625".into(),
             compacted: true
+        }
+    );
+    assert_eq!(
+        format_compact_rational(3, 2, RationalOptions::default()).unwrap(),
+        Compact {
+            text: "1".into(),
+            exact: "1.5".into(),
+            compacted: false
         }
     );
     assert_eq!(
@@ -544,6 +552,11 @@ fn the_clock_truncates_seconds_and_progress_truncates_its_own_decimal() {
     assert_eq!(shown(f(3_661.0), &Format::ClockSeconds), "1:01:01");
     assert_eq!(shown(f(3_661.9), &Format::ClockSeconds), "1:01:01");
     assert_eq!(shown(f(-30.0), &Format::ClockSeconds), "0:00:00");
+    let clock = |x: f64| state(&Value::known(f(x)), &Format::ClockSeconds);
+    assert_eq!((clock(3_661.9).exact.as_str(), clock(3_661.9).spoken.as_str()), ("1:01:01.9", "1:01:01.9"));
+    assert_eq!((clock(-30.0).exact.as_str(), clock(-30.0).spoken.as_str()), ("\u{2212}0:00:30", "\u{2212}0:00:30"));
+    let debt = state(&Value::known(f(-12.5)), &Format::Amount);
+    assert_eq!((debt.drawn.as_str(), debt.exact.as_str(), debt.spoken.as_str()), ("!", "\u{2212}12.5", "\u{2212}12.5"));
     assert_eq!(format_progress(f(0.009999999999999)), "0%");
     assert_eq!(format_progress(f(0.57)), "57%");
     assert_eq!(format_progress(f(0.29)), "29%");
@@ -700,6 +713,9 @@ fn any_value() -> impl Strategy<Value = Value> {
 
 fn parse_exact(text: &str, format: &Format) -> Fixed {
     let mut body = text.to_owned();
+    if *format == Format::ClockSeconds {
+        return parse_clock(text);
+    }
     if let Format::Number(NumberFormat {
         unit: Some(unit), ..
     }) = format
@@ -728,10 +744,21 @@ fn parse_exact(text: &str, format: &Format) -> Fixed {
     }
 }
 
+fn parse_clock(text: &str) -> Fixed {
+    let negative = text.starts_with(MINUS);
+    let mut parts = text.trim_start_matches(MINUS).split(':');
+    let mut whole = |by: i128| {
+        let n: i128 = parts.next().unwrap().parse().unwrap();
+        Fixed::integer(if negative { -(n * by) } else { n * by })
+    };
+    let (hours, minutes) = (whole(3600), whole(60));
+    let seconds = Fixed::parse(&format!("{}{}", if negative { "-" } else { "" }, parts.next().unwrap())).unwrap();
+    assert!(parts.next().is_none());
+    hours.checked_add(minutes).unwrap().checked_add(seconds).unwrap()
+}
+
 fn round_trips(format: &Format, value: Fixed) -> bool {
     match format {
-        Format::ClockSeconds => false,
-        Format::Amount => !value.is_negative(),
         Format::Share => !value.is_negative() && value <= Fixed::integer(1),
         Format::Number(NumberFormat {
             percent: Percent::Fraction,
@@ -781,6 +808,8 @@ proptest! {
         prop_assume!(round_trips(&format, value));
         let exact = format_exact(value, &format).unwrap();
         prop_assert_eq!(parse_exact(&exact, &format), value, "{} in {:?}", exact, format);
+        let spoken = format_value(&Value::known(value), &format, &FormatOptions::default()).unwrap().spoken;
+        prop_assert_eq!(parse_exact(&spoken, &format), value, "{} spoken in {:?}", spoken, format);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, TableError, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, TableError, Writer};
 use widget_core::value::{Direction, Reason, Text, compare_rows};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -65,12 +65,12 @@ impl Model for BarsModel {
         BarsDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: self.rows.diff(&next.rows) }
     }
 
-    fn apply(&mut self, d: &BarsDelta) {
+    fn apply(&mut self, d: &BarsDelta) -> Result<(), DeltaError> {
+        self.rows.apply(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.apply(&d.spec);
-        self.rows.apply(&d.rows);
+        self.spec.apply(&d.spec)
     }
 }
 

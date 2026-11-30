@@ -9,11 +9,12 @@ pub struct Ctx<'a> {
     pub styles: &'a FamilyStyles,
     pub text: &'a dyn TextMeasure,
     pub art: &'a dyn ArtAtlas,
+    pub revision: u64,
 }
 
 impl<'a> Ctx<'a> {
-    pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure) -> Self {
-        Self { tokens, styles, text, art: &NoArt }
+    pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
+        Self { tokens, styles, text, art: &NoArt, revision }
     }
 
     pub fn with_art(self, art: &'a dyn ArtAtlas) -> Self {

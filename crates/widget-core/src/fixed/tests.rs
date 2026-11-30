@@ -44,6 +44,10 @@ fn decimals_are_held_exactly_and_compared_by_value() {
         "10000000000.009979248046875"
     );
     assert_eq!(Fixed::from_ratio(1, 3), None);
+    assert_eq!(Fixed::from_ratio(1, 0), None);
+    assert_eq!(Fixed::from_ratio(3, 6), Some(Fixed::new(5, 1).unwrap()));
+    assert_eq!(Fixed::from_ratio(0, 3), Some(Fixed::ZERO));
+    assert_eq!(Fixed::from_ratio(-3, -6), Some(Fixed::new(5, 1).unwrap()));
     assert_eq!(Fixed::new(-15, 1).unwrap().trunc(), -1);
     assert_eq!(
         Fixed::new(25, 1)

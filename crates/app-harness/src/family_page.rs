@@ -412,7 +412,7 @@ impl FamilyPage {
 
     pub fn step(&mut self, dt: f64, text: &TextSystem, mut out: impl FnMut(usize, &Placement, Patch)) -> StepStats {
         self.hour += dt * self.cfg.hours_per_second;
-        let cx = Ctx::new(&self.tokens, &self.styles, text).with_art(&Flags);
+        let cx = Ctx::new(&self.tokens, &self.styles, text, crate::ctx_revision(self.cfg.mode, self.cfg.scale)).with_art(&Flags);
         let interval = (1.0 / self.cfg.hours_per_second) as f32;
         let clock = Clock { dt: dt as f32, fraction: self.hour.fract() as f32, interval, playing: self.playing, reduced: false, reset: false };
         let fades = fades(&self.tokens, interval);
@@ -453,7 +453,7 @@ pub fn flags(styles: &FamilyStyles, tokens: &Tokens) -> Vec<(ArtId, u32, u32, Ve
 pub fn single(kind: Kind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
     let tokens = Tokens::resolve(Theme::built_in(mode), Scale::new(scale).expect("scale"));
     let styles = FamilyStyles::at(Scale::new(scale).expect("scale"));
-    let cx = Ctx::new(&tokens, &styles, text).with_art(&Flags);
+    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
     let mut live = Live::new(kind, size);
     live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false)
 }
