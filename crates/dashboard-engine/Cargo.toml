@@ -28,6 +28,8 @@ widget-timeline.workspace = true
 
 [dev-dependencies]
 catalogue.workspace = true
+native-diplomacy.workspace = true
+native-world.workspace = true
 proptest.workspace = true
 recorder-derive-framework.workspace = true
 replay-data.workspace = true

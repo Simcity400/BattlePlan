@@ -13,7 +13,11 @@ impl Batch {
     pub const EMPTY: Batch = Batch { chains: &[], streams: &[], views: &[] };
 }
 
-pub static BATCHES: &[Batch] = &[Batch { chains: dataset::DATASETS, views: views::VIEWS, ..Batch::EMPTY }];
+pub static BATCHES: &[Batch] = &[
+    Batch { chains: dataset::DATASETS, views: views::VIEWS, ..Batch::EMPTY },
+    Batch { streams: native_world::DATASETS, views: native_world::VIEWS, ..Batch::EMPTY },
+    Batch { streams: native_diplomacy::DATASETS, views: native_diplomacy::VIEWS, ..Batch::EMPTY },
+];
 
 #[derive(Clone, Copy)]
 pub enum Registered {

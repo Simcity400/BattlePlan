@@ -1,0 +1,19 @@
+[package]
+name = "native-world"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+dataset.workspace = true
+views.workspace = true
+widget-core.workspace = true
+widget-time-chart.workspace = true
+
+[lints]
+workspace = true

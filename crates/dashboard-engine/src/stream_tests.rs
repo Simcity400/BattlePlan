@@ -602,3 +602,110 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     assert!(page.panel_of::<widget_heat::HeatLanes>(9).and_then(|p| p.model()).is_some());
     assert_eq!(page.engine().sources(), 3, "the per-hour views share one table source, and the timeline and the lanes share one history window");
 }
+
+fn scores_with_darkness(branch: Span, keys: u64, gaps: &[(i32, i32)], blind: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(native_world::game_score::ABSENT);
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour);
+        if gaps.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else if blind.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Blind(Arc::from("CountryGameScores was read only in part at this hour.")));
+        } else {
+            out.lit();
+            for key in 0..keys {
+                out.set(100 + key, Reading::Value(score(key, hour)));
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+fn subjects_with_darkness(branch: Span, gaps: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    let pair = |overlord: u64, subject: u64| (overlord << 32) | subject;
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour, hour == branch.first());
+        if gaps.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            for (overlord, subject, from, to) in [(7u64, 21u64, 0, 9_000), (7, 22, 1_500, 4_000), (9, 23, 3_000, 9_000)] {
+                if (branch.first() + from..branch.first() + to).contains(&hour) {
+                    out.present(pair(overlord, subject), overlord);
+                } else {
+                    out.absent(pair(overlord, subject));
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+#[test]
+fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_gaps_from_the_recorded_coverage() {
+    let branch = Span::new(80_000, 80_000 + YEAR).unwrap();
+    let held = (82_000, 82_300);
+    let crossed = (86_100, 86_140);
+    let blind = (85_000, 85_020);
+    let game = ::catalogue::view("game-score", "lines").expect("the game score chart is listed");
+    let subjects = ::catalogue::view("subjects", "default").expect("the subjects timeline is listed");
+    let instance = |view: &'static View| view.sources(&view.options(Vec::new()).unwrap()).unwrap().remove(0);
+    let root = Root::new("real-views", branch);
+    root.write(&instance(game), &scores_with_darkness(branch, 6, &[held, crossed], &[blind]), branch.last(), true);
+    root.write(&instance(subjects), &subjects_with_darkness(branch, &[held, crossed]), branch.last(), false);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
+    let mut page = page(&[(game, rect), (subjects, rect)], branch);
+    let mut clock = Clock { position: f64::from(86_000), speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    for _ in 0..200 {
+        clock.position += 1.0;
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    let hour = 86_200;
+    assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
+    assert_eq!(page.hosted(0).work().projected, 1, "the chart stepped across the crossed gap");
+    let chart_model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
+    let (shown, at) = page.hosted(0).shows().unwrap();
+    assert_eq!(at, hour);
+    let shift = shown.slice().unwrap().window.shift();
+    assert_eq!(shift, 3, "six thousand hours at 1,024 px are read in eight-hour buckets");
+    let spans: Vec<(i32, Option<i32>)> = chart_model.gap_spans().into_iter().map(|g| (g.first, g.last)).collect();
+    assert_eq!(spans, vec![(82_000, Some(82_295)), (85_000, Some(85_015)), (86_100, Some(86_140))], "a gap held in buckets spans its wholly dark buckets; one crossed at play spans its exact hours");
+    assert!(chart_model.gap_spans().iter().all(|g| g.reason == GAP || g.reason.contains("read only in part")), "each gap says why");
+    assert_eq!(**chart_model, *native_world_chart(&shown, hour), "the stepped chart is its window projected at the hour");
+    let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
+    let (window, _) = page.hosted(1).shows().unwrap();
+    assert_eq!(**runs, *views::history::timeline(&native_diplomacy::subjects_view::LOOK, window.slice().unwrap(), hour).unwrap());
+    let gaps: Vec<(i32, Option<i32>)> = runs.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
+    assert_eq!(gaps, vec![(held.0, Some(held.1)), (crossed.0, Some(crossed.1))], "the timeline's gaps are the recorded darkness, to the hour");
+    let unseen = runs.runs.rows().filter(|r| r.cells[widget_timeline::R::Until.at()] == widget_core::model::Cell::Int(widget_timeline::tag(widget_timeline::UNTILS, &widget_timeline::Until::Unseen))).count();
+    let before = runs.runs.rows().filter(|r| r.cells[widget_timeline::R::Since.at()] == widget_core::model::Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &widget_timeline::Since::HeldBefore))).count();
+    assert!(unseen >= 3 && before >= 3, "a gap ends its runs unseen and the runs seen again after it are held before: {unseen} unseen, {before} held before");
+}
+
+fn native_world_chart(shown: &Content, hour: i32) -> Valid<TimeChartModel> {
+    views::series::chart(&native_world::game_score::LOOK, shown.slice().unwrap(), hour).unwrap()
+}
