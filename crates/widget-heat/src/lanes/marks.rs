@@ -73,7 +73,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let st = &cx.styles.heat_lanes;
     let g = &l.geo;
     select(out, body_slot(), None);
-    legend::draw(out, Key::of(("heat-lanes", "legend")), &l.legend_marks, cx);
+    legend::draw(out, Key::of(("heat-lanes", "legend")), &l.legend_marks.marks, cx);
     out.b.rect(Key::of(("heat-lanes", "axis-rule")), Rect::new(g.plot.x0, g.axis.y0, g.plot.x1, g.axis.y0 + cx.hairline()), &RectStyle::fill(cx.ink(st.axis_rule)));
     let muted = cx.ink(st.muted_ink);
     for (i, (x, t)) in l.ticks.iter().enumerate() {

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use widget_core::art::ART_UNSHOWN;
@@ -9,7 +10,10 @@ use widget_core::{Art, Fact, Formatted, TextValue, Value};
 
 use crate::matrix::model::{Entry, MCell, MatrixModel, col};
 use crate::scale::Category;
-use crate::span::{Seen, Span};
+use crate::scale::{Range, Ramp, Scale};
+use crate::span::{NO_RANGE, Seen, Span};
+use widget_core::value::{Bound, Reason};
+use widget_core::Fixed;
 
 pub const OWN: &str = "Own";
 const PICTURE: &str = "Picture";
@@ -187,28 +191,94 @@ pub struct Census {
     pub words: Vec<Arc<str>>,
 }
 
-pub fn census(m: &MatrixModel) -> Census {
-    let spec = &m.spec.0;
-    let width = m.columns.len();
-    let mut values: Vec<&Value> = Vec::new();
-    let mut seen = Seen::default();
-    let mut words: Vec<Arc<str>> = Vec::new();
-    let cells_at = m.rows.column(col::CELLS);
-    let absent_at = m.rows.column(col::ABSENT);
-    for i in 0..m.rows.len() {
-        let list = cells_at.and_then(|c| m.rows.get(i, c)).map_or(&[][..], MCell::entries);
-        let absent = absent_at.and_then(|c| m.rows.get(i, c)).and_then(MCell::entry).filter(|_| list.len() < width);
-        for e in list.iter().map(|(_, e)| e).chain(absent) {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    measured: BTreeMap<Fixed, usize>,
+    bounded: BTreeMap<Arc<str>, usize>,
+    missing: usize,
+    partial: usize,
+    not_applicable: usize,
+    words: BTreeMap<Arc<str>, usize>,
+}
+
+fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
+    if add {
+        *map.entry(key).or_default() += 1;
+    } else if let std::collections::btree_map::Entry::Occupied(mut e) = map.entry(key) {
+        *e.get_mut() -= 1;
+        if *e.get() == 0 {
+            e.remove();
+        }
+    }
+}
+
+fn count(n: &mut usize, add: bool) {
+    *n = if add { *n + 1 } else { n.saturating_sub(1) };
+}
+
+pub fn row_entries(m: &MatrixModel, i: usize) -> impl Iterator<Item = &Entry> {
+    let list = m.rows.column(col::CELLS).and_then(|c| m.rows.get(i, c)).map_or(&[][..], MCell::entries);
+    let absent = m.rows.column(col::ABSENT).and_then(|c| m.rows.get(i, c)).and_then(MCell::entry).filter(|_| list.len() < m.columns.len());
+    list.iter().map(|(_, e)| e).chain(absent)
+}
+
+impl Tally {
+    pub fn of(m: &MatrixModel) -> Tally {
+        let mut t = Tally::default();
+        for i in 0..m.rows.len() {
+            t.row(m, i, true);
+        }
+        t
+    }
+
+    pub fn row(&mut self, m: &MatrixModel, i: usize, add: bool) {
+        let scale = &m.spec.0.scale;
+        for e in row_entries(m, i) {
             match e {
                 Entry::Value(v) => {
-                    seen.note(v);
-                    values.push(v);
+                    match v {
+                        Value::NotRecorded(_) | Value::Pending(_) => count(&mut self.missing, add),
+                        Value::NotApplicable(_) => count(&mut self.not_applicable, add),
+                        Value::Partial { reason, .. } => {
+                            count(&mut self.partial, add);
+                            bump(&mut self.bounded, Arc::from(reason.as_str()), add);
+                        }
+                        Value::Known(_) | Value::Zero => {}
+                    }
+                    if let Some(x) = v.measured() {
+                        let key = match scale.ramp {
+                            Ramp::Sequential => x,
+                            Ramp::Diverging => x.checked_sub(scale.midpoint).and_then(Fixed::abs).unwrap_or(x),
+                        };
+                        bump(&mut self.measured, key, add);
+                    }
                 }
-                Entry::Word(w) if !words.contains(w) => words.push(w.clone()),
-                Entry::Word(_) | Entry::Category(_) => {}
+                Entry::Word(w) => bump(&mut self.words, w.clone(), add),
+                Entry::Category(_) => {}
             }
         }
     }
-    let span = Span::of(&spec.scale, values);
-    Census { span, seen, words }
+
+    pub fn census(&self, scale: &Scale) -> Census {
+        let unknown = || Value::NotRecorded(Reason::new(NO_RANGE).expect("a fixed reason"));
+        let extreme = self.measured.keys().next_back().map(|&x| match self.bounded.keys().next() {
+            Some(r) => Value::partial(x, Reason::new(r.clone()).expect("a recorded reason"), Bound::AtLeast),
+            None => Value::known(x),
+        });
+        let mid = Value::known(scale.midpoint);
+        let (low, high) = match (scale.range, scale.ramp, extreme) {
+            (Range::Fixed { low, high }, ..) => (Value::known(low), Value::known(high)),
+            (Range::Data, Ramp::Sequential, Some(x)) => (Value::Zero, x),
+            (Range::Data, Ramp::Sequential, None) => (Value::Zero, unknown()),
+            (Range::Data, Ramp::Diverging, Some(m)) => (mid.difference(&m).unwrap_or_else(|_| unknown()), Value::sum([&mid, &m]).unwrap_or_else(|_| unknown())),
+            (Range::Data, Ramp::Diverging, None) => (unknown(), unknown()),
+        };
+        let seen = Seen { missing: self.missing > 0, partial: self.partial > 0, not_applicable: self.not_applicable > 0 };
+        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp }, seen, words: self.words.keys().cloned().collect() }
+    }
+}
+
+#[cfg(test)]
+pub fn census(m: &MatrixModel) -> Census {
+    Tally::of(m).census(&m.spec.0.scale)
 }

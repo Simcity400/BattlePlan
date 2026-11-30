@@ -304,8 +304,12 @@ impl Model for MatrixModel {
             }
             r
         };
-        for r in self.rows.rows().iter().filter(|r| !removed.contains(&r.key) && changed.contains_key(&r.key)) {
-            check_row(spec, &self.columns, &after(r))?;
+        let mut keys: Vec<&&RowKey> = changed.keys().filter(|k| !removed.contains(**k)).collect();
+        keys.sort();
+        for k in keys {
+            if let Some(r) = self.rows.row(k) {
+                check_row(spec, &self.columns, &after(r))?;
+            }
         }
         d.rows.inserted.iter().try_for_each(|r| check_row(spec, &self.columns, &after(r)))
     }

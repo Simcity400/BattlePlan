@@ -37,6 +37,7 @@ pub struct RampKey {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Legend {
+    pub states: Vec<Entry>,
     pub ramp: Option<RampKey>,
     pub unit: Option<String>,
     pub entries: Vec<Entry>,
@@ -58,18 +59,20 @@ pub fn ramp_key(span: &Span, format: &Format) -> RampKey {
     RampKey { kind: kind_of(span.ramp), low: end(span.low.clone()), high: end(span.high.clone()) }
 }
 
-pub fn states(seen: &Seen, entries: &mut Vec<Entry>) {
+pub fn states(seen: &Seen) -> Vec<Entry> {
+    let mut entries = Vec::new();
     if seen.missing {
         entries.push(Entry { label: NOT_RECORDED.into(), look: Sample::Hatch });
     }
     if seen.partial {
         entries.push(Entry { label: PARTLY.into(), look: Sample::Partial });
     }
+    entries
 }
 
 impl Legend {
     pub fn is_empty(&self) -> bool {
-        self.ramp.is_none() && self.entries.is_empty() && self.unit.is_none()
+        self.ramp.is_none() && self.entries.is_empty() && self.states.is_empty() && self.unit.is_none()
     }
 
     pub fn drawn(&self) -> Vec<(&'static str, Shown)> {
@@ -85,56 +88,100 @@ pub enum Mark {
     Tab { x: f32, middle: f32 },
 }
 
-pub fn place(legend: &Legend, rect: Rect, step: f32, cx: &Ctx<'_>) -> Vec<Mark> {
+fn entry_width(e: &Entry, cx: &Ctx<'_>) -> f32 {
+    let l = &cx.styles.legend;
+    l.swatch + l.swatch_gap + cx.text.width(&e.label, &cx.ty(l.font))
+}
+
+fn tabbed(look: Look) -> bool {
+    matches!(look, Look::Partial | Look::AtLeast)
+}
+
+fn ramp_width(r: &RampKey, unit: Option<&str>, step: f32, cx: &Ctx<'_>) -> f32 {
+    let l = &cx.styles.legend;
+    let font = cx.ty(l.font);
+    let tab = l.swatch_gap + cx.styles.table.partial_tab_w;
+    let n = cx.tokens.ramp(r.kind).steps().len().max(1) as f32;
+    let mut w = cx.text.width(&r.low.0, &font) + l.swatch_gap + n * step + l.swatch_gap + cx.text.width(&r.high.0, &font);
+    w += if tabbed(r.low.1) { tab } else { 0.0 } + if tabbed(r.high.1) { tab } else { 0.0 };
+    w + unit.map_or(0.0, |u| l.swatch_gap + cx.text.width(u, &font))
+}
+
+pub fn rows(legend: &Legend, width: f32, cx: &Ctx<'_>) -> usize {
+    let gap = cx.styles.legend.entry_gap;
+    let states: f32 = legend.states.iter().map(|e| entry_width(e, cx)).sum::<f32>() + gap * legend.states.len().saturating_sub(1) as f32;
+    if legend.states.len() > 1 && states > width { 1 + 1 } else { 1 }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Placed {
+    pub marks: Vec<Mark>,
+    pub ramp: bool,
+}
+
+pub fn place(legend: &Legend, rect: Rect, step: f32, cx: &Ctx<'_>) -> Placed {
     let l = &cx.styles.legend;
     let ink = cx.ink(l.ink);
+    let n_rows = rows(legend, rect.width(), cx);
+    let row_h = rect.height() / n_rows as f32;
     let mut marks = Vec::new();
     let mut x = rect.x0;
-    let row = (rect.y0, rect.height());
-    let middle = f32::midpoint(rect.y0, rect.y1);
-    let sw = |x: f32| Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), l.swatch, l.swatch);
-    let text = |marks: &mut Vec<Mark>, x: f32, s: &str| -> f32 {
-        let room = (rect.x1 - x).max(0.0);
-        let t = cx.shape(s, l.font, Some(room));
+    let mut r = 0usize;
+    let band = |r: usize| (rect.y0 + row_h * r as f32, row_h);
+    let middle = |r: usize| f32::midpoint(band(r).0, band(r).0 + row_h);
+    let sw = |x: f32, r: usize| Rect::from_size(x, (middle(r) - f32::midpoint(l.swatch, 0.0)).round(), l.swatch, l.swatch);
+    let text = |marks: &mut Vec<Mark>, x: f32, r: usize, s: &str| -> f32 {
+        let t = cx.shape(s, l.font, Some((rect.x1 - x).max(0.0)));
         let w = t.width;
-        marks.push(Mark::Text { origin: Point::new(x.round(), baseline(row.0, row.1, &t)), text: t, ink });
+        let (y, h) = band(r);
+        marks.push(Mark::Text { origin: Point::new(x.round(), baseline(y, h, &t)), text: t, ink });
         x + w
     };
-    let mut kind = RampKind::Sequential;
-    if let Some(r) = &legend.ramp {
-        kind = r.kind;
-        x = text(&mut marks, x, &r.low.0);
-        if matches!(r.low.1, Look::Partial | Look::AtLeast) {
-            marks.push(Mark::Tab { x: x + l.swatch_gap, middle });
+    let kind = legend.ramp.as_ref().map_or(RampKind::Sequential, |k| k.kind);
+    for e in &legend.states {
+        if x > rect.x0 && x + entry_width(e, cx) > rect.x1 && r + 1 < n_rows {
+            r += 1;
+            x = rect.x0;
+        }
+        marks.push(Mark::Swatch { rect: sw(x, r), look: e.look, kind });
+        x = text(&mut marks, x + l.swatch + l.swatch_gap, r, &e.label) + l.entry_gap;
+    }
+    let mut ramp = false;
+    if let Some(k) = &legend.ramp
+        && x + ramp_width(k, legend.unit.as_deref(), step, cx) <= rect.x1
+    {
+        ramp = true;
+        x = text(&mut marks, x, r, &k.low.0);
+        if tabbed(k.low.1) {
+            marks.push(Mark::Tab { x: x + l.swatch_gap, middle: middle(r) });
             x += l.swatch_gap + cx.styles.table.partial_tab_w;
         }
         x += l.swatch_gap;
-        let n = cx.tokens.ramp(r.kind).steps().len().max(1);
+        let n = cx.tokens.ramp(k.kind).steps().len().max(1);
         let last = (n - 1).max(1) as f32;
         for i in 0..n {
-            marks.push(Mark::Step { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), step, l.swatch), kind: r.kind, t: i as f32 / last });
+            marks.push(Mark::Step { rect: Rect::from_size(x, (middle(r) - f32::midpoint(l.swatch, 0.0)).round(), step, l.swatch), kind: k.kind, t: i as f32 / last });
             x += step;
         }
         x += l.swatch_gap;
-        x = text(&mut marks, x, &r.high.0);
-        if matches!(r.high.1, Look::Partial | Look::AtLeast) {
-            marks.push(Mark::Tab { x: x + l.swatch_gap, middle });
+        x = text(&mut marks, x, r, &k.high.0);
+        if tabbed(k.high.1) {
+            marks.push(Mark::Tab { x: x + l.swatch_gap, middle: middle(r) });
             x += l.swatch_gap + cx.styles.table.partial_tab_w;
         }
         if let Some(u) = &legend.unit {
-            x += l.swatch_gap;
-            x = text(&mut marks, x, u);
+            x = text(&mut marks, x + l.swatch_gap, r, u);
         }
         x += l.entry_gap;
     }
     for e in &legend.entries {
-        if x + l.swatch > rect.x1 {
+        if x + entry_width(e, cx) > rect.x1 {
             break;
         }
-        marks.push(Mark::Swatch { rect: sw(x), look: e.look, kind });
-        x = text(&mut marks, x + l.swatch + l.swatch_gap, &e.label) + l.entry_gap;
+        marks.push(Mark::Swatch { rect: sw(x, r), look: e.look, kind });
+        x = text(&mut marks, x + l.swatch + l.swatch_gap, r, &e.label) + l.entry_gap;
     }
-    marks
+    Placed { marks, ramp }
 }
 
 pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {

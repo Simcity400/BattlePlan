@@ -121,7 +121,7 @@ pub struct LanesLayout {
     pub index: Index,
     pub census: Census,
     pub legend: Legend,
-    pub legend_marks: Vec<legend::Mark>,
+    pub legend_marks: legend::Placed,
     pub ticks: Vec<(f32, ShapedText)>,
     pub visible: Vec<PlacedLane>,
     pub playhead: Tween<f32>,
@@ -207,17 +207,16 @@ fn fits(v: f32) -> f32 {
 fn legend_of(model: &LanesModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let st = &cx.styles.heat_lanes;
     let spec = &model.spec.0;
-    let mut entries: Vec<Entry> = spec.categories.iter().map(|c| Entry { label: c.label.to_string(), look: c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens))) }).collect();
-    legend::states(&census.seen, &mut entries);
+    let entries: Vec<Entry> = spec.categories.iter().map(|c| Entry { label: c.label.to_string(), look: c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens))) }).collect();
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format));
-    Legend { ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries }
+    Legend { states: legend::states(&census.seen), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries }
 }
 
 fn geometry(model: &LanesModel, body: Rect, legend: &Legend, cx: &Ctx<'_>) -> (Geo, Vec<(f32, f32)>) {
     let st = &cx.styles.heat_lanes;
     let spec = &model.spec.0;
     let width = fits(body.width());
-    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height };
+    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::rows(legend, fits(width - st.pad - st.pad), cx) as f32 };
     let rows_top = (body.y0 + legend_h).min(body.y1);
     let axis_y0 = (body.y1 - st.axis_height).max(rows_top);
     let readout = width >= st.name_width + st.readout_width + st.plot_min;

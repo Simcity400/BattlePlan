@@ -444,6 +444,26 @@ proptest! {
     }
 
     #[test]
+    fn a_kept_census_equals_a_fresh_census_after_any_deltas(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>()) {
+        let kit = Kit::new();
+        let cx = kit.cx();
+        let state = MatrixState::default();
+        let body = body(700.0, 500.0);
+        let steps = steps_of(spec, &changes, with_next, (700.0, 500.0));
+        let mut held: Option<(Valid<MatrixModel>, Option<Valid<MatrixModel>>, MatrixLayout)> = None;
+        for step in steps.into_iter().filter_map(|s| s.model) {
+            let (m, n) = step;
+            let l = match held.take() {
+                Some((pm, pn, pl)) => HeatMatrix::relayout(&m, n.as_deref(), &state, body, &cx, widget_core::Previous { model: &pm, next: pn.as_deref(), state: &state, body, layout: pl }),
+                None => HeatMatrix::layout(&m, n.as_deref(), &state, body, &cx),
+            };
+            prop_assert_eq!(&l.census, &crate::matrix::facts::census(&m));
+            prop_assert_eq!(l.next_census.clone(), n.as_deref().map(crate::matrix::facts::census));
+            held = Some((m, n, l));
+        }
+    }
+
+    #[test]
     fn any_matrix_at_any_size_draws_the_same_bytes_twice(mut spec in arb_spec(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, sx in 0.0f32..2000.0, sy in 0.0f32..2000.0) {
         dedupe(&mut spec);
         let kit = Kit::new();
@@ -611,3 +631,33 @@ fn an_unchanged_step_builds_nothing_and_one_changed_cell_rebuilds_one_row() {
     assert!(built > 0 && built < 40, "one changed cell rebuilt {built} records");
 }
 
+
+#[test]
+fn the_legend_never_drops_what_explains_a_mark() {
+    use crate::legend::{Mark, Sample};
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).unit("operatives"));
+    b.column("a", Head::named("A")).column("b", Head::named("B")).column("c", Head::named("C")).column("d", Head::named("D"));
+    b.row("r", Head::named("R")).absent(Entry::word("No network")).cell("a", Entry::value(known(4))).cell("b", Entry::value(unread())).cell("c", Entry::value(at_least(9)));
+    let m = b.build().unwrap();
+    let st = &kit.styles.heat_matrix;
+    for w in [1200.0f32, 700.0, 320.0, 200.0, 120.0] {
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 400.0));
+        let placed = &d.layout.legend_marks;
+        let swatches: Vec<Sample> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { look, .. } = k { Some(*look) } else { None }).collect();
+        assert!(swatches.len() >= 2 && swatches[0] == Sample::Hatch && swatches[1] == Sample::Partial, "at {w}: the two state swatches come first: {swatches:?}");
+        let rows = d.layout.geo.legend.map(|r| (r.height() / st.legend_height).round() as usize);
+        let tops: std::collections::BTreeSet<u32> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { rect, look: Sample::Hatch | Sample::Partial, .. } = k { Some(rect.y0.to_bits()) } else { None }).collect();
+        if w <= 200.0 {
+            assert_eq!(rows, Some(2), "at {w}: the states take a second row rather than leave");
+            assert_eq!(tops.len(), 2);
+            assert!(!placed.ramp, "at {w}: the ramp gives way first");
+            assert!(HeatMatrix::drawn(&m, &d.layout).iter().all(|x| &*x.subject != "legend"), "a ramp not drawn is not reported");
+        } else {
+            assert_eq!(rows, Some(1));
+        }
+        if w >= 1200.0 {
+            assert!(placed.ramp && swatches.len() == 3, "wide: states, ramp and the word all fit: {swatches:?}");
+        }
+    }
+}

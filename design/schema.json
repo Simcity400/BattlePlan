@@ -94,12 +94,6 @@
   "breakdown.legendOrder": {
    "keyword": ["declared"]
   },
-  "heatMatrix.missing": {
-   "keyword": ["hatch"]
-  },
-  "heatMatrix.partial": {
-   "keyword": ["hatch-over-colour"]
-  },
   "frame.panelTint": "panel-tint",
   "frame.artEdge": "colour",
   "timeChart.markRing": "colour",
@@ -570,10 +564,6 @@
    "nameWidth",
    "columnHeadHeight",
    "legendHeight",
-   "ramp",
-   "missing",
-   "partial",
-   "columnMotion",
    "pad",
    "wideCellMin",
    "wideCellMax",
@@ -614,11 +604,9 @@
    "readoutWidth",
    "rowHeight",
    "rowGap",
-   "tileGap",
    "tileRadius",
    "axisHeight",
    "legendHeight",
-   "ramp",
    "pad",
    "rowMin",
    "rowMax",

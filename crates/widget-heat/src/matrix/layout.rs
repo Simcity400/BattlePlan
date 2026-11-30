@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use scene_marks::{Color, Rect, ShapedText, Stamp, Tween};
@@ -9,7 +9,7 @@ use widget_core::stamp::{row_stamp, unchanged};
 use widget_core::{Art, Ctx, ListState, Look, Previous, Rows, Shown, TextValue};
 
 use crate::legend::{self, Entry, Legend, Sample};
-use crate::matrix::facts::{self, Census, CellFacts, Said};
+use crate::matrix::facts::{self, Census, CellFacts, Said, Tally};
 use crate::matrix::model::{MCell, MatrixModel, col};
 use crate::matrix::family::HeatMatrix;
 
@@ -131,7 +131,7 @@ pub struct MatrixLayout {
     pub census: Census,
     pub next_census: Option<Census>,
     pub legend: Legend,
-    pub legend_marks: Vec<legend::Mark>,
+    pub legend_marks: legend::Placed,
     pub corner: Option<(f32, ShapedText)>,
     pub margin_head: Option<(f32, ShapedText)>,
     pub columns: Vec<PlacedColumn>,
@@ -141,8 +141,8 @@ pub struct MatrixLayout {
     pub heads: Stamp,
     pub overlay: Stamp,
     pub most: Option<f64>,
-    widest: f32,
-    widest_trailing: f32,
+    pub sums: Sums,
+    pub next_sums: Option<Sums>,
 }
 
 impl MatrixLayout {
@@ -221,6 +221,19 @@ fn fits(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
+fn same_cell(a: &MCell, b: &MCell) -> bool {
+    match (a, b) {
+        (MCell::Base(x), MCell::Base(y)) => x.same_storage(y),
+        (MCell::Entries(x), MCell::Entries(y)) => Arc::ptr_eq(x, y),
+        (MCell::Entry(x), MCell::Entry(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn same_keys(a: &widget_core::model::Table<widget_core::model::Cell>, b: &widget_core::model::Table<widget_core::model::Cell>) -> bool {
+    a.columns() == b.columns() && a.len() == b.len() && a.rows().iter().zip(b.rows()).all(|(x, y)| Arc::ptr_eq(&x.key.0, &y.key.0) || x.key == y.key)
+}
+
 fn has_art<C>(t: &widget_core::model::Table<C>, base: impl Fn(&C) -> &widget_core::model::Cell) -> bool {
     let Some(a) = t.column(col::ART) else { return false };
     t.rows().iter().any(|r| r.cells.get(a).is_some_and(|c| base(c).art().is_some()))
@@ -231,24 +244,110 @@ fn has_groups<C>(t: &widget_core::model::Table<C>, base: impl Fn(&C) -> &widget_
     t.rows().iter().any(|r| r.cells.get(a).is_some_and(|c| base(c).key().is_some()))
 }
 
-fn widest_name(model: &MatrixModel, cx: &Ctx<'_>) -> f32 {
-    let style = cx.ty(TypeRole::Body);
-    (0..model.rows.len()).map(|i| cx.text.width(&facts::row_head(model, i).name.drawn, &style)).fold(0.0, f32::max)
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Sums {
+    pub tally: Tally,
+    art_rows: usize,
+    names: BTreeMap<u32, usize>,
+    trailing: BTreeMap<u32, usize>,
+    most: BTreeMap<widget_core::Fixed, usize>,
+    art_cols: bool,
+    group_cols: bool,
 }
 
-fn widest_trailing(model: &MatrixModel, cx: &Ctx<'_>) -> f32 {
-    let style = cx.ty(TypeRole::Label);
-    let Some(t) = model.rows.column(col::TRAILING) else { return 0.0 };
-    model.rows.rows().iter().filter_map(|r| r.cells[t].base().text()).map(|v| cx.text.width(&facts::name_of(v).drawn, &style)).fold(0.0, f32::max)
+fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
+    if add {
+        *map.entry(key).or_default() += 1;
+    } else if let std::collections::btree_map::Entry::Occupied(mut e) = map.entry(key) {
+        *e.get_mut() -= 1;
+        if *e.get() == 0 {
+            e.remove();
+        }
+    }
 }
 
-fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, widest: f32, trailing: f32, cx: &Ctx<'_>) -> Geo {
+impl Sums {
+    fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
+        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), trailing: BTreeMap::new(), most: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c), group_cols: has_groups(&model.columns, |c| c) };
+        for i in 0..model.rows.len() {
+            s.row(model, i, true, cx);
+        }
+        s
+    }
+
+    fn row(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
+        self.tally.row(m, i, add);
+        self.head(m, i, add, cx);
+    }
+
+    fn head(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
+        let base = |name: &str| m.rows.column(name).and_then(|c| m.rows.get(i, c)).map(MCell::base);
+        if base(col::ART).is_some_and(|c| c.art().is_some()) {
+            self.art_rows = if add { self.art_rows + 1 } else { self.art_rows.saturating_sub(1) };
+        }
+        let name = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(TypeRole::Body));
+        bump(&mut self.names, name.max(0.0).to_bits(), add);
+        if let Some(t) = base(col::TRAILING).and_then(|c| c.text()) {
+            bump(&mut self.trailing, cx.text.width(&facts::name_of(t).drawn, &cx.ty(TypeRole::Label)).max(0.0).to_bits(), add);
+        }
+        if let Some(x) = base(col::CAP).and_then(|c| c.value()).or_else(|| base(col::MARGIN).and_then(|c| c.value())).and_then(|v| v.measured()) {
+            bump(&mut self.most, x, add);
+        }
+    }
+
+    fn moved(mut self, pm: &MatrixModel, m: &MatrixModel, cx: &Ctx<'_>) -> Option<(Sums, bool)> {
+        if pm.spec != m.spec || pm.rows.len() != m.rows.len() {
+            return None;
+        }
+        let mut same = true;
+        let at = |keys: &[&str]| keys.iter().filter_map(|k| m.rows.column(k)).collect::<Vec<usize>>();
+        let (cells, heads) = (at(&[col::CELLS, col::ABSENT]), at(&[col::NAME, col::ART, col::TRAILING, col::MARGIN, col::CAP]));
+        let kept = |x: &widget_core::model::Row<MCell>, y: &widget_core::model::Row<MCell>, cols: &[usize]| cols.iter().all(|&c| x.cells.get(c).zip(y.cells.get(c)).is_some_and(|(a, b)| same_cell(a, b) || a == b));
+        for (i, (x, y)) in pm.rows.rows().iter().zip(m.rows.rows()).enumerate() {
+            if !Arc::ptr_eq(&x.key.0, &y.key.0) && x.key != y.key {
+                return None;
+            }
+            if !kept(x, y, &cells) {
+                same = false;
+                self.tally.row(pm, i, false);
+                self.tally.row(m, i, true);
+            }
+            if !kept(x, y, &heads) {
+                same = false;
+                self.head(pm, i, false, cx);
+                self.head(m, i, true, cx);
+            }
+        }
+        self.art_cols = has_art(&m.columns, |c| c);
+        self.group_cols = has_groups(&m.columns, |c| c);
+        Some((self, same))
+    }
+
+    fn widest(&self) -> f32 {
+        self.names.keys().next_back().map_or(0.0, |&b| f32::from_bits(b))
+    }
+
+    fn widest_trailing(&self) -> f32 {
+        self.trailing.keys().next_back().map_or(0.0, |&b| f32::from_bits(b))
+    }
+
+    fn most(&self) -> Option<f64> {
+        self.most.keys().next_back().map(|x| x.approx_f64())
+    }
+
+    fn flags(&self) -> bool {
+        self.art_rows > 0 || self.art_cols
+    }
+}
+
+fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &Ctx<'_>) -> Geo {
+    let (widest, trailing) = (sums.widest(), sums.widest_trailing());
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
     let width = fits(body.width());
-    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height };
-    let band_h = if has_groups(&model.columns, |c| c) { st.group_band_height } else { 0.0 };
-    let flags = has_art(&model.rows, MCell::base) || has_art(&model.columns, |c| c);
+    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::rows(legend, fits(width - st.pad - st.pad), cx) as f32 };
+    let band_h = if sums.group_cols { st.group_band_height } else { 0.0 };
+    let flags = sums.flags();
     let names = width >= if spec.wide { st.wide_compact_below } else { st.compact_below };
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
     let gutter = if names {
@@ -304,9 +403,8 @@ fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     if let Some(own) = &spec.own {
         entries.push(Entry { label: own.to_string(), look: Sample::Outline(cx.ink(st.own_line)) });
     }
-    legend::states(&census.seen, &mut entries);
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format));
-    Legend { ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries }
+    Legend { states: legend::states(&census.seen), ramp, unit: spec.scale.unit.as_deref().map(str::to_owned), entries }
 }
 
 fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Census)>, cx: &Ctx<'_>) -> (CellLook, Shown) {
@@ -483,46 +581,42 @@ pub fn relayout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixS
     layout_from(model, next, state, body, cx, Some(previous))
 }
 
-fn most_of(model: &MatrixModel) -> Option<f64> {
-    let (m, c) = (model.rows.column(col::MARGIN)?, model.rows.column(col::CAP)?);
-    model.rows.rows().iter().filter_map(|r| r.cells[c].base().value().or_else(|| r.cells[m].base().value())).filter_map(|v| v.measured()).map(|v| v.approx_f64()).reduce(f64::max)
-}
-
 fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
-    let previous = match previous {
-        Some(p) if p.model == model && p.next == next && p.state == state && p.body == body => return p.layout,
-        other => other,
-    };
     let st = &cx.styles.heat_matrix;
-    let same_rows = |a: &MatrixModel, b: &MatrixModel| a.spec == b.spec && a.rows == b.rows && a.columns == b.columns;
-    let prior = previous.map(|p| {
-        let held = same_rows(p.model, model);
-        let next_held = match (p.next, next) {
-            (Some(a), Some(b)) => same_rows(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        (p, held, next_held)
-    });
-    let same_column = |a: &MatrixModel, name: &str| {
-        let (x, y) = (a.rows.column(name), model.rows.column(name));
-        x.is_some() && x == y && a.rows.len() == model.rows.len() && a.rows.rows().iter().zip(model.rows.rows()).all(|(r, q)| x.is_some_and(|c| r.cells[c] == q.cells[c]))
+    let mut previous = previous;
+    let columns_same = previous.as_ref().is_some_and(|p| same_keys(&p.model.columns, &model.columns));
+    let fresh = |m: &MatrixModel| (Sums::of(m, cx), false);
+    let kept = previous.as_mut().map(|p| std::mem::take(&mut p.layout.sums));
+    let (sums, held) = match (kept, previous.as_ref()) {
+        (Some(s), Some(p)) if columns_same => s.moved(p.model, model, cx).unwrap_or_else(|| fresh(model)),
+        _ => fresh(model),
     };
-    let (census, widest, trailing) = match &prior {
-        Some((p, true, _)) => (p.layout.census.clone(), p.layout.widest, p.layout.widest_trailing),
-        Some((p, false, _)) => (
-            facts::census(model),
-            if same_column(p.model, col::NAME) { p.layout.widest } else { widest_name(model, cx) },
-            if same_column(p.model, col::TRAILING) { p.layout.widest_trailing } else { widest_trailing(model, cx) },
-        ),
-        None => (facts::census(model), widest_name(model, cx), widest_trailing(model, cx)),
+    let kept_next = previous.as_mut().and_then(|p| p.layout.next_sums.take());
+    let (next_sums, next_held) = match next {
+        Some(n) => {
+            let from = kept_next.zip(previous.as_ref().and_then(|p| p.next)).filter(|(_, pn)| same_keys(&pn.columns, &n.columns));
+            let moved = match from {
+                Some((s, pn)) => s.moved(pn, n, cx),
+                None if same_keys(&n.columns, &model.columns) => sums.clone().moved(model, n, cx).map(|(s, _)| (s, false)),
+                None => None,
+            };
+            let (s, same) = moved.unwrap_or_else(|| fresh(n));
+            (Some(s), same)
+        }
+        None => (None, previous.as_ref().is_some_and(|p| p.next.is_none())),
     };
-    let next_census = match &prior {
-        Some((p, _, true)) => p.layout.next_census.clone(),
-        _ => next.map(facts::census),
-    };
+    if held && next_held && columns_same && let Some(p) = previous.as_ref().filter(|p| p.model.hour == model.hour && p.state == state && p.body == body && p.model.columns == model.columns && p.model.rows == model.rows && p.next.map(|n| (&n.columns, &n.rows)) == next.map(|n| (&n.columns, &n.rows))) {
+        let _ = p;
+        let mut l = previous.expect("a previous layout").layout;
+        l.sums = sums;
+        l.next_sums = next_sums;
+        return l;
+    }
+    let prior = previous.map(|p| (p, held, next_held));
+    let census = sums.tally.census(&model.spec.0.scale);
+    let next_census = next.zip(next_sums.as_ref()).map(|(n, s)| s.tally.census(&n.spec.0.scale));
     let legend = legend_of(model, &census, cx);
-    let geo = geometry(model, body, &legend, widest, trailing, cx);
+    let geo = geometry(model, body, &legend, &sums, cx);
     let viewport = (geo.grid.width(), geo.grid.height());
     let scroll_x = clamp(state.scroll_x, 0.0, fits(geo.extent_x - viewport.0));
     let scroll_y = clamp(state.list.scroll, 0.0, fits(geo.extent_y - viewport.1));
@@ -536,7 +630,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     };
     let cols = window(scroll_x, viewport.0, geo.cw, model.columns.len());
     let rows_window = window(scroll_y, viewport.1, geo.ch, model.rows.len());
-    let most = most_of(model);
+    let most = sums.most();
     let (columns, bands) = place_columns(model, &geo, cols, cx);
     let corner = model.spec.0.corner.as_ref().map(|c| (geo.body.x0 + st.pad, cx.shape(c, TypeRole::Label, Some(fits(geo.gutter - st.pad - st.pad)))));
     let margin_head = geo.margin.zip(model.spec.0.margin.as_ref()).map(|(r, mg)| {
@@ -553,7 +647,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     if let Some((p, held, next_held)) = prior {
         let pl = p.layout;
         let same_ctx = Context { geo: pl.geo, cols: pl.cols } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span) && pl.most == most;
-        keep_ctx = same_ctx && p.model.spec == model.spec && p.model.columns == model.columns;
+        keep_ctx = same_ctx && p.model.spec == model.spec && columns_same && pl.columns == columns;
         if keep_ctx && pl.legend == legend && pl.corner == corner && pl.margin_head == margin_head && pl.legend_marks == legend_marks && pl.bands == bands {
             stamps.0 = pl.chrome;
         }
@@ -605,8 +699,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         heads: stamps.1,
         overlay: stamps.2,
         most,
-        widest,
-        widest_trailing: trailing,
+        sums,
+        next_sums,
     }
 }
 
