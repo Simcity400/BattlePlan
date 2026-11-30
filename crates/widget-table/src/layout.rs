@@ -6,6 +6,7 @@ use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
 use widget_core::model::{Paint, RowKey};
+use widget_core::stamp;
 use widget_core::value::Direction;
 use widget_core::{Art, ListState, Previous, Rows, Shown, Text};
 
@@ -13,7 +14,7 @@ use crate::cells::{self, CellCx};
 use crate::facts::Field;
 use crate::family::TableFamily;
 use crate::fit::{self, Col, Fit};
-use crate::model::{INFO, Kind, TableCell, TableModel};
+use crate::model::{INFO, Kind, Store, TableModel};
 use crate::order::{self, Line, LineId, LineKind, Ordered, Scale};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -825,9 +826,8 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         return p;
     };
     let prow = q.row.unwrap_or(row);
-    let same_model = std::ptr::eq(w.model, model);
-    let info_same = same_model || w.model.rows.cell(prow, INFO) == model.rows.cell(row, INFO);
-    if !info_same {
+    let (now, before) = ((&model.rows, row), (&w.model.rows, prow));
+    if !unchanged(now, before, Some(&[INFO])) {
         row_own(g, &rcx, line, &mut p);
         for (ci, c) in g.fit.cols.iter().enumerate() {
             p.outs.push(cell_out(g, &rcx, line, ci, c));
@@ -835,33 +835,28 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         p.cx = Some(rcx);
         return p;
     }
+    let mut context = true;
     if q.outs.len() != g.fit.cols.len() || q.outs.iter().zip(&g.fit.cols).any(|(o, c)| o.column != c.column) {
         q.outs.clear();
         q.outs.extend(g.fit.cols.iter().enumerate().map(|(ci, c)| cell_out(g, &rcx, line, ci, c)));
-        q.stamp = Stamp::fresh();
+        context = false;
     } else {
         let next_row = g.next.and_then(|n| n.rows.position(&l.key));
         let was_next_row = w.next.and_then(|n| n.rows.position(&l.key));
-        let (now, then) = (model.rows.cells(row), w.model.rows.cells(prow));
-        let mut whole = true;
         for (ci, c) in g.fit.cols.iter().enumerate() {
             let column = c.column;
-            let same = same_model || now.get(column) == then.get(column);
-            let same = same
-                && (g.scales[column].is_none()
-                    || (g.scales[column] == w.scales[column]
-                        && g.next_scales[column] == w.next_scales[column]
-                        && revealed(g.next_shown, next_row) == revealed(w.next_shown.as_deref(), was_next_row)
-                        && next_cell(model, g.next, next_row, column) == next_cell(w.model, w.next, was_next_row, column)));
-            if !same {
-                whole = false;
+            let scaled = g.scales[column].is_none()
+                || (g.scales[column] == w.scales[column]
+                    && g.next_scales[column] == w.next_scales[column]
+                    && revealed(g.next_shown, next_row) == revealed(w.next_shown.as_deref(), was_next_row)
+                    && next_unchanged(model, (g.next, next_row), (w.next, was_next_row), column));
+            context &= scaled;
+            if !(scaled && unchanged(now, before, Some(&[column]))) {
                 q.outs[ci] = cell_out(g, &rcx, line, ci, c);
             }
         }
-        if !whole {
-            q.stamp = Stamp::fresh();
-        }
     }
+    q.stamp = row_stamp(now, before, q.stamp, context);
     q.line = line;
     q.top = top;
     q.row = Some(row);
@@ -872,9 +867,35 @@ fn revealed(shown: Option<&[bool]>, row: Option<usize>) -> Option<bool> {
     row.map(|r| shown.is_none_or(|s| s.get(r).copied().unwrap_or(true)))
 }
 
-fn next_cell<'a>(model: &TableModel, next: Option<&'a TableModel>, next_row: Option<usize>, column: usize) -> Option<&'a TableCell> {
-    let (n, r) = next.zip(next_row)?;
-    next_column(model, n, column).map(|nc| n.rows.cell(r, nc))
+fn next_at<'a>(model: &TableModel, (next, row): (Option<&'a TableModel>, Option<usize>), column: usize) -> Option<(&'a TableModel, usize, Option<usize>)> {
+    next.zip(row).map(|(n, r)| (n, r, next_column(model, n, column)))
+}
+
+fn next_unchanged(model: &TableModel, now: (Option<&TableModel>, Option<usize>), before: (Option<&TableModel>, Option<usize>), column: usize) -> bool {
+    match (next_at(model, now, column), next_at(model, before, column)) {
+        (None, None) => true,
+        (Some((n, r, Some(c))), Some((b, s, Some(d)))) => c == d && unchanged((&n.rows, r), (&b.rows, s), Some(&[c])),
+        (Some((_, _, None)), Some((_, _, None))) => true,
+        _ => false,
+    }
+}
+
+fn unchanged(now: (&Store, usize), before: (&Store, usize), columns: Option<&[usize]>) -> bool {
+    match (now.0, before.0) {
+        (Store::Keyed(a), Store::Keyed(b)) => stamp::unchanged(Some((a, now.1)), Some((b, before.1)), columns),
+        _ => {
+            let (x, y) = (now.0.cells(now.1), before.0.cells(before.1));
+            now.0.key(now.1) == before.0.key(before.1) && columns.map_or(x == y, |cs| cs.iter().all(|&c| x.get(c) == y.get(c)))
+        }
+    }
+}
+
+fn row_stamp(now: (&Store, usize), before: (&Store, usize), kept: Stamp, context: bool) -> Stamp {
+    match (now.0, before.0) {
+        (Store::Keyed(a), Store::Keyed(b)) => stamp::row_stamp((a, now.1), Some(((b, before.1), kept)), None, context),
+        _ if context && unchanged(now, before, None) => kept,
+        _ => Stamp::fresh(),
+    }
 }
 
 fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
