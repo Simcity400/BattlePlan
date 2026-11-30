@@ -692,9 +692,14 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     let (shown, at) = page.hosted(0).shows().unwrap();
     assert_eq!(at, hour);
     let shift = shown.slice().unwrap().window.shift();
-    assert_eq!(shift, 3, "six thousand hours at 1,024 px are read in eight-hour buckets");
+    assert_eq!(shift, 4, "six thousand hours at 1,024 px need eight-hour buckets, and the 16-hour level is read instead of the hours");
     let spans: Vec<(i32, Option<i32>)> = chart_model.gap_spans().into_iter().map(|g| (g.first, g.last)).collect();
-    assert_eq!(spans, vec![(82_000, Some(82_295)), (85_000, Some(85_015)), (86_100, Some(86_140))], "a gap held in buckets spans its wholly dark buckets; one crossed at play spans its exact hours");
+    assert_eq!(spans, vec![(82_000, Some(82_287)), (86_100, Some(86_140))], "a gap held in buckets spans its wholly dark buckets, a blind span inside partly lit buckets is a break in the lines, and a gap crossed at play spans its exact hours");
+    let view = shown.slice().unwrap();
+    let views::Base::Series(read) = &view.window.base else { panic!("a series window") };
+    let blind_bucket = usize::try_from(i64::from(85_008 >> 4) - read.first).unwrap();
+    let recorded = read.closed[blind_bucket].get(&dataset::level::RECORDED).unwrap().sum.summary();
+    assert!(recorded.flags & widget_core::model::series::flag::MISSING != 0 && recorded.flags & widget_core::model::series::flag::VALUE != 0, "the partly blind bucket says it is partly not recorded");
     assert!(chart_model.gap_spans().iter().all(|g| g.reason == GAP || g.reason.contains("read only in part")), "each gap says why");
     assert_eq!(**chart_model, *native_world_chart(&shown, hour), "the stepped chart is its window projected at the hour");
     let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
@@ -755,4 +760,15 @@ fn a_ten_year_chart_draws_at_once_from_the_coarsest_level_its_pixels_need_and_zo
     let spent = store.cost();
     assert!(spent.hour_entries - first.hour_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap() + 2 * 256, "and reads no more than the zoomed hours' chunk: {spent:?}");
     assert!(spent.level_entries - first.level_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap(), "and no level beyond it: {spent:?}");
+}
+
+#[test]
+fn the_shift_a_window_is_read_at_is_the_pixels_need_or_the_stored_level_one_step_coarser() {
+    use crate::store::shift_for;
+    assert_eq!(shift_for(i64::from(10 * YEAR), 512), 8, "ten years at 512 px: the 256-hour level, one record a bucket");
+    assert_eq!(shift_for(i64::from(10 * YEAR), 1_024), 8, "ten years at 1,024 px need 128-hour buckets: the 256-hour level is read instead of eight 16-hour records a bucket");
+    assert_eq!(shift_for(i64::from(10 * YEAR), 2_048), 6, "at 2,048 px, 64-hour buckets fold four 16-hour records");
+    assert_eq!(shift_for(i64::from(YEAR), 1_024), 4, "a year at 1,024 px needs 8-hour buckets: the 16-hour level is read instead of the hours");
+    assert_eq!(shift_for(720, 1_024), 0);
+    assert_eq!(shift_for(720, 0), 0, "a history has no shift");
 }

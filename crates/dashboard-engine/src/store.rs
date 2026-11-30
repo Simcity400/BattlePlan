@@ -23,7 +23,8 @@ pub fn shift_for(hours: i64, px: u32) -> u32 {
         return 0;
     }
     let per = hours.max(1) as f64 / f64::from(px);
-    (0..31).find(|&s| (1u64 << s) as f64 >= per).unwrap_or(31)
+    let ideal = (0..31).find(|&s| (1u64 << s) as f64 >= per).unwrap_or(31);
+    if LEVELS.contains(&(ideal + 1)) { ideal + 1 } else { ideal }
 }
 
 pub fn window_at(branch: Span, scope: Scope, hour: i32) -> (i32, u32) {
