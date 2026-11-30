@@ -18034,6 +18034,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-card"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+ "widget-meter",
+]
+
+[[package]]
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
