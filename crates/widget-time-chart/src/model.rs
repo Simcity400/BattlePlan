@@ -178,7 +178,7 @@ impl TimeChartModel {
     }
 
     pub fn step(&self, hour: i32) -> Result<ChartStep<'_>, BuildError> {
-        Ok(ChartStep { model: self, hour, series: self.series.step(hour).map_err(BuildError::Series)?, gaps: None, markers: None, error: None })
+        Ok(ChartStep { model: self, hour, series: self.series.step(hour).map_err(BuildError::Series)?, readings: Vec::new(), gaps: None, markers: None, error: None })
     }
 
     pub fn memory(&self) -> usize {
@@ -217,6 +217,7 @@ pub enum BuildError {
     BlankText,
     ReadingInGap { key: RowKey, hour: i32 },
     TwoReadingsAtOneHour { key: RowKey, hour: i32 },
+    MarkerOutsideStep { key: RowKey, hour: i32 },
     Series(SeriesError),
 }
 
@@ -227,6 +228,7 @@ impl fmt::Display for BuildError {
             BuildError::BlankText => f.write_str("a chart title, marker or reason is blank"),
             BuildError::ReadingInGap { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, inside a recording gap"),
             BuildError::TwoReadingsAtOneHour { key, hour } => write!(f, "series {key:?} has two readings at hour {hour}"),
+            BuildError::MarkerOutsideStep { key, hour } => write!(f, "marker {key:?} at hour {hour} is outside the hours this step covers"),
             BuildError::Series(e) => e.fmt(f),
         }
     }
@@ -515,6 +517,7 @@ pub struct ChartStep<'a> {
     model: &'a TimeChartModel,
     hour: i32,
     series: widget_core::model::SeriesStep<'a>,
+    readings: Vec<(RowKey, i32)>,
     gaps: Option<Log>,
     markers: Option<Log>,
     error: Option<BuildError>,
@@ -527,8 +530,12 @@ impl ChartStep<'_> {
     }
 
     pub fn reading_at(&mut self, key: &str, hour: i32, value: &Value) -> &mut Self {
-        if let Err(e) = self.series.reading(&RowKey::from(key), hour, value) {
-            self.error.get_or_insert(BuildError::Series(e));
+        let key = RowKey::from(key);
+        match self.series.reading(&key, hour, value) {
+            Ok(_) => self.readings.push((key, hour)),
+            Err(e) => {
+                self.error.get_or_insert(BuildError::Series(e));
+            }
         }
         self
     }
@@ -563,16 +570,19 @@ impl ChartStep<'_> {
         self
     }
 
-    pub fn marker(&mut self, key: &str, title: &str) -> &mut Self {
-        self.marker_with(key, title, None, None)
+    pub fn marker(&mut self, key: &str, hour: i32, title: &str) -> &mut Self {
+        self.marker_with(key, hour, title, None, None)
     }
 
-    pub fn marker_with(&mut self, key: &str, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
+    pub fn marker_with(&mut self, key: &str, hour: i32, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
         let (Ok(t), Ok(d)) = (text_cell(title), detail.map_or(Ok(Cell::Empty), text_cell)) else {
             self.error.get_or_insert(BuildError::BlankText);
             return self;
         };
-        let hour = self.hour;
+        if hour <= self.model.hour() || hour > self.hour {
+            self.error.get_or_insert(BuildError::MarkerOutsideStep { key: RowKey::from(key), hour });
+            return self;
+        }
         let log = self.markers.get_or_insert_with(|| self.model.markers.clone());
         if log.append(RowKey::from(key), vec![Cell::Int(i64::from(hour)), t, d, art.map_or(Cell::Empty, Cell::Art), Cell::Empty]).is_err() {
             self.error.get_or_insert(BuildError::DuplicateKey(RowKey::from(key)));
@@ -583,6 +593,12 @@ impl ChartStep<'_> {
     pub fn finish(self) -> Result<TimeChartDelta, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
+        }
+        let gaps = self.gaps.as_ref().unwrap_or(&self.model.gaps);
+        let (first, last) = (gaps.column(col::FIRST).unwrap_or_default(), gaps.column(col::LAST).unwrap_or_default());
+        let spans: Vec<(i64, Option<i64>)> = gaps.rows().filter_map(|r| Some((r.cells[first].int()?, r.cells[last].int()))).collect();
+        if let Some((key, hour)) = self.readings.iter().find(|(_, h)| spans.iter().any(|&(a, z)| i64::from(*h) >= a && z.is_none_or(|z| i64::from(*h) <= z))) {
+            return Err(BuildError::ReadingInGap { key: key.clone(), hour: *hour });
         }
         Ok(TimeChartDelta {
             spec: None,

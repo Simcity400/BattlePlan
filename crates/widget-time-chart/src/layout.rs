@@ -3,13 +3,13 @@ use scene_marks::{Color, Key, Point, Rect, ShapedText, Tween};
 use scene_style::{ColourRole, TimeChartStyle, TypeRole};
 use widget_core::ctx::Ctx;
 use widget_core::format::{FormatOptions, format_text};
-use widget_core::model::series::{BASE_SHIFT, MAX_SHIFT, Summary};
+use widget_core::model::series::{History, MAX_SHIFT, Summary};
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_rows, tick_label};
 use widget_core::{Art, AxisKey, Domain, Formatted, Look, TextValue, Value, format_value};
 
 use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
-use crate::model::{Form, Role, Span, TimeChartModel, col};
+use crate::model::{Form, Interpolation, Role, Span, TimeChartModel, col};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChartTarget {
@@ -17,6 +17,13 @@ pub enum ChartTarget {
     Legend(RowKey),
     Label(RowKey),
     Marker(RowKey),
+    Gap(RowKey),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Zoom {
+    Window(i32, i32),
+    Whole,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +41,7 @@ pub struct ChartState {
     pub cursor: Option<i32>,
     pub line: Option<RowKey>,
     pub focus: Option<RowKey>,
-    pub zoom: Option<(i32, i32)>,
+    pub zoom: Option<Zoom>,
     pub drag: Option<Drag>,
     pub focused: bool,
     pub over: Option<ChartTarget>,
@@ -194,30 +201,61 @@ pub fn name_of(t: Option<&TextValue>) -> Formatted {
     format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
 }
 
-fn window_of(model: &TimeChartModel, zoom: Option<(i32, i32)>) -> (f32, f32) {
+fn window_of(model: &TimeChartModel, zoom: Option<Zoom>) -> (f32, f32) {
     let s = &model.series;
     let head = s.covered().saturating_sub(1) as f32;
     let off = |h: i32| (i64::from(h) - i64::from(s.origin())) as f32;
     let (a, z) = match (zoom, model.spec().span) {
-        (Some((a, z)), _) => (off(a), off(z).min(head)),
-        (None, Span::All) => (0.0, head),
+        (Some(Zoom::Window(a, z)), _) => (off(a), off(z).min(head)),
+        (Some(Zoom::Whole), _) | (None, Span::All) => (0.0, head),
         (None, Span::Trailing { hours }) => (head - hours as f32, head),
     };
     let a = a.min(z);
     (a, if z > a { z } else { a + 1.0 })
 }
 
-fn data_extent(model: &TimeChartModel, window: (f32, f32)) -> Option<(f64, f64)> {
+fn edge(h: &History, shift: u32, b: u64, at: f32, head: f32, step: bool) -> Option<f32> {
+    let a = pieces_of(h, shift, b, head).into_iter().last()?;
+    let z = pieces_of(h, shift, b + 1, head).into_iter().next()?;
+    let joined = a.sum.has_value() && !a.sum.breaks_after() && z.sum.has_value() && !z.sum.breaks_before();
+    (joined && a.x < at && at < z.x).then(|| if step { a.sum.last } else { a.sum.last + (z.sum.first - a.sum.last) * (at - a.x) / (z.x - a.x) })
+}
+
+fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
     let s = &model.series;
-    let lo = window.0.max(0.0).floor() as u64;
-    let hi = s.covered();
-    let ranges: Vec<Summary> = s.lines().iter().map(|l| l.history.range(lo, hi, BASE_SHIFT)).collect();
+    let head = s.covered().checked_sub(1)?;
+    let headf = head as f32;
+    let (w0, w1) = (window.0.max(0.0), window.1.min(headf).max(window.0.max(0.0)));
+    let b0 = (w0.floor() as u64).min(head) >> shift;
+    let b1 = (w1.floor() as u64).min(head) >> shift;
+    let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(s.covered()));
+    let ranges: Vec<Summary> = s.lines().iter().map(|l| l.history.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
     match model.spec().form {
         Form::Lines => {
-            let lo = valued().map(|r| f64::from(r.drawn_min())).reduce(f64::min)?;
-            let hi = valued().map(|r| f64::from(r.drawn_max())).reduce(f64::max)?;
-            Some((lo, hi))
+            let step = model.spec().interpolation == Interpolation::Step;
+            let mut ext: Option<(f64, f64)> = None;
+            let mut add = |a: f32, z: f32| {
+                let (a, z) = (f64::from(a), f64::from(z));
+                ext = Some(ext.map_or((a, z), |(x, y)| (x.min(a), y.max(z))));
+            };
+            for r in valued() {
+                add(r.drawn_min(), r.drawn_max());
+            }
+            for line in s.lines() {
+                let h = &line.history;
+                if b0 > 0
+                    && let Some(y) = edge(h, shift, b0 - 1, w0, headf, step)
+                {
+                    add(y, y);
+                }
+                if b1 < head >> shift
+                    && let Some(y) = edge(h, shift, b1, w1, headf, step)
+                {
+                    add(y, y);
+                }
+            }
+            ext
         }
         Form::Stacked => {
             let up: f64 = valued().map(|r| f64::from(r.drawn_max().max(0.0))).sum();
@@ -226,6 +264,10 @@ fn data_extent(model: &TimeChartModel, window: (f32, f32)) -> Option<(f64, f64)>
         }
         Form::Share => valued().next().map(|_| (0.0, 1.0)),
     }
+}
+
+fn positive((lo, hi): (f32, f32)) -> (f32, f32) {
+    (lo, if hi > lo { hi } else { lo.next_up() })
 }
 
 fn shift_for(hours_per_px: f32) -> u32 {
@@ -240,6 +282,66 @@ pub fn centre(b: u64, shift: u32, head: f32) -> f32 {
     let lo = (b << shift) as f32;
     let span = ((1u64 << shift) - 1) as f32;
     (lo + f32::midpoint(span, 0.0)).min(head)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    pub x: f32,
+    pub lo: u64,
+    pub hi: u64,
+    pub sum: Summary,
+}
+
+pub struct Raw<'a> {
+    history: &'a History,
+    lo: u64,
+    hi: u64,
+    hours: Option<Vec<Summary>>,
+}
+
+impl<'a> Raw<'a> {
+    pub fn new(history: &'a History, lo: u64, hi: u64) -> Self {
+        Raw { history, lo, hi, hours: None }
+    }
+
+    pub fn sum(&mut self, at: u64, n: u64) -> Summary {
+        let (h, lo, hi) = (self.history, self.lo, self.hi);
+        let hours = self.hours.get_or_insert_with(|| {
+            let mut v = Vec::new();
+            h.buckets(0, lo, usize::try_from(hi.saturating_sub(lo)).unwrap_or_default(), &mut v);
+            v
+        });
+        let i = usize::try_from(at.saturating_sub(lo)).unwrap_or(usize::MAX).min(hours.len());
+        let j = usize::try_from((at + n).saturating_sub(lo)).unwrap_or(usize::MAX).min(hours.len());
+        hours[i..j].iter().fold(Summary::EMPTY, |acc, x| acc.then(*x))
+    }
+}
+
+pub fn mixed(s: &Summary) -> bool {
+    s.has_value() && !s.whole()
+}
+
+pub fn split(raw: &mut Raw<'_>, shift: u32, b: u64, sum: Summary, head: f32, out: &mut Vec<Piece>) {
+    if sum.is_empty() {
+        return;
+    }
+    if shift == 0 || !mixed(&sum) {
+        out.push(Piece { x: centre(b, shift, head), lo: b << shift, hi: (b + 1) << shift, sum });
+        return;
+    }
+    let k = shift - 1;
+    let n = 1u64 << k;
+    let start = b << shift;
+    let (l, r) = (raw.sum(start, n), raw.sum(start + n, n));
+    split(raw, k, b << 1, l, head, out);
+    split(raw, k, (b << 1) + 1, r, head, out);
+}
+
+pub fn pieces_of(h: &History, shift: u32, b: u64, head: f32) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut raw = Raw::new(h, b << shift, (b + 1) << shift);
+    split(&mut raw, shift, b, h.bucket(shift, b), head, &mut out);
+    out
 }
 
 fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<'_>) -> (Color, f32, f32, bool) {
@@ -279,16 +381,18 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
     let p = line.history.at(at)?;
     let v = p.reading.drawn()?;
     let head = at as f32;
-    let b = at >> shift;
-    let sum = line.history.bucket(shift, b);
-    let from = if sum.has_value() { Point::new(centre(b, shift, head), sum.last) } else { Point::new(head, v) };
+    let last = pieces_of(&line.history, shift, at >> shift, head).into_iter().last().filter(|p| p.sum.has_value());
+    let from = last.map_or(Point::new(head, v), |p| Point::new(p.x, p.sum.last));
     let now = Point::new(head, v);
+    let step = model.spec().interpolation == Interpolation::Step;
     let next = next
         .and_then(|n| {
             let nl = n.series.line(key)?;
             let na = n.series.covered().checked_sub(1)?;
             let np = nl.history.at(na)?;
-            Some(Point::new((i64::from(n.series.hour_of(na)) - i64::from(s.origin())) as f32, np.reading.drawn()?))
+            let ny = np.reading.drawn()?;
+            let y = if step { v } else { ny };
+            Some(Point::new((i64::from(n.series.hour_of(na)) - i64::from(s.origin())) as f32, y))
         })
         .unwrap_or(now);
     let partial = matches!(p.reading, widget_core::model::Reading::Value { bound: Some(_), .. });
@@ -336,19 +440,6 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
 
     let window = window_of(model, state.zoom);
     let window_next = next.map_or(window, |n| window_of(n, state.zoom));
-    let fixed = spec.axis.min.is_some() && spec.axis.max.is_some();
-    let data = data_extent(model, window);
-    let data_next = next.and_then(|n| data_extent(n, window_next)).or(data);
-    let axis = value_axis(data, &spec.axis, &spec.format, small, st);
-    let as32 = |d: Option<(f64, f64)>| d.map_or((axis.lo as f32, axis.hi as f32), |(a, b)| (a as f32, b as f32));
-    let target = (axis.lo as f32, axis.hi as f32);
-    let domain = Domain { key: axis_key(), target, data: if fixed { Tween::from(target) } else { Tween::new(as32(data), as32(data_next)) } };
-
-    let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
-    let y_ticks: Vec<(Decimal, ShapedText)> = axis.ticks.iter().map(|d| (*d, cx.shape(&tick_label(*d, &tick_format), st.tick_font, None))).collect();
-    let widest = y_ticks.iter().map(|(_, t)| t.width).fold(0.0f32, f32::max);
-    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap + st.plot_gap).ceil();
-
     let mut labels: Vec<EndLabel> = Vec::new();
     let recency = st.end_label_recency_count as f32;
     let in_view = window.1 >= head;
@@ -374,7 +465,8 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
                     mid
                 }
             };
-            let next_v = next.and_then(|n| n.series.line(k)?.history.last()?.reading.drawn()).filter(|_| spec.form == Form::Lines).unwrap_or(anchor_now);
+            let gliding = spec.form == Form::Lines && spec.interpolation == Interpolation::Linear;
+            let next_v = next.and_then(|n| n.series.line(k)?.history.last()?.reading.drawn()).filter(|_| gliding).unwrap_or(anchor_now);
             let figure = formatted(&s.value(&p.reading), model);
             let value = cx.shape(&figure.drawn, TypeRole::Data, None);
             let art = model.art(k).cloned();
@@ -400,10 +492,33 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
         let cap = st.end_label_max_column.max((body.width() * ratio).floor());
         cap.min(st.end_label_min_column.max((widest + st.end_label_pad).ceil()))
     };
+    let span = window.1 - window.0;
+    let shift_at = |left: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE));
+    let guess = shift_at(body.x0 + st.y_axis_min_width.ceil());
+    let measure = |shift: u32| (data_extent(model, window, shift), next.and_then(|n| data_extent(n, window_next, shift)));
+    let (data, data_next) = measure(guess);
+    let axis = value_axis(data, &spec.axis, &spec.format, small, st);
+    let tick_format = if spec.form == Form::Share { widget_core::Format::Share } else { spec.format.clone() };
+    let y_ticks: Vec<(Decimal, ShapedText)> = axis.ticks.iter().map(|d| (*d, cx.shape(&tick_label(*d, &tick_format), st.tick_font, None))).collect();
+    let widest = y_ticks.iter().map(|(_, t)| t.width).fold(0.0f32, f32::max);
+    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap + st.plot_gap).ceil();
     let right = (body.x1 - column).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
-    let px_per_hour = plot.width() / (window.1 - window.0);
+    let px_per_hour = plot.width() / span;
     let shift = shift_for(1.0 / px_per_hour.max(f32::MIN_POSITIVE));
+    let union = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+        (a, b) => a.or(b),
+    };
+    let (data, data_next) = if shift == guess {
+        (data, data_next)
+    } else {
+        let (d, n) = measure(shift);
+        (union(data, d), union(data_next, n))
+    };
+    let target = positive((axis.lo as f32, axis.hi as f32));
+    let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((a as f32, b as f32)));
+    let domain = Domain { key: axis_key(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
     let label_x = plot.x1 + st.end_label_offset;
     let budget = (body.x1 - label_x).max(0.0);
     for l in &mut labels {
