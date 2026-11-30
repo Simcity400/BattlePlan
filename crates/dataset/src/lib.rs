@@ -7,6 +7,9 @@ mod identity;
 pub mod rows;
 mod state;
 mod store;
+pub mod stream;
+pub mod stream_out;
+pub mod stream_replay;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
@@ -36,5 +39,7 @@ pub fn find(name: &str) -> Option<&'static Descriptor> {
 
 #[cfg(test)]
 mod fold_tests;
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod tests;

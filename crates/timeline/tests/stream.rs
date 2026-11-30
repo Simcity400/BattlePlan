@@ -34,6 +34,11 @@ fn check(cursor: &mut StreamCursor, records: &[Vec<u8>], rng: &mut Rng) -> Resul
         prop_assert_eq!(position.shows, to.min(frontier));
         let expected = if from > frontier { Vec::new() } else { through(records, at(from), at(to.min(frontier))) };
         prop_assert_eq!(bytes.to_vec(), expected, "hours {} to {}", from, to);
+        let mut each: Vec<(i32, Vec<u8>)> = Vec::new();
+        let position = cursor.each_hour(from, to, |hour, bytes| each.push((hour, bytes.to_vec()))).expect("each hour");
+        prop_assert_eq!(position.shows, to.min(frontier));
+        let wanted: Vec<(i32, Vec<u8>)> = if from > frontier { Vec::new() } else { (from..=to.min(frontier)).map(|h| (h, records[at(h)].clone())).collect() };
+        prop_assert_eq!(each, wanted, "each hour from {} to {}", from, to);
     }
     Ok(())
 }
