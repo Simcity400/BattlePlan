@@ -1,9 +1,9 @@
 use crate::{
     CacheKey, Codec, Error, Frontier, Span,
-    cursor::{Engine, Mode, Target, frontier, read_header, read_slots},
+    cursor::{Engine, Mode, Target, frontier, read_header},
     format::{
         Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass,
-        MAX_KEY_BYTES, READING, RecordHeader, Ref, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
+        MAX_KEY_BYTES, READING, RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
         encode_record,
     },
     image::Image,
@@ -201,7 +201,17 @@ impl<C: Codec> Writer<C> {
         if header.key != key.canonical() {
             return Err(Error::ForeignKey);
         }
-        let newest = read_slots(&file)?.into_iter().max_by_key(|commit| commit.seq).ok_or(Error::Corrupt("no valid commit"))?;
+        let mut slots = [0u8; 2 * SLOT_LEN];
+        sys::read_exact_at(&file, &mut slots, SLOT_OFFSETS[0] as u64)?;
+        let mut valid = Vec::new();
+        for slot in slots.chunks_exact(SLOT_LEN) {
+            match Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes")) {
+                Some(commit) => valid.push(commit),
+                None if slot.iter().all(|&byte| byte == 0) => {}
+                None => return Err(Error::Corrupt("a commit slot is damaged")),
+            }
+        }
+        let newest = valid.into_iter().max_by_key(|commit| commit.seq).ok_or(Error::Corrupt("no valid commit"))?;
         let image = Image::map(&file)?;
         if !newest.fits(&header, image.len()) {
             return Err(Error::Corrupt("the newest commit does not fit the file"));
