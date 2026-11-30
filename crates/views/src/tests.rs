@@ -68,13 +68,13 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let view = find("factories", "country").unwrap();
     let Program::BarsAt(program) = view.program else { panic!("the one-country view is per hour") };
     let none = view.options(Vec::new()).unwrap();
-    assert!(program(&none, &factories(), 0).unwrap_err().contains("Choose a country"));
+    assert!(program(&none, &factories(), &crate::Population::default(), 0).unwrap_err().contains("Choose a country"));
     let ccc = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("CCC"))))]).unwrap();
-    let model = program(&ccc, &factories(), 7).unwrap();
+    let model = program(&ccc, &factories(), &crate::Population::default(), 7).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["civilian", "naval", "military"]);
     let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!(program(&gone, &factories(), 0).unwrap_err().contains("ZZZ"));
+    assert!(program(&gone, &factories(), &crate::Population::default(), 0).unwrap_err().contains("ZZZ"));
 }
 
 fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_core::model::Valid<widget_bars::BarsModel> {
@@ -154,7 +154,7 @@ fn item_r3_13_the_one_country_view_refuses_a_tag_with_two_holders_by_name() {
         state.table.push(RowKey::from(key), cells).unwrap();
     }
     let ddd = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("DDD"))))]).unwrap();
-    let refused = program(&ddd, &state, 0).unwrap_err();
+    let refused = program(&ddd, &state, &crate::Population::default(), 0).unwrap_err();
     assert!(refused.contains("DDD#3") && refused.contains("DDD#7"), "{refused}");
 }
 
@@ -174,7 +174,7 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     let view = find("army-size", "table").unwrap();
     assert_eq!(view.family, crate::Family::Table);
     let Program::Table(program) = view.program else { panic!("the army table is a table program") };
-    let model = program(&view.options(Vec::new()).unwrap(), &army(), 9).unwrap();
+    let model = program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), 9).unwrap();
     assert_eq!(model.hour(), 9);
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["country", "battalions", "part:infantry", "part:armour"]);
@@ -185,10 +185,10 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     assert!(model.rows().cell(row("AAA"), armour).value().is_some_and(|v| v.measured().is_none()), "a part the recording lacks is not recorded, never zero");
     assert_eq!(model.len(), 3);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("CCC")]))]).unwrap();
-    let model = program(&only, &army(), 9).unwrap();
+    let model = program(&only, &army(), &crate::Population::default(), 9).unwrap();
     assert_eq!(model.rows().key(0).as_str(), "CCC#2", "a chosen country keeps its holder rows");
     assert_eq!(model.len(), 1);
     let mut bare = army();
     bare.table = Table::new(vec![Column::new("name", "name")]);
-    assert!(program(&view.options(Vec::new()).unwrap(), &bare, 9).unwrap_err().contains("no battalion totals"));
+    assert!(program(&view.options(Vec::new()).unwrap(), &bare, &crate::Population::default(), 9).unwrap_err().contains("no battalion totals"));
 }

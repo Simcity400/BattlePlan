@@ -519,7 +519,8 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
         synthetic.table(TableId::ArmyTotals, Input::Snapshot { rows: &[totals(7), totals(8), totals(9)], partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
     });
     let kit = Kit::new();
-    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 1).unwrap()).unwrap();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)], timeline::Span::new(0, 1).unwrap()).unwrap();
     for (hour, state) in states.into_iter().enumerate() {
         let at = clock(hour as f64, 0.0, false, 0);
         let state = Arc::new(state);
@@ -531,6 +532,9 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
         let unranked = model.spec.0.unranked.as_deref().unwrap_or_default();
         let why = if hour == 0 { "2 contenders are not placed" } else { "who holds a tag is not known" };
         assert!(unranked.contains(why), "hour {hour}: the ranks are withheld saying {why:?}, not {unranked:?}");
+        let table = page.panel_of::<widget_table::TableFamily>(1).unwrap().model().expect("a table of the placed country");
+        assert_eq!(table.spec().ranks, widget_table::Ranks::Off, "hour {hour}: the table gives no rank the bars withhold");
+        assert!(table.spec().warnings.iter().any(|w| w.contains(why)), "hour {hour}: the table says why, as the bars do: {:?}", table.spec().warnings);
     }
 }
 

@@ -31,9 +31,11 @@ pub struct Read {
     pub params: &'static [(&'static str, Param)],
 }
 
-pub type PerHour = fn(&Options, &State, i32) -> Result<Valid<BarsModel>, String>;
+pub use dataset::rows::Population;
 
-pub type TableAt = fn(&Options, &State, i32) -> Result<Valid<widget_table::TableModel>, String>;
+pub type PerHour = fn(&Options, &State, &Population, i32) -> Result<Valid<BarsModel>, String>;
+
+pub type TableAt = fn(&Options, &State, &Population, i32) -> Result<Valid<widget_table::TableModel>, String>;
 
 #[derive(Clone, Copy)]
 pub enum Program {

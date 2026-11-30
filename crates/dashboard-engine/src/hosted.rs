@@ -2,6 +2,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use dataset::State;
+use dataset::rows::Population;
 use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
 use views::{Options, Program, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
@@ -17,7 +18,7 @@ pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 pub trait Projection: 'static {
     type Family: Family<Model: Clone> + 'static;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Model<Self>, String>;
+    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Model<Self>, String>;
 
     fn restamps(&self) -> bool {
         false
@@ -31,13 +32,13 @@ pub trait Projection: 'static {
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
 
-pub struct At<F: Family>(pub fn(&Options, &State, i32) -> Result<Valid<F::Model>, String>);
+pub struct At<F: Family>(pub fn(&Options, &State, &Population, i32) -> Result<Valid<F::Model>, String>);
 
 impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     type Family = F;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Valid<F::Model>, String> {
-        (self.0)(options, state, hour)
+    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<F::Model>, String> {
+        (self.0)(options, state, population, hour)
     }
 }
 
@@ -51,7 +52,7 @@ impl BuiltProgram {
         match view.program {
             Program::Bars(bind) => BuiltProgram::Bind(bind(options)),
             Program::BarsAt(program) => BuiltProgram::PerHour(program),
-            Program::Table(_) => BuiltProgram::PerHour(|_, _, _| Err(NOT_BARS.to_owned())),
+            Program::Table(_) => BuiltProgram::PerHour(|_, _, _, _| Err(NOT_BARS.to_owned())),
         }
     }
 }
@@ -59,20 +60,24 @@ impl BuiltProgram {
 const NOT_BARS: &str = "This view is not a bars view";
 
 pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
+    projected(built, options, state, &dataset::rows::population(state), hour)
+}
+
+fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
     match built {
         BuiltProgram::Bind(bind) => {
-            let dataset::rows::Population { refused, unplaced, breakdown } = dataset::rows::population(state);
+            let Population { refused, unplaced, breakdown } = population.clone();
             widget_bars::project_population(bind, &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
         }
-        BuiltProgram::PerHour(program) => program(options, state, hour),
+        BuiltProgram::PerHour(program) => program(options, state, population, hour),
     }
 }
 
 impl Projection for BuiltProgram {
     type Family = Bars;
 
-    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
-        model(self, options, state, hour)
+    fn project(&self, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
+        projected(self, options, state, population, hour)
     }
 
     fn restamps(&self) -> bool {
@@ -176,7 +181,7 @@ impl<P: Projection> Widget<P> {
     }
 
     fn project(&self, state: &State, hour: i32) -> Result<Model<P>, String> {
-        self.projection.project(&self.placement.options, state, hour)
+        self.projection.project(&self.placement.options, state, &dataset::rows::population(state), hour)
     }
 
     fn clear(&mut self) {
