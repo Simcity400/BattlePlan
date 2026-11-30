@@ -171,6 +171,7 @@ dependencies = [
  "wgpu",
  "widget-bars",
  "widget-breakdown",
+ "widget-card",
  "widget-core",
  "widget-flow",
  "widget-heat",
@@ -18039,6 +18040,17 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "widget-core",
+]
+
+[[package]]
+name = "widget-card"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+ "widget-meter",
 ]
 
 [[package]]
