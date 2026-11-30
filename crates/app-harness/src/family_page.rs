@@ -11,6 +11,7 @@ use widget_core::value::{Direction, Reason};
 use widget_core::{Art, ArtAtlas, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, TimeChip, Value, ViewSwitch};
 
 use crate::Look;
+use crate::table_page::{TABLES, TableLive};
 use crate::page::{PageConfig, StepStats, flag_pixels, text_gamma};
 
 pub const NAMES: [&str; 20] = [
@@ -57,7 +58,7 @@ pub const GAP: (i32, i32) = (JAN_1936 + 2600, JAN_1936 + 2900);
 
 pub const FLAG_BASE: u32 = 1000;
 
-fn wave(e: usize, hour: i32, base: f64) -> i64 {
+pub(crate) fn wave(e: usize, hour: i32, base: f64) -> i64 {
     let h = f64::from(hour - JAN_1936);
     let s = e as f64 * 1.37;
     let w = 1.0 + 0.30 * (h * (0.0011 + 0.0004 * (s % 1.0)) + s).sin() + 0.12 * (h * 0.0071 + s * 2.1).sin();
@@ -277,11 +278,32 @@ impl Live {
     }
 }
 
+pub enum Widget {
+    Bars(Box<Live>),
+    Table(Box<TableLive>),
+}
+
+impl Widget {
+    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> Patch {
+        match self {
+            Widget::Bars(l) => l.step(cx, hour, clock, fades, playing),
+            Widget::Table(t) => t.step(cx, hour, clock, fades, playing),
+        }
+    }
+
+    pub fn scene(&self) -> &scene_marks::Scene {
+        match self {
+            Widget::Bars(l) => l.panel.scene(),
+            Widget::Table(t) => t.panel.scene(),
+        }
+    }
+}
+
 pub struct FamilyPage {
     pub cfg: PageConfig,
     pub tokens: Tokens,
     pub styles: FamilyStyles,
-    pub widgets: Vec<(Placement, Live)>,
+    pub widgets: Vec<(Placement, Widget)>,
     pub hour: f64,
     pub playing: bool,
 }
@@ -299,7 +321,9 @@ impl FamilyPage {
         let scale = Scale::new(cfg.scale).expect("positive scale");
         let tokens = Tokens::resolve(theme, scale);
         let styles = FamilyStyles::at(scale);
-        let all = kinds();
+        let mut all: Vec<Option<Kind>> = kinds().into_iter().map(Some).collect();
+        all.extend(TABLES.iter().map(|_| None));
+        let mut tables = TABLES.iter();
         let cols = 6usize;
         let rows = all.len().div_ceil(cols);
         let s = cfg.scale;
@@ -314,7 +338,11 @@ impl FamilyPage {
                 let (c, r) = ((i % cols) as f32, (i / cols) as f32);
                 let x = (gap + c * (cw + gap)).round();
                 let y = (gap + r * (rh + gap)).round();
-                (Placement { rect: Rect::new(x, y, x + cw, y + rh), layer: Layer::Page }, Live::new(kind, (cw, rh)))
+                let widget = match kind {
+                    Some(kind) => Widget::Bars(Box::new(Live::new(kind, (cw, rh)))),
+                    None => Widget::Table(Box::new(TableLive::new(*tables.next().expect("one table per slot"), (cw, rh)))),
+                };
+                (Placement { rect: Rect::new(x, y, x + cw, y + rh), layer: Layer::Page }, widget)
             })
             .collect();
         FamilyPage { cfg, tokens, styles, widgets, hour: f64::from(JAN_1936 + 2000), playing: true }
@@ -346,8 +374,8 @@ impl FamilyPage {
             let b = p.bytes();
             stats.patch_bytes += b;
             stats.max_patch_bytes = stats.max_patch_bytes.max(b);
-            stats.marks += live.panel.scene().mark_count();
-            stats.records += live.panel.scene().record_count();
+            stats.marks += live.scene().mark_count();
+            stats.records += live.scene().record_count();
             out(i, placement, p);
         }
         stats

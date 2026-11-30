@@ -155,8 +155,48 @@ fn a_log_appends_rows_and_changes_their_state() {
     later.update(&RowKey::new("battle-1"), 0, Cell::Int(1));
     later.append(RowKey::new("battle-2"), vec![Cell::Int(0)]).unwrap();
     let d = log.diff(&later);
-    assert_eq!((d.inserted.len(), d.cells.len(), d.moves.len()), (1, 1, 0));
+    assert_eq!((d.appended.len(), d.cells.len(), d.dropped), (1, 1, 0));
     let mut c = log.clone();
     c.apply(&d);
     assert_eq!(c, later);
+}
+
+fn log_of(limit: u32, keys: std::ops::Range<u32>) -> Log {
+    let mut log = Log::bounded(vec![Column::new("state", "State")], limit);
+    for k in keys {
+        log.append(RowKey::new(format!("E{k}")), vec![Cell::Int(i64::from(k))]).unwrap();
+    }
+    log
+}
+
+#[test]
+fn a_bounded_log_keeps_its_tail_and_counts_what_fell_off() {
+    let log = log_of(3, 0..5);
+    assert_eq!((log.len(), log.dropped(), log.total()), (3, 2, 5));
+    assert_eq!(log.position(&RowKey::new("E2")), Some(0));
+    assert_eq!(log.position(&RowKey::new("E1")), None);
+    assert_eq!(Log::from_bytes(&log.to_bytes()).unwrap(), log);
+}
+
+proptest! {
+    #[test]
+    fn a_log_delta_carries_only_the_tail_change(limit in 1u32..12, start in 0u32..20, grow in 0u32..20, edits in prop::collection::vec((0u32..40, -9i64..9), 0..6)) {
+        let a = log_of(limit, 0..start);
+        let mut b = log_of(limit, 0..start + grow);
+        for (k, v) in &edits {
+            b.update(&RowKey::new(format!("E{k}")), 0, Cell::Int(*v));
+        }
+        let d = a.diff(&b);
+        prop_assert!(d.reset.is_none());
+        prop_assert!(d.appended.len() <= grow.min(limit) as usize);
+        prop_assert!(d.cells.len() <= edits.len());
+        let back = LogDelta::from_bytes(&d.to_bytes()).unwrap();
+        let mut c = a;
+        c.apply(&back);
+        prop_assert_eq!(&c, &b);
+        for k in 0..start + grow {
+            let key = RowKey::new(format!("E{k}"));
+            prop_assert_eq!(c.position(&key), b.position(&key));
+        }
+    }
 }

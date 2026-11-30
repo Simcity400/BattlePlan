@@ -29,19 +29,25 @@ impl Column {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
+pub struct Row<C = Cell> {
     pub key: RowKey,
-    pub cells: Vec<Cell>,
+    pub cells: Vec<C>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Table {
+#[derive(Clone, Debug)]
+pub struct Table<C = Cell> {
     columns: Arc<[Column]>,
-    rows: Vec<Row>,
+    rows: Vec<Row<C>>,
     index: HashMap<RowKey, usize>,
 }
 
-impl PartialEq for Table {
+impl<C> Default for Table<C> {
+    fn default() -> Self {
+        Self { columns: Arc::from([]), rows: Vec::new(), index: HashMap::new() }
+    }
+}
+
+impl<C: PartialEq> PartialEq for Table<C> {
     fn eq(&self, other: &Self) -> bool {
         self.columns == other.columns && self.rows == other.rows
     }
@@ -53,7 +59,7 @@ pub enum TableError {
     Width,
 }
 
-impl Table {
+impl<C> Table<C> {
     pub fn new(columns: Vec<Column>) -> Self {
         Self { columns: columns.into(), rows: Vec::new(), index: HashMap::new() }
     }
@@ -66,7 +72,7 @@ impl Table {
         self.columns.iter().position(|c| &*c.key == key)
     }
 
-    pub fn rows(&self) -> &[Row] {
+    pub fn rows(&self) -> &[Row<C>] {
         &self.rows
     }
 
@@ -82,16 +88,15 @@ impl Table {
         self.index.get(key).copied()
     }
 
-    pub fn row(&self, key: &RowKey) -> Option<&Row> {
+    pub fn row(&self, key: &RowKey) -> Option<&Row<C>> {
         self.position(key).map(|i| &self.rows[i])
     }
 
-    pub fn cell(&self, row: usize, column: usize) -> &Cell {
-        static EMPTY: Cell = Cell::Empty;
-        self.rows.get(row).and_then(|r| r.cells.get(column)).unwrap_or(&EMPTY)
+    pub fn get(&self, row: usize, column: usize) -> Option<&C> {
+        self.rows.get(row).and_then(|r| r.cells.get(column))
     }
 
-    pub fn push(&mut self, key: RowKey, cells: Vec<Cell>) -> Result<usize, TableError> {
+    pub fn push(&mut self, key: RowKey, cells: Vec<C>) -> Result<usize, TableError> {
         if cells.len() != self.columns.len() {
             return Err(TableError::Width);
         }
@@ -104,13 +109,13 @@ impl Table {
         Ok(at)
     }
 
-    pub fn set(&mut self, row: usize, column: usize, cell: Cell) {
+    pub fn set(&mut self, row: usize, column: usize, cell: C) {
         if let Some(c) = self.rows.get_mut(row).and_then(|r| r.cells.get_mut(column)) {
             *c = cell;
         }
     }
 
-    pub fn sort_by(&mut self, mut f: impl FnMut(&Row, &Row) -> std::cmp::Ordering) {
+    pub fn sort_by(&mut self, mut f: impl FnMut(&Row<C>, &Row<C>) -> std::cmp::Ordering) {
         self.rows.sort_by(|a, b| f(a, b));
         self.reindex();
     }
@@ -121,18 +126,35 @@ impl Table {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct TableDelta {
-    pub reset: Option<Table>,
+impl Table<Cell> {
+    pub fn cell(&self, row: usize, column: usize) -> &Cell {
+        static EMPTY: Cell = Cell::Empty;
+        self.get(row, column).unwrap_or(&EMPTY)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableDelta<C = Cell> {
+    pub reset: Option<Table<C>>,
     pub removed: Vec<RowKey>,
-    pub inserted: Vec<Row>,
-    pub cells: Vec<(RowKey, u32, Cell)>,
+    pub inserted: Vec<Row<C>>,
+    pub cells: Vec<(RowKey, u32, C)>,
     pub moves: Vec<(RowKey, u32)>,
 }
 
-impl TableDelta {
+impl<C> Default for TableDelta<C> {
+    fn default() -> Self {
+        Self { reset: None, removed: Vec::new(), inserted: Vec::new(), cells: Vec::new(), moves: Vec::new() }
+    }
+}
+
+impl<C> TableDelta<C> {
     pub fn is_empty(&self) -> bool {
         self.reset.is_none() && self.removed.is_empty() && self.inserted.is_empty() && self.cells.is_empty() && self.moves.is_empty()
+    }
+
+    pub fn reorders(&self) -> bool {
+        self.reset.is_some() || !self.removed.is_empty() || !self.inserted.is_empty() || !self.moves.is_empty()
     }
 }
 
@@ -159,10 +181,10 @@ fn longest_increasing(seq: &[usize]) -> Vec<bool> {
     keep
 }
 
-impl Model for Table {
-    type Delta = TableDelta;
+impl<C: Clone + PartialEq + Codec> Model for Table<C> {
+    type Delta = TableDelta<C>;
 
-    fn diff(&self, next: &Self) -> TableDelta {
+    fn diff(&self, next: &Self) -> TableDelta<C> {
         if self.columns != next.columns {
             return TableDelta { reset: Some(next.clone()), ..TableDelta::default() };
         }
@@ -199,7 +221,7 @@ impl Model for Table {
         d
     }
 
-    fn apply(&mut self, d: &TableDelta) {
+    fn apply(&mut self, d: &TableDelta<C>) {
         if let Some(t) = &d.reset {
             *self = t.clone();
         }
@@ -218,7 +240,7 @@ impl Model for Table {
         }
         if !d.moves.is_empty() {
             let moving: std::collections::HashSet<&RowKey> = d.moves.iter().map(|(k, _)| k).collect();
-            let mut taken: HashMap<RowKey, Row> = HashMap::with_capacity(d.moves.len());
+            let mut taken: HashMap<RowKey, Row<C>> = HashMap::with_capacity(d.moves.len());
             let mut stay = Vec::with_capacity(self.rows.len());
             for r in self.rows.drain(..) {
                 if moving.contains(&r.key) {
@@ -258,7 +280,7 @@ impl Codec for Column {
     }
 }
 
-impl Codec for Row {
+impl<C: Codec> Codec for Row<C> {
     fn encode(&self, w: &mut Writer) {
         self.key.encode(w);
         w.list(&self.cells, |w, c| c.encode(w));
@@ -266,11 +288,11 @@ impl Codec for Row {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let key = RowKey::decode(r)?;
-        Ok(Row { key, cells: r.list(Cell::decode)? })
+        Ok(Row { key, cells: r.list(C::decode)? })
     }
 }
 
-impl Codec for Table {
+impl<C: Codec> Codec for Table<C> {
     fn encode(&self, w: &mut Writer) {
         w.list(&self.columns, |w, c| c.encode(w));
         w.list(&self.rows, |w, r| r.encode(w));
@@ -278,7 +300,7 @@ impl Codec for Table {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let columns = r.list(Column::decode)?;
-        let rows = r.list(Row::decode)?;
+        let rows = r.list(Row::<C>::decode)?;
         let mut t = Table::new(columns);
         for row in rows {
             t.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
@@ -287,7 +309,7 @@ impl Codec for Table {
     }
 }
 
-impl Codec for TableDelta {
+impl<C: Codec> Codec for TableDelta<C> {
     fn encode(&self, w: &mut Writer) {
         w.opt(&self.reset, |w, t| t.encode(w));
         w.list(&self.removed, |w, k| k.encode(w));
@@ -306,10 +328,10 @@ impl Codec for TableDelta {
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let u32_of = |r: &mut Reader<'_>| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber);
         Ok(TableDelta {
-            reset: r.opt(Table::decode)?,
+            reset: r.opt(Table::<C>::decode)?,
             removed: r.list(RowKey::decode)?,
-            inserted: r.list(Row::decode)?,
-            cells: r.list(|r| Ok((RowKey::decode(r)?, u32_of(r)?, Cell::decode(r)?)))?,
+            inserted: r.list(Row::<C>::decode)?,
+            cells: r.list(|r| Ok((RowKey::decode(r)?, u32_of(r)?, C::decode(r)?)))?,
             moves: r.list(|r| Ok((RowKey::decode(r)?, u32_of(r)?)))?,
         })
     }
