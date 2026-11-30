@@ -338,6 +338,7 @@ impl SceneBuilder {
 
     pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
         assert!(self.open.is_none(), "scene groups do not nest");
+        assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
         self.loose = false;
         let clips = self.build.clips.len();
         let context = self.context();
@@ -376,6 +377,7 @@ impl SceneBuilder {
     }
 
     pub fn end_group(&mut self) {
+        assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
         let open = self.open.take().expect("end_group without an open group");
         self.slot = open.slot;
         self.clip = open.clip;
@@ -417,6 +419,7 @@ impl SceneBuilder {
 
     pub(crate) fn build_mut(&mut self) -> &mut Build {
         assert!(self.open.is_none(), "a scene group is still open");
+        assert!(self.join.is_none(), "a joined mark is still open");
         &mut self.build
     }
 
