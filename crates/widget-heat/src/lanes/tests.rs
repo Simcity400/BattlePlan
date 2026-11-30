@@ -388,8 +388,16 @@ fn steps_of(spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next: bo
         .collect()
 }
 
-fn targets(_: &LanesLayout) -> Vec<Rect> {
-    Vec::new()
+fn targets(l: &LanesLayout) -> Vec<Rect> {
+    let dy = l.geo.rows_top - l.scroll;
+    let at = |r: Rect| Rect::new(r.x0, r.y0 + dy, r.x1, r.y1 + dy);
+    let mut out = Vec::new();
+    for p in l.visible.iter().filter(|p| p.section.is_none()) {
+        out.push(at(Rect::new(l.geo.body.x0, p.top, l.geo.name_x1, p.top + p.height)));
+        out.extend(p.done.iter().chain(&p.live).map(|t| at(t.rect.from)));
+        out.extend(p.readout.as_ref().map(|r| at(r.rect)));
+    }
+    out
 }
 
 fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&LanesLayout) -> String, seed: u64) -> KeptKit<'a, HeatLanes> {

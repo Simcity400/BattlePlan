@@ -402,8 +402,9 @@ fn steps_of(mut spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next
         .collect()
 }
 
-fn targets(_: &MatrixLayout) -> Vec<Rect> {
-    Vec::new()
+fn targets(l: &MatrixLayout) -> Vec<Rect> {
+    let dy = l.geo.grid.y0 - l.scroll_y;
+    l.visible.iter().filter_map(|p| p.margin.as_ref()).map(|m| Rect::new(m.rect.x0, m.rect.y0 + dy, m.rect.x1, m.rect.y1 + dy)).collect()
 }
 
 fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&MatrixLayout) -> String, seed: u64) -> KeptKit<'a, HeatMatrix> {
