@@ -528,6 +528,12 @@ fn case() -> impl Strategy<Value = Case> {
     (FIRST - 30..LAST + 30, FIRST - 50..LAST, FIRST - 50..LAST + 1, any::<bool>(), any::<bool>()).prop_map(|(start, fine, coarse, then, fail)| Case { start, fine, coarse, then, fail })
 }
 
+#[test]
+fn a_reading_ahead_is_due_by_the_hour_it_shows() {
+    let case = Case { start: 1_010, fine: 1_005, coarse: 1_006, then: false, fail: false };
+    assert_eq!(play(&case, &[Op::Play { advance: 0.0, speed: 1, playing: true }, Op::Deliver { pick: 1 }]), Ok(()));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(4_096))]
 
