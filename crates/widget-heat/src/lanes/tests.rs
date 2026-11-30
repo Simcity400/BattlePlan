@@ -177,6 +177,15 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
     assert_eq!(l.visible[0].done_stamp, before, "an hour later the finished runs are the same group");
     let stats = p.scene().last_reconcile();
     assert!(stats.groups_kept + 4 >= stats.groups, "{stats:?}");
+    let seeded = |hour: i32| model_of(&Spec { lanes: vec![vec![(14, 23, 0, Value::Zero), (75, 20, 0, Value::Zero)], vec![]], hour, categorical: false, diverging: false, gap: true, section: false, art: false });
+    let mut q = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (240.0, 120.0));
+    q.set_body(widget_core::Body::Picture);
+    q.set_model(seeded(400), None);
+    q.rebuild(&cx, Fades::NONE);
+    let before = q.layout().unwrap().visible[0].done_stamp;
+    q.set_model(seeded(401), None);
+    q.rebuild(&cx, Fades::NONE);
+    assert_eq!(q.layout().unwrap().visible[0].done_stamp, before, "at sub-pixel zoom with a gap, an hour later the finished tiles clear of the playhead are the same group");
 }
 
 fn big(n: usize) -> Valid<LanesModel> {
