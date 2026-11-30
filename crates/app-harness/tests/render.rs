@@ -997,3 +997,47 @@ fn a_failed_art_placement_changes_nothing() {
     assert_eq!(off.renderer.set_art(q, ArtId(0), "renamed", 14, 14, &[9; 784]), Err(ArtError::AtlasFull));
     assert_eq!(off.renderer.art_name(ArtId(0)), Some("a"), "a failed replacement renamed the old pixels");
 }
+
+#[test]
+fn what_fits_is_rounded_down_and_fixed_bindings_are_checked_at_construction() {
+    let text = Arc::new(TextSystem::bundled_only());
+    let odd = Gpu::with_limits(wgpu::Limits { max_storage_buffer_binding_size: 100_003, ..wgpu::Limits::default() }).expect("a device with an odd binding limit");
+    let mut off = Offscreen::new(&odd, SIZE, RendererOptions::default(), text.clone());
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    off.renderer.apply(id, &scene_marks::Patch { pool_len: Some(1562), ..scene_marks::Patch::default() }).expect("1,562 records fit under 100,003 bytes");
+    let _ = off.shot(&odd);
+    let mut added = 1;
+    let refused = loop {
+        match off.renderer.add_widget(right_half()) {
+            Ok(_) => added += 1,
+            Err(e) => break e,
+        }
+        assert!(added <= 100_003 / 48, "the widget table grew past the binding limit");
+    };
+    assert_eq!(refused, RenderError::BeyondDevice { buffer: Buffer::WidgetTable, required: (added + 1) * 48, limit: 100_003 / 48 * 48 });
+    let _ = off.shot(&odd);
+    let small = Gpu::with_limits(wgpu::Limits { max_storage_buffer_binding_size: 69_000, ..wgpu::Limits::default() }).expect("a device with a small binding limit");
+    let want = OptionsError::BindingBeyondDevice { binding: "ramps", required: 69_632, limit: 69_000 / 16 * 16 };
+    assert_eq!(Renderer::new(&small.device, FORMAT, RendererOptions::default(), text).err(), Some(want), "a 69,632-byte ramp table was accepted under a 69,000-byte limit");
+}
+
+#[test]
+fn glass_outside_the_target_asks_for_no_capture() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let pop = off.renderer.add_widget(Placement { rect: Rect::new(150.0, 30.0, 350.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+    let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
+    let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
+    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live };
+    let mut b = SceneBuilder::new();
+    b.glass(Key::of("pop"), Rect::new(150.0, 0.0, 180.0, 60.0), o.radius, &g);
+    let mut s = Scene::new();
+    s.reconcile(b.finish(), Fades::NONE);
+    off.renderer.apply(pop, &s.patch()).expect("the patch applies");
+    let _ = off.shot(&gpu);
+    let a = off.renderer.blur_stats().live.passes;
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.blur_stats().live.passes - a, 0, "glass wholly outside the target was captured and blurred");
+}

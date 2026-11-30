@@ -44,6 +44,7 @@ pub const MAX_WIDGETS: usize = 1 << 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RenderError {
+    BeyondDevice { buffer: Buffer, required: u64, limit: u64 },
     StaleWidget(WidgetId),
     ForeignWidget(WidgetId),
     TooManyWidgets { limit: usize },
@@ -66,6 +67,7 @@ impl std::error::Error for RenderError {}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OptionsError {
+    BindingBeyondDevice { binding: &'static str, required: u64, limit: u64 },
     GlyphPage { page: u32, max: u32 },
     ArtPage { page: u32, min: u32, max: u32 },
 }
@@ -80,7 +82,23 @@ impl std::error::Error for OptionsError {}
 
 #[derive(Clone, Copy, Debug)]
 struct Limits {
-    binding: u64,
+    storage: u64,
+    uniform: u64,
+}
+
+fn fits_under(limit: u64, element: u64) -> u64 {
+    let unit = element / gcd(element, 4) * 4;
+    limit / unit * unit
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+impl Limits {
+    fn storage(&self, element: u64) -> u64 {
+        fits_under(self.storage, element)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -363,7 +381,16 @@ impl Renderer {
         if options.art_page < 3 || options.art_page > max_side {
             return Err(OptionsError::ArtPage { page: options.art_page, min: 3, max: max_side });
         }
-        let limits = Limits { binding: u64::from(dl.max_storage_buffer_binding_size).min(dl.max_buffer_size) };
+        let limits = Limits { storage: u64::from(dl.max_storage_buffer_binding_size).min(dl.max_buffer_size), uniform: u64::from(dl.max_uniform_buffer_binding_size).min(dl.max_buffer_size) };
+        let fixed: [(&'static str, u64, u64); 4] = [
+            ("ramps", (256 * RAMP_STRIDE * 16) as u64, limits.storage(16)),
+            ("uniforms", size_of::<UniformGpu>() as u64, fits_under(limits.uniform, 16)),
+            ("backdrop lights", size_of::<gpu::LightsGpu>() as u64, fits_under(limits.uniform, 16)),
+            ("blur pass", size_of::<gpu::PassGpu>() as u64, fits_under(limits.uniform, 16)),
+        ];
+        if let Some(&(binding, required, limit)) = fixed.iter().find(|f| f.1 > f.2) {
+            return Err(OptionsError::BindingBeyondDevice { binding, required, limit });
+        }
         let layers = |budget: usize, page_bytes: u64| (budget as u64 / page_bytes).clamp(1, u64::from(max_layers)) as u32;
         let glyph_page_bytes = u64::from(options.glyph_page) * u64::from(options.glyph_page);
         let glyph_layers = layers(options.glyph_budget, glyph_page_bytes);
@@ -470,13 +497,13 @@ impl Renderer {
             lens: [0; 4],
             glyph_layers,
             format,
-            records: Grow::new(device, "scene records", storage, 64 << 10),
-            order: Grow::new(device, "scene order", storage, 16 << 10),
-            slots: Grow::new(device, "scene slots", storage, 8 << 10),
-            clips: Grow::new(device, "scene clips", storage, 4 << 10),
-            widget_table: Grow::new(device, "scene widgets", storage, 4 << 10),
-            glyph_table: Grow::new(device, "scene glyph table", storage, 16 << 10),
-            art_table: Grow::new(device, "scene art table", storage, 1 << 10),
+            records: Grow::new(device, "scene records", storage, (64 << 10).min(limits.storage(64))),
+            order: Grow::new(device, "scene order", storage, (16 << 10).min(limits.storage(4))),
+            slots: Grow::new(device, "scene slots", storage, (8 << 10).min(limits.storage(32))),
+            clips: Grow::new(device, "scene clips", storage, (4 << 10).min(limits.storage(16))),
+            widget_table: Grow::new(device, "scene widgets", storage, (4 << 10).min(limits.storage(size_of::<WidgetGpu>() as u64))),
+            glyph_table: Grow::new(device, "scene glyph table", storage, (16 << 10).min(limits.storage(16))),
+            art_table: Grow::new(device, "scene art table", storage, (1 << 10).min(limits.storage(32))),
             backdrop,
             live,
             marks,
@@ -532,6 +559,11 @@ impl Renderer {
         let index = match self.widgets.iter().position(|e| e.widget.is_none() && !e.retired) {
             Some(i) => i,
             None if self.widgets.len() < MAX_WIDGETS => {
+                let table = size_of::<WidgetGpu>() as u64;
+                let (required, limit) = ((self.widgets.len() as u64 + 1) * table, self.limits.storage(table));
+                if required > limit {
+                    return Err(RenderError::BeyondDevice { buffer: Buffer::WidgetTable, required, limit });
+                }
                 self.widgets.push(Entry { generation: 0, retired: false, widget: None });
                 self.widgets.len() - 1
             }
@@ -618,8 +650,9 @@ impl Renderer {
     }
 
     pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, name: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
-        if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > self.limits.binding {
-            return Err(ArtError::IdBeyondTable { id: id.0, limit: self.limits.binding });
+        let limit = self.limits.storage(size_of::<ArtGpu>() as u64);
+        if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > limit {
+            return Err(ArtError::IdBeyondTable { id: id.0, limit });
         }
         self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
     }
@@ -646,14 +679,15 @@ impl Renderer {
         let buffers = [Buffer::Records, Buffer::Order, Buffer::Slots, Buffer::Clips];
         for k in 0..4 {
             let required = (self.lens[k] - before[k] + after[k]).saturating_mul(SIZES[k]);
-            if required > self.limits.binding {
-                return Err(PatchError::BeyondDevice { buffer: buffers[k], required, limit: self.limits.binding }.into());
+            let limit = self.limits.storage(SIZES[k]);
+            if required > limit {
+                return Err(PatchError::BeyondDevice { buffer: buffers[k], required, limit }.into());
             }
         }
         {
             let glyphs = self.text.glyphs();
             let art = &self.art;
-            let known = Known { glyphs: &glyphs, glyph_limit: self.limits.binding / size_of::<GlyphGpu>() as u64 / 2, art: &|a| art.known(a), ramps: &self.ramps_known };
+            let known = Known { glyphs: &glyphs, glyph_limit: self.limits.storage(size_of::<GlyphGpu>() as u64) / size_of::<GlyphGpu>() as u64 / 2, art: &|a| art.known(a), ramps: &self.ramps_known };
             apply::validate(&w.mirror, patch, &known)?;
         }
         for k in 0..4 {
@@ -786,7 +820,7 @@ impl Renderer {
                 roomy[k] = roomy[k].saturating_add(headroom(l[k], caps[k], floors[k]));
             }
         }
-        let exact: [bool; 4] = std::array::from_fn(|k| roomy[k].saturating_mul(SIZES[k]) > self.limits.binding);
+        let exact: [bool; 4] = std::array::from_fn(|k| roomy[k].saturating_mul(SIZES[k]) > self.limits.storage(SIZES[k]));
         let mut next = [0u64; 4];
         for w in self.widgets.iter_mut().filter_map(|e| e.widget.as_mut()) {
             let l = lens(w);
@@ -798,12 +832,12 @@ impl Renderer {
             }
             w.dirty = Dirty { full: true, ..Dirty::default() };
         }
-        let binding = self.limits.binding;
+        let ceilings: [u64; 4] = std::array::from_fn(|k| self.limits.storage(SIZES[k]));
         let bufs = [&mut self.records, &mut self.order, &mut self.slots, &mut self.clips];
         for (k, b) in bufs.into_iter().enumerate() {
             let need = next[k] * SIZES[k];
             if need > b.capacity {
-                b.ensure(device, need, binding);
+                b.ensure(device, need, ceilings[k]);
             }
         }
         self.shadow.records.resize((self.records.capacity / 64) as usize, Record::default());
@@ -893,7 +927,7 @@ impl Renderer {
                     None => WidgetGpu::default(),
                 })
                 .collect();
-            if self.widget_table.ensure(device, (table.len() * size_of::<WidgetGpu>()) as u64, self.limits.binding) {
+            if self.widget_table.ensure(device, (table.len() * size_of::<WidgetGpu>()) as u64, self.limits.storage(size_of::<WidgetGpu>() as u64)) {
                 self.bind = None;
             }
             let buf = self.widget_table.buffer.clone();
@@ -924,7 +958,7 @@ impl Renderer {
             self.glyph_dirty.push(id.index());
         }
         if !self.glyph_dirty.is_empty() {
-            if self.glyph_table.ensure(device, (self.glyph_cpu.len() * 16) as u64, self.limits.binding) {
+            if self.glyph_table.ensure(device, (self.glyph_cpu.len() * 16) as u64, self.limits.storage(16)) {
                 self.bind = None;
                 self.glyph_dirty = vec![0];
                 let all = std::mem::take(&mut self.glyph_cpu);
@@ -945,7 +979,7 @@ impl Renderer {
             self.glyph_dirty.clear();
         }
         if self.art.dirty {
-            if self.art_table.ensure(device, (self.art.table.len().max(1) * 32) as u64, self.limits.binding) {
+            if self.art_table.ensure(device, (self.art.table.len().max(1) * 32) as u64, self.limits.storage(32)) {
                 self.bind = None;
             }
             let data = self.art.table.clone();
@@ -1012,7 +1046,7 @@ impl Renderer {
     fn live_glass_region(&self, size: (u32, u32), margin: f32) -> Option<[u32; 4]> {
         let mut r: Option<Rect> = None;
         for w in self.live_widgets() {
-            if w.placement.layer != Layer::Overlay || !draws_live_glass(w) {
+            if w.placement.layer != Layer::Overlay || !draws_live_glass(w, Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32)) {
                 continue;
             }
             let p = w.placement.rect;
@@ -1079,7 +1113,7 @@ impl Renderer {
     }
 }
 
-fn draws_live_glass(w: &Widget) -> bool {
+fn draws_live_glass(w: &Widget, target: Rect) -> bool {
     let m = &w.mirror;
     if m.opacity <= 0.0 {
         return false;
@@ -1096,7 +1130,7 @@ fn draws_live_glass(w: &Widget) -> bool {
         let at = |x: f32, y: f32| (org.x0 + x * s.scale[0] + s.translate[0], org.y0 + y * s.scale[1] + s.translate[1]);
         let (p, q) = (at(r.a[0], r.a[1]), at(r.a[2], r.a[3]));
         let mut quad = Rect::new(p.0.min(q.0) - 1.0, p.1.min(q.1) - 1.0, p.0.max(q.0) + 1.0, p.1.max(q.1) + 1.0);
-        let mut clip = org;
+        let mut clip = Rect::new(org.x0.max(target.x0), org.y0.max(target.y0), org.x1.min(target.x1), org.y1.min(target.y1));
         match usize::from(r.clip) {
             0 => {}
             c if c > m.clips.len() => return false,

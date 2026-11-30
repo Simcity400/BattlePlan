@@ -21,6 +21,10 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn new() -> Result<Self, String> {
+        Self::with_limits(wgpu::Limits::default())
+    }
+
+    pub fn with_limits(limits: wgpu::Limits) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -28,7 +32,7 @@ impl Gpu {
         }))
         .map_err(|e| format!("no GPU adapter: {e}"))?;
         let info = adapter.get_info();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))
             .map_err(|e| format!("no GPU device on {}: {e}", info.name))?;
         Ok(Gpu { device, queue, adapter: info })
     }
