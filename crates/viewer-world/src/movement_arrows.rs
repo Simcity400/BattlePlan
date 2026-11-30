@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
 use content_reader_gui::gui::native::{resources, sprites};

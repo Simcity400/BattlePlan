@@ -1,7 +1,7 @@
 use viewer_gpu::gpu_contract::Targets;
 use std::{collections::BTreeSet, io};
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_map::map::{MapData, ProvinceKind};
 use replay_data::rows::tables;
 

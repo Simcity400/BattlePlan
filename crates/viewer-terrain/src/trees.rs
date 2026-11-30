@@ -8,7 +8,7 @@ use viewer_gpu::textures::load_file;
 use viewer_gpu::textures::load_image;
 
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_mesh::mesh;
 use content_reader_image::{IndexedImage, SharedRgba8Image as Rgba8Image, dds, native::Decode};

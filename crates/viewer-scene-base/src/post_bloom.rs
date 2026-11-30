@@ -2,7 +2,7 @@ use super::{
     BLOOM_FORMAT, Blur, MapSize,
     fullscreen::{self, Fullscreen},
 };
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::pdxshader::program::Stage;
 use content_reader_image::native::Decode;

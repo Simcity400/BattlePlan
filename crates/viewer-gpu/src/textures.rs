@@ -6,7 +6,7 @@ use crate::gpu_contract::select_adapter;
 use crate::test_support::GPU_TESTS;
 use std::io;
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_gui::gui::native::resources::{self, NoTexture};
 use content_reader_map::map::{MapData, ProvinceKind};
 use content_reader_key_names::terrain::TerrainDefinitions;

@@ -97,11 +97,11 @@ pub struct Cache {
 
 impl Default for Cache {
     fn default() -> Self {
-        let root = std::env::var_os("LOCALAPPDATA")
-            .map(|root| PathBuf::from(root).join("BattlePlan/shader-cache/v2"));
-        let mut cache = Self::new(root, Arc::new(Runtime::default()));
-        if cache.root.is_none() {
-            let warning = "LOCALAPPDATA is unset: compiled shaders are not persisted".to_owned();
+        let root = platform::cache_dir().map(|root| root.join("shader-cache").join("v2"));
+        let unset = root.as_ref().err().map(ToString::to_string);
+        let mut cache = Self::new(root.ok(), Arc::new(Runtime::default()));
+        if let Some(unset) = unset {
+            let warning = format!("{unset}: compiled shaders are not persisted");
             cache.warn(warning.clone());
             cache.warning = Some(warning);
         }

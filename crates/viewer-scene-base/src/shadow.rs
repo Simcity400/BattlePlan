@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 
-use eframe::wgpu;
+use wgpu;
 
 use viewer_gpu::camera::{Camera, WATER_HEIGHT};
 use viewer_gpu::frame::FrameConstants;

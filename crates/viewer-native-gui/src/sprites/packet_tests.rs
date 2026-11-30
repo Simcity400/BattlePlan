@@ -1,6 +1,6 @@
 use super::*;
 use crate::{native_shader::draw, sprites::{self, Batch, Exact, Quad, SpritePass}};
-use eframe::wgpu;
+use wgpu;
 use content_reader_gui::pdxshader::{Address, program::{Filter, Program, Sampler, Technique as AuthoredTechnique}};
 use shader_pipeline::{Buffer, Compiled, ScalarKind, Shader, TextureKind, VertexInput};
 

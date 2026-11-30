@@ -28,7 +28,7 @@ crates/recorder-app/icons/icon.svg the recorder tray app's icons, drawn for Batt
 ui/public/favicon.svg the UI's icon, drawn for BattlePlan (#9)
 vendor/eframe/data/icon.png the eframe crate's own icon, vendored with its MIT licence
 LICENSE copied-text our MIT licence; mods ship the same standard text
-crates/engine-dlc/src/dlc_feature_state.rs copied-text DLC names the reader matches against the installed DLC files: identifiers, allowed (owner, 26 Nov)
+crates/engine-dlc-features/src/dlc_feature_state.rs copied-text DLC names the reader matches against the installed DLC files: identifiers, allowed (owner, 26 Nov)
 LICENSES/*.txt copied-text notices for our dependencies use the same standard licences as upstream projects
 vendor/eframe/LICENSE-* copied-text upstream eframe licences shared with other open source projects
 vendor/tao/LICENSE copied-text upstream tao licence shared with other open source projects

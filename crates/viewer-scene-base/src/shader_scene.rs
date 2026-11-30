@@ -1,4 +1,4 @@
-use eframe::wgpu;
+use wgpu;
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use viewer_gpu::gpu_contract::Targets;
 use shader_pipeline::{gpu, stream, vertices::NativeBuffer};

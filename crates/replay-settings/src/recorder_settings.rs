@@ -138,11 +138,11 @@ impl Default for RecorderSettings {
 }
 
 fn local_data() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("BattlePlan")
+    platform::data_dir().unwrap_or_else(|_| unplaced())
+}
+
+fn unplaced() -> PathBuf {
+    std::env::temp_dir().join(platform::Layout::CURRENT.app_folder())
 }
 
 pub fn directory() -> PathBuf {
@@ -161,7 +161,7 @@ pub fn histories_folder() -> PathBuf {
 }
 
 pub fn default_save_folder() -> PathBuf {
-    local_data().join("captures")
+    platform::captures_dir().unwrap_or_else(|_| unplaced().join("captures"))
 }
 
 impl RecorderSettings {

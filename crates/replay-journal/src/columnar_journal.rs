@@ -697,26 +697,11 @@ impl Source for Journal {
     }
 
     fn producing(&mut self) -> io::Result<bool> {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
         if self.finished || self.keeps {
             return Ok(false);
         }
         self.file = None;
-        let newest = |journal: &Self| journal.held().map(|held| held.into_iter().next_back());
-        let mut found = newest(self)?;
-        while let Some((segment, path)) = found {
-            match fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path) {
-                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(true),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => found = newest(self)?,
-                Err(error) => return Err(error),
-                Ok(free) => {
-                    found = newest(self)?.filter(|(now, _)| *now != segment);
-                    drop(free);
-                }
-            }
-        }
-        Ok(false)
+        producer_holds_newest(self)
     }
 
     fn damage(&mut self) -> io::Result<Option<(u32, u64)>> {
@@ -1010,4 +995,29 @@ mod tests {
         std::fs::write(&other, b"H4J").unwrap();
         assert!(Segment::read(&other).is_err());
     }
+}
+
+#[cfg(not(windows))]
+fn producer_holds_newest(_journal: &Journal) -> io::Result<bool> {
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn producer_holds_newest(journal: &Journal) -> io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    let newest = |journal: &Journal| journal.held().map(|held| held.into_iter().next_back());
+    let mut found = newest(journal)?;
+    while let Some((segment, path)) = found {
+        match fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => found = newest(journal)?,
+            Err(error) => return Err(error),
+            Ok(free) => {
+                found = newest(journal)?.filter(|(now, _)| *now != segment);
+                drop(free);
+            }
+        }
+    }
+    Ok(false)
 }

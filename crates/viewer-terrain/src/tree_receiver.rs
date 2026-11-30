@@ -1,4 +1,4 @@
-use eframe::wgpu;
+use wgpu;
 use content_reader_gui::pdxshader::{DepthStencilState, RasterizerState, program::Stage};
 use shader_pipeline::{binding, gpu, library::Effect};
 use std::{collections::BTreeMap, io, sync::Arc};

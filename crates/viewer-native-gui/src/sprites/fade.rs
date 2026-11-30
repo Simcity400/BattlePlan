@@ -1,5 +1,5 @@
 
-use eframe::wgpu;
+use wgpu;
 
 use viewer_gpu::gpu_contract::{sampler_entry, texture_entry};
 

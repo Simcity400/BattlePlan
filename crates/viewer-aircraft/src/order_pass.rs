@@ -1,6 +1,6 @@
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 use std::{cell::RefCell, collections::BTreeMap, io, sync::Arc};
 use viewer_runtime::errors::invalid;
 use viewer_gpu::{

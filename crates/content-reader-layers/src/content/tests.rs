@@ -8,6 +8,43 @@ pub(super) use crate::test_support::{Record, zip_records};
 use crate::test_support::{file_timestamps, set_file_timestamps};
 
 #[test]
+fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
+    let root = std::env::temp_dir().join(format!("windows-mod-path-{}", std::process::id()));
+    let user = root.join("user");
+    let workshop = root.join("steamapps/workshop/content/1234");
+    fs::create_dir_all(user.join("mod/local mod")).unwrap();
+    fs::create_dir_all(workshop.join("99")).unwrap();
+    fs::write(workshop.join("99/pack.zip"), b"synthetic").unwrap();
+    let here = |value: &str| same_mod_here(value, &user, Some(&workshop));
+    assert!(windows_absolute("C:/Program Files (x86)/Steam/steamapps/workshop/content/1234/99"));
+    assert!(windows_absolute(r"D:\mods") && windows_absolute(r"\\server\share") && !windows_absolute("mod/a"));
+    assert_eq!(
+        here(r"C:\Steam\steamapps\workshop\content\1234\99").unwrap(),
+        fs::canonicalize(workshop.join("99")).unwrap()
+    );
+    assert_eq!(
+        here("C:/Steam/steamapps/workshop/content/1234/99/pack.zip").unwrap(),
+        fs::canonicalize(workshop.join("99/pack.zip")).unwrap()
+    );
+    assert_eq!(
+        here("D:/Profiles/player/Paradox Interactive/Game/mod/local mod").unwrap(),
+        fs::canonicalize(user.join("mod/local mod")).unwrap()
+    );
+    for refused in [
+        "C:/Steam/steamapps/workshop/content/1234/100",
+        "C:/Steam/steamapps/workshop/content/4321/99",
+        "D:/Profiles/player/Paradox Interactive/Game/mod/missing",
+        "D:/Profiles/player/mod/local mod/../../user",
+        "C:/Games/elsewhere",
+    ] {
+        let error = here(refused).unwrap_err().to_string();
+        assert!(error.contains("names the Windows path") && error.contains(refused), "{refused}: {error}");
+    }
+    assert!(same_mod_here("C:/Steam/steamapps/workshop/content/1234/99", &user, None).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn prepared_metadata_inputs_keep_mount_order_and_archive_files_as_single_inputs() {
     let root = std::env::temp_dir().join(format!("prepared-inputs-{}", std::process::id()));
     let base = root.join("base");

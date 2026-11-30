@@ -1125,7 +1125,17 @@ fn current_cycles() -> u64 {
     0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_ns() -> Option<u64> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: time is writable; the process CPU clock always exists.
+    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) } != 0 {
+        return None;
+    }
+    u64::try_from(time.tv_sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(time.tv_nsec).ok()?)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_ns() -> Option<u64> {
     None
 }

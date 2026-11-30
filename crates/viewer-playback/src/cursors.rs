@@ -1,4 +1,4 @@
-use eframe::egui::CustomCursorImage;
+use egui::CustomCursorImage;
 use engine_executable::executable_tables::{
     Tables,
     cursors::{CursorAction, CursorTable},

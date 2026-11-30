@@ -10,7 +10,7 @@ use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 use viewer_runtime::name_draw::{Placements, WorldName, next_generation};
 
 use viewer_map_modes::map_mode::GroupLabels;
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::{adjacencies, map::{MapData, ProvinceKind}};
 use content_reader_country_names::country_names::CountryNames;

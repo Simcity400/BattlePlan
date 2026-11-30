@@ -17,13 +17,7 @@ pub struct Config {
 
 impl Config {
     pub fn path() -> io::Result<PathBuf> {
-        Ok(
-            PathBuf::from(
-                std::env::var_os("APPDATA").ok_or_else(|| invalid("APPDATA is not set"))?,
-            )
-            .join("BattlePlan")
-            .join("content.json"),
-        )
+        Ok(platform::config_dir()?.join("content.json"))
     }
 
     pub fn load() -> io::Result<Self> {
@@ -54,8 +48,8 @@ impl Config {
     }
 
     pub fn resolve_options(&self) -> io::Result<ResolveOptions> {
-        if !self.game_dir.join("hoi4.exe").is_file() {
-            return Err(invalid("Choose the game folder that contains hoi4.exe."));
+        if content_reader_layers::GameExecutable::find(&self.game_dir).is_none() {
+            return Err(invalid("Choose the game folder that contains hoi4.exe or hoi4."));
         }
         if !self.user_dir.is_dir() {
             return Err(invalid("This Paradox user folder doesn’t exist."));
@@ -68,11 +62,7 @@ impl Config {
     }
 
     pub fn content_cache_dir() -> io::Result<PathBuf> {
-        Ok(PathBuf::from(
-            std::env::var_os("LOCALAPPDATA").ok_or_else(|| invalid("LOCALAPPDATA is not set"))?,
-        )
-        .join("BattlePlan")
-        .join("viewer"))
+        Ok(platform::cache_dir()?.join("viewer"))
     }
 
     pub fn recording_library() -> io::Result<PathBuf> {
@@ -152,7 +142,7 @@ mod tests {
         };
         assert_eq!(
             refusal(&folder, &folder),
-            "Choose the game folder that contains hoi4.exe."
+            "Choose the game folder that contains hoi4.exe or hoi4."
         );
         std::fs::write(game.join("hoi4.exe"), b"").unwrap();
         assert_eq!(
