@@ -66,6 +66,7 @@ pub enum AppEvent {
     Theme(ThemeEvent),
     Input(InputEvent),
     Visible(bool),
+    Width(u32),
     Tick(f64),
 }
 
@@ -100,6 +101,7 @@ pub struct App {
     settings: Persisted<Settings>,
     theme: ThemeEditor,
     input: Input,
+    width: u32,
 }
 
 type Shown = Option<(RecordingId, u64)>;
@@ -122,6 +124,7 @@ impl App {
             settings: Persisted::loaded(start.settings.filter(|s| crate::document::Document::check(s).is_ok()).unwrap_or_default()),
             theme: ThemeEditor::Closed,
             input: Input::default(),
+            width: crate::layout::BREAKPOINTS[0].0,
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.settings.value().folders.recordings.clone() {
@@ -191,6 +194,10 @@ impl App {
 
     pub fn input(&self) -> &Input {
         &self.input
+    }
+
+    pub fn arrangement(&self) -> crate::layout::Arrangement {
+        crate::layout::arranged(self.pages.placements(), self.width)
     }
 
     pub fn unsaved(&self) -> Unsaved {
@@ -268,6 +275,7 @@ impl App {
             AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Playback(event) => self.playback.step(event).map(|never| match never {}),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::NotWritten(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
@@ -344,6 +352,13 @@ impl App {
                     out.push(AppEffect::Input(effect));
                 }
                 Outcome::Applied(out)
+            }
+            AppEvent::Width(width) => {
+                if self.width == width {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.width = width;
+                Outcome::none()
             }
             AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),
             AppEvent::Visible(false) => self.playback.step(PlaybackEvent::Pause).map(|never| match never {}),

@@ -416,6 +416,42 @@ impl Document for PagesDocument {
     }
 }
 
+pub const BREAKPOINTS: [(u32, u16); 4] = [(1280, 12), (850, 12), (520, 6), (0, 2)];
+pub const WIDEN_TO_EDIT: &str = "Widen the window to edit this layout. A narrow window shows it stacked.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arrangement {
+    pub columns: u16,
+    pub cells: Vec<(PlacementId, Cell)>,
+}
+
+pub fn columns_at(width: u32) -> u16 {
+    BREAKPOINTS.iter().find(|(from, _)| width >= *from).map_or(2, |(_, columns)| *columns)
+}
+
+pub fn narrow(width: u32) -> bool {
+    columns_at(width) < COLUMNS
+}
+
+pub fn arranged(placements: &[Placement], width: u32) -> Arrangement {
+    let columns = columns_at(width);
+    if columns == COLUMNS {
+        return Arrangement { columns, cells: placements.iter().map(|placement| (placement.id, placement.cell)).collect() };
+    }
+    let mut order: Vec<&Placement> = placements.iter().collect();
+    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let mut y = 0;
+    let cells = order
+        .into_iter()
+        .map(|placement| {
+            let cell = Cell { x: 0, y, w: columns, h: placement.cell.h };
+            y += placement.cell.h;
+            (placement.id, cell)
+        })
+        .collect();
+    Arrangement { columns, cells }
+}
+
 pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
     PlacementId(placements.iter().map(|placement| placement.id.0).max().unwrap_or(0) + 1)
 }
