@@ -342,10 +342,42 @@ impl Scene {
             self.restructure(build, generation);
         }
 
-        if build.clips != self.clips {
-            self.clips.clone_from(&build.clips);
-            self.clips_dirty = true;
+        let fading = self.seq.len() != self.present;
+        if build.clips != self.clips || fading {
+            let mut clips = build.clips.clone();
+            if fading {
+                for key in &self.seq {
+                    let st = &self.marks[key];
+                    if !st.exiting {
+                        continue;
+                    }
+                    for &i in &st.pool {
+                        let r = &mut self.pool[i as usize];
+                        if r.clip == 0 {
+                            continue;
+                        }
+                        let rect = self.clips[usize::from(r.clip) - 1];
+                        let at = clips.iter().position(|c| *c == rect).unwrap_or_else(|| {
+                            clips.push(rect);
+                            clips.len() - 1
+                        });
+                        let index = u16::try_from(at + 1).expect("more than 65535 clips in one widget");
+                        if r.clip != index {
+                            r.clip = index;
+                            self.dirty_records.push(i);
+                        }
+                    }
+                }
+            }
+            if clips != self.clips {
+                self.clips = clips;
+                self.clips_dirty = true;
+            }
         }
+    }
+
+    fn clip_rect(&self, clip: u16) -> Option<Rect> {
+        clip.checked_sub(1).and_then(|i| self.clips.get(usize::from(i))).copied()
     }
 
     fn same_items(&self, build: &Build) -> bool {
@@ -631,7 +663,7 @@ impl Scene {
                 continue;
             }
             st.fade = (st.fade + st.rate * dt).clamp(0.0, 1.0);
-            if st.fade <= 0.0 || st.fade >= 1.0 {
+            if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
                 st.rate = 0.0;
             }
             any_dead |= st.exiting && st.fade <= 0.0;
@@ -781,7 +813,7 @@ impl Scene {
             .iter()
             .rev()
             .flat_map(|it| it.hits.iter().rev())
-            .find(|h| transform_rect(&self.slot_transform(h.slot), h.rect).contains(point))
+            .find(|h| transform_rect(&self.slot_transform(h.slot), h.rect).contains(point) && self.clip_rect(h.clip).is_none_or(|c| c.contains(point)))
             .map(|h| h.key)
     }
 
@@ -795,7 +827,11 @@ impl Scene {
         for n in self.items.iter().flat_map(|it| &it.nodes) {
             let parent = n.parent.and_then(|k| index.get(&k).copied());
             let hour = n.node.hour.or_else(|| parent.and_then(|p| out[p as usize].hour));
-            let bounds = transform_rect(&self.slot_transform(n.slot), n.node.bounds);
+            let mut bounds = transform_rect(&self.slot_transform(n.slot), n.node.bounds);
+            if let Some(c) = self.clip_rect(n.clip) {
+                let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
+                bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
+            }
             index.insert(n.node.key, out.len() as u32);
             out.push(Node { bounds, parent: parent.map(NodeId), hour, ..n.node.clone() });
         }

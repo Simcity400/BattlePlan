@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
-use widget_core::{Ctx, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
+use widget_core::{Ctx, Family, Input, Intent, Look, Out, Previous, Skeleton, TextValue};
 
 use crate::layout::{self, BarTarget, BarsLayout, BarsState, Side, cell, formatted, name_of, share_text, value_at};
 use crate::marks;
@@ -84,7 +84,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         }
         (Form::Race | Form::Net | Form::Split, _) => {
             if let Some(f) = figure(c.value) {
-                if !f.look.is_missing() && f.exact != f.drawn {
+                if matches!(f.look, Look::Figure | Look::Zero) && f.exact != f.drawn {
                     rows.push(TipRow::new(EXACT_VALUE, TipValue::Exact(f.exact.clone())));
                 }
                 rows.push(TipRow::new(label(c.value), TipValue::of(&f)));
@@ -119,7 +119,10 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
                 let column = &t.columns()[p];
                 let f = formatted(v, &column.format);
                 let value = match (TipValue::of(&f), whole.as_ref().and_then(|w| share_text(v, w))) {
-                    (TipValue::Exact(e), Some(s)) => TipValue::Exact(format!("{e} ({})", s.drawn)),
+                    (TipValue::Exact(e), Some(s)) if matches!(s.look, Look::Figure | Look::Zero) => TipValue::Exact(format!("{e} ({})", s.drawn)),
+                    (TipValue::Exact(e), Some(s)) => {
+                        TipValue::Partial { exact: format!("{e} ({})", s.drawn), reason: s.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() }
+                    }
                     (other, _) => other,
                 };
                 let mut row = TipRow::new(column.label.to_string(), value);

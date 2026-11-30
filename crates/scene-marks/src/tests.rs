@@ -241,16 +241,19 @@ fn an_exiting_row_fades_through_its_slot_and_keeps_its_place_until_gone() {
 
 #[test]
 fn an_entering_row_fades_in_and_a_returning_row_revives() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
     let mut scene = Scene::new();
     let mut shown = Presented::default();
     let mut a = SceneBuilder::new();
     row(&mut a, 0, 0.0);
     scene.reconcile(a.finish(), Fades::NONE);
     shown.apply(&scene.patch());
+    assert_eq!((shown.opacity, shown.fraction), (1.0, 1.0));
+    assert_eq!(shown.draw_list().len(), 1);
     let mut b = SceneBuilder::new();
     row(&mut b, 0, 0.0);
     row(&mut b, 1, 20.0);
-    scene.reconcile(b.finish(), Fades { enter: 0.25, exit: 0.25 });
+    scene.reconcile(b.finish(), fades);
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list()[1].1.opacity, 0.0);
     scene.advance(0.125);
@@ -258,16 +261,112 @@ fn an_entering_row_fades_in_and_a_returning_row_revives() {
     assert!((shown.draw_list()[1].1.opacity - 0.5).abs() < 1e-6);
     let mut c = SceneBuilder::new();
     row(&mut c, 0, 0.0);
-    scene.reconcile(c.finish(), Fades { enter: 0.25, exit: 0.25 });
+    scene.reconcile(c.finish(), fades);
     scene.advance(0.0625);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list().len(), 2, "the exiting row stays while it fades");
+    assert!((shown.draw_list()[1].1.opacity - 0.25).abs() < 1e-6);
     let mut d = SceneBuilder::new();
     row(&mut d, 0, 0.0);
     row(&mut d, 1, 20.0);
-    scene.reconcile(d.finish(), Fades { enter: 0.25, exit: 0.25 });
+    scene.reconcile(d.finish(), fades);
     scene.advance(0.0625);
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list().len(), 2);
     assert!((shown.draw_list()[1].1.opacity - 0.5).abs() < 1e-6);
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.opacity, 1.0);
+    assert!(shown.draw_list().iter().all(|(_, s)| s.opacity == 1.0));
+    assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
+}
+
+fn clipped(b: &mut SceneBuilder, key: u32, y: f32, clip: Rect, colour: u32) {
+    let s = b.slot(Key::of(("row", key)), Transform::translate(0.0, y));
+    b.set_slot(s);
+    let c = b.clip(clip);
+    b.set_clip(c);
+    b.rect(Key::of(("bar", key)), Rect::new(0.0, 0.0, 50.0, 10.0), &RectStyle::fill(Color::hex(colour)));
+    b.hit(Key::of(("row", key)), Rect::new(0.0, 0.0, 100.0, 20.0));
+    b.node(Node::new(Key::of(("row", key)), Role::Row, Rect::new(0.0, 0.0, 100.0, 20.0)));
+    b.set_clip(ClipId::WIDGET);
+    b.set_slot(SlotId::NONE);
+}
+
+#[test]
+fn a_fading_record_keeps_the_clip_it_was_drawn_with() {
+    let (first, second) = (Rect::new(0.0, 0.0, 100.0, 50.0), Rect::new(0.0, 60.0, 100.0, 200.0));
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut a = SceneBuilder::new();
+    clipped(&mut a, 1, 0.0, first, 0x111111);
+    scene.reconcile(a.finish(), Fades::NONE);
+    shown.apply(&scene.patch());
+    let mut b = SceneBuilder::new();
+    clipped(&mut b, 2, 70.0, second, 0x222222);
+    scene.reconcile(b.finish(), Fades { enter: 0.2, exit: 0.2 });
+    shown.apply(&scene.patch());
+    let fading = shown.draw_list().into_iter().find(|(r, _)| r.color == Color::hex(0x111111).0).expect("the fading record is still drawn");
+    assert!(fading.0.clip != 0);
+    assert_eq!(shown.clips.get(usize::from(fading.0.clip) - 1), Some(&first));
+    let entering = shown.draw_list().into_iter().find(|(r, _)| r.color == Color::hex(0x222222).0).expect("the new record");
+    assert_eq!(shown.clips.get(usize::from(entering.0.clip) - 1), Some(&second));
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list().len(), 1);
+}
+
+#[test]
+fn hits_and_nodes_stop_at_the_clip_they_were_drawn_in() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    clipped(&mut b, 1, -15.0, Rect::new(0.0, 0.0, 400.0, 100.0), 0x333333);
+    scene.reconcile(b.finish(), Fades::NONE);
+    assert_eq!(scene.hit(Point::new(5.0, -10.0)), None, "the scrolled-off part of the row takes no click");
+    assert_eq!(scene.hit(Point::new(5.0, 2.0)), Some(Key::of(("row", 1u32))));
+    let node = &scene.semantics()[0];
+    assert_eq!(node.bounds, Rect::new(0.0, 0.0, 100.0, 5.0));
+}
+
+#[test]
+fn a_zero_time_step_leaves_a_fade_running() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut a = SceneBuilder::new();
+    row(&mut a, 0, 0.0);
+    scene.reconcile(a.finish(), fades);
+    scene.advance(0.0);
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list()[0].1.opacity, 1.0, "the entering row arrives");
+    scene.reconcile(SceneBuilder::new().finish(), fades);
+    scene.advance(0.0);
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert!(shown.draw_list().is_empty(), "the exiting row leaves");
+    assert!(scene.is_settled());
+}
+
+#[test]
+fn a_huge_axis_jump_snaps_instead_of_overflowing() {
+    let rules = AxisRules { settle: 0.32, grow: 0.4, shrink_ratio: 0.18, shrink_delay: 0.4 };
+    let mut axis = AxisFollower::at(0.0);
+    for _ in 0..30 {
+        let v = axis.step(3.0e38, 0.0, &rules, 1.0 / 60.0);
+        assert!(v.is_finite(), "{v}");
+    }
+    let v = axis.step(10.0, 0.0, &rules, 1.0 / 60.0);
+    assert!(v.is_finite(), "{v}");
+}
+
+#[test]
+#[should_panic(expected = "fixed baseline")]
+fn an_area_tween_refuses_a_moving_baseline() {
+    let mut b = SceneBuilder::new();
+    let from = Area { x0: 0.0, x1: 10.0, top0: 0.0, top1: 0.0, bottom: 20.0 };
+    let to = Area { bottom: 30.0, ..from };
+    b.area(Key::of("area"), Tween::new(from, to), &AreaPaint::Solid(Color::hex(0x3d8bf0)));
 }
 
 #[test]

@@ -332,6 +332,161 @@ fn a_model_delta_round_trips_through_bytes_and_rebuilds_the_next_model() {
     assert_eq!(BarsModel::from_bytes(&a.to_bytes()).unwrap(), a);
 }
 
+fn layout_of(kit: &Kit, m: &BarsModel, next: Option<&BarsModel>, w: f32, h: f32) -> BarsLayout {
+    Bars::layout(m, next, &BarsState::default(), canvas(kit, w, h), &kit.cx())
+}
+
+fn bar_rects(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {
+    p.marks.iter().filter_map(|m| if let Mark::Bar { rect, .. } = m { Some(*rect) } else { None }).collect()
+}
+
+#[test]
+fn a_model_whose_columns_do_not_fit_its_form_is_refused_and_a_missing_cell_is_not_drawn_as_zero() {
+    let mut m = share_model(known(41));
+    m.spec.0.form = Form::Race;
+    assert!(BarsModel::from_bytes(&m.to_bytes()).is_err(), "a shares table retagged as a race is refused");
+    let kit = Kit::new();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = l.placed(&RowKey::from("reg:poland")).expect("row placed");
+    assert_ne!(p.spoken.printed, "0");
+    assert_ne!(p.spoken.spoken, "0");
+    assert!(!texts(&l, "reg:poland").contains(&"0".to_owned()), "{:?}", texts(&l, "reg:poland"));
+}
+
+#[test]
+fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_hatches_the_unaccounted_rest() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &parts);
+    b.scale_max(Fixed::integer(100));
+    b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), known(40)), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    let bars = bar_rects(p);
+    assert_eq!(bars.len(), 1);
+    assert!((bars[0].to.x1 - 40.0).abs() < 0.5, "{:?}", bars[0]);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.x0 - 40.0).abs() < 0.5 && (rect.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
+}
+
+#[test]
+fn tooltips_call_only_exact_figures_exact() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Decimal1);
+    b.row("r", who("Region", 1), Value::partial(Fixed::new(29237, 2).unwrap(), reason("1 state unread"), Bound::Partial));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
+    assert!(tip.rows.iter().all(|r| r.label != widget_core::tooltip::EXACT_VALUE), "a partial figure gets no exact row: {:?}", tip.rows);
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
+    b.share_row("r", who("Region", 1), Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), [(Arc::from("a"), known(40)), (Arc::from("b"), known(60))]);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
+    let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("part row");
+    assert!(!matches!(alpha.value, TipValue::Exact(_)), "a share of a partial whole is not exact: {:?}", alpha.value);
+}
+
+#[test]
+fn a_share_row_speaks_each_share_with_its_qualification_and_names_missing_parts() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
+    b.share_row("r", who("Region", 1), Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), [(Arc::from("a"), known(40)), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    assert!(p.spoken.spoken.contains("Beta"), "{}", p.spoken.spoken);
+    assert_ne!(p.spoken.spoken, p.spoken.printed, "the share of a partial whole is spoken with its qualification");
+}
+
+#[test]
+fn an_unformattable_value_is_unavailable_with_a_reason_not_a_bare_figure() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Share", Format::Share);
+    b.row("r", who("Region", 1), Value::partial(Fixed::new(12, 1).unwrap(), reason("1 state unread"), Bound::Partial));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    assert_ne!(p.spoken.printed, "1.2");
+    assert!(!texts(&l, "r").contains(&"1.2".to_owned()), "{:?}", texts(&l, "r"));
+    assert!(p.spoken.spoken.contains("share"), "{}", p.spoken.spoken);
+}
+
+#[test]
+fn tween_ends_come_from_each_readings_own_amounts_resolved_by_key() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let race = |a: i64, b: i64| {
+        let mut x = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &parts);
+        x.scale_max(Fixed::integer(100));
+        x.row("r", who("Region", 1), known(a + b)).parts([(Arc::from("a"), known(a)), (Arc::from("b"), known(b))]);
+        x.build().unwrap()
+    };
+    let (now, next) = (race(50, 50), race(80, 20));
+    let l = layout_of(&kit, &now, Some(&next), 600.0, 200.0);
+    let first = bar_rects(&l.visible[0])[0];
+    assert!(first.from.x1 < 55.0 && first.to.x1 > 70.0, "{first:?}");
+    let reversed = [PartSpec::new("b", "Beta", Paint::Series(1)), PartSpec::new("a", "Alpha", Paint::Series(0))];
+    let shares = |spec: &[PartSpec], a: i64, b: i64| {
+        let mut x = BarsBuilder::shares(1, "Total", Format::Integer, spec);
+        x.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(a)), (Arc::from("b"), known(b))]);
+        x.build().unwrap()
+    };
+    let (now, next) = (shares(&parts, 30, 70), shares(&reversed, 60, 40));
+    let l = layout_of(&kit, &now, Some(&next), 600.0, 200.0);
+    let first = bar_rects(&l.visible[0])[0];
+    assert!(first.from.x1 < 0.35 && first.to.x1 > 0.5, "{first:?}");
+}
+
+#[test]
+fn an_all_zero_butterfly_has_a_finite_axis() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
+    b.sides_row("r", who("Region", 1), Value::Zero, Value::Zero);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert!(l.axes.iter().all(|a| a.scale().is_finite()), "{:?}", l.axes);
+    assert!(l.visible[0].labels.iter().all(|r| r.x0.is_finite() && r.x1.is_finite()), "{:?}", l.visible[0].labels);
+}
+
+#[test]
+fn a_readout_is_spoken_and_rows_without_one_keep_their_figure() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
+    b.scale_max(Fixed::integer(191)).axis(AxisChoice::Off);
+    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: "31 / 42 a day".into(), note: None, shortfall: Some("\u{2212}11".into()) });
+    b.row("army", who("Army", 5), known(57));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 560.0, 140.0);
+    let navy = l.placed(&RowKey::from("navy")).expect("navy");
+    assert!(navy.spoken.spoken.contains("31 / 42 a day") && navy.spoken.spoken.contains("\u{2212}11"), "{}", navy.spoken.spoken);
+    assert!(navy.spoken.printed.contains("31 / 42 a day"), "{}", navy.spoken.printed);
+    assert!(texts(&l, "army").contains(&"57".to_owned()), "{:?}", texts(&l, "army"));
+}
+
+#[test]
+fn sorting_keeps_rows_under_their_section_and_ranks_only_when_asked() {
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("a", who("A", 1), known(10));
+    b.section("s", "Group");
+    b.row("b", who("B", 2), known(50));
+    b.row("c", who("C", 3), known(70));
+    b.sorted(Direction::Descending);
+    let m = b.build().unwrap();
+    let keys: Vec<&str> = m.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["a", "s", "c", "b"]);
+    let rank = m.rows.column(crate::col::RANK).unwrap();
+    assert!(m.rows.rows().iter().all(|r| r.cells[rank] == widget_core::model::Cell::Empty), "ranks are not filled unless asked");
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("a", who("A", 1), known(10));
+    b.row("b", who("B", 2), known(50));
+    b.sorted(Direction::Descending).ranked();
+    let m = b.build().unwrap();
+    assert_eq!(m.rows.cell(0, rank).int(), Some(1));
+}
+
 fn arb_value() -> impl Strategy<Value = Value> {
     prop_oneof![
         4 => (0i64..5_000_000).prop_map(known),
