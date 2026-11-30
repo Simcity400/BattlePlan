@@ -423,7 +423,8 @@ fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new
     page.update(&kit.cx(), &failing, 0.0, Fades::NONE, |_, _| {});
     let local = find(page.panel(0), |t| matches!(t, Target::Action(widget_core::body::Action::Retry(_))));
     let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
-    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).intents.is_empty());
+    let pressed = page.input(0, &kit.cx(), Input::Press(at, Button::Primary));
+    assert!(pressed.intents.is_empty() && pressed.used, "a press the panel captures for its release is used");
     let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary)).intents;
     assert_eq!(intents, [widget_core::Intent::State(widget_core::body::Action::Retry(widget_core::body::Retry::Local))]);
     assert_eq!(asks(&page.requests(&failing)), [(0, 900, 0)], "the retry the failure offers is done by the page");
