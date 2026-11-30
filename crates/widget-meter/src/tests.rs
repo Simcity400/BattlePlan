@@ -939,3 +939,19 @@ fn of_max_keeps_both_bounds() {
     assert_eq!(bound_max.matches('\u{2265}').count(), 2, "both bounds are drawn: {bound_max}");
     assert!(bound_max.contains("\u{2265}100"), "the maximum carries its own sign: {bound_max}");
 }
+
+#[test]
+fn tick_inherits_extent_state() {
+    let kit = Kit::new();
+    let with = |max: Value| {
+        let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+        b.meter("r", Who::named("Rail lines"), known(40), max).threshold(known(50), Some(text("Half")));
+        b.build().unwrap().into_model()
+    };
+    let (exact, partly) = (with(known(100)), with(partial(100)));
+    let (de, dp) = (draw(&kit, &exact, 640.0, 300.0), draw(&kit, &partly, 640.0, 300.0));
+    assert_eq!(shown_as(&exact, &de.layout, "r", "threshold 0"), Some(Shown::Exact));
+    assert_eq!(shown_as(&partly, &dp.layout, "r", "threshold 0"), Some(Shown::Partial), "a tick placed over a partial maximum is placed partly");
+    let hatches = |d: &Drawn| placed(&d.layout, "r").row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Hatch { .. })).count();
+    assert!(hatches(&dp) > hatches(&de) + 1, "the tick is qualified as well as the figure");
+}
