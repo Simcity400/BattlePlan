@@ -49,6 +49,13 @@ impl Unsaved {
         *self == Unsaved::NONE
     }
 
+    pub fn adds_to(&self, before: &Unsaved) -> bool {
+        let pages = self.pages.iter().any(|page| !before.pages.contains(page));
+        let theme = self.theme.is_some() && self.theme != before.theme;
+        let writes = before.writes == WriteStatus::Saved && self.writes != WriteStatus::Saved;
+        pages || theme || writes || (self.exporting && !before.exporting)
+    }
+
     fn export_only(&self) -> bool {
         self.exporting && Unsaved { exporting: false, ..self.clone() }.is_empty()
     }
@@ -157,6 +164,7 @@ impl Kind for LeavingEffect {
     }
 }
 
+pub const LEAVING_NOW: &str = "The app is closing, so this change would be lost. It was not made.";
 pub const CLOSING: &str = "Closing BattlePlan…";
 pub const RESTARTING: &str = "Restarting BattlePlan to update…";
 
@@ -198,6 +206,7 @@ impl Machine for Leaving {
         "saving-first", "request" => "going" ["exit"];
         "saving-first", "request" => "going" ["restart"];
         "going", "request" => "going" ["exit"];
+        "going", "request" => "asking";
         "asking", "stay" => "staying";
         "saving-first", "stay" => "staying";
         "asking", "discard" => "going" ["exit"];
@@ -217,7 +226,7 @@ impl Machine for Leaving {
 
     fn step(&mut self, event: LeavingEvent) -> Outcome<LeavingEffect> {
         match (self.clone(), event) {
-            (Leaving::Going { kind: Leave::Restart }, LeavingEvent::Request { kind: Leave::Close, .. }) => self.go(Leave::Close, false),
+            (Leaving::Going { kind: Leave::Restart }, LeavingEvent::Request { kind: Leave::Close, unsaved }) => self.ask(Leave::Close, unsaved),
             (Leaving::Going { .. }, LeavingEvent::Request { .. }) => Outcome::Ignored(Ignored::Unchanged),
             (_, LeavingEvent::Request { kind, unsaved }) => self.ask(kind, unsaved),
             (Leaving::Asking { .. } | Leaving::SavingFirst { .. }, LeavingEvent::Stay) => {

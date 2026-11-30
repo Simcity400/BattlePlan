@@ -91,6 +91,7 @@ impl ExportConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
     pub recording: RecordingId,
+    pub branch: u64,
     pub extent: Extent,
     pub target: Target,
     pub config: ExportConfig,
@@ -130,7 +131,9 @@ pub struct Export {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ExportEvent {
     #[serde(skip)]
-    Configure { recording: RecordingId, extent: Extent, target: Target },
+    Configure { recording: RecordingId, branch: u64, extent: Extent, target: Target },
+    #[serde(skip)]
+    Moved { recording: RecordingId, branch: u64, extent: Extent },
     Edit(ExportConfig),
     Preview,
     PreviewShown { token: Token },
@@ -157,6 +160,7 @@ impl Kind for ExportEvent {
     fn kind(&self) -> &'static str {
         match self {
             ExportEvent::Configure { .. } => "configure",
+            ExportEvent::Moved { .. } => "moved",
             ExportEvent::Edit(_) => "edit",
             ExportEvent::Preview => "preview",
             ExportEvent::PreviewShown { .. } => "preview-shown",
@@ -244,6 +248,7 @@ impl Machine for Export {
         "failed", "dismiss" => "idle";
         "cancelled", "dismiss" => "idle";
         "configuring", "closed" => "idle";
+        "configuring", "moved" => "configuring";
     };
     const RESTING: &'static [&'static str] = &["idle", "configuring", "done", "failed", "cancelled"];
 
@@ -255,9 +260,16 @@ impl Machine for Export {
         }
         match (&mut self.state, event) {
             (Exporting::Running { .. }, ExportEvent::Configure { .. }) => Outcome::refuse(BUSY),
-            (_, ExportEvent::Configure { recording, extent, target }) => {
-                let job = Job { recording, extent, target, config: ExportConfig::new(extent) };
+            (_, ExportEvent::Configure { recording, branch, extent, target }) => {
+                let job = Job { recording, branch, extent, target, config: ExportConfig::new(extent) };
                 self.state = Exporting::Configuring { job, preview: Preview::Stale };
+                Outcome::none()
+            }
+            (Exporting::Configuring { job, .. }, ExportEvent::Moved { recording, branch, .. }) if job.recording == recording && job.branch == branch => Outcome::Ignored(Ignored::Unchanged),
+            (Exporting::Configuring { job, preview }, ExportEvent::Moved { recording, branch, extent }) => {
+                let config = ExportConfig { from: extent.first, to: extent.last, ..job.config };
+                *job = Job { recording, branch, extent, target: job.target.clone(), config };
+                *preview = Preview::Stale;
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview }, ExportEvent::Edit(config)) => {

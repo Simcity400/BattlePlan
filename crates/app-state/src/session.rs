@@ -85,6 +85,13 @@ impl Recording {
     pub fn default_branch(&self) -> Option<&Branch> {
         default_branch(&self.branches)
     }
+
+    pub fn check(&self) -> Result<(), String> {
+        match self.branches.iter().find(|branch| branch.extent.first > branch.extent.last) {
+            Some(branch) => Err(inverted(branch)),
+            None => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +163,10 @@ impl Kind for CampaignEffect {
             CampaignEffect::Repoint { .. } => "repoint",
         }
     }
+}
+
+pub fn inverted(branch: &Branch) -> String {
+    format!("This recording can’t be shown: its history {} runs from hour {} to hour {}, which ends before it starts.", branch.id, branch.extent.first, branch.extent.last)
 }
 
 pub const NO_HOURS: &str = "This recording holds no recorded hours yet.";
@@ -266,9 +277,10 @@ impl Machine for Slot {
             (Campaign::Opening { path, joins, branch: back, .. }, CampaignEvent::Opened { recording, .. }) => {
                 let branch = back.filter(|id| recording.branch(*id).is_some()).or_else(|| recording.default_branch().map(|branch| branch.id));
                 let joins = joins.clone();
-                self.state = match branch {
-                    Some(branch) => Campaign::Open { recording, branch, joins },
-                    None => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
+                self.state = match (recording.check(), branch) {
+                    (Err(why), _) => Campaign::Failed { path: path.clone(), joins, why },
+                    (Ok(()), Some(branch)) => Campaign::Open { recording, branch, joins },
+                    (Ok(()), None) => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
                 };
                 Outcome::none()
             }
@@ -398,7 +410,7 @@ impl Campaigns {
     }
 
     pub fn step(&mut self, role: Role, event: CampaignEvent) -> Outcome<CampaignEffect> {
-        let Some(slot) = self.slots.get_mut(usize::from(role.0)) else { return Outcome::Ignored(Ignored::NotNow) };
+        let Some(slot) = self.slots.get_mut(usize::from(role.0)) else { return Outcome::Ignored(if event.reply().is_some() { Ignored::Stale } else { Ignored::NotNow }) };
         let outcome = slot.step(event);
         if self.shown == Some(role) && slot.state == Campaign::Empty {
             let next = self.roles().map(|(role, _)| role).next();
