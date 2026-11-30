@@ -18,9 +18,9 @@ use crate::order::{self, Line, LineKind, Ordered, Scale};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TableTarget {
     Row(RowKey),
-    Cell(RowKey, u16),
+    Cell(RowKey, Arc<str>),
     Toggle(RowKey),
-    Head(u16),
+    Head(Arc<str>),
 }
 
 impl TableTarget {
@@ -31,9 +31,9 @@ impl TableTarget {
         }
     }
 
-    pub fn column(&self) -> Option<usize> {
+    pub fn column(&self) -> Option<&Arc<str>> {
         match self {
-            TableTarget::Cell(_, c) | TableTarget::Head(c) => Some(usize::from(*c)),
+            TableTarget::Cell(_, c) | TableTarget::Head(c) => Some(c),
             _ => None,
         }
     }
@@ -42,7 +42,7 @@ impl TableTarget {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableState {
     pub list: ListState<TableTarget>,
-    pub sort: Option<(u16, Direction)>,
+    pub sort: Option<(Arc<str>, Direction)>,
     pub open: BTreeMap<RowKey, bool>,
     pub top: Option<u32>,
     pub cell: Option<Arc<str>>,
@@ -414,8 +414,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => (None, None),
     };
     let order = match (&before, old.as_mut()) {
-        (Some(b), Some(o)) => order::kept(model, state.sort, &state.open, b.model, &b.state.open, std::mem::take(&mut o.order)),
-        _ => order::fresh(model, state.sort, &state.open),
+        (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), &state.open, b.model, &b.state.open, std::mem::take(&mut o.order)),
+        _ => order::fresh(model, order::wanted(model, &state.sort), &state.open),
     };
     let sort = order.sort;
     let sorted = sort.map(|(c, _)| usize::from(c));
@@ -506,8 +506,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
 
     let next_order = match next.filter(|_| fit.markers) {
         Some(n) => Some(match (&before, old.as_mut().and_then(|o| o.next_order.take())) {
-            (Some(Before { next: Some(pn), state: ps, .. }), Some(no)) if same_frame(pn, n) => order::kept(n, state.sort, &state.open, pn, &ps.open, no),
-            _ => order::fresh(n, state.sort, &state.open),
+            (Some(Before { next: Some(pn), state: ps, .. }), Some(no)) if same_frame(pn, n) => order::kept(n, order::wanted(n, &state.sort), &state.open, pn, &ps.open, no),
+            _ => order::fresh(n, order::wanted(n, &state.sort), &state.open),
         }),
         None => None,
     };
@@ -858,7 +858,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     let shown = |k: &Arc<str>| g.fit.cols.iter().find(|c| model.columns()[c.column].key == *k).map(|c| c.column);
     let cell_focus = if focused { g.state.cell.as_ref().and_then(shown) } else { None };
     let pointed = match g.pointed {
-        Some(TableTarget::Cell(k, col)) if hovered && k == key => Some(usize::from(*col)),
+        Some(TableTarget::Cell(k, col)) if hovered && k == key => model.column(col),
         _ => None,
     };
     RowCx {
@@ -1010,7 +1010,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let spoken = cells::place(&mut cc);
     let CellCx { marks, mut hits, .. } = cc;
-    hits.insert(0, (TableTarget::Cell(l.key.clone(), u16::try_from(c.column).unwrap_or(u16::MAX)), cell_rect));
+    hits.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
     let spoken = spoken.map(|s| Spoken { rect: cell_rect, ..s });
     CellOut { column: c.column, pinned: c.pinned, marks, hits, spoken }
 }

@@ -276,6 +276,10 @@ pub fn tie_order(store: &Store) -> Arc<[u32]> {
     at.into()
 }
 
+pub fn wanted(model: &TableModel, state: &Option<(Arc<str>, Direction)>) -> Option<(u16, Direction)> {
+    state.as_ref().and_then(|(k, d)| model.column(k).and_then(|c| u16::try_from(c).ok()).map(|c| (c, *d)))
+}
+
 pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Option<(u16, Direction)> {
     if spec.order == Order::Product {
         return None;

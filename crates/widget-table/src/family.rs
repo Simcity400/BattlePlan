@@ -53,14 +53,17 @@ fn shown_columns(l: &TableLayout) -> Vec<usize> {
     l.fit.cols.iter().map(|c| c.column).collect()
 }
 
-pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, column: u16) -> Option<(u16, Direction)> {
-    let look = model.spec().looks.get(usize::from(column))?;
+pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, column: &Arc<str>) -> Option<(Arc<str>, Direction)> {
+    let keyed = |c: u16| model.columns().get(usize::from(c)).map(|col| col.key.clone());
+    let current_key = current.and_then(|(c, d)| keyed(c).map(|k| (k, d)));
+    let Some(at) = model.column(column) else { return current_key };
+    let look = &model.spec().looks[at];
     if !look.sortable || !look.kind.sortable() || look.missing.is_some() {
-        return current;
+        return current_key;
     }
-    Some(match current {
-        Some((c, d)) if c == column => (c, if d == Direction::Descending { Direction::Ascending } else { Direction::Descending }),
-        _ => (column, if look.kind.text_like() { Direction::Ascending } else { Direction::Descending }),
+    Some(match current_key {
+        Some((c, d)) if c == *column => (c, if d == Direction::Descending { Direction::Ascending } else { Direction::Descending }),
+        _ => (column.clone(), if look.kind.text_like() { Direction::Ascending } else { Direction::Descending }),
     })
 }
 
@@ -148,13 +151,13 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
     match target {
         TableTarget::Head(c) => {
             let _ = l;
-            s.sort = sort_after_click(model, order::effective_sort(model.spec(), s.sort), *c);
+            s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c);
         }
         TableTarget::Toggle(k) => toggle(model, s, k),
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
-            let action = matches!(target, TableTarget::Cell(_, c) if model.spec().looks.get(usize::from(*c)).is_some_and(|l| l.kind == Kind::Action) && matches!(model.rows.cell(row, usize::from(*c)), TableCell::Action(_)));
+            let action = matches!(target, TableTarget::Cell(_, c) if model.column(c).is_some_and(|c| model.look(c).kind == Kind::Action && matches!(model.rows.cell(row, c), TableCell::Action(_))));
             if info.branch && !action {
                 toggle(model, s, k);
                 return;
@@ -235,14 +238,14 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     if s.list.focus != before
         && let Some(TableTarget::Cell(k, c)) = s.list.focus.clone()
     {
-        s.cell = column_key(model, usize::from(c));
+        s.cell = Some(c);
         s.list.focus = Some(TableTarget::Row(k));
     }
     for e in events {
         match e {
             ListEvent::Activate(target) => {
                 let target = match (&target, cell_at(&s)) {
-                    (TableTarget::Row(k), Some(i)) if matches!(input, Input::Key { .. }) => TableTarget::Cell(k.clone(), u16::try_from(columns[i]).unwrap_or(u16::MAX)),
+                    (TableTarget::Row(k), Some(i)) if matches!(input, Input::Key { .. }) => TableTarget::Cell(k.clone(), model.columns()[columns[i]].key.clone()),
                     _ => target,
                 };
                 activate(model, l, &mut s, &target, &mut intents);
@@ -276,7 +279,7 @@ fn tip_row(line: &TipLine) -> TipRow {
 
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
     if let TableTarget::Head(c) = target {
-        let column = usize::from(*c);
+        let column = model.column(c)?;
         let look = model.spec().looks.get(column)?;
         let label = model.columns()[column].label.to_string();
         let mut rows = Vec::new();
@@ -313,7 +316,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         }
         let format = &model.columns()[column].format;
         let cell = model.rows.cell(row, column);
-        let focus = matches!(target, TableTarget::Cell(_, c) if usize::from(*c) == column);
+        let focus = matches!(target, TableTarget::Cell(_, c) if *c == model.columns()[column].key);
         let tone = |r: TipRow| if focus { r.tone(Tone::Positive) } else { r };
         match cell {
             TableCell::Blank | TableCell::Info(_) | TableCell::Mark(_) | TableCell::Action(_) => {}
@@ -377,5 +380,5 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
 }
 
 pub fn sorted_keys(model: &TableModel, state: &TableState) -> Vec<RowKey> {
-    order::fresh(model, state.sort, &state.open).lines.iter().filter(|l| l.is_row()).map(|l| l.key.clone()).collect()
+    order::fresh(model, order::wanted(model, &state.sort), &state.open).lines.iter().filter(|l| l.is_row()).map(|l| l.key.clone()).collect()
 }
