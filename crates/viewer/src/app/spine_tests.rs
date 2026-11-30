@@ -493,7 +493,7 @@ fn act(viewer: &mut Viewer, act: Do) -> Result<(), String> {
         Do::Sample(sample) => viewer.follow_sample(sample),
         Do::Settle(hour) => by_its_clock(map(viewer), hour),
         Do::Ahead(hour) => frames_at(map(viewer), hour, |side| !side.composing() && side.last_frame().drawn == Some(hour)),
-        Do::Make => viewer.scene_target.stamp = viewer.picture_stamp(),
+        Do::Make => viewer.stamp_picture(),
         Do::Place => {
             viewer.placed = None;
             viewer.place_picture();
@@ -504,7 +504,7 @@ fn act(viewer: &mut Viewer, act: Do) -> Result<(), String> {
             viewer.installed();
         }
         Do::Rebuilt => {
-            let sought = viewer.hosted.as_ref().and_then(|hosted| hosted.epochs).map(|(epoch, _, _)| epoch);
+            let sought = viewer.hosted.as_ref().and_then(|hosted| hosted.generations.last()).map(|&(epoch, _)| epoch);
             let now = map(viewer).entry().playhead().epoch();
             if sought.is_none_or(|sought| now <= sought) {
                 return Err(format!("no exact rebuild after the seek: epoch {now}, sought {sought:?}"));
@@ -950,3 +950,62 @@ fn overlay_continuity_matches_destination_across_lagging_layers_and_rejects_stal
     );
 }
 
+
+struct HeldCompose {
+    armed: Arc<AtomicBool>,
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Layer for HeldCompose {
+    fn name(&self) -> &'static str { "held" }
+    fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> { inputs.table(TableId::Countries, true) }
+    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
+        if self.armed.load(Ordering::Acquire) {
+            let _ = self.entered.send(());
+            let _ = self.release.lock().unwrap().recv();
+        }
+        Ok(())
+    }
+    fn apply(&mut self, _step: &Step, _mirrors: &Mirrors) {}
+    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> { Ok(()) }
+    fn carried(&self) -> Carried { Carried::default() }
+    fn held(&self) -> usize { 0 }
+    fn any(&self) -> &dyn std::any::Any { self }
+}
+
+#[test]
+fn a_picture_composed_before_a_seek_is_stamped_with_the_generation_it_was_made_for() {
+    let units = record("a picture made before a seek", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let armed = Arc::new(AtomicBool::new(false));
+    let ((entered, began), (release, gate)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    let layers: Vec<Box<dyn Layer>> = vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(HeldCompose { armed: Arc::clone(&armed), entered, release: Mutex::new(gate) }),
+    ];
+    let mut side = MapSide::with_products(open(units, hourly_steps()).unwrap(), layers, View::default()).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 2);
+    viewer.private_playhead = true;
+    viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+    for step in [sample(2.0, false, 1.0, 1), Do::Settle(2), Do::Make, Do::Place] {
+        act(&mut viewer, step).unwrap();
+    }
+    assert_eq!(viewer.shown(), Some((BRANCH, 2, false)));
+    armed.store(true, Ordering::Release);
+    act(&mut viewer, sample(8.0, true, 0.001, 2)).unwrap();
+    frames_at(map(&mut viewer), 8, |side| side.composing());
+    began.recv().unwrap();
+    act(&mut viewer, Do::Make).unwrap();
+    act(&mut viewer, Do::Place).unwrap();
+    let during = viewer.shown();
+    armed.store(false, Ordering::Release);
+    release.send(()).unwrap();
+    assert_eq!(during, Some((BRANCH, 2, true)), "hour 2 was composed for generation 1, before the seek to 8");
+    for step in [Do::Settle(8), Do::Make, Do::Place] {
+        act(&mut viewer, step).unwrap();
+    }
+    assert_eq!(viewer.shown(), Some((BRANCH, 8, false)));
+}

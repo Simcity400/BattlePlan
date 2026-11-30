@@ -809,6 +809,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     shown: Vec<Option<Hour>>,
     applied: Option<Hour>,
     drawn: Option<Hour>,
+    drawn_epoch: u64,
     oldest: Option<Hour>,
     untimed: (Option<Hour>, Option<Hour>),
     last: Frame,
@@ -1013,6 +1014,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             shown: Vec::new(),
             applied: None,
             drawn: None,
+            drawn_epoch: 0,
             oldest: None,
             untimed: (None, None),
             last: Frame::default(),
@@ -1811,6 +1813,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.whole = whole;
         if whole {
             self.drawn = if drawn == 0 { self.applied } else { oldest };
+            self.drawn_epoch = self.epoch;
             self.oldest = match (self.drawn, every) {
                 (Some(drawn), Some(every)) => Some(drawn.min(every)),
                 (drawn, every) => drawn.or(every),
@@ -2471,6 +2474,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
+            drawn_epoch: self.drawn_epoch,
             sought: lock(&self.entry.anchors).0,
             composing: self.composing(),
             settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
@@ -2530,6 +2534,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 pub struct OnScreen {
     pub head: Hour,
     pub drawn: Option<Hour>,
+    pub drawn_epoch: u64,
     pub sought: Option<Hour>,
     pub composing: bool,
     pub settled: bool,

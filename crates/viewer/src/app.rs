@@ -153,7 +153,7 @@ struct Hosted {
     refused: Option<String>,
     opening: Option<u64>,
     reader: Option<u64>,
-    epochs: Option<(u64, u64, Option<u64>)>,
+    generations: Vec<(u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -1698,6 +1698,7 @@ impl Viewer {
         self.frame_head.forget();
         if let Some(hosted) = &mut self.hosted {
             hosted.reader = None;
+            hosted.generations.clear();
         }
         self.playhead_opening = None;
         self.playhead_refused = None;
@@ -1833,7 +1834,7 @@ impl Viewer {
         let sought = hosted.reader != Some(sample.generation);
         let epoch = side.entry().follow(sample.position, sample.playing, sample.hours_per_second, Instant::now(), sought);
         if sought {
-            hosted.epochs = Some((epoch, sample.generation, hosted.reader));
+            hosted.generations.push((epoch, sample.generation));
             hosted.reader = Some(sample.generation);
             self.animation_seek = true;
             self.frame_head.forget();
@@ -1842,11 +1843,16 @@ impl Viewer {
         }
     }
 
-    fn picture_stamp(&self) -> Option<Stamp> {
-        let (branch, hour) = self.layers_on_screen()?;
-        let epoch = self.playhead_map.as_ref()?.on_screen()?.epoch;
-        let generation = self.hosted.as_ref().and_then(|hosted| hosted.epochs).and_then(|(first, generation, before)| if epoch >= first { Some(generation) } else { before });
-        Some(Stamp { branch, hour, generation })
+    fn stamp_picture(&mut self) {
+        let stamp = self.layers_on_screen().zip(self.playhead_map.as_ref().and_then(|side| side.on_screen())).map(|((branch, hour), on)| (branch, hour, on.drawn_epoch));
+        self.scene_target.stamp = stamp.map(|(branch, hour, epoch)| {
+            let generation = self.hosted.as_mut().and_then(|hosted| {
+                let made = hosted.generations.iter().rposition(|&(first, _)| first <= epoch)?;
+                hosted.generations.drain(..made);
+                hosted.generations.first().map(|&(_, generation)| generation)
+            });
+            Stamp { branch, hour, generation }
+        });
     }
 
     fn place_picture(&mut self) {
@@ -1913,7 +1919,7 @@ impl Viewer {
         if let Some(hosted) = &mut self.hosted {
             let epoch = self.playhead_map.as_ref().map(|side| side.entry().playhead().epoch());
             hosted.reader = hosted.opening.filter(|_| self.private_playhead);
-            hosted.epochs = hosted.reader.zip(epoch).map(|(generation, epoch)| (epoch, generation, None));
+            hosted.generations = hosted.reader.zip(epoch).map(|(generation, epoch)| (epoch, generation)).into_iter().collect();
             self.give_reader();
         } else if let Some(clock) = self.playhead {
             self.give_anchor(clock.hour, self.playing, self.speed);
@@ -6649,7 +6655,7 @@ impl Viewer {
             self.scene_target.generation = scene.generation();
         }
         render_cpu.finish();
-        self.scene_target.stamp = self.picture_stamp();
+        self.stamp_picture();
         laps.lap("render");
         if profiling() {
             if let Some(cpu) = laps.frame_cpu.take() {
@@ -7737,6 +7743,7 @@ pub(crate) mod tests {
         let on = |drawn: Option<i32>, sought: Option<i32>| crate::playhead_host::OnScreen {
             head: 10,
             drawn,
+            drawn_epoch: 0,
             sought,
             composing: false,
             settled: true,
