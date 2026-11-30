@@ -130,6 +130,7 @@ dependencies = [
  "bitflags 1.3.2",
  "fdeflate",
  "flate2",
+ "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "lock_api",
  "log",
@@ -576,6 +577,17 @@ name = "cfg_aliases"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+
+[[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "rand_core",
+]
 
 [[package]]
 name = "chrono"
@@ -4275,6 +4287,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
 name = "coreaudio-rs"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4525,6 +4543,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -4588,6 +4607,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -4665,6 +4685,7 @@ dependencies = [
  "engine-production",
  "engine-projects",
  "engine-research",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -4726,6 +4747,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "job-priority",
  "num-traits",
  "recorder-derive",
@@ -4783,6 +4805,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -4849,6 +4872,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-parts",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -4942,6 +4966,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-memory",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5004,6 +5029,7 @@ dependencies = [
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5065,6 +5091,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-naval",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5113,6 +5140,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5176,6 +5204,7 @@ dependencies = [
  "engine-native-politics",
  "engine-power-balance",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5238,6 +5267,7 @@ dependencies = [
  "engine-native-parts",
  "engine-resources",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5337,6 +5367,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "engine-projects",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5415,6 +5446,7 @@ dependencies = [
  "engine-projects",
  "engine-research",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -5476,6 +5508,7 @@ dependencies = [
  "engine-native-land",
  "engine-projects",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5539,6 +5572,7 @@ dependencies = [
  "engine-native-air",
  "engine-native-land",
  "engine-stability",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -7052,6 +7086,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+ "rand_core",
 ]
 
 [[package]]
@@ -8216,6 +8251,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "once_cell",
@@ -8280,6 +8316,7 @@ dependencies = [
  "dpi",
  "engine-executable",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -9609,6 +9646,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.1",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "psm"
 version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9668,6 +9721,31 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "rand"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+dependencies = [
+ "getrandom 0.4.3",
+ "rand_core",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core",
+]
 
 [[package]]
 name = "range-alloc"
@@ -9758,6 +9836,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-politics",
  "engine-sites",
+ "getrandom 0.4.3",
  "job-priority",
  "num-traits",
  "recorder-derive",
@@ -9818,6 +9897,7 @@ dependencies = [
  "dashboard-core",
  "engine-executable",
  "engine-native-land",
+ "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "log",
  "num-traits",
@@ -12060,6 +12140,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "gilrs",
  "png 0.18.1",
  "recorder-derive",
@@ -13100,6 +13181,7 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "engine-heap",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -14381,6 +14463,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
 name = "unic-char-property"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14603,6 +14691,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "foldhash 0.2.0",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -14699,6 +14788,7 @@ dependencies = [
  "engine-air-history",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -14775,6 +14865,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -14826,6 +14917,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -14890,6 +14982,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-parts",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "once_cell",
@@ -14944,6 +15037,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15010,6 +15104,7 @@ dependencies = [
  "engine-occupation",
  "engine-railways",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "num-traits",
@@ -15068,6 +15163,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -15118,6 +15214,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15174,6 +15271,7 @@ dependencies = [
  "engine-native-naval",
  "engine-native-parts",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15219,6 +15317,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15273,6 +15372,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15322,6 +15422,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -15372,6 +15473,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "foldhash 0.2.0",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -15441,6 +15543,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "once_cell",
@@ -15500,6 +15603,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "foldhash 0.2.0",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-products",
@@ -15562,6 +15666,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -15628,6 +15733,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -15687,6 +15793,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "map-snow",
@@ -15741,6 +15848,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -15798,6 +15906,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -15851,6 +15960,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -15904,6 +16014,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "num-traits",
@@ -15967,6 +16078,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -16072,6 +16184,7 @@ dependencies = [
  "engine-native-parts",
  "engine-research",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -16124,6 +16237,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -16177,6 +16291,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "engine-native-parts",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -16226,6 +16341,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -16277,6 +16393,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "map-snow",
@@ -16319,6 +16436,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -16371,6 +16489,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -16426,6 +16545,7 @@ dependencies = [
  "engine-native",
  "engine-native-land",
  "engine-native-parts",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -16473,6 +16593,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -16529,6 +16650,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -17127,6 +17249,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bae2f2b2b816647a1cab1acc91f5bd20812d53cb344382635ec2181940c8034f"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "widget-core"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "game-model",
+ "num-traits",
+ "proptest",
+ "test-unify",
 ]
 
 [[package]]
