@@ -131,7 +131,11 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         case 1u: {
             let tint = unpack4x8unorm(r.color).rgb;
             let light_ink = dot(tint, vec3f(0.2126, 0.7152, 0.0722)) > 0.5;
-            let g = glyphs[r.color2 * 2u + select(0u, 1u, light_ink)];
+            let glyph_i = r.color2 * 2u + select(0u, 1u, light_ink);
+            var g = Glyph();
+            if (glyph_i < arrayLength(&glyphs)) {
+                g = glyphs[glyph_i];
+            }
             let anchor = round(org + xf(s, a.xy));
             let lt = vec2f(f32(i32(g.lt << 16u) >> 16u), f32(i32(g.lt) >> 16u));
             let wh = vec2f(f32(g.wh & 0xffffu), f32(g.wh >> 16u));
@@ -190,9 +194,13 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
                 o.g1 = vec4f(org, 0.0, 0.0);
             }
             if (kind == 2u) {
-                let art = arts[r.color2];
-                o.g1 = art.rect;
-                o.info.w = art.layer;
+                if (r.color2 < arrayLength(&arts)) {
+                    let art = arts[r.color2];
+                    o.g1 = art.rect;
+                    o.info.w = art.layer;
+                } else {
+                    quad = vec4f(0.0);
+                }
             }
         }
     }
