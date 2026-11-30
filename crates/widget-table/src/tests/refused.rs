@@ -83,13 +83,20 @@ fn the_public_paths_refuse_by_name_what_breaks_the_tables_rules() {
     };
     for (i, r) in refused().into_iter().enumerate() {
         match r {
-            Refused::Bytes { bytes, names } => match Valid::<TableModel>::read(&bytes) {
-                Err(CodecError::Refused(r)) => named(&format!("bytes {i}"), &r, &names),
-                other => panic!("bytes {i}: reading gave {other:?}, not a refusal by name"),
-            },
+            Refused::Bytes { bytes, names } => {
+                assert!(TableModel::from_bytes(&bytes).is_ok(), "bytes {i}: the table's own decode checks no rule; Valid::read does");
+                match Valid::<TableModel>::read(&bytes) {
+                    Err(CodecError::Refused(r)) => named(&format!("bytes {i}"), &r, &names),
+                    other => panic!("bytes {i}: reading gave {other:?}, not a refusal by name"),
+                }
+            }
             Refused::Delta { from, delta, names } => {
                 let mut m = from.clone();
                 let sent = TableModelDelta::from_bytes(&delta.to_bytes()).expect("a refused delta still decodes");
+                match from.admits(&sent) {
+                    Err(r) => named(&format!("delta {i}, asked"), &r, &names),
+                    Ok(()) => panic!("delta {i}: admits lets it through"),
+                }
                 match m.apply(&sent) {
                     Err(DeltaError::Refused(r)) => named(&format!("delta {i}"), &r, &names),
                     other => panic!("delta {i}: applying gave {other:?}, not a refusal by name"),

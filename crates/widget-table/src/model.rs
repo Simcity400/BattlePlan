@@ -928,30 +928,26 @@ impl Model for TableModel {
         crate::valid::validate(&self.spec.0, &self.rows).map_err(widget_core::model::Refusal::from)
     }
 
-    fn admits(&self, _: &TableModelDelta) -> Result<(), widget_core::model::Refusal> {
-        Ok(())
+    fn admits(&self, d: &TableModelDelta) -> Result<(), widget_core::model::Refusal> {
+        self.refusal(d).map_or(Ok(()), |e| Err(e.into()))
     }
 
     fn change(&mut self, d: &TableModelDelta) -> Result<(), DeltaError> {
-        match self.prepare(d) {
-            Err(Refused::Delta(e)) => Err(e),
-            Err(Refused::Invalid(e)) => Err(DeltaError::Refused(e.into())),
-            Ok(Some(rows)) => {
+        if let Some(r) = &d.rows {
+            if d.spec.is_some() || r.rebuilds() {
+                let mut rows = self.rows.clone();
+                rows.change(r)?;
                 self.rows = rows;
-                self.commit(d)
-            }
-            Ok(None) => {
-                if let Some(r) = &d.rows {
-                    self.rows.change(r)?;
-                }
-                self.commit(d)
+            } else {
+                self.rows.change(r)?;
             }
         }
+        self.commit(d)
     }
 }
 
 enum Refused {
-    Delta(DeltaError),
+    Delta,
     Invalid(crate::valid::Invalid),
 }
 
@@ -976,7 +972,7 @@ impl TableModel {
             return Ok(None);
         };
         let mut rows = self.rows.clone();
-        rows.change(r).map_err(Refused::Delta)?;
+        rows.change(r).map_err(|_| Refused::Delta)?;
         crate::valid::validate(spec, &rows).map_err(Refused::Invalid)?;
         Ok(Some(rows))
     }
@@ -1577,7 +1573,6 @@ impl Codec for TableModel {
         let hour = i32_of(r)?;
         let spec = TableSpec::decode(r)?;
         let rows = Store::decode(r)?;
-        crate::valid::validate(&spec, &rows).map_err(|e| CodecError::Refused(e.into()))?;
         Ok(TableModel::new(hour, spec, rows))
     }
 }
