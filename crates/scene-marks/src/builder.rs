@@ -241,11 +241,6 @@ impl Build {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static CLIP_COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 #[derive(Clone, Copy, PartialEq)]
 struct Context {
     slot: Option<Key>,
@@ -371,7 +366,7 @@ impl SceneBuilder {
     fn prefix_holds(&mut self, clips: usize) -> bool {
         while !self.broken && self.verified < clips {
             #[cfg(test)]
-            CLIP_COMPARES.with(|c| c.set(c.get() + 1));
+            crate::work::add(&crate::work::CLIP_COMPARES, 1);
             if self.committed_clips.get(self.verified) == Some(&self.build.clips[self.verified]) {
                 self.verified += 1;
             } else {

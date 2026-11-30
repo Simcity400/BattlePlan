@@ -915,11 +915,11 @@ fn an_unchanged_build_checks_each_clip_once() {
     let mut b = SceneBuilder::new();
     draw(&mut b);
     scene.reconcile_from(&mut b, Fades::NONE);
-    crate::builder::CLIP_COMPARES.with(|c| c.set(0));
+    crate::work::take(&crate::work::CLIP_COMPARES);
     draw(&mut b);
     scene.reconcile_from(&mut b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, stamps.len());
-    let compares = crate::builder::CLIP_COMPARES.with(std::cell::Cell::get);
+    let compares = crate::work::take(&crate::work::CLIP_COMPARES);
     assert!(compares <= 2 * stamps.len(), "{compares} clip comparisons for {} groups", stamps.len());
 }
 
@@ -988,4 +988,38 @@ fn a_slot_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
     assert_eq!(scene.draw_list().len(), limit as usize);
     assert_eq!(scene.hit(Point::new(5.0, 5.0)), None);
     assert!(scene.semantics().is_empty());
+}
+
+fn glyphs(n: usize) -> ShapedText {
+    ShapedText { glyphs: (0..n).map(|i| PlacedGlyph { id: GlyphId(1), x: i as i32, y: 0 }).collect(), ..ShapedText::default() }
+}
+
+#[test]
+fn a_finished_fade_gives_back_the_order_it_held() {
+    let fades = Fades { enter: 0.0, exit: 0.2 };
+    let draw = |b: &mut SceneBuilder, text: bool| {
+        if text {
+            let a = b.slot(Key::of("a"), Transform::IDENTITY);
+            b.set_slot(a);
+            b.text(Key::of("label"), Point::new(0.0, 0.0), &glyphs(1000), Color::hex(0x123456));
+            b.set_slot(SlotId::NONE);
+        }
+        rect_in(b, "rect", 0x654321);
+    };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    for text in [true, false] {
+        draw(&mut b, text);
+        scene.reconcile_from(&mut b, fades);
+        shown.apply(&scene.patch());
+    }
+    while !scene.is_settled() {
+        scene.advance(0.05);
+        shown.apply(&scene.patch());
+    }
+    assert_eq!(scene.draw_list().len(), 1);
+    assert!(scene.order_len() <= 2 + 64, "{} order entries for one rect", scene.order_len());
+    assert_eq!(shown.order.len(), scene.order_len());
+    assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
 }
