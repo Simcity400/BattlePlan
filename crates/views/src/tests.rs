@@ -9,7 +9,7 @@ use crate::{OptionValue, Program, ViewError, all, find};
 #[test]
 fn registration_enumerates_every_declared_view_and_each_reads_a_registered_dataset() {
     let ids: Vec<String> = all().map(|v| v.id()).collect();
-    assert_eq!(ids, ["army-size/mix", "army-size/race", "factories/country", "factories/mix", "factories/race"]);
+    assert_eq!(ids, ["army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/mix", "factories/race"]);
     for view in all() {
         let options = view.options(Vec::new()).unwrap();
         let sources = view.sources(&options).unwrap();
@@ -156,4 +156,39 @@ fn item_r3_13_the_one_country_view_refuses_a_tag_with_two_holders_by_name() {
     let ddd = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("DDD"))))]).unwrap();
     let refused = program(&ddd, &state, 0).unwrap_err();
     assert!(refused.contains("DDD#3") && refused.contains("DDD#7"), "{refused}");
+}
+
+fn army() -> State {
+    let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions"), Column::new("part:infantry", "Infantry"), Column::new("part:armour", "Armour")]);
+    let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
+    for (tag, (infantry, armour)) in [("AAA", (10, 2)), ("BBB", (30, 5)), ("CCC#2", (20, 1))] {
+        let name = Cell::Text(TextValue::from_option(Some(tag), Reason::new("no name").unwrap()));
+        let armour = if tag == "AAA" { Cell::Empty } else { n(armour) };
+        t.push(RowKey::from(tag), vec![name, Cell::Paint(Paint::Series(0)), Cell::Empty, n(infantry + 3), n(infantry), armour]).unwrap();
+    }
+    State::new(t)
+}
+
+#[test]
+fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_total() {
+    let view = find("army-size", "table").unwrap();
+    assert_eq!(view.family, crate::Family::Table);
+    let Program::Table(program) = view.program else { panic!("the army table is a table program") };
+    let model = program(&view.options(Vec::new()).unwrap(), &army(), 9).unwrap();
+    assert_eq!(model.hour(), 9);
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["country", "battalions", "part:infantry", "part:armour"]);
+    let (total, armour) = (model.column("battalions").unwrap(), model.column("part:armour").unwrap());
+    assert_eq!(model.spec().sort, Some((u16::try_from(total).unwrap(), widget_core::Direction::Descending)), "sorted by the total, and sortable by any column");
+    let row = |tag: &str| model.rows().position(&RowKey::from(tag)).unwrap();
+    assert_eq!(model.rows().cell(row("BBB"), total).value().and_then(Value::measured), Some(Fixed::integer(33)));
+    assert!(model.rows().cell(row("AAA"), armour).value().is_some_and(|v| v.measured().is_none()), "a part the recording lacks is not recorded, never zero");
+    assert_eq!(model.len(), 3);
+    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("CCC")]))]).unwrap();
+    let model = program(&only, &army(), 9).unwrap();
+    assert_eq!(model.rows().key(0).as_str(), "CCC#2", "a chosen country keeps its holder rows");
+    assert_eq!(model.len(), 1);
+    let mut bare = army();
+    bare.table = Table::new(vec![Column::new("name", "name")]);
+    assert!(program(&view.options(Vec::new()).unwrap(), &bare, 9).unwrap_err().contains("no battalion totals"));
 }

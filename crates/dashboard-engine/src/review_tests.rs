@@ -74,7 +74,7 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
 }
 
 #[test]
-fn item_1_a_reading_frame_asks_for_the_clock_hour_and_frames_between_hold_it_labelled() {
+fn item_1_a_reading_frame_asks_for_the_clock_hour_and_frames_between_keep_its_picture() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let requests = engine.frame(&clock(120.5, 240.0, true, 0)).requests;
@@ -84,7 +84,7 @@ fn item_1_a_reading_frame_asks_for_the_clock_hour_and_frames_between_hold_it_lab
     assert_eq!((shown.body, shown.hour), (Body::Picture, 120));
     assert!(engine.frame(&clock(121.5, 240.0, true, 0)).requests.is_empty(), "a frame inside the same stride reads nothing");
     let between = engine.decide(source, true);
-    assert_eq!((between.body, between.hour), (Body::Held { since: 120 }, 120), "the last reading is held from its own hour");
+    assert_eq!((between.body, between.hour), (Body::Picture, 120), "the stride's reading is its picture until the next stride");
     let first = engine.frame(&clock(61_000_011.2, 240.0, true, 1)).requests;
     assert_eq!(first.iter().map(|r| r.hour).collect::<Vec<_>>(), [61_000_011], "never an hour before the clock, so never before the branch");
 }
