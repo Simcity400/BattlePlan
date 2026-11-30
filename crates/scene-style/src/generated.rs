@@ -465,8 +465,6 @@ pub(crate) const DIVERGING: [[Srgb8; 7]; 2] = [
 
 pub(crate) const SEQUENTIAL_KEEP: Keep = Keep::Hue(Anchor::Input(Input::Accent));
 
-pub(crate) const MAX_LIGHTS: usize = 8;
-
 pub(crate) const GATE: GateDesign = GateDesign {
     canvas: ColourRole::SurfaceCanvas,
     lights: &[ColourRole::BackdropGlowB, ColourRole::BackdropGlowA],

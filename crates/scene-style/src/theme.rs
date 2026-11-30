@@ -117,7 +117,6 @@ pub enum ThemeError {
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
     MarkRoleBelowGate { role: ColourRole, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
-    TooManyLights { count: usize, max: usize },
     CanvasTranslucent { alpha: f32 },
     AlphaOutOfRange { colour: String, alpha: f32 },
     FloorOnTranslucent { role: ColourRole, on: ColourRole, alpha: f32 },
@@ -151,9 +150,6 @@ impl fmt::Display for ThemeError {
             }
             Self::FillBelowGate { ratio, min } => {
                 write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")
-            }
-            Self::TooManyLights { count, max } => {
-                write!(f, "the backdrop has {count} lights; the gate measures every on/off corner and takes at most {max}")
             }
             Self::CanvasTranslucent { alpha } => {
                 write!(f, "the backdrop canvas has alpha {alpha}; the panel is measured over an opaque canvas")

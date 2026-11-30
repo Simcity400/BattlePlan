@@ -260,6 +260,38 @@ fn the_gate_bounds_contrast_over_each_backdrop_light_alone() {
 }
 
 #[test]
+fn the_light_fold_equals_every_on_off_corner() {
+    let mut rng = Rng(0x5eed_f01d);
+    for lights in 0..=8 {
+        for blend in [Blend::Srgb, Blend::Linear] {
+            for _ in 0..20 {
+                let random = |rng: &mut Rng| Colour::new(rng.colour(), rng.next() as f32);
+                let panel = Panel {
+                    canvas: Colour::opaque(rng.colour()),
+                    lights: (0..lights).map(|_| random(&mut rng)).collect(),
+                    tint: random(&mut rng),
+                    flat_tint: random(&mut rng),
+                    blend,
+                    saturation: 2.0 * rng.next() as f32,
+                };
+                let mut corners = [[[f64::MAX; 3], [f64::MIN; 3]]; 3];
+                for lit in 0..1usize << lights {
+                    for (span, surface) in corners.iter_mut().zip(panel.drawn(|i| (lit >> i & 1) as f64)) {
+                        for k in 0..3 {
+                            span[0][k] = span[0][k].min(surface[k]);
+                            span[1][k] = span[1][k].max(surface[k]);
+                        }
+                    }
+                }
+                let fold = *PanelSurfaces::over(&panel).unwrap().spans();
+                let apart = fold.iter().flatten().flatten().zip(corners.iter().flatten().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+                assert!(apart < 1e-12, "{apart} with {lights} lights in {blend:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_panel_whose_light_is_its_tint_draws_the_tint_with_the_light_off() {
     let shared = with("#171b22", 0.72);
     let canvas = Colour::opaque(hex("#0b0d11"));

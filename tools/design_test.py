@@ -160,7 +160,6 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: t["type"][0].update(weight=65536), "type.type-figure-hero", "u16")
             self.refused(root, "tokens.json", lambda t: t["diverging"].update(dark=t["diverging"]["dark"][:1], light=t["diverging"]["light"][:1]), "diverging", "two steps")
             self.refused(root, "tokens.json", lambda t: t["series"].update(dark=[], light=[]), "series", "at least one")
-            self.refused(root, "tokens.json", lambda t: t["glass"]["backdrop"].update(lights=["backdrop-glow-a"] * 9), "glass.backdrop.lights", "at most 8")
 
     def test_an_authored_decimal_is_kept_as_written(self):
         with tempfile.TemporaryDirectory() as temp:
