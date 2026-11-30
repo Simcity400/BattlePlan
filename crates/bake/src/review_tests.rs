@@ -867,3 +867,12 @@ fn an_unchanged_stretch_commits_rarely() {
     assert!(commits <= 4, "twelve weeks in which nothing changed paid {commits} commits");
     assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Done(Ok(Done::Baked))));
 }
+
+#[test]
+fn datasets_over_shared_tables_share_one_reader_per_table() {
+    let recording = dataset::testing::Plan::new(vec![dataset::testing::RunPlan::new(vec![dataset::testing::HourPlan::recorded(Vec::new())])]).write();
+    let (army, factories) = (&dataset::army::DATASET, &dataset::factories::DATASET);
+    let alone = |dataset: &'static dataset::Dataset| drive::Readers::new(&recording.recording, &recording.stretches, &[dataset]).tables();
+    assert_eq!((alone(army), alone(factories)), (5, 3));
+    assert_eq!(drive::Readers::new(&recording.recording, &recording.stretches, &[army, factories]).tables(), 6, "the holder tables both read are opened once");
+}
