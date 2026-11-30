@@ -1023,3 +1023,74 @@ fn a_finished_fade_gives_back_the_order_it_held() {
     assert_eq!(shown.order.len(), scene.order_len());
     assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
 }
+
+#[test]
+fn an_unchanged_build_sweeps_no_slots_and_a_dropped_slot_one_sweep() {
+    use crate::work::{SLOT_SCANS, take};
+    let draw = |b: &mut SceneBuilder, from: u32| {
+        for k in from..100 {
+            row(b, k, k as f32 * 20.0);
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, 0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    take(&SLOT_SCANS);
+    draw(&mut b, 0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(take(&SLOT_SCANS), 0, "an unchanged build");
+    draw(&mut b, 1);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(take(&SLOT_SCANS), 1, "a build that drops one slot");
+    assert!(scene.last_reconcile().restructured);
+}
+
+#[test]
+fn identical_builds_keep_their_order_while_a_fade_runs() {
+    use crate::work::{PLACES, take};
+    let fades = Fades { enter: 0.0, exit: 1.0 };
+    let draw = |b: &mut SceneBuilder, from: u32| {
+        for k in from..50 {
+            row(b, k, k as f32 * 20.0);
+        }
+    };
+    let (mut scene, mut full) = (Scene::new(), Scene::new());
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    for (step, from) in [0, 1, 1, 1, 1].into_iter().enumerate() {
+        take(&PLACES);
+        draw(&mut b, from);
+        scene.reconcile_from(&mut b, fades);
+        let places = take(&PLACES);
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, from);
+        full.reconcile(fresh.finish(), fades);
+        shown.apply(&scene.patch());
+        assert_eq!(bytes(&scene.draw_list()), bytes(&full.draw_list()), "step {step}");
+        assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()), "step {step}");
+        if step >= 2 {
+            assert!(!scene.last_reconcile().restructured, "step {step} restructured");
+            assert_eq!(places, 0, "step {step}");
+        }
+        assert_eq!(scene.draw_list().len(), 50, "step {step}: the exiting row is still drawn");
+        scene.advance(0.1);
+        full.advance(0.1);
+    }
+}
+
+#[test]
+fn a_re_emitted_loose_mark_writes_only_the_order_it_changed() {
+    use crate::work::{ORDER_PUTS, take};
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for (n, puts) in [(1000, None), (1000, Some(0)), (1001, Some(1)), (999, Some(2))] {
+        b.text(Key::of("label"), Point::new(0.0, 0.0), &glyphs(n), Color::hex(0x123456));
+        take(&ORDER_PUTS);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        let _ = scene.patch();
+        if let Some(puts) = puts {
+            assert_eq!(take(&ORDER_PUTS), puts, "{n} glyphs");
+        }
+    }
+}
