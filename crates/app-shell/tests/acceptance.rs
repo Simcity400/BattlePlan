@@ -506,7 +506,8 @@ fn file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_sta
 fn a_recorded_scrub_position_replays_to_the_same_snapshot() {
     let run = Run::new("replay");
     let recording = run.recording("campaign");
-    let position = 17.300000000000001_f64 + 1e-12;
+    let (first, _) = extent(&run.play(script([opened(&recording)]), &[]));
+    let position = first as f64 + 17.300000000000001_f64 + 1e-6;
     let steps = || script([opened(&recording), vec![app(json!({ "Playback": { "ScrubBegin": position } })), app(json!({ "Playback": { "ScrubMove": position } })), frames(1)]]);
     let first = run.play(steps(), &[]);
     let again = run.play(steps(), &[]);
@@ -687,7 +688,7 @@ fn a_damaged_unit_is_named_rebaked_on_the_pool_and_read_again() {
     let steps = script([vec![json!({ "damage": recording })], opened(&recording), settle, vec![json!({ "shot": run.path("repaired.png") })]]);
     let end = run.play(steps, &[]);
     assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
-    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#}", end["rebakes"]);
+    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#} {:?}", end["rebakes"], notices(&end));
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
     assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget reads again: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
 }
