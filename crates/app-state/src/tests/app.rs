@@ -232,6 +232,39 @@ fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recor
 }
 
 #[test]
+fn a_map_surface_belongs_to_the_shown_recording_and_is_made_again_through_the_machine_when_it_changes() {
+    use crate::map::{MapEffect, MapEvent, MapSurface, MapView};
+    let mut app = start();
+    let creates = |effects: &[AppEffect], want: MapSurface| effects.iter().filter_map(|e| match e {
+        AppEffect::Map(surface, MapEffect::Create { token, showing, .. }) if *surface == want => Some((*token, showing.recording.clone(), showing.branch)),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let [(first, ref shown, 1)] = creates(&opened, MapSurface::Page)[..] else { panic!("{opened:?}") };
+    assert_eq!(app.map(MapSurface::Page).and_then(|map| map.showing()).map(|s| &s.recording), Some(shown));
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: first }));
+    assert!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)).applied());
+    let branch = app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0))).effects();
+    assert!(!branch.iter().any(|e| matches!(e, AppEffect::Map(..))), "another branch of the same recording is followed by the sample, with no new map: {branch:?}");
+    assert!(matches!(app.map(MapSurface::Page).map(|map| map.state()), Some(MapView::Ready { showing, .. }) if showing.branch == 0));
+    let second = open(&mut app, 1);
+    let shown = app.step(AppEvent::Show(second)).effects();
+    let destroyed: Vec<_> = shown.iter().filter_map(|e| match e { AppEffect::Map(surface, MapEffect::Destroy { token }) => Some((*surface, *token)), _ => None }).collect();
+    assert!(destroyed.contains(&(MapSurface::Page, first)), "the old recording's surface is destroyed: {shown:?}");
+    let [(_, ref recording_now, _)] = creates(&shown, MapSurface::Page)[..] else { panic!("{shown:?}") };
+    assert_eq!(Some(recording_now), app.campaigns().shown().map(|(recording, _)| &recording.id));
+    assert_eq!(creates(&shown, MapSurface::PopOut).len(), 1, "the pop-out follows the shown recording too");
+    assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token: first, why: "late".into() })), Outcome::Ignored(Ignored::Stale), "the old surface's late reply is stale by its token");
+    assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Shows(None))), Outcome::Ignored(Ignored::NotNow), "only the app says what a surface shows");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    app.step(AppEvent::Campaign(second, CampaignEvent::Close));
+    assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "the pop-out is the user's and keeps the last recording it showed");
+    app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Close));
+    assert_eq!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)), Outcome::refuse(crate::app::NOTHING_TO_POP_OUT));
+}
+
+#[test]
 fn map_surfaces_follow_what_is_shown_and_one_that_fails_leaves_the_rest_running() {
     use crate::map::{MapEffect, MapEvent, MapSurface};
     let mut app = start();
@@ -437,6 +470,12 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                     assert!(!open || (app.location() == Location::Analytics && app.pages().placement(id).is_some()), "a map widget view outlived its widget after {next:?}");
                 }
                 assert_eq!(app.map(crate::map::MapSurface::Page).is_some_and(|map| !map.closed()), app.campaigns().shown().is_some(), "after {next:?}");
+                if let Some((recording, branch)) = app.campaigns().shown() {
+                    for id in app.pages().placements().iter().map(|p| crate::map::MapSurface::Widget(p.id)).chain([crate::map::MapSurface::Page, crate::map::MapSurface::PopOut]) {
+                        let shows = app.map(id).filter(|map| !map.closed()).and_then(|map| map.showing()).map(|showing| (&showing.recording, showing.branch));
+                        assert!(shows.is_none_or(|shows| shows == (&recording.id, branch.id)), "{id:?} shows {shows:?}, not the shown campaign, after {next:?}");
+                    }
+                }
                 if let Some(id) = app.frames().about() {
                     assert!(app.pages().placement(id).is_some(), "a frame state names a placement that is gone after {next:?}");
                 }
