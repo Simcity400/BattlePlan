@@ -324,7 +324,7 @@
   "nodeGap": 10,
   "labelMin": 14,
   "ribbonOpacity": 0.34,
-  "ribbonOpacityHover": 0.7,
+  "ribbonHoverOpacity": 0.7,
   "othersOpacity": 0.45,
   "ribbonCurvature": 0.5
  },
