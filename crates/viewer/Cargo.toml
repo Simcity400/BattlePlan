@@ -52,6 +52,7 @@ viewer-weather-effects.workspace = true
 viewer-world.workspace = true
 viewer-playback.workspace = true
 viewer-layer-core.workspace = true
+playback-clock.workspace = true
 viewer-layers-counters.workspace = true
 viewer-layers-forces.workspace = true
 viewer-layers-political.workspace = true
