@@ -249,7 +249,7 @@ fn a_delta_that_breaks_the_log_is_refused_and_leaves_it_unchanged() {
         assert_eq!(c, a, "{d:?}");
         assert_eq!((c.position(&k("E0")), c.position(&k("E1"))), (Some(0), Some(1)), "{d:?}");
     }
-    let mut c = a.clone();
+    let mut c = a;
     c.apply(&LogDelta { dropped: 1, appended: vec![row("E0", 1), row("E2", 1)], cells: vec![(k("E2"), 0, Cell::Int(9))], ..LogDelta::default() }).unwrap();
     assert_eq!((c.len(), c.dropped(), c.position(&k("E0")), c.get(2, 0)), (3, 1, Some(1), Some(&Cell::Int(9))), "a key that fell off may come back");
 }
