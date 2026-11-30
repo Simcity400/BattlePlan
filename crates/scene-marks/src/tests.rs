@@ -528,6 +528,7 @@ fn step_specs() -> impl Strategy<Value = Vec<StepSpec>> {
 
 fn grouped(b: &mut SceneBuilder, groups: &[GroupSpec], stamps: &[[Stamp; 2]], step: &StepSpec) {
     let list = b.node(Node::new(Key::of("list"), Role::List, Rect::new(0.0, 0.0, 400.0, 300.0)).hour(9));
+    b.set_parent(Some(list));
     for m in &step.loose {
         emit(b, 255, m);
     }
@@ -543,7 +544,7 @@ fn grouped(b: &mut SceneBuilder, groups: &[GroupSpec], stamps: &[[Stamp; 2]], st
                 emit(b, space, m);
             }
             b.hit(Key::of(("hit", g)), Rect::new(0.0, 0.0, 100.0, 20.0));
-            b.node(Node::new(Key::of(("node", g)), Role::ListItem, Rect::new(0.0, 0.0, 100.0, 20.0)).parent(list).name(format!("g{g} v{v}")));
+            b.node(Node::new(Key::of(("node", g)), Role::ListItem, Rect::new(0.0, 0.0, 100.0, 20.0)).name(format!("g{g} v{v}")));
             b.end_group();
         }
         b.set_slot(SlotId::NONE);
@@ -651,43 +652,6 @@ fn a_group_is_kept_only_under_the_slot_and_clip_it_was_drawn_under() {
     let mut fresh = SceneBuilder::new();
     draw(&mut fresh, true);
     same_as_fresh(&scene, fresh.finish());
-}
-
-#[test]
-fn a_group_selecting_an_outside_slot_is_rebuilt_when_that_handle_names_another_key() {
-    let stamp = Stamp::fresh();
-    let draw = |b: &mut SceneBuilder, key: &str| {
-        let s = b.slot(Key::of(key), Transform::translate(0.0, 40.0));
-        if !b.group(Key::of("g"), stamp) {
-            b.set_slot(s);
-            rect_in(b, "r", 0x123456);
-            b.hit(Key::of("hit"), Rect::new(0.0, 0.0, 20.0, 10.0));
-            b.node(Node::new(Key::of("node"), Role::Row, Rect::new(0.0, 0.0, 20.0, 10.0)));
-            b.end_group();
-        }
-    };
-    let check = |scene: &Scene, key: &str| {
-        let mut fresh = SceneBuilder::new();
-        draw(&mut fresh, key);
-        let mut full = Scene::new();
-        full.reconcile(fresh.finish(), Fades::NONE);
-        assert_eq!(bytes(&resolved(scene.draw_list())), bytes(&resolved(full.draw_list())), "draw list under {key}");
-        assert_eq!(scene.hit(Point::new(5.0, 45.0)), Some(Key::of("hit")), "hit under {key}");
-        assert_eq!(scene.semantics(), full.semantics(), "semantics under {key}");
-    };
-    let mut scene = Scene::new();
-    let mut b = SceneBuilder::new();
-    draw(&mut b, "a");
-    scene.reconcile_from(&mut b, Fades::NONE);
-    check(&scene, "a");
-    draw(&mut b, "b");
-    scene.reconcile_from(&mut b, Fades::NONE);
-    check(&scene, "b");
-    assert_eq!(scene.last_reconcile().groups_kept, 0);
-    draw(&mut b, "b");
-    scene.reconcile_from(&mut b, Fades::NONE);
-    check(&scene, "b");
-    assert_eq!(scene.last_reconcile().groups_kept, 1);
 }
 
 #[test]
@@ -1317,10 +1281,10 @@ fn a_joined_mark_does_not_cross_a_group_boundary() {
 }
 
 #[test]
-fn a_join_selecting_an_outside_slot_in_a_group_is_rebuilt_when_that_handle_names_another_key() {
+fn a_join_in_a_group_selecting_an_outside_slot_is_a_fault() {
     let stamp = Stamp::fresh();
-    let draw = |b: &mut SceneBuilder, key: &str| {
-        let s = b.slot(Key::of(key), Transform::translate(0.0, 40.0));
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        let s = b.slot(Key::of(if step == 0 { "a" } else { "b" }), Transform::translate(0.0, 40.0));
         if !b.group(Key::of("g"), stamp) {
             b.join(Key::of("run"));
             b.set_slot(s);
@@ -1330,18 +1294,7 @@ fn a_join_selecting_an_outside_slot_in_a_group_is_rebuilt_when_that_handle_names
             b.end_group();
         }
     };
-    let mut scene = Scene::new();
-    let mut b = SceneBuilder::new();
-    for (key, kept) in [("a", 0), ("b", 0), ("b", 1)] {
-        draw(&mut b, key);
-        scene.reconcile_from(&mut b, Fades::NONE);
-        assert_eq!(scene.last_reconcile().groups_kept, kept, "under {key}");
-        let mut fresh = SceneBuilder::new();
-        draw(&mut fresh, key);
-        same_as_fresh(&scene, fresh.finish());
-        assert!(scene.draw_list().iter().all(|(_, s)| s.translate == [0.0, 40.0]), "under {key}");
-        assert_eq!((scene.draw_list().len(), scene.faults()), (2, 0), "under {key}");
-    }
+    outside_steps(&draw, 3);
 }
 
 #[test]
@@ -1496,4 +1449,76 @@ fn a_join_member_under_another_slot_than_its_first_is_not_drawn_and_is_counted()
         assert_eq!(fading[0].0, Color::hex(0xff0000).0);
         assert!(fading[0].1 > 0.0 && fading[0].1 < 1.0, "{fading:?}");
     }
+}
+
+fn outside_steps(draw: &dyn Fn(&mut SceneBuilder, usize), steps: usize) -> Vec<(Vec<u32>, usize)> {
+    let out = kept_and_fresh(draw, steps);
+    for (step, (_, faults)) in out.iter().enumerate() {
+        assert!(*faults >= 1, "step {step}: an outside selection inside a group is a fault");
+    }
+    out
+}
+
+#[test]
+fn a_group_body_selecting_an_outside_slot_handle_is_a_fault() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        b.slot(Key::of("a"), Transform::translate(0.0, 10.0));
+        let s = b.slot(Key::of(if step == 0 { "a" } else { "b" }), Transform::translate(0.0, 40.0));
+        if !b.group(Key::of("g"), stamp) {
+            b.set_slot(s);
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    outside_steps(&draw, 3);
+}
+
+#[test]
+fn a_group_body_naming_an_outside_parent_handle_is_a_fault() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        let p = if step == 0 {
+            b.node(Node::new(Key::of("p"), Role::List, Rect::new(0.0, 0.0, 9.0, 9.0)).hour(4))
+        } else {
+            b.node(Node::new(Key::of("q"), Role::List, Rect::new(0.0, 0.0, 9.0, 9.0)))
+        };
+        if !b.group(Key::of("g"), stamp) {
+            b.node(Node::new(Key::of("c"), Role::ListItem, Rect::new(0.0, 0.0, 5.0, 5.0)).parent(p));
+            b.end_group();
+        }
+    };
+    outside_steps(&draw, 3);
+}
+
+#[test]
+fn a_group_body_selecting_an_outside_clip_handle_is_a_fault() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        let c = b.clip(if step == 0 { Rect::new(0.0, 0.0, 9.0, 9.0) } else { Rect::new(0.0, 0.0, 4.0, 4.0) });
+        if !b.group(Key::of("g"), stamp) {
+            b.set_clip(c);
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    outside_steps(&draw, 3);
+}
+
+#[test]
+fn a_group_body_selecting_a_refused_slot_handle_is_a_fault_and_stays_one_when_it_would_fit() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        let filler = u32::from(u16::MAX) - u32::from(step > 0);
+        for k in 0..filler {
+            b.slot(Key::of(("slot", k)), Transform::IDENTITY);
+        }
+        let s = b.slot(Key::of("x"), Transform::translate(0.0, 40.0));
+        if !b.group(Key::of("g"), stamp) {
+            b.set_slot(s);
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    outside_steps(&draw, 2);
 }
