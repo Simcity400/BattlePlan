@@ -335,6 +335,53 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
     assert_eq!(click(&mut panel, menu, Button::Primary, Button::Primary), vec![Intent::Control(FrameControl::Menu)]);
 }
 
+struct Lit;
+
+impl Family for Lit {
+    type Model = ();
+    type State = bool;
+    type Layout = ();
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
+        if *on {
+            out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+        }
+    }
+
+    fn reduce(_: &(), _: &(), on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        let clicked = matches!(input, Input::Release { over: Some(0), button: Button::Primary, .. });
+        (*on != clicked, Vec::new())
+    }
+
+    fn pointed(_: &(), _: &bool, _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+        None
+    }
+}
+
+#[test]
+fn the_kit_clicks_both_panels_and_reports_what_each_kept_step_built() {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), grid: (4, 4), fractions: &[0.0], layout: &view };
+    let step = |pokes: Vec<Poke>| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let stats = kept_matches_full(&check, &[step(Vec::new()), step(Vec::new()), step(vec![Poke::Click(Point::new(300.0, 300.0))])]).expect("kept matches full");
+    assert_eq!(stats.len(), 3, "one figure per step");
+    assert_eq!(stats[1].records_built, 0, "an unchanged step builds nothing");
+    assert_eq!(stats[2].records_built, 1, "the click reached the family on the kept panel and lit its mark");
+}
+
 #[test]
 fn a_picture_body_before_its_model_arrives_shows_loading() {
     let k = kit();
