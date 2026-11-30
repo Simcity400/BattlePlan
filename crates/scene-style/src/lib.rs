@@ -21,4 +21,6 @@ pub use tokens::Tokens;
 pub use type_scale::TypeStyle;
 
 #[cfg(test)]
+mod handed;
+#[cfg(test)]
 mod tests;

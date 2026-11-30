@@ -292,6 +292,17 @@ warm = ["cargo", "test", "--profile", "ci", "-p", "dashboard", "--lib", "--no-ru
 widen = [".config/nextest.toml"]
 
 [[job]]
+name = "design-tests"
+group = "rust"
+tier = "check"
+toolchain = "rust"
+inputs = ["design/**", "tools/design.py", "tools/design_test.py"]
+package = "scene-style"
+ci-only = true
+command = ["{python}", "tools/design_test.py"]
+warm = ["cargo", "test", "-p", "scene-style", "--lib", "--no-run"]
+
+[[job]]
 name = "dashboard-shipped"
 group = "rust"
 tier = "check"
