@@ -46,6 +46,7 @@ pub enum SeriesError {
     Backwards { hour: i32 },
     NoLine { line: usize },
     Misaligned { hour: i32, shift: u32 },
+    Hourly { key: RowKey },
 }
 
 impl fmt::Display for SeriesError {
@@ -59,6 +60,7 @@ impl fmt::Display for SeriesError {
             SeriesError::OutOfRange { key, hour } => write!(f, "series {key:?} has a value at hour {hour} too large to record"),
             SeriesError::Backwards { hour } => write!(f, "a step to hour {hour} goes backwards"),
             SeriesError::NoLine { line } => write!(f, "the series has no line {line}"),
+            SeriesError::Hourly { key } => write!(f, "series {key:?} is given an hourly window; an hourly window is given as its readings, so the picture is the hourly truth"),
             SeriesError::Misaligned { hour, shift } => write!(f, "a window starting at hour {hour} does not start a bucket of 2^{shift} hours from the series' first hour, or ends after its hour"),
         }
     }
@@ -194,6 +196,9 @@ impl Series {
     pub fn add_window(&mut self, key: RowKey, shift: u32, first: i32, sums: Vec<Summary>, enter: Option<(i32, &Value)>) -> Result<usize, SeriesError> {
         if self.index.contains_key(&key) {
             return Err(SeriesError::DuplicateLine(key));
+        }
+        if shift == 0 {
+            return Err(SeriesError::Hourly { key });
         }
         let misaligned = SeriesError::Misaligned { hour: first, shift };
         let start = self.offset(first).ok_or(misaligned.clone())?;
