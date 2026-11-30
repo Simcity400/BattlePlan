@@ -137,7 +137,7 @@ fn a_restart_goes_through_the_close_guard_and_a_failed_install_leaves_the_app_us
 }
 
 #[test]
-fn save_first_opens_the_save_choice_on_the_unsaved_page_and_closes_once_written() {
+fn save_in_the_leave_prompt_saves_the_draft_into_its_layout_and_closes_once_written() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Picker));
@@ -147,23 +147,23 @@ fn save_first_opens_the_save_choice_on_the_unsaved_page_and_closes_once_written(
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Leave(Leave::Close));
     assert_eq!(app.prompt().unwrap().detail, "Layout changes on Overview aren’t saved.");
-    let shown = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
-    assert_eq!((app.location(), app.pages().kind(), app.pages().shown().0.as_str()), (Location::Analytics, "naming", "overview"));
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))), Outcome::none(), "the saved layout waits behind the write already running");
-    assert_eq!(app.prompt().unwrap().detail, "Layout changes on Overview aren’t saved. A settings change is still being saved.", "until its write lands the layout is not saved");
-    let saved = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Written(shown))).effects());
+    let saved = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
+    assert!(app.pages().unsaved().is_empty(), "the draft is saved into its current layout, with no naming panel to answer");
+    assert_eq!((app.leaving().kind(), app.prompt().unwrap().title), ("finishing", "Finishing before BattlePlan closes…"));
     assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Written(saved))).effects(), [AppEffect::Exit]);
 }
 
 #[test]
-fn leaving_the_save_choice_unsaved_cancels_the_close() {
+fn a_save_that_fails_while_leaving_is_asked_about_again_and_stay_keeps_the_app_open() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
     app.step(AppEvent::Leave(Leave::Close));
-    app.step(AppEvent::Leaving(LeavingEvent::Save));
-    app.step(AppEvent::Pages(PagesEvent::Back));
-    assert_eq!(*app.leaving(), Leaving::Staying, "a close never lurks behind an abandoned save");
+    let token = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
+    assert_eq!((app.leaving().kind(), app.prompt().unwrap().detail.as_str()), ("asking", "A settings change isn’t saved."), "the failed write is asked about again");
+    app.step(AppEvent::Leaving(LeavingEvent::Stay));
+    assert_eq!(*app.leaving(), Leaving::Staying, "a close never lurks behind a failed save");
 }
 
 #[test]
@@ -637,7 +637,8 @@ fn restart_cannot_discard_edits_made_after_confirmation() {
     let mut next = app.settings().value().clone();
     next.sidebar.shown = false;
     assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::leaving::LEAVING_NOW));
-    assert_eq!(app.step(AppEvent::Leave(Leave::Close)).effects(), [AppEffect::Exit], "nothing is unsaved now, so closing exits");
+    assert_eq!(app.step(AppEvent::Leave(Leave::Close)), Outcome::Ignored(Ignored::Unchanged), "the restart asked for is final until its install fails");
+    assert_eq!(app.leaving().kind(), "going");
 }
 
 #[test]
@@ -748,4 +749,80 @@ fn a_whole_placement_is_checked_like_each_of_its_fields() {
     let mut document = app.pages().document().clone();
     document.pages[0].layouts[0].placements[0].zoom = 0;
     assert!(crate::document::Document::check(&document).is_err(), "a document holding it is refused where it is read");
+}
+
+fn downloaded(app: &mut App) {
+    let [AppEffect::Update(UpdateEffect::Check { token })] = app.step(AppEvent::Update(UpdateEvent::Check)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
+    let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
+}
+
+fn installs(effects: &[AppEffect]) -> bool {
+    effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Install { .. })))
+}
+
+#[test]
+fn an_edit_to_a_dirty_draft_after_discarding_for_a_restart_is_refused() {
+    let mut app = start();
+    downloaded(&mut app);
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Leave(Leave::Restart));
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()));
+    let id = app.pages().placements()[0].id;
+    let draft = app.pages().placements().to_vec();
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Remove(id))), Outcome::refuse(crate::leaving::LEAVING_NOW), "the app is closing");
+    assert_eq!(app.pages().placements(), draft);
+}
+
+#[test]
+fn stay_cannot_undo_a_restart_whose_install_is_running() {
+    let mut app = start();
+    downloaded(&mut app);
+    assert!(installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()));
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Stay));
+    assert_eq!(app.leaving().kind(), "going", "once the install is asked for, only its own failure returns the app to rest");
+}
+
+#[test]
+fn a_reply_that_writes_while_a_restart_waits_is_kept_and_the_install_waits_for_it() {
+    use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
+    let mut app = start();
+    downloaded(&mut app);
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "a file job is in flight, so the install waits");
+    let stored = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
+    let effects = stored.clone().effects();
+    let Some(write) = effects.iter().find_map(|e| match e { AppEffect::Settings(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("the stored image is written: {stored:?}") };
+    assert_eq!(app.files().kind(), "idle");
+    assert!(!installs(&effects), "the settings write is in flight, so the install still waits");
+    assert!(installs(&app.step(AppEvent::SettingsWrite(SaveEvent::Written(write))).effects()), "with everything settled the install is asked for");
+}
+
+#[test]
+fn a_channel_change_during_the_restart_prompt_is_refused_and_discarding_installs() {
+    let mut app = start();
+    downloaded(&mut app);
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Leave(Leave::Restart));
+    let mut next = app.settings().value().clone();
+    next.channel = crate::settings::Channel::Nightly;
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::leaving::LEAVING_NOW));
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()), "nothing swallowed the install");
+}
+
+#[test]
+fn stay_cannot_undo_a_discarded_restart_whose_install_is_running() {
+    let mut app = start();
+    downloaded(&mut app);
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Leave(Leave::Restart));
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()));
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Stay));
+    assert_eq!(app.leaving().kind(), "going", "once the install is asked for, only its own failure returns the app to rest");
 }

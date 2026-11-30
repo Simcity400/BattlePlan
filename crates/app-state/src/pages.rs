@@ -72,6 +72,8 @@ pub enum PagesEvent {
     AddBelow { source: PlacementId, view: ViewRef },
     #[serde(skip)]
     Written,
+    #[serde(skip)]
+    CommitAll,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +110,7 @@ impl Kind for PagesEvent {
             PagesEvent::Change(..) => "change",
             PagesEvent::AddBelow { .. } => "add-below",
             PagesEvent::Written => "written",
+            PagesEvent::CommitAll => "commit-all",
         }
     }
 }
@@ -442,6 +445,28 @@ impl Pages {
         Outcome::one(PagesEffect::Save(doc))
     }
 
+    fn commit_all(&mut self) -> Outcome<PagesEffect> {
+        let mut doc = self.doc.clone();
+        let mut edits = BTreeMap::new();
+        for (page, edit) in &self.edits {
+            match (edit, doc.page_mut(page)) {
+                (Edit::Editing { panel: Panel::Saving { .. }, .. }, _) => {
+                    edits.insert(page.clone(), edit.clone());
+                }
+                (Edit::Editing { draft, .. }, Some(entry)) => entry.layout_mut().placements = draft.clone(),
+                _ => {}
+            }
+        }
+        if doc == self.doc && edits == self.edits && self.task == PageTask::Idle {
+            return Outcome::Ignored(Ignored::Unchanged);
+        }
+        let outcome = self.edited(doc, edits);
+        if outcome.applied() {
+            self.task = PageTask::Idle;
+        }
+        outcome
+    }
+
     fn changed(&mut self, id: PlacementId, change: Change) -> Outcome<PagesEffect> {
         let catalogue = self.catalogue.clone();
         let apply = |placements: &[Placement]| -> Result<Vec<Placement>, Refusal> {
@@ -486,6 +511,9 @@ impl Machine for Pages {
         let dirty = self.dirty(&page);
         let edit = self.edit(&page).clone();
         let panel_open = matches!(&edit, Edit::Editing { panel, .. } if *panel != Panel::Closed);
+        if event == PagesEvent::CommitAll {
+            return self.commit_all();
+        }
         if self.task != PageTask::Idle {
             return self.task_event(event);
         }
@@ -643,6 +671,21 @@ const PAGES_TABLE: &[Transition] = table! {
     "saving", "discard" => "confirming-discard";
     "saving", "back" => "editing";
     "saving", "written" => "viewing";
+    "viewing", "commit-all" => "viewing" ["save"];
+    "viewing", "commit-all" => "viewing";
+    "editing", "commit-all" => "viewing" ["save"];
+    "editing", "commit-all" => "viewing";
+    "picking", "commit-all" => "viewing" ["save"];
+    "picking", "commit-all" => "viewing";
+    "naming", "commit-all" => "viewing" ["save"];
+    "confirming-discard", "commit-all" => "viewing" ["save"];
+    "confirming-reset", "commit-all" => "viewing" ["save"];
+    "confirming-reset", "commit-all" => "viewing";
+    "saving", "commit-all" => "saving" ["save"];
+    "renaming-page", "commit-all" => "viewing";
+    "renaming-page", "commit-all" => "viewing" ["save"];
+    "confirming-delete", "commit-all" => "viewing";
+    "confirming-delete", "commit-all" => "viewing" ["save"];
     "picking", "add" => "picking";
     "picking", "back" => "editing";
     "picking", "pick" => "picking";
