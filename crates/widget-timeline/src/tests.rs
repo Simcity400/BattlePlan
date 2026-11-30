@@ -420,6 +420,25 @@ fn tiny_run_retains_partial_start() {
 }
 
 #[test]
+fn off_window_run_has_no_drawn_reading() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 99, FIRST);
+    b.trailing(24);
+    b.lane("l", text("Lane"));
+    b.run("l", "old", FIRST + 3, Some(FIRST + 5));
+    b.run("l", "now", FIRST + 90, None);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    assert_eq!(d.layout.window, crate::Span { start: FIRST + 76, end: FIRST + 100 });
+    assert_eq!(shown_as(&d.layout, "l", "run old"), None, "a run wholly outside the window is not in the reading");
+    assert_eq!(shown_as(&d.layout, "l", "run now"), Some(Shown::Exact));
+    let p = d.layout.placed(&RowKey::from("l")).unwrap();
+    let nodes = p.runs.iter().chain(&p.live).filter(|mk| matches!(mk, Mark::Node { .. })).count();
+    assert_eq!(nodes, 1, "only the run in the window has a node");
+    assert!(!d.layout.hit_rects().iter().any(|(t, _)| matches!(t, TimelineTarget::Run(_, k) if *k == run_key("l", "old"))), "nor a hit");
+}
+
+#[test]
 fn gap_hours_have_no_run_target() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -1010,10 +1029,19 @@ proptest! {
                     prop_assert!(rect.from.x1 <= end && rect.to.x1 <= end, "{:?} past the playhead {}", rect, end);
                 }
             }
-            let runs = d.layout.index.runs(&p.key).len();
-            let said = reading(&d.layout, p.key.as_str()).iter().filter(|(f, _)| f.starts_with("run ")).count();
-            if d.layout.scale.is_some() {
-                prop_assert_eq!(said, runs, "every run of lane {:?} is in the reading", p.key);
+            let w = d.layout.window;
+            let st = &kit.styles.timeline;
+            let per_px = f64::from(w.hours()) / f64::from(d.layout.geo.plot.1 - d.layout.geo.plot.0);
+            let slack = (f64::from(st.event_size + st.min_run) * 4.0 * per_px).ceil() as i32 + 1;
+            let said: Vec<String> = reading(&d.layout, p.key.as_str()).into_iter().filter(|(f, _)| f.starts_with("run ")).map(|(f, _)| f).collect();
+            for k in d.layout.index.runs(&p.key) {
+                let f = crate::facts::run(&m, m.runs.row(k).unwrap()).unwrap();
+                let end = f.end.map_or(m.hour + 1, |e| e + 1);
+                let is_said = said.contains(&format!("run {}", f.id));
+                if d.layout.scale.is_some() && f.start < w.end && end > w.start {
+                    prop_assert!(is_said, "run {:?} of lane {:?} lies in the window {:?} and is not in the reading", f.id, p.key, w);
+                }
+                prop_assert!(!is_said || (f.start < w.end + slack && end > w.start - slack), "run {:?} of lane {:?} lies outside the window {:?} and is in the reading", f.id, p.key, w);
             }
         }
     }
