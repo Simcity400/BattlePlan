@@ -9,7 +9,7 @@ use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
-use crate::frame::{Frames, FramesEffect, FramesEvent};
+use crate::frame::{Frames, FramesEffect, FramesEvent, Place};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, SaveTarget, Unsaved};
@@ -170,6 +170,7 @@ impl App {
             notices.push(Notice::refusal("settings", dropped.join(" ")));
         }
         let notes = restore(start.notes, &mut notices).unwrap_or_default();
+        let on = Place { page: pages.shown().clone(), layout: pages.document().shown().current };
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
             campaigns: Campaigns::default(),
@@ -178,7 +179,7 @@ impl App {
             playback: Playback::default(),
             layouts: Persisted::loaded(pages.document().clone()),
             pages,
-            frames: Frames::Resting,
+            frames: Frames::new(on),
             export: Export::default(),
             update: Update::new(start.updates_off),
             leaving: Leaving::Staying,
@@ -475,7 +476,7 @@ impl App {
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::NotWritten(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
-            AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
                 if let Err(refusal) = self.assignable(id, &change) {
                     return Outcome::Refused(refusal);
@@ -802,6 +803,8 @@ impl App {
     }
 
     fn follow_frames(&mut self) {
+        let on = Place { page: self.pages.shown().clone(), layout: self.pages.document().shown().current };
+        self.frames.step(FramesEvent::Shown(on));
         if let Some(id) = self.frames.about() {
             if self.pages.placement(id).is_none() {
                 self.frames.step(FramesEvent::Gone(id));

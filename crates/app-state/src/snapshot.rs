@@ -298,7 +298,7 @@ impl App {
             .filter_map(|arranged| {
                 let placement = pages.placement(arranged.id)?;
                 let (frame, popover, undo_seconds) = match self.frames() {
-                    Frames::Open { placement: open, popover } if *open == arranged.id => ("open", Some(*popover), None),
+                    Frames::Open { placement: open, popover, .. } if *open == arranged.id => ("open", Some(*popover), None),
                     Frames::Undoable { placement: undoable, left, .. } if *undoable == arranged.id => ("undoable", None, Some(*left)),
                     _ => ("resting", None, None),
                 };

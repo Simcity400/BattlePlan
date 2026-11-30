@@ -323,7 +323,7 @@ const INTERNAL: [(&str, &[&str]); 16] = [
     ("persisted document", &["change"]),
     ("playback", &["open", "close"]),
     ("pages", &["change", "written", "not-written"]),
-    ("widget frames", &["chosen", "reset", "gone"]),
+    ("widget frames", &["chosen", "reset", "gone", "shown"]),
     ("export", &["configure", "closed"]),
     ("update", &["install", "channel-changed"]),
     ("leaving", &["request", "unsaved", "restart-failed"]),
