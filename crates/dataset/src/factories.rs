@@ -36,7 +36,7 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 3,
+    version: 4,
     title: "Factories by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour",

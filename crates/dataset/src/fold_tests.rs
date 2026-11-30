@@ -192,3 +192,40 @@ fn a_changed_count_costs_a_few_bytes_in_a_delta() {
     let per_cell = bytes.len() as f64 / 50.0;
     assert!(per_cell <= 4.0, "{per_cell} bytes per changed cell");
 }
+
+fn row(shown: &mut crate::Shown<u32>, id: u32, tag: &str) {
+    shown.set(id, RowKey::new(format!("{tag}#{id}")), vec![Cell::Empty, known(i64::from(id))]);
+}
+
+#[test]
+fn readded_row_has_one_day_end_order() {
+    let columns = || vec![Column::new("name", "name"), Column::new("battalions", "Battalions")];
+    let (mut hourly, mut daily, mut fresh) = (crate::Shown::<u32>::new(columns()), crate::Shown::<u32>::new(columns()), crate::Shown::<u32>::new(columns()));
+    for shown in [&mut hourly, &mut daily] {
+        row(shown, 1, "AAA");
+        row(shown, 2, "BBB");
+        shown.take(&mut Vec::new());
+    }
+    for hour in 1..=23 {
+        for shown in [&mut hourly, &mut daily] {
+            match hour {
+                1 => shown.remove(1),
+                2 => row(shown, 1, "AAA"),
+                _ => {}
+            }
+        }
+        hourly.take(&mut Vec::new());
+    }
+    daily.take(&mut Vec::new());
+    row(&mut fresh, 2, "BBB");
+    row(&mut fresh, 1, "AAA");
+    fresh.take(&mut Vec::new());
+    let order = |shown: &crate::Shown<u32>| keys_in_order(shown.shown());
+    assert_eq!(order(&fresh), ["AAA#1", "BBB#2"], "a fresh seed shows rows in slot order");
+    assert_eq!(order(&hourly), order(&fresh), "the hourly pass shows the same order as a fresh seed");
+    assert_eq!(order(&daily), order(&fresh), "the daily pass shows the same order as a fresh seed");
+}
+
+fn keys_in_order(state: &State) -> Vec<String> {
+    state.table.rows().iter().map(|r| r.key.as_str().to_owned()).collect()
+}
