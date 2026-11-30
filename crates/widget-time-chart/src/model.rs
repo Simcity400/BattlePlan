@@ -270,22 +270,22 @@ impl Who {
     }
 }
 
-const LOOK_KEYS: [&str; 4] = [col::NAME, col::PAINT, col::ART, col::ROLE];
-const MARKER_KEYS: [&str; 5] = [col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
-const GAP_KEYS: [&str; 3] = [col::FIRST, col::LAST, col::REASON];
+const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE];
+const MARKER_KEYS: &[&str] = &[col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
+const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::REASON];
 
 fn same_columns(have: &[Column], want: &[&str]) -> bool {
     have.len() == want.len() && have.iter().zip(want).all(|(a, b)| &*a.key == *b)
 }
 
 pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Series, hour: i32, since: i32, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
-    if !same_columns(looks.columns(), &LOOK_KEYS) || looks.rows().iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
+    if !same_columns(looks.columns(), LOOK_KEYS) || looks.rows().iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
         return Err(BuildError::Schema("looks"));
     }
-    if !same_columns(markers.columns(), &MARKER_KEYS) || markers.rows().any(|r| r.cells.len() != MARKER_KEYS.len() || r.cells[0].int().is_none()) {
+    if !same_columns(markers.columns(), MARKER_KEYS) || markers.rows().any(|r| r.cells.len() != MARKER_KEYS.len() || r.cells[0].int().is_none()) {
         return Err(BuildError::Schema("markers"));
     }
-    if !same_columns(gaps.columns(), &GAP_KEYS) || gaps.rows().any(|r| r.cells.len() != GAP_KEYS.len()) {
+    if !same_columns(gaps.columns(), GAP_KEYS) || gaps.rows().any(|r| r.cells.len() != GAP_KEYS.len()) {
         return Err(BuildError::Schema("gaps"));
     }
     let hour_of = |c: &Cell| c.int().and_then(|v| i32::try_from(v).ok());
