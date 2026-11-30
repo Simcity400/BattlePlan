@@ -351,7 +351,7 @@ struct Run {
     newest: [Option<u64>; WIDGETS],
     reports: Vec<Damage>,
     owed: Vec<(Instance, Span)>,
-    motion: Option<(f64, bool)>,
+    motion: Option<(f64, bool, f64)>,
     hidden: [bool; WIDGETS],
     blind: [Vec<Drawn>; WIDGETS],
     due: HashSet<(usize, Drawn)>,
@@ -463,7 +463,7 @@ impl Run {
         }
         let requests = frame.requests;
         let at = expected(&self.clock);
-        let motion = (self.clock.speed, self.clock.playing);
+        let motion = (self.clock.speed, self.clock.playing, self.clock.frame_rate);
         let changed = self.motion.replace(motion).is_some_and(|m| m != motion);
         let (kept, g) = (at.slot.min(LAST), self.clock.generation);
         let ahead = |hour: i32| changed && hour > at.hour;

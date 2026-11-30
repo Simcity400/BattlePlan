@@ -295,7 +295,7 @@ pub struct Engine {
     pace: Option<(f64, f64, u64)>,
     step: f64,
     floor: u64,
-    motion: Option<(f64, bool)>,
+    motion: Option<(f64, bool, f64)>,
     serials: u64,
 }
 
@@ -421,7 +421,8 @@ impl Engine {
         };
         self.step = self.step.max(moved);
         self.pace = clock.playing.then_some((clock.position, clock.speed, clock.generation));
-        let changed = self.motion.replace((clock.speed, clock.playing)).is_some_and(|m| m != (clock.speed, clock.playing));
+        let motion = (clock.speed, clock.playing, clock.frame_rate);
+        let changed = self.motion.replace(motion).is_some_and(|m| m != motion);
         let per_frame = if clock.playing && clock.frame_rate > 0.0 { (clock.speed / clock.frame_rate).max(self.step) } else { 0.0 };
         let mut cadence = cadence(clock);
         if let Some(extent) = self.extent
@@ -460,13 +461,19 @@ impl Engine {
                 continue;
             }
             source.read = slot;
+            let mut asking = Vec::new();
             for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
                 if !damaged.iter().any(|d| d.covers(&source.instance, hour)) && source.needs(hour, wanted) {
                     self.serials += 1;
                     source.asked.push(Asked { hour, serial: self.serials, issued: source.revision, shown });
-                    out.requests.push(Request { source: id, hour, generation, serial: self.serials });
+                    asking.push(Request { source: id, hour, generation, serial: self.serials });
                 }
             }
+            if source.asked.len() > AHEAD + 1 {
+                source.asked.sort_unstable_by_key(|a| a.hour);
+                source.asked.truncate(AHEAD + 1);
+            }
+            out.requests.extend(asking.into_iter().filter(|r| source.asked.iter().any(|a| a.serial == r.serial)));
         }
         out
     }
