@@ -269,6 +269,22 @@ pub(crate) fn read_reading(r: &mut Reader<'_>, prev: &mut i64, reasons: u32) -> 
     })
 }
 
+pub(crate) fn write_summary(w: &mut Writer, s: &Summary) {
+    w.u8(s.flags);
+    for v in [s.first, s.last, s.min, s.max, s.partial_min, s.partial_max] {
+        w.u64(u64::from(v.to_bits()));
+    }
+}
+
+pub(crate) fn read_summary(r: &mut Reader<'_>) -> Result<Summary, CodecError> {
+    let flags = r.u8()?;
+    let mut v = [0f32; 6];
+    for slot in &mut v {
+        *slot = f32::from_bits(u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?);
+    }
+    Ok(Summary { flags, first: v[0], last: v[1], min: v[2], max: v[3], partial_min: v[4], partial_max: v[5] })
+}
+
 pub(crate) fn write_points(w: &mut Writer, start: u32, points: &[Point]) {
     w.usize(points.len());
     let mut at = start;
@@ -490,8 +506,39 @@ pub enum PushError {
     Future,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Prefix {
+    pub shift: u32,
+    pub first: u64,
+    pub sums: Box<[Summary]>,
+}
+
+impl Prefix {
+    pub fn start(&self) -> u64 {
+        self.first << self.shift
+    }
+
+    pub fn end(&self) -> u64 {
+        (self.first + self.sums.len() as u64) << self.shift
+    }
+
+    fn span(&self, lo: u64, hi: u64) -> Summary {
+        if hi <= lo || hi <= self.start() || lo >= self.end() {
+            return Summary::EMPTY;
+        }
+        let i0 = usize::try_from((lo >> self.shift).max(self.first) - self.first).unwrap_or(0);
+        let i1 = usize::try_from(((hi - 1) >> self.shift).min(self.first + self.sums.len() as u64 - 1) - self.first).unwrap_or(0);
+        self.sums[i0..=i1].iter().fold(Summary::EMPTY, |s, b| s.then(*b))
+    }
+
+    fn memory(&self) -> usize {
+        size_of::<Prefix>() + self.sums.len() * size_of::<Summary>()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct History {
+    prefix: Option<Arc<Prefix>>,
     sealed: Vec<Arc<Block>>,
     open: Open,
     top: Vec<Vec<Summary>>,
@@ -500,13 +547,22 @@ pub struct History {
 
 impl Default for History {
     fn default() -> Self {
-        History { sealed: Vec::new(), open: Open::new(0, None), top: Vec::new(), count: 0 }
+        History { prefix: None, sealed: Vec::new(), open: Open::new(0, None), top: Vec::new(), count: 0 }
+    }
+}
+
+fn same_prefix(a: Option<&Arc<Prefix>>, b: Option<&Arc<Prefix>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        _ => false,
     }
 }
 
 impl PartialEq for History {
     fn eq(&self, other: &Self) -> bool {
-        self.count == other.count
+        same_prefix(self.prefix.as_ref(), other.prefix.as_ref())
+            && self.count == other.count
             && self.filled() == other.filled()
             && self.sealed.len() == other.sealed.len()
             && self.sealed.iter().zip(&other.sealed).all(|(a, b)| a.id == b.id)
@@ -516,6 +572,37 @@ impl PartialEq for History {
 }
 
 impl History {
+    pub fn windowed(shift: u32, first: u64, sums: Vec<Summary>, enter: Option<Point>, edge: u64) -> History {
+        let mut h = History::default();
+        let blocks = edge >> BLOCK_SHIFT;
+        for index in 0..blocks {
+            h.adopt(Arc::new(Block::new(u32::try_from(index).unwrap_or(u32::MAX), None, &[], None)));
+        }
+        h.open = Open::new(u32::try_from(blocks).unwrap_or(u32::MAX), None);
+        h.open.extend(u32::try_from(edge & u64::from(BLOCK_HOURS - 1)).unwrap_or(0));
+        h.open.enter = enter.filter(|p| u64::from(p.at) < edge);
+        h.prefix = Some(Arc::new(Prefix { shift, first, sums: sums.into_boxed_slice() }));
+        h
+    }
+
+    pub fn prefix(&self) -> Option<&Arc<Prefix>> {
+        self.prefix.as_ref()
+    }
+
+    pub fn window_enter(&self) -> (Option<Point>, u64) {
+        let edge = self.edge();
+        let index = usize::try_from(edge >> BLOCK_SHIFT).unwrap_or(usize::MAX);
+        let enter = match self.sealed.get(index) {
+            Some(b) => b.enter,
+            None => self.open.enter,
+        };
+        (enter, edge)
+    }
+
+    fn edge(&self) -> u64 {
+        self.prefix.as_ref().map_or(0, |p| p.end())
+    }
+
     pub fn filled(&self) -> u64 {
         self.open.start() + u64::from(self.open.filled)
     }
@@ -533,6 +620,11 @@ impl History {
     }
 
     pub fn memory(&self) -> usize {
+        let prefix = self.prefix.as_ref().map_or(0, |p| p.memory());
+        prefix + self.memory_after()
+    }
+
+    fn memory_after(&self) -> usize {
         let open = self.open.points.capacity() * size_of::<Point>() + self.open.chain.capacity() * size_of::<u64>() + self.open.done.iter().map(|d| d.capacity() * size_of::<Summary>()).sum::<usize>();
         let top = self.top.iter().map(|t| t.capacity() * size_of::<Summary>()).sum::<usize>();
         size_of::<History>() + self.sealed.iter().map(|b| b.memory()).sum::<usize>() + open + top
@@ -554,6 +646,9 @@ impl History {
     }
 
     pub fn extends(&self, earlier: &History) -> bool {
+        if !same_prefix(self.prefix.as_ref(), earlier.prefix.as_ref()) {
+            return false;
+        }
         if self.count < earlier.count || self.filled() < earlier.filled() || self.sealed.len() < earlier.sealed.len() {
             return false;
         }
@@ -678,6 +773,9 @@ impl History {
     }
 
     pub fn starts(&self, other: &History) -> bool {
+        if !same_prefix(self.prefix.as_ref(), other.prefix.as_ref()) {
+            return false;
+        }
         if other.count < self.count || other.filled() < self.filled() || other.sealed.len() < self.sealed.len() {
             return false;
         }
@@ -701,7 +799,7 @@ impl History {
     }
 
     pub fn at(&self, hour: u64) -> Option<Point> {
-        if hour >= self.filled() {
+        if hour >= self.filled() || hour < self.edge() {
             return None;
         }
         let index = usize::try_from(hour >> BLOCK_SHIFT).ok()?;
@@ -745,6 +843,7 @@ impl History {
     }
 
     pub fn runs(&self, lo: u64, hi: u64, mut f: impl FnMut(u64, u64, Option<&Reading>)) {
+        let lo = lo.max(self.edge());
         let hi = hi.min(self.filled());
         if lo >= hi {
             return;
@@ -780,6 +879,18 @@ impl History {
     }
 
     pub fn bucket(&self, shift: u32, b: u64) -> Summary {
+        let Some(p) = &self.prefix else { return self.fine_bucket(shift, b) };
+        let shift = shift.min(MAX_SHIFT);
+        let Some(lo) = u64::try_from(u128::from(b) << shift).ok() else { return Summary::EMPTY };
+        if lo >= p.end() {
+            return self.fine_bucket(shift, b);
+        }
+        let hi = lo.saturating_add(1u64 << shift);
+        let head = p.span(lo, hi.min(p.end()));
+        if hi <= p.end() { head } else { head.then(self.fine_range(p.end(), hi, 0)) }
+    }
+
+    fn fine_bucket(&self, shift: u32, b: u64) -> Summary {
         let shift = shift.min(MAX_SHIFT);
         let Some(lo) = u64::try_from(u128::from(b) << shift).ok() else { return Summary::EMPTY };
         if lo >= self.filled() {
@@ -823,7 +934,7 @@ impl History {
 
     pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
         out.clear();
-        if shift >= BASE_SHIFT {
+        if shift >= BASE_SHIFT || self.prefix.as_ref().is_some_and(|p| u128::from(first) << shift.min(MAX_SHIFT) < u128::from(p.end())) {
             out.extend((0..count as u64).map(|i| self.bucket(shift, first + i)));
             return;
         }
@@ -848,6 +959,17 @@ impl History {
     }
 
     pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
+        let Some(p) = &self.prefix else { return self.fine_range(lo, hi, shift) };
+        let hi = hi.min(self.filled());
+        if lo >= hi {
+            return Summary::EMPTY;
+        }
+        let head = if lo < p.end() { p.span(lo, hi.min(p.end())) } else { Summary::EMPTY };
+        let tail = if hi > p.end() { self.fine_range(lo.max(p.end()), hi, shift) } else { Summary::EMPTY };
+        head.then(tail)
+    }
+
+    fn fine_range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
         let shift = shift.min(MAX_SHIFT);
         let hi = hi.min(self.filled());
         if lo >= hi {
