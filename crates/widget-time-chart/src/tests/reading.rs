@@ -252,4 +252,8 @@ fn a_withheld_share_column_is_marked_not_left_blank() {
     let blank = draw(&kit, &empty, None, &ChartState::default(), 700.0, 300.0);
     assert!(!covers(&blank), "the twin draws nothing over hours 70 to 80");
     assert!(covers(&d), "a withheld column carries the mark for a value known to be withheld: {:?}", hatches_in_data_hours(&d));
+    let zero = share(known(0));
+    let z = draw(&kit, &zero, None, &ChartState::default(), 700.0, 300.0);
+    assert!(has(&read(&zero, &z.layout), "stack", "column", Shown::Withheld), "a zero total has no shares to show: {:?}", read(&zero, &z.layout));
+    assert!(covers(&z), "and is marked, not left blank: {:?}", hatches_in_data_hours(&z));
 }

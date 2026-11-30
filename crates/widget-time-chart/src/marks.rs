@@ -1,4 +1,4 @@
-use scene_marks::{Area, AreaPaint, ClipId, Color, Key, Node, Point, Rect, RectStyle, Role, ShapedText, Tween};
+use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Node, Point, Rect, RectStyle, Role, ShapedText, Tween};
 use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
@@ -175,7 +175,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.group(Key::of(("tc", "g", "unread")), stamps.unread, |out| unread(l, words, cx, out));
     }
     let mut scratch = Scratch::default();
-    for &(c, _, stamp) in &stamps.chunks {
+    for &(c, _, stamp, _) in &stamps.chunks {
         out.group(Key::of(("tc", "g", "chunk", c)), stamp, |out| match l.form {
             Form::Lines => {
                 let o = chunk_origin(l, c);
@@ -550,10 +550,20 @@ fn column_shown(col: &[Summary], share: bool) -> Option<Shown> {
         return Some(Shown::Withheld);
     }
     let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
-    (col.iter().any(Summary::has_value) && total > 0.0).then_some(Shown::Exact)
+    let valued = col.iter().any(Summary::has_value);
+    if share && valued && total <= 0.0 {
+        return Some(Shown::Withheld);
+    }
+    valued.then_some(Shown::Exact)
 }
 
-fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> Option<(Vec<(u64, u64)>, Vec<Summary>)> {
+struct Columns {
+    spans: Vec<(u64, u64)>,
+    cols: Vec<Summary>,
+    own: std::ops::Range<usize>,
+}
+
+fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours: bool) -> Option<Columns> {
     let (s, c) = (l.shift, l.chunk);
     let last = l.covered.saturating_sub(1) >> s;
     let lines = model.series.lines();
@@ -571,70 +581,174 @@ fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> Option<
     let mut raws: Vec<Raw<'_>> = lines.iter().map(|line| Raw::new(&line.history, lo << s, ((hi + 1) << s).min(l.covered))).collect();
     let mut spans: Vec<(u64, u64)> = Vec::new();
     let mut cols: Vec<Summary> = Vec::new();
+    let behind = neighbours.then(|| lo.checked_sub(1).and_then(|b| edge(model, l, b, false))).flatten();
+    if let Some((span, col)) = behind {
+        spans.push(span);
+        cols.extend(col);
+    }
+    let start = spans.len();
     let mut at: Vec<Summary> = Vec::with_capacity(lines.len());
     for k in 0..n {
         at.clear();
         at.extend(sums.iter().map(|col| col[k]));
         columns(&mut raws, s, lo + k as u64, &at, share, &mut spans, &mut cols);
     }
-    Some((spans, cols))
+    let own = start..spans.len();
+    if let Some((span, col)) = (neighbours && hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
+        spans.push(span);
+        cols.extend(col);
+    }
+    Some(Columns { spans, cols, own })
+}
+
+fn edge(model: &TimeChartModel, l: &ChartLayout, b: u64, first: bool) -> Option<((u64, u64), Vec<Summary>)> {
+    let s = l.shift;
+    let lines = model.series.lines();
+    let width = lines.len();
+    let at: Vec<Summary> = lines.iter().map(|line| line.history.bucket(s, b)).collect();
+    let mut raws: Vec<Raw<'_>> = lines.iter().map(|line| Raw::new(&line.history, b << s, ((b + 1) << s).min(l.covered))).collect();
+    let (mut spans, mut cols) = (Vec::new(), Vec::new());
+    columns(&mut raws, s, b, &at, l.form == Form::Share, &mut spans, &mut cols);
+    let p = if first { 0 } else { spans.len().checked_sub(1)? };
+    let span = *spans.get(p)?;
+    Some((span, cols[p * width..(p + 1) * width].to_vec()))
+}
+
+pub fn seam(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if l.form == Form::Lines || l.step {
+        return 0;
+    }
+    let (s, c) = (l.shift, l.chunk);
+    let last = l.covered.saturating_sub(1) >> s;
+    let lo = chunk * c;
+    if lo > last {
+        return 0;
+    }
+    let hi = ((chunk + 1) * c - 1).min(last);
+    let share = l.form == Form::Share;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut at: Vec<Option<Knot>> = Vec::new();
+    if let Some((span, col)) = lo.checked_sub(1).and_then(|b| edge(model, l, b, false)) {
+        let exact = knots(&col, share, &mut at) == Some(Shown::Exact);
+        (span, exact).hash(&mut h);
+        for k in at.drain(..) {
+            k.map(|k| (k.bottom.to_bits(), k.top.to_bits(), k.up)).hash(&mut h);
+        }
+    }
+    if let Some((span, col)) = (hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
+        let exact = knots(&col, share, &mut at) == Some(Shown::Exact);
+        (span.0, exact).hash(&mut h);
+        for k in at.drain(..) {
+            k.map(|k| k.up).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Knot {
+    bottom: f32,
+    top: f32,
+    up: bool,
+}
+
+fn knots(col: &[Summary], share: bool, out: &mut Vec<Option<Knot>>) -> Option<Shown> {
+    let shown = column_shown(col, share);
+    let gap = shown != Some(Shown::Exact);
+    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
+    let (mut up, mut down) = (0.0f64, 0.0f64);
+    for sum in col {
+        let v = if gap || !sum.has_value() || total <= 0.0 { None } else { Some(if share { f64::from(sum.last) / total } else { f64::from(sum.last) }) };
+        out.push(v.map(|v| {
+            let (bottom, top) = if v >= 0.0 { (up, up + v) } else { (down + v, down) };
+            if v >= 0.0 { up += v } else { down += v }
+            Knot { bottom: bottom as f32, top: top as f32, up: v >= 0.0 }
+        }));
+    }
+    shown
+}
+
+type Span = (f32, f32, BandEdges);
+
+fn flat(x0: f32, x1: f32, k: &Knot) -> Option<Span> {
+    (x1 > x0 && k.top > k.bottom).then_some((x0, x1, BandEdges { a0: k.top, a1: k.bottom, b0: k.top, b1: k.bottom }))
 }
 
 fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o: f32, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     let share = l.form == Form::Share;
-    let Some((spans, cols)) = stack_columns(model, l, chunk) else { return };
+    let linear = !l.step;
+    let Some(Columns { spans, cols, own }) = stack_columns(model, l, chunk, linear) else { return };
     let gk = Key::of(("tc", "stack")).child(("chunk", chunk));
     out.b.join(gk);
     let mut keys = 0u32;
     let width = model.series.lines().len();
-    let mut runs: Vec<Option<(f32, f32, f64, f64)>> = vec![None; width];
-    let mut edges: Vec<(Point, Point, Color)> = Vec::new();
+    let mut at: Vec<Option<Knot>> = Vec::with_capacity(cols.len());
+    let mut cells: Vec<(f32, f32, bool)> = Vec::with_capacity(spans.len());
     let mut unknown: Vec<(f32, f32)> = Vec::new();
-    let emit = |out: &mut Out<ChartTarget>, i: usize, r: (f32, f32, f64, f64), edges: &mut Vec<(Point, Point, Color)>, keys: &mut u32| {
-        let colour = l.lines[i].colour;
-        let fill = colour.with_alpha(st.stack_fill_opacity * l.lines[i].opacity);
-        let (bottom, top) = (r.2 as f32, r.3 as f32);
-        out.b.tiled_area(next(gk, keys), Area { x0: r.0, x1: r.1, top0: top, top1: top, bottom }, &AreaPaint::Solid(fill));
-        edges.push((Point::new(r.0, top), Point::new(r.1, top), colour.with_alpha(l.lines[i].opacity)));
-    };
     for (p, &(a, z)) in spans.iter().enumerate() {
-        let col = &cols[p * width..(p + 1) * width];
         let x0 = a as f32 - o;
         let x1 = z.min(l.covered) as f32 - o;
-        let shown = column_shown(col, share);
-        if matches!(shown, Some(Shown::Partial | Shown::Missing | Shown::Withheld)) {
+        let shown = knots(&cols[p * width..(p + 1) * width], share, &mut at);
+        cells.push((x0, x1, shown == Some(Shown::Exact)));
+        if own.contains(&p) && matches!(shown, Some(Shown::Partial | Shown::Missing | Shown::Withheld)) {
             match unknown.last_mut() {
                 Some(u) if u.1 == x0 => u.1 = x1,
                 _ => unknown.push((x0, x1)),
             }
         }
-        let gap = shown != Some(Shown::Exact);
-        let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
-        let (mut up, mut down) = (0.0f64, 0.0f64);
-        for (i, sum) in col.iter().enumerate() {
-            let v = if gap || !sum.has_value() || total <= 0.0 { None } else { Some(if share { f64::from(sum.last) / total } else { f64::from(sum.last) }) };
-            let next = v.map(|v| if v >= 0.0 { (x0, x1, up, up + v) } else { (x0, x1, down + v, down) }).filter(|r| r.3 > r.2);
-            match (runs[i], next) {
-                (Some(r), Some(n)) if r.1 == n.0 && r.2 == n.2 && r.3 == n.3 => runs[i] = Some((r.0, n.1, r.2, r.3)),
-                (r, n) => {
-                    if let Some(r) = r {
-                        emit(out, i, r, &mut edges, &mut keys);
-                    }
-                    runs[i] = n;
-                }
+    }
+    let knot = |p: usize, i: usize| at.get(p * width + i).copied().flatten();
+    let joined = |p: usize| {
+        let (Some(a), Some(b)) = (cells.get(p), cells.get(p + 1)) else { return false };
+        a.2 && b.2 && a.1 == b.0 && (0..width).all(|i| match (knot(p, i), knot(p + 1, i)) {
+            (Some(x), Some(y)) => x.up == y.up,
+            (None, None) => true,
+            _ => false,
+        })
+    };
+    let mut runs: Vec<Option<Span>> = vec![None; width];
+    let mut edges: Vec<(Point, Point, Color)> = Vec::new();
+    let mut put = |out: &mut Out<ChartTarget>, i: usize, piece: Option<Span>, keys: &mut u32| match (runs[i], piece) {
+        (Some(r), Some(q)) if r.1 == q.0 && r.2 == q.2 && q.2.a0 == q.2.b0 && q.2.a1 == q.2.b1 => runs[i] = Some((r.0, q.1, r.2)),
+        (r, q) => {
+            if let Some((x0, x1, e)) = r {
+                let colour = l.lines[i].colour;
+                let fill = colour.with_alpha(st.stack_fill_opacity * l.lines[i].opacity);
+                out.b.band(next(gk, keys), (x0, x1), e, &BandStyle::solid(fill).tiled());
+                edges.push((Point::new(x0, e.a0), Point::new(x1, e.b0), colour.with_alpha(l.lines[i].opacity)));
             }
-            match v {
-                Some(v) if v >= 0.0 => up += v,
-                Some(v) => down += v,
-                None => {}
+            runs[i] = q;
+        }
+    };
+    let mid = |p: usize| f32::midpoint(cells[p].0, cells[p].1);
+    for p in own {
+        let (x0, x1, _) = cells[p];
+        let (from, onward) = (linear && p > 0 && joined(p - 1), linear && joined(p));
+        for i in 0..width {
+            let Some(k) = knot(p, i) else {
+                put(out, i, None, &mut keys);
+                continue;
+            };
+            if !linear {
+                put(out, i, flat(x0, x1, &k), &mut keys);
+                continue;
+            }
+            match p.checked_sub(1).filter(|_| from).and_then(|q| knot(q, i)) {
+                Some(b) => {
+                    let e = BandEdges { a0: b.top, a1: b.bottom, b0: k.top, b1: k.bottom };
+                    put(out, i, (e.a0 != e.a1 || e.b0 != e.b1).then_some((mid(p - 1), mid(p), e)), &mut keys);
+                }
+                None => put(out, i, flat(x0, mid(p), &k), &mut keys),
+            }
+            if !onward {
+                put(out, i, flat(mid(p), x1, &k), &mut keys);
             }
         }
     }
-    for (i, r) in runs.iter().enumerate() {
-        if let Some(r) = r {
-            emit(out, i, *r, &mut edges, &mut keys);
-        }
+    for i in 0..width {
+        put(out, i, None, &mut keys);
     }
     for (a, b, colour) in edges {
         out.b.line(next(gk, &mut keys), (a, b), st.stack_edge, colour);
@@ -660,7 +774,7 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
         }
     };
     let mut scratch = Scratch::default();
-    for &(c, _, _) in &l.stamps.chunks {
+    for &(c, ..) in &l.stamps.chunks {
         match l.form {
             Form::Lines => {
                 for line in &l.lines {
@@ -674,7 +788,7 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
             }
             Form::Stacked | Form::Share => {
                 let width = model.series.lines().len().max(1);
-                if let Some((_, cols)) = stack_columns(model, l, c) {
+                if let Some(Columns { cols, .. }) = stack_columns(model, l, c, false) {
                     for col in cols.chunks(width) {
                         if let Some(shown) = column_shown(col, l.form == Form::Share) {
                             add("stack", "column", shown);
