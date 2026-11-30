@@ -12,6 +12,11 @@ pub trait Rows<T> {
     fn viewport(&self) -> f32;
     fn extent(&self) -> f32;
 
+    fn is_heading(&self, index: usize) -> bool {
+        let _ = index;
+        false
+    }
+
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -81,6 +86,16 @@ impl<T: Clone + PartialEq> ListState<T> {
                 *slot = None;
             }
         }
+    }
+
+    pub fn settled(&self, rows: &impl Rows<T>) -> Self {
+        let mut s = self.clone();
+        s.reconcile(rows);
+        if s.press.as_ref().is_some_and(|(_, t)| t.as_ref().is_some_and(|t| rows.position(t).is_none())) {
+            s.press = None;
+        }
+        s.scroll = clamp_scroll(s.scroll, rows);
+        s
     }
 
     pub fn reduce(&self, input: &Input<T>, rows: &impl Rows<T>, rules: &ListRules) -> (Self, Vec<ListEvent<T>>) {
@@ -157,13 +172,18 @@ impl<T: Clone + PartialEq> ListState<T> {
                 i.min(at.saturating_sub(1))
             }
         };
+        let data = |i: usize| !rows.is_heading(i);
+        let first = (0..n).find(|&i| data(i));
+        let last = (0..n).rev().find(|&i| data(i));
+        let at_or_after = |j: usize| (j..n).find(|&i| data(i)).or_else(|| (0..j.min(n)).rev().find(|&i| data(i)));
+        let at_or_before = |j: usize| (0..=j.min(n.saturating_sub(1))).rev().find(|&i| data(i)).or_else(|| (j..n).find(|&i| data(i)));
         let moved = match nav {
-            Nav::Down if n > 0 => Some(at.map_or(0, |i| (i + 1).min(n - 1))),
-            Nav::Up if n > 0 => Some(at.map_or(0, |i| i.saturating_sub(1))),
-            Nav::Home if n > 0 => Some(0),
-            Nav::End if n > 0 => Some(n - 1),
-            Nav::PageDown if n > 0 => Some(at.map_or(0, |i| page(i, true))),
-            Nav::PageUp if n > 0 => Some(at.map_or(0, |i| page(i, false))),
+            Nav::Down if n > 0 => at.map_or(first, |i| (i + 1..n).find(|&j| data(j)).or(Some(i))),
+            Nav::Up if n > 0 => at.map_or(first, |i| (0..i).rev().find(|&j| data(j)).or(Some(i))),
+            Nav::Home if n > 0 => first,
+            Nav::End if n > 0 => last,
+            Nav::PageDown if n > 0 => at.map_or(first, |i| at_or_after(page(i, true))),
+            Nav::PageUp if n > 0 => at.map_or(first, |i| at_or_before(page(i, false))),
             Nav::Activate => {
                 if let Some(f) = &self.focus {
                     events.push(ListEvent::Activate(f.clone()));
@@ -190,7 +210,7 @@ impl<T: Clone + PartialEq> ListState<T> {
                 let query = if time_ms <= self.typed_until { format!("{}{}", self.typed, c.to_lowercase()) } else { c.to_lowercase().collect() };
                 self.typed_until = time_ms + rules.typeahead_ms;
                 let start = at.map_or(0, |i| if query.chars().count() > 1 { i } else { i + 1 });
-                let found = (0..n).map(|k| (start + k) % n).find(|&i| rows.name(i).to_lowercase().starts_with(&query));
+                let found = (0..n).map(|k| (start + k) % n).find(|&i| data(i) && rows.name(i).to_lowercase().starts_with(&query));
                 self.typed = query;
                 found
             }

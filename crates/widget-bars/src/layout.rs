@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
 use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{BarsStyle, ColourRole, Density, TypeRole};
@@ -24,7 +26,7 @@ pub enum Side {
 pub enum BarTarget {
     Row(RowKey),
     Side(RowKey, Side),
-    Part(RowKey, u16),
+    Part(RowKey, Arc<str>),
     Opponent(RowKey),
 }
 
@@ -343,11 +345,32 @@ impl Rows<BarTarget> for RowsOf<'_> {
     }
 
     fn target(&self, index: usize) -> BarTarget {
-        BarTarget::Row(self.model.rows.rows()[index].key.clone())
+        let (t, c) = (&self.model.rows, &self.layout.cols);
+        let key = t.rows()[index].key.clone();
+        let left = !matches!(cell(t, index, c.value), Cell::Empty);
+        if self.layout.form == Form::Split && !left && !matches!(cell(t, index, c.opp_value), Cell::Empty) {
+            BarTarget::Opponent(key)
+        } else {
+            BarTarget::Row(key)
+        }
     }
 
     fn position(&self, target: &BarTarget) -> Option<usize> {
-        self.layout.index_of(self.model, target.row())
+        let i = self.layout.index_of(self.model, target.row())?;
+        let (t, c, form) = (&self.model.rows, &self.layout.cols, self.layout.form);
+        let held = |col: Option<usize>| !matches!(cell(t, i, col), Cell::Empty);
+        let valid = !is_section(t, c, i)
+            && match target {
+                BarTarget::Row(_) => form != Form::Split || held(c.value),
+                BarTarget::Part(_, part) => matches!(form, Form::Shares | Form::Stacked) && c.parts.iter().any(|&p| *t.columns()[p].key == **part),
+                BarTarget::Side(..) => form == Form::Paired,
+                BarTarget::Opponent(_) => form == Form::Split && held(c.opp_value),
+            };
+        valid.then_some(i)
+    }
+
+    fn is_heading(&self, index: usize) -> bool {
+        is_section(&self.model.rows, &self.layout.cols, index)
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
@@ -1251,8 +1274,7 @@ fn place(
                             }
                         }
                     }
-                    let part = u16::try_from(c).unwrap_or(u16::MAX);
-                    r.hits.push((BarTarget::Part(key.clone(), part), Some(0), Rect::new(at.from, 0.0, end.from, height)));
+                    r.hits.push((BarTarget::Part(key.clone(), column.key.clone()), Some(0), Rect::new(at.from, 0.0, end.from, height)));
                     at = end;
                 }
                 if (any_missing || whole.reason().is_some()) && (at.from < 1.0 || at.to < 1.0) {

@@ -1135,3 +1135,132 @@ fn drawing_inputs_change_only_through_setters_that_invalidate() {
     assert!(p.needs_rebuild(&cx), "a new title redraws");
     assert!(matches!(p.body(), widget_core::Body::Picture));
 }
+
+fn nav(p: &mut widget_core::Panel<Bars>, cx: &Ctx<'_>, n: widget_core::Nav) {
+    let _ = p.key(cx, n, widget_core::Mods::default(), 0);
+}
+
+fn race_of(rows: &[(&str, i64)]) -> BarsModel {
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    for (i, (k, v)) in rows.iter().enumerate() {
+        b.row(k, who(k, i as u8), known(*v));
+    }
+    b.build().unwrap()
+}
+
+#[test]
+fn interaction_state_is_settled_when_the_displayed_model_changes() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(race_of(&[("A", 9), ("B", 5)]), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(race_of(&[("A", 9)]), None);
+    nav(&mut p, &cx, widget_core::Nav::End);
+    nav(&mut p, &cx, widget_core::Nav::Pin);
+    assert_eq!(p.state().list.pinned.as_ref().map(|t| t.row().as_str()), Some("B"), "input reads the displayed model");
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.pinned, None, "B left with the model it was made for");
+    assert_eq!(p.state().list.focus, None);
+    let mut p = panel(&kit, (400.0, 200.0));
+    p.set_model(big_race(1500), None);
+    p.rebuild(&cx, Fades::NONE);
+    let _ = p.wheel(&cx, Point::new(10.0, 100.0), Point::new(0.0, 20_000.0));
+    p.rebuild(&cx, Fades::NONE);
+    assert!(p.state().list.scroll > 1000.0);
+    p.set_model(race_of(&[("A", 9), ("B", 5)]), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.scroll, 0.0, "the scroll is clamped to the shorter list");
+}
+
+#[test]
+fn a_pinned_part_names_its_column_by_key() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let parts = |order: [&str; 2]| order.map(|k| PartSpec::new(k, if k == "a" { "Alpha" } else { "Beta" }, Paint::Series(0)));
+    let model = |order: [&str; 2]| {
+        let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts(order));
+        b.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(50)), (Arc::from("b"), known(50))]);
+        b.build().unwrap()
+    };
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(model(["a", "b"]), None);
+    p.rebuild(&cx, Fades::NONE);
+    let (w, _) = p.size();
+    let y = p.layout().expect("layout").row_rect(0).centre().y;
+    let alpha = (0..600)
+        .map(|x| Point::new(x as f32 * w / 600.0, y))
+        .find(|&at| matches!(p.over(at), Some(Target::Body(BarTarget::Part(..)))))
+        .expect("a part under the pointer");
+    let _ = p.press(&cx, alpha, widget_core::Button::Primary);
+    let _ = p.release(&cx, alpha, widget_core::Button::Primary);
+    nav(&mut p, &cx, widget_core::Nav::Pin);
+    let lit = |p: &widget_core::Panel<Bars>| p.tooltip().and_then(|t| t.rows.into_iter().find(|r| r.tone == widget_core::Tone::Positive)).map(|r| r.label);
+    assert_eq!(lit(&p).as_deref(), Some("Alpha"));
+    p.set_model(model(["b", "a"]), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(lit(&p).as_deref(), Some("Alpha"), "the pin follows Alpha, not its old column number");
+}
+
+#[test]
+fn a_one_sided_pair_row_focuses_and_explains_the_side_it_has() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BarsBuilder::opponents(1, "Casualties", Format::Integer);
+    b.pair_row("r", None, Some(("O", who("Other", 3), known(5))));
+    b.pair_row("s", Some((Who::new(TextValue::Pending(reason("name still loading")), Paint::Series(1)), known(4))), Some(("P", who("Rival", 2), known(6))));
+    let m = b.build().unwrap();
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(m.clone(), None);
+    p.rebuild(&cx, Fades::NONE);
+    nav(&mut p, &cx, widget_core::Nav::Home);
+    assert!(matches!(p.state().list.focus, Some(BarTarget::Opponent(_))), "{:?}", p.state().list.focus);
+    assert_eq!(p.tooltip().map(|t| t.title).as_deref(), Some("Other"));
+    let l = p.layout().unwrap();
+    let tip = crate::tooltip(&m, l, &BarTarget::Opponent(RowKey::from("s"))).expect("tooltip");
+    assert_eq!(tip.title, "Rival");
+    assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Pending(x) if x.contains("name still loading"))), "{:?}", tip.rows);
+}
+
+#[test]
+fn headings_are_not_navigable_or_pinnable() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.section("north", "North");
+    b.row("a", who("A", 1), known(10));
+    b.section("south", "South");
+    b.row("b", who("B", 2), known(5));
+    let mut p = panel(&kit, (400.0, 300.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    nav(&mut p, &cx, widget_core::Nav::Home);
+    assert_eq!(p.state().list.focus.as_ref().map(|t| t.row().as_str()), Some("a"));
+    nav(&mut p, &cx, widget_core::Nav::Down);
+    assert_eq!(p.state().list.focus.as_ref().map(|t| t.row().as_str()), Some("b"), "Down skips the South heading");
+    nav(&mut p, &cx, widget_core::Nav::Up);
+    nav(&mut p, &cx, widget_core::Nav::Up);
+    assert_eq!(p.state().list.focus.as_ref().map(|t| t.row().as_str()), Some("a"));
+    nav(&mut p, &cx, widget_core::Nav::Pin);
+    assert_eq!(p.state().list.pinned.as_ref().map(|t| t.row().as_str()), Some("a"));
+}
+
+#[test]
+fn a_state_settled_by_a_new_model_is_the_state_its_rows_are_drawn_with() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let three = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(shares_of(known(100), known(20), known(80)), None);
+    p.rebuild(&cx, Fades::NONE);
+    let row = p.layout().unwrap().row_rect(0);
+    let beta = (0..600).map(|x| Point::new(x as f32, row.centre().y)).find(|&at| matches!(p.over(at), Some(Target::Body(BarTarget::Part(_, k))) if &*k == "part:b")).expect("Beta under the pointer");
+    let _ = p.pointer_move(&cx, beta);
+    let mut x = BarsBuilder::shares(1, "Total", Format::Integer, &three[..1]);
+    x.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(20))]);
+    p.set_model(x.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.hover, None, "Beta left with its column");
+    let hovered = |p: &widget_core::Panel<Bars>| p.layout().unwrap().visible[0].marks.iter().any(|m| matches!(m, Mark::Band { role: ColourRole::RowHover, .. }));
+    assert!(!hovered(&p), "the rows are drawn with the settled state, not the one it replaced");
+}

@@ -57,6 +57,10 @@ impl Family for Bars {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
+        BarsState { list: state.list.settled(&layout.rows(model)) }
+    }
+
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
@@ -131,7 +135,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
                 if let Some(paint) = column.paint {
                     row = row.swatch(paint);
                 }
-                if matches!(target, BarTarget::Part(_, k) if usize::from(*k) == p) {
+                if matches!(target, BarTarget::Part(_, k) if **k == *column.key) {
                     row = row.tone(Tone::Positive);
                 }
                 rows.push(row);
@@ -152,7 +156,8 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     if let Some(r) = cell(t, i, c.readout).text().and_then(TextValue::text) {
         rows.push(TipRow::new(label(c.readout), TipValue::Text(r.as_str().to_owned())));
     }
-    if let Some(TextValue::Pending(reason)) = cell(t, i, c.name).text() {
+    let name_col = if matches!(target, BarTarget::Opponent(_)) { c.opp_name } else { c.name };
+    if let Some(TextValue::Pending(reason)) = cell(t, i, name_col).text() {
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
     }
     Some(Tooltip { title, hour: Some(model.hour), rows, note: None, anchor })
