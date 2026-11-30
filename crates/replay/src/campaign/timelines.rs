@@ -598,6 +598,10 @@ impl Replay {
         replay.into_timelines(&choices)
     }
 
+    pub fn open_timelines_choosing(path: &Path, choices: &Choices) -> io::Result<Self> {
+        Self::open_path(path)?.into_timelines(choices)
+    }
+
     pub fn into_timelines(mut self, choices: &Choices) -> io::Result<Self> {
         if self.physical.is_some() {
             return Err(invalid_static("the recording is already read as timelines"));
@@ -791,6 +795,75 @@ mod tests {
         let unplaced = platform::Folders::locate(platform::Layout::CURRENT, |_| None);
         assert!(read_choices_in(&unplaced, b"campaign").is_err());
         assert!(write_choice_in(&unplaced, b"campaign", 7, None).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn session_records(id: BranchId, hours: std::ops::RangeInclusive<Hour>) -> Vec<replay_capture_spool::spool::Record> {
+        use replay_capture_spool::spool::Record;
+        use replay_data::identity::{CaptureMode, Identity, SampleBoundary, SessionStart, Verification};
+        use replay_data::rows::CampaignRow;
+        use replay_frame::frame::{Frame, Metrics, TableUpdate};
+        let session = SessionStart {
+            id,
+            process_id: u32::try_from(id).unwrap(),
+            process_start_time: id,
+            qpc_frequency: 100,
+            sample_boundary: SampleBoundary::EndOfHour,
+            capture_mode: CaptureMode::Full,
+            identity: Identity {
+                game_version: "synthetic".into(),
+                exe_hash: [1; 32],
+                exe_size: 1,
+                vanilla_hash: [2; 32],
+                dlc: Vec::new(),
+                mods: Vec::new(),
+                coverage_policy: 1,
+                language: "english".into(),
+                recorder_version: "test".into(),
+                collector_hash: [3; 32],
+                verification: Verification::Unchecked,
+            },
+        };
+        let branch = BranchStart { id, session: id, loaded_hour: None, first_hour: *hours.start(), parent: Parentage::Unknown, reason: BranchReason::SessionStart };
+        let frame = |hour: Hour| Frame {
+            branch: id,
+            hour,
+            keyframe: true,
+            metrics: Metrics::default(),
+            tables: std::array::from_fn(|index| {
+                let rows = match TableId::ALL[index] {
+                    TableId::Campaign => TableRows::Campaign(vec![CampaignRow { id: b"choices".to_vec() }]),
+                    table => TableRows::empty(table),
+                };
+                match replay_frame::frame::current_absence(rows.table()) {
+                    Some(TableView::NotRecorded { mode }) => TableUpdate::NotRecorded { mode },
+                    Some(TableView::Unavailable { reason }) => TableUpdate::Unavailable { reason },
+                    _ => TableUpdate::Snapshot(rows),
+                }
+            }),
+        };
+        let mut records = vec![Record::SessionStart(session), Record::BranchStart(branch)];
+        records.extend(hours.map(|hour| Record::Frame(frame(hour))));
+        records
+    }
+
+    #[test]
+    fn a_recording_opens_with_the_join_choices_it_is_given() {
+        let segments = [session_records(1, 0..=10), session_records(2, 5..=15), session_records(3, 8..=12)];
+        let written = Replay::from_records(recorder_derive::writers(), b"choices".to_vec(), &segments).unwrap();
+        let root = std::env::temp_dir().join(format!("battleplan-given-choices-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("campaign.battleplan");
+        std::fs::write(&path, written.bytes()).unwrap();
+        let joined = |choices: Choices| {
+            let replay = Replay::open_timelines_choosing(&path, &choices).unwrap();
+            let timelines = replay.timelines().unwrap();
+            let home = timelines.home(3).unwrap();
+            timelines.get(home).unwrap().pieces.iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect::<Vec<_>>()
+        };
+        assert_eq!(joined(Choices::new()), [(1, 0, 4), (2, 5, 7), (3, 8, 12)]);
+        assert_eq!(joined(Choices::from([(3, 1)])), [(1, 0, 7), (3, 8, 12)]);
+        assert_eq!(joined(Choices::from([(3, 2)])), [(1, 0, 4), (2, 5, 7), (3, 8, 12)]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
