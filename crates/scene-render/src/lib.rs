@@ -458,7 +458,7 @@ impl Renderer {
             usage: storage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let atlas = GlyphAtlas::new(options.glyph_page, (u64::from(glyph_layers) * glyph_page_bytes) as usize);
+        let atlas = GlyphAtlas::new(options.glyph_page, (u64::from(glyph_layers) * glyph_page_bytes) as usize, text.clone());
         let glyph_texture = array_texture(device, "scene glyph atlas", options.glyph_page, glyph_layers, wgpu::TextureFormat::R8Unorm);
         let art_texture = array_texture(device, "scene art atlas", options.art_page, art_layers, wgpu::TextureFormat::Rgba8Unorm);
         let art = ArtAtlas::new(art_texture, options.art_page, art_layers);
@@ -586,7 +586,7 @@ impl Renderer {
         for g in w.held.into_iter().flatten() {
             self.atlas.release(g);
         }
-        self.atlas.retry(&self.text);
+        self.atlas.retry();
         self.paint.retain(|&p| p != id.index);
         self.table_dirty = true;
         Ok(())
@@ -680,9 +680,9 @@ impl Renderer {
             self.atlas.release(g);
         }
         for g in incoming.drain(..) {
-            self.atlas.acquire(g, &self.text);
+            self.atlas.acquire(g);
         }
-        self.atlas.retry(&self.text);
+        self.atlas.retry();
         let need = |len: usize, r: Range| len as u32 > r.cap;
         if need(w.mirror.pool.len(), w.records)
             || need(w.mirror.order.len(), w.order)

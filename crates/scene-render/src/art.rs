@@ -74,7 +74,7 @@ impl Shelf {
     }
 }
 
-const PLACEHOLDER: u32 = 8;
+pub(crate) const MISSING_ART: u32 = 1 << 31;
 
 pub(crate) struct ArtAtlas {
     pub page: u32,
@@ -84,8 +84,6 @@ pub(crate) struct ArtAtlas {
     pub dirty: bool,
     entries: Vec<Option<Entry>>,
     shelf: Shelf,
-    placeholder: u32,
-    placeholder_sent: bool,
 }
 
 fn pad(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
@@ -110,19 +108,7 @@ fn gpu(place: Place, width: u32, height: u32) -> ArtGpu {
 
 impl ArtAtlas {
     pub fn new(texture: wgpu::Texture, page: u32, layers: u32) -> Self {
-        let placeholder = PLACEHOLDER.min(page - 2);
-        let side = placeholder + 2;
-        ArtAtlas {
-            page,
-            layers,
-            texture,
-            table: Vec::new(),
-            dirty: true,
-            entries: Vec::new(),
-            shelf: Shelf { x: side, y: 0, row: side, layer: 0 },
-            placeholder,
-            placeholder_sent: false,
-        }
+        ArtAtlas { page, layers, texture, table: Vec::new(), dirty: true, entries: Vec::new(), shelf: Shelf { x: 0, y: 0, row: 0, layer: 0 } }
     }
 
     pub fn known(&self, id: u32) -> bool {
@@ -151,22 +137,6 @@ impl ArtAtlas {
         writes.count(padded.len() as u64);
     }
 
-    pub fn send_placeholder(&mut self, queue: &wgpu::Queue, writes: &mut QueueWrites) {
-        if self.placeholder_sent {
-            return;
-        }
-        let s = self.placeholder;
-        let cell = (s / 2).max(1);
-        let pixels: Vec<u8> = (0..s * s)
-            .flat_map(|i| if ((i % s) / cell + (i / s) / cell) % 2 == 0 { [150, 150, 158, 255] } else { [86, 86, 94, 255] })
-            .collect();
-        self.upload(queue, writes, Place { x: 0, y: 0, layer: 0 }, (s + 2, s + 2), &pad(s, s, &pixels));
-        self.placeholder_sent = true;
-    }
-
-    fn placeholder_gpu(&self) -> ArtGpu {
-        gpu(Place { x: 0, y: 0, layer: 0 }, self.placeholder, self.placeholder)
-    }
 
     fn slot(&mut self, i: usize) {
         if self.table.len() <= i {
@@ -176,16 +146,21 @@ impl ArtAtlas {
     }
 
     pub fn set(&mut self, queue: &wgpu::Queue, writes: &mut QueueWrites, id: u32, name: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
-        self.send_placeholder(queue, writes);
         let placed = self.place(queue, writes, id, width, height, rgba);
         let i = id as usize;
-        if placed.is_err() && !self.known(id) {
-            self.slot(i);
-            self.entries[i] = Some(Entry { name: name.to_owned(), image: None });
-            self.table[i] = self.placeholder_gpu();
-            self.dirty = true;
-        } else if let Some(e) = self.entries[i].as_mut() {
-            name.clone_into(&mut e.name);
+        match (&placed, self.known(id)) {
+            (Ok(()), _) => {
+                if let Some(e) = self.entries[i].as_mut() {
+                    name.clone_into(&mut e.name);
+                }
+            }
+            (Err(_), false) => {
+                self.slot(i);
+                self.entries[i] = Some(Entry { name: name.to_owned(), image: None });
+                self.table[i] = ArtGpu { layer: MISSING_ART, ..ArtGpu::default() };
+                self.dirty = true;
+            }
+            (Err(_), true) => {}
         }
         placed
     }
@@ -205,8 +180,12 @@ impl ArtAtlas {
         let padded = pad(width, height, rgba);
         let size = (width + 2, height + 2);
         let same = self.entries.get(i).and_then(Option::as_ref).and_then(|e| e.image.as_ref()).filter(|im| (im.width, im.height) == (width, height)).map(|im| im.place);
-        let place = match same.or_else(|| self.shelf.alloc(size, self.page, self.layers)) {
-            Some(p) => p,
+        let mut shelf = self.shelf;
+        let place = match same.or_else(|| shelf.alloc(size, self.page, self.layers)) {
+            Some(p) => {
+                self.shelf = shelf;
+                p
+            }
             None => self.repack(queue, writes, id, size).ok_or(ArtError::AtlasFull)?,
         };
         self.upload(queue, writes, place, size, &padded);
@@ -228,8 +207,7 @@ impl ArtAtlas {
             .chain([(id, size)])
             .collect();
         order.sort_by_key(|&(k, (pw, ph))| (std::cmp::Reverse(ph), std::cmp::Reverse(pw), k));
-        let side = self.placeholder + 2;
-        let mut shelf = Shelf { x: side, y: 0, row: side, layer: 0 };
+        let mut shelf = Shelf { x: 0, y: 0, row: 0, layer: 0 };
         let mut places = Vec::with_capacity(order.len());
         for &(k, s) in &order {
             places.push((k, shelf.alloc(s, self.page, self.layers)?));
