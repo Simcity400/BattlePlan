@@ -1,0 +1,567 @@
+mod history;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use scene_marks::Key;
+
+pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, GapKind, History, MAX_SHIFT, Point, PushError, Reading, Summary, flag};
+
+use crate::fixed::Fixed;
+use crate::model::Model;
+use crate::model::cell::RowKey;
+use crate::model::codec::{Codec, CodecError, Reader, Writer};
+use crate::value::{Reason, Value};
+use history::{read_points, read_reading, write_points, write_reading};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub key: RowKey,
+    pub lineage: u64,
+    pub history: History,
+}
+
+impl Line {
+    fn new(key: RowKey, lineage: u64) -> Line {
+        Line { key, lineage, history: History::default() }
+    }
+}
+
+pub fn first_lineage(origin: i32, key: &RowKey) -> u64 {
+    Key::of(("series-line", origin, key.as_str())).0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeriesError {
+    DuplicateLine(RowKey),
+    OutOfOrder { key: RowKey, hour: i32 },
+    Past { key: RowKey, hour: i32 },
+    Future { key: RowKey, hour: i32 },
+    BeforeOrigin { hour: i32 },
+    OutOfRange { key: RowKey, hour: i32 },
+    Backwards { hour: i32 },
+}
+
+impl fmt::Display for SeriesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SeriesError::DuplicateLine(k) => write!(f, "two series share the key {k:?}"),
+            SeriesError::OutOfOrder { key, hour } => write!(f, "series {key:?} has a reading at hour {hour} that is not after its last reading"),
+            SeriesError::Past { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, which the model has already passed"),
+            SeriesError::Future { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, after the model's hour"),
+            SeriesError::BeforeOrigin { hour } => write!(f, "hour {hour} is before the series' first hour"),
+            SeriesError::OutOfRange { key, hour } => write!(f, "series {key:?} has a value at hour {hour} too large to record"),
+            SeriesError::Backwards { hour } => write!(f, "a step to hour {hour} goes backwards"),
+        }
+    }
+}
+
+impl std::error::Error for SeriesError {}
+
+#[derive(Clone, Debug, Default)]
+pub struct Series {
+    origin: i32,
+    hour: i32,
+    reasons: Vec<Reason>,
+    lines: Vec<Line>,
+    index: HashMap<RowKey, usize>,
+}
+
+impl PartialEq for Series {
+    fn eq(&self, other: &Self) -> bool {
+        self.origin == other.origin && self.hour == other.hour && self.reasons == other.reasons && self.lines == other.lines
+    }
+}
+
+fn intern(reasons: &[Reason], fresh: &mut Vec<Reason>, reason: &Reason) -> u32 {
+    let i = reasons.iter().chain(fresh.iter()).position(|r| r == reason).unwrap_or_else(|| {
+        fresh.push(reason.clone());
+        reasons.len() + fresh.len() - 1
+    });
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+fn to_reading(value: &Value, reason: &mut impl FnMut(&Reason) -> u32) -> Option<Reading> {
+    Some(match value {
+        Value::Known(n) => {
+            let f = n.get();
+            Reading::Value { units: i64::try_from(f.units()).ok()?, scale: f.scale(), bound: None, reason: 0 }
+        }
+        Value::Zero => Reading::Value { units: 0, scale: 0, bound: None, reason: 0 },
+        Value::Partial { value, reason: r, bound } => {
+            Reading::Value { units: i64::try_from(value.units()).ok()?, scale: value.scale(), bound: Some(*bound), reason: reason(r) }
+        }
+        Value::NotRecorded(r) => Reading::Gap { kind: GapKind::NotRecorded, reason: reason(r) },
+        Value::NotApplicable(r) => Reading::Gap { kind: GapKind::NotApplicable, reason: reason(r) },
+        Value::Pending(r) => Reading::Gap { kind: GapKind::Pending, reason: reason(r) },
+    })
+}
+
+impl Series {
+    pub fn new(origin: i32, hour: i32) -> Result<Series, SeriesError> {
+        if hour < origin {
+            return Err(SeriesError::BeforeOrigin { hour });
+        }
+        Ok(Series { origin, hour, ..Series::default() })
+    }
+
+    pub fn origin(&self) -> i32 {
+        self.origin
+    }
+
+    pub fn hour(&self) -> i32 {
+        self.hour
+    }
+
+    pub fn covered(&self) -> u64 {
+        u64::try_from(i64::from(self.hour) - i64::from(self.origin) + 1).unwrap_or_default()
+    }
+
+    pub fn offset(&self, hour: i32) -> Option<u64> {
+        u64::try_from(i64::from(hour) - i64::from(self.origin)).ok()
+    }
+
+    pub fn hour_of(&self, at: u64) -> i32 {
+        i32::try_from(i64::from(self.origin).saturating_add(i64::try_from(at).unwrap_or(i64::MAX))).unwrap_or(i32::MAX)
+    }
+
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    pub fn position(&self, key: &RowKey) -> Option<usize> {
+        self.index.get(key).copied()
+    }
+
+    pub fn line(&self, key: &RowKey) -> Option<&Line> {
+        self.position(key).map(|i| &self.lines[i])
+    }
+
+    pub fn reasons(&self) -> &[Reason] {
+        &self.reasons
+    }
+
+    pub fn value(&self, reading: &Reading) -> Value {
+        let reason = |i: u32| self.reasons.get(i as usize).cloned().unwrap_or_else(|| crate::value::fixed_reason("The recording gives no reason."));
+        match *reading {
+            Reading::Value { units, scale, bound, reason: r } => {
+                let f = Fixed::new(i128::from(units), scale).unwrap_or(Fixed::ZERO);
+                match bound {
+                    None => Value::known(f),
+                    Some(b) => Value::partial(f, reason(r), b),
+                }
+            }
+            Reading::Gap { kind: GapKind::NotRecorded, reason: r } => Value::NotRecorded(reason(r)),
+            Reading::Gap { kind: GapKind::NotApplicable, reason: r } => Value::NotApplicable(reason(r)),
+            Reading::Gap { kind: GapKind::Pending, reason: r } => Value::Pending(reason(r)),
+        }
+    }
+
+    pub fn value_at(&self, key: &RowKey, hour: i32) -> Option<(i32, Value)> {
+        let p = self.line(key)?.history.at(self.offset(hour)?)?;
+        Some((self.hour_of(u64::from(p.at)), self.value(&p.reading)))
+    }
+
+    pub fn memory(&self) -> usize {
+        size_of::<Series>() + self.lines.iter().map(|l| l.history.memory() + size_of::<Line>()).sum::<usize>()
+    }
+
+    fn reindex(&mut self) {
+        self.index = self.lines.iter().enumerate().map(|(i, l)| (l.key.clone(), i)).collect();
+    }
+
+    pub fn add_line(&mut self, key: RowKey) -> Result<usize, SeriesError> {
+        if self.index.contains_key(&key) {
+            return Err(SeriesError::DuplicateLine(key));
+        }
+        self.lines.push(Line::new(key.clone(), first_lineage(self.origin, &key)));
+        self.index.insert(key, self.lines.len() - 1);
+        Ok(self.lines.len() - 1)
+    }
+
+    pub fn record(&mut self, line: usize, hour: i32, value: &Value) -> Result<(), SeriesError> {
+        let Some(key) = self.lines.get(line).map(|l| l.key.clone()) else { return Ok(()) };
+        let at = self.offset(hour).ok_or(SeriesError::BeforeOrigin { hour })?;
+        if hour > self.hour {
+            return Err(SeriesError::Future { key, hour });
+        }
+        let mut fresh = Vec::new();
+        let reading = to_reading(value, &mut |r| intern(&self.reasons, &mut fresh, r)).ok_or(SeriesError::OutOfRange { key: key.clone(), hour })?;
+        self.reasons.extend(fresh);
+        let at = u32::try_from(at).map_err(|_| SeriesError::OutOfRange { key: key.clone(), hour })?;
+        let h = &mut self.lines[line].history;
+        if h.last().is_some_and(|l| at <= l.at) {
+            return Err(SeriesError::OutOfOrder { key, hour });
+        }
+        if u64::from(at) < h.filled() {
+            return Err(SeriesError::Past { key, hour });
+        }
+        h.push(Point { at, reading }).map_err(|_| SeriesError::OutOfOrder { key, hour })
+    }
+
+    pub fn finish(&mut self) {
+        let covered = self.covered();
+        for l in &mut self.lines {
+            l.history.fill(covered);
+        }
+    }
+
+    pub fn step(&self, hour: i32) -> Result<SeriesStep<'_>, SeriesError> {
+        if hour < self.hour {
+            return Err(SeriesError::Backwards { hour });
+        }
+        let delta = SeriesDelta { hour: (hour != self.hour).then_some(hour), ..SeriesDelta::default() };
+        Ok(SeriesStep { base: self, hour, delta, at: HashMap::new(), raw: Vec::new(), fresh: Vec::new() })
+    }
+
+    pub fn encode_keyframe(&self, w: &mut Writer, sink: &mut dyn FnMut(&Arc<Block>)) {
+        self.head(w);
+        w.list(&self.lines, |w, l| {
+            l.key.encode(w);
+            w.u64(l.lineage);
+            w.list(l.history.blocks(), |w, b| {
+                sink(b);
+                w.u64(b.id());
+            });
+            let (enter, points) = l.history.open_points();
+            w.opt(&enter, |w, p| write_points(w, 0, std::slice::from_ref(p)));
+            write_points(w, 0, points);
+        });
+    }
+
+    pub fn decode_keyframe(r: &mut Reader<'_>, find: &dyn Fn(u64) -> Option<Arc<Block>>) -> Result<Series, CodecError> {
+        let mut s = Series::read_head(r)?;
+        let reasons = u32::try_from(s.reasons.len()).map_err(|_| CodecError::BadNumber)?;
+        let covered = s.covered();
+        s.lines = r.list(|r| {
+            let key = RowKey::decode(r)?;
+            let lineage = r.u64()?;
+            let blocks = r.list(|r| {
+                let id = r.u64()?;
+                find(id).ok_or(CodecError::MissingBlock(id))
+            })?;
+            let enter = r.opt(|r| match read_points(r, 0, reasons)?.as_slice() {
+                [p] => Ok(*p),
+                _ => Err(CodecError::BadNumber),
+            })?;
+            let points = read_points(r, 0, reasons)?;
+            let history = History::from_blocks(blocks, enter, &points, covered).map_err(|_| CodecError::BadNumber)?;
+            Ok(Line { key, lineage, history })
+        })?;
+        s.reindex();
+        if s.index.len() != s.lines.len() {
+            return Err(CodecError::BadText);
+        }
+        Ok(s)
+    }
+
+    fn head(&self, w: &mut Writer) {
+        w.i64(i64::from(self.origin));
+        w.i64(i64::from(self.hour));
+        w.list(&self.reasons, |w, r| r.encode(w));
+    }
+
+    fn read_head(r: &mut Reader<'_>) -> Result<Series, CodecError> {
+        let origin = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        if hour < origin {
+            return Err(CodecError::BadNumber);
+        }
+        let reasons = r.list(Reason::decode)?;
+        Ok(Series { origin, hour, reasons, ..Series::default() })
+    }
+}
+
+pub struct SeriesStep<'a> {
+    base: &'a Series,
+    hour: i32,
+    delta: SeriesDelta,
+    at: HashMap<RowKey, i32>,
+    raw: Vec<(usize, i32, RowKey, Value)>,
+    fresh: Vec<RowKey>,
+}
+
+impl SeriesStep<'_> {
+    pub fn reading(&mut self, key: &RowKey, hour: i32, value: &Value) -> Result<&mut Self, SeriesError> {
+        if hour > self.hour {
+            return Err(SeriesError::Future { key: key.clone(), hour });
+        }
+        if hour <= self.base.hour {
+            return Err(SeriesError::Past { key: key.clone(), hour });
+        }
+        if self.at.get(key).is_some_and(|last| hour <= *last) {
+            return Err(SeriesError::OutOfOrder { key: key.clone(), hour });
+        }
+        if to_reading(value, &mut |_| 0).is_none() {
+            return Err(SeriesError::OutOfRange { key: key.clone(), hour });
+        }
+        let line = match self.base.position(key) {
+            Some(i) => i,
+            None => {
+                let i = self.fresh.iter().position(|k| k == key).unwrap_or_else(|| {
+                    self.fresh.push(key.clone());
+                    self.fresh.len() - 1
+                });
+                self.base.lines.len() + i
+            }
+        };
+        self.at.insert(key.clone(), hour);
+        self.raw.push((line, hour, key.clone(), value.clone()));
+        Ok(self)
+    }
+
+    pub fn remove(&mut self, key: &RowKey) -> &mut Self {
+        if self.base.line(key).is_some() && !self.delta.removed.contains(key) {
+            self.delta.removed.push(key.clone());
+        }
+        self
+    }
+
+    pub fn order(&mut self, keys: Vec<RowKey>) -> &mut Self {
+        self.delta.order = Some(keys);
+        self
+    }
+
+    pub fn finish(mut self) -> SeriesDelta {
+        let mut raw = std::mem::take(&mut self.raw);
+        raw.sort_by_key(|(line, hour, _, _)| (*hour, *line));
+        let base = &self.base.reasons;
+        let mut slots: HashMap<usize, usize> = HashMap::new();
+        let mut order: Vec<usize> = Vec::new();
+        for (line, hour, key, value) in raw {
+            let fresh = &mut self.delta.reasons;
+            let Some(reading) = to_reading(&value, &mut |r| intern(base, fresh, r)) else { continue };
+            let slot = *slots.entry(line).or_insert_with(|| {
+                self.delta.appended.push((key, Vec::new()));
+                order.push(line);
+                self.delta.appended.len() - 1
+            });
+            self.delta.appended[slot].1.push((hour, reading));
+        }
+        let mut by_line: Vec<(usize, (RowKey, Stamped))> = order.into_iter().zip(std::mem::take(&mut self.delta.appended)).collect();
+        by_line.sort_by_key(|(line, _)| *line);
+        self.delta.appended = by_line.into_iter().map(|(_, a)| a).collect();
+        self.delta
+    }
+}
+
+pub type Stamped = Vec<(i32, Reading)>;
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SeriesDelta {
+    pub hour: Option<i32>,
+    pub reasons: Vec<Reason>,
+    pub removed: Vec<RowKey>,
+    pub replaced: Vec<(RowKey, u64, Stamped)>,
+    pub appended: Vec<(RowKey, Stamped)>,
+    pub order: Option<Vec<RowKey>>,
+    pub reset: Option<Box<Series>>,
+}
+
+impl SeriesDelta {
+    pub fn is_empty(&self) -> bool {
+        self.hour.is_none()
+            && self.reasons.is_empty()
+            && self.removed.is_empty()
+            && self.replaced.is_empty()
+            && self.appended.is_empty()
+            && self.order.is_none()
+            && self.reset.is_none()
+    }
+}
+
+impl Series {
+    fn stamped(&self, points: Vec<Point>) -> Stamped {
+        points.into_iter().map(|p| (self.hour_of(u64::from(p.at)), p.reading)).collect()
+    }
+
+    fn push_stamped(&self, line: &mut Line, points: &[(i32, Reading)]) {
+        for (hour, reading) in points {
+            let Some(at) = self.offset(*hour).and_then(|a| u32::try_from(a).ok()) else { continue };
+            if u64::from(at) < self.covered() {
+                let _ = line.history.push(Point { at, reading: *reading });
+            }
+        }
+    }
+}
+
+impl Model for Series {
+    type Delta = SeriesDelta;
+
+    fn diff(&self, next: &Self) -> SeriesDelta {
+        let reset = || SeriesDelta { reset: Some(Box::new(next.clone())), ..SeriesDelta::default() };
+        if self.origin != next.origin || next.hour < self.hour || !next.reasons.starts_with(&self.reasons) {
+            return reset();
+        }
+        let mut d = SeriesDelta { hour: (self.hour != next.hour).then_some(next.hour), ..SeriesDelta::default() };
+        d.reasons = next.reasons[self.reasons.len()..].to_vec();
+        for l in &next.lines {
+            match self.line(&l.key) {
+                Some(old) if old.lineage == l.lineage && old.history.starts(&l.history) && {
+                    let tail = l.history.points_after(old.history.count());
+                    let fits = tail.first().is_none_or(|p| u64::from(p.at) >= old.history.filled());
+                    if fits && !tail.is_empty() {
+                        d.appended.push((l.key.clone(), next.stamped(tail)));
+                    }
+                    fits
+                } => {}
+                None if l.lineage == first_lineage(next.origin, &l.key) => {
+                    d.appended.push((l.key.clone(), next.stamped(l.history.points())));
+                }
+                _ => d.replaced.push((l.key.clone(), l.lineage, next.stamped(l.history.points()))),
+            }
+        }
+        d.removed = self.lines.iter().filter(|l| next.line(&l.key).is_none()).map(|l| l.key.clone()).collect();
+        let kept: Vec<&RowKey> = self.lines.iter().map(|l| &l.key).filter(|k| next.line(k).is_some()).collect();
+        let fresh = next.lines.iter().filter(|l| self.line(&l.key).is_none()).map(|l| &l.key);
+        let expected: Vec<&RowKey> = kept.into_iter().chain(fresh).collect();
+        if expected.len() != next.lines.len() || expected.iter().zip(&next.lines).any(|(a, b)| **a != b.key) {
+            d.order = Some(next.lines.iter().map(|l| l.key.clone()).collect());
+        }
+        d
+    }
+
+    fn apply(&mut self, d: &SeriesDelta) {
+        if let Some(r) = &d.reset {
+            *self = (**r).clone();
+            return;
+        }
+        self.reasons.extend(d.reasons.iter().cloned());
+        if !d.removed.is_empty() {
+            self.lines.retain(|l| !d.removed.contains(&l.key));
+            self.reindex();
+        }
+        if let Some(h) = d.hour {
+            self.hour = h.max(self.hour);
+        }
+        for (key, lineage, points) in &d.replaced {
+            let mut line = Line::new(key.clone(), *lineage);
+            self.push_stamped(&mut line, points);
+            match self.position(key) {
+                Some(i) => self.lines[i] = line,
+                None => {
+                    self.lines.push(line);
+                    self.index.insert(key.clone(), self.lines.len() - 1);
+                }
+            }
+        }
+        for (key, points) in &d.appended {
+            let i = match self.position(key) {
+                Some(i) => i,
+                None => {
+                    self.lines.push(Line::new(key.clone(), first_lineage(self.origin, key)));
+                    self.index.insert(key.clone(), self.lines.len() - 1);
+                    self.lines.len() - 1
+                }
+            };
+            let mut line = std::mem::replace(&mut self.lines[i], Line::new(key.clone(), 0));
+            self.push_stamped(&mut line, points);
+            self.lines[i] = line;
+        }
+        self.finish();
+        if let Some(order) = &d.order {
+            let mut old: Vec<Option<Line>> = std::mem::take(&mut self.lines).into_iter().map(Some).collect();
+            for key in order {
+                if let Some(i) = self.index.get(key)
+                    && let Some(l) = old[*i].take()
+                {
+                    self.lines.push(l);
+                }
+            }
+            self.lines.extend(old.into_iter().flatten());
+            self.reindex();
+        }
+    }
+}
+
+fn write_stamped(w: &mut Writer, anchor: i32, points: &[(i32, Reading)]) {
+    w.usize(points.len());
+    let mut prev = 0i64;
+    for (hour, reading) in points {
+        w.i64(i64::from(anchor) - i64::from(*hour));
+        write_reading(w, reading, &mut prev);
+    }
+}
+
+fn read_stamped(r: &mut Reader<'_>, anchor: i32, reasons: u32) -> Result<Stamped, CodecError> {
+    let n = r.usize()?;
+    let mut prev = 0i64;
+    let mut out = Vec::with_capacity(n.min(BLOCK_HOURS as usize));
+    for _ in 0..n {
+        let hour = i32::try_from(i64::from(anchor) - r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        out.push((hour, read_reading(r, &mut prev, reasons)?));
+    }
+    Ok(out)
+}
+
+impl Codec for Series {
+    fn encode(&self, w: &mut Writer) {
+        self.head(w);
+        w.list(&self.lines, |w, l| {
+            l.key.encode(w);
+            w.u64(l.lineage);
+            write_points(w, 0, &l.history.points());
+        });
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let mut s = Series::read_head(r)?;
+        let reasons = u32::try_from(s.reasons.len()).map_err(|_| CodecError::BadNumber)?;
+        let covered = s.covered();
+        s.lines = r.list(|r| {
+            let key = RowKey::decode(r)?;
+            let lineage = r.u64()?;
+            let mut line = Line::new(key, lineage);
+            for p in read_points(r, 0, reasons)? {
+                if u64::from(p.at) >= covered {
+                    return Err(CodecError::BadNumber);
+                }
+                line.history.push(p).map_err(|_| CodecError::BadNumber)?;
+            }
+            line.history.fill(covered);
+            Ok(line)
+        })?;
+        s.reindex();
+        if s.index.len() != s.lines.len() {
+            return Err(CodecError::BadText);
+        }
+        Ok(s)
+    }
+}
+
+impl Codec for SeriesDelta {
+    fn encode(&self, w: &mut Writer) {
+        let anchor = self.hour.unwrap_or_default();
+        w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
+        w.list(&self.reasons, |w, r| r.encode(w));
+        w.list(&self.removed, |w, k| k.encode(w));
+        w.list(&self.replaced, |w, (k, lineage, p)| {
+            k.encode(w);
+            w.u64(*lineage);
+            write_stamped(w, anchor, p);
+        });
+        w.list(&self.appended, |w, (k, p)| {
+            k.encode(w);
+            write_stamped(w, anchor, p);
+        });
+        w.opt(&self.order, |w, o| w.list(o, |w, k| k.encode(w)));
+        w.opt(&self.reset, |w, s| s.encode(w));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let hour = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
+        let anchor = hour.unwrap_or_default();
+        let reasons = r.list(Reason::decode)?;
+        let limit = u32::MAX;
+        let removed = r.list(RowKey::decode)?;
+        let replaced = r.list(|r| Ok((RowKey::decode(r)?, r.u64()?, read_stamped(r, anchor, limit)?)))?;
+        let appended = r.list(|r| Ok((RowKey::decode(r)?, read_stamped(r, anchor, limit)?)))?;
+        let order = r.opt(|r| r.list(RowKey::decode))?;
+        let reset = r.opt(|r| Series::decode(r).map(Box::new))?;
+        Ok(SeriesDelta { hour, reasons, removed, replaced, appended, order, reset })
+    }
+}

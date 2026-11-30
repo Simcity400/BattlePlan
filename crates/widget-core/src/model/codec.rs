@@ -7,6 +7,7 @@ pub enum CodecError {
     BadTag(u8),
     BadText,
     BadNumber,
+    MissingBlock(u64),
 }
 
 impl fmt::Display for CodecError {
@@ -16,6 +17,7 @@ impl fmt::Display for CodecError {
             CodecError::BadTag(t) => write!(f, "unknown tag {t} in the encoded model"),
             CodecError::BadText => f.write_str("text in the encoded model is not UTF-8 or is blank"),
             CodecError::BadNumber => f.write_str("a number in the encoded model is out of range"),
+            CodecError::MissingBlock(id) => write!(f, "the encoded model names history block {id:016x}, which the store does not hold"),
         }
     }
 }
@@ -123,6 +125,10 @@ pub struct Reader<'a> {
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, at: 0 }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.at >= self.bytes.len()
     }
 
     pub fn u8(&mut self) -> Result<u8, CodecError> {

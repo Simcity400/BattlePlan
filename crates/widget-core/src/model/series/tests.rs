@@ -1,0 +1,370 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::value::Bound;
+
+const ORIGIN: i32 = 60_759_360;
+
+fn reason(text: &str) -> Reason {
+    Reason::new(text).unwrap()
+}
+
+#[derive(Clone, Debug)]
+enum Gen {
+    Value(i64, u8),
+    Zero,
+    Partial(i64),
+    NotRecorded,
+    NotApplicable,
+    Pending,
+}
+
+impl Gen {
+    fn value(&self) -> Value {
+        match *self {
+            Gen::Value(u, s) => Value::known(Fixed::new(i128::from(u), s).unwrap()),
+            Gen::Zero => Value::Zero,
+            Gen::Partial(u) => Value::partial(Fixed::integer(i128::from(u)), reason("3 days not recorded"), Bound::AtLeast),
+            Gen::NotRecorded => Value::NotRecorded(reason("Game not running")),
+            Gen::NotApplicable => Value::NotApplicable(reason("No navy")),
+            Gen::Pending => Value::Pending(reason("Reading")),
+        }
+    }
+}
+
+fn arb_gen() -> impl Strategy<Value = Gen> {
+    prop_oneof![
+        6 => (-50_000i64..50_000, 0u8..3).prop_map(|(u, s)| Gen::Value(u, s)),
+        1 => Just(Gen::Zero),
+        1 => (0i64..900).prop_map(Gen::Partial),
+        1 => Just(Gen::NotRecorded),
+        1 => Just(Gen::NotApplicable),
+        1 => Just(Gen::Pending),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Spec {
+    covered: u32,
+    lines: Vec<Vec<(u32, Gen)>>,
+}
+
+fn spec(max_hours: u32) -> impl Strategy<Value = Spec> {
+    (1u32..max_hours, prop::collection::vec(prop::collection::vec((1u32..600, arb_gen()), 0..60), 1..4)).prop_map(|(covered, lines)| {
+        let lines = lines
+            .into_iter()
+            .map(|steps| {
+                let mut at = 0u32;
+                let mut out = Vec::new();
+                for (k, (step, g)) in steps.into_iter().enumerate() {
+                    at = if k == 0 { step - 1 } else { at + step };
+                    if at >= covered {
+                        break;
+                    }
+                    out.push((at, g));
+                }
+                out
+            })
+            .collect();
+        Spec { covered, lines }
+    })
+}
+
+fn key(i: usize) -> RowKey {
+    RowKey::new(format!("L{i}"))
+}
+
+fn built(s: &Spec) -> Series {
+    let mut series = Series::new(ORIGIN, ORIGIN + s.covered as i32 - 1).unwrap();
+    for i in 0..s.lines.len() {
+        series.add_line(key(i)).unwrap();
+    }
+    let mut all: Vec<(u32, usize, &Gen)> = s.lines.iter().enumerate().flat_map(|(i, p)| p.iter().map(move |(at, g)| (*at, i, g))).collect();
+    all.sort_by_key(|(at, i, _)| (*at, *i));
+    for (at, i, g) in all {
+        series.record(i, ORIGIN + at as i32, &g.value()).unwrap();
+    }
+    series.finish();
+    series
+}
+
+fn stepped(s: &Spec, stride: u32) -> Series {
+    let mut series = Series::new(ORIGIN, ORIGIN).unwrap();
+    for i in 0..s.lines.len() {
+        series.add_line(key(i)).unwrap();
+    }
+    let first: Vec<(usize, &Gen)> = s.lines.iter().enumerate().filter_map(|(i, p)| p.first().filter(|(at, _)| *at == 0).map(|(_, g)| (i, g))).collect();
+    for (i, g) in first {
+        series.record(i, ORIGIN, &g.value()).unwrap();
+    }
+    series.finish();
+    let mut hour = ORIGIN;
+    let last = ORIGIN + s.covered as i32 - 1;
+    while hour < last {
+        let next = (hour + stride as i32).min(last);
+        let mut step = series.step(next).unwrap();
+        for (i, points) in s.lines.iter().enumerate() {
+            for (at, g) in points {
+                let h = ORIGIN + *at as i32;
+                if h > hour && h <= next {
+                    step.reading(&key(i), h, &g.value()).unwrap();
+                }
+            }
+        }
+        let delta = step.finish();
+        let bytes = delta.to_bytes();
+        let back = SeriesDelta::from_bytes(&bytes).unwrap();
+        assert_eq!(back, delta);
+        series.apply(&back);
+        hour = next;
+    }
+    series
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hour {
+    Value(f32, bool),
+    Missing,
+    Absent,
+}
+
+fn hours(s: &Spec, line: usize) -> Vec<Hour> {
+    let mut out = Vec::with_capacity(s.covered as usize);
+    let mut state = Hour::Absent;
+    let mut points = s.lines[line].iter().peekable();
+    for h in 0..s.covered {
+        while let Some((at, g)) = points.peek() {
+            if *at != h {
+                break;
+            }
+            let v = g.value();
+            state = match &v {
+                Value::NotRecorded(_) | Value::Pending(_) => Hour::Missing,
+                Value::NotApplicable(_) => Hour::Absent,
+                other => {
+                    let f = other.measured().unwrap();
+                    Hour::Value((f.units() as f64 / 10f64.powi(i32::from(f.scale()))) as f32, matches!(other, Value::Partial { .. }))
+                }
+            };
+            points.next();
+        }
+        out.push(state);
+    }
+    out
+}
+
+fn reference(hs: &[Hour], lo: u64, hi: u64) -> Summary {
+    let hi = hi.min(hs.len() as u64);
+    if lo >= hi {
+        return Summary::EMPTY;
+    }
+    let span = &hs[lo as usize..hi as usize];
+    let values: Vec<(usize, f32, bool)> = span.iter().enumerate().filter_map(|(i, h)| if let Hour::Value(v, p) = h { Some((i, *v, *p)) } else { None }).collect();
+    let mut flags = 0;
+    if !values.is_empty() {
+        flags |= flag::VALUE;
+    }
+    if values.iter().any(|v| v.2) {
+        flags |= flag::PARTIAL;
+    }
+    if span.contains(&Hour::Missing) {
+        flags |= flag::MISSING;
+    }
+    if span.contains(&Hour::Absent) {
+        flags |= flag::ABSENT;
+    }
+    let (first_i, last_i) = match (values.first(), values.last()) {
+        (Some(f), Some(l)) => (f.0, l.0),
+        _ => (span.len(), 0),
+    };
+    let gap = |h: &Hour| !matches!(h, Hour::Value(..));
+    if values.is_empty() || span[..first_i].iter().any(gap) {
+        flags |= flag::BREAK_BEFORE;
+    }
+    if values.is_empty() || span[last_i + 1..].iter().any(gap) {
+        flags |= flag::BREAK_AFTER;
+    }
+    let pick = |f: fn(f32, f32) -> f32| values.iter().map(|v| v.1).reduce(f).unwrap_or_default();
+    Summary {
+        first: values.first().map_or(0.0, |v| v.1),
+        last: values.last().map_or(0.0, |v| v.1),
+        min: pick(f32::min),
+        max: pick(f32::max),
+        flags,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+
+    #[test]
+    fn every_bucket_equals_bucketing_the_raw_readings_directly(s in spec(21_000), queries in prop::collection::vec((0u32..17, any::<u32>()), 24)) {
+        let series = built(&s);
+        for (li, line) in series.lines().iter().enumerate() {
+            let hs = hours(&s, li);
+            for &(shift, pick) in &queries {
+                let n = (u64::from(s.covered) >> shift) + 1;
+                let b = u64::from(pick) % n;
+                let got = line.history.bucket(shift, b);
+                let want = reference(&hs, b << shift, (b + 1) << shift);
+                prop_assert_eq!(got, want, "shift {} bucket {}", shift, b);
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_of_buckets_and_a_range_summary_match_the_reference(s in spec(21_000), shift in 0u32..15, from in any::<u32>(), width in 1usize..300) {
+        let series = built(&s);
+        let line = &series.lines()[0].history;
+        let hs = hours(&s, 0);
+        let n = (u64::from(s.covered) >> shift) + 1;
+        let first = u64::from(from) % n;
+        let mut out = Vec::new();
+        line.buckets(shift, first, width, &mut out);
+        prop_assert_eq!(out.len(), width);
+        for (i, got) in out.iter().enumerate() {
+            let b = first + i as u64;
+            prop_assert_eq!(*got, reference(&hs, b << shift, (b + 1) << shift), "shift {} bucket {}", shift, b);
+        }
+        let lo = first << shift;
+        let hi = (first + width as u64) << shift;
+        prop_assert_eq!(line.range(lo, hi, shift), reference(&hs, lo, hi));
+    }
+
+    #[test]
+    fn appending_hour_by_hour_builds_the_same_series_as_building_it_at_once(s in spec(9_000), stride in 1u32..60) {
+        let once = built(&s);
+        let walked = stepped(&s, stride);
+        prop_assert_eq!(&walked, &once);
+        for (a, b) in walked.lines().iter().zip(once.lines()) {
+            for shift in [0, 3, 4, 7, 12, 13] {
+                for k in 0..4u64 {
+                    prop_assert_eq!(a.history.bucket(shift, k), b.history.bucket(shift, k));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_diff_takes_any_series_to_any_later_one_and_round_trips(s in spec(9_000), cut in 0u32..9_000, drop in any::<bool>()) {
+        let full = built(&s);
+        let cut = cut % s.covered;
+        let early = Spec { covered: cut + 1, lines: s.lines.iter().map(|l| l.iter().filter(|(at, _)| *at <= cut).cloned().collect()).collect() };
+        let mut a = built(&early);
+        let mut b = full;
+        if drop && b.lines().len() > 1 {
+            let mut step = b.step(b.hour()).unwrap();
+            step.remove(&key(0));
+            b.apply(&step.finish());
+        }
+        let d = a.diff(&b);
+        prop_assert!(d.reset.is_none() && d.replaced.is_empty(), "an append is never a rewrite: {:?}", d.replaced.len());
+        let back = SeriesDelta::from_bytes(&d.to_bytes()).unwrap();
+        a.apply(&back);
+        prop_assert_eq!(&a, &b);
+        prop_assert!(a.diff(&a).is_empty());
+    }
+
+    #[test]
+    fn a_rewritten_history_travels_as_a_replacement(s in spec(6_000)) {
+        let a = built(&s);
+        let mut other = s;
+        other.lines[0] = vec![(0, Gen::Value(7, 0))];
+        let b = built(&other);
+        let d = a.diff(&b);
+        let mut c = a;
+        c.apply(&SeriesDelta::from_bytes(&d.to_bytes()).unwrap());
+        prop_assert_eq!(&c, &b);
+    }
+
+    #[test]
+    fn full_state_and_keyframes_round_trip(s in spec(21_000)) {
+        let a = built(&s);
+        prop_assert_eq!(&Series::from_bytes(&a.to_bytes()).unwrap(), &a);
+        let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
+        let mut w = Writer::default();
+        a.encode_keyframe(&mut w, &mut |b| {
+            let again = Block::from_bytes(&b.to_bytes(), u32::MAX).unwrap();
+            assert_eq!(again.id(), b.id());
+            store.insert(b.id(), b.clone());
+        });
+        let back = Series::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).unwrap();
+        prop_assert_eq!(&back, &a);
+        for (x, y) in back.lines().iter().zip(a.lines()) {
+            prop_assert_eq!(x.history.bucket(BLOCK_SHIFT + FAN, 0), y.history.bucket(BLOCK_SHIFT + FAN, 0));
+        }
+        let missing = Series::decode_keyframe(&mut Reader::new(&w.bytes), &|_| None);
+        prop_assert!(store.is_empty() || matches!(missing, Err(CodecError::MissingBlock(_))));
+    }
+
+    #[test]
+    fn decoding_any_bytes_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..400)) {
+        let _ = Series::from_bytes(&bytes);
+        let _ = SeriesDelta::from_bytes(&bytes);
+        let _ = Block::from_bytes(&bytes, 4);
+    }
+
+    #[test]
+    fn exact_readings_are_the_recorded_values_at_their_own_hour(s in spec(9_000), probe in any::<u32>()) {
+        let a = built(&s);
+        let at = probe % s.covered;
+        let hour = ORIGIN + at as i32;
+        let want = s.lines[0].iter().rev().find(|(p, _)| *p <= at);
+        let got = a.value_at(&key(0), hour);
+        match (want, got) {
+            (None, None) => {}
+            (Some((p, g)), Some((h, v))) => {
+                prop_assert_eq!(h, ORIGIN + *p as i32);
+                prop_assert_eq!(v, g.value());
+            }
+            (w, g) => prop_assert!(false, "{:?} vs {:?}", w, g),
+        }
+    }
+}
+
+const FAN: u32 = 2;
+
+#[test]
+fn a_missing_value_is_never_a_zero_point() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 10).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN, &Value::Zero).unwrap();
+    s.record(l, ORIGIN + 3, &Value::NotRecorded(reason("Game not running"))).unwrap();
+    s.finish();
+    let h = &s.lines()[0].history;
+    assert!(h.bucket(0, 0).has_value());
+    assert!(!h.bucket(0, 3).has_value() && h.bucket(0, 3).is_missing());
+    let pair = h.bucket(1, 1);
+    assert!(pair.has_value() && pair.breaks_after(), "a bucket holding the last reading and the gap breaks after it");
+    assert_eq!(s.value_at(&key(0), ORIGIN + 5).map(|(h, v)| (h, v.is_absent())), Some((ORIGIN + 3, true)));
+}
+
+#[test]
+fn ten_years_of_hourly_readings_stay_compact() {
+    let hours = 87_600u32;
+    let mut s = Series::new(ORIGIN, ORIGIN + hours as i32 - 1).unwrap();
+    for i in 0..20 {
+        let l = s.add_line(key(i)).unwrap();
+        let mut v = 1_000_000i64;
+        for h in 0..hours {
+            v += i64::from((h * 7 + i as u32 * 13) % 11) - 5;
+            s.record(l, ORIGIN + h as i32, &Value::known(Fixed::integer(i128::from(v)))).unwrap();
+        }
+    }
+    s.finish();
+    let full = s.to_bytes().len();
+    let mut w = Writer::default();
+    let mut blocks = 0usize;
+    s.encode_keyframe(&mut w, &mut |b| blocks += b.encoded_len());
+    assert!(w.bytes.len() < full / 20, "a keyframe naming its blocks is {} bytes against {} in full", w.bytes.len(), full);
+    assert!(s.memory() < 16 << 20, "the model holds {} bytes", s.memory());
+    let mut step = s.step(s.hour() + 1).unwrap();
+    for i in 0..20 {
+        step.reading(&key(i), s.hour() + 1, &Value::known(Fixed::integer(7))).unwrap();
+    }
+    let d = step.finish();
+    assert!(d.to_bytes().len() < 300, "an hour's delta for 20 series is {} bytes", d.to_bytes().len());
+}

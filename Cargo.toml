@@ -333,6 +333,7 @@ game-model = { path = "crates/game-model" }
 widget-bars = { path = "crates/widget-bars" }
 widget-core = { path = "crates/widget-core" }
 widget-table = { path = "crates/widget-table" }
+widget-time-chart = { path = "crates/widget-time-chart" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }

@@ -1,7 +1,6 @@
 use proptest::prelude::*;
 use scene_marks::Color;
 
-use super::series::Line;
 use super::*;
 use crate::fixed::Fixed;
 use crate::value::{Bound, Reason, Text, TextValue, Value};
@@ -96,32 +95,6 @@ proptest! {
         }
         prop_assert_eq!(ScalarsDelta::from_bytes(&d.to_bytes()).unwrap(), d);
         prop_assert!(a.diff(&a).set.is_empty());
-    }
-
-    #[test]
-    fn series_delta_takes_a_to_b(a in prop::collection::vec((0u8..5, prop::collection::vec(value(), 0..8)), 0..5), extra in prop::collection::vec(value(), 0..4), reorder in any::<bool>()) {
-        let mut seen = std::collections::HashSet::new();
-        let lines: Vec<Line> = a
-            .into_iter()
-            .filter(|(k, _)| seen.insert(*k))
-            .map(|(k, vs)| Line { key: RowKey::new(format!("S{k}")), points: vs.into_iter().enumerate().map(|(h, v)| (h as i32, v)).collect() })
-            .collect();
-        let old = Series { lines };
-        let mut new = old.clone();
-        if let Some(l) = new.lines.first_mut() {
-            let start = l.points.len() as i32;
-            l.points.extend(extra.into_iter().enumerate().map(|(h, v)| (start + h as i32, v)));
-        }
-        if reorder {
-            new.lines.reverse();
-        }
-        let d = old.diff(&new);
-        let mut c = old;
-        c.apply(&d);
-        prop_assert_eq!(&c, &new);
-        prop_assert!(d.replaced.is_empty());
-        prop_assert_eq!(SeriesDelta::from_bytes(&d.to_bytes()).unwrap(), d);
-        prop_assert_eq!(Series::from_bytes(&new.to_bytes()).unwrap(), new);
     }
 }
 

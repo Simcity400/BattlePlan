@@ -1,4 +1,4 @@
-use app_harness::family_page::{GAP, JAN_1936, Kind, STATES, flags, look, single};
+use app_harness::family_page::{CHARTS, Chart, GAP, JAN_1936, Kind, STATES, flags, look, single};
 use app_harness::table_page::{self, TableKind};
 use app_harness::{Gpu, Offscreen, Shot, golden};
 use scene_marks::Rect;
@@ -28,7 +28,11 @@ fn gpu() -> std::sync::MutexGuard<'static, Gpu> {
 }
 
 fn shot(gpu: &Gpu, text: &TextSystem, kind: Kind, hour: i32, mode: Mode, scale: f32) -> Shot {
-    render(gpu, text, SIZE, mode, scale, |size| single(kind, hour, size, mode, scale, text))
+    shot_at(gpu, text, kind, hour, mode, scale, SIZE)
+}
+
+fn shot_at(gpu: &Gpu, text: &TextSystem, kind: Kind, hour: i32, mode: Mode, scale: f32, base: (f32, f32)) -> Shot {
+    render(gpu, text, base, mode, scale, |size| single(kind, hour, size, mode, scale, text))
 }
 
 fn render(gpu: &Gpu, text: &TextSystem, base: (f32, f32), mode: Mode, scale: f32, patch: impl FnOnce((f32, f32)) -> scene_marks::Patch) -> Shot {
@@ -93,6 +97,39 @@ fn every_table_shape_matches_its_goldens_in_both_themes_and_both_scales() {
                     shot.write_png(&dir.join(format!("table_{name}_{m}_{s}.png"))).expect("write capture");
                 }
                 golden(&format!("table_{name}_{m}_{s}"), &shot);
+            }
+        }
+    }
+}
+
+fn chart_name(c: Chart) -> &'static str {
+    match c {
+        Chart::Lines => "lines",
+        Chart::Stacked => "stacked",
+        Chart::Share => "share",
+        Chart::Gaps => "gaps",
+        Chart::Labels => "labels",
+        Chart::Zoom => "zoom",
+    }
+}
+
+pub const CHART_SIZE: (f32, f32) = (520.0, 300.0);
+
+pub fn chart_hour(c: Chart) -> i32 {
+    match c {
+        Chart::Gaps => GAP.1 + 600,
+        _ => JAN_1936 + 24 * 365 * 2,
+    }
+}
+
+#[test]
+fn every_time_chart_view_matches_its_goldens_in_both_themes_and_both_scales() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    for c in CHARTS {
+        for (mode, m) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+            for (scale, s) in [(1.0, "1"), (1.5, "1.5")] {
+                golden(&format!("chart_{}_{m}_{s}", chart_name(c)), &shot_at(&gpu, &text, Kind::Chart(c), chart_hour(c), mode, scale, CHART_SIZE));
             }
         }
     }
