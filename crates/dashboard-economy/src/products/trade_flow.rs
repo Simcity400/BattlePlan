@@ -288,52 +288,11 @@ impl AtHour for TradeFlow {
     }
 
     fn advance(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>, edits: &Edits, _live: &Live, _data: &mut Held<'_>) -> io::Result<bool> {
-        if !edits.replaced.is_empty() || edits.tables.keys().any(|&table| table != TableId::TradeFlows) {
-            return Ok(false);
-        }
-        let Some(keys) = edits.tables.get(&TableId::TradeFlows) else {
-            return Ok(true);
-        };
-        let subject = params.subject.as_ref().map(|country| at.holders.slot_at(country, at.hour));
-        if let Some(None) = subject {
-            return Ok(true);
-        }
-        let Ok(chosen) = at.context.groups.chosen_slots(params.group.as_ref(), &params.countries, at.holders, at.hour)? else {
-            return Ok(true);
-        };
-        let Some(prior) = edits.previous.get(&TableId::TradeFlows).and_then(|view| match view.held() {
-            TableView::Complete(TableRows::TradeFlows(rows)) => Some(rows.as_slice()),
-            _ => None,
-        }) else {
-            return Ok(false);
-        };
-        let now = frame.complete::<tables::TradeFlows>()?;
-        let definitions = witnessed_rows::<tables::ResourceDefinitions>(frame).rows;
-        for &key in keys.keys() {
-            let old = prior.binary_search_by_key(&key, RowCodec::key).ok().map(|i| &prior[i]);
-            let new = now.binary_search_by_key(&key, RowCodec::key).ok().map(|i| &now[i]);
-            if old.map(|row| row.delivered) == new.map(|row| row.delivered) && old.is_some() == new.is_some() {
-                continue;
-            }
-            let Some(row) = new.or(old) else {
-                continue;
-            };
-            if old.is_some() != new.is_some() {
-                let spelled = definitions
-                    .binary_search_by_key(&row.resource, |def| def.id)
-                    .ok()
-                    .is_some_and(|i| matches!(spelling(frame, definitions[i].token), Ok(Some(_))));
-                if !spelled {
-                    return Ok(false);
-                }
-            }
-            if params.resource.is_none_or(|only| only == row.resource)
-                && trade_reaches(side(row.seller_slot, row.seller), side(row.buyer_slot, row.buyer), subject.flatten(), chosen.as_ref(), params.between)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        proves(frame, params, at, edits)
+    }
+
+    fn advance_reply(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>, edits: &Edits, _live: &Live, _reply: &mut Self::Reply, _finish: &dashboard_base::products::Finish) -> io::Result<bool> {
+        proves(frame, params, at, edits)
     }
 
     fn reply(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> io::Result<Self::Reply> {
@@ -476,3 +435,52 @@ mod tests {
         assert!(witnessed_deals(&frame(TableView::Unavailable { reason: "reader fault".into() })).is_err(), "nothing witnessed is not recorded, never an empty trade");
     }
 }
+
+fn proves(frame: &DecodedFrame, params: &<TradeFlow as AtHour>::Params, at: &At<'_, <TradeFlow as AtHour>::Context>, edits: &Edits) -> io::Result<bool> {
+        if !edits.replaced.is_empty() || edits.tables.keys().any(|&table| table != TableId::TradeFlows) {
+            return Ok(false);
+        }
+        let Some(keys) = edits.tables.get(&TableId::TradeFlows) else {
+            return Ok(true);
+        };
+        let subject = params.subject.as_ref().map(|country| at.holders.slot_at(country, at.hour));
+        if let Some(None) = subject {
+            return Ok(true);
+        }
+        let Ok(chosen) = at.context.groups.chosen_slots(params.group.as_ref(), &params.countries, at.holders, at.hour)? else {
+            return Ok(true);
+        };
+        let Some(prior) = edits.previous.get(&TableId::TradeFlows).and_then(|view| match view.held() {
+            TableView::Complete(TableRows::TradeFlows(rows)) => Some(rows.as_slice()),
+            _ => None,
+        }) else {
+            return Ok(false);
+        };
+        let now = frame.complete::<tables::TradeFlows>()?;
+        let definitions = witnessed_rows::<tables::ResourceDefinitions>(frame).rows;
+        for &key in keys.keys() {
+            let old = prior.binary_search_by_key(&key, RowCodec::key).ok().map(|i| &prior[i]);
+            let new = now.binary_search_by_key(&key, RowCodec::key).ok().map(|i| &now[i]);
+            if old.map(|row| row.delivered) == new.map(|row| row.delivered) && old.is_some() == new.is_some() {
+                continue;
+            }
+            let Some(row) = new.or(old) else {
+                continue;
+            };
+            if old.is_some() != new.is_some() {
+                let spelled = definitions
+                    .binary_search_by_key(&row.resource, |def| def.id)
+                    .ok()
+                    .is_some_and(|i| matches!(spelling(frame, definitions[i].token), Ok(Some(_))));
+                if !spelled {
+                    return Ok(false);
+                }
+            }
+            if params.resource.is_none_or(|only| only == row.resource)
+                && trade_reaches(side(row.seller_slot, row.seller), side(row.buyer_slot, row.buyer), subject.flatten(), chosen.as_ref(), params.between)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }

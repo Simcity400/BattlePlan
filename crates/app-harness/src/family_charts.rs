@@ -180,7 +180,7 @@ impl Chart {
             }
             if self == Chart::Gaps && (h - JAN_1936 - 500) >= 0 && (h - JAN_1936 - 500) % 611 == 0 {
                 let n = ((h - JAN_1936 - 500) / 611) as usize;
-                st.marker_with(&format!("event:{n}"), if n % 2 == 0 { "War declared" } else { "Peace signed" }, Some("Between Arvenia and Belmar"), Some(Art::new(format!("flag:{}", n % 4), TAGS[n % 4])));
+                st.marker_with(&format!("event:{n}"), h, if n % 2 == 0 { "War declared" } else { "Peace signed" }, Some("Between Arvenia and Belmar"), Some(Art::new(format!("flag:{}", n % 4), TAGS[n % 4])));
             }
         }
         next.apply(&st.finish().expect("scripted step")).expect("scripted step applies");

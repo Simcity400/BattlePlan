@@ -13,15 +13,19 @@ and names, and writes data; the derivation and the gate are Rust.
 Colour values are `#rrggbb`, `rgba(r,g,b,a)`, or a reference: `=canvas`, `=accent`, `=glow`
 (theme inputs), `=<role>` (another colour role), `=sequential.<step>` (a ramp step, from 1), each
 optionally followed by `/<alpha>`. A literal role carries a `derive` rule, or one per mode.
-Family-style numbers are logical pixels unless the key ends in Opacity, Ratio, Ratios,
-Curvature (unitless), Count (a count) or Ms (milliseconds), and those words appear nowhere
-else in a key; a radius or stroke token, and a pixel key ending in Radius or Stroke, is 0 or
-above, every other pixel size and space is above 0; a `{compact, normal, comfortable}`
-object is a per-density size; a string names a token role of the kind its namespace says, or is
-a keyword that becomes a variant of an enum named for its family and key.
+Numbers are read as written, as decimals, and must fit the Rust type they become.
+Family-style numbers are logical pixels unless the key ends in Opacity (0 to 1), Ratio,
+Ratios, Curvature (unitless), Count (a count) or Ms (milliseconds), and those words appear
+nowhere else in a key; a radius, stroke or blur token, and a pixel key ending in Radius or
+Stroke, is 0 or above, every other pixel size and space is above 0; a `{compact, normal,
+comfortable}` object is a per-density size. A string under a key whose last word is in
+ROLE_KEYS names an existing role of that kind; a role bound under Ink is gated as text and
+one under Fill as a mark. Any other string is a keyword that becomes a variant of an enum
+named for its family and key.
 """
 import argparse
 import json
+from decimal import Decimal, InvalidOperation
 import re
 import sys
 from pathlib import Path
@@ -37,6 +41,32 @@ ROLE_PREFIXES = ("type-", "space-", "radius-", "stroke-", "blur-", "elevation-",
 UNITLESS = ("Opacity", "Ratio", "Ratios", "Curvature")
 UNIT_WORDS = (*UNITLESS, "Count", "Ms")
 MAY_BE_ZERO = ("Radius", "Stroke")
+MAX_LIGHTS = 8
+FLOAT_MAX = {"f32": Decimal("3.4028234663852886e38"), "f64": Decimal("1.7976931348623157e308")}
+WHOLE_MAX = {"u16": 2**16 - 1, "u32": 2**32 - 1}
+ROLE_KEYS = {
+    "Ink": (("ColourRole",), "text"),
+    "Fill": (("ColourRole",), "mark"),
+    "Tint": (("ColourRole",), None),
+    "Band": (("ColourRole",), None),
+    "Baseline": (("ColourRole",), None),
+    "Divider": (("ColourRole",), None),
+    "Grid": (("ColourRole",), None),
+    "Hatch": (("ColourRole",), None),
+    "Rule": (("ColourRole",), None),
+    "Tick": (("ColourRole",), None),
+    "Track": (("ColourRole",), None),
+    "Playhead": (("ColourRole",), None),
+    "Font": (("TypeRole",), None),
+    "Figure": (("TypeRole",), None),
+    "Label": (("TypeRole",), None),
+    "Radius": (("RadiusRole",), None),
+    "Stroke": (("StrokeRole",), None),
+    "Motion": (("MotionRole", "FollowerRole"), None),
+    "Enter": (("MotionRole",), None),
+    "Exit": (("MotionRole",), None),
+    "Ramp": (("RampKind",), None),
+}
 HEX = re.compile(r"#([0-9a-fA-F]{6})")
 RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)")
 REF = re.compile(r"=([a-z][a-z0-9-]*)(?:\.(\d+))?(?:/([0-9.]+))?")
@@ -71,18 +101,40 @@ def snake(name):
     return {"type": "r#type", "move": "r#move", "ref": "r#ref"}.get(out, out)
 
 
-def real(value, where):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def decimal(value, where):
+    if isinstance(value, bool):
         fail(f"{where}: expected a number, got {value!r}")
-    text = repr(float(value))
-    if "e" in text or "inf" in text or "nan" in text:
-        fail(f"{where}: {value!r} is not a plain number")
-    return text
+    if isinstance(value, (int, Decimal)):
+        d = Decimal(value)
+    elif isinstance(value, float):
+        d = Decimal(repr(value))
+    elif isinstance(value, str):
+        try:
+            d = Decimal(value)
+        except InvalidOperation:
+            fail(f"{where}: {value} is not a number")
+    else:
+        fail(f"{where}: expected a number, got {value!r}")
+    if not d.is_finite():
+        fail(f"{where}: {value} is not a finite number")
+    return d
 
 
-def whole(value, where):
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        fail(f"{where}: expected a whole number, got {value!r}")
+def is_number(value):
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def real(value, where, ty="f32"):
+    d = decimal(value, where)
+    if abs(d) > FLOAT_MAX[ty]:
+        fail(f"{where}: {value} is too large for an {ty}")
+    text = format(d.normalize(), "f")
+    return text if "." in text else text + ".0"
+
+
+def whole(value, where, ty="u32"):
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= WHOLE_MAX[ty]:
+        fail(f"{where}: {value!r} is not a whole number from 0 to {WHOLE_MAX[ty]} ({ty})")
     return str(value)
 
 
@@ -111,8 +163,8 @@ def srgb8(channels):
 
 def number(text, where):
     try:
-        return float(text)
-    except ValueError:
+        return Decimal(text)
+    except InvalidOperation:
         fail(f"{where}: alpha {text} is not a number")
 
 
@@ -127,8 +179,8 @@ def alpha_opt(text, where):
 
 def size(value, where, zero=False):
     text = real(value, where)
-    if value < 0 or (value == 0 and not zero):
-        fail(f"{where}: {value!r} is below the floor; a radius or stroke is 0 or above, any other size is above 0")
+    if decimal(value, where) < 0 or (decimal(value, where) == 0 and not zero):
+        fail(f"{where}: {value} is below the floor; a radius, stroke or blur is 0 or above, any other size is above 0")
     return text
 
 
@@ -142,6 +194,7 @@ class Gen:
         self.s = styles
         self.out = []
         self.enums = {}
+        self.sources = {m: {} for m in MODES}
 
     def w(self, line=""):
         self.out.append(line)
@@ -170,6 +223,19 @@ class Gen:
         self.w("}")
         self.w()
 
+    def alpha_of(self, role, mode, seen=()):
+        if role in seen:
+            fail(f"colour.{role}: roles refer to each other in a cycle")
+        source = self.sources[mode][role]
+        if source[0] == "role":
+            return source[2] if source[2] is not None else self.alpha_of(source[1], mode, (*seen, role))
+        return source[1]
+
+    def bindings(self):
+        rows = [(f"{family}.{k}", k, v) for family, table in self.s.items() for k, v in table.items()]
+        rows += [(f"followers.{e['role']}.{k}", k, v) for e in self.t["followers"] for k, v in e.items() if k not in ("role", "use")]
+        return [(where, key, value) for where, key, value in rows if isinstance(value, str)]
+
     def role(self, enum, name, where):
         if name not in self.enums[enum]:
             fail(f"{where}: {name!r} is not a {enum}")
@@ -196,6 +262,7 @@ class Gen:
         t, s = self.t, self.s
         self.w("//! Generated by `python tools/design.py generate` from design/tokens.json and design/family-styles.json; do not edit.")
         self.w("use crate::colour::{Colour, Srgb8};")
+        self.w("use crate::gate::GateDesign;")
         self.w("use crate::glass::{Blend, ShadowLayer};")
         self.w("use crate::motion::{CubicBezier, Easing, Motion};")
         self.w("use crate::palette::RampKind;")
@@ -210,7 +277,7 @@ class Gen:
         self.simple("SpaceRole", "Space", "space", "space-", size)
         self.simple("RadiusRole", "Radii", "radius", "radius-", lambda v, where: size(v, where, zero=True))
         self.strokes()
-        self.simple("BlurRole", "Blurs", "blur", "blur-")
+        self.simple("BlurRole", "Blurs", "blur", "blur-", lambda v, where: size(v, where, zero=True))
         self.focus_ring()
         self.elevation()
         self.glass()
@@ -270,12 +337,19 @@ class Gen:
             self.w()
 
         lo, hi = t["derivation"]["contrastRange"]
-        self.w(f"pub(crate) const NEUTRAL_CHROMA_MIN: f64 = {real(t['derivation']['neutralChromaMin'], 'derivation.neutralChromaMin')};")
-        self.w(f"pub(crate) const CONTRAST_RANGE: (f32, f32) = ({real(lo, 'contrastRange')}, {real(hi, 'contrastRange')});")
+        if not decimal(lo, "derivation.contrastRange") <= decimal(hi, "derivation.contrastRange"):
+            fail("derivation.contrastRange: give the lowest contrast first")
+        self.w(f"pub(crate) const NEUTRAL_CHROMA_MIN: f64 = {real(t['derivation']['neutralChromaMin'], 'derivation.neutralChromaMin', 'f64')};")
+        self.w(f"pub(crate) const CONTRAST_RANGE: (f64, f64) = ({real(lo, 'derivation.contrastRange', 'f64')}, {real(hi, 'derivation.contrastRange', 'f64')});")
         self.w()
 
-        steps = {m: len(t["sequential"][m]) for m in MODES}
+        steps = {name: len(t[name]["dark"]) for name in ("sequential", "diverging")}
         deps = {r: set() for r in roles}
+        mode_deps = {m: {r: set() for r in roles} for m in MODES}
+
+        def depend(role, names):
+            deps[role] |= set(names)
+            mode_deps[mode][role] |= set(names)
         glass = t["glass"]
         panel = glass["surfaces"][glass["gatedSurface"]]
         panel_roles = {panel["tint"], panel["flatTint"], glass["backdrop"]["canvas"], *glass["backdrop"]["lights"]}
@@ -287,7 +361,7 @@ class Gen:
             if name == "neutral":
                 return "Anchor::Neutral"
             if name in deps:
-                deps[role].add(name)
+                depend(role, [name])
                 return f"Anchor::Role({self.role('ColourRole', name, where)})"
             fail(f"{where}: unknown anchor {name!r}")
 
@@ -307,19 +381,21 @@ class Gen:
             floor = "None"
             if f := spec.get("floor"):
                 on = f["on"]
+                floors.append((role, mode, on))
                 if on == "calm":
-                    deps[role] |= calm_roles
+                    depend(role, calm_roles)
                     target = "FloorOn::Calm"
                 elif on == "panels":
-                    deps[role] |= panel_roles
+                    depend(role, panel_roles)
                     target = "FloorOn::Panels"
                 else:
-                    deps[role].add(on)
+                    depend(role, [on])
                     target = f"FloorOn::Role({self.role('ColourRole', on, where)})"
-                floor = f"Some(Floor {{ ratio: {real(f['ratio'], where)}, on: {target} }})"
+                floor = f"Some(Floor {{ ratio: {real(f['ratio'], where, 'f64')}, on: {target} }})"
             fade = "true" if spec.get("fade", False) is True else "false"
             return f"Rule {{ keep: {k}, floor: {floor}, fade: {fade} }}"
 
+        floors = []
         self.w(f"pub(crate) const COLOUR_SOURCES: [[Source; {len(roles)}]; 2] = [")
         for mode in MODES:
             self.w("    [")
@@ -336,16 +412,19 @@ class Gen:
                     name, step, alpha = m[1], m[2], m[3]
                     if name in INPUTS and step is None:
                         src = f"Source::Input {{ input: Input::{pascal(name)}, alpha: {alpha_opt(alpha, where)} }}"
+                        self.sources[mode][role] = ("input", 1.0 if alpha is None else number(alpha, where))
                     elif name in ("sequential", "diverging") and step is not None:
                         n = int(step)
-                        if not 1 <= n <= steps[mode]:
-                            fail(f"{where}: {name} has steps 1 to {steps[mode]}")
+                        if not 1 <= n <= steps[name]:
+                            fail(f"{where}: {name} has steps 1 to {steps[name]}")
                         if alpha is not None:
                             fail(f"{where}: a ramp step takes no alpha")
                         src = f"Source::Ramp {{ ramp: RampKind::{pascal(name)}, step: {n - 1} }}"
+                        self.sources[mode][role] = ("ramp", 1.0)
                     elif name in deps and step is None:
-                        deps[role].add(name)
+                        depend(role, [name])
                         src = f"Source::Role {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)} }}"
+                        self.sources[mode][role] = ("role", name, None if alpha is None else number(alpha, where))
                     else:
                         fail(f"{where}: {value!r} names nothing")
                 else:
@@ -353,10 +432,14 @@ class Gen:
                     if spec is None:
                         fail(f"{where}: a literal role needs a derive rule")
                     src = f"Source::Literal {{ srgb: {srgb8(channels)}, alpha: {real(alpha, where)}, rule: {rule(spec, where, role)} }}"
+                    self.sources[mode][role] = ("literal", alpha)
                 self.w(f"        {src},")
             self.w("    ],")
         self.w("];")
         self.w()
+        for role, mode, on in floors:
+            if on not in ("calm", "panels") and (a := self.alpha_of(on, mode)) != 1:
+                fail(f"colour.{role}.{mode}: its floor is measured on {on}, which is translucent in {mode} (alpha {a}); a floor is measured on an opaque colour")
 
         def resolve_order(listed):
             order, state = [], {}
@@ -365,7 +448,13 @@ class Gen:
                 if state.get(r) == "done":
                     return
                 if state.get(r) == "open":
-                    fail("colour: roles depend on each other in a cycle: " + " -> ".join(path + [r]))
+                    cycle = path[path.index(r):] + [r]
+                    edges = list(zip(cycle, cycle[1:]))
+                    for m in MODES:
+                        if all(b in mode_deps[m][a] for a, b in edges):
+                            fail(f"colour: roles depend on each other in a cycle in {m}: " + " -> ".join(cycle))
+                    each = "; ".join(f"{a} depends on {b} in {' and '.join(m for m in MODES if b in mode_deps[m][a])}" for a, b in edges)
+                    fail(f"colour: {each}. One resolve order serves both modes, so a role may not depend on another in one mode while that one depends on it in the other")
                 state[r] = "open"
                 for d in sorted(deps[r]):
                     if d == r:
@@ -395,6 +484,8 @@ class Gen:
             if len(counts) != 1:
                 fail(f"{name}: dark and light need the same number of colours")
             n = counts.pop()
+            if n < (1 if name == "series" else 2):
+                fail(f"{name}: a ramp needs at least two steps" if name != "series" else "series: give at least one colour")
             const = name.upper()
             self.w(f"pub(crate) const {const}: [[Srgb8; {n}]; 2] = [")
             for mode in MODES:
@@ -419,29 +510,43 @@ class Gen:
         self.w()
 
     def gate(self):
-        g = self.t["gate"]
-        roles = [self.role("ColourRole", r, "gate.textRoles") for r in g["textRoles"]]
-        marks = [self.role("ColourRole", r, "gate.markRoles") for r in g["markRoles"]]
-        self.w("pub(crate) struct GateLimits {")
-        self.w("    pub text: f64,")
-        self.w(f"    pub text_roles: [ColourRole; {len(roles)}],")
-        self.w("    pub marks: f64,")
-        self.w(f"    pub mark_roles: [ColourRole; {len(marks)}],")
-        self.w("    pub cvd_target: f64,")
-        self.w("    pub normal_floor: f64,")
-        self.w("    pub chroma_floor: f64,")
-        self.w("    pub lightness_band: [(f64, f64); 2],")
-        self.w("}")
+        g, glass = self.t["gate"], self.t["glass"]
+        gated = {"text": list(g["textRoles"]), "mark": list(g["markRoles"])}
+        for where, key, value in self.bindings():
+            kinds, gate = ROLE_KEYS.get(key_words(key)[-1], ((), None))
+            if gate and value in self.enums["ColourRole"] and value not in gated[gate]:
+                gated[gate].append(value)
+        roles = [self.role("ColourRole", r, "gate.textRoles") for r in gated["text"]]
+        marks = [self.role("ColourRole", r, "gate.markRoles") for r in gated["mark"]]
+        panel = glass["surfaces"].get(glass["gatedSurface"]) or fail(f"glass.gatedSurface: {glass['gatedSurface']!r} is not a glass surface")
+        backdrop = glass["backdrop"]
+        canvas = backdrop["canvas"]
+        self.role("ColourRole", canvas, "glass.backdrop.canvas")
+        for mode in MODES:
+            if (a := self.alpha_of(canvas, mode)) != 1:
+                fail(f"glass.backdrop.canvas: {canvas} is translucent in {mode} (alpha {a}); the backdrop canvas is opaque")
+        if glass["blend"] not in ("srgb", "linear"):
+            fail("glass.blend is srgb or linear")
+        if len(backdrop["lights"]) > MAX_LIGHTS:
+            fail(f"glass.backdrop.lights: {len(backdrop['lights'])} lights; the gate measures every on/off corner of the lights and takes at most {MAX_LIGHTS}")
+        lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in backdrop["lights"])
+        bands = ", ".join(f"({real(g['lightnessBand'][m][0], 'gate.lightnessBand', 'f64')}, {real(g['lightnessBand'][m][1], 'gate.lightnessBand', 'f64')})" for m in MODES)
+        self.w(f"pub(crate) const MAX_LIGHTS: usize = {MAX_LIGHTS};")
         self.w()
-        bands = ", ".join(f"({real(g['lightnessBand'][m][0], 'gate')}, {real(g['lightnessBand'][m][1], 'gate')})" for m in MODES)
-        self.w("pub(crate) const GATE: GateLimits = GateLimits {")
-        self.w(f"    text: {real(g['text'], 'gate.text')},")
-        self.w(f"    text_roles: [{', '.join(roles)}],")
-        self.w(f"    marks: {real(g['marks'], 'gate.marks')},")
-        self.w(f"    mark_roles: [{', '.join(marks)}],")
-        self.w(f"    cvd_target: {real(g['cvdTarget'], 'gate.cvdTarget')},")
-        self.w(f"    normal_floor: {real(g['normalFloor'], 'gate.normalFloor')},")
-        self.w(f"    chroma_floor: {real(g['chromaFloor'], 'gate.chromaFloor')},")
+        self.w("pub(crate) const GATE: GateDesign = GateDesign {")
+        self.w(f"    canvas: {self.role('ColourRole', backdrop['canvas'], 'glass.backdrop.canvas')},")
+        self.w(f"    lights: &[{lights}],")
+        self.w(f"    tint: {self.role('ColourRole', panel['tint'], 'glass.surfaces.tint')},")
+        self.w(f"    flat_tint: {self.role('ColourRole', panel['flatTint'], 'glass.surfaces.flatTint')},")
+        self.w(f"    blend: Blend::{pascal(glass['blend'])},")
+        self.w(f"    saturation: {real(glass['saturation'], 'glass.saturation')},")
+        self.w(f"    text: {real(g['text'], 'gate.text', 'f64')},")
+        self.w(f"    text_roles: &[{', '.join(roles)}],")
+        self.w(f"    marks: {real(g['marks'], 'gate.marks', 'f64')},")
+        self.w(f"    mark_roles: &[{', '.join(marks)}],")
+        self.w(f"    cvd_target: {real(g['cvdTarget'], 'gate.cvdTarget', 'f64')},")
+        self.w(f"    normal_floor: {real(g['normalFloor'], 'gate.normalFloor', 'f64')},")
+        self.w(f"    chroma_floor: {real(g['chromaFloor'], 'gate.chromaFloor', 'f64')},")
         self.w(f"    lightness_band: [{bands}],")
         self.w("};")
         self.w()
@@ -463,9 +568,9 @@ class Gen:
             if e["size"] < floor:
                 fail(f"{where}: {e['size']} is below the {floor} px floor")
             tracking = e["tracking"]
-            em = 0.0 if tracking == "0" else float(strip_suffix(tracking, "em", where))
+            em = 0 if tracking == "0" else decimal(strip_suffix(tracking, "em", where), where)
             tabular = "true" if e["tabular"] is True else "false"
-            self.w(f"            {n}: TypeStyle::new({size(e['size'], where)}, {size(e['line'], where)}, {whole(e['weight'], where)}, {real(em, where)}, {tabular}, scale),")
+            self.w(f"            {n}: TypeStyle::new({size(e['size'], where)}, {size(e['line'], where)}, {whole(e['weight'], where, 'u16')}, {real(em, where)}, {tabular}, scale),")
         self.w("        }")
         self.w("    }")
         self.w("}")
@@ -511,6 +616,8 @@ class Gen:
         f = self.t["focusRing"]
         width = self.role("StrokeRole", f["width"], "focusRing.width")
         radius = self.role("RadiusRole", f["rowRadius"], "focusRing.rowRadius")
+        self.w(f"pub(crate) const FOCUS_RING_WIDTH: StrokeRole = {width};")
+        self.w()
         self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
         self.w("pub struct FocusRing {")
         self.w("    pub width: f32,")
@@ -524,7 +631,7 @@ class Gen:
         self.w("impl FocusRing {")
         self.w("    pub(crate) fn at(scale: Scale, strokes: &Strokes, radii: &Radii) -> Self {")
         self.w("        Self {")
-        self.w(f"            width: strokes.get({width}),")
+        self.w("            width: strokes.get(FOCUS_RING_WIDTH),")
         self.w(f"            offset: scale.px({real(f['offset'], 'focusRing.offset')}),")
         self.w(f"            gap: scale.px({real(f['gap'], 'focusRing.gap')}),")
         self.w(f"            row_radius: radii.get({radius}),")
@@ -548,8 +655,8 @@ class Gen:
                 for p in parts:
                     m = SHADOW.fullmatch(p) or fail(f"{where}: {p!r} is not 'x y blur [spread] colour'")
                     channels, alpha = rgb(m[5], where)
-                    parsed.append((real(float(m[1]), where), real(float(m[2]), where), real(float(m[3]), where),
-                                   real(float(m[4] or 0), where), srgb8(channels), real(alpha, where)))
+                    parsed.append((real(m[1], where), real(m[2], where), size(m[3], where, zero=True),
+                                   real(m[4] or 0, where), srgb8(channels), real(alpha, where)))
                 layers[(e["role"], mode)] = parsed
         counts = {len(v) for v in layers.values()}
         if len(counts) != 1:
@@ -613,7 +720,6 @@ class Gen:
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in b["lights"])
         self.w(f"pub(crate) const BACKDROP_LIGHTS: [ColourRole; {len(b['lights'])}] = [{lights}];")
         self.w(f"pub(crate) const BACKDROP_BAKE_BLUR: BlurRole = {self.role('BlurRole', b['bakeBlur'], 'glass.backdrop.bakeBlur')};")
-        self.w(f"pub(crate) const GLASS_PANEL: GlassSurface = GlassSurface::{pascal(g['gatedSurface'])};")
         self.w()
 
     def motion(self):
@@ -633,7 +739,7 @@ class Gen:
             elif easing == "spring(critical)":
                 ez = "Easing::Spring"
             elif m := BEZIER.fullmatch(easing):
-                ez = "Easing::CubicBezier(CubicBezier { x1: %s, y1: %s, x2: %s, y2: %s })" % tuple(real(float(m[i]), where) for i in range(1, 5))
+                ez = "Easing::CubicBezier(CubicBezier { x1: %s, y1: %s, x2: %s, y2: %s })" % tuple(real(m[i], where) for i in range(1, 5))
             else:
                 fail(f"{where}: easing is none, spring(critical) or cubic-bezier(x1, y1, x2, y2)")
             self.w(f"    {n}: Motion {{ duration_ms: {whole(e['ms'], where)}, easing: {ez} }},")
@@ -674,7 +780,7 @@ class Gen:
         if misplaced := [w for w in words[:-1] if w in UNIT_WORDS]:
             fail(f"{where}: the unit word {misplaced[0]} must end the key")
         last = words[-1] if words else ""
-        if isinstance(value, (int, float)):
+        if is_number(value):
             if last == "Ms":
                 return "ms"
             if last == "Count":
@@ -683,7 +789,7 @@ class Gen:
                 return "unitless"
             return "px"
         if isinstance(value, list):
-            if not value or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+            if not value or not all(is_number(v) for v in value):
                 fail(f"{where}: a list holds numbers")
             return "list-unitless" if last in UNITLESS else "list-px"
         if isinstance(value, dict):
@@ -691,11 +797,12 @@ class Gen:
                 fail(f"{where}: an object is a per-density size with keys {', '.join(DENSITIES)}")
             return "density"
         if isinstance(value, str):
-            for enum in ("TypeRole", "ColourRole", "RadiusRole", "StrokeRole", "BlurRole", "MotionRole", "FollowerRole", "ElevationRole"):
-                if value in self.enums[enum]:
-                    return enum
-            if value in ("sequential", "diverging"):
-                return "RampKind"
+            if last in ROLE_KEYS:
+                kinds = ROLE_KEYS[last][0]
+                for enum in kinds:
+                    if enum == "RampKind" and value in ("sequential", "diverging") or value in self.enums.get(enum, {}):
+                        return enum
+                fail(f"{where}: {value!r} is not a {' or '.join(kinds)}; a key ending in {last} names an existing role")
             if value.startswith(ROLE_PREFIXES):
                 fail(f"{where}: {value!r} names no token role")
             return "keyword"
@@ -714,6 +821,8 @@ class Gen:
         if kind in ("ms", "count"):
             return whole(value, where)
         if kind == "unitless":
+            if key_words(key)[-1] == "Opacity" and not 0 <= decimal(value, where) <= 1:
+                fail(f"{where}: an opacity is from 0 to 1, not {value}")
             return real(value, where)
         if kind == "px":
             return size(value, where, zero)
@@ -808,8 +917,8 @@ def split_top(text):
 
 
 def render(root=ROOT):
-    tokens = json.loads((root / TOKENS).read_text(encoding="utf-8"))
-    styles = json.loads((root / STYLES).read_text(encoding="utf-8"))
+    tokens = json.loads((root / TOKENS).read_text(encoding="utf-8"), parse_float=Decimal)
+    styles = json.loads((root / STYLES).read_text(encoding="utf-8"), parse_float=Decimal)
     return Gen(tokens, styles).generate()
 
 
