@@ -71,7 +71,6 @@ fn two_layouts() -> Pages {
     pages.step(PagesEvent::Show(PageId("overview".into())));
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Remove(pages.placements()[0].id));
-    pages.step(PagesEvent::Done);
     pages
 }
 
@@ -113,8 +112,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         23 => PagesEvent::Remove(id),
         24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second", "Air", " "][pick as usize % 7].into()),
         25 | 26 => PagesEvent::Save(if pick % 2 == 0 { SaveAs::Update } else { SaveAs::New }),
-        28..=30 => PagesEvent::Written,
-        31 => PagesEvent::CommitAll,
+        28..=31 => PagesEvent::CommitAll,
         _ => PagesEvent::Change(
             id,
             match pick % 7 {
@@ -177,9 +175,7 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     pages.step(PagesEvent::Name("Wide".into()));
     let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
     assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc.shown().layouts.len() == 2));
-    assert_eq!(pages.kind(), "saving");
-    pages.step(PagesEvent::Written);
-    assert_eq!(pages.kind(), "viewing");
+    assert_eq!(pages.kind(), "viewing", "a save commits at once");
     let page = pages.document().shown();
     assert_eq!((page.layouts.len(), page.layout().name.as_str()), (2, "Wide"));
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::none());
@@ -278,22 +274,17 @@ fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
 
 
 #[test]
-fn a_requested_layout_save_keeps_the_draft_on_screen_until_its_write_lands() {
+fn a_save_commits_the_draft_into_the_document_at_once() {
     let mut pages = pages();
     let overview = pages.shown().clone();
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Remove(pages.placements()[0].id));
     let draft = pages.placements().to_vec();
     pages.step(PagesEvent::Done);
-    pages.step(PagesEvent::Save(SaveAs::Update));
-    assert_eq!(pages.kind(), "saving");
-    assert_eq!(pages.placements(), draft, "the draft stays on screen");
-    assert!(pages.dirty(&overview), "the saved layout is unchanged until a write lands");
-    assert_eq!(crate::pages::NOT_SAVED, "Couldn’t save this layout. Your changes are still here.");
-    assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]), "asking again asks for the same document");
-    pages.step(PagesEvent::Written);
+    assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]));
     assert_eq!((pages.kind(), pages.dirty(&overview)), ("viewing", false));
     assert_eq!(pages.document().shown().layout().placements, draft);
+    assert_eq!(pages.step(PagesEvent::Discard), Outcome::Ignored(Ignored::NotNow), "there is no draft left to discard");
 }
 
 #[test]

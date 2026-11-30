@@ -28,7 +28,8 @@ pub struct Snapshot {
     pub pages: Vec<PageEntry>,
     pub maps: Vec<MapState>,
     pub notices: Vec<Notice>,
-    pub unsaved: Unsaved,
+    pub settings: SettingsView,
+    pub unsaved: Vec<crate::leaving::Item>,
     pub writes: Writes,
     pub export: Export,
     pub update: Update,
@@ -37,6 +38,13 @@ pub struct Snapshot {
     pub files: &'static str,
     pub input: Input,
     pub awaiting: Vec<Awaited>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SettingsView {
+    pub folders: crate::settings::Folders,
+    pub appearance: crate::settings::Appearance,
+    pub map: crate::settings::MapSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -139,14 +147,6 @@ pub struct MapState {
     pub branch: Option<u64>,
     pub camera: CameraMode,
     pub why: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Unsaved {
-    pub pages: Vec<PageId>,
-    pub theme: Option<String>,
-    pub writes: &'static str,
-    pub exporting: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -308,7 +308,7 @@ impl App {
         let page = Page {
             id: pages.shown().clone(),
             label: current.map(|page| page.label.clone()).unwrap_or_default(),
-            state: self.page_state(),
+            state: pages.kind(),
             layout: current.and_then(|page| page.layouts.iter().find(|layout| layout.id == page.current)).map(|layout| layout.name.clone()).unwrap_or_default(),
             unsaved: unsaved_pages.contains(pages.shown()),
             columns: arrangement.columns,
@@ -331,17 +331,7 @@ impl App {
                 },
             })
             .collect();
-        let held = self.unsaved();
-        let unsaved = Unsaved {
-            pages: unsaved_pages,
-            theme: held.theme,
-            writes: match held.writes {
-                crate::document::WriteStatus::Saved => "saved",
-                crate::document::WriteStatus::Saving => "saving",
-                crate::document::WriteStatus::Failed => "failed",
-            },
-            exporting: held.exporting,
-        };
+        let unsaved = self.unsaved().items.into_iter().collect();
         let export = match self.export().state() {
             Exporting::Idle => Export { state: self.export().kind(), recording: None, why: None },
             Exporting::Failed { job, why, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: Some(why.clone()) },
@@ -382,6 +372,7 @@ impl App {
             pages: page_list,
             maps,
             notices: self.notices().shown().to_vec(),
+            settings: SettingsView { folders: self.settings().value().folders.clone(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map },
             unsaved,
             writes: Writes { settings: write(self.settings()), layouts: write(self.layouts()), notes: write(self.notes()) },
             export,
