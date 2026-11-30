@@ -977,3 +977,21 @@ fn reached_tick_tracks_fill() {
     assert!(row.spoken.spoken.contains("Half at 50, reached"), "{}", row.spoken.spoken);
     assert!((tick_at - fill_end).abs() * track.width() <= 1.0, "a reached tick halfway is at {tick_at}, the fill ends at {fill_end}");
 }
+
+#[test]
+fn bound_tween_keeps_uncertain_remainder() {
+    let kit = Kit::new();
+    let (now, next) = (one(at_least(100), known(100)), one(at_least(20), known(100)));
+    let d = draw_with(&kit, &kit.cx(), &now, Some(&next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let row = &placed(&d.layout, "r").row;
+    let half = |r: scene_marks::Tween<Rect>| Rect::new(f32::midpoint(r.from.x0, r.to.x0), r.from.y0, f32::midpoint(r.from.x1, r.to.x1), r.from.y1);
+    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(half(*rect)) } else { None }).unwrap();
+    let track = row.marks.iter().find_map(|m| if let crate::row::Mark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    if fill.x1 < track.x1 - 0.5 {
+        let covered = row.marks.iter().any(|m| matches!(m, crate::row::Mark::Hatch { rect, .. } if half(*rect).x0 <= fill.x1 + 0.5 && half(*rect).x1 >= track.x1 - 0.5));
+        assert!(covered, "halfway the fill ends at {} of a track ending at {}, and the unknown rest is not marked", fill.x1, track.x1);
+        assert_ne!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact), "a track that is not full is not exact for a lower bound");
+    } else {
+        assert_eq!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact), "a full track is all the picture claims");
+    }
+}
