@@ -1638,12 +1638,17 @@ fn ensure_assets_retries_upload_after_missing_deferred_texture_is_restored() {
         (fixture.root_dir.join("mod").as_path(), &[][..]),
     ])
     .unwrap();
-    use std::os::windows::fs::OpenOptionsExt;
-    let locked = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(&locked_path)
-        .unwrap();
+    #[cfg(windows)]
+    let locked = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(&locked_path).unwrap()
+    };
+    #[cfg(unix)]
+    let locked = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked_path, fs::Permissions::from_mode(0o000)).unwrap();
+        locked_path.clone()
+    };
     let partial = Assets {
         textures: std::collections::BTreeSet::from([
             b"gfx/ui/a_extra2.tga".to_vec(),
@@ -1653,6 +1658,11 @@ fn ensure_assets_retries_upload_after_missing_deferred_texture_is_restored() {
     };
     assert!(window.ensure_assets(&gpu, &layers, &partial).is_err());
     assert_eq!(window.textures.page_count(), initial_pages + 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    }
     drop(locked);
     let only_extra2 = Assets {
         textures: std::collections::BTreeSet::from([b"gfx/ui/a_extra2.tga".to_vec()]),
