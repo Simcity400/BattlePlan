@@ -668,3 +668,19 @@ fn an_export_identifies_its_branch() {
     let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
 }
+
+#[test]
+fn a_refused_clock_open_cannot_split_the_shown_branch() {
+    let mut app = start();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let mut held = recording(&path(0), 2);
+    held.branches[1].extent = playback_clock::Extent { first: 30, last: 9 };
+    held.branches[1].main = false;
+    held.branches[0].main = true;
+    let broken = held.branches[1].clone();
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: held })).applied());
+    assert!(matches!(app.campaigns().slot(role).map(crate::session::Slot::state), Some(Campaign::Failed { why, .. }) if *why == crate::session::inverted(&broken)), "a branch that ends before it starts is refused by name where the recording enters");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(1))), Outcome::Ignored(Ignored::NotNow), "no machine holds it, so there is nothing to choose");
+    assert_eq!((app.playback().kind(), app.campaigns().shown().is_none()), ("closed", true));
+    assert!(app.map(crate::map::MapSurface::Page).is_none_or(|map| map.closed()));
+}
