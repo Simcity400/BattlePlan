@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bake::{Content, Ended, Plan};
+use bake::{Ended, Plan};
 use dashboard_base::datasets::{Context, Evaluate, open};
 use dataset::{Instance, State};
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use widget_core::TextValue;
 #[global_allocator]
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
-const USAGE: &str = "battleplan-bake-check RECORDING --cache DIR [--game DIR --user DIR --content-cache DIR] (exact [--samples N] [--seed N] | interrupt --reference OTHER-CACHE [--workers N] [--seed N])";
+const USAGE: &str = "battleplan-bake-check RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] (exact [--samples N] [--seed N] | interrupt --reference OTHER-CACHE [--workers N] [--seed N])";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -46,12 +46,14 @@ fn shown(cell: Option<&Cell>) -> String {
     cell.map_or_else(|| "absent".to_owned(), |c| format!("{c:?}"))
 }
 
+const UNDECLARED: [&str; 2] = [dataset::TAG.key, dataset::COMPOSITION.key];
+
 fn differences(hour: i32, old: &State, new: &State) -> Vec<Value> {
     let mut out = Vec::new();
     if old.missing != new.missing {
         out.push(json!({ "hour": hour, "row": null, "column": "missing", "old": old.missing.as_deref(), "new": new.missing.as_deref() }));
     }
-    let filled: Vec<bool> = (0..old.table.columns().len()).map(|column| old.table.rows().iter().any(|row| row.cells.get(column).is_some_and(|cell| *cell != Cell::Empty))).collect();
+    let declared: Vec<bool> = old.table.columns().iter().map(|column| !UNDECLARED.contains(&&*column.key)).collect();
     let mut seen = vec![false; new.table.len()];
     for row in old.table.rows() {
         let Some(at) = matched(&new.table, &row.key) else {
@@ -59,7 +61,7 @@ fn differences(hour: i32, old: &State, new: &State) -> Vec<Value> {
             continue;
         };
         seen[at] = true;
-        for ((column, cell), _) in old.table.columns().iter().zip(&row.cells).zip(&filled).filter(|(_, filled)| **filled) {
+        for ((column, cell), _) in old.table.columns().iter().zip(&row.cells).zip(&declared).filter(|(_, declared)| **declared) {
             let theirs = new.table.column(&column.key).map(|c| new.table.cell(at, c));
             if theirs != Some(cell) {
                 out.push(json!({ "hour": hour, "row": row.key.as_str(), "column": &*column.key, "old": shown(Some(cell)), "new": shown(theirs) }));
@@ -165,12 +167,8 @@ fn run() -> io::Result<()> {
     let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     platform::refuse_overwriting(&recording, &cache_dir)?;
-    let content = match (value(&args, "--game"), value(&args, "--user"), value(&args, "--content-cache")) {
-        (Some(game), Some(user), Some(cache)) => Some(Content { game: game.into(), user: user.into(), cache: cache.into() }),
-        (None, None, None) => None,
-        _ => return Err(io::Error::other("--game, --user and --content-cache go together")),
-    };
-    let opened = bake::open(&recording, content.as_ref(), None)?;
+    let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
+    let opened = bake::open_with(&recording, &inputs)?;
     let cache = timeline::Cache::new(&cache_dir, u64::MAX)?;
     let out = if args.iter().any(|a| a == "exact") {
         exact(&opened, &cache, &args)?
@@ -196,9 +194,12 @@ mod tests {
     }
 
     #[test]
-    fn a_column_the_old_product_leaves_empty_is_not_compared() {
+    fn only_the_columns_the_old_adapter_does_not_produce_are_skipped() {
         let tag = Cell::Text(TextValue::Known(Text::new("AAA").unwrap()));
         assert_eq!(super::differences(0, &state("AAA", 5, Cell::Empty), &state("AAA#7", 5, tag.clone())), Vec::<serde_json::Value>::new(), "a sole holder's tag the old rows hold empty is not a difference");
-        assert_eq!(super::differences(0, &state("AAA", 5, Cell::Empty), &state("AAA#7", 6, tag)).len(), 1, "a column both sides fill is still compared");
+        assert_eq!(super::differences(0, &state("AAA", 5, Cell::Empty), &state("AAA#7", 6, tag.clone())).len(), 1, "a column both sides fill is still compared");
+        let mut old = state("AAA", 5, Cell::Empty);
+        old.table.set(0, 0, Cell::Empty);
+        assert_eq!(super::differences(0, &old, &state("AAA#7", 5, tag)).len(), 1, "a declared column every old row leaves empty is still compared");
     }
 }
