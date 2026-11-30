@@ -1148,3 +1148,272 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
 }
 
+
+fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
+    let union = |a: Rect, b: Rect| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
+    match mark {
+        crate::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => vec![Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)],
+        crate::Mark::Hatch { rect, .. } | crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } => vec![*rect],
+        crate::Mark::Line { from, to, .. } => vec![Rect::new(from.x.min(to.x), from.y.min(to.y), from.x.max(to.x), from.y.max(to.y))],
+        crate::Mark::Wedge { area, .. } => vec![Rect::new(area.x0, area.top0.min(area.top1).min(area.bottom), area.x1, area.top0.max(area.top1).max(area.bottom))],
+        crate::Mark::Meter(row) => row
+            .marks
+            .iter()
+            .filter_map(|m| match m {
+                widget_meter::row::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some(Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)),
+                widget_meter::row::Mark::Track { rect, .. } | widget_meter::row::Mark::Art { rect, .. } => Some(*rect),
+                widget_meter::row::Mark::Fill { rect, .. } | widget_meter::row::Mark::Hatch { rect, .. } => Some(union(rect.from, rect.to)),
+                widget_meter::row::Mark::Line { ends, .. } => {
+                    let (a, b) = (ends.from, ends.to);
+                    Some(Rect::new(a.0.x.min(a.1.x).min(b.0.x).min(b.1.x), a.0.y.min(a.1.y).min(b.0.y).min(b.1.y), a.0.x.max(a.1.x).max(b.0.x).max(b.1.x), a.0.y.max(a.1.y).max(b.0.y).max(b.1.y)))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn outside_target(l: &CardLayout) -> Vec<String> {
+    let inside = |r: &Rect, hit: &Rect| r.x0 >= hit.x0 - 0.5 && r.x1 <= hit.x1 + 0.5 && r.y0 >= hit.y0 - 0.5 && r.y1 <= hit.y1 + 0.5;
+    let mut out = Vec::new();
+    for h in &l.head.heroes {
+        for (n, m) in h.drawn.marks.iter().enumerate() {
+            for r in mark_bounds(m).iter().filter(|r| !inside(r, &h.rect)) {
+                out.push(format!("hero {} mark {n} at {r:?} outside {:?}", h.key, h.rect));
+            }
+        }
+    }
+    for p in l.visible.iter().filter(|p| p.kind != RowKind::Section) {
+        let band = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
+        for (n, m) in p.marks.iter().enumerate() {
+            for r in mark_bounds(m).iter().filter(|r| !inside(r, &band)) {
+                out.push(format!("row {:?} mark {n} at {r:?} outside {band:?}", p.key));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn wrapped_hero_paints_in_its_hit_rect() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    b.hero("a", "Divisions", Format::Integer, known(412));
+    b.hero("b", "Factories", Format::Integer, known(96));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 180.0, 300.0);
+    let (a, bh) = (hero_of(&d.layout, "a"), hero_of(&d.layout, "b"));
+    assert!(bh.rect.y0 >= a.rect.y1, "at 180 wide the second hero wraps: {:?} {:?}", a.rect, bh.rect);
+    assert_eq!(outside_target(&d.layout), Vec::<String>::new());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(160))]
+
+    #[test]
+    fn every_mark_of_a_target_lies_inside_its_hit_rect(m in arb_model(), w in 120.0f32..1600.0) {
+        let kit = Kit::new();
+        let d = draw(&kit, &m, w, 4000.0);
+        let outside = outside_target(&d.layout);
+        prop_assert!(outside.is_empty(), "{}", outside.join("\n"));
+    }
+}
+
+#[test]
+fn percentage_loss_prints_signed_change() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    b.hero("stab", "Stability", Format::WholePercent, known(25)).change(known(50));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let h = hero_of(&d.layout, "stab");
+    let drawn: Vec<String> = h.drawn.marks.iter().filter_map(|mk| if let crate::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
+    assert!(drawn.iter().any(|t| t == "\u{2212}25%"), "a fall from 50% to 25% is drawn as \u{2212}25%: {drawn:?}");
+    assert!(h.drawn.spoken.spoken.contains("\u{2212}25%"), "{}", h.drawn.spoken.spoken);
+    let mut up = CardBuilder::new(HOUR, "Level", percent());
+    up.hero("stab", "Stability", Format::WholePercent, known(50)).change(known(25));
+    let m = up.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Hero(Arc::from("stab"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Exact("+25%".into())), "a rise is signed too: {:?}", tip.rows);
+}
+
+#[test]
+fn next_meter_schema_invalidates_tween() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let card = || {
+        let mut b = CardBuilder::new(HOUR, "Progress", Format::Integer);
+        b.meter("m", None, Who::named("Rail"), known(20), known(100));
+        b.build().unwrap().into_model()
+    };
+    let (now, next) = (card(), card());
+    let mut swapped = card();
+    let mut columns = swapped.meters.rows.columns().to_vec();
+    let (vi, mi) = (swapped.meters.rows.column(widget_meter::col::VALUE).unwrap(), swapped.meters.rows.column(widget_meter::col::MAX).unwrap());
+    let (vk, mk) = (columns[vi].key.clone(), columns[mi].key.clone());
+    columns[vi].key = mk;
+    columns[mi].key = vk;
+    let mut t = Table::new(columns);
+    for r in swapped.meters.rows.rows() {
+        t.push(r.key.clone(), r.cells.clone()).unwrap();
+    }
+    swapped.meters.rows = t;
+    let swapped = v(swapped);
+    let body = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let state = CardState::default();
+    let first = Card::layout(&now, Some(&next), &state, body, &cx);
+    let kept = Card::relayout(&now, Some(&swapped), &state, body, &cx, widget_core::Previous { model: &now, next: Some(&next), state: &state, body, layout: first });
+    let fresh = Card::layout(&now, Some(&swapped), &state, body, &cx);
+    let fill = |l: &CardLayout| {
+        placed(l, "m").marks.iter().find_map(|mk| match mk {
+            crate::Mark::Meter(row) => row.marks.iter().find_map(|m| if let widget_meter::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }),
+            _ => None,
+        })
+    };
+    assert!(fill(&fresh).is_some_and(|f| f.to.x1 > f.from.x1), "a fresh panel tweens toward the swapped next reading: {:?}", fill(&fresh));
+    assert_eq!(fill(&kept), fill(&fresh), "the kept row tweens as a fresh one does");
+}
+
+#[test]
+fn list_tooltip_preserves_item_bound() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    let bound = TextValue::Partial { text: Text::new("12 divisions").unwrap(), reason: reason("Western front unread"), bound: Bound::AtLeast };
+    b.list("l", Some(text("Committed")), vec![bound], text("None committed"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let said = &placed(&d.layout, "l").spoken.spoken;
+    assert!(said.contains("Western front unread"), "{said}");
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::AtLeast { exact, reason } if exact == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the bound and its reason: {:?}", tip.rows);
+}
+
+fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (widget_meter::MeterModel, widget_meter::MeterLayout) {
+    let mut b = widget_meter::MeterBuilder::new(HOUR, "Progress", Format::Integer);
+    let r = b.meter("m", row.who(), row.value.clone(), row.max.clone());
+    let _ = row.extras(r);
+    let m = b.build().unwrap().into_model();
+    let _ = kit;
+    let l = widget_meter::Meters::layout(&m, None, &widget_meter::MeterState::default(), Rect::new(0.0, 0.0, w, 300.0), cx);
+    (m, l)
+}
+
+fn card_meter(cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (CardModel, CardLayout) {
+    let mut b = CardBuilder::new(HOUR, "Progress", Format::Integer);
+    let r = b.meter("m", None, row.who(), row.value.clone(), row.max.clone());
+    let _ = row.extras(r);
+    let m = b.build().unwrap().into_model();
+    let l = Card::layout(&m, None, &CardState::default(), Rect::new(0.0, 0.0, w, 300.0), cx);
+    (m, l)
+}
+
+#[derive(Clone, Debug)]
+struct MeterRowGen {
+    name: TextValue,
+    art: Option<&'static str>,
+    value: Value,
+    max: Value,
+    ticks: Vec<Value>,
+    note: Option<TextValue>,
+    sub: Option<TextValue>,
+}
+
+impl MeterRowGen {
+    fn who(&self) -> Who {
+        let w = Who::new(self.name.clone());
+        match self.art {
+            Some(tag) => w.art(flag(tag)),
+            None => w,
+        }
+    }
+
+    fn extras<'a>(&self, mut r: widget_meter::MeterMut<'a>) -> widget_meter::MeterMut<'a> {
+        for t in &self.ticks {
+            r = r.threshold(t.clone(), Some(text("Mark")));
+        }
+        if let Some(n) = &self.note {
+            r = r.note(n.clone());
+        }
+        if let Some(s) = &self.sub {
+            r = r.sub(s.clone());
+        }
+        r
+    }
+}
+
+const CARD_DRAWS_ITSELF: &[&str] = &["sub"];
+
+fn seam(cx: &Ctx<'_>, kit: &Kit, row: &MeterRowGen, w: f32) -> Result<(), String> {
+    let (mm, ml) = standalone_meter(kit, cx, row, w);
+    let (cm, cl) = card_meter(cx, row, w);
+    let mp = ml.placed(&RowKey::from("m")).ok_or("the standalone row is placed")?;
+    let cp = cl.placed(&RowKey::from("m")).ok_or("the card row is placed")?;
+    if mp.row.spoken.printed != cp.spoken.printed {
+        return Err(format!("printed {:?} against {:?}", mp.row.spoken.printed, cp.spoken.printed));
+    }
+    if mp.row.spoken.spoken != cp.spoken.spoken {
+        return Err(format!("spoken {:?} against {:?}", mp.row.spoken.spoken, cp.spoken.spoken));
+    }
+    let mt = widget_meter::tooltip(&mm, &ml, &widget_meter::MeterTarget::Row(RowKey::from("m"))).ok_or("a standalone tooltip")?;
+    let ct = crate::tooltip(&cm, &cl, &CardTarget::Row(RowKey::from("m"))).ok_or("a card tooltip")?;
+    if mt.rows != ct.rows {
+        return Err(format!("tooltip {:?} against {:?}", mt.rows, ct.rows));
+    }
+    let keep = |d: &widget_core::Drawn| &*d.subject == "m" && !CARD_DRAWS_ITSELF.contains(&d.fact.as_str());
+    let mut a: Vec<(String, Shown)> = widget_meter::Meters::drawn(&mm, &ml).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
+    let mut b: Vec<(String, Shown)> = Card::drawn(&cm, &cl).into_iter().filter(keep).map(|d| (d.fact, d.shown)).collect();
+    a.sort();
+    b.sort();
+    if a != b {
+        return Err(format!("reading {a:?} against {b:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn embedded_meter_preserves_missing_art() {
+    let kit = Kit::new();
+    let cx = kit.cx().with_art(&NoSprites);
+    let row = MeterRowGen { name: text("Arvenia"), art: Some("ARV"), value: known(40), max: known(100), ticks: Vec::new(), note: None, sub: None };
+    let (cm, cl) = card_meter(&cx, &row, 640.0);
+    let cp = placed(&cl, "m");
+    assert_eq!(shown_as(&cm, &cl, "m", "art"), Some(Shown::Missing), "the card reports the missing flag");
+    assert!(cp.spoken.spoken.contains("ARV picture not available"), "{}", cp.spoken.spoken);
+    assert!(cp.marks.iter().any(|mk| matches!(mk, crate::Mark::Meter(r) if r.marks.iter().any(|m| matches!(m, widget_meter::row::Mark::Art { .. })))), "the card draws the named placeholder");
+    assert_eq!(seam(&cx, &kit, &row, 640.0), Ok(()));
+}
+
+fn arb_meter_row() -> impl Strategy<Value = MeterRowGen> {
+    let max = prop_oneof![6 => (1i64..300).prop_map(known), 1 => Just(unread()), 1 => Just(Value::Zero), 1 => (1i64..300).prop_map(partial), 1 => (1i64..300).prop_map(at_least)];
+    (arb_text(), prop::option::of(prop_oneof![Just("ARV"), Just("BEL")]), arb_value(), max, prop::collection::vec(arb_value(), 0..3), prop::option::of(arb_text()), prop::option::of(arb_text()))
+        .prop_map(|(name, art, value, max, ticks, note, sub)| MeterRowGen { name, art, value, max, ticks, note, sub })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn an_embedded_meter_row_says_what_the_standalone_row_says(row in arb_meter_row(), w in 400.0f32..1000.0, sprites in any::<bool>()) {
+        let kit = Kit::new();
+        let cx = if sprites { kit.cx().with_art(&AllSprites) } else { kit.cx().with_art(&NoSprites) };
+        let seamed = seam(&cx, &kit, &row, w);
+        prop_assert!(seamed.is_ok(), "{}", seamed.unwrap_err());
+    }
+}
+
+#[test]
+fn date_delta_uses_incoming_hour() {
+    let at = |hour: i32| {
+        let mut b = CardBuilder::new(hour, "Progress", percent());
+        b.item("done", text("Fall Gelb")).date(hour);
+        b.build()
+    };
+    let (now, then) = (at(HOUR).unwrap(), at(HOUR + 1).expect("a fresh card dated at its own hour validates"));
+    let d = now.diff(&then);
+    assert_eq!(d.hour, Some(HOUR + 1));
+    let mut held = now.clone();
+    assert_eq!(held.apply(&d), Ok(()), "one delta that moves the hour and the date together is admitted");
+    assert_eq!(*held, *then);
+}
