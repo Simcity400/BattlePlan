@@ -153,7 +153,7 @@ struct Hosted {
     refused: Option<String>,
     opening: Option<u64>,
     reader: Option<u64>,
-    epochs: Option<(u64, u64, Option<u64>)>,
+    generations: Vec<(u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -779,6 +779,7 @@ pub struct Viewer {
     animation_seek: bool,
     playhead_map: Option<viewer_playback::side::SideThread>,
     playhead_refused: Option<String>,
+    playhead_for: Option<replay_data::BranchId>,
     playhead_opened: bool,
     seek_owed: bool,
     overlay_hour: Option<replay_data::Hour>,
@@ -1352,6 +1353,7 @@ impl Viewer {
             observing: Default::default(),
             playhead_opening: None,
             playhead_refused: None,
+            playhead_for: None,
             presented: MapPresented::default(),
             last_view: None,
             uploaded: Uploaded::default(),
@@ -1698,10 +1700,12 @@ impl Viewer {
         self.frame_head.forget();
         if let Some(hosted) = &mut self.hosted {
             hosted.reader = None;
+            hosted.generations.clear();
         }
         self.playhead_opening = None;
         self.playhead_refused = None;
         self.playhead_opened = false;
+        self.playhead_for = None;
     }
 
     fn drop_later(&self, side: viewer_playback::side::SideThread) {
@@ -1716,7 +1720,6 @@ impl Viewer {
             side.entry().follow_rate();
         }
         if self.playing
-            && self.hosted.is_none()
             && let Some(head) = &mut self.playhead
         {
             self.playing = tick_clock(head, self.speed, seconds, last);
@@ -1783,6 +1786,9 @@ impl Viewer {
             Some(extent) => playback_clock::outside(sample.branch, extent, sample.position).map(|refused| refused.0).or_else(|| {
                 (!sample.hours_per_second.is_finite() || (sample.playing && sample.hours_per_second <= 0.0))
                     .then(|| format!("Speed {} hours a second cannot be followed", sample.hours_per_second))
+            }).or_else(|| {
+                (sample.playing && sample.position >= f64::from(extent.last))
+                    .then(|| format!("Position {} is the end of branch {} ({}..{}) and cannot play", sample.position, sample.branch, extent.first, extent.last))
             }),
         };
         let hosted = self.hosted.get_or_insert_with(Hosted::default);
@@ -1797,7 +1803,7 @@ impl Viewer {
                 self.playing = head.playing;
                 self.speed = head.hours_per_second;
             }
-            None => self.playing = false,
+            None => (self.playhead, self.playing) = (None, false),
         }
         self.follow_branch();
         self.give_reader();
@@ -1833,7 +1839,7 @@ impl Viewer {
         let sought = hosted.reader != Some(sample.generation);
         let epoch = side.entry().follow(sample.position, sample.playing, sample.hours_per_second, Instant::now(), sought);
         if sought {
-            hosted.epochs = Some((epoch, sample.generation, hosted.reader));
+            hosted.generations.push((epoch, sample.generation));
             hosted.reader = Some(sample.generation);
             self.animation_seek = true;
             self.frame_head.forget();
@@ -1842,11 +1848,16 @@ impl Viewer {
         }
     }
 
-    fn picture_stamp(&self) -> Option<Stamp> {
-        let (branch, hour) = self.layers_on_screen()?;
-        let epoch = self.playhead_map.as_ref()?.on_screen()?.epoch;
-        let generation = self.hosted.as_ref().and_then(|hosted| hosted.epochs).and_then(|(first, generation, before)| if epoch >= first { Some(generation) } else { before });
-        Some(Stamp { branch, hour, generation })
+    fn stamp_picture(&mut self) {
+        let stamp = self.layers_on_screen().zip(self.playhead_map.as_ref().and_then(|side| side.on_screen())).map(|((branch, hour), on)| (branch, hour, on.drawn_epoch));
+        self.scene_target.stamp = stamp.map(|(branch, hour, epoch)| {
+            let generation = self.hosted.as_mut().and_then(|hosted| {
+                let made = hosted.generations.iter().rposition(|&(first, _)| first <= epoch)?;
+                hosted.generations.drain(..made);
+                hosted.generations.first().map(|&(_, generation)| generation)
+            });
+            Stamp { branch, hour, generation }
+        });
     }
 
     fn place_picture(&mut self) {
@@ -1913,7 +1924,7 @@ impl Viewer {
         if let Some(hosted) = &mut self.hosted {
             let epoch = self.playhead_map.as_ref().map(|side| side.entry().playhead().epoch());
             hosted.reader = hosted.opening.filter(|_| self.private_playhead);
-            hosted.epochs = hosted.reader.zip(epoch).map(|(generation, epoch)| (epoch, generation, None));
+            hosted.generations = hosted.reader.zip(epoch).map(|(generation, epoch)| (epoch, generation)).into_iter().collect();
             self.give_reader();
         } else if let Some(clock) = self.playhead {
             self.give_anchor(clock.hour, self.playing, self.speed);
@@ -2543,6 +2554,8 @@ impl Viewer {
         };
         if self.playhead_map.as_ref().and_then(|side| side.branch()).is_some_and(|branch| branch != clock.branch) {
             self.close_playhead();
+        } else if self.playhead_map.is_none() && self.playhead_for != Some(clock.branch) && (self.playhead_opened || self.playhead_refused.is_some()) {
+            (self.playhead_opening, self.playhead_refused, self.playhead_opened, self.playhead_for) = (None, None, false, None);
         }
     }
 
@@ -4054,12 +4067,7 @@ impl Viewer {
         Option<viewer_combat::Asking>,
     ) {
         let drawing = self.last_view.is_some() && self.picture_ready();
-        let at = head_wanted(
-            self.capture.as_ref().map(|capture| capture.paced),
-            self.playhead.map(|head| head.hour),
-            self.options.window_dump,
-            drawing,
-        );
+        let at = self.wanted_head(drawing);
         let view = self.layer_view();
         let shown_mode = match at {
             crate::playhead_host::Head::Stepped(_) => self.map_mode.clone(),
@@ -4094,6 +4102,11 @@ impl Viewer {
         let combat_ask = self.combat.asking(&document.combat, &document.playback.roster_sampler(), &self.perspective, self.counter_view.settings.nato);
         self.overlay_asked = overlay_ask.as_ref().map(|ask| ask.shown(&document.content.counters.defines));
         (view, at, overlay_ask, combat_ask)
+    }
+
+    fn wanted_head(&self, drawing: bool) -> crate::playhead_host::Head {
+        let sample = self.head_sample().map(|sample| (sample.hour(), sample.playing));
+        head_wanted(self.capture.as_ref().map(|capture| capture.paced), self.playhead.map(|head| head.hour), self.options.window_dump, drawing, sample)
     }
 
     fn ask_live(&mut self, document: &Document) {
@@ -4148,7 +4161,11 @@ impl Viewer {
                 |clock| (clock.now, clock.seconds),
             );
             self.last_step = now;
-            if let Some(head) = self.playhead
+            if self.hosted.is_some() {
+                if let Some(side) = &self.playhead_map {
+                    side.entry().follow_rate();
+                }
+            } else if let Some(head) = self.playhead
                 && let Some((_, last)) = document.playback.range(head.branch)
             {
                 self.tick_playhead(elapsed, last);
@@ -4163,6 +4180,7 @@ impl Viewer {
             && let Some(clock) = self.playhead
         {
             self.playhead_opened = true;
+            self.playhead_for = Some(clock.branch);
             let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, fraction: clock.fraction, playing: self.playing, speed: self.speed };
             if let Some(hosted) = &mut self.hosted {
                 hosted.opening = hosted.followed.map(|sample| sample.generation);
@@ -4194,6 +4212,7 @@ impl Viewer {
                     self.playhead_refused = None;
                     self.side_opened(side);
                 }
+                Err(_) if self.playhead.is_some_and(|clock| Some(clock.branch) != self.playhead_for) => self.playhead_opened = false,
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
             }
         }
@@ -4205,12 +4224,7 @@ impl Viewer {
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();
-            let at = head_wanted(
-                self.capture.as_ref().map(|capture| capture.paced),
-                self.playhead.map(|head| head.hour),
-                self.options.window_dump,
-                drawing,
-            );
+            let at = self.wanted_head(drawing);
             let stepped = matches!(at, crate::playhead_host::Head::Stepped(_)).then(|| self.side_ask(document));
             let wanted = builds_warnings(self.diagnostics, self.capture.as_ref());
             let saved = self.saves_a_frame();
@@ -6649,7 +6663,7 @@ impl Viewer {
             self.scene_target.generation = scene.generation();
         }
         render_cpu.finish();
-        self.scene_target.stamp = self.picture_stamp();
+        self.stamp_picture();
         laps.lap("render");
         if profiling() {
             if let Some(cpu) = laps.frame_cpu.take() {
@@ -7703,13 +7717,13 @@ fn live_of(map: &Option<viewer_playback::side::SideThread>) -> Option<&viewer_pl
     map.as_ref().filter(|side| side.failure().is_none())
 }
 
-fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_dump: bool, drawing: bool) -> crate::playhead_host::Head {
+fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_dump: bool, drawing: bool, sample: Option<(replay_data::Hour, bool)>) -> crate::playhead_host::Head {
     use crate::playhead_host::Head;
     match (capture, hour) {
         (Some(paced), Some(hour)) if paced || !drawing => Head::Paced(hour),
         (Some(_), Some(hour)) => Head::Stepped(hour),
         (None, Some(hour)) if window_dump && drawing => Head::Stepped(hour),
-        _ => Head::Clock,
+        _ => sample.map_or(Head::Clock, |(hour, playing)| Head::Sample(hour, playing)),
     }
 }
 
@@ -7717,13 +7731,14 @@ fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_du
 #[test]
 fn a_frame_that_draws_no_map_waits_for_no_whole_picture() {
     use crate::playhead_host::Head;
-    assert_eq!(head_wanted(Some(false), Some(7), false, true), Head::Stepped(7));
-    assert_eq!(head_wanted(Some(false), Some(7), false, false), Head::Paced(7));
-    assert_eq!(head_wanted(Some(true), Some(7), false, true), Head::Paced(7), "a paced capture waits for no picture");
-    assert_eq!(head_wanted(None, Some(7), true, true), Head::Stepped(7));
-    assert_eq!(head_wanted(None, Some(7), true, false), Head::Clock);
-    assert_eq!(head_wanted(None, Some(7), false, true), Head::Clock, "a live window follows its clock");
-    assert_eq!(head_wanted(None, None, true, true), Head::Clock);
+    assert_eq!(head_wanted(Some(false), Some(7), false, true, None), Head::Stepped(7));
+    assert_eq!(head_wanted(Some(false), Some(7), false, false, None), Head::Paced(7));
+    assert_eq!(head_wanted(Some(true), Some(7), false, true, None), Head::Paced(7), "a paced capture waits for no picture");
+    assert_eq!(head_wanted(None, Some(7), true, true, None), Head::Stepped(7));
+    assert_eq!(head_wanted(None, Some(7), true, false, None), Head::Clock);
+    assert_eq!(head_wanted(None, Some(7), false, true, None), Head::Clock, "a live window follows its clock");
+    assert_eq!(head_wanted(None, None, true, true, None), Head::Clock);
+    assert_eq!(head_wanted(None, Some(7), false, true, Some((7, true))), Head::Sample(7, true), "a hosted window shows the sample's hour");
 }
 
 fn builds_warnings(diagnostics: bool, capture: Option<&Capture>) -> bool {
@@ -7737,6 +7752,7 @@ pub(crate) mod tests {
         let on = |drawn: Option<i32>, sought: Option<i32>| crate::playhead_host::OnScreen {
             head: 10,
             drawn,
+            drawn_epoch: 0,
             sought,
             composing: false,
             settled: true,

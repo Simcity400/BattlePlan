@@ -466,10 +466,12 @@ fn see(act: Do, head: Option<(f64, bool)>, refused: Option<&'static str>, shown:
     Row { act, seen: Some((head, refused, shown)) }
 }
 
+const FRAMES: usize = 10_000;
+
 fn by_its_clock(side: &mut viewer_playback::side::SideThread, wanted: Hour) {
     use viewer_layer_core::test_support::recorded::reads_landed;
     side.with_side_mut(|side| {
-        loop {
+        for _ in 0..FRAMES {
             let hour = side.entry().playhead().head(Instant::now());
             reads_landed(side);
             let before = side.entry().playhead().step_state();
@@ -484,6 +486,27 @@ fn by_its_clock(side: &mut viewer_playback::side::SideThread, wanted: Hour) {
             let more = side.wait_step_after(before, hour).unwrap();
             assert!(more, "the reader's clock stands at hour {hour} without showing hour {wanted}");
         }
+        panic!("the reader did not show hour {wanted} by its own clock in {FRAMES} frames");
+    });
+    side.driven(|_| ());
+}
+
+fn shows(side: &mut viewer_playback::side::SideThread, hour: Hour, what: &str) {
+    use viewer_layer_core::test_support::recorded::reads_landed;
+    side.with_side_mut(|side| {
+        for _ in 0..FRAMES {
+            reads_landed(side);
+            let before = side.entry().playhead().step_state();
+            let frame = if side.composing() { side.frame_waiting(hour) } else { side.frame_synced(hour) }.unwrap();
+            if !side.composing() && side.last_frame().drawn == Some(hour) {
+                return;
+            }
+            if side.composing() || frame.steps > 0 || frame.swapped.is_some() || frame.superseded || frame.exact {
+                continue;
+            }
+            assert!(side.wait_step_after(before, hour).unwrap(), "{what}: the reader has no step left and does not show hour {hour}");
+        }
+        panic!("{what}: hour {hour} was not shown in {FRAMES} frames");
     });
     side.driven(|_| ());
 }
@@ -493,7 +516,7 @@ fn act(viewer: &mut Viewer, act: Do) -> Result<(), String> {
         Do::Sample(sample) => viewer.follow_sample(sample),
         Do::Settle(hour) => by_its_clock(map(viewer), hour),
         Do::Ahead(hour) => frames_at(map(viewer), hour, |side| !side.composing() && side.last_frame().drawn == Some(hour)),
-        Do::Make => viewer.scene_target.stamp = viewer.picture_stamp(),
+        Do::Make => viewer.stamp_picture(),
         Do::Place => {
             viewer.placed = None;
             viewer.place_picture();
@@ -504,7 +527,7 @@ fn act(viewer: &mut Viewer, act: Do) -> Result<(), String> {
             viewer.installed();
         }
         Do::Rebuilt => {
-            let sought = viewer.hosted.as_ref().and_then(|hosted| hosted.epochs).map(|(epoch, _, _)| epoch);
+            let sought = viewer.hosted.as_ref().and_then(|hosted| hosted.generations.last()).map(|&(epoch, _)| epoch);
             let now = map(viewer).entry().playhead().epoch();
             if sought.is_none_or(|sought| now <= sought) {
                 return Err(format!("no exact rebuild after the seek: epoch {now}, sought {sought:?}"));
@@ -606,6 +629,7 @@ fn an_embedded_map_keeps_one_clock_for_its_head_its_reader_and_its_picture() {
             see(sample(3.0, true, 0.0, 1), Some((3.0, false)), Some("Speed 0 hours a second cannot be followed"), None),
             see(sample(3.0, false, f64::INFINITY, 1), Some((3.0, false)), Some("Speed inf hours a second cannot be followed"), None),
             see(sample(11.5, false, 1.0, 1), Some((3.0, false)), Some("Position 11.5 is outside branch 1 (0..11)"), None),
+            see(sample(11.0, true, 1.0, 1), Some((3.0, false)), Some("Position 11 is the end of branch 1 (0..11) and cannot play"), None),
         ]),
     ];
     let mut wrong = Vec::new();
@@ -950,3 +974,127 @@ fn overlay_continuity_matches_destination_across_lagging_layers_and_rejects_stal
     );
 }
 
+
+struct HeldCompose {
+    armed: Arc<AtomicBool>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Layer for HeldCompose {
+    fn name(&self) -> &'static str { "held" }
+    fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> { inputs.table(TableId::Countries, true) }
+    fn compose(&mut self, _mirrors: &Mirrors) -> io::Result<()> {
+        if self.armed.load(Ordering::Acquire) {
+            let _ = self.release.lock().unwrap().recv();
+        }
+        Ok(())
+    }
+    fn apply(&mut self, _step: &Step, _mirrors: &Mirrors) {}
+    fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> io::Result<()> { Ok(()) }
+    fn carried(&self) -> Carried { Carried::default() }
+    fn held(&self) -> usize { 0 }
+    fn any(&self) -> &dyn std::any::Any { self }
+}
+
+#[test]
+fn a_picture_composed_before_a_seek_is_stamped_with_the_generation_it_was_made_for() {
+    let units = record("a picture made before a seek", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let armed = Arc::new(AtomicBool::new(false));
+    let (release, gate) = std::sync::mpsc::channel();
+    let layers: Vec<Box<dyn Layer>> = vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(HeldCompose { armed: Arc::clone(&armed), release: Mutex::new(gate) }),
+    ];
+    let mut side = MapSide::with_products(open(units, hourly_steps()).unwrap(), layers, View::default()).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 2);
+    viewer.private_playhead = true;
+    viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+    for step in [sample(2.0, false, 1.0, 1), Do::Settle(2), Do::Make, Do::Place] {
+        act(&mut viewer, step).unwrap();
+    }
+    assert_eq!(viewer.shown(), Some((BRANCH, 2, false)));
+    armed.store(true, Ordering::Release);
+    act(&mut viewer, sample(8.0, true, 0.001, 2)).unwrap();
+    frames_at(map(&mut viewer), 8, |side| side.composing());
+    act(&mut viewer, Do::Make).unwrap();
+    act(&mut viewer, Do::Place).unwrap();
+    let during = viewer.shown();
+    armed.store(false, Ordering::Release);
+    release.send(()).unwrap();
+    assert_eq!(during, Some((BRANCH, 2, true)), "hour 2 was composed for generation 1, before the seek to 8");
+    for step in [Do::Settle(8), Do::Make, Do::Place] {
+        act(&mut viewer, step).unwrap();
+    }
+    assert_eq!(viewer.shown(), Some((BRANCH, 8, false)));
+}
+
+#[test]
+fn an_opener_for_a_branch_no_longer_followed_lets_the_followed_branch_open() {
+    let mut viewer = hosted("an opener for another branch");
+    viewer.extents.insert(BRANCH + 1, Some(playback_clock::Extent { first: 0, last: LAST }));
+    act(&mut viewer, sample(2.0, false, 1.0, 1)).unwrap();
+    drop(viewer.playhead_map.take());
+    viewer.playhead_opened = true;
+    viewer.playhead_refused = Some("The reader of branch 1 could not open".into());
+    act(&mut viewer, elsewhere(BRANCH + 1, sample(3.0, false, 1.0, 2))).unwrap();
+    assert_eq!((viewer.playhead_opened, viewer.playhead_refused.clone()), (false, None), "the next frame opens a reader on branch {}", BRANCH + 1);
+}
+
+#[test]
+fn a_hosted_map_has_no_head_until_it_follows_a_sample() {
+    let mut viewer = hosted("refused from the first sample");
+    act(&mut viewer, elsewhere(4, sample(3.0, false, 1.0, 1))).unwrap();
+    assert_eq!((viewer.head(), viewer.clock_refused()), (None, Some("Branch 4 is not in this recording")));
+}
+
+fn composed(viewer: &mut Viewer) -> Hour {
+    let at = viewer.wanted_head(true);
+    let playhead = map(viewer).entry().playhead();
+    viewer_playback::side::composed_head(at, || playhead.head(Instant::now()), |asked| playhead.head_from(asked, Duration::from_millis(100))).0
+}
+
+fn gated_hosted(name: &str) -> (Viewer, Arc<AtomicBool>) {
+    let (side, gate) = side(name);
+    let mut viewer = viewer(side, 2);
+    viewer.private_playhead = true;
+    viewer.extents.insert(BRANCH, Some(playback_clock::Extent { first: 0, last: LAST }));
+    (viewer, gate)
+}
+
+#[test]
+fn two_maps_given_one_sample_place_the_hour_of_that_sample() {
+    let (mut one, _) = gated_hosted("one sample, first picture");
+    let (mut two, gate) = gated_hosted("one sample, second picture");
+    let placed = |viewer: &mut Viewer| {
+        act(viewer, Do::Make).unwrap();
+        act(viewer, Do::Place).unwrap();
+        viewer.shown()
+    };
+    for (viewer, name) in [(&mut one, "the first map"), (&mut two, "the second map")] {
+        act(viewer, sample(3.0, false, 1.0, 1)).unwrap();
+        let hour = composed(viewer);
+        assert_eq!(hour, 3, "{name} composes the paused sample's hour");
+        shows(map(viewer), hour, name);
+    }
+    assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 3, false)), Some((BRANCH, 3, false))), "idle on one sample, one picture");
+    gate.store(false, Ordering::Release);
+    for viewer in [&mut one, &mut two] {
+        act(viewer, sample(6.0, true, 0.001, 1)).unwrap();
+    }
+    assert_eq!((composed(&mut one), composed(&mut two)), (6, 6), "both compose the playing sample's hour");
+    shows(map(&mut one), 6, "the first map");
+    map(&mut two).with_side_mut(|side| side.frame_synced(6).map(drop)).unwrap();
+    map(&mut two).driven(|_| ());
+    assert_eq!((placed(&mut one), placed(&mut two)), (Some((BRANCH, 6, false)), Some((BRANCH, 3, false))), "the map still working names the older hour it placed");
+    gate.store(true, Ordering::Release);
+    shows(map(&mut two), 6, "the second map, released");
+    assert_eq!(placed(&mut two), Some((BRANCH, 6, false)));
+
+    act(&mut one, sample(8.0, true, 1_000.0, 1)).unwrap();
+    assert_eq!(composed(&mut one), 8, "a fast clock's map composes the sample's hour, not the reader's read-ahead");
+    shows(map(&mut one), 8, "the first map at a fast clock");
+    assert_eq!(placed(&mut one), Some((BRANCH, 8, false)));
+}
