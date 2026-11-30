@@ -93,7 +93,7 @@ fn skips(total: &bake::Cost) {
         (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
         (total.readers_present, "must be rebuilt but are open in a reader; close the app's view of them and bake again"),
         (total.corrupt, "were found corrupt again after a rebuild in this run and were removed"),
-        (total.damaged, "were found damaged but are open in a reader, so they were kept and this variant was not published"),
+        (total.damaged, "were found damaged or unusable but are open in a reader, so they were kept and this variant was not published"),
     ] {
         if count > 0 {
             eprintln!("battleplan-bake: {count} timelines {what}");
