@@ -33,7 +33,6 @@ const UNIT_COUNTERS: &[TableId] = &[
     TableId::UnitLeaders,
     TableId::LeaderPortraits,
     TableId::LeaderPortraitPaths,
-    TableId::CharacterPortraits,
     TableId::OrdersGroups,
     TableId::OrdersGroupPlans,
     TableId::OrdersGroupCounterInputs,
@@ -63,10 +62,6 @@ const NAVAL_MISSIONS: &[TableId] = &[
 ];
 
 const BASE_ICONS: &[TableId] = &[
-    TableId::AirBases,
-    TableId::AirBaseRegistrations,
-    TableId::AirWings,
-    TableId::AirReferenceWitnesses,
     TableId::AirMissionInputs,
     TableId::AirGroundCrews,
     TableId::AirRegionCombat,
@@ -79,6 +74,11 @@ const BASE_ICONS: &[TableId] = &[
 ];
 
 const OVERLAY: &[TableId] = &[
+    TableId::CharacterPortraits,
+    TableId::AirBases,
+    TableId::AirBaseRegistrations,
+    TableId::AirWings,
+    TableId::AirReferenceWitnesses,
     TableId::LandCombats,
     TableId::AceRangeInputs,
     TableId::Ships,
@@ -178,6 +178,12 @@ pub fn tables_shown(shown: Shown) -> Vec<TableId> {
         .collect();
     tables.sort_unstable_by_key(|table| table.index());
     tables.dedup();
+    tables
+}
+
+fn declared_at(shown: Shown) -> Vec<TableId> {
+    let mut tables = tables_shown(shown);
+    tables.extend(NAVAL_LOOKUPS.iter().chain(AIR_LOOKUPS).copied());
     tables
 }
 
@@ -1201,8 +1207,7 @@ impl Maker {
     }
 
     fn declare_now(&mut self, shown: Shown) {
-        let mut tables = tables_shown(shown);
-        tables.extend(NAVAL_LOOKUPS.iter().chain(AIR_LOOKUPS).copied());
+        let mut tables = declared_at(shown);
         tables.extend(self.learned.iter().copied());
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
@@ -1509,6 +1514,52 @@ mod tests {
             lay_ins: Default::default(),
             left: LeftToLayers::default(),
             art: 0,
+        }
+    }
+
+    #[test]
+    fn the_parts_the_overlay_builds_whatever_is_shown_read_only_tables_it_declared() {
+        use std::collections::BTreeMap;
+        use viewer_aircraft::{air_orders, air_ranges, radar_symbols};
+        use viewer_gpu::province_map::HeightField;
+        use viewer_raids::map::{intel_icons::{self, IntelAssets, IntelDefines, OperationPriorities}, raids::test_support};
+        let defines = IntelDefines {
+            missions: Err("no mission defines".into()),
+            cutoff: 0,
+            offset: [0, 0],
+            max_stack: 1,
+            priorities: OperationPriorities::default(),
+            counter: Err("no counter defines".into()),
+            activity: Err("no activity defines".into()),
+            root_out: Err("no root-out defines".into()),
+            control_trade_max: Err("no control trade defines".into()),
+            diplomatic_max: Err("no diplomatic defines".into()),
+            propaganda_max: Err("no propaganda defines".into()),
+        };
+        let assets = IntelAssets::test(defines, Vec::new(), Vec::new(), 0);
+        let raids = test_support::assets();
+        let localisation = content_reader_localisation::localisation::Localisation::default();
+        let centers = radar_symbols::Centers::new(&BTreeMap::new(), &BTreeMap::new(), 1);
+        let heights = || HeightField { width: 1, height: 1, values: &[0] };
+        let no_base = |_: &replay_data::rows::AirBaseRow| Ok(None);
+        let no_region = |_: u32| None;
+        let flags = [false, true];
+        for (units, bases, land_combats, naval_missions) in flags.into_iter().flat_map(|a| flags.into_iter().flat_map(move |b| flags.into_iter().flat_map(move |c| flags.into_iter().map(move |d| (a, b, c, d))))) {
+            let shown = Shown { units, bases, land_combats, naval_missions };
+            let declared = declared_at(shown);
+            let mut frame = test_support::positive_frame();
+            for table in TableId::ALL.iter().copied().filter(|table| !declared.contains(table)) {
+                frame.tables[table.index()] = replay_frame::frame::not_declared(table);
+            }
+            let (_, intel) = replay_frame::frame::discovering(|| intel_icons::icons(&assets, &raids, &frame, 2, &localisation, "english"));
+            let (_, orders) = replay_frame::frame::discovering(|| {
+                air_orders::read(&frame, &air_orders::Inputs { arrow: None, colors: Err("no colours"), heights: heights(), viewer: 2, highlighted_bases: &[], base_position: &no_base, region_position: &no_region })
+            });
+            let defines = viewer_unit_reads::air_range::Defines { map_scale: 1, ace_wing_size: 1, ace_wing_size_max_bonus: 0 };
+            let (_, ranges) = replay_frame::frame::discovering(|| air_ranges::read_fields(&frame, 2, &[], defines, &centers, &BTreeMap::new(), heights()));
+            let (_, radar) = replay_frame::frame::discovering(|| radar_symbols::Field::read(&frame, 2, heights(), &centers));
+            let read: Vec<(&str, Vec<TableId>)> = [("intel icons", intel), ("air orders", orders), ("air ranges", ranges), ("radar", radar)].into_iter().filter(|(_, read)| !read.is_empty()).collect();
+            assert!(read.is_empty(), "with {shown:?} the overlay reads tables it did not declare: {read:?}");
         }
     }
 

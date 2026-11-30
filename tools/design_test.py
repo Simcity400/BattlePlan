@@ -25,6 +25,36 @@ def run(root, command):
     return code, out.getvalue()
 
 
+PENDING = [
+    "bars.measureMark",
+    "bars.needMark",
+    "bars.negativeInk",
+    "bars.primaryInk",
+    "bars.rankInk",
+    "bars.secondaryInk",
+    "frame.artLabelInk",
+    "frame.chipHeldInk",
+    "frame.chipInk",
+    "frame.stateButtonInk",
+    "frame.viewInk",
+    "meter.thresholdTick",
+    "table.actionInk",
+    "table.behindBarMark",
+    "table.measureMark",
+    "table.missingInk",
+    "table.negativeInk",
+    "table.pointedMark",
+    "table.positiveInk",
+    "table.primaryInk",
+    "table.rankInk",
+    "table.secondaryInk",
+    "table.tertiaryInk",
+    "timeChart.secondaryOpacity",
+    "timeChart.stackFillOpacity",
+    "timeline.playhead",
+]
+
+
 class Design(unittest.TestCase):
     def copy(self, temp):
         root = Path(temp)
@@ -139,10 +169,9 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", lambda t: t["colour"].append(unseen))
             self.edit(root, "family-styles.json", lambda s: (s["legend"].update(ink="unseen"), s["meter"].update(fill="unseen")))
             self.assertEqual(run(root, "generate")[0], 0)
-            lines = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
-            gated = {l.split(":")[0].strip(): l for l in lines if l.strip().startswith(("text_roles:", "mark_roles:"))}
-            self.assertIn("ColourRole::Unseen", gated["text_roles"])
-            self.assertIn("ColourRole::Unseen", gated["mark_roles"])
+            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
+            self.assertIn('Pairing { name: "legend.ink", ink: Ink::Role(ColourRole::Unseen), text: true', generated)
+            self.assertIn('Pairing { name: "meter.fill", ink: Ink::Role(ColourRole::Unseen), text: false', generated)
 
     def test_a_translucent_canvas_or_floor_target_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -225,6 +254,64 @@ class Design(unittest.TestCase):
             generated = (root / design.OUTPUT).read_text(encoding="utf-8")
             self.assertIn("1.00000005960464477539062500001", generated)
             self.assertIn(", 600, ", generated)
+
+    def test_the_pending_pairings_are_exactly_these(self):
+        tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
+        self.assertEqual([e["pairing"] for e in tokens["gate"]["pending"]], PENDING)
+        self.assertEqual(len(PENDING), 26)
+        self.assertTrue(all(e["reason"].strip() for e in tokens["gate"]["pending"]))
+
+    def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.edit(root, "family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand"], "opacity": "heldOpacity"}))
+            self.assertEqual(run(root, "generate")[0], 0)
+            line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
+            self.assertIn("on: &[&[], &[(ColourRole::FillControl, 1.0), (ColourRole::AccentSoft, 1.0)]]", line)
+            held = json.loads((root / "design" / "family-styles.json").read_text(encoding="utf-8"))["frame"]["heldOpacity"]
+            self.assertIn(f"opacity: {design.real(design.decimal(held, 'held'), 'held')}", line)
+            shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
+            cases = [
+                ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
+                ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["subtitleInk"]}), ("frame.titleInk.on", "subtitleInk")),
+                ("family-styles.json", lambda s: s["frame"].update(artEdge={"role": "glass-edge", "on": ["chipBand"]}), ("frame.artEdge", "decoration")),
+                ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "opacity": "titleKeepRatio"}), ("frame.titleInk.opacity", "titleKeepRatio")),
+                ("family-styles.json", lambda s: s["frame"].update(panelTint="glass-panel"), ("frame.panelTint", "glass.surfaces.panel.tint")),
+                ("tokens.json", lambda t: t["gate"]["pending"].append({"pairing": "frame.nothing", "reason": "x"}), ("frame.nothing", "not a pairing")),
+            ]
+            for name, change, needles in cases:
+                with self.subTest(needles[0]):
+                    self.refused(root, name, change, *needles)
+
+    def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
+        tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))
+        schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
+        gen = design.Gen(tokens, styles, schema)
+        text = design.render(ROOT)
+        for family in styles:
+            body = text.split(f"impl {design.pascal(family)}Style {{", 1)[1].split(chr(10) + "}" + chr(10), 1)[0]
+            exprs = dict(re.findall(r"^\s+([a-z0-9_]+): (.*),$", body, re.M))
+            for key in styles[family]:
+                kind = gen.kind_of(family, key)
+                expr = exprs[design.snake(key)]
+                with self.subTest(f"{family}.{key}"):
+                    if kind in ("size", "size0"):
+                        self.assertTrue(expr.startswith("scale.px("), expr)
+                    elif kind == "density":
+                        self.assertTrue(expr.endswith(".at(scale)"), expr)
+                    else:
+                        self.assertNotIn("scale", expr)
+
+    def test_the_gate_the_derivation_and_their_tests_name_no_family_key(self):
+        schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
+        names = [f"{family}.{key}" for family, keys in schema["families"].items() for key in keys]
+        fields = [f".{design.snake(family)}." for family in schema["families"]]
+        for source in ("gate.rs", "theme.rs", "tests.rs", "palette.rs", "colour.rs"):
+            text = (ROOT / "crates" / "scene-style" / "src" / source).read_text(encoding="utf-8")
+            with self.subTest(source):
+                self.assertNotIn("FamilyStyles", text)
+                self.assertEqual([n for n in names if f'"{n}"' in text], [])
+                self.assertEqual([f for f in fields if f in text], [])
 
 if __name__ == "__main__":
     unittest.main()
