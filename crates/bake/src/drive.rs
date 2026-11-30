@@ -301,9 +301,9 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
         if corrupt {
             return Err(Error::Corrupt("the writer refused what it was handed"));
         }
-        writer.commit()?;
+        let written = writer.commit()?;
         let mut cursor = cache.open(&lane.key, chunk, StateCodec)?.ok_or(Error::Corrupt("the committed timeline does not open"))?;
-        cursor.verify_chain().map(drop)
+        if cursor.scan_chain()? == written { Ok(()) } else { Err(Error::Corrupt("the stored chain is not the one written")) }
     });
     lane.cost.verify_ns += spent;
     match checked {
