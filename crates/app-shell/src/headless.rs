@@ -85,7 +85,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let mut window = Window { minimised: false, occluded: false, size: run.size };
     let (mut app, mut events) = (Vec::new(), Vec::new());
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<_>| -> Result<(), String> {
-        let input = FrameInput { dt, pixels_per_point: run.pixels_per_point, events: std::mem::take(events), app: std::mem::take(app), focused: true };
+        let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: std::mem::take(events), app: std::mem::take(app), focused: true };
         let (turned, _) = shell.turn_offscreen(input, window, &target.texture);
         if turned == Turn::DeviceLost {
             let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
@@ -97,6 +97,11 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     for step in steps {
         match script::action(step)? {
             Action::App(event) => app.push(event),
+            Action::Press(label) => {
+                let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                events.extend(script::click(at));
+            }
+            Action::SettingsPatch(patch) => app.push(script::patched(shell.app().settings().value(), patch)?),
             Action::Input(more) => events.extend(more),
             Action::RetryWidget(index) => {
                 shell.retry_widget(index);

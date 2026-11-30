@@ -22,12 +22,13 @@ dashboard-engine.workspace = true
 dataset.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
-egui-winit = { version = "0.36.2", default-features = false, features = ["clipboard"] }
+egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "clipboard"] }
 engine-heap.workspace = true
 platform.workspace = true
 playback-clock.workspace = true
 pollster.workspace = true
 replay-files.workspace = true
+rfd.workspace = true
 replay-settings.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
@@ -46,7 +47,10 @@ widget-core.workspace = true
 winit = "=0.30.13"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 dashboard-core = { workspace = true, features = ["test-support"] }

@@ -57,6 +57,8 @@ pub enum Step {
     Click { x: f32, y: f32, button: Option<Press> },
     Key { name: String, ctrl: Option<bool>, shift: Option<bool> },
     Text(String),
+    Press(String),
+    SettingsPatch(serde_json::Value),
     Focus(bool),
     RetryMap,
     RetryWidget(usize),
@@ -71,6 +73,8 @@ pub enum Step {
 
 pub enum Action {
     App(AppEvent),
+    Press(String),
+    SettingsPatch(serde_json::Value),
     Input(Vec<egui::Event>),
     RetryWidget(usize),
     Frames { count: u32, dt: f64 },
@@ -132,6 +136,8 @@ pub fn action(step: Step) -> Result<Action, String> {
             Action::Input(vec![event(true), event(false)])
         }
         Step::Text(text) => Action::Input(vec![egui::Event::Text(text)]),
+        Step::Press(label) => Action::Press(label),
+        Step::SettingsPatch(patch) => Action::SettingsPatch(patch),
         Step::Focus(on) => Action::Input(vec![egui::Event::WindowFocused(on)]),
         Step::RetryMap => Action::App(AppEvent::Map(app_state::map::MapSurface::Page, app_state::map::MapEvent::Retry)),
         Step::RetryWidget(index) => Action::RetryWidget(index),
@@ -143,4 +149,26 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Shot(path) => Action::Shot(path),
         Step::Snapshot(path) => Action::Snapshot(path),
     })
+}
+
+pub fn click(at: egui::Pos2) -> Vec<egui::Event> {
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    vec![egui::Event::PointerMoved(at), press(true), press(false)]
+}
+
+fn merge(into: &mut serde_json::Value, patch: serde_json::Value) {
+    match (into, patch) {
+        (serde_json::Value::Object(into), serde_json::Value::Object(patch)) => {
+            for (key, value) in patch {
+                merge(into.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        (into, patch) => *into = patch,
+    }
+}
+
+pub fn patched(settings: &app_state::settings::Settings, patch: serde_json::Value) -> Result<AppEvent, String> {
+    let mut value = serde_json::to_value(settings).map_err(|error| error.to_string())?;
+    merge(&mut value, patch);
+    serde_json::from_value(value).map(AppEvent::Settings).map_err(|error| format!("The settings patch doesn’t fit the settings: {error}"))
 }

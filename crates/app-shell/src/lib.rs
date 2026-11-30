@@ -1,3 +1,4 @@
+pub mod access;
 pub mod args;
 pub mod bake;
 pub mod catalogue;
@@ -9,7 +10,9 @@ pub mod io;
 pub mod map;
 pub mod pool;
 pub mod script;
+pub mod settings_page;
 pub mod shell;
 pub mod snapshot;
 pub mod style;
+pub mod watch;
 pub mod window;

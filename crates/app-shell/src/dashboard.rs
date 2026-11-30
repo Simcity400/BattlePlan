@@ -68,6 +68,9 @@ pub struct Dashboard {
     pub stats: FrameStats,
     pub dropped: u64,
     pub delivered: u64,
+    pub patched: bool,
+    offset: f32,
+    pub bottom: f32,
     waiting: Vec<(u64, Vec<Delivery>)>,
     pressed: Option<(usize, Action)>,
 }
@@ -146,10 +149,12 @@ impl Dashboard {
                     (title, Drawn::Alone(Box::new(panel)))
                 }
             };
-            let id = renderer.add_widget(scene_render::Placement { rect, layer: Layer::Page }).map_err(|error| error.to_string())?;
+            let shown = Rect::new(rect.x0, rect.y0 - self.offset, rect.x1, rect.y1 - self.offset);
+            let id = renderer.add_widget(scene_render::Placement { rect: shown, layer: Layer::Page }).map_err(|error| error.to_string())?;
             widgets.push(Widget { placement: placement.id, title, rect, drawn, id, faults: None });
         }
         self.page = Some(Page::new(engine, span).map_err(|error| error.to_string())?);
+        self.bottom = widgets.iter().map(|widget| widget.rect.y1 - area.y0).fold(0.0, f32::max) + grid.gap;
         self.widgets = widgets;
         self.key = Some(key);
         Ok(())
@@ -164,6 +169,14 @@ impl Dashboard {
         }
         let asks = requests.into_iter().map(|request| (page.engine().instance(request.source).clone(), request)).collect();
         Some(Asks { generation: self.generation, asks })
+    }
+
+    pub fn timed(&self) -> bool {
+        (0..self.widgets.len()).filter_map(|at| self.body(at)).any(|body| matches!(body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }))
+    }
+
+    pub fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     pub fn arrived(&mut self, generation: u64, deliveries: Vec<Delivery>) {
@@ -211,11 +224,14 @@ impl Dashboard {
             };
             self.stats = page.update(cx, clock, dt, fades, &mut apply);
         }
+        self.patched = self.stats.patch_bytes > 0;
         for widget in &mut self.widgets {
             if let Drawn::Alone(panel) = &mut widget.drawn {
                 panel.rebuild(cx, Fades::NONE);
                 panel.pose(cx, &widget_core::pose::Clock::still(0.0));
-                if let Err(error) = renderer.apply(widget.id, &panel.patch()) {
+                let patch = panel.patch();
+                self.patched |= patch.bytes() > 0;
+                if let Err(error) = renderer.apply(widget.id, &patch) {
                     failed.get_or_insert(error.to_string());
                 }
             }
@@ -264,13 +280,35 @@ impl Dashboard {
         }
     }
 
+    pub fn shown_rect(&self, widget: &Widget) -> Rect {
+        Rect::new(widget.rect.x0, widget.rect.y0 - self.offset, widget.rect.x1, widget.rect.y1 - self.offset)
+    }
+
+    pub fn scroll(&mut self, offset: f32, renderer: &mut Renderer) {
+        if offset == self.offset {
+            return;
+        }
+        self.offset = offset;
+        for widget in &self.widgets {
+            let _ = renderer.set_placement(widget.id, scene_render::Placement { rect: self.shown_rect(widget), layer: Layer::Page });
+        }
+    }
+
+    pub fn visible(&self, area: Rect) -> usize {
+        self.widgets.iter().filter(|widget| self.shown_rect(widget).intersects(&area)).count()
+    }
+
     pub fn widget_at(&self, at: [f32; 2]) -> Option<usize> {
-        self.widgets.iter().position(|widget| at[0] >= widget.rect.x0 && at[0] < widget.rect.x1 && at[1] >= widget.rect.y0 && at[1] < widget.rect.y1)
+        self.widgets.iter().position(|widget| {
+            let rect = self.shown_rect(widget);
+            at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
+        })
     }
 
     fn action(&self, at: usize, point: [f32; 2]) -> Option<Action> {
         let widget = self.widgets.get(at)?;
-        let local = scene_marks::Point::new(point[0] - widget.rect.x0, point[1] - widget.rect.y0);
+        let rect = self.shown_rect(widget);
+        let local = scene_marks::Point::new(point[0] - rect.x0, point[1] - rect.y0);
         let target = match &widget.drawn {
             Drawn::Engine(index) => self.page.as_ref()?.panel(*index).over(local),
             Drawn::Alone(panel) => panel.over(local),

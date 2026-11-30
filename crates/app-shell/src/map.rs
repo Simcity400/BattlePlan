@@ -25,6 +25,7 @@ struct Held {
     camera: Camera,
     shown: Option<embed::Shown>,
     followed: bool,
+    fog: Option<bool>,
 }
 
 pub struct MapView {
@@ -66,7 +67,7 @@ impl MapView {
         let mut map = opened(gpu, format, path, folders, &self.wake)?;
         apply(&mut map, &camera);
         self.opened += 1;
-        self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false });
+        self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None });
         Ok(())
     }
 
@@ -107,7 +108,7 @@ impl MapView {
             Ok(mut map) => {
                 apply(&mut map, &camera);
                 self.opened += 1;
-                self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false });
+                self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None });
                 None
             }
             Err(why) => Some((token, why)),
@@ -124,21 +125,22 @@ impl MapView {
         }
     }
 
-    pub fn frame(&mut self, view: embed::View) -> Option<(Token, String)> {
-        let held = self.page.as_mut()?;
+    pub fn frame(&mut self, view: embed::View) -> (Option<(Token, String)>, Option<Duration>) {
+        let Some(held) = self.page.as_mut() else { return (None, None) };
         let output = held.map.frame(view);
+        let repaint = output.repaint;
         held.followed |= view.sample.is_some();
         if output.shown.is_some() {
             held.shown = output.shown;
         }
         self.refused = output.clock_refused.clone();
-        let why = held.map.failure()?;
+        let Some(why) = held.map.failure() else { return (None, repaint) };
         let (token, ever) = (held.token, held.shown.is_some());
         if let Some(held) = self.page.take() {
             self.retiring.push(held);
             self.destroyed += 1;
         }
-        Some((token, if ever { format!("{STOPPED}: {why}") } else { why }))
+        (Some((token, if ever { format!("{STOPPED}: {why}") } else { why })), repaint)
     }
 
     pub fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
@@ -154,6 +156,15 @@ impl MapView {
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         if let Some(held) = &mut self.page {
             held.map.render(encoder, target);
+        }
+    }
+
+    pub fn fog(&mut self, fog: bool) {
+        if let Some(held) = &mut self.page
+            && held.fog != Some(fog)
+        {
+            held.fog = Some(fog);
+            held.map.configure(&dashboard_core::protocol::MapOptions { fog, ..Default::default() });
         }
     }
 
