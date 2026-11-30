@@ -302,6 +302,7 @@ dependencies = [
  "dashboard-base",
  "dashboard-core",
  "dashboard-engine",
+ "dashboard-query",
  "dataset",
  "egui",
  "egui-wgpu",

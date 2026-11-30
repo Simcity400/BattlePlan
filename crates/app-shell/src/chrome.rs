@@ -50,6 +50,15 @@ pub struct Shown<'a> {
     pub columns: &'a [(f32, f32)],
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
+    pub header: Option<&'a HeaderShown>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HeaderShown {
+    pub role: Role,
+    pub chosen: Option<crate::header::Country>,
+    pub flag: Option<Result<egui::TextureId, String>>,
+    pub list: Vec<crate::header::Country>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,7 +201,7 @@ impl Chrome {
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let mut scroll = 0.0;
         let output = self.ctx.run_ui(raw, |ui| {
-            title(ui, shown, &kit);
+            title(ui, shown, &kit, &mut acts);
             let app = shown.app;
             if app.settings().value().sidebar.shown {
                 let width = f32::from(app.settings().value().sidebar.width);
@@ -291,13 +300,53 @@ fn recording_name(app: &App) -> Option<String> {
     app.campaigns().shown().map(|(recording, _)| app.notes().value().name(recording).to_owned())
 }
 
-fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit) {
+fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut Vec<Act>) {
+    use app_state::country::HeaderEvent;
+    use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
+    match &header.flag {
+        Some(Ok(texture)) => {
+            ui.add(egui::Image::new((*texture, egui::vec2(kit.c.tooltip_swatch_size + kit.c.tooltip_swatch_size, kit.c.tooltip_swatch_size + kit.c.tab_track_pad))));
+        }
+        Some(Err(why)) => {
+            ui.label(kit.text("□", TypeRole::Body, kit.c.quiet_ink)).on_hover_text(why);
+        }
+        None => {}
+    }
+    let label = header.chosen.as_ref().map_or_else(|| PLAYER.to_owned(), crate::header::Country::label);
+    let response = ui.menu_button(format!("{HEADER}: {label}"), |ui| {
+        let id = egui::Id::new(("header search", header.role.0));
+        let mut query = crate::arrange::drafted(ui, id, String::new());
+        kit_ui::field(ui, kit, &mut query, FIND_COUNTRY, id);
+        crate::arrange::keep(ui, id, &query);
+        if kit_ui::row(ui, kit, header.chosen.is_none(), FOLLOW_PLAYER).clicked() {
+            acts.push(Act::App(AppEvent::Header(header.role, HeaderEvent::Follow)));
+            ui.close();
+        }
+        let needle = query.trim().to_lowercase();
+        egui::ScrollArea::vertical().max_height(kit.c.picker_height).show(ui, |ui| {
+            for country in header.list.iter().filter(|country| needle.is_empty() || country.label().to_lowercase().contains(&needle)) {
+                let on = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
+                if kit_ui::row(ui, kit, on, &country.label()).clicked() {
+                    acts.push(Act::App(AppEvent::Header(header.role, HeaderEvent::Pick { tag: country.tag.clone(), slot: country.slot })));
+                    ui.close();
+                }
+            }
+        });
+    });
+    response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{HEADER}: {label}")));
+}
+
+fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
     egui::Panel::top("title").exact_size(kit.bar).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             kit_ui::heading(ui, kit, app_name());
             if let Some(name) = recording_name(shown.app) {
                 ui.separator();
                 ui.label(kit.text(name, TypeRole::Body, kit.c.quiet_ink));
+            }
+            if let Some(header) = shown.header {
+                ui.separator();
+                header_country(ui, kit, header, acts);
             }
         });
     });
