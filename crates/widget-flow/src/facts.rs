@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use widget_core::art::ART_UNSHOWN;
@@ -89,30 +88,58 @@ impl Cols {
 }
 
 #[derive(Clone, Debug, Default)]
+struct Runs {
+    start: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+impl Runs {
+    fn of(n: usize, ends: &[Option<usize>]) -> Self {
+        let mut start = vec![0usize; n + 1];
+        for &e in ends.iter().flatten() {
+            start[e + 1] += 1;
+        }
+        for i in 0..n {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start.clone();
+        let mut edges = vec![0usize; start[n]];
+        for (k, e) in ends.iter().enumerate() {
+            if let Some(e) = e {
+                edges[fill[*e]] = k;
+                fill[*e] += 1;
+            }
+        }
+        Runs { start, edges }
+    }
+
+    fn of_node(&self, i: usize) -> &[usize] {
+        match (self.start.get(i), self.start.get(i + 1)) {
+            (Some(&a), Some(&b)) => &self.edges[a..b],
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Index {
-    pub out: HashMap<RowKey, Vec<usize>>,
-    pub into: HashMap<RowKey, Vec<usize>>,
+    out: Runs,
+    into: Runs,
 }
 
 impl Index {
     pub fn of(m: &FlowModel, cols: &Cols) -> Self {
-        let mut ix = Index::default();
-        for (i, r) in m.edges.rows().iter().enumerate() {
-            if let (Some(a), Some(b)) = (r.cells[cols.from].key(), r.cells[cols.to].key()) {
-                ix.out.entry(a.clone()).or_default().push(i);
-                ix.into.entry(b.clone()).or_default().push(i);
-            }
-        }
-        ix
+        let end = |c: usize| m.edges.rows().iter().map(|r| r.cells[c].key().and_then(|k| m.nodes.position(k))).collect::<Vec<_>>();
+        let n = m.nodes.len();
+        Index { out: Runs::of(n, &end(cols.from)), into: Runs::of(n, &end(cols.to)) }
     }
 
-    pub fn of_side(&self, key: &RowKey, side: Side) -> &[usize] {
-        let held = match side {
-            Side::Left => self.out.get(key),
-            Side::Right => self.into.get(key),
-            Side::Centre => None,
-        };
-        held.map_or(&[], Vec::as_slice)
+    pub fn out_of(&self, node: usize) -> &[usize] {
+        self.out.of_node(node)
+    }
+
+    pub fn into_of(&self, node: usize) -> &[usize] {
+        self.into.of_node(node)
     }
 }
 
@@ -172,8 +199,9 @@ pub fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usize) -> 
     let format = &m.edges.columns()[cols.amount].format;
     let flows_of = |edges: &[usize]| sum(edges.iter().map(|&e| amount_of(m, cols, e)));
     let (flows, outward) = match side {
-        Side::Centre => (flows_of(ix.into.get(key).map_or(&[], Vec::as_slice)), Some(flows_of(ix.out.get(key).map_or(&[], Vec::as_slice)))),
-        s => (flows_of(ix.of_side(key, s)), None),
+        Side::Centre => (flows_of(ix.into_of(i)), Some(flows_of(ix.out_of(i)))),
+        Side::Left => (flows_of(ix.out_of(i)), None),
+        Side::Right => (flows_of(ix.into_of(i)), None),
     };
     let total_column = &t.columns()[cols.total];
     let total = match (side, t.cell(i, cols.total).value()) {

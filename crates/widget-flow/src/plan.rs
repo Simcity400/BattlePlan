@@ -50,8 +50,13 @@ impl Plan {
     }
 }
 
-fn figure_of(m: &FlowModel, cols: &Cols, ix: &Index, i: usize) -> Value {
-    compose_node(m, cols, ix, i).figure().value().clone()
+pub fn node_reads(m: &FlowModel, cols: &Cols, ix: &Index) -> Vec<EntryRead> {
+    (0..m.nodes.len())
+        .map(|i| {
+            let f = compose_node(m, cols, ix, i);
+            EntryRead { figure: f.figure().value().clone(), unaccounted: f.unaccounted.clone() }
+        })
+        .collect()
 }
 
 pub fn slots(viewport: f32, cx: &Ctx<'_>) -> usize {
@@ -60,15 +65,15 @@ pub fn slots(viewport: f32, cx: &Ctx<'_>) -> usize {
     if fit.is_finite() && fit > 1.0 { fit as usize - 1 } else { 1 }
 }
 
-fn lane(m: &FlowModel, cols: &Cols, ix: &Index, side: Side, limit: usize) -> (Vec<Entry>, Option<Reason>) {
+fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usize) -> (Vec<Entry>, Option<Reason>) {
     let t = &m.nodes;
     let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
     let mut unread: Option<(&RowKey, Reason)> = None;
     for i in (0..t.len()).filter(|&i| crate::facts::side_of(t, cols, i) == side) {
-        let figure = figure_of(m, cols, ix, i);
+        let figure = &reads[i].figure;
         let pinned = t.cell(i, cols.held).int().is_some_and(|h| h != 0);
-        let bound = match &figure {
+        let bound = match figure {
             Value::Partial { reason, bound: Bound::AtLeast, .. } => Some(reason.clone()),
             _ => None,
         };
@@ -104,14 +109,14 @@ fn lane(m: &FlowModel, cols: &Cols, ix: &Index, side: Side, limit: usize) -> (Ve
     (entries, unsure)
 }
 
-pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, limit: usize) -> Plan {
+pub fn fold(m: &FlowModel, cols: &Cols, reads: &[EntryRead], limit: usize) -> Plan {
     let mut unsure = Vec::new();
-    let (mut entries, why) = lane(m, cols, ix, Side::Left, limit);
+    let (mut entries, why) = lane(m, cols, reads, Side::Left, limit);
     unsure.extend(why.map(|r| (Side::Left, r)));
     if m.spec.0.form == Form::Centred {
-        entries.extend(lane(m, cols, ix, Side::Centre, usize::MAX).0);
+        entries.extend(lane(m, cols, reads, Side::Centre, usize::MAX).0);
     }
-    let (right, why) = lane(m, cols, ix, Side::Right, limit);
+    let (right, why) = lane(m, cols, reads, Side::Right, limit);
     entries.extend(right);
     unsure.extend(why.map(|r| (Side::Right, r)));
     let mut of: HashMap<&RowKey, usize> = HashMap::new();
@@ -139,7 +144,7 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, limit: usize) -> Plan {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntryRead {
     pub figure: Value,
-    pub flows: Value,
+
     pub unaccounted: Unaccounted,
 }
 
@@ -150,29 +155,20 @@ pub struct Reading {
 }
 
 fn zero() -> EntryRead {
-    EntryRead { figure: Value::Zero, flows: Value::Zero, unaccounted: Unaccounted::None }
+    EntryRead { figure: Value::Zero, unaccounted: Unaccounted::None }
 }
 
-pub fn read(plan: &Plan, m: &FlowModel, cols: &Cols, ix: &Index) -> Reading {
+pub fn read(plan: &Plan, m: &FlowModel, cols: &Cols, nodes: &[EntryRead]) -> Reading {
     let entries = plan
         .entries
         .iter()
         .map(|e| {
-            let reads: Vec<EntryRead> = e
-                .members
-                .iter()
-                .filter_map(|k| m.nodes.position(k))
-                .map(|i| {
-                    let f = compose_node(m, cols, ix, i);
-                    EntryRead { figure: f.figure().value().clone(), flows: f.flows.value().clone(), unaccounted: f.unaccounted.clone() }
-                })
-                .collect();
+            let reads: Vec<EntryRead> = e.members.iter().filter_map(|k| m.nodes.position(k)).filter_map(|i| nodes.get(i).cloned()).collect();
             match (&e.end, reads.len()) {
                 (_, 0) => zero(),
                 (End::Node(_), _) => reads.into_iter().next().unwrap_or_else(zero),
                 (End::Others(_), _) => {
                     let figure = summed(reads.iter().map(|r| &r.figure));
-                    let flows = summed(reads.iter().map(|r| &r.flows));
                     let withheld = reads.iter().find_map(|r| if let Unaccounted::Withheld(w) = &r.unaccounted { Some(w.clone()) } else { None });
                     let some: Vec<&Value> = reads.iter().filter_map(|r| if let Unaccounted::Some(v) = &r.unaccounted { Some(v) } else { None }).collect();
                     let unaccounted = match (withheld, some.is_empty()) {
@@ -180,7 +176,7 @@ pub fn read(plan: &Plan, m: &FlowModel, cols: &Cols, ix: &Index) -> Reading {
                         (None, true) => Unaccounted::None,
                         (None, false) => Unaccounted::Some(summed(some)),
                     };
-                    EntryRead { figure, flows, unaccounted }
+                    EntryRead { figure, unaccounted }
                 }
             }
         })

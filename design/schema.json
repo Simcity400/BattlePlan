@@ -838,6 +838,7 @@
    "totalMarkWidth",
    "ribbonSegmentCount",
    "ribbonSplitCount",
+   "ribbonLineMax",
    "ribbonOpacity",
    "ribbonHoverOpacity",
    "othersOpacity",
