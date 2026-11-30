@@ -548,10 +548,14 @@ impl SceneBuilder {
         self.push(Record { a, f, b: [center.x, center.y, gap, 0.0], kind: kind::SECTOR, flags: two, color: color.0, ..Record::default() });
     }
 
-    pub fn hatch(&mut self, key: Key, rect: Rect, hatch: &Hatch) {
+    pub fn hatch(&mut self, key: Key, rect: impl Into<Tween<Rect>>, hatch: &Hatch) {
+        let t = rect.into();
         self.begin(key);
+        let (a, f, two) = Self::two(t.to.to_array(), t.from.to_array());
         self.push(Record {
-            a: rect.to_array(),
+            a,
+            f,
+            flags: two,
             b: [hatch.pitch, hatch.width, hatch.radius, 0.0],
             kind: kind::HATCH,
             color: hatch.line.0,
