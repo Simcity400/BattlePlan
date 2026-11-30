@@ -468,7 +468,7 @@ impl App {
                     map.step(MapEvent::Shows(self.showing()));
                 }
                 let notes = match (&event, surface, self.campaigns.shown()) {
-                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
+                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
                     _ => None,
                 };
                 if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
@@ -874,40 +874,33 @@ impl App {
 
     fn follow_maps(&mut self, effects: &mut Vec<AppEffect>) {
         let mut wanted = Vec::new();
-        if let Some((recording, _)) = self.campaigns.shown() {
-            let aircraft = self.notes.value().of(&recording.id).and_then(|notes| notes.aircraft.clone());
-            wanted.push((MapSurface::Page, Some(aircraft)));
+        if self.campaigns.shown().is_some() {
+            wanted.push(MapSurface::Page);
             if self.location == Location::Analytics {
                 let catalogue = self.pages.catalogue();
-                wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| (MapSurface::Widget(placement.id), None)));
+                wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| MapSurface::Widget(placement.id)));
             }
         }
-        let stale: Vec<MapSurface> = self.maps.iter().filter(|(surface, map)| **surface != MapSurface::PopOut && !map.closed() && !wanted.iter().any(|(want, _)| want == *surface)).map(|(surface, _)| *surface).collect();
+        let stale: Vec<MapSurface> = self.maps.iter().filter(|(surface, map)| **surface != MapSurface::PopOut && !map.closed() && !wanted.contains(surface)).map(|(surface, _)| *surface).collect();
         for surface in stale {
             let map = self.maps.get_mut(&surface).expect("listed above");
             effects.extend(map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
         }
         let Some(showing) = self.showing() else { return };
-        let aircraft = |surface: MapSurface| wanted.iter().find(|(want, _)| *want == surface).and_then(|(_, aircraft)| aircraft.clone());
         for (surface, map) in &mut self.maps {
-            let moved = map.showing().map(|held| &held.recording) != Some(&showing.recording);
             effects.extend(map.step(MapEvent::Shows(Some(showing.clone()))).effects().into_iter().map(|effect| AppEffect::Map(*surface, effect)));
-            if let (true, false, Some(aircraft)) = (moved, map.closed(), aircraft(*surface)) {
-                let camera = crate::map::Camera { aircraft, ..map.camera().clone() };
-                map.step(MapEvent::Camera(camera));
-            }
         }
-        for (surface, aircraft) in wanted {
+        let aircraft = self.notes.value().of(&showing.recording).and_then(|notes| notes.aircraft.clone());
+        for surface in wanted {
             let map = self.maps.entry(surface).or_default();
-            if !map.closed() {
-                continue;
+            if surface == MapSurface::Page {
+                let camera = crate::map::Camera { aircraft: aircraft.clone(), ..map.camera().clone() };
+                effects.extend(map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
             }
-            map.step(MapEvent::Shows(Some(showing.clone())));
-            if let Some(aircraft) = aircraft {
-                let camera = crate::map::Camera { aircraft, ..map.camera().clone() };
-                map.step(MapEvent::Camera(camera));
+            if map.closed() {
+                map.step(MapEvent::Shows(Some(showing.clone())));
+                effects.extend(map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
             }
-            effects.extend(map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
         }
     }
 
