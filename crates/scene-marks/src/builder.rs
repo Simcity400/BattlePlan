@@ -418,7 +418,6 @@ pub struct SceneBuilder {
     pick: Pick,
     open: Option<Open>,
     join: Option<Join>,
-    crossed: bool,
     loose: bool,
     skipping: bool,
     bodies: u32,
@@ -668,7 +667,7 @@ impl SceneBuilder {
     }
 
     fn dropping(&self) -> bool {
-        self.open.is_some_and(|o| o.fault) || self.join.is_some_and(|j| j.fault) || (self.crossed && self.open.is_none())
+        self.open.is_some_and(|o| o.fault) || self.join.is_some_and(|j| j.fault)
     }
 
     fn admit(&mut self, parent: Option<(NodeId, bool)>) -> Option<Option<Key>> {
@@ -801,11 +800,7 @@ impl SceneBuilder {
 
     pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
         assert!(self.open.is_none(), "scene groups do not nest");
-        if self.join.is_some() {
-            self.fault(FaultKind::JoinAcrossGroup, key);
-            self.end_join();
-            self.crossed = true;
-        }
+        assert!(self.join.is_none(), "a scene group cannot open inside an open joined mark");
         self.loose = false;
         let duplicate = self.pending.contains_key(&key);
         let clips = self.build.clips.len();
@@ -876,11 +871,7 @@ impl SceneBuilder {
     }
 
     pub fn end_group(&mut self) -> GroupEnd {
-        if let Some(j) = self.join.take() {
-            self.skipping = false;
-            self.fault(FaultKind::JoinAcrossGroup, j.key);
-            self.crossed = true;
-        }
+        assert!(self.join.is_none(), "a scene group cannot close with a joined mark open inside it");
         let open = self.open.take().expect("end_group without an open group");
         self.pick = open.entry;
         if open.fault {
@@ -977,7 +968,6 @@ impl SceneBuilder {
 
     pub fn end_join(&mut self) {
         self.skipping = false;
-        self.crossed = false;
         let Some(j) = self.join.take() else { return };
         if j.fault {
             self.rollback(j.at);
@@ -1035,7 +1025,6 @@ impl SceneBuilder {
         self.pick = Pick::default();
         self.open = None;
         self.join = None;
-        self.crossed = false;
         self.loose = false;
         self.skipping = false;
         self.bodies = 0;
