@@ -1,0 +1,412 @@
+use crate::{Config, Options, app, render, renderer_host};
+use eframe::{App as _, egui, egui_wgpu, wgpu};
+use shader_pipeline::gpu::stats::CountedPasses as _;
+use std::{
+    ffi::OsString,
+    io,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub fn instance() -> wgpu::Instance {
+    shader_pipeline::gpu::instance()
+}
+
+#[derive(Clone)]
+pub struct Gpu {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub adapters: Vec<wgpu::Adapter>,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    pub fn new(instance: &wgpu::Instance, compatible: Option<&wgpu::Surface<'_>>) -> Result<Self, String> {
+        let egui_wgpu::WgpuSetup::CreateNew(setup) = render::configuration().wgpu_setup else {
+            return Err("The map’s device setup isn’t its own".into());
+        };
+        let lifecycle = shader_pipeline::gpu::device_lifecycle();
+        pollster::block_on(async {
+            let adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
+            let adapter = match &setup.native_adapter_selector {
+                Some(select) => select(&adapters, compatible)?,
+                None => return Err("The map names no adapter choice".to_owned()),
+            };
+            let (device, queue) = adapter
+                .request_device(&(setup.device_descriptor)(&adapter))
+                .await
+                .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
+            drop(lifecycle);
+            Ok(Self { instance: instance.clone(), adapter, adapters, device, queue })
+        })
+    }
+
+    pub fn surface_format(&self, surface: &wgpu::Surface<'_>) -> Result<wgpu::TextureFormat, String> {
+        egui_wgpu::preferred_framebuffer_format(&surface.get_capabilities(&self.adapter).formats)
+            .map_err(|error| format!("Couldn’t draw in the window: {error}"))
+    }
+
+    pub(crate) fn render_state(&self, target_format: wgpu::TextureFormat) -> egui_wgpu::RenderState {
+        let renderer = egui_wgpu::Renderer::new(&self.device, target_format, Default::default());
+        egui_wgpu::RenderState {
+            instance: self.instance.clone(),
+            adapter: self.adapter.clone(),
+            available_adapters: self.adapters.clone(),
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            target_format,
+            renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
+            surface_config: render::configuration().surface,
+        }
+    }
+}
+
+pub struct Setup {
+    config: Config,
+    options: Options,
+    error: Option<String>,
+}
+
+impl Setup {
+    pub fn open(recording: &Path) -> io::Result<Self> {
+        Self::parse([recording.as_os_str().to_owned()].into_iter())
+    }
+
+    pub fn parse(args: impl Iterator<Item = OsString>) -> io::Result<Self> {
+        let options = Options::parse(args)?;
+        if options.compare.is_some() || options.headless_dump || options.window_dump || options.replay.is_none() {
+            return Err(io::Error::other("A map view opens one recording, without dump or compare options"));
+        }
+        let (config, error) = match Config::load() {
+            Ok(config) => (config, None),
+            Err(error) => (Config::default(), Some(error.to_string())),
+        };
+        Ok(Self::from_parts(config, options, error))
+    }
+
+    pub(crate) fn from_parts(mut config: Config, options: Options, error: Option<String>) -> Self {
+        if let Some(path) = &options.game_dir {
+            config.game_dir = path.clone();
+        }
+        if let Some(path) = &options.user_dir {
+            config.user_dir = path.clone();
+        }
+        Self { config, options, error }
+    }
+
+    #[must_use]
+    pub fn folders(mut self, game: &Path, user: &Path) -> Self {
+        self.config.game_dir = game.to_path_buf();
+        self.config.user_dir = user.to_path_buf();
+        self
+    }
+
+    #[must_use]
+    pub fn camera(mut self, x: f32, z: f32, height: f32) -> Self {
+        self.options.camera = Some(viewer_gpu::camera::Placement {
+            center: [x, z],
+            height,
+            pose: viewer_gpu::camera::Pose::Map,
+        });
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Area {
+    fn points(self, pixels_per_point: f32) -> egui::Rect {
+        egui::Rect::from_min_size(
+            egui::pos2(self.x as f32, self.y as f32) / pixels_per_point,
+            egui::vec2(self.width as f32, self.height as f32) / pixels_per_point,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    pub branch: u64,
+    pub hour: i32,
+    pub fraction: f64,
+    pub at: Instant,
+    pub playing: bool,
+    pub hours_per_second: f64,
+    pub seek: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct View<'a> {
+    pub area: Area,
+    pub pixels_per_point: f32,
+    pub focused: bool,
+    pub clock: Option<&'a Clock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Head {
+    pub branch: u64,
+    pub hour: i32,
+    pub fraction: f64,
+}
+
+pub use crate::app::picker::ViewEvent as Change;
+
+#[derive(Default)]
+pub struct Output {
+    pub head: Option<Head>,
+    pub changes: Vec<Change>,
+    pub aircraft: Option<dashboard_core::protocol::FlyAircraftStatus>,
+    pub focus_missed: Option<String>,
+    pub repaint: Option<Duration>,
+    pub grab: Option<bool>,
+    pub close: bool,
+    pub platform: egui::PlatformOutput,
+}
+
+struct Painting {
+    primitives: Vec<egui::ClippedPrimitive>,
+    pixels_per_point: f32,
+    screen: Option<egui_wgpu::ScreenDescriptor>,
+}
+
+struct Held {
+    ctx: egui::Context,
+    viewer: app::Viewer,
+    frame: eframe::Frame,
+    state: egui_wgpu::RenderState,
+    failure: Arc<Mutex<Option<String>>>,
+    started: Instant,
+    events: Vec<egui::Event>,
+    textures: egui::TexturesDelta,
+    painting: Option<Painting>,
+}
+
+pub struct Map(Option<Held>);
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        let Some(Held { ctx, viewer, frame, state, .. }) = self.0.take() else { return };
+        drop((viewer, frame, ctx));
+        let _held = shader_pipeline::gpu::device_lifecycle();
+        drop(state);
+    }
+}
+
+impl Map {
+    pub fn open(
+        gpu: &Gpu,
+        target_format: wgpu::TextureFormat,
+        setup: Setup,
+        wake: impl Fn(Duration) + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_failure(gpu.render_state(target_format), setup, Arc::default(), wake)
+    }
+
+    pub(crate) fn with_failure(
+        state: egui_wgpu::RenderState,
+        setup: Setup,
+        failure: Arc<Mutex<Option<String>>>,
+        wake: impl Fn(Duration) + Send + Sync + 'static,
+    ) -> Self {
+        renderer_host::bind(&state);
+        let ctx = egui::Context::default();
+        ctx.set_request_repaint_callback(move |info| wake(info.delay));
+        let mut frame = eframe::Frame::_new_kittest();
+        frame.wgpu_render_state = Some(state.clone());
+        let Setup { config, options, error } = setup;
+        let viewer = {
+            let _generation = content_reader_layers::content::Generation::enter();
+            app::Viewer::new(&ctx, Some(&state), config, options, error, Arc::clone(&failure))
+        };
+        Self(Some(Held {
+            ctx,
+            viewer,
+            frame,
+            state,
+            failure,
+            started: Instant::now(),
+            events: Vec::new(),
+            textures: egui::TexturesDelta::default(),
+            painting: None,
+        }))
+    }
+
+    fn held(&mut self) -> &mut Held {
+        self.0.as_mut().expect("held until dropped")
+    }
+
+    pub fn context(&self) -> &egui::Context {
+        &self.0.as_ref().expect("held until dropped").ctx
+    }
+
+    pub fn failure(&self) -> Option<String> {
+        self.0.as_ref().and_then(|held| held.failure.lock().unwrap_or_else(|error| error.into_inner()).clone())
+    }
+
+    pub fn input(&mut self, event: egui::Event) {
+        self.held().events.push(event);
+    }
+
+    pub fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
+        let held = self.held();
+        held.viewer.configure(options);
+        held.ctx.request_repaint();
+    }
+
+    pub fn focus_province(&mut self, province: Option<u32>) {
+        let held = self.held();
+        held.viewer.focus_province(province);
+        held.ctx.request_repaint();
+    }
+
+    pub fn fly_aircraft(&mut self, aircraft: Option<String>) {
+        let held = self.held();
+        held.viewer.choose_aircraft(aircraft);
+        held.ctx.request_repaint();
+    }
+
+    pub fn gamepad(&mut self, message: dashboard_core::protocol::GamepadMessage) {
+        let held = self.held();
+        held.viewer.gamepad(message);
+        held.ctx.request_repaint();
+    }
+
+    pub fn frame(&mut self, view: View<'_>) -> Output {
+        let held = self.held();
+        let rect = view.area.points(view.pixels_per_point);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            max_texture_side: Some(held.state.device.limits().max_texture_dimension_2d as usize),
+            time: Some(held.started.elapsed().as_secs_f64()),
+            focused: view.focused,
+            events: std::mem::take(&mut held.events),
+            ..Default::default()
+        };
+        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.native_pixels_per_point = Some(view.pixels_per_point);
+        viewport.inner_rect = Some(rect);
+        viewport.focused = Some(view.focused);
+        if let Some(clock) = view.clock {
+            held.viewer.follow_clock(clock, Instant::now());
+        }
+        let aircraft = held.viewer.poll_fly_aircraft(&held.ctx);
+        held.viewer.raw_input_hook(&held.ctx, &mut raw);
+        let (viewer, frame) = (&mut held.viewer, &mut held.frame);
+        let output = held.ctx.run_ui(raw, |ui| {
+            viewer.logic(ui.ctx(), frame);
+            viewer.ui(ui, frame);
+        });
+        let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction });
+        let mut answer = Output {
+            head,
+            changes: held.viewer.take_changes(),
+            aircraft,
+            focus_missed: held.viewer.focus_missed(),
+            platform: output.platform_output,
+            ..Output::default()
+        };
+        if let Some(root) = output.viewport_output.get(&egui::ViewportId::ROOT) {
+            for command in &root.commands {
+                match command {
+                    egui::ViewportCommand::Close => answer.close = true,
+                    egui::ViewportCommand::CursorGrab(grab) => answer.grab = Some(*grab != egui::CursorGrab::None),
+                    _ => {}
+                }
+            }
+            answer.repaint = (root.repaint_delay < Duration::MAX).then_some(root.repaint_delay);
+        }
+        let clear = held.viewer.clear_color(&held.ctx.style_of(egui::Theme::Dark).visuals);
+        let mut shapes = output.shapes;
+        shapes.insert(0, egui::epaint::ClippedShape {
+            clip_rect: rect,
+            shape: egui::Shape::rect_filled(rect, 0.0, opaque(clear)),
+        });
+        let mut primitives = held.ctx.tessellate(shapes, output.pixels_per_point);
+        within(&mut primitives, rect);
+        held.textures.append(output.textures_delta);
+        held.painting = Some(Painting { primitives, pixels_per_point: output.pixels_per_point, screen: None });
+        answer
+    }
+
+    pub fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
+        let held = self.held();
+        let state = &held.state;
+        let mut renderer = state.renderer.write();
+        for (id, deltas) in held.textures.set.drain() {
+            for delta in deltas {
+                renderer.update_texture(&state.device, &state.queue, id, &delta);
+            }
+        }
+        let Some(painting) = &mut held.painting else { return Vec::new() };
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: painting.pixels_per_point };
+        let user = renderer.update_buffers(&state.device, &state.queue, encoder, &painting.primitives, &screen);
+        painting.screen = Some(screen);
+        user
+    }
+
+    pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let held = self.held();
+        let mut renderer = held.state.renderer.write();
+        if let Some(Painting { primitives, screen: Some(screen), .. }) = held.painting.take() {
+            let pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("map view"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
+        }
+        for id in held.textures.free.drain() {
+            renderer.free_texture(&id);
+        }
+    }
+
+    pub fn sound(&mut self, on: bool) {
+        self.held().viewer.audio_focus = on;
+    }
+}
+
+fn opaque(clear: [f32; 4]) -> egui::Color32 {
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    egui::Color32::from_rgb(byte(clear[0]), byte(clear[1]), byte(clear[2]))
+}
+
+fn within(primitives: &mut [egui::ClippedPrimitive], area: egui::Rect) {
+    for primitive in primitives {
+        primitive.clip_rect = primitive.clip_rect.intersect(area);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_paints_nothing_outside_its_area() {
+        let area = Area { x: 100, y: 50, width: 300, height: 200 }.points(2.0);
+        assert_eq!(area, egui::Rect::from_min_max(egui::pos2(50.0, 25.0), egui::pos2(200.0, 125.0)));
+        let primitive = |clip_rect| egui::ClippedPrimitive {
+            clip_rect,
+            primitive: egui::epaint::Primitive::Mesh(egui::Mesh::default()),
+        };
+        let mut primitives = [primitive(egui::Rect::EVERYTHING), primitive(egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(60.0, 30.0)))];
+        within(&mut primitives, area);
+        assert_eq!(primitives[0].clip_rect, area, "a tooltip or window clipped to the screen stays in the view");
+        assert_eq!(primitives[1].clip_rect, egui::Rect::from_min_max(egui::pos2(50.0, 25.0), egui::pos2(60.0, 30.0)));
+    }
+}

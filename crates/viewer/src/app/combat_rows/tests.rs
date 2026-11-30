@@ -13,7 +13,7 @@ fn the_marker_hovers_and_the_byte_check_take_the_engaged_index_from_the_engageme
     let layer = Engagements::new(Some(Index { history: Arc::clone(&history), branch: 3 }), Some(1));
     let mut side = MapSide::with_products(Arc::clone(&entry), vec![Box::new(layer)], View::default()).unwrap();
     sought(&mut side, 4);
-    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
+    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
     viewer.playhead = Some(Playhead { branch: 3, hour: 4, fraction: 0.0 });
     let mut side = viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap();
     side.driven(|_| ());
@@ -35,7 +35,7 @@ fn the_combat_window_stands_at_the_hour_the_map_shows_not_the_hour_the_side_appl
     let mut side = MapSide::with_products(Arc::clone(&entry), vec![Box::new(layer)], View::default()).unwrap();
     side.set_branch(3);
     sought(&mut side, 4);
-    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
+    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
     let mut side = viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap();
     side.driven(|_| ());
     assert_eq!((side.applied(), side.branch()), (Some(4), Some(3)), "the side applied hour 4");

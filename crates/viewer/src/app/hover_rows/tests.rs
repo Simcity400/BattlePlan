@@ -40,7 +40,7 @@ fn the_hovers_read_the_vision_the_maps_vision_layer_shows_and_are_loading_by_nam
     let deadline = Instant::now() + Duration::from_secs(120);
     let entry = open(recording("hover vision from the layer"), hourly_steps()).unwrap();
     let side = MapSide::with_products(Arc::clone(&entry), vec![Box::new(vision::Vision::new(vision_content()))], View::default()).unwrap();
-    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
+    let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
     viewer.playhead = Some(Playhead { branch: 0, hour: 2, fraction: 0.0 });
     let mut side = viewer_playback::side::SideThread::new(side, Arc::new(|| {})).unwrap();
     side.driven(|_| ());

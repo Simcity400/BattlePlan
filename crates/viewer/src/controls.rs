@@ -221,10 +221,6 @@ impl Input {
         }
     }
 
-    pub fn restart_clock(&mut self) {
-        self.last = None;
-    }
-
     pub fn frame(&mut self, window: Window<'_>) -> Frame {
         let dt = self
             .last
