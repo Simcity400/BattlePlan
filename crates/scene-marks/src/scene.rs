@@ -370,9 +370,7 @@ impl Scene {
         }
 
         self.release_dead_slots();
-        if self.order.len() > 2 * (self.live + self.seq.len()) + 64 {
-            self.place();
-        }
+        self.compact_if_bloated();
         let fading = self.seq.len() != self.present;
         if build.clips != self.clips || fading {
             let mut clips = build.clips.clone();
@@ -731,6 +729,13 @@ impl Scene {
             self.release_dead_slots();
             let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
             self.order.truncate(end as usize);
+            self.compact_if_bloated();
+        }
+    }
+
+    fn compact_if_bloated(&mut self) {
+        if self.order.len() > 2 * (self.live + self.seq.len()) + 64 {
+            self.place();
         }
     }
 
