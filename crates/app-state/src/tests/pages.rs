@@ -80,10 +80,11 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
     let kinds = ["bars", "table", "chart", "missing"];
     let some_view = view(kinds[pick as usize % 4]);
     let id = placement_id(pages, pick);
-    match choice % 34 {
+    match choice % 36 {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
-        3 => PagesEvent::RenamePage(page, ["Air", " ", "Army"][pick as usize % 3].into()),
+        3 => PagesEvent::BeginRename(page),
+        32 => PagesEvent::AddBelow { source: id, view: some_view.clone() },
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
@@ -102,7 +103,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
         22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
-        24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second"][pick as usize % 5].into()),
+        24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second", "Air", " "][pick as usize % 7].into()),
         25 | 26 => PagesEvent::Save(if pick % 2 == 0 { SaveAs::Update } else { SaveAs::New }),
         28 | 29 => PagesEvent::Written,
         30 | 31 => PagesEvent::NotWritten("The disk is full.".into()),
@@ -231,9 +232,19 @@ fn moving_a_widget_onto_another_pushes_it_down_and_the_grid_compacts_up() {
 fn page_structure_keeps_one_page_and_one_layout() {
     let mut pages = pages();
     pages.step(PagesEvent::DeletePage(PageId("land".into())));
+    assert_eq!(pages.kind(), "confirming-delete");
+    assert_eq!(pages.step(PagesEvent::Edit), Outcome::Ignored(Ignored::NotNow), "a half-done delete takes only its own answer");
+    pages.step(PagesEvent::Confirm);
     assert_eq!(pages.step(PagesEvent::DeletePage(pages.shown().clone())), Outcome::refuse(KEEP_A_PAGE));
     pages.step(PagesEvent::AddPage);
-    assert_eq!(pages.shown(), &PageId("page-1".into()));
+    assert_eq!((pages.shown(), pages.kind()), (&PageId("page-1".into()), "renaming-page"), "a new page opens with its name in edit");
+    pages.step(PagesEvent::Name("  Logistics ".into()));
+    pages.step(PagesEvent::Confirm);
+    assert_eq!(pages.document().shown().label, "Logistics");
+    pages.step(PagesEvent::BeginRename(PageId("page-1".into())));
+    pages.step(PagesEvent::Name(" ".into()));
+    assert_eq!(pages.step(PagesEvent::Confirm), Outcome::none(), "an empty name keeps the old one");
+    assert_eq!(pages.document().shown().label, "Logistics");
     assert_eq!(pages.step(PagesEvent::MovePage(PageId("page-1".into()), Shift::Down)), Outcome::Ignored(Ignored::NotNow));
     pages.step(PagesEvent::ResetPages);
     assert_eq!(*pages.document(), catalogue().document());
@@ -276,4 +287,21 @@ fn a_failed_layout_write_keeps_the_draft_on_screen_with_the_failure() {
     pages.step(PagesEvent::Written);
     assert_eq!((pages.kind(), pages.dirty(&overview)), ("viewing", false));
     assert_eq!(pages.document().shown().layout().placements, draft);
+}
+
+#[test]
+fn add_below_opens_the_new_widget_under_its_source_and_pushes_the_rest_down() {
+    let catalogue = catalogue();
+    let cell = |x, y, w, h| Cell { x, y, w, h };
+    let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
+    let grid = vec![place(1, cell(0, 0, 6, 4)), place(2, cell(6, 0, 6, 8)), place(3, cell(0, 4, 6, 4))];
+    let career = catalogue.placement(&view("bars"), PlacementId(4), None).unwrap();
+    let below = layout::add_below(grid, PlacementId(1), career).unwrap();
+    let at = |id| below.iter().find(|p| p.id == PlacementId(id)).unwrap().cell;
+    assert_eq!(at(4), cell(0, 4, 6, 8), "the new widget takes its source's column and width, at the default height");
+    assert_eq!((at(2).y, at(3).y), (0, 12), "what sat below the source moves down; the column beside it stays");
+    grid_holds(&below);
+    let mut pages = pages();
+    let source = pages.placements()[0].id;
+    assert!(matches!(pages.step(PagesEvent::AddBelow { source, view: view("table") }).effects()[..], [PagesEffect::Save(_)]), "outside editing the layout is saved");
 }

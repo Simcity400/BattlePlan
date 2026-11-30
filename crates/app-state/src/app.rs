@@ -514,7 +514,7 @@ impl App {
     }
 
     fn follow_leaving(&mut self, pages_event: bool, effects: &mut Vec<AppEffect>) {
-        if matches!(self.leaving, Leaving::SavingFirst { .. }) && pages_event && self.pages.kind() != "naming" && !self.pages.unsaved().is_empty() {
+        if matches!(self.leaving, Leaving::SavingFirst { .. }) && pages_event && matches!(self.pages.kind(), "editing" | "viewing") && !self.pages.unsaved().is_empty() {
             self.leaving.step(LeavingEvent::Stay);
             return;
         }

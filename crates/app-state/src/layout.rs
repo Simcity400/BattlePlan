@@ -461,6 +461,24 @@ pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Plac
     compact(placements)
 }
 
+pub fn add_below(placements: Vec<Placement>, source: PlacementId, mut placement: Placement) -> Option<Vec<Placement>> {
+    let above = placements.iter().find(|placed| placed.id == source)?.cell;
+    let y = bottom(above);
+    placement.cell = Cell { x: above.x, y, w: above.w, h: placement.cell.h };
+    let (shift, id) = (placement.cell.h, placement.id);
+    let mut placements: Vec<Placement> = placements
+        .into_iter()
+        .map(|mut placed| {
+            if placed.cell.y >= y {
+                placed.cell.y += shift;
+            }
+            placed
+        })
+        .collect();
+    placements.push(placement);
+    Some(settle(placements, id))
+}
+
 pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, min: Size) -> Option<Vec<Placement>> {
     let mut placements = placements;
     let placement = placements.iter_mut().find(|placement| placement.id == id)?;

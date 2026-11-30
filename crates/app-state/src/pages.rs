@@ -22,6 +22,13 @@ pub enum Edit {
 
 static VIEWING: Edit = Edit::Viewing;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageTask {
+    Idle,
+    Renaming { page: PageId, label: String },
+    Deleting { page: PageId },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shift {
     Up,
@@ -38,7 +45,7 @@ pub enum SaveAs {
 pub enum PagesEvent {
     Show(PageId),
     AddPage,
-    RenamePage(PageId, String),
+    BeginRename(PageId),
     MovePage(PageId, Shift),
     DeletePage(PageId),
     ResetPages,
@@ -60,6 +67,7 @@ pub enum PagesEvent {
     Name(String),
     Save(SaveAs),
     Change(PlacementId, Change),
+    AddBelow { source: PlacementId, view: ViewRef },
     Written,
     NotWritten(String),
 }
@@ -74,7 +82,7 @@ impl Kind for PagesEvent {
         match self {
             PagesEvent::Show(_) => "show",
             PagesEvent::AddPage => "add-page",
-            PagesEvent::RenamePage(..) => "rename-page",
+            PagesEvent::BeginRename(_) => "begin-rename",
             PagesEvent::MovePage(..) => "move-page",
             PagesEvent::DeletePage(_) => "delete-page",
             PagesEvent::ResetPages => "reset-pages",
@@ -96,6 +104,7 @@ impl Kind for PagesEvent {
             PagesEvent::Name(_) => "name",
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
+            PagesEvent::AddBelow { .. } => "add-below",
             PagesEvent::Written => "written",
             PagesEvent::NotWritten(_) => "not-written",
         }
@@ -128,13 +137,14 @@ pub fn taken(name: &str) -> String {
 pub struct Pages {
     doc: PagesDocument,
     edits: BTreeMap<PageId, Edit>,
+    task: PageTask,
     catalogue: Catalogue,
 }
 
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
         let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
-        Pages { doc: document, edits: BTreeMap::new(), catalogue }
+        Pages { doc: document, edits: BTreeMap::new(), task: PageTask::Idle, catalogue }
     }
 
     pub fn document(&self) -> &PagesDocument {
@@ -147,6 +157,10 @@ impl Pages {
 
     pub fn shown(&self) -> &PageId {
         &self.document().shown
+    }
+
+    pub fn task(&self) -> &PageTask {
+        &self.task
     }
 
     pub fn edit(&self, page: &PageId) -> &Edit {
@@ -248,20 +262,18 @@ impl Pages {
             }
             PagesEvent::AddPage => {
                 let edits = self.edits.clone();
-                doc.shown = doc.add_page(NEW_PAGE);
-                self.edited(doc, edits)
+                let page = doc.add_page(NEW_PAGE);
+                doc.shown = page.clone();
+                let outcome = self.edited(doc, edits);
+                if outcome.applied() {
+                    self.task = PageTask::Renaming { page, label: NEW_PAGE.into() };
+                }
+                outcome
             }
-            PagesEvent::RenamePage(page, label) => {
-                let label = label.trim().to_owned();
-                if label.is_empty() {
-                    return Outcome::refuse(NAME_A_PAGE);
-                }
-                let Some(entry) = doc.page_mut(&page) else { return Outcome::refuse(NO_PAGE) };
-                if entry.label == label {
-                    return Outcome::Ignored(Ignored::Unchanged);
-                }
-                entry.label = label;
-                self.save(doc)
+            PagesEvent::BeginRename(page) => {
+                let Some(entry) = doc.page(&page) else { return Outcome::refuse(NO_PAGE) };
+                self.task = PageTask::Renaming { label: entry.label.clone(), page };
+                Outcome::none()
             }
             PagesEvent::MovePage(page, shift) => {
                 let Some(at) = doc.pages.iter().position(|entry| entry.id == page) else { return Outcome::refuse(NO_PAGE) };
@@ -274,17 +286,14 @@ impl Pages {
                 self.save(doc)
             }
             PagesEvent::DeletePage(page) => {
-                let Some(at) = doc.pages.iter().position(|entry| entry.id == page) else { return Outcome::refuse(NO_PAGE) };
+                if doc.page(&page).is_none() {
+                    return Outcome::refuse(NO_PAGE);
+                }
                 if doc.pages.len() == 1 {
                     return Outcome::refuse(KEEP_A_PAGE);
                 }
-                let mut edits = self.edits.clone();
-                edits.remove(&page);
-                doc.pages.remove(at);
-                if doc.shown == page {
-                    doc.shown = doc.pages[at.min(doc.pages.len() - 1)].id.clone();
-                }
-                self.edited(doc, edits)
+                self.task = PageTask::Deleting { page };
+                Outcome::none()
             }
             PagesEvent::ResetPages => {
                 let fresh = self.catalogue.document();
@@ -296,6 +305,72 @@ impl Pages {
                 Outcome::one(PagesEffect::Save(fresh))
             }
             _ => unreachable!("page_event takes only page events"),
+        }
+    }
+
+    fn task_event(&mut self, event: PagesEvent) -> Outcome<PagesEffect> {
+        let mut doc = self.document().clone();
+        match (self.task.clone(), event) {
+            (PageTask::Renaming { page, label }, PagesEvent::Name(next)) => {
+                if label == next {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.task = PageTask::Renaming { page, label: next };
+                Outcome::none()
+            }
+            (PageTask::Renaming { page, label }, PagesEvent::Confirm) => {
+                let label = label.trim().to_owned();
+                self.task = PageTask::Idle;
+                match doc.page_mut(&page) {
+                    Some(entry) if !label.is_empty() && entry.label != label => {
+                        entry.label = label;
+                        self.save(doc)
+                    }
+                    _ => Outcome::none(),
+                }
+            }
+            (PageTask::Deleting { page }, PagesEvent::Confirm) => {
+                self.task = PageTask::Idle;
+                let Some(at) = doc.pages.iter().position(|entry| entry.id == page) else { return Outcome::none() };
+                let mut edits = self.edits.clone();
+                edits.remove(&page);
+                doc.pages.remove(at);
+                if doc.shown == page {
+                    doc.shown = doc.pages[at.min(doc.pages.len() - 1)].id.clone();
+                }
+                self.edited(doc, edits)
+            }
+            (_, PagesEvent::Back) => {
+                self.task = PageTask::Idle;
+                Outcome::none()
+            }
+            _ => Outcome::Ignored(Ignored::NotNow),
+        }
+    }
+
+    fn added_below(&mut self, source: PlacementId, view: ViewRef) -> Outcome<PagesEffect> {
+        let catalogue = self.catalogue.clone();
+        let below = |placements: &[Placement]| -> Result<Vec<Placement>, Refusal> {
+            let placement = catalogue.placement(&view, layout::fresh_placement(placements), None).ok_or_else(|| Refusal(layout::not_installed(&view.kind)))?;
+            layout::add_below(placements.to_vec(), source, placement).ok_or_else(|| Refusal::new(NO_WIDGET))
+        };
+        if let Some((draft, _)) = self.draft_mut() {
+            return match below(draft) {
+                Err(refusal) => Outcome::Refused(refusal),
+                Ok(next) => {
+                    *draft = next;
+                    Outcome::none()
+                }
+            };
+        }
+        let mut doc = self.document().clone();
+        let layout = doc.page_mut(&doc.shown.clone()).expect("the shown page exists").layout_mut();
+        match below(&layout.placements) {
+            Err(refusal) => Outcome::Refused(refusal),
+            Ok(next) => {
+                layout.placements = next;
+                self.save(doc)
+            }
         }
     }
 
@@ -410,15 +485,28 @@ impl Machine for Pages {
         let dirty = self.dirty(&page);
         let edit = self.edit(&page).clone();
         let panel_open = matches!(&edit, Edit::Editing { panel, .. } if *panel != Panel::Closed);
+        if self.task != PageTask::Idle {
+            return self.task_event(event);
+        }
         let structural = matches!(
             event,
-            PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::RenamePage(..) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages | PagesEvent::ChooseLayout(_) | PagesEvent::DeleteLayout(_) | PagesEvent::Change(..)
+            PagesEvent::Show(_)
+                | PagesEvent::AddPage
+                | PagesEvent::BeginRename(_)
+                | PagesEvent::MovePage(..)
+                | PagesEvent::DeletePage(_)
+                | PagesEvent::ResetPages
+                | PagesEvent::ChooseLayout(_)
+                | PagesEvent::DeleteLayout(_)
+                | PagesEvent::Change(..)
+                | PagesEvent::AddBelow { .. }
         );
         if panel_open && structural {
             return Outcome::Ignored(Ignored::NotNow);
         }
         match (edit, event) {
-            (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::RenamePage(..) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages)) => self.page_event(event),
+            (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages)) => self.page_event(event),
+            (_, PagesEvent::AddBelow { source, view }) => self.added_below(source, view),
             (_, event @ (PagesEvent::ChooseLayout(_) | PagesEvent::DeleteLayout(_))) => self.layout_event(event),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
@@ -487,6 +575,11 @@ impl Machine for Pages {
     }
 
     fn kind(&self) -> &'static str {
+        match self.task {
+            PageTask::Renaming { .. } => return "renaming-page",
+            PageTask::Deleting { .. } => return "confirming-delete",
+            PageTask::Idle => {}
+        }
         match self.edit(self.shown()) {
             Edit::Viewing => "viewing",
             Edit::Editing { panel: Panel::Closed, .. } => "editing",
@@ -505,14 +598,30 @@ impl Machine for Pages {
 }
 
 const PAGES_TABLE: &[Transition] = table! {
+    "viewing", "add-page" => "renaming-page" ["save"];
+    "editing", "add-page" => "renaming-page" ["save"];
+    "viewing", "begin-rename" => "renaming-page";
+    "editing", "begin-rename" => "renaming-page";
+    "renaming-page", "name" => "renaming-page";
+    "renaming-page", "confirm" => "viewing" ["save"];
+    "renaming-page", "confirm" => "editing" ["save"];
+    "renaming-page", "confirm" => "viewing";
+    "renaming-page", "confirm" => "editing";
+    "renaming-page", "back" => "viewing";
+    "renaming-page", "back" => "editing";
+    "viewing", "delete-page" => "confirming-delete";
+    "editing", "delete-page" => "confirming-delete";
+    "confirming-delete", "confirm" => "viewing" ["save"];
+    "confirming-delete", "confirm" => "editing" ["save"];
+    "confirming-delete", "back" => "viewing";
+    "confirming-delete", "back" => "editing";
+    "viewing", "add-below" => "viewing" ["save"];
+    "editing", "add-below" => "editing";
     "confirming-discard", "back" => "editing";
     "confirming-discard", "confirm" => "viewing";
     "confirming-reset", "back" => "editing";
     "confirming-reset", "confirm" => "editing";
-    "editing", "add-page" => "viewing" ["save"];
     "editing", "change" => "editing";
-    "editing", "delete-page" => "editing" ["save"];
-    "editing", "delete-page" => "viewing" ["save"];
     "editing", "discard" => "confirming-discard";
     "editing", "discard" => "viewing";
     "editing", "done" => "naming";
@@ -521,7 +630,6 @@ const PAGES_TABLE: &[Transition] = table! {
     "editing", "move-page" => "editing" ["save"];
     "editing", "picker" => "picking";
     "editing", "remove" => "editing";
-    "editing", "rename-page" => "editing" ["save"];
     "editing", "reset" => "confirming-reset";
     "editing", "reset-pages" => "viewing" ["save"];
     "editing", "resize" => "editing";
@@ -542,15 +650,11 @@ const PAGES_TABLE: &[Transition] = table! {
     "picking", "back" => "editing";
     "picking", "pick" => "picking";
     "picking", "query" => "picking";
-    "viewing", "add-page" => "viewing" ["save"];
     "viewing", "change" => "viewing" ["save"];
     "viewing", "choose-layout" => "viewing" ["save"];
     "viewing", "delete-layout" => "viewing" ["save"];
-    "viewing", "delete-page" => "editing" ["save"];
-    "viewing", "delete-page" => "viewing" ["save"];
     "viewing", "edit" => "editing";
     "viewing", "move-page" => "viewing" ["save"];
-    "viewing", "rename-page" => "viewing" ["save"];
     "viewing", "reset-pages" => "viewing" ["save"];
     "viewing", "show" => "editing" ["save"];
     "viewing", "show" => "viewing" ["save"];
