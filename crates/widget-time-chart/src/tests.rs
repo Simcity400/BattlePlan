@@ -1225,3 +1225,39 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap()).unwrap();
     assert_eq!(tip.note.as_deref(), Some("Game not running"), "a hovered gap still names the same gap: {tip:?}");
 }
+
+#[test]
+#[ignore = "item 15, scheduled after the panel and hit-test changes: the plot's hit under the time projection reports the pointer's hour, and the reducer reads it"]
+fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glide() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.apply(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
+    panel.set_body(widget_core::Body::Picture);
+    panel.set_model(a, Some(b));
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(1.0));
+    let l = panel.layout().unwrap().clone();
+    let shown = l.origin + l.window_next.0 as i32 + 100;
+    let x = l.plot.x0 + 100.0 * l.plot.width() / (l.window_next.1 - l.window_next.0);
+    let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
+    assert_eq!(panel.state().hover, Some(shown), "at fraction 1 the screen shows the next window");
+}
+
+#[test]
+#[ignore = "item 19, scheduled after the trapezoid gains a sloped bottom: a linear stacked band slopes between bucket centres at both edges"]
+fn a_linear_stacked_band_slopes_at_both_edges() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 40, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).readings((0..=40).map(|h| (H1936 + h, known(10 + i64::from(h)))));
+    b.line("B", who("B", 1)).readings((0..=40).map(|h| (H1936 + h, known(5 + i64::from(h % 3)))));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    let l = &d.layout;
+    let fill = l.lines[1].colour.with_alpha(kit.styles.time_chart.stack_fill_opacity * l.lines[1].opacity);
+    let tops: Vec<(f32, f32)> = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s) && r.color == fill.0).map(|(r, _)| (r.a[2], r.a[3])).collect();
+    assert!(tops.iter().any(|(a, z)| a != z), "B's band slopes between bucket centres, and its bottom (A's top) slopes with it: {tops:?}");
+}
