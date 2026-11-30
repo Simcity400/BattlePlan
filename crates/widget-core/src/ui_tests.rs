@@ -348,13 +348,15 @@ impl Family for Lit {
     fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
 
     fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
         if *on {
             out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
         }
     }
 
-    fn reduce(_: &(), _: &(), on: &bool, _: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
-        (*on, Vec::new())
+    fn reduce(_: &(), _: &(), on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        let clicked = matches!(input, Input::Release { over: Some(0), button: Button::Primary, .. });
+        (*on != clicked, Vec::new())
     }
 
     fn pointed(_: &(), _: &bool, _: &()) -> Option<u8> {
@@ -367,21 +369,17 @@ impl Family for Lit {
 }
 
 #[test]
-fn a_state_handed_to_the_panel_is_drawn_and_an_equal_one_changes_nothing() {
+fn the_kit_clicks_both_panels_and_reports_what_each_kept_step_built() {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let mut panel: Panel<Lit> = Panel::new(content(), subject(), (600.0, 400.0));
-    panel.set_body(Body::Picture);
-    panel.set_model((), None);
-    panel.rebuild(&cx, Fades::NONE);
-    let dark = panel.scene().draw_list().len();
-    panel.set_state(false);
-    assert!(!panel.needs_rebuild(&cx), "an equal state leaves the panel clean");
-    panel.set_state(true);
-    assert!(panel.needs_rebuild(&cx));
-    assert!(*panel.state());
-    panel.rebuild(&cx, Fades::NONE);
-    assert_eq!(panel.scene().draw_list().len(), dark + 1, "the handed state is drawn");
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), grid: (4, 4), fractions: &[0.0], layout: &view };
+    let step = |pokes: Vec<Poke>| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let stats = kept_matches_full(&check, &[step(Vec::new()), step(Vec::new()), step(vec![Poke::Click(Point::new(300.0, 300.0))])]).expect("kept matches full");
+    assert_eq!(stats.len(), 3, "one figure per step");
+    assert_eq!(stats[1].records_built, 0, "an unchanged step builds nothing");
+    assert_eq!(stats[2].records_built, 1, "the click reached the family on the kept panel and lit its mark");
 }
 
 #[test]
