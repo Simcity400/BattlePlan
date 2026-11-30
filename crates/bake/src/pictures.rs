@@ -11,7 +11,7 @@ use timeline::Cache;
 use views::{OptionValue, Options, View};
 use widget_bars::Bars;
 use widget_core::testing::MonoMeasure;
-use widget_core::body::Subject;
+use widget_core::body::{Choice, Subject};
 use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
 use crate::verify::sample_hours;
@@ -45,6 +45,22 @@ fn expected_subject(view: &View) -> Subject {
 
 pub(crate) fn reference(view: &View, rect: Rect) -> Panel<Bars> {
     Panel::<Bars>::new(expected_frame(view), expected_subject(view), (rect.width(), rect.height()))
+}
+
+pub(crate) fn expect(direct: &mut Panel<Bars>, view: &View, options: &Options, state: &State, hour: i32) {
+    if let Some(choose) = view.unbound(options) {
+        direct.set_body(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } });
+        return;
+    }
+    let body = match (&state.missing, dashboard_engine::model(&BuiltProgram::of(view, options), options, state, hour)) {
+        (Some(missing), _) => Body::NotRecorded { reason: Some(missing.to_string()), span: None },
+        (None, Ok(model)) => {
+            direct.set_model(model, None);
+            Body::Picture
+        }
+        (None, Err(reason)) => Body::NotRecorded { reason: Some(reason), span: None },
+    };
+    direct.set_body(body);
 }
 
 pub(crate) fn difference(shown: &Panel<Bars>, direct: &Panel<Bars>) -> Option<String> {
@@ -102,15 +118,7 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &A
             let state = &fresh[&source];
             let shown = page.panel(w);
             let mut direct = reference(view, rect);
-            let body = match (&state.missing, dashboard_engine::model(&BuiltProgram::of(view, &options), &options, state, hour)) {
-                (Some(missing), _) => Body::NotRecorded { reason: Some(missing.to_string()), span: None },
-                (None, Ok(model)) => {
-                    direct.set_model(model, None);
-                    Body::Picture
-                }
-                (None, Err(reason)) => Body::NotRecorded { reason: Some(reason), span: None },
-            };
-            direct.set_body(body);
+            expect(&mut direct, view, &options, state, hour);
             direct.rebuild(&cx, Fades::NONE);
             direct.pose(&cx, &widget_core::Clock::still(0.0));
             out.compared += 1;

@@ -482,3 +482,18 @@ fn item_r4_3_a_stop_ends_verification_and_comparison_and_says_so() {
         assert_eq!((verified.stopped, verified.compared == 0), (expect_stopped, expect_stopped), "verification: {verified:?}");
     }
 }
+
+#[test]
+fn item_r4_4_the_picture_check_expects_the_choose_body_when_no_country_is_chosen() {
+    use widget_core::Body;
+    use widget_core::body::Choice;
+    let view = views::find("factories", "country").unwrap();
+    let options = view.options([("country".to_owned(), views::OptionValue::Country(None))]).unwrap();
+    let mut direct = crate::pictures::reference(view, scene_marks::Rect::new(0.0, 0.0, 520.0, 340.0));
+    let mut missing = State::default();
+    missing.missing = Some("the hour is not recorded".into());
+    for state in [State::default(), missing] {
+        crate::pictures::expect(&mut direct, view, &options, &state, 0);
+        assert_eq!(direct.body, Body::Choose { choice: Choice::Country { prompt: Some("Choose a country to see its factories".into()) } }, "missing {:?}", state.missing);
+    }
+}
