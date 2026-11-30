@@ -23,15 +23,18 @@ pub fn template_spelling(
     let Some(token) = token else {
         return Ok(None);
     };
-    let lexical = frame
-        .lexical()
-        .map_err(|reason| format!("lexical tokens is not recorded completely: {reason}"))?;
-    let index = lexical
-        .binary_search_by_key(&token, |row| row.token)
-        .map_err(|_| format!("Faction template token {token} has no lexical tokens spelling"))?;
-    String::from_utf8(lexical[index].literal.clone())
-        .map(Some)
-        .map_err(|_| format!("Faction template token {token} is not UTF-8"))
+    crate::triggers::inputs::row(tables::LexicalTokens::ID, LITERAL, u128::from(token));
+    crate::triggers::inputs::unrecorded(|| {
+        let lexical = frame
+            .lexical()
+            .map_err(|reason| format!("lexical tokens is not recorded completely: {reason}"))?;
+        let index = lexical
+            .binary_search_by_key(&token, |row| row.token)
+            .map_err(|_| format!("Faction template token {token} has no lexical tokens spelling"))?;
+        String::from_utf8(lexical[index].literal.clone())
+            .map(Some)
+            .map_err(|_| format!("Faction template token {token} is not UTF-8"))
+    })
 }
 
 const LITERAL: u64 = mask::<LexicalTokenRow>(&["literal"]);
@@ -101,9 +104,10 @@ impl LexicalIndex {
         frame: &F,
         name: &[u8],
     ) -> Result<Option<u32>, String> {
+        crate::triggers::inputs::named(tables::LexicalTokens::ID, "literal", name);
         let names = self
             .names
-            .get_or_init(|| {
+            .get_or_init(|| crate::triggers::inputs::unrecorded(|| {
                 if let Some(reason) = unrecorded(frame.table_status(tables::LexicalTokens::ID)) {
                     return Err(reason);
                 }
@@ -115,7 +119,7 @@ impl LexicalIndex {
                         .zip(rows.texts(|row| &row.literal, LITERAL_COLUMN))
                         .map(|(key, literal)| literal.map(|literal| (key as u32, literal))),
                 )
-            })
+            }))
             .as_ref()
             .map_err(Clone::clone)?;
         names
@@ -218,15 +222,16 @@ impl<'a> LexicalNames<'a> {
     }
 
     pub fn token_of(&self, name: &[u8]) -> Result<Option<u32>, String> {
+        crate::triggers::inputs::named(tables::LexicalTokens::ID, "literal", name);
         let names = self
             .names
-            .get_or_init(|| {
+            .get_or_init(|| crate::triggers::inputs::unrecorded(|| {
                 if let Some(reason) = unrecorded(self.status()) {
                     return Err(reason);
                 }
                 let Lexicon::Shared(table, _) = &self.table;
                 reverse(table.rows().into_iter().map(|row| Ok((row.token, row.literal.as_slice()))))
-            })
+            }))
             .as_ref()
             .map_err(Clone::clone)?;
         names
