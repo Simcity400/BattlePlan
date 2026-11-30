@@ -16,7 +16,6 @@ pub enum Piece {
     Whole,
     Rest,
     Row(RowKey),
-    Ring,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -97,6 +96,7 @@ pub struct Slice {
     pub outer: bool,
     pub a0: f32,
     pub a1: f32,
+    pub then: (f32, f32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,26 +106,6 @@ pub struct RingGeo {
     pub outer: (f32, f32),
     pub slices: Vec<Slice>,
     pub bounds: Rect,
-}
-
-impl RingGeo {
-    pub fn at(&self, p: Point) -> Option<Piece> {
-        let (dx, dy) = (p.x - self.centre.x, p.y - self.centre.y);
-        let r = dx.hypot(dy);
-        let outer = if r >= self.inner.0 && r <= self.inner.1 {
-            false
-        } else if r >= self.outer.0 && r <= self.outer.1 {
-            true
-        } else {
-            return None;
-        };
-        let start = -std::f32::consts::FRAC_PI_2;
-        let mut a = dy.atan2(dx);
-        while a < start {
-            a += std::f32::consts::TAU;
-        }
-        self.slices.iter().find(|s| s.outer == outer && a >= s.a0 && a <= s.a1).map(|s| s.piece.clone())
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -406,7 +386,7 @@ fn layout_from(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &Br
     };
     l.composition = c.composition();
     l.picture_stamp = match &prior {
-        Some(p) if p.layout.picture == l.picture && p.layout.picture_hits == l.picture_hits && p.layout.entries == l.entries => p.layout.picture_stamp,
+        Some(p) if p.layout.picture == l.picture && p.layout.picture_hits == l.picture_hits && p.layout.ring == l.ring && p.layout.entries == l.entries => p.layout.picture_stamp,
         _ => Stamp::fresh(),
     };
     l

@@ -853,7 +853,7 @@ proptest! {
                     continue;
                 }
                 let p = Point::new(ring.centre.x + r * a.cos(), ring.centre.y + r * a.sin());
-                prop_assert_eq!(ring.at(p), Some(s.piece.clone()));
+                prop_assert_eq!(d.scene.hit(p).and_then(|k| d.picture.target(k)), Some(Target::Body(s.piece.clone())));
             }
         }
     }
@@ -940,8 +940,16 @@ fn a_press_on_one_slice_released_on_another_does_not_act() {
     let cx = kit.cx();
     let m = spent(Form::Ring);
     let narrow = Rect::new(0.0, 0.0, 320.0, 260.0);
-    let l = Breakdown::layout(&m, None, &BreakdownState::default(), narrow, &cx);
+    let d = draw(&kit, &m, None, &BreakdownState::default(), narrow);
+    let l = d.layout.clone();
     let ring = l.ring.clone().unwrap();
+    let over = |at: Point| {
+        let h = d.scene.pick(at)?;
+        match d.picture.target(h.key)? {
+            Target::Body(target) => Some(widget_core::Hit { target, rect: h.rect, local: h.local }),
+            _ => None,
+        }
+    };
     let mid = |p: &Piece| {
         let s = ring.slices.iter().find(|s| &s.piece == p && !s.outer).unwrap();
         let a = f32::midpoint(s.a0, s.a1);
@@ -949,14 +957,14 @@ fn a_press_on_one_slice_released_on_another_does_not_act() {
         Point::new(ring.centre.x + r * a.cos(), ring.centre.y + r * a.sin())
     };
     let (a, b) = (Piece::Row(RowKey::from("Decisions")), Piece::Row(RowKey::from("Daily costs")));
-    let press = widget_core::Input::Press { at: mid(&a), over: Some(widget_core::Hit { target: Piece::Ring, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
+    let press = widget_core::Input::Press { at: mid(&a), over: over(mid(&a)), button: widget_core::Button::Primary };
     let (s, _) = Breakdown::reduce(&m, &l, &BreakdownState::default(), &press, &cx);
-    let release = widget_core::Input::Release { at: mid(&b), over: Some(widget_core::Hit { target: Piece::Ring, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
+    let release = widget_core::Input::Release { at: mid(&b), over: over(mid(&b)), button: widget_core::Button::Primary };
     let (s, _) = Breakdown::reduce(&m, &l, &s, &release, &cx);
     assert!(s.toggled.is_empty() && s.list.focus.is_none(), "{s:?}");
-    let hover = widget_core::Input::Move { at: mid(&a), over: Some(widget_core::Hit { target: Piece::Ring, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }) };
+    let hover = widget_core::Input::Move { at: mid(&a), over: over(mid(&a)) };
     let (s, _) = Breakdown::reduce(&m, &l, &BreakdownState::default(), &hover, &cx);
-    assert_eq!(s.list.hover, Some(a.clone()), "the ring's one hit target resolves to the slice under the point");
+    assert_eq!(s.list.hover, Some(a.clone()), "the slice under the point is the slice hit");
     let tip = Breakdown::tooltip(&m, &l, &a, None).unwrap();
     assert_eq!(tip.title, "Decisions");
     assert!(tip.rows.iter().filter(|r| r.indent).count() == 1 + 1, "the tooltip lists the sub-parts itself");
@@ -1114,4 +1122,29 @@ fn reset_validates_following_edits() {
         other => panic!("a delta whose result breaks check is admitted: {other:?}"),
     }
     assert_eq!(*held, *start, "a refused delta changes nothing");
+}
+
+#[test]
+fn ring_hover_follows_visible_slice() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+        m.whole(known(100)).names_in_ring(false);
+        m.part("A", who("Arvenia", 0), known(a));
+        m.part("B", who("Belmar", 1), known(b));
+        m.build().unwrap()
+    };
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(with(25, 75), Some(with(75, 25)));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.5));
+    let ring = p.layout().unwrap().ring.clone().expect("a ring");
+    let r = f32::midpoint(ring.inner.0, ring.inner.1);
+    let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * 3.0 / 8.0;
+    let at = Point::new(ring.centre.x + r * angle.cos(), ring.centre.y + r * angle.sin());
+    let _ = p.pointer_move(&cx, at);
+    let tip = p.tooltip().map(|t| t.title);
+    assert_eq!(tip.as_deref(), Some("Arvenia"), "halfway from 25/75 to 75/25, three-eighths of a turn lies in A's visible slice");
 }
