@@ -26,11 +26,6 @@ fn verify(path: &std::path::Path, span: Span, states: &[Table]) -> Result<(), Te
     Ok(())
 }
 
-fn finish(writer: &mut Writer<Keyed>, states: &[Table], rng: &mut Rng) {
-    bake_coarse(writer, states, writer.span().day_count(), rng, 100);
-    bake_fine(writer, states, writer.span().last(), rng, 100);
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
@@ -64,6 +59,9 @@ proptest! {
                 for hour in span.first()..=span.last() {
                     if let Ok(position) = cursor.seek(hour) {
                         prop_assert_eq!(cursor.state(), Some(&states[(position.shows - span.first()) as usize]), "cut {} hour {}", cut, hour);
+                        if position.quality == Quality::Exact {
+                            prop_assert_eq!(position.shows, hour, "cut {} labelled another hour exact", cut);
+                        }
                     }
                 }
             }
@@ -80,7 +78,7 @@ proptest! {
     }
 
     #[test]
-    fn a_crash_keeps_the_last_commit_and_ignores_torn_bytes(
+    fn a_torn_slot_makes_resume_corrupt_while_readers_keep_the_valid_commit(
         seed in any::<u64>(),
         hours in 30usize..600,
         tear_current in any::<bool>(),
@@ -112,12 +110,11 @@ proptest! {
             *byte ^= 0x5a ^ index as u8;
         }
         fs::write(&path, &bytes).expect("write torn");
-        let mut resumed = Writer::resume(&path, &key("crash"), Keyed::default()).expect("resume");
+        prop_assert!(matches!(Writer::resume(&path, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
         let expected = if tear_current { before } else { committed };
-        prop_assert_eq!(resumed.frontier(), expected);
-        verify(&path, span, &states)?;
-        finish(&mut resumed, &states, &mut rng);
-        resumed.close().expect("close");
+        let cursor = Cursor::open(&path, &key("crash"), span, Keyed::default()).expect("open");
+        prop_assert_eq!(cursor.frontier(), expected);
+        drop(cursor);
         verify(&path, span, &states)?;
     }
 }
