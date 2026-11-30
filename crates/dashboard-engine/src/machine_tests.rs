@@ -53,7 +53,7 @@ fn drawable(widget: usize, hour: i32) -> bool {
     !refused(hour) && (widget == 0 || !lacks(hour))
 }
 
-fn table(_: &Options, state: &State, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
+fn table(_: &Options, state: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
     let t = &state.table;
     let total = t.column("all.available").ok_or("the dataset holds no factory totals")?;
     t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}"))?;
@@ -87,7 +87,7 @@ fn grade(quality: Quality) -> u8 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Drawn {
     generation: u64,
     shows: i32,
@@ -195,6 +195,8 @@ enum Op {
     DeliverAll,
     Retry,
     Place { pick: usize },
+    Hide { pick: usize },
+    Show { pick: usize },
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -209,6 +211,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::DeliverAll),
         1 => Just(Op::Retry),
         1 => any::<usize>().prop_map(|pick| Op::Place { pick }),
+        1 => any::<usize>().prop_map(|pick| Op::Hide { pick }),
+        1 => any::<usize>().prop_map(|pick| Op::Show { pick }),
     ]
 }
 
@@ -306,6 +310,10 @@ struct Run {
     newest: [Option<u64>; WIDGETS],
     reported: std::collections::HashSet<(usize, u64)>,
     owed: Vec<usize>,
+    motion: Option<(f64, bool)>,
+    hidden: [bool; WIDGETS],
+    blind: [Vec<Drawn>; WIDGETS],
+    due: std::collections::HashSet<(usize, Drawn)>,
 }
 
 impl Run {
@@ -313,8 +321,9 @@ impl Run {
         let race = views::find("factories", "race").unwrap();
         let country = views::find("factories", "country").unwrap();
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap())];
-        let placements = views.iter().map(|(view, options)| Placement { view, options: options.clone(), rect: RECT }).collect();
-        let page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
+        let placements = views.iter().zip(0..).map(|((view, options), key)| Placement { key, view, options: options.clone(), rect: RECT }).collect();
+        let mut page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
+        page.set_late(case.floor);
         let clock = Clock { position: f64::from(case.start), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
         let world = World { now: Frontiers { fine: case.fine, coarse: case.coarse.max(case.fine) }, states: HashMap::new() };
         Run {
@@ -334,6 +343,10 @@ impl Run {
             newest: [None; WIDGETS],
             reported: std::collections::HashSet::new(),
             owed: Vec::new(),
+            motion: None,
+            hidden: [false; WIDGETS],
+            blind: std::array::from_fn(|_| Vec::new()),
+            due: std::collections::HashSet::new(),
         }
     }
 
@@ -365,11 +378,19 @@ impl Run {
             return Err(format!("damage found by sources {:?} is not reported in the next frame", self.owed));
         }
         let requests = frame.requests;
-        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
-        let kept = expected(&self.clock).slot.min(LAST);
+        let at = expected(&self.clock);
+        let motion = (self.clock.speed, self.clock.playing);
+        let changed = self.motion.replace(motion).is_some_and(|m| m != motion);
+        let (kept, g) = (at.slot.min(LAST), self.clock.generation);
+        let ahead = |hour: i32| changed && hour > at.hour;
+        self.outstanding.retain(|(_, hour, generation), _| *generation != g || *hour >= kept && !ahead(*hour));
+        self.told.retain(|(_, hour, generation), _| *generation != g || !ahead(*hour));
+        self.delivered.retain(|(_, d)| d.generation != g || !ahead(d.shows));
         for ((_, hour, _), t) in &mut self.told {
             t.kept &= *hour >= kept;
         }
+        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
+        self.come_due();
         Ok(requests)
     }
 
@@ -379,7 +400,7 @@ impl Run {
     }
 
     fn refusal(&self, widget: usize, state: &State, hour: i32) -> Option<String> {
-        if self.views[widget].0.family == Families::Table { table(&self.views[widget].1, state, hour).err() } else { self.bars(widget, state, hour).err() }
+        if self.views[widget].0.family == Families::Table { table(&self.views[widget].1, state, &dataset::rows::population(state), hour).err() } else { self.bars(widget, state, hour).err() }
     }
 
     fn shown(&self, widget: usize) -> Shown {
@@ -415,6 +436,34 @@ impl Run {
         self.check()
     }
 
+    fn show(&mut self, widget: usize, shown: bool) -> Result<(), String> {
+        if self.hidden[widget] == !shown {
+            return Ok(());
+        }
+        self.page.show(widget, shown);
+        self.hidden[widget] = !shown;
+        if shown {
+            let (source, g, clock) = (SOURCE[widget], self.clock.generation, expected(&self.clock).hour);
+            let best = self.delivered(source).filter(|d| d.generation == g && d.shows <= clock).max_by_key(|d| d.rank()).copied();
+            if let Some(best) = best.filter(|b| drawable(widget, b.shows)) {
+                self.blind[widget].retain(|d| *d != best);
+            }
+        }
+        self.check()
+    }
+
+    fn come_due(&mut self) {
+        let clock = expected(&self.clock).hour;
+        let g = self.clock.generation;
+        let now: Vec<(usize, Drawn)> = self.delivered.iter().filter(|(s, d)| d.generation == g && d.shows <= clock && !self.due.contains(&(*s, *d))).copied().collect();
+        for (source, d) in now {
+            self.due.insert((source, d));
+            for widget in (0..WIDGETS).filter(|&w| SOURCE[w] == source && self.hidden[w]) {
+                self.blind[widget].push(d);
+            }
+        }
+    }
+
     fn hand_request(&mut self, request: Request) {
         if let Some(at) = self.pending.iter().position(|(r, _)| *r == request) {
             self.hand(at, How::Now);
@@ -444,16 +493,22 @@ impl Run {
             self.told.insert(key, Told { found: found.clone(), issued, retried: false, kept: true });
         }
         self.page.deliver(Delivery { request, found });
+        self.come_due();
     }
 
     fn retry(&mut self) -> Result<(), String> {
-        let Some(widget) = (0..WIDGETS).rev().find(|&w| matches!(self.page.hosted(w).body(), Body::Failed { .. })) else { return Ok(()) };
+        let Some(widget) = (0..WIDGETS).rev().find(|&w| !self.hidden[w] && matches!(self.page.hosted(w).body(), Body::Failed { .. })) else { return Ok(()) };
         if !self.page.retry(widget) {
             return Err("the retry the failure advertises does nothing".into());
         }
-        let source = SOURCE[widget];
-        let key = (source, self.at(source, &expected(&self.clock)), self.clock.generation);
-        self.told.get_mut(&key).ok_or("a retry for an hour never answered")?.retried = true;
+        let (source, g) = (SOURCE[widget], self.clock.generation);
+        let key = (source, self.at(source, &expected(&self.clock)), g);
+        self.told.get(&key).ok_or("a retry for an hour never answered")?;
+        for ((s, _, generation), t) in &mut self.told {
+            if *s == source && *generation == g && matches!(t.found, Found::Failed(_) | Found::Damaged(_)) {
+                t.retried = true;
+            }
+        }
         self.check()
     }
 
@@ -472,7 +527,8 @@ impl Run {
                 return Err(format!("source {source}: a failure in generation {} names {:?}", at.generation, decision.generation));
             }
         }
-        for widget in 0..WIDGETS {
+        let hidden = self.hidden;
+        for widget in (0..WIDGETS).filter(|&w| !hidden[w]) {
             let shown = self.shown(widget);
             let tag = |e: String| format!("widget {widget}: {e}");
             invariant_1_shown_says_what_it_is(self, widget, &shown, &at).map_err(tag)?;
@@ -485,7 +541,7 @@ impl Run {
     fn cut_is_clean(&self, widget: usize, at: &Expected) -> Result<(), String> {
         match self.page.panel_of::<Bars>(widget) {
             Some(panel) => self.clean(widget, panel, at, |s, n| self.bars(widget, s, n)),
-            None => self.clean(widget, self.page.panel_of::<TableFamily>(widget).expect("a table widget"), at, |s, n| table(&self.views[widget].1, s, n)),
+            None => self.clean(widget, self.page.panel_of::<TableFamily>(widget).expect("a table widget"), at, |s, n| table(&self.views[widget].1, s, &dataset::rows::population(s), n)),
         }
     }
 
@@ -615,7 +671,7 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
         return Err(format!("the picture got worse: generation and rank {best:?} then {:?} drawing {:?}", s.body, s.drawn));
     }
     let presented = drawn.filter(|(generation, _)| *generation == g).map(|(_, rank)| rank);
-    let due = run.delivered(source).filter(|d| d.generation == g && d.shows <= clock && drawable(widget, d.shows)).map(|d| d.rank()).max();
+    let due = run.delivered(source).filter(|d| !run.blind[widget].contains(d)).filter(|d| d.generation == g && d.shows <= clock && drawable(widget, d.shows)).map(|d| d.rank()).max();
     if let Some(due) = due
         && presented.is_none_or(|p| p < due)
     {
@@ -666,6 +722,9 @@ fn invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(run: &mu
 }
 
 fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), String> {
+    for widget in 0..WIDGETS {
+        run.show(widget, true)?;
+    }
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
     run.report();
     run.clock = Clock { playing: false, speed: 0.0, ..run.clock };
@@ -702,75 +761,95 @@ fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), S
     Ok(())
 }
 
-fn ahead(case: &Case, at: &Expected) -> Vec<i32> {
-    let count = if at.playing { case.late.max(u64::from(at.next.is_some())) } else { 0 };
-    (1..=i32::try_from(count).unwrap()).map(|j| at.grid + j * at.stride).filter(|&h| h <= LAST).collect()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pacing {
+    Sixty,
+    Thirty,
+    Uneven,
 }
 
 fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), String> {
+    for widget in 0..WIDGETS {
+        run.show(widget, true)?;
+    }
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
     run.report();
     let speed = SPEEDS[case.pace];
-    run.clock = Clock { position: f64::from(case.from) + 0.25, speed, playing: true, generation: run.clock.generation + 1, ..run.clock };
-    let step = speed / run.clock.frame_rate;
-    let warm = 2 * case.late;
-    let mut due: Vec<(u64, Request)> = Vec::new();
-    let mut first: Vec<usize> = Vec::new();
+    let (frame_rate, steps): (f64, &[f64]) = match case.pacing {
+        Pacing::Sixty => (60.0, &[1.0 / 60.0]),
+        Pacing::Thirty => (30.0, &[1.0 / 30.0]),
+        Pacing::Uneven => (60.0, &[1.0 / 60.0, 1.0 / 30.0]),
+    };
+    run.clock = Clock { position: f64::from(case.from) + 0.25, speed, frame_rate, playing: true, generation: run.clock.generation + 1 };
+    let mut due: Vec<(u64, u64, Request)> = Vec::new();
     let mut seed = case.seed | 1;
-    let mut reach: Option<i32> = None;
-    for frame in 0..warm + 16 {
+    let mut longest = speed / frame_rate;
+    let mut known = [case.floor; SOURCES];
+    let mut grew: Vec<(usize, u64, u64)> = (0..SOURCES).map(|s| (s, 0, case.floor)).collect();
+    let mut issued: HashMap<Request, u64> = HashMap::new();
+    let mut held: Vec<(u64, usize, Body, i32)> = Vec::new();
+    let mut ran = 0;
+    for frame in 0..2 * case.late + 16 {
         if frame > 0 {
+            let step = speed * steps[usize::try_from(frame).unwrap() % steps.len()];
             run.clock.position += step;
+            if step > longest + 1e-9 {
+                longest = step;
+                grew.extend((0..SOURCES).map(|s| (s, frame, known[s])));
+            }
         }
         let at = expected(&run.clock);
         if at.hour >= LAST {
             break;
         }
-        let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _)| *at <= frame);
+        ran = frame;
+        let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _, _)| *at <= frame);
         due = later;
-        for (_, request) in now {
+        for (_, delay, request) in now {
+            let s = request.source;
+            if run.outstanding.contains_key(&(s, request.hour, request.generation)) && delay > known[s] {
+                known[s] = delay;
+                grew.push((s, frame, delay));
+            }
+            issued.remove(&request);
             run.hand_request(request);
         }
-        let requests = run.asked()?;
-        let top = ahead(case, &at).last().copied().unwrap_or(at.grid);
-        if frame > warm
-            && let Some(before) = reach
-        {
-            let new = usize::try_from((top - before).max(0) / at.stride).unwrap();
-            for source in 0..SOURCES {
-                let asked = requests.iter().filter(|r| r.source == source).count();
-                if asked > new {
-                    return Err(format!("source {source}: frame {frame} after the warm-up asks {asked} hours where the lookahead reaches {new} new ones: {requests:?}"));
-                }
+        let kept = at.slot.min(LAST);
+        for (request, at) in issued.iter().filter(|(r, _)| r.hour < kept && run.outstanding.contains_key(&(r.source, r.hour, r.generation))) {
+            let s = request.source;
+            if frame - at + 1 > known[s] {
+                known[s] = frame - at + 1;
+                grew.push((s, frame, known[s]));
             }
         }
-        reach = Some(top);
+        issued.retain(|r, _| r.hour >= kept);
+        let requests = run.asked()?;
         let snapshot = run.world.now;
         for request in requests {
-            let delay = if first.contains(&request.source) {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                seed % (case.late + 1)
-            } else {
-                first.push(request.source);
-                case.late
-            };
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let delay = case.floor + seed % (case.late - case.floor + 1);
+            issued.insert(request, frame);
             run.pending.push((request, snapshot));
             if delay == 0 {
                 run.hand_request(request);
             } else {
-                due.push((frame + delay, request));
+                due.push((frame + delay, delay, request));
             }
         }
         run.check()?;
-        if frame >= warm {
-            for widget in 0..WIDGETS {
-                let body = run.page.hosted(widget).body();
-                if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
-                    return Err(format!("widget {widget}: playing at {speed} h/s with answers at most {} frames late, frame {frame} after a warm-up of {warm} presents {body:?} at hour {}", case.late, at.hour));
-                }
+        for widget in 0..WIDGETS {
+            let body = run.page.hosted(widget).body();
+            if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
+                held.push((frame, widget, body.clone(), at.hour));
             }
+        }
+    }
+    for (frame, widget, body, hour) in held.into_iter().filter(|(frame, ..)| *frame + case.late <= ran) {
+        let learning = grew.iter().any(|&(s, at, late)| s == SOURCE[widget] && at <= frame + late && frame <= at + late);
+        if !learning {
+            return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers {}..={} frames late, frame {frame} presents {body:?} at hour {hour} while the lateness was known: {grew:?}", case.pacing, case.floor, case.late));
         }
     }
     Ok(())
@@ -784,8 +863,10 @@ struct Case {
     then: bool,
     fail: bool,
     fades: bool,
+    floor: u64,
     late: u64,
     pace: usize,
+    pacing: Pacing,
     from: i32,
     seed: u64,
 }
@@ -839,6 +920,8 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.page.place(widget, rect);
                 run.check()?;
             }
+            Op::Hide { pick } => run.show(pick % WIDGETS, false)?,
+            Op::Show { pick } => run.show(pick % WIDGETS, true)?,
         }
     }
     invariant_6_ahead_of_the_clock(&mut run, case)?;
@@ -847,19 +930,22 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
 
 fn case() -> impl Strategy<Value = Case> {
     let position = (FIRST - 30..LAST + 30, FIRST - 50..LAST, FIRST - 50..LAST + 1, any::<bool>(), any::<bool>(), any::<bool>());
-    let late = (0..=LATE, 1..SPEEDS.len(), FIRST..FIRST + 60, any::<u64>());
-    (position, late).prop_map(|((start, fine, coarse, then, fail, fades), (late, pace, from, seed))| Case { start, fine, coarse, then, fail, fades, late, pace, from, seed })
+    let pacing = prop_oneof![Just(Pacing::Sixty), Just(Pacing::Thirty), Just(Pacing::Uneven)];
+    let late = ((0..=LATE, 0..=LATE), 1..SPEEDS.len(), pacing, FIRST..FIRST + 60, any::<u64>());
+    (position, late).prop_map(|((start, fine, coarse, then, fail, fades), ((a, b), pace, pacing, from, seed))| Case { start, fine, coarse, then, fail, fades, floor: a.min(b).min(2), late: a.max(b), pace, pacing, from, seed })
 }
 
 fn quiet(start: i32, fine: i32, coarse: i32) -> Case {
-    Case { start, fine, coarse, then: false, fail: false, fades: true, late: 0, pace: 1, from: FIRST, seed: 1 }
+    Case { start, fine, coarse, then: false, fail: false, fades: true, floor: 0, late: 0, pace: 1, pacing: Pacing::Sixty, from: FIRST, seed: 1 }
 }
 
 #[test]
 fn every_frame_at_top_speed_shows_the_slots_picture_when_answers_come_a_frame_late() {
-    for (late, pace) in [(1, SPEEDS.len() - 1), (1, SPEEDS.len() - 2), (2, 3), (3, 2), (1, 1)] {
-        let case = Case { late, pace, from: FIRST + 7, ..quiet(1_010, LAST, LAST) };
-        assert_eq!(play(&case, &[]), Ok(()), "{late} frames late at {} h/s", SPEEDS[pace]);
+    for pacing in [Pacing::Sixty, Pacing::Thirty, Pacing::Uneven] {
+        for (late, pace) in [(1, SPEEDS.len() - 1), (1, SPEEDS.len() - 2), (2, 3), (3, 2), (1, 1)] {
+            let case = Case { floor: late, late, pace, pacing, from: FIRST + 23, ..quiet(1_010, LAST, LAST) };
+            assert_eq!(play(&case, &[]), Ok(()), "{late} frames late at {} h/s ({pacing:?})", SPEEDS[pace]);
+        }
     }
 }
 
@@ -935,7 +1021,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
     let kit = Kit::new();
     let cx = Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
     let race = views::find("factories", "race").unwrap();
-    let mut page = Page::new(vec![Placement { view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
+    let mut page = Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
     let mut world = World { now: Frontiers { fine: LAST, coarse: LAST }, states: HashMap::new() };
     let chunk = Span::new(FIRST, FIRST + 167).unwrap();
     let instance = page.engine().instance(0).clone();

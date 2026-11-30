@@ -250,8 +250,8 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     let mix = views::find("army-size", "mix").unwrap();
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
     let placements = vec![
-        Placement { view: race, options: race.options(Vec::new()).unwrap(), rect },
-        Placement { view: mix, options: mix.options(Vec::new()).unwrap(), rect },
+        Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect },
+        Placement { key: 1, view: mix, options: mix.options(Vec::new()).unwrap(), rect },
     ];
     let mut page = Page::new(placements, timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     assert_eq!(page.engine().sources(), 1);
@@ -301,9 +301,17 @@ impl Kit {
     }
 }
 
+fn key(view: &views::View, options: &views::Options) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (view.id(), options).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
     let view = views::find(kind, view).unwrap();
-    Placement { view, options: view.options(Vec::new()).unwrap(), rect }
+    let options = view.options(Vec::new()).unwrap();
+    Placement { key: key(view, &options), view, options, rect }
 }
 
 #[test]
@@ -327,7 +335,8 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
 
 fn hosted(rect: Rect) -> Placement {
     let view = views::find("army-size", "race").unwrap();
-    Placement { view, options: view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap(), rect }
+    let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap();
+    Placement { key: key(view, &options), view, options, rect }
 }
 
 fn exact_everywhere(page: &mut Page, clock: &Clock) -> Vec<Request> {
@@ -368,7 +377,7 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
     page.arrange(vec![hosted(small)]).unwrap();
-    assert_eq!(page.requests(&later), [Request { source: 1, hour: 800, generation: 0 }], "a source shown again reads again");
+    assert_eq!(page.requests(&later), [Request { source: 2, hour: 800, generation: 0 }], "a source shown again reads again, as a new source");
 }
 
 fn find(panel: &widget_core::Panel<widget_bars::Bars>, wanted: impl Fn(&widget_core::Target<widget_bars::BarTarget>) -> bool) -> scene_marks::Point {
@@ -410,8 +419,8 @@ fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new
     page.update(&kit.cx(), &failing, 0.0, Fades::NONE, |_, _| {});
     let local = find(page.panel(0), |t| matches!(t, Target::Action(widget_core::body::Action::Retry(_))));
     let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
-    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).is_empty());
-    let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary));
+    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).intents.is_empty());
+    let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary)).intents;
     assert_eq!(intents, [widget_core::Intent::State(widget_core::body::Action::Retry(widget_core::body::Retry::Local))]);
     assert_eq!(page.requests(&failing), [Request { source: 0, hour: 900, generation: 0 }], "the retry the failure offers is done by the page");
 }
@@ -510,7 +519,8 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
         synthetic.table(TableId::ArmyTotals, Input::Snapshot { rows: &[totals(7), totals(8), totals(9)], partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
     });
     let kit = Kit::new();
-    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 1).unwrap()).unwrap();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)], timeline::Span::new(0, 1).unwrap()).unwrap();
     for (hour, state) in states.into_iter().enumerate() {
         let at = clock(hour as f64, 0.0, false, 0);
         let state = Arc::new(state);
@@ -522,11 +532,14 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
         let unranked = model.spec.0.unranked.as_deref().unwrap_or_default();
         let why = if hour == 0 { "2 contenders are not placed" } else { "who holds a tag is not known" };
         assert!(unranked.contains(why), "hour {hour}: the ranks are withheld saying {why:?}, not {unranked:?}");
+        let table = page.panel_of::<widget_table::TableFamily>(1).unwrap().model().expect("a table of the placed country");
+        assert_eq!(table.spec().ranks, widget_table::Ranks::Off, "hour {hour}: the table gives no rank the bars withhold");
+        assert!(table.spec().warnings.iter().any(|w| w.contains(why)), "hour {hour}: the table says why, as the bars do: {:?}", table.spec().warnings);
     }
 }
 
 #[test]
-fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours() {
+fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_released_for_its_rebake() {
     use crate::store::Store;
     let root = std::env::temp_dir().join(format!("engine-store-damage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -541,18 +554,271 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours() {
         table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
         State::new(table)
     };
-    let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
-    for hour in chunk.first() + 1..chunk.first() + 24 {
-        writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
-    }
-    writer.close().unwrap();
+    let write = |cache: &timeline::Cache| {
+        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+        for hour in chunk.first() + 1..chunk.first() + 24 {
+            writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
+        }
+        writer.close().unwrap();
+    };
+    write(&cache);
     let path = cache.path(&key);
     let mut bytes = std::fs::read(&path).unwrap();
     let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
-    let mut store = Store::new(cache, recording, branch);
-    let found = store.read(&instance, &Request { source: 0, hour: 12, generation: 0 }).found;
-    std::fs::remove_dir_all(&root).unwrap();
+    let mut store = Store::new(cache.clone(), recording, branch);
+    let request = Request { source: 0, hour: 12, generation: 0 };
+    let found = store.read(&instance, &request).found;
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
+    assert!(cache.discard(&key).unwrap(), "the store that found the damage no longer holds the unit, so the host can discard it");
+    write(&cache);
+    let again = store.read(&instance, &request).found;
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(&again, Found::Reading { shows: 12, quality: Quality::Exact, .. }), "the rebaked unit reads with the same store: {again:?}");
+}
+
+fn late_by_one(floor: Option<u64>) -> Vec<Body> {
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    if let Some(floor) = floor {
+        page.set_late(floor);
+    }
+    let mut late: Vec<Request> = Vec::new();
+    let mut shown = Vec::new();
+    for hour in [100, 101, 102, 103] {
+        let at = clock(f64::from(hour), 60.0, true, 0);
+        for request in late.drain(..) {
+            page.deliver(exact(&request));
+        }
+        for request in page.requests(&at) {
+            if request.hour == 103 { late.push(request) } else { page.deliver(exact(&request)); }
+        }
+        page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        shown.push(page.panel(0).body().clone());
+    }
+    shown
+}
+
+#[test]
+fn a_lateness_the_host_states_is_planned_for_before_any_answer_is_late() {
+    assert_eq!(late_by_one(None)[3], Body::Held { since: 102 }, "a lateness never seen is learnt by being late once");
+    assert_eq!(late_by_one(Some(1)), [Body::Picture, Body::Picture, Body::Picture, Body::Picture], "a host that states one frame is answered ahead from the start");
+}
+
+#[test]
+fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause() {
+    use crate::core::AHEAD;
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
+    let source = engine.source(army());
+    engine.set_late(1);
+    let held = |e: &Engine| {
+        let s = &e.sources[source];
+        (s.asked.len(), s.answers.len() + s.ahead().len() + usize::from(s.picture.is_some()))
+    };
+    let playing = |frame: u32| clock(700.5 + f64::from(frame) * 24.0, 1_440.0, true, 0);
+    let mut silent = Vec::new();
+    for frame in 0..300 {
+        silent.extend(engine.frame(&playing(frame)).requests);
+        engine.presented();
+        assert!(held(&engine).0 <= AHEAD + 1, "frame {frame}: a silent host leaves {} requests outstanding", held(&engine).0);
+    }
+    for request in &silent {
+        engine.deliver(exact(request));
+    }
+    for frame in 300..320 {
+        let asked = engine.frame(&playing(frame)).requests;
+        assert!(asked.len() <= AHEAD + 1, "frame {frame}: a late burst asks {} hours", asked.len());
+        for request in &asked {
+            engine.deliver(exact(request));
+        }
+        engine.presented();
+        let (outstanding, readings) = held(&engine);
+        assert!(outstanding <= AHEAD + 1 && readings <= 2 * AHEAD + 2, "frame {frame}: {outstanding} outstanding, {readings} readings held");
+    }
+    let paused = clock(playing(319).position, 0.0, false, 0);
+    engine.frame(&paused);
+    let (outstanding, readings) = held(&engine);
+    assert!(outstanding <= 1 && readings <= 2 && engine.sources[source].ahead().is_empty(), "paused, a source keeps the window's hour and its picture, nothing ahead: {outstanding} outstanding, {readings} readings");
+}
+
+#[test]
+fn a_retry_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and_shown_only_when_reached() {
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 10_000).unwrap()).unwrap();
+    let unit = timeline::Span::new(4_320, 4_487).unwrap();
+    let first = clock(4_319.25, 15.0, true, 0);
+    for request in page.frame(&first).requests {
+        let found = if request.hour == 4_320 { Found::Damaged(unit) } else { exact(&request).found };
+        page.deliver(Delivery { request, found });
+    }
+    page.update(&kit.cx(), &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    let later = clock(4_319.5, 15.0, true, 0);
+    let frame = page.frame(&later);
+    page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(frame.damaged.len(), 1, "damage found ahead is reported at once");
+    assert_eq!(page.panel(0).body(), &Body::Picture, "and not shown before the clock reaches it");
+    assert!(page.retry(0), "the host's retry after its repair clears the failure, wherever the clock is");
+    let paused = clock(4_320.0, 0.0, false, 0);
+    for request in page.frame(&paused).requests {
+        page.deliver(exact(&request));
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(4_320)));
+}
+
+#[test]
+fn a_damaged_unit_is_reported_once_per_generation_even_across_its_widgets_removal_and_return() {
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let unit = timeline::Span::new(0, 167).unwrap();
+    let paused = clock(12.0, 0.0, false, 0);
+    let damage = |page: &mut Page| {
+        let frame = page.frame(&paused);
+        for request in frame.requests {
+            page.deliver(Delivery { request, found: Found::Damaged(unit) });
+        }
+        frame.damaged.len() + page.frame(&paused).damaged.len()
+    };
+    assert_eq!(damage(&mut page), 1);
+    page.arrange(Vec::new()).unwrap();
+    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
+    assert_eq!(damage(&mut page), 0, "the unit was reported in this generation already");
+}
+
+#[test]
+fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_released() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    let before = page.frame(&paused).requests;
+    page.arrange(Vec::new()).unwrap();
+    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
+    let (source, _) = page.sources().next().unwrap();
+    page.set_progress(source, Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208 });
+    let after = page.frame(&paused).requests;
+    assert_eq!(after.len(), 1);
+    assert!(!page.deliver(Delivery { request: before[0], found: Found::Nothing }), "the reply to a request made before the release is obsolete");
+    assert!(page.deliver(exact(&after[0])));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).body(), &Body::Picture);
+}
+
+#[test]
+fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their_own_state() {
+    use crate::page::Input;
+    use widget_core::{Button, Target};
+    use widget_table::{TableFamily, TableTarget};
+    let kit = Kit::new();
+    let table = views::find("army-size", "table").unwrap();
+    let at = |key: u64, x: f32| Placement { key, view: table, options: table.options(Vec::new()).unwrap(), rect: Rect::new(x, 0.0, x + 640.0, 360.0) };
+    let mut page = Page::new(vec![at(1, 0.0), at(2, 700.0), at(3, 1_400.0)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let middle = page.panel_of::<TableFamily>(1).unwrap();
+    let (w, h) = middle.size();
+    let head = (0..(w as i32 / 2)).flat_map(|x| (0..(h as i32 / 2)).map(move |y| scene_marks::Point::new(x as f32 * 2.0, y as f32 * 2.0))).find(|p| matches!(middle.over(*p), Some(Target::Body(TableTarget::Head(key))) if &*key == "part:infantry")).unwrap();
+    let head = scene_marks::Point::new(head.x + 700.0, head.y);
+    page.input(1, &kit.cx(), Input::Press(head, Button::Primary));
+    page.input(1, &kit.cx(), Input::Release(head, Button::Primary));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let sort = |page: &Page, w: usize| page.panel_of::<TableFamily>(w).unwrap().state().sort.as_ref().map(|(key, _)| key.to_string());
+    assert_eq!(sort(&page, 1).as_deref(), Some("part:infantry"));
+    page.arrange(vec![at(1, 0.0), at(3, 1_400.0)]).unwrap();
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((sort(&page, 0), sort(&page, 1)), (None, None), "the right table keeps its own state, not the removed middle one's");
+    assert_eq!(page.hosted(1).placement().key, 3);
+}
+
+#[test]
+fn a_widget_placed_on_a_source_in_hand_is_offered_what_the_source_holds() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(12.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 11, quality: Quality::Beyond, state: army_parts(11) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Held { since: 11 });
+    page.arrange(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)]).unwrap();
+    assert!(page.requests(&paused).is_empty(), "coverage has not moved, so nothing is asked again");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(1).body(), &Body::Held { since: 11 }, "the table draws the reading its source holds");
+}
+
+#[test]
+fn a_hovered_widget_gives_its_tooltip_anchored_in_page_coordinates() {
+    use crate::page::Input;
+    use widget_core::Target;
+    let kit = Kit::new();
+    let rect = Rect::new(100.0, 50.0, 580.0, 350.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &paused);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).tooltip(), None, "nothing pointed, nothing to say");
+    let local = find(page.panel(0), |t| matches!(t, Target::Body(widget_bars::BarTarget::Row(_))));
+    page.input(0, &kit.cx(), Input::Move(scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0)));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let tip = page.hosted(0).tooltip().expect("the hovered row's tooltip");
+    let own = page.panel(0).tooltip().unwrap();
+    assert_eq!((tip.title.as_str(), tip.rows.len()), (own.title.as_str(), own.rows.len()));
+    assert_eq!((tip.anchor.x0, tip.anchor.y0), (own.anchor.x0 + rect.x0, own.anchor.y0 + rect.y0), "the anchor is moved into the page");
+}
+
+#[test]
+fn the_host_learns_whether_a_widget_used_an_input_so_a_wheel_it_cannot_scroll_scrolls_the_page() {
+    use crate::page::Input;
+    let kit = Kit::new();
+    let (short, tall) = (Rect::new(0.0, 0.0, 640.0, 110.0), Rect::new(0.0, 400.0, 640.0, 900.0));
+    let mut page = Page::new(vec![placement("army-size", "table", short), placement("army-size", "race", tall)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let down = |rect: Rect| Input::Wheel { at: scene_marks::Point::new(rect.x0 + 200.0, rect.y0 + 80.0), delta: scene_marks::Point::new(0.0, 40.0) };
+    assert!(page.input(0, &kit.cx(), down(short)).used, "a table taller than its widget scrolls its own body");
+    assert!(!page.input(1, &kit.cx(), down(tall)).used, "a race that fits has nothing to scroll, so the page scrolls");
+}
+
+#[test]
+fn a_hidden_widget_asks_and_builds_nothing_and_shown_again_presents_what_it_kept_and_the_source_holds() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let keyed = |key| Placement { key, ..placement("army-size", "race", rect) };
+    let mut page = Page::new(vec![keyed(1), keyed(2)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let mut page_one = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let first = clock(700.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &first);
+    exact_everywhere(&mut page_one, &first);
+    page.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
+    page_one.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
+    page_one.show(0, false);
+    assert_eq!(page_one.sources().count(), 1, "a source whose widgets are all hidden is quiet, not released");
+    let later = clock(701.0, 0.0, false, 0);
+    assert!(page_one.requests(&later).is_empty(), "a quiet source asks for nothing");
+    let mut patched = Vec::new();
+    page_one.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |w, _| patched.push(w));
+    assert!(patched.is_empty(), "a hidden widget patches nothing");
+    assert_eq!(page_one.panel(0).model().map(|m| m.hour), Some(700), "and keeps what it had");
+    page_one.show(0, true);
+    assert_eq!(page_one.requests(&later), [Request { source: 0, hour: 701, generation: 0 }], "shown again it asks for the clock's window");
+    page_one.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |w, _| patched.push(w));
+    assert_eq!((patched, page_one.panel(0).body()), (vec![0], &Body::Held { since: 700 }), "and presents what it kept until the answer comes");
+
+    page.show(1, false);
+    exact_everywhere(&mut page, &later);
+    let mut patched = Vec::new();
+    page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |w, _| patched.push(w));
+    assert_eq!((patched, page.panel(1).model().map(|m| m.hour)), (vec![0], Some(700)), "hidden beside a shown widget, it is skipped");
+    page.show(1, true);
+    page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.panel(1).body(), page.panel(1).model().map(|m| m.hour)), (&Body::Picture, Some(701)), "shown again it presents what its source holds");
 }

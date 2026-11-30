@@ -76,7 +76,7 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
 
 fn race_page() -> Page {
     let race = views::find("army-size", "race").unwrap();
-    Page::new(vec![Placement { view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
+    Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_re
     let kit = Kit::new();
     let view = views::find("factories", "country").unwrap();
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
-    let mut page = Page::new(vec![Placement { view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
+    let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     let without = factories(&["AAA"]);
     let mut store = Scripted { answer: move |_: &Request| Found::Reading { shows: 47, quality: Quality::Coarse, state: Arc::clone(&without) } };
     let c = clock(48.0, 0.0, false, 0);
@@ -164,7 +164,7 @@ fn item_7_the_last_hour_of_a_branch_is_read_and_shown_as_current() {
 fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current() {
     let kit = Kit::new();
     let race = views::find("army-size", "race").unwrap();
-    let placement = Placement { view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) };
+    let placement = Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) };
     let mut page = Page::new(vec![placement], Span::new(0, 121).unwrap()).unwrap();
     let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: state(r.hour) } };
     for position in [120.0, 121.0, 121.0] {
@@ -202,7 +202,7 @@ fn item_9_a_coarse_next_reading_is_promoted_with_its_quality_not_fetched_again()
 }
 
 #[test]
-fn item_9_a_pause_keeps_the_prefetched_next_reading() {
+fn item_9_a_pause_drops_the_prefetched_next_reading_and_resuming_asks_it_again() {
     let mut engine = Engine::new();
     engine.source(army());
     for r in engine.frame(&clock(100.0, 30.0, true, 0)).requests {
@@ -210,5 +210,5 @@ fn item_9_a_pause_keeps_the_prefetched_next_reading() {
     }
     assert!(engine.frame(&clock(100.5, 0.0, false, 0)).requests.is_empty());
     let resumed = engine.frame(&clock(101.0, 30.0, true, 0)).requests;
-    assert!(resumed.iter().all(|r| r.hour == 102), "{resumed:?}");
+    assert_eq!(resumed.iter().map(|r| r.hour).collect::<Vec<_>>(), [101, 102], "nothing ahead of a paused clock is kept");
 }

@@ -24,9 +24,16 @@ pub enum Input {
 }
 
 pub struct Placement {
+    pub key: u64,
     pub view: &'static View,
     pub options: Options,
     pub rect: Rect,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Handled {
+    pub intents: Vec<Intent>,
+    pub used: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,6 +58,7 @@ pub struct Page {
     engine: Engine,
     widgets: Vec<Box<dyn Hosted>>,
     due: Vec<(SourceId, Reading)>,
+    hidden: Vec<u64>,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -68,7 +76,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new() };
+        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new() };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -77,15 +85,20 @@ impl Page {
         let instances = placements.iter().map(|p| p.view.sources(&p.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))).collect::<Result<Vec<_>, _>>()?;
         let mut old: Vec<Option<Box<dyn Hosted>>> = std::mem::take(&mut self.widgets).into_iter().map(Some).collect();
         for (placement, instance) in placements.into_iter().zip(instances) {
-            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options));
-            let widget = match same.and_then(Option::take) {
+            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| w.placement().key == placement.key)).and_then(Option::take);
+            let kept = same.filter(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
+            let widget = match kept {
                 Some(mut widget) => {
                     widget.place(placement.rect);
                     widget
                 }
                 None => {
                     let source = self.engine.source(instance);
-                    host(placement, source)
+                    let mut widget = host(placement, source);
+                    if let Some(reading) = self.engine.held(source) {
+                        widget.offer(reading);
+                    }
+                    widget
                 }
             };
             self.widgets.push(widget);
@@ -95,11 +108,40 @@ impl Page {
                 self.engine.release(source);
             }
         }
+        let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
+        self.hidden.retain(|key| keys.contains(key));
+        self.hush();
         Ok(())
     }
 
     pub fn place(&mut self, widget: usize, rect: Rect) {
         self.widgets[widget].place(rect);
+    }
+
+    pub fn show(&mut self, widget: usize, shown: bool) {
+        let key = self.widgets[widget].placement().key;
+        let was = !self.hidden.contains(&key);
+        if shown == was {
+            return;
+        }
+        if shown {
+            self.hidden.retain(|k| *k != key);
+            if let Some(reading) = self.engine.held(self.widgets[widget].source()) {
+                self.widgets[widget].offer(reading);
+            }
+        } else {
+            self.hidden.push(key);
+        }
+        self.hush();
+    }
+
+    fn hush(&mut self) {
+        for source in 0..self.engine.sources() {
+            let heard = self.widgets.iter().any(|w| w.source() == source && !self.hidden.contains(&w.placement().key));
+            if self.engine.is_live(source) {
+                self.engine.quiet(source, !heard);
+            }
+        }
     }
 
     pub fn engine(&self) -> &Engine {
@@ -164,16 +206,20 @@ impl Page {
         self.engine.retry(self.widgets[widget].source())
     }
 
-    pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
-        let intents = self.widgets[widget].input(cx, input);
-        if intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
+    pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Handled {
+        let handled = self.widgets[widget].input(cx, input);
+        if handled.intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
             self.retry(widget);
         }
-        intents
+        handled
     }
 
     pub fn sources(&self) -> impl Iterator<Item = (SourceId, &dataset::Instance)> + '_ {
         (0..self.engine.sources()).filter(|&source| self.engine.is_live(source)).map(|source| (source, self.engine.instance(source)))
+    }
+
+    pub fn set_late(&mut self, frames: u64) {
+        self.engine.set_late(frames);
     }
 
     pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
@@ -208,7 +254,7 @@ impl Page {
         };
         let mut due = std::mem::take(&mut self.due);
         due.sort_by(|(_, a), (_, b)| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
-        for (i, widget) in self.widgets.iter_mut().enumerate() {
+        for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
             let decision = self.engine.decide(source, clock.playing);
             let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: false, reset: false };

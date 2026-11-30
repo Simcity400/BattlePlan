@@ -8,6 +8,8 @@ use crate::cadence::{Cadence, Clock, cadence};
 
 pub type SourceId = usize;
 
+pub const AHEAD: usize = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Request {
     pub source: SourceId,
@@ -164,10 +166,15 @@ pub(crate) struct Source {
     ahead: Vec<Reading>,
     late: u64,
     live: bool,
-    reported: Vec<timeline::Span>,
+    quiet: bool,
+    read: Option<(i32, i32, u64)>,
 }
 
 impl Source {
+    pub(crate) fn ahead(&self) -> &[Reading] {
+        &self.ahead
+    }
+
     fn answer(&self, hour: i32) -> Option<&Answered> {
         self.answers.iter().find(|a| a.hour == hour)
     }
@@ -232,11 +239,15 @@ pub struct Engine {
     pub(crate) sources: Vec<Source>,
     generation: u64,
     cadence: Option<Cadence>,
-    read_slot: Option<(i32, i32, u64)>,
     dropped: u64,
     shown: u64,
     damaged: Vec<Damage>,
+    reported: Vec<(Instance, timeline::Span)>,
     extent: Option<timeline::Span>,
+    pace: Option<(f64, f64, u64)>,
+    step: f64,
+    floor: u64,
+    motion: Option<(f64, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -259,15 +270,15 @@ impl Engine {
     }
 
     pub fn source(&mut self, instance: Instance) -> SourceId {
-        if let Some(at) = self.sources.iter().position(|s| s.instance == instance) {
-            self.sources[at].live = true;
+        if let Some(at) = self.sources.iter().position(|s| s.live && s.instance == instance) {
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: 0, live: true, reported: Vec::new() });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true, quiet: false, read: None });
         self.sources.len() - 1
     }
 
     pub fn release(&mut self, source: SourceId) {
+        let floor = self.floor;
         let source = &mut self.sources[source];
         source.live = false;
         source.asked.clear();
@@ -275,8 +286,15 @@ impl Engine {
         source.ahead.clear();
         source.picture = None;
         source.verdict = None;
-        source.late = 0;
-        source.reported.clear();
+        source.late = floor;
+    }
+
+    pub(crate) fn quiet(&mut self, source: SourceId, quiet: bool) {
+        self.sources[source].quiet = quiet;
+    }
+
+    pub(crate) fn held(&self, source: SourceId) -> Option<&Reading> {
+        self.sources[source].picture.as_ref()
     }
 
     pub fn is_live(&self, source: SourceId) -> bool {
@@ -307,6 +325,13 @@ impl Engine {
         self.shown += 1;
     }
 
+    pub fn set_late(&mut self, frames: u64) {
+        self.floor = frames;
+        for source in &mut self.sources {
+            source.late = source.late.max(frames);
+        }
+    }
+
     pub fn set_extent(&mut self, extent: timeline::Span) {
         self.extent = Some(extent);
     }
@@ -326,10 +351,21 @@ impl Engine {
                 source.asked.clear();
                 source.answers.clear();
                 source.ahead.clear();
-                source.late = 0;
-                source.reported.clear();
+                source.late = self.floor;
             }
+            self.reported.clear();
         }
+        let moved = match self.pace {
+            Some((position, speed, generation)) if speed == clock.speed && generation == clock.generation => clock.position - position,
+            _ => {
+                self.step = 0.0;
+                0.0
+            }
+        };
+        self.step = self.step.max(moved);
+        self.pace = clock.playing.then_some((clock.position, clock.speed, clock.generation));
+        let changed = self.motion.replace((clock.speed, clock.playing)).is_some_and(|m| m != (clock.speed, clock.playing));
+        let per_frame = if clock.playing && clock.frame_rate > 0.0 { (clock.speed / clock.frame_rate).max(self.step) } else { 0.0 };
         let mut cadence = cadence(clock);
         if let Some(extent) = self.extent
             && clock.playing
@@ -344,8 +380,6 @@ impl Engine {
         self.cadence = Some(cadence);
         let generation = self.generation;
         let grid = crate::cadence::on_grid(cadence.hour, cadence.stride);
-        let reading_frame = self.read_slot != Some((grid, cadence.stride, generation));
-        self.read_slot = Some((grid, cadence.stride, generation));
         let last = self.extent.map_or(i32::MAX, |e| e.last());
         let kept = cadence.slot.min(last);
         let shown = self.shown;
@@ -353,13 +387,25 @@ impl Engine {
         for (id, source) in self.sources.iter_mut().enumerate().filter(|(_, s)| s.live) {
             let at = source.at(cadence.slot, cadence.hour);
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
-            source.answers.retain(|a| a.hour >= kept);
-            let wanted = reading_frame || !source.presentable(at, generation);
-            let count = if clock.playing { source.late.max(u64::from(cadence.next.is_some())) } else { 0 };
-            let ahead = (1..=i64::try_from(count).unwrap_or(i64::MAX))
-                .map_while(|j| i32::try_from(i64::from(grid) + j * i64::from(cadence.stride)).ok().filter(|&h| h <= last))
-                .map(|h| (h, true));
-            for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead) {
+            let unanswered = source.asked.iter().filter(|a| a.hour < kept).map(|a| shown - a.shown + 1).max();
+            source.late = source.late.max(unanswered.unwrap_or(0));
+            let slot = Some((grid, cadence.stride, generation));
+            let wanted = source.read != slot || !source.presentable(at, generation);
+            let reach = (clock.position + source.late as f64 * per_frame).min(f64::from(last)).floor();
+            let next = cadence.next.filter(|&n| n <= last);
+            let ahead: Vec<i32> = (1..)
+                .map_while(|j: i64| i32::try_from(i64::from(grid) + j * i64::from(cadence.stride)).ok().filter(|&h| clock.playing && (f64::from(h) <= reach || Some(h) == next)))
+                .take(AHEAD)
+                .collect();
+            let held = |hour: i32| hour >= kept && (!changed || hour <= cadence.hour);
+            source.answers.retain(|a| held(a.hour));
+            source.asked.retain(|a| held(a.hour));
+            source.ahead.retain(|r| held(r.hour));
+            if source.quiet {
+                continue;
+            }
+            source.read = slot;
+            for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
                 if source.needs(hour, generation, wanted) {
                     source.asked.push(Asked { hour, generation, issued: source.revision, shown });
                     out.requests.push(Request { source: id, hour, generation });
@@ -370,16 +416,12 @@ impl Engine {
     }
 
     pub fn retry(&mut self, source: SourceId) -> bool {
-        let Some(cadence) = self.cadence else { return false };
-        let source = &mut self.sources[source];
-        let hour = source.at(cadence.slot, cadence.hour);
-        match source.answers.iter_mut().find(|a| a.hour == hour) {
-            Some(a) if matches!(a.answer, Answer::Failed(_)) => {
-                a.answer = Answer::Retried;
-                true
-            }
-            _ => false,
+        let mut cleared = false;
+        for a in self.sources[source].answers.iter_mut().filter(|a| matches!(a.answer, Answer::Failed(_))) {
+            a.answer = Answer::Retried;
+            cleared = true;
         }
+        cleared
     }
 
     pub fn deliver(&mut self, delivery: Delivery) -> Delivered {
@@ -403,8 +445,9 @@ impl Engine {
             Found::Outside => Answer::Outside,
             Found::Failed(why) => Answer::Failed(why),
             Found::Damaged(chunk) => {
-                if !source.reported.contains(&chunk) {
-                    source.reported.push(chunk);
+                let unit = (source.instance.clone(), chunk);
+                if !self.reported.contains(&unit) {
+                    self.reported.push(unit);
                     self.damaged.push(Damage { source: request.source, instance: source.instance.clone(), chunk });
                 }
                 Answer::Failed(dataset::Failure::Damaged { instance: source.instance.clone(), chunk }.to_string())
