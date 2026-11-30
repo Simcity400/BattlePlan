@@ -333,3 +333,56 @@ fn the_axis_never_clips_data_and_shrinks_only_after_its_delay() {
     assert_eq!(axis.step(190.0, 185.0, &rules, 1.0 / 60.0), 185.0);
 }
 
+
+fn grouped(b: &mut SceneBuilder, keep: &[bool], groups: &[(u8, Vec<i16>)], slot: SlotId) {
+    b.set_slot(slot);
+    for ((g, ys), &k) in groups.iter().zip(keep) {
+        let key = Key::of(("group", *g));
+        if k && b.keep(key) {
+            continue;
+        }
+        b.group(key);
+        for (i, y) in ys.iter().enumerate() {
+            let x = i as f32;
+            b.line(Key::default(), (Point::new(x, f32::from(*y)), Point::new(x + 1.0, f32::from(*y))), 1.5, Color::rgba(*g, 9, 9, 255));
+        }
+        b.end_group();
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_kept_group_presents_exactly_what_re_emitting_it_would(
+        groups in proptest::collection::vec((0u8..12, proptest::collection::vec(any::<i16>(), 0..6)), 1..8),
+        keep in proptest::collection::vec(any::<bool>(), 8),
+        shift in any::<i16>(),
+        drop_first in any::<bool>(),
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        let groups: Vec<_> = groups.into_iter().filter(|(g, _)| seen.insert(*g)).collect();
+        let later: Vec<_> = if drop_first { groups[1..].to_vec() } else { groups.clone() };
+        let frame = |scene: &Scene, keep: &[bool], gs: &[(u8, Vec<i16>)], held: bool| {
+            let mut b = SceneBuilder::new();
+            if held {
+                b.holding(scene.held());
+            }
+            let slot = b.slot(Key::of("projection"), Transform::translate(f32::from(shift), 0.0));
+            grouped(&mut b, keep, gs, slot);
+            b.finish()
+        };
+        let mut a = Scene::new();
+        let mut z = Scene::new();
+        let (mut pa, mut pz) = (Presented::default(), Presented::default());
+        a.reconcile(frame(&a, &keep, &groups, true), Fades::NONE);
+        z.reconcile(frame(&z, &[false; 8], &groups, false), Fades::NONE);
+        pa.apply(&a.patch());
+        pz.apply(&z.patch());
+        let kept = frame(&a, &keep, &later, true);
+        a.reconcile(kept, Fades::NONE);
+        z.reconcile(frame(&z, &[false; 8], &later, false), Fades::NONE);
+        pa.apply(&a.patch());
+        pz.apply(&z.patch());
+        prop_assert_eq!(pa.draw_list(), pz.draw_list());
+        prop_assert_eq!(a.held().len(), later.len());
+    }
+}
