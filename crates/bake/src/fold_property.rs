@@ -254,3 +254,17 @@ fn unavailable_holder_is_not_reused() {
     assert!(factories[1].missing.as_deref().is_some_and(|why| why.contains(dataset::testing::WITHHELD)), "the rows say why: {:?}", factories[1].missing);
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
+
+#[test]
+fn army_shape_tracks_coverage() {
+    let hours = vec![
+        HourPlan::recorded(vec![Op::Mix { slot: 0, token: 1, battalions: None }, Op::Mix { slot: 0, token: 0, battalions: Some(6) }, Op::Total { slot: 0, battalions: Some(Some(6)) }]).covered(TableId::ArmyMix, Coverage::Truncated),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::gap(),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let army = states_of(&plan, ARMY);
+    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:infantry"), &Cell::Value(Value::known(widget_core::Fixed::from(6))), "once the mix is complete the breakdown is recorded");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
