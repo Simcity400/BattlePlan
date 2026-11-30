@@ -14,7 +14,7 @@ pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use identity::{Identities, Identity};
 pub use state::{Shown, State, StateCodec};
-pub use store::{CHUNK_HOURS, Failure, Manifest, Recording, cache_key, chunk_of, chunks, committed_identity, hours, manifest_path, read_manifests, recording_identity, recording_identity_with, write_manifest};
+pub use store::{CHUNK_HOURS, Failure, Manifest, Recording, cache_key, chunk_of, chunks, committed_identity, displace_manifest, hours, manifest_path, read_manifests, recording_identity, recording_identity_with, settle_manifest, take_back_manifest, write_manifest};
 
 pub static DATASETS: &[&Dataset] = &[&army::DATASET, &factories::DATASET];
 
