@@ -421,7 +421,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     });
     let printed = rf.margin_printed().unwrap_or_default();
     let spoken = (rf.head.name.spoken.clone(), printed, rf.speech());
-    PlacedRow { index: i, key, y, head, art, stripe, name, name_tab, name_shown, art_unshown: rf.art.clone(), divider, cells, trailing, margin, spoken, stamp: Stamp::fresh() }
+    PlacedRow { index: i, key, y, head, art, stripe, name, name_tab, name_shown, art_unshown: rf.art, divider, cells, trailing, margin, spoken, stamp: Stamp::fresh() }
 }
 
 fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<'_>) -> (Vec<PlacedColumn>, Vec<Band>) {
@@ -489,6 +489,10 @@ fn most_of(model: &MatrixModel) -> Option<f64> {
 }
 
 fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
+    let previous = match previous {
+        Some(p) if p.model == model && p.next == next && p.state == state && p.body == body => return p.layout,
+        other => other,
+    };
     let st = &cx.styles.heat_matrix;
     let same_rows = |a: &MatrixModel, b: &MatrixModel| a.spec == b.spec && a.rows == b.rows && a.columns == b.columns;
     let prior = previous.map(|p| {
@@ -500,9 +504,18 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         };
         (p, held, next_held)
     });
+    let same_column = |a: &MatrixModel, name: &str| {
+        let (x, y) = (a.rows.column(name), model.rows.column(name));
+        x.is_some() && x == y && a.rows.len() == model.rows.len() && a.rows.rows().iter().zip(model.rows.rows()).all(|(r, q)| x.is_some_and(|c| r.cells[c] == q.cells[c]))
+    };
     let (census, widest, trailing) = match &prior {
         Some((p, true, _)) => (p.layout.census.clone(), p.layout.widest, p.layout.widest_trailing),
-        _ => (facts::census(model), widest_name(model, cx), widest_trailing(model, cx)),
+        Some((p, false, _)) => (
+            facts::census(model),
+            if same_column(p.model, col::NAME) { p.layout.widest } else { widest_name(model, cx) },
+            if same_column(p.model, col::TRAILING) { p.layout.widest_trailing } else { widest_trailing(model, cx) },
+        ),
+        None => (facts::census(model), widest_name(model, cx), widest_trailing(model, cx)),
     };
     let next_census = match &prior {
         Some((p, _, true)) => p.layout.next_census.clone(),

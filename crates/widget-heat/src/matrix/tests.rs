@@ -204,7 +204,7 @@ fn a_delta_round_trips_through_bytes_and_rebuilds_the_next_model() {
     let bytes = d.to_bytes();
     let back = crate::MatrixDelta::from_bytes(&bytes).unwrap();
     assert_eq!(back, d);
-    let mut m = a.clone();
+    let mut m = a;
     m.apply(&back).unwrap();
     assert_eq!(m, next);
     assert_eq!(MatrixModel::read(&next.to_bytes()).unwrap(), next);
@@ -516,7 +516,7 @@ proptest! {
         let d = ma.diff(&mb);
         let back = crate::MatrixDelta::from_bytes(&d.to_bytes()).unwrap();
         prop_assert_eq!(&back, &d);
-        let mut m = ma.clone();
+        let mut m = ma;
         m.apply(&back).unwrap();
         prop_assert_eq!(m, mb);
     }

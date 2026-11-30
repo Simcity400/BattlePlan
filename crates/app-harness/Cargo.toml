@@ -33,6 +33,7 @@ scene-text.workspace = true
 scene-render.workspace = true
 widget-core.workspace = true
 widget-bars.workspace = true
+widget-heat.workspace = true
 widget-table.workspace = true
 engine-heap.workspace = true
 widget-time-chart.workspace = true

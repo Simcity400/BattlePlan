@@ -80,7 +80,7 @@ fn the_state_at_an_hour_is_a_prefix_so_the_next_hour_only_appends_and_closes() {
     assert!(d.runs.reset.is_none() && d.spec.is_none(), "advancing the hour never rewrites history");
     assert_eq!(d.runs.appended.len(), 1);
     assert_eq!(d.runs.cells.len(), 1, "the open run is closed in place");
-    let mut m = a.clone();
+    let mut m = a;
     m.apply(&crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
     assert_eq!(m, b);
     assert_eq!(LanesModel::read(&b.to_bytes()).unwrap(), b);
@@ -493,7 +493,7 @@ proptest! {
         let d = ma.diff(&mb);
         let back = crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap();
         prop_assert_eq!(&back, &d);
-        let mut m = ma.clone();
+        let mut m = ma;
         m.apply(&back).unwrap();
         prop_assert_eq!(m, mb);
     }
@@ -501,11 +501,11 @@ proptest! {
     #[test]
     fn advancing_the_hour_is_admitted_by_the_quick_path_as_by_the_whole_check(spec in arb_spec(), more in 1i32..200) {
         let a = model_of(&spec);
-        let mut later = spec.clone();
+        let mut later = spec;
         later.hour = (later.hour + more).min(24 * 60);
         let b = model_of(&later);
         let d = a.diff(&b);
-        prop_assert_eq!(a.admits(&d).is_ok(), { let mut x = a.clone(); x.change(&d).is_ok() && x.check().is_ok() });
+        prop_assert_eq!(a.admits(&d).is_ok(), { let mut x = a; x.change(&d).is_ok() && x.check().is_ok() });
     }
 }
 
