@@ -86,6 +86,7 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-bitflags-2 = { workspace = true }
+unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-log = { workspace = true }
 unify-num-traits = { workspace = true }

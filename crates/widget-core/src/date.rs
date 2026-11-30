@@ -1,0 +1,174 @@
+use game_model::calendar::{GameDate, MONTH_NAMES, game_date};
+
+fn grouped(hour: i32) -> String {
+    let digits = hour.unsigned_abs().to_string();
+    let mut out = String::new();
+    if hour < 0 {
+        out.push('-');
+    }
+    for (at, c) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn unknown_hour(hour: i32) -> String {
+    format!("Hour {}", grouped(hour))
+}
+
+pub fn month_name(month: u8) -> &'static str {
+    MONTH_NAMES
+        .get(usize::from(month.saturating_sub(1)))
+        .copied()
+        .unwrap_or_default()
+}
+
+pub fn short_month(month: u8) -> &'static str {
+    let name = month_name(month);
+    &name[..name.len().min(3)]
+}
+
+pub fn format_time(hour_of_day: u8) -> String {
+    format!("{hour_of_day:02}:00")
+}
+
+pub fn format_date(date: GameDate) -> String {
+    format!("{} {} {}", date.day, short_month(date.month), date.year)
+}
+
+pub fn format_long_date(date: GameDate) -> String {
+    format!("{} {} {}", date.day, month_name(date.month), date.year)
+}
+
+pub fn format_date_time(hour: i32) -> String {
+    match game_date(hour) {
+        Some(date) => format!("{} · {}", format_date(date), format_time(date.hour)),
+        None => unknown_hour(hour),
+    }
+}
+
+pub fn format_day(hour: i32) -> String {
+    match game_date(hour) {
+        Some(date) => format_date(date),
+        None => unknown_hour(hour),
+    }
+}
+
+pub fn format_transport_date(hour: i32) -> String {
+    match game_date(hour) {
+        Some(date) => format_long_date(date),
+        None => unknown_hour(hour),
+    }
+}
+
+pub fn format_date_range(first: i32, last: i32) -> String {
+    let (Some(start), Some(end)) = (game_date(first), game_date(last)) else {
+        return format!("{} – {}", format_day(first), format_day(last));
+    };
+    let same_month = start.year == end.year && start.month == end.month;
+    if same_month && start.day == end.day {
+        return format_date(start);
+    }
+    if same_month {
+        return format!(
+            "{}–{} {} {}",
+            start.day,
+            end.day,
+            short_month(end.month),
+            end.year
+        );
+    }
+    if start.year == end.year {
+        return format!(
+            "{} {} – {} {} {}",
+            start.day,
+            short_month(start.month),
+            end.day,
+            short_month(end.month),
+            end.year
+        );
+    }
+    format!("{} – {}", format_date(start), format_date(end))
+}
+
+pub fn format_hour_span(first: i32, last: i32) -> String {
+    match (game_date(first), game_date(last)) {
+        (Some(start), Some(end))
+            if (start.year, start.month, start.day) == (end.year, end.month, end.day) =>
+        {
+            format!(
+                "{} · {} to {}",
+                format_date(start),
+                format_time(start.hour),
+                format_time(end.hour)
+            )
+        }
+        _ => format!("{} to {}", format_date_time(first), format_date_time(last)),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DateParts {
+    pub day_month: String,
+    pub year: String,
+    pub full: String,
+    pub hover: String,
+}
+
+pub fn date_parts(hour: i32) -> Option<DateParts> {
+    let date = game_date(hour)?;
+    let day_month = format!("{} {}", date.day, short_month(date.month));
+    let year = date.year.to_string();
+    Some(DateParts {
+        full: format!("{day_month} {year}"),
+        hover: format_date_time(hour),
+        day_month,
+        year,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Chip {
+    Held,
+    Reading,
+}
+
+pub fn format_chip(chip: Chip, hour: i32) -> String {
+    let lead = match chip {
+        Chip::Held => "Held",
+        Chip::Reading => "Reading",
+    };
+    format!("{lead} · {}", format_day(hour))
+}
+
+pub fn year_tick(year: i32) -> String {
+    year.to_string()
+}
+
+pub fn month_tick(month: u8, year: Option<i32>) -> String {
+    match year {
+        Some(year) => format!("{} {year}", short_month(month)),
+        None => short_month(month).to_owned(),
+    }
+}
+
+pub fn day_tick(date: GameDate, with_year: bool) -> String {
+    if with_year {
+        format_date(date)
+    } else {
+        format!("{} {}", date.day, short_month(date.month))
+    }
+}
+
+pub fn jump_label(hour: i32) -> String {
+    match game_date(hour) {
+        Some(date) => format!("Jump to {}", format_date(date)),
+        None => format!("Jump to hour {hour}"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

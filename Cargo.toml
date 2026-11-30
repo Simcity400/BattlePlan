@@ -41,6 +41,7 @@ unify-bytemuck = { package = "bytemuck", version = "1.25.2", default-features = 
 unify-dpi = { package = "dpi", version = "0.1.2", default-features = false, features = ["default", "serde", "std"] }
 unify-fdeflate = { package = "fdeflate", version = "0.3.7", default-features = false, features = [] }
 unify-flate2 = { package = "flate2", version = "1.1.10", default-features = false, features = ["any_impl", "default", "miniz_oxide", "runtime_detection", "rust_backend"] }
+unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
 unify-hashbrown = { package = "hashbrown", version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
 unify-indexmap = { package = "indexmap", version = "2.14.2", default-features = false, features = ["default", "std"] }
 unify-lock_api = { package = "lock_api", version = "0.4.14", default-features = false, features = ["arc_lock", "atomic_usize", "default"] }
@@ -304,6 +305,8 @@ engine-native-land = { path = "crates/engine-native-land" }
 engine-native-parts = { path = "crates/engine-native-parts" }
 engine-native-memory = { path = "crates/engine-native-memory" }
 game-model = { path = "crates/game-model" }
+widget-core = { path = "crates/widget-core" }
+proptest = { version = "1.7", default-features = false, features = ["std"] }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }

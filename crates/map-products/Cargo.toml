@@ -82,6 +82,7 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-bitflags-2 = { workspace = true }
 unify-dpi = { workspace = true }
+unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-tracing = { workspace = true }
