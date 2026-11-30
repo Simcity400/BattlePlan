@@ -89,9 +89,18 @@ impl Kit {
             .inner_margin(Self::margin(self.space(scene_style::SpaceRole::Lg), self.space(scene_style::SpaceRole::Lg)))
     }
 
+    pub fn ground(&self) -> egui::Frame {
+        egui::Frame::new().fill(self.ink(self.c.overlay_ground)).corner_radius(self.radius(self.c.overlay_radius))
+    }
+
     pub fn track(&self) -> egui::Frame {
         egui::Frame::new().fill(self.ink(self.c.tab_track_band)).corner_radius(self.radius(self.c.chip_radius)).inner_margin(Self::margin(self.c.tab_track_pad, self.c.tab_track_pad))
     }
+}
+
+pub fn overlay<R>(ui: &mut Ui, kit: &Kit, frame: egui::Frame, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ground = kit.ground().corner_radius(frame.corner_radius);
+    ground.show(ui, |ui| frame.show(ui, add).inner).inner
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Response {
@@ -171,9 +180,11 @@ pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
 pub fn modal<R>(ctx: &egui::Context, kit: &Kit, id: &str, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
     let c = &kit.c;
     let frame = kit.overlay().inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
-    egui::Modal::new(egui::Id::new(id)).frame(frame).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
-        ui.set_max_width(c.modal_width);
-        add(ui)
+    egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::NONE).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
+        overlay(ui, kit, frame, |ui| {
+            ui.set_max_width(c.modal_width);
+            add(ui)
+        })
     })
 }
 
@@ -268,7 +279,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         .corner_radius(kit.radius(c.chip_radius))
         .inner_margin(Kit::margin(c.tooltip_pad_x, c.tooltip_pad_y));
     egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(at).constrain(true).interactable(false).show(ctx, |ui| {
-        frame.show(ui, |ui| {
+        overlay(ui, kit, frame, |ui| {
             ui.set_max_width(c.tooltip_max_width);
             ui.spacing_mut().item_spacing.y = c.tooltip_row_gap;
             let font = kit.font(c.tooltip_font);
@@ -283,7 +294,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         ui.separator();
                         ui.end_row();
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         if row.indent {
                             ui.add_space(c.tooltip_swatch_size + c.tooltip_row_gap);
                         }

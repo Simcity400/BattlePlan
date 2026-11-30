@@ -39,7 +39,6 @@ pub const WATCHER: &str = "recordings folder watcher";
 pub const BAKE: &str = "background bake";
 pub const REFUSED: &str = "refused";
 pub type Pixels = [u32; 2];
-pub const DAMAGE_BIT: u8 = 0x40;
 
 fn rebuilding(damage: &dashboard_engine::Damage) -> String {
     format!("rebuild {} {}..{}", damage.instance, damage.chunk.first(), damage.chunk.last())
@@ -378,7 +377,10 @@ impl Shell {
     }
 
     fn dress(&mut self) {
-        let look = app_harness::family_page::look(&self.tokens);
+        let mut look = app_harness::family_page::look(&self.tokens);
+        if self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Solid {
+            look.backdrop.lights.clear();
+        }
         self.renderer.set_backdrop(look.backdrop);
         self.renderer.set_tier(look.tier);
         self.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
@@ -1112,25 +1114,13 @@ impl Shell {
         self.chrome.find(label)
     }
 
-    pub fn damage_unit(&self) -> Result<PathBuf, String> {
-        fn units(folder: &Path, out: &mut Vec<(u64, PathBuf)>) {
-            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-                let path = entry.path();
-                match entry.metadata() {
-                    Ok(meta) if meta.is_dir() => units(&path, out),
-                    Ok(meta) if path.extension().is_some_and(|ext| ext == "bptl") => out.push((meta.len(), path)),
-                    _ => {}
-                }
-            }
-        }
-        let mut found = Vec::new();
-        units(&self.folders.data, &mut found);
-        let (_, path) = found.into_iter().max().ok_or("The data folder holds no baked unit to damage.")?;
-        let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let at = bytes.len() / 2;
-        bytes[at] ^= DAMAGE_BIT;
-        std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(path)
+    pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
+        let catalogue = self.app.pages().catalogue();
+        let first = catalogue.pages.first().and_then(|page| page.views.first()).ok_or("The catalogue has no default widget.")?;
+        let view = crate::catalogue::find(&first.0).ok_or("The first default widget has no view.")?;
+        let options = crate::catalogue::options(view, &BTreeMap::new())?;
+        let instance = view.sources(&options).map_err(|error| error.to_string())?.into_iter().next().ok_or("The first default widget reads nothing.")?;
+        io::damage(&self.folders.data, recording, &instance)
     }
 
     pub fn retry_widget(&mut self, index: usize) -> bool {

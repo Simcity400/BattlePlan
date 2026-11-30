@@ -113,7 +113,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
-            Action::Damage => drop(shell.damage_unit()?),
+            Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
             Action::Until { label, frames } => {
                 let mut left = frames;
                 while shell.find(&label).is_none() {

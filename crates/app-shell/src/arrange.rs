@@ -168,14 +168,13 @@ pub fn guides(ui: &Ui, kit: &Kit, grid: egui::Rect, columns: &[(f32, f32)]) {
 fn bar<R>(ui: &mut Ui, kit: &Kit, rect: egui::Rect, salt: (&str, u32), layout: egui::Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
     let c = &kit.c;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(salt).layout(layout), |ui| {
-        kit.overlay().inner_margin(c.tab_track_pad as i8).show(ui, |ui| {
+        kit_ui::overlay(ui, kit, kit.overlay().inner_margin(c.tab_track_pad as i8), |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = c.tab_gap;
                 add(ui)
             })
             .inner
         })
-        .inner
     })
     .inner
 }
@@ -293,11 +292,13 @@ pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid:
             let title = spots.iter().find(|spot| spot.placement == *placement).map(|spot| spot.title.clone()).unwrap_or_default();
             let at = egui::pos2(grid.center().x, grid.bottom() - kit.c.button_height - kit.space(scene_style::SpaceRole::Xl));
             egui::Area::new(Id::new("undo toast")).order(Order::Foreground).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).show(ctx, |ui| {
-                kit.overlay().show(ui, |ui| {
+                kit_ui::overlay(ui, kit, kit.overlay(), |ui| {
                     ui.horizontal(|ui| {
                         ui.label(kit.text(format!("“{title}” was reset."), scene_style::TypeRole::Body, kit.c.overlay_ink));
                         let seconds = left.ceil().max(0.0) as u32;
-                        if kit_ui::button(ui, kit, Kind::Primary, Size::Small, &format!("{UNDO} ({seconds})")).clicked() {
+                        let undo = kit_ui::button(ui, kit, Kind::Primary, Size::Small, &format!("{UNDO} ({seconds})"));
+                        undo.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, UNDO));
+                        if undo.clicked() {
                             acts.push(frames(FramesEvent::Undo));
                         }
                     });
@@ -424,16 +425,9 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
     let at = egui::pos2(spot.rect.right() - c.popover_width, spot.rect.top() + kit.bar);
     let id = placement.id;
     let response = egui::Area::new(Id::new("popover")).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
-        kit.overlay().show(ui, |ui| {
+        kit_ui::overlay(ui, kit, kit.overlay(), |ui| {
             ui.set_width(c.popover_width);
-            ui.horizontal(|ui| {
-                kit_ui::heading(ui, kit, &format!("{} · {}", spot.title, popover_name(popover)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, CLOSE).clicked() {
-                        acts.push(frames(FramesEvent::Close));
-                    }
-                });
-            });
+            kit_ui::heading(ui, kit, &format!("{} · {}", spot.title, popover_name(popover)));
             kit_ui::tabs(ui, kit, |ui| {
                 for each in [Popover::Settings, Popover::View, Popover::Countries, Popover::Time] {
                     if kit_ui::tab(ui, kit, each == popover, popover_name(each)).clicked() && each != popover {
@@ -457,6 +451,10 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
                 }
                 Popover::Countries => countries(ui, kit, placement, acts, &set),
                 Popover::Time => time(ui, kit, app, placement, entry, acts, &set),
+            }
+            ui.separator();
+            if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CLOSE).clicked() {
+                acts.push(frames(FramesEvent::Close));
             }
         });
     });
@@ -483,7 +481,8 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     kit_ui::group(ui, kit, ZOOM);
     let mut zoom = f32::from(placement.zoom);
     let range = app_state::layout::ZOOMS;
-    let slider = ui.add(egui::Slider::new(&mut zoom, f32::from(*range.start())..=f32::from(*range.end())).integer().text(ZOOM));
+    let slider = ui.add(egui::Slider::new(&mut zoom, f32::from(*range.start())..=f32::from(*range.end())).integer());
+    slider.widget_info(|| egui::WidgetInfo::slider(true, f64::from(zoom), ZOOM));
     if slider.changed() && zoom.round() as u16 != placement.zoom {
         acts.push(set(Change::Zoom(zoom.round() as u16)));
     }
@@ -560,7 +559,9 @@ fn count_option(ui: &mut Ui, label: &str, min: u32, max: u32, default: Option<u3
         _ => default,
     };
     let mut shown = current.unwrap_or(min) as f64;
-    let changed = ui.add(egui::Slider::new(&mut shown, f64::from(min)..=f64::from(max)).integer().text(label)).changed();
+    let response = ui.add(egui::Slider::new(&mut shown, f64::from(min)..=f64::from(max)).integer());
+    response.widget_info(|| egui::WidgetInfo::slider(true, shown, label));
+    let changed = response.changed();
     let next = Some(shown.round() as u32);
     (changed && next != current).then_some(OptionValue::Count(next))
 }
