@@ -406,16 +406,12 @@ impl Engine {
     }
 
     pub fn retry(&mut self, source: SourceId) -> bool {
-        let Some(cadence) = self.cadence else { return false };
-        let source = &mut self.sources[source];
-        let hour = source.at(cadence.slot, cadence.hour);
-        match source.answers.iter_mut().find(|a| a.hour == hour) {
-            Some(a) if matches!(a.answer, Answer::Failed(_)) => {
-                a.answer = Answer::Retried;
-                true
-            }
-            _ => false,
+        let mut cleared = false;
+        for a in self.sources[source].answers.iter_mut().filter(|a| matches!(a.answer, Answer::Failed(_))) {
+            a.answer = Answer::Retried;
+            cleared = true;
         }
+        cleared
     }
 
     pub fn deliver(&mut self, delivery: Delivery) -> Delivered {

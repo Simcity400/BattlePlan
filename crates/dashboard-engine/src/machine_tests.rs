@@ -461,9 +461,14 @@ impl Run {
         if !self.page.retry(widget) {
             return Err("the retry the failure advertises does nothing".into());
         }
-        let source = SOURCE[widget];
-        let key = (source, self.at(source, &expected(&self.clock)), self.clock.generation);
-        self.told.get_mut(&key).ok_or("a retry for an hour never answered")?.retried = true;
+        let (source, g) = (SOURCE[widget], self.clock.generation);
+        let key = (source, self.at(source, &expected(&self.clock)), g);
+        self.told.get(&key).ok_or("a retry for an hour never answered")?;
+        for ((s, _, generation), t) in &mut self.told {
+            if *s == source && *generation == g && matches!(t.found, Found::Failed(_) | Found::Damaged(_)) {
+                t.retried = true;
+            }
+        }
         self.check()
     }
 
