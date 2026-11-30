@@ -114,9 +114,19 @@ pub(crate) fn quantise(linear: Rgb) -> Srgb8 {
     Srgb8 { r, g, b }
 }
 
+pub(crate) const LUMA: Rgb = [0.2126, 0.7152, 0.0722];
+
+pub fn pack_alpha(alpha: f32) -> u8 {
+    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+pub(crate) fn packed_alpha(alpha: f32) -> f64 {
+    f64::from(pack_alpha(alpha)) / 255.0
+}
+
 pub(crate) fn luminance_encoded(rgb: Rgb) -> f64 {
     let [r, g, b] = rgb.map(decode);
-    0.2126 * r + 0.7152 * g + 0.0722 * b
+    LUMA[0] * r + LUMA[1] * g + LUMA[2] * b
 }
 
 pub(crate) fn ratio_encoded(a: Rgb, b: Rgb) -> f64 {
@@ -198,11 +208,7 @@ pub(crate) fn over_encoded(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
 }
 
 pub(crate) fn saturation_rows(s: f64) -> [Rgb; 3] {
-    [
-        [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
-        [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
-        [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
-    ]
+    [0, 1, 2].map(|row| [0, 1, 2].map(|col| LUMA[col] * (1.0 - s) + if row == col { s } else { 0.0 }))
 }
 
 pub(crate) fn saturate(rgb: Rgb, amount: f64) -> Rgb {

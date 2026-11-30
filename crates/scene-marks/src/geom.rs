@@ -100,7 +100,7 @@ impl Color {
     }
 
     pub fn with_alpha(self, a: f32) -> Self {
-        let a = (a.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let a = u32::from(scene_style::pack_alpha(a));
         Color((self.0 & 0x00ff_ffff) | (a << 24))
     }
 
