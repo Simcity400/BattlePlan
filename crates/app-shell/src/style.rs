@@ -1,16 +1,12 @@
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
-use scene_style::{ColourRole, FamilyStyles, Mode, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeRole};
+use app_state::settings::{Motion, Settings};
+use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
+use scene_style::{ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Srgb8, Theme, ThemeInputs, Tokens, TypeRole};
 
+pub use crate::components::colour;
 
-
-pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
-    let c = tokens.colour(role);
-    Color32::from_rgba_unmultiplied(c.srgb.r, c.srgb.g, c.srgb.b, scene_style::pack_alpha(c.alpha))
-}
-
-fn radius(tokens: &Tokens, role: RadiusRole) -> CornerRadius {
+fn radius(tokens: &Tokens, role: scene_style::RadiusRole) -> CornerRadius {
     CornerRadius::same(tokens.radius.get(role).round().clamp(0.0, f32::from(u8::MAX)) as u8)
 }
 
@@ -39,87 +35,144 @@ pub fn fonts() -> egui::FontDefinitions {
     fonts
 }
 
-pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles) -> egui::Style {
+pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui::Style {
+    let c = &styles.chrome;
     let ink = |role| colour(tokens, role);
-    let hairline = tokens.stroke.get(StrokeRole::Hairline);
+    let line = c.control_stroke;
     let mut style = egui::Style::default();
     let mut visuals = if tokens.mode == Mode::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     visuals.override_text_color = Some(ink(ColourRole::TextPrimary));
-    visuals.weak_text_color = Some(ink(ColourRole::TextSecondary));
+    visuals.weak_text_color = Some(ink(c.quiet_ink));
     visuals.hyperlink_color = ink(ColourRole::AccentInk);
     visuals.warn_fg_color = ink(ColourRole::TextWarning);
     visuals.error_fg_color = ink(ColourRole::TextNegative);
     visuals.panel_fill = ink(ColourRole::GlassChromeFlat);
-    visuals.window_fill = ink(ColourRole::GlassOverlayFlat);
-    visuals.window_stroke = Stroke::new(hairline, ink(ColourRole::GlassEdge));
-    visuals.window_corner_radius = radius(tokens, RadiusRole::Overlay);
-    visuals.menu_corner_radius = radius(tokens, RadiusRole::Overlay);
-    visuals.extreme_bg_color = ink(ColourRole::FillControl);
-    visuals.faint_bg_color = ink(ColourRole::RowHover);
-    visuals.code_bg_color = ink(ColourRole::FillControl);
-    visuals.selection.bg_fill = ink(ColourRole::AccentSoft);
-    visuals.selection.stroke = Stroke::new(tokens.stroke.get(StrokeRole::Focus), ink(ColourRole::FocusRing));
-    let control = radius(tokens, RadiusRole::Chip);
+    visuals.window_fill = ink(c.overlay_plate);
+    visuals.window_stroke = Stroke::new(line, ink(c.overlay_line));
+    visuals.window_corner_radius = radius(tokens, c.overlay_radius);
+    visuals.menu_corner_radius = radius(tokens, c.overlay_radius);
+    visuals.extreme_bg_color = ink(c.button_band);
+    visuals.text_edit_bg_color = Some(ink(c.button_band));
+    visuals.faint_bg_color = ink(c.row_hover_band);
+    visuals.code_bg_color = ink(c.button_band);
+    visuals.selection.bg_fill = ink(c.row_selected_band);
+    visuals.selection.stroke = Stroke::new(c.focus_stroke, ink(c.focus_line));
+    visuals.disabled_alpha = c.disabled_opacity;
+    let control = radius(tokens, c.chip_radius);
     for (state, fill) in [
         (&mut visuals.widgets.noninteractive, ColourRole::GlassChromeFlat),
-        (&mut visuals.widgets.inactive, ColourRole::FillControl),
-        (&mut visuals.widgets.hovered, ColourRole::FillControlHover),
-        (&mut visuals.widgets.active, ColourRole::FillPress),
-        (&mut visuals.widgets.open, ColourRole::FillPress),
+        (&mut visuals.widgets.inactive, c.button_band),
+        (&mut visuals.widgets.hovered, c.button_hover_band),
+        (&mut visuals.widgets.active, c.button_press_band),
+        (&mut visuals.widgets.open, c.button_press_band),
     ] {
         state.bg_fill = ink(fill);
         state.weak_bg_fill = ink(fill);
-        state.bg_stroke = Stroke::new(hairline, ink(ColourRole::HairlineStrong));
-        state.fg_stroke = Stroke::new(hairline, ink(ColourRole::TextPrimary));
+        state.bg_stroke = Stroke::new(line, ink(c.control_line));
+        state.fg_stroke = Stroke::new(line, ink(c.button_ink));
         state.corner_radius = control;
         state.expansion = 0.0;
     }
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(hairline, ink(ColourRole::Hairline));
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(hairline, ink(ColourRole::TextSecondary));
+    visuals.widgets.active.bg_stroke = Stroke::new(c.focus_stroke, ink(c.focus_line));
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(line, ink(c.divider_line));
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(line, ink(c.quiet_ink));
     style.visuals = visuals;
     style.text_styles = [
-        (TextStyle::Small, font(tokens, TypeRole::Label)),
+        (TextStyle::Small, font(tokens, c.group_font)),
         (TextStyle::Body, font(tokens, TypeRole::Body)),
-        (TextStyle::Button, font(tokens, TypeRole::Ui)),
-        (TextStyle::Heading, font(tokens, TypeRole::Title)),
+        (TextStyle::Button, font(tokens, c.button_font)),
+        (TextStyle::Heading, font(tokens, c.heading_font)),
         (TextStyle::Monospace, FontId::new(tokens.type_scale.get(TypeRole::Data).size, FontFamily::Monospace)),
     ]
     .into();
     let spacing = &mut style.spacing;
-    spacing.item_spacing = egui::vec2(tokens.space.get(SpaceRole::Md), tokens.space.get(SpaceRole::Sm));
-    spacing.button_padding = egui::vec2(tokens.space.get(SpaceRole::Md), tokens.space.get(SpaceRole::Xs));
+    spacing.item_spacing = egui::vec2(c.button_gap, tokens.space.get(SpaceRole::Sm));
+    spacing.button_padding = egui::vec2(c.button_pad_x, tokens.space.get(SpaceRole::Xs));
     spacing.window_margin = margin(tokens, SpaceRole::Lg, SpaceRole::Lg);
     spacing.menu_margin = margin(tokens, SpaceRole::Md, SpaceRole::Md);
-    spacing.interact_size = egui::vec2(styles.frame.hit_target, styles.frame.control_height);
+    spacing.menu_width = c.menu_width;
+    spacing.interact_size = egui::vec2(c.button_height, c.button_small_height);
     spacing.icon_width = styles.frame.icon_size;
-    spacing.slider_width = styles.frame.menu_width;
-    style.animation_time = tokens.motion.hover.seconds();
-    style.spacing.scroll = egui::style::ScrollStyle { bar_width: tokens.space.get(SpaceRole::Sm), ..egui::style::ScrollStyle::floating() };
+    spacing.slider_width = c.menu_width;
+    spacing.combo_width = c.combo_width;
+    spacing.text_edit_width = c.menu_width;
+    style.animation_time = if reduced { 0.0 } else { tokens.motion.hover.seconds() };
+    if reduced {
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    }
+    let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, ..egui::style::ScrollStyle::floating() };
+    style.spacing.scroll = bar;
     style
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Metrics {
-    pub bar: f32,
-    pub pad: f32,
-    pub gap: f32,
-}
-
-impl Metrics {
-    pub fn of(tokens: &Tokens, styles: &FamilyStyles) -> Self {
-        Self {
-            bar: styles.frame.header_height,
-            pad: tokens.space.get(SpaceRole::Lg),
-            gap: tokens.space.get(SpaceRole::Sm),
-        }
-    }
-}
-
-pub fn theme_mode(settings: &app_state::settings::Settings, system_dark: bool) -> Mode {
+pub fn theme_mode(settings: &Settings, system_dark: bool) -> Mode {
     match settings.appearance.scheme {
         app_state::settings::Scheme::Light => Mode::Light,
         app_state::settings::Scheme::Dark => Mode::Dark,
         app_state::settings::Scheme::System if system_dark => Mode::Dark,
         app_state::settings::Scheme::System => Mode::Light,
     }
+}
+
+pub const CANVAS: &str = "canvas";
+pub const ACCENT: &str = "accent";
+pub const GLOW: &str = "glow";
+
+fn inputs(settings: &Settings, mode: Mode) -> Result<ThemeInputs, String> {
+    let look = &settings.appearance;
+    let id = match mode {
+        Mode::Dark => &look.dark_theme,
+        Mode::Light => &look.light_theme,
+    };
+    let reference = ThemeInputs::reference(mode);
+    let Some(custom) = settings.themes.iter().find(|theme| &theme.id == id) else { return Ok(ThemeInputs { contrast: look.contrast, ..reference }) };
+    let values = match mode {
+        Mode::Dark => &custom.dark,
+        Mode::Light => &custom.light,
+    };
+    let read = |key: &str, fallback: Srgb8| match values.get(key) {
+        Some(text) => Srgb8::from_hex(text).map_err(|_| format!("The theme “{}” gives {key} as “{text}”, which isn’t a #rrggbb colour.", custom.name)),
+        None => Ok(fallback),
+    };
+    Ok(ThemeInputs { canvas: read(CANVAS, reference.canvas)?, accent: read(ACCENT, reference.accent)?, glow: read(GLOW, reference.glow)?, contrast: look.contrast, mode })
+}
+
+pub fn theme(settings: &Settings, mode: Mode) -> Result<Theme, String> {
+    let inputs = inputs(settings, mode)?;
+    if inputs == ThemeInputs::reference(mode) {
+        return Ok(Theme::built_in(mode).clone());
+    }
+    Theme::custom(inputs).map_err(|error| error.to_string())
+}
+
+pub fn reduced(settings: &Settings) -> bool {
+    settings.appearance.motion == Motion::Reduced
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub mode: Mode,
+    pub appearance: app_state::settings::Appearance,
+    pub themes: Vec<app_state::settings::Theme>,
+    pub scale: u32,
+    pub interface: u16,
+}
+
+impl Look {
+    pub fn of(settings: &Settings, system_dark: bool, pixels_per_point: f32) -> Self {
+        Self { mode: theme_mode(settings, system_dark), appearance: settings.appearance.clone(), themes: settings.themes.clone(), scale: pixels_per_point.to_bits(), interface: settings.map.interface_scale }
+    }
+}
+
+pub struct Styled {
+    pub tokens: Tokens,
+    pub styles: FamilyStyles,
+    pub logical: Tokens,
+    pub logical_styles: FamilyStyles,
+}
+
+pub fn styled(theme: &Theme, pixels_per_point: f32) -> Result<Styled, String> {
+    let scale = Scale::new(pixels_per_point).map_err(|_| "The window reports no usable scale.")?;
+    let unit = Scale::new(1.0).map_err(|_| "no unit scale")?;
+    Ok(Styled { tokens: Tokens::resolve(theme, scale), styles: FamilyStyles::at(scale), logical: Tokens::resolve(theme, unit), logical_styles: FamilyStyles::at(unit) })
 }

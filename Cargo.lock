@@ -297,6 +297,7 @@ dependencies = [
  "app-harness",
  "app-state",
  "bake",
+ "content-reader-layers",
  "dashboard-base",
  "dashboard-core",
  "dashboard-engine",
@@ -328,6 +329,7 @@ dependencies = [
  "wgpu",
  "widget-bars",
  "widget-core",
+ "widget-table",
  "windows-sys 0.61.2",
  "winit",
 ]
