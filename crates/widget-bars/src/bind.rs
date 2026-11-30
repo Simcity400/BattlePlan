@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::value::{Direction, Reason, compare_rows};
 use widget_core::{Fixed, Format, TextValue, Value};
@@ -101,7 +100,7 @@ fn no_row() -> Value {
 }
 
 fn absent_who(key: &RowKey) -> Who {
-    Who::new(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason")), Paint::Role(ColourRole::Missing))
+    Who::unpainted(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason")))
 }
 
 #[derive(Clone, Debug)]
@@ -181,8 +180,10 @@ fn value_of(cell: &Cell) -> Value {
 
 fn who(table: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>) -> Who {
     let name = name.and_then(|c| table.cell(row, c).text().cloned()).unwrap_or_else(|| TextValue::NotRecorded(Reason::new(crate::model::NO_NAME).expect("fixed reason")));
-    let paint = paint.and_then(|c| table.cell(row, c).paint()).unwrap_or(Paint::Role(ColourRole::Missing));
-    let who = Who::new(name, paint);
+    let who = match paint.and_then(|c| table.cell(row, c).paint()) {
+        Some(paint) => Who::new(name, paint),
+        None => Who::unpainted(name),
+    };
     match art.and_then(|c| table.cell(row, c).art().cloned()) {
         Some(art) => who.art(art),
         None => who,

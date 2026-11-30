@@ -1055,19 +1055,19 @@ impl Row<'_, '_> {
         if let Some(s) = said.shortfall {
             let shaped = cx.shape(s, TypeRole::BodyStrong, None);
             x -= shaped.width;
-            self.plain(x, shaped, cx.ink(ColourRole::TextNegative));
+            self.plain(x, shaped, cx.ink(st.negative_ink));
             x -= st.readout_shortfall_gap;
         }
         if let Some(n) = said.note {
             let shaped = cx.shape(n, TypeRole::Body, None);
             x -= shaped.width;
-            self.plain(x, shaped, cx.ink(ColourRole::TextSecondary));
+            self.plain(x, shaped, cx.ink(st.secondary_ink));
             x -= st.readout_part_gap;
         }
         if let Some(p) = said.primary {
             let shaped = cx.shape(p, TypeRole::Data, Some((x - g.readout_x).max(0.0)));
             let w = shaped.width;
-            self.text(None, Tween::from((x - w).round()), shaped, cx.ink(ColourRole::TextPrimary), (x - w, x));
+            self.text(None, Tween::from((x - w).round()), shaped, cx.ink(st.primary_ink), (x - w, x));
         }
     }
 
@@ -1107,16 +1107,15 @@ fn place(
     if is_section(t, cols, i) {
         let label = cell(t, i, cols.section).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
         let text = cx.shape(&label, TypeRole::Label, Some(g.right - g.name_x));
-        r.plain(g.left, text, cx.ink(ColourRole::TextSecondary));
+        r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
         return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
     }
 
-    let ink = cx.ink(ColourRole::TextPrimary);
-    let muted = cx.ink(ColourRole::TextSecondary);
-    let paint = cell(t, i, cols.paint).paint().unwrap_or(Paint::Role(ColourRole::DataMeasure));
-    let colour = paint.resolve(cx.tokens);
+    let ink = cx.ink(st.primary_ink);
+    let muted = cx.ink(st.secondary_ink);
+    let colour = cell(t, i, cols.paint).paint().map_or_else(|| cx.ink(st.missing_mark), |p| p.resolve(cx.tokens));
     let (head_stamp, name_missing, spoken_name, art_unshown) = match earlier {
         Some(p) => {
             r.marks = p.marks;
@@ -1128,15 +1127,15 @@ fn place(
             let followed = spec.followed.as_ref() == Some(&key);
             let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == &key);
             if followed {
-                r.marks.push(Mark::Band { rect: band, role: ColourRole::RowSelected });
+                r.marks.push(Mark::Band { rect: band, role: st.selected_band });
             } else if hovered {
-                r.marks.push(Mark::Band { rect: band, role: ColourRole::RowHover });
+                r.marks.push(Mark::Band { rect: band, role: st.hover_band });
             }
             if focused {
                 r.marks.push(Mark::Focus { rect: band });
             }
             if spec.form == Form::Net && i + 1 < t.len() {
-                r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: ColourRole::Hairline });
+                r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: st.row_rule });
             }
             let who_name = cell(t, i, cols.name).text().map(name_of);
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
@@ -1169,7 +1168,7 @@ fn place(
         }
     };
     let head = r.marks.len();
-    let bar_colour = if name_missing { cx.ink(ColourRole::Missing) } else { colour };
+    let bar_colour = if name_missing { cx.ink(st.missing_mark) } else { colour };
     let mut spoken = Spoken { name: spoken_name, printed: String::new(), spoken: String::new() };
 
     let later = next_rows.as_ref().and_then(|(nt, nc)| {
@@ -1246,7 +1245,7 @@ fn place(
                     let (l0, l1) = (len(now), len(then));
                     if n > l0 || n_then > l1 {
                         let opening = Tween::new(Rect::new(l0 as f32, by, n.max(l0) as f32, by + bar_h), Rect::new(l1 as f32, by, n_then.max(l1) as f32, by + bar_h));
-                        r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(ColourRole::Negative).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
+                        r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(st.need_mark).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
                         if let Some(s) = shortfall {
                             r.shows(Field::Shortfall, s.text().look);
                         }
@@ -1309,7 +1308,7 @@ fn place(
                 r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(plot) });
                 let shaped = cx.shape(&words.drawn, TypeRole::Label, Some(plot.width()));
                 let (x, w) = (plot.centre().x - f32::midpoint(shaped.width, 0.0), shaped.width);
-                r.plain(x, shaped, if signed { ink } else { cx.ink(ColourRole::Missing) });
+                r.plain(x, shaped, if signed { ink } else { cx.ink(st.missing_ink) });
                 if signed && matches!(wf.look, Look::Partial | Look::AtLeast) {
                     r.tab_px(x + w + st.partial_tab_gap);
                 }
@@ -1323,7 +1322,7 @@ fn place(
                 if matches!(wf.look, Look::Partial | Look::AtLeast) {
                     r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(plot) });
                 } else {
-                    r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, 1.0, by + bar_h)), colour: cx.ink(ColourRole::BarTrack), corners: Corners::ROUND, radius, sign: Sign::Any });
+                    r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, 1.0, by + bar_h)), colour: cx.ink(st.track_ground), corners: Corners::ROUND, radius, sign: Sign::Any });
                 }
                 r.shows(Field::Whole, wf.look);
             } else {
@@ -1566,7 +1565,7 @@ fn place(
                 let len = |x: f32| if x == 0.0 { 0.0 } else { x.signum() * x.abs().max(min) };
                 let by = r.bar_y(bar_h);
                 let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
-                let negative_fill = cx.ink(ColourRole::Negative);
+                let negative_fill = cx.ink(st.negative_mark);
                 if now * later < 0.0 {
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: bar_colour, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Positive });
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: negative_fill, corners: Corners::ROUND_LEFT, radius, sign: Sign::Negative });
@@ -1579,7 +1578,7 @@ fn place(
             let right_edge = g.readout_x + g.readout_w;
             if !f.look.is_missing() {
                 let tone = match value.amount() {
-                    Some(n) if n < 0.0 => cx.ink(ColourRole::TextNegative),
+                    Some(n) if n < 0.0 => cx.ink(st.negative_ink),
                     Some(n) if n == 0.0 => muted,
                     _ => ink,
                 };

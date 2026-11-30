@@ -1,5 +1,5 @@
 use scene_marks::{ClipId, Key, Node, NodeId, Point, Rect, RectStyle, Role, SlotId, Tween};
-use scene_style::{ColourRole, TypeRole};
+use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
 use widget_core::out::{Axis, AxisKey, Moving, Out};
@@ -23,7 +23,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
     out.b.set_clip(clip);
     if matches!(spec.form, Form::Net | Form::Paired) {
-        let role = if spec.form == Form::Net { ColourRole::Axis } else { ColourRole::HairlineStrong };
+        let role = if spec.form == Form::Net { cx.styles.bars.net_baseline } else { cx.styles.bars.paired_divider };
         let x = l.geo.centre;
         out.group(Key::of(("bars", "centre-group")), l.chrome, |out| {
             out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), rows_bottom), &RectStyle::fill(cx.ink(role)));
@@ -56,8 +56,8 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
 fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let st = &cx.styles.bars;
     let spec = &model.spec.0;
-    let ink = cx.ink(ColourRole::TextPrimary);
-    let muted = cx.ink(ColourRole::TextSecondary);
+    let ink = cx.ink(st.primary_ink);
+    let muted = cx.ink(st.secondary_ink);
     let rows_bottom = l.rows_top + l.viewport;
     if let Some(c) = l.caption {
         let row = (c.y0, c.height());
@@ -113,7 +113,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                 continue;
             }
             let key = Key::of(("bars", "tick", d.units, d.scale));
-            out.b.line(key, (Point::new(x, l.rows_top), Point::new(x, rows_bottom)), cx.hairline(), cx.ink(ColourRole::Grid));
+            out.b.line(key, (Point::new(x, l.rows_top), Point::new(x, rows_bottom)), cx.hairline(), cx.ink(st.grid));
             let dx = if k == 0 {
                 0.0
             } else if k + 1 == n {
