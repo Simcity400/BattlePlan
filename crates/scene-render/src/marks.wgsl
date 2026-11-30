@@ -23,6 +23,10 @@ struct Widget {
     opacity: f32,
     slot_base: u32,
     clip_base: u32,
+    clip_count: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 };
 
 struct Slot {
@@ -109,7 +113,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         a = mix(r.f, r.a, w.fraction);
     }
     var clip = w.rect;
-    if (clip_i != 0u) {
+    if (clip_i > w.clip_count) {
+        clip = vec4f(0.0);
+    } else if (clip_i != 0u) {
         let c = clips[w.clip_base + clip_i - 1u];
         clip = vec4f(max(clip.xy, org + c.xy), min(clip.zw, org + c.zw));
     }

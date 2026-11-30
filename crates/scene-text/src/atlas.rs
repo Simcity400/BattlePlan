@@ -44,6 +44,7 @@ struct Slot {
     cell: Option<(u16, u32)>,
     refs: u32,
     last: u64,
+    placed: bool,
 }
 
 pub struct GlyphAtlas {
@@ -89,8 +90,8 @@ impl GlyphAtlas {
             pages: self.pages.len(),
             max_pages: self.max_pages,
             page_bytes: (self.page_size * self.page_size) as usize,
-            resident: self.slots.len(),
-            referenced: self.slots.values().filter(|s| s.refs > 0).count(),
+            resident: self.slots.values().filter(|s| s.placed).count(),
+            referenced: self.slots.values().filter(|s| s.placed && s.refs > 0).count(),
             evictions: self.evictions,
             refused: self.refused,
         }
@@ -101,19 +102,23 @@ impl GlyphAtlas {
         if let Some(s) = self.slots.get_mut(&id) {
             s.refs += 1;
             s.last = self.tick;
-            return s.entry;
+            if s.placed {
+                return s.entry;
+            }
         }
         let bitmap = text.raster(id.id, id.ink);
         let (entry, cell) = self.place(&bitmap);
-        if cell.is_none() && bitmap.width > 0 && bitmap.height > 0 {
-            self.refused += 1;
-            return entry;
-        }
+        let placed = cell.is_some() || bitmap.width == 0 || bitmap.height == 0;
         if let Some((page, c)) = cell {
             self.pages[usize::from(page)].owners[c as usize] = Some(id);
         }
-        self.slots.insert(id, Slot { entry, cell, refs: 1, last: self.tick });
-        self.table.push((id, entry));
+        if placed {
+            self.table.push((id, entry));
+        } else {
+            self.refused += 1;
+        }
+        let refs = self.slots.get(&id).map_or(1, |s| s.refs);
+        self.slots.insert(id, Slot { entry, cell, refs, last: self.tick, placed });
         entry
     }
 
@@ -122,6 +127,9 @@ impl GlyphAtlas {
             s.refs = s.refs.saturating_sub(1);
             self.tick += 1;
             s.last = self.tick;
+            if s.refs == 0 && !s.placed {
+                self.slots.remove(&id);
+            }
         }
     }
 

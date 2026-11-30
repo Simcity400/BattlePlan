@@ -175,3 +175,130 @@ fn an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not() {
     assert!(spread(&inside(&shots[1])) < 40, "flat overlay is a near-solid plate");
     assert!(spread(&inside(&shots[0])) > spread(&inside(&shots[1])), "live glass shows the blurred bars under it");
 }
+
+fn full() -> Placement {
+    Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page }
+}
+
+fn word(text: &TextSystem, s: &str) -> Build {
+    let mut b = SceneBuilder::new();
+    b.text(Key::of("word"), Point::new(20.0, 40.0), &text.shape(s, &scene_style::TypeStyle { size: 12.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: false }, None), Color::hex(0x161a21));
+    b.finish()
+}
+
+#[test]
+fn a_widget_holds_atlas_references_for_exactly_the_glyphs_it_draws() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full);
+    let id = off.renderer.add_widget(full());
+    let mut scene = Scene::new();
+    scene.reconcile(word(&text, "AB"), Fades::NONE);
+    off.renderer.apply(id, &scene.patch(), &text);
+    assert_eq!(off.renderer.atlas_stats().referenced, 2);
+    scene.reconcile(SceneBuilder::new().finish(), Fades::NONE);
+    off.renderer.apply(id, &scene.patch(), &text);
+    assert_eq!(off.renderer.atlas_stats().referenced, 0, "glyphs that left the draw order are still held");
+
+    let one_cell = RendererOptions { glyph_page: 16, glyph_budget: 16 * 16, ..RendererOptions::default() };
+    let mut small = Offscreen::new(&gpu, SIZE, one_cell);
+    let id = small.renderer.add_widget(full());
+    let mut scene = Scene::new();
+    scene.reconcile(word(&text, "A"), Fades::NONE);
+    small.renderer.apply(id, &scene.patch(), &text);
+    scene.reconcile(word(&text, "B"), Fades::NONE);
+    small.renderer.apply(id, &scene.patch(), &text);
+    let s = small.renderer.atlas_stats();
+    assert_eq!((s.refused, s.referenced), (0, 1), "B was refused while A, which it replaces, was still held");
+}
+
+fn paint(c: u32) -> Build {
+    let mut b = SceneBuilder::new();
+    b.rect(Key::of("fill"), Rect::new(10.0, 10.0, 100.0, 100.0), &RectStyle::fill(Color::hex(c)));
+    b.finish()
+}
+
+#[test]
+fn widgets_paint_in_the_order_they_were_added_whichever_slot_they_reuse() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let t = tokens(Mode::Dark);
+    let shoot = |steps: &[(char, u32)]| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full);
+        let mut held = Vec::new();
+        for &(op, c) in steps {
+            match op {
+                '+' => {
+                    let id = off.renderer.add_widget(full());
+                    let mut s = Scene::new();
+                    s.reconcile(paint(c), Fades::NONE);
+                    off.renderer.apply(id, &s.patch(), &text);
+                    held.push((c, id));
+                }
+                '-' => {
+                    let k = held.iter().position(|h| h.0 == c).expect("held");
+                    off.renderer.remove_widget(held.remove(k).1);
+                }
+                _ => off.renderer.raise(held.iter().find(|h| h.0 == c).expect("held").1),
+            }
+        }
+        off.shot(&gpu)
+    };
+    let (a, b, c) = (0xd23c3c, 0x3cd25a, 0x3c5ad2);
+    assert!(shoot(&[('+', a), ('+', b), ('-', a), ('+', c)]) == shoot(&[('+', b), ('+', c)]), "a widget added into a reused slot painted under an older one");
+    assert!(shoot(&[('+', b), ('+', c), ('^', b)]) == shoot(&[('+', c), ('+', b)]), "a raised widget did not paint on top");
+}
+
+fn hand_patch(record: scene_marks::record::Record, clips: Vec<Rect>) -> scene_marks::Patch {
+    use scene_marks::{Run, WidgetState, record::SlotRecord};
+    scene_marks::Patch {
+        pool_len: Some(1),
+        record_runs: vec![Run { first: 0, count: 1 }],
+        records: vec![record],
+        order_len: Some(1),
+        order_runs: vec![Run { first: 0, count: 1 }],
+        order: vec![0],
+        slot_len: Some(1),
+        slot_runs: vec![Run { first: 0, count: 1 }],
+        slots: vec![SlotRecord::IDENTITY],
+        clips: Some(clips),
+        widget: Some(WidgetState { fraction: 1.0, opacity: 1.0 }),
+    }
+}
+
+fn empty_page(gpu: &Gpu, t: &Tokens) -> Shot {
+    let mut off = offscreen(gpu, t, GlassTier::Full);
+    off.renderer.add_widget(full());
+    off.shot(gpu)
+}
+
+#[test]
+fn a_record_whose_clip_is_past_the_widget_clips_draws_nothing() {
+    use scene_marks::record::{Record, kind};
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let t = tokens(Mode::Dark);
+    let red = Record { a: [10.0, 10.0, 100.0, 100.0], kind: kind::RECT, color: Color::hex(0xd23c3c).0, clip: 2, ..Record::default() };
+    let mut off = offscreen(&gpu, &t, GlassTier::Full);
+    let id = off.renderer.add_widget(full());
+    let whole = Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32);
+    off.renderer.apply(id, &hand_patch(red, vec![whole, Rect::new(1.0, 1.0, 200.0, 120.0)]), &text);
+    let _ = off.shot(&gpu);
+    off.renderer.apply(id, &hand_patch(red, vec![whole]), &text);
+    assert!(off.shot(&gpu) == empty_page(&gpu, &t), "a clip index past the widget's clips drew under a stale clip");
+}
+
+#[test]
+fn the_flat_tier_bakes_no_blur_until_the_full_tier_needs_it() {
+    let gpu = gpu();
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Flat);
+    off.renderer.add_widget(full());
+    let _ = off.shot(&gpu);
+    let sharp = u64::from(SIZE.0 / 2) * u64::from(SIZE.1 / 2) * 4;
+    assert_eq!(off.renderer.memory().backdrop, sharp);
+    off.renderer.set_tier(GlassTier::Full);
+    let _ = off.shot(&gpu);
+    assert!(off.renderer.memory().backdrop > sharp);
+}
