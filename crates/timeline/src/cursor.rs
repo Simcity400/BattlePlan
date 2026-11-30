@@ -296,6 +296,40 @@ impl<C: Codec> Cursor<C> {
         self.position.and(self.engine.state())
     }
 
+    pub fn scan_chain(&mut self) -> Result<Frontier, Error> {
+        self.timeline.refresh()?;
+        let view = self.timeline.view();
+        view.initial()?;
+        for pass in [Pass::Fine, Pass::Coarse] {
+            let change = if pass == Pass::Fine { READING } else { DAY };
+            let days = view.baked_days(pass);
+            let (mut last_change, mut unkeyed) = (NONE, 0);
+            let open = pass == Pass::Fine && view.header.span.day_of(view.commit.fine_frontier) == days;
+            for day in 0..days + u32::from(open) {
+                let record = if day < days { view.day_record(pass, day)? } else { view.fine_record(day)? };
+                let changed = record.as_ref().is_some_and(|record| record.find(change).is_some());
+                if day < days && view.dir_slot(pass, day)?.last_change != if changed { day } else { last_change } {
+                    return Err(Error::Corrupt("directory slot breaks the day chain"));
+                }
+                let Some(record) = record else { continue };
+                if changed && record.header.prev != last_change {
+                    return Err(Error::Corrupt("record breaks the day chain"));
+                }
+                for entry in record.entries() {
+                    view.payload(entry.payload)?;
+                }
+                if changed {
+                    unkeyed = if record.find(KEY).is_some() { 0 } else { unkeyed + 1 };
+                    if unkeyed > 4 * KEYFRAME_EVERY {
+                        return Err(Error::Corrupt("day chain without a keyframe"));
+                    }
+                    last_change = day;
+                }
+            }
+        }
+        Ok(self.frontier())
+    }
+
     pub fn verify_chain(&mut self) -> Result<u32, Error> {
         self.timeline.refresh()?;
         let view = self.timeline.view();
@@ -358,6 +392,71 @@ mod tests {
                 assert!(matches!(checked, Err(Error::WrongDelta { hour: 23 })), "the first disagreeing day end is named: {checked:?}");
             }
         }
+    }
+
+    fn scanned(path: &Path, span: Span) -> Result<Frontier, Error> {
+        Cursor::open(path, &key(), span, Raw)?.scan_chain()
+    }
+
+    #[test]
+    fn the_scan_finds_a_flipped_byte_in_any_payload_a_cut_tail_and_a_missing_hour() {
+        let dir = Dir::new("scan");
+        let span = Span::new(0, 71).expect("span");
+        let state = |hour: i32| salted(hour - hour % 5, 1);
+        let write = |path: &Path, through: i32| {
+            let mut writer = Writer::create(path, &key(), span, Raw, &state(0)).expect("create");
+            for hour in 1..=through {
+                let day = span.day_of(hour);
+                if span.day_end(day) == hour {
+                    writer.append_day(day, Some(&state(hour))).expect("day");
+                }
+                writer.append_hour(hour, (hour % 5 == 0).then(|| state(hour)).as_ref()).expect("hour");
+            }
+            writer
+        };
+        let whole = dir.file("whole.bptl");
+        write(&whole, 71).close().expect("close");
+        let full = Frontier { fine_through: 71, coarse_through: Some(71) };
+        assert_eq!(scanned(&whole, span).expect("a whole chain scans"), full);
+        let mut parts = Vec::new();
+        {
+            let cursor = Cursor::open(&whole, &key(), span, Raw).expect("open");
+            let view = cursor.timeline.view();
+            for pass in [Pass::Fine, Pass::Coarse] {
+                for day in 0..view.baked_days(pass) {
+                    let Some(record) = view.day_record(pass, day).expect("record") else { continue };
+                    parts.extend(record.entries().map(|entry| (entry.payload.offset, entry.payload.len as usize)));
+                    let (offset, len) = view.dir_slot(pass, day).expect("slot").record.expect("a record");
+                    parts.push((offset, len as usize));
+                }
+            }
+        }
+        assert!(parts.len() > 20, "the chain holds hours, days, keys and records: {}", parts.len());
+        let bytes = std::fs::read(&whole).expect("read");
+        let damaged = dir.file("damaged.bptl");
+        for (offset, len) in parts {
+            for at in [offset as usize, offset as usize + len / 2, offset as usize + len - 1] {
+                let mut flipped = bytes.clone();
+                flipped[at] ^= 0x20;
+                std::fs::write(&damaged, &flipped).expect("write");
+                assert!(scanned(&damaged, span).is_err(), "a flipped byte at {at} is found");
+            }
+        }
+        for cut in [1, 7, 300] {
+            std::fs::write(&damaged, &bytes[..bytes.len() - cut]).expect("write");
+            assert_ne!(scanned(&damaged, span).ok(), Some(full), "a tail cut by {cut} bytes is found");
+        }
+        let short = dir.file("short.bptl");
+        let mut writer = write(&short, 70);
+        writer.commit().expect("commit");
+        drop(writer);
+        assert_eq!(scanned(&short, span).expect("a short chain scans").fine_through, 70, "a missing hour is found");
+        let mut zeroed = bytes.clone();
+        let header = read_header(&File::open(&whole).expect("open")).expect("header");
+        let slot = header.dir_offset(Pass::Fine, 1) as usize;
+        zeroed[slot..slot + crate::format::DIR_SLOT].fill(0);
+        std::fs::write(&damaged, &zeroed).expect("write");
+        assert!(scanned(&damaged, span).is_err(), "a missing day is found");
     }
 
     fn salted(hour: i32, salt: u8) -> Vec<u8> {
