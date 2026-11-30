@@ -1,0 +1,400 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dataset::chart_read::{self, Source};
+use dataset::level::{self, LEVELS, level_span};
+use dataset::stream::{Dark, Reading};
+use dataset::stream_out::{HistoryOut, SeriesOut};
+use dataset::{Cadence, Descriptor, Instance, Recording, Shape};
+use scene_marks::{Fades, Rect};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use timeline::{Cache, Quality, Span};
+use views::{Family, Options, Program, Read as Reads, Scope, Stepping, View};
+use widget_core::model::Valid;
+use widget_core::testing::MonoMeasure;
+use widget_core::{Body, Ctx, Format};
+use widget_time_chart::{TimeChart, TimeChartModel};
+use widget_timeline::{Timeline, TimelineModel};
+
+use crate::cadence::Clock;
+use crate::core::{Content, Found, Request};
+use crate::page::{Page, Placement};
+use crate::store::{Read, Store, stream_key, window_at};
+
+pub(crate) static SCORES: Descriptor = Descriptor {
+    name: "test.scores",
+    version: 1,
+    title: "Synthetic scores",
+    shape: Shape::Series,
+    key: "country",
+    columns: &[],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "The synthetic recording holds no score for this country at this hour.",
+};
+
+pub(crate) static PAIRS: Descriptor = Descriptor {
+    name: "test.pairs",
+    version: 1,
+    title: "Synthetic pairs",
+    shape: Shape::History,
+    key: "pair",
+    columns: &[],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "The synthetic recording holds no pair at this hour.",
+};
+
+pub(crate) const ABSENT: &str = "The synthetic recording holds no row for this country at this hour.";
+pub(crate) const GAP: &str = "No session was recorded at these hours.";
+
+pub(crate) fn scores() -> Instance {
+    SCORES.instance(SCORES.defaults())
+}
+
+pub(crate) fn pairs() -> Instance {
+    PAIRS.instance(PAIRS.defaults())
+}
+
+pub(crate) fn score(key: u64, hour: i32) -> i64 {
+    let day = i64::from(hour.div_euclid(24));
+    1_000 + (day * (key as i64 + 3)).rem_euclid(97) * 10 + key as i64
+}
+
+pub(crate) fn series(branch: Span, keys: u64, dark: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(ABSENT);
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour);
+        if dark.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            for key in 0..keys {
+                if key == 2 && hour.rem_euclid(500) < 40 {
+                    out.set(key, Reading::Missing(Arc::from("The score was not read for this country.")));
+                } else if key == 3 && hour.rem_euclid(900) > 800 {
+                    out.gone(key);
+                } else {
+                    out.set(key, Reading::Value(score(key, hour)));
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+pub(crate) fn history(branch: Span, pairs: u64, dark: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour, hour == branch.first());
+        if dark.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            for pair in 0..pairs {
+                let period = 200 + 37 * i32::try_from(pair).unwrap_or(0);
+                if hour.rem_euclid(period) < period / 2 {
+                    out.present(pair, pair % 3);
+                } else {
+                    out.absent(pair);
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+pub(crate) struct Root {
+    pub path: std::path::PathBuf,
+    pub cache: Cache,
+    pub recording: Recording,
+    pub branch: Span,
+}
+
+impl Root {
+    pub(crate) fn new(name: &str, branch: Span) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!("engine-streams-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&path);
+        let cache = Cache::new(&path, u64::MAX).unwrap();
+        let recording = Recording { identity: format!("synthetic {name}").into_bytes(), branch: 0, segments: vec![(0, branch.first(), branch.last())], content: None };
+        Root { path, cache, recording, branch }
+    }
+
+    pub(crate) fn write(&self, instance: &Instance, hours: &[(i32, Vec<u8>)], through: i32, levels: bool) {
+        for chunk in dataset::chunks(self.branch) {
+            let kept: Vec<(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
+            let stored: Vec<&(i32, Vec<u8>)> = kept.iter().filter(|(h, _)| *h <= through).collect();
+            let Some((first, rest)) = stored.split_first() else { continue };
+            let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, None), chunk, &first.1).unwrap();
+            for (hour, bytes) in rest {
+                writer.append_hour(*hour, bytes).unwrap();
+            }
+            writer.close().unwrap();
+            if !levels {
+                continue;
+            }
+            let stored: Vec<(i32, Vec<u8>)> = stored.into_iter().cloned().collect();
+            let built = level::build(chunk, &stored).unwrap();
+            for (l, &shift) in LEVELS.iter().enumerate() {
+                let Some((first, rest)) = built[l].split_first() else { continue };
+                let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, Some(shift)), level_span(chunk, shift), &first.1).unwrap();
+                for (bucket, bytes) in rest {
+                    writer.append_hour(*bucket, bytes).unwrap();
+                }
+                writer.close().unwrap();
+            }
+        }
+    }
+
+    pub(crate) fn store(&self) -> Store {
+        Store::new(self.cache.clone(), self.recording.clone(), self.branch)
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(crate) struct Memory {
+    pub chunks: Vec<Span>,
+    pub hours: Vec<Vec<(i32, Vec<u8>)>>,
+    pub levels: Vec<[Vec<(i32, Vec<u8>)>; LEVELS.len()]>,
+}
+
+impl Memory {
+    pub(crate) fn of(branch: Span, hours: &[(i32, Vec<u8>)]) -> Self {
+        let chunks = dataset::chunks(branch);
+        let per: Vec<Vec<(i32, Vec<u8>)>> = chunks.iter().map(|c| hours.iter().filter(|(h, _)| c.contains(*h)).cloned().collect()).collect();
+        let levels = chunks.iter().zip(&per).map(|(c, h)| level::build(*c, h).unwrap()).collect();
+        Memory { chunks, hours: per, levels }
+    }
+}
+
+fn serve(entries: &[(i32, Vec<u8>)], from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> i32 {
+    let mut shows = from - 1;
+    for (at, bytes) in entries.iter().filter(|(at, _)| (from..=through).contains(at)) {
+        each(*at, bytes);
+        shows = *at;
+    }
+    shows
+}
+
+impl Source for Memory {
+    fn chunks(&self) -> &[Span] {
+        &self.chunks
+    }
+
+    fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        Ok(serve(&self.hours[chunk], from, through, each))
+    }
+
+    fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        Ok(serve(&self.levels[chunk][level], from, through, each))
+    }
+}
+
+pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, step: true, absent: ABSENT, name: |key| format!("#{key}") };
+pub(crate) const RUNS: views::history::Look = views::history::Look { lane: |lane| format!("Overlord #{lane}"), label: |key| format!("Pair #{key}") };
+
+pub(crate) fn chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    views::series::chart(&LOOK, slice, hour)
+}
+
+pub(crate) fn chart_step(_: &Options, model: &mut Valid<TimeChartModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+    views::series::step(&LOOK, model, gains, hour)
+}
+
+pub(crate) fn runs(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    views::history::timeline(&RUNS, slice, hour)
+}
+
+pub(crate) fn runs_step(_: &Options, model: &mut Valid<TimelineModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+    views::history::step(&RUNS, model, gains, hour)
+}
+
+pub(crate) static CHART: View = View {
+    kind: "test",
+    view: "scores",
+    title: "Synthetic scores",
+    group: "Test",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Reads { dataset: &SCORES, params: &[] }],
+    options: &[],
+    program: Program::TimeChart(Stepping { project: chart, step: chart_step, trailing: |_| None }),
+    choose: None,
+};
+
+pub(crate) static TIMELINE: View = View {
+    kind: "test",
+    view: "pairs",
+    title: "Synthetic pairs",
+    group: "Test",
+    label: "Timeline",
+    family: Family::Timeline,
+    reads: &[Reads { dataset: &PAIRS, params: &[] }],
+    options: &[],
+    program: Program::Timeline(Stepping { project: runs, step: runs_step, trailing: |_| None }),
+    choose: None,
+};
+
+pub(crate) struct Kit {
+    pub tokens: Tokens,
+    pub styles: FamilyStyles,
+    pub text: MonoMeasure,
+}
+
+impl Kit {
+    pub(crate) fn new() -> Self {
+        Self { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+    }
+
+    pub(crate) fn cx(&self) -> Ctx<'_> {
+        Ctx::new(&self.tokens, &self.styles, &self.text, 0)
+    }
+}
+
+const YEAR: i32 = 8_760;
+
+fn ask(store: &mut Store, instance: &Instance, hour: i32, scope: Scope) -> Found {
+    store.read(instance, &Request { source: 0, hour, generation: 0, serial: 0, window: Some(scope) }).found
+}
+
+fn window(found: &Found) -> (&views::Slice, i32, Quality) {
+    match found {
+        Found::Reading { shows, quality, content: Content::Window(slice) } => (slice, *shows, *quality),
+        other => panic!("a window is answered, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_series_is_answered_as_a_window_read_from_its_levels_and_an_hour_ahead_is_only_that_hours_gains() {
+    let branch = Span::new(9_000, 9_000 + 3 * YEAR - 1).unwrap();
+    let dark = [(9_000 + YEAR, 9_000 + YEAR + 300)];
+    let hours = series(branch, 12, &dark);
+    let root = Root::new("window", branch);
+    root.write(&scores(), &hours, branch.last(), true);
+    let mut store = root.store();
+    let scope = Scope { trailing: None, px: 512 };
+    let at = branch.last() - 100;
+    let found = ask(&mut store, &scores(), at, scope);
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality, slice.through), (at, Quality::Exact, at));
+    let (first, shift) = window_at(branch, scope, at);
+    assert_eq!((first, slice.window.shift(), shift), (branch.first(), shift, crate::store::shift_for(i64::from(at - first + 1), 512)));
+    assert!(shift >= LEVELS[0], "three years at 512 px read a stored level, not hours: shift {shift}");
+    let read = store.cost();
+    assert!(read.level_entries > 0 && read.hour_entries < 4_320, "the window came from the levels: {read:?}");
+    let direct = chart_read::read(&mut Memory::of(branch, &hours), None, first, at, shift).unwrap();
+    let views::Base::Series(held) = &slice.window.base else { panic!("a series base") };
+    assert_eq!(held.closed, direct.closed, "the stored levels answer what the hour stream bucketed answers");
+    assert_eq!(held.entered, direct.entered);
+    let ahead = ask(&mut store, &scores(), at + 6, scope);
+    let (next, shows, _) = window(&ahead);
+    assert_eq!(shows, at + 6);
+    assert!(Arc::ptr_eq(&next.window, &slice.window), "an hour ahead is the same window, extended");
+    assert!(next.follows(slice));
+    let spent = store.cost();
+    assert_eq!((spent.level_entries, spent.window_records), (read.level_entries, read.window_records), "and costs only its hours: {spent:?}");
+    assert_eq!(spent.hour_entries - read.hour_entries, 6);
+    let gained = next.gains(at, |g| g.len());
+    assert!(gained >= 6, "six hours gained: {gained}");
+    let behind = ask(&mut store, &scores(), at - 2_000, scope);
+    assert!(!Arc::ptr_eq(&window(&behind).0.window, &slice.window), "a seek behind the read is a new read");
+}
+
+#[test]
+fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_names_its_unit() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("partial", branch);
+    let frontier = 4_320 + 700;
+    root.write(&scores(), &hours, frontier, true);
+    let mut store = root.store();
+    let scope = Scope { trailing: None, px: 256 };
+    let found = ask(&mut store, &scores(), 4_320 + 900, scope);
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality), (frontier, Quality::Beyond), "the window shows the stored hours and says it is short of the hour asked");
+    assert_eq!(slice.through, frontier);
+    let chunk = dataset::chunks(branch)[0];
+    let key = stream_key(&root.recording, &scores(), chunk, Some(LEVELS[1]));
+    let path = root.cache.stream_path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x5a;
+    std::fs::write(&path, &bytes).unwrap();
+    let mut fresh = root.store();
+    let damaged = ask(&mut fresh, &scores(), 4_000, Scope { trailing: None, px: 16 });
+    assert!(matches!(damaged, Found::Damaged(c) if c == chunk), "a damaged level file names its unit: {damaged:?}");
+    let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16 });
+    assert!(matches!(again, Found::Damaged(c) if c == chunk), "and is not opened again until it is repaired: {again:?}");
+    let progress = root.store().progress(&scores());
+    assert_eq!(progress.hours_baked, u64::try_from(frontier + 1).unwrap());
+}
+
+fn page(views: &[(&'static View, Rect)], branch: Span) -> Page {
+    Page::new(views.iter().enumerate().map(|(i, (view, rect))| Placement { key: u64::try_from(i).unwrap(), view, options: view.options(Vec::new()).unwrap(), rect: *rect }).collect(), branch).unwrap()
+}
+
+pub(crate) fn drive(page: &mut Page, store: &mut Store, kit: &Kit, clock: &Clock) {
+    page.read(store, clock);
+    page.update(&kit.cx(), clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+}
+
+#[test]
+fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_window_projected() {
+    let branch = Span::new(20_000, 20_000 + YEAR + 400).unwrap();
+    let dark = [(20_300, 20_420)];
+    let root = Root::new("hosted", branch);
+    root.write(&scores(), &series(branch, 8, &dark), branch.last(), true);
+    root.write(&pairs(), &history(branch, 9, &dark), branch.last(), false);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
+    let mut page = page(&[(&CHART, rect), (&TIMELINE, rect)], branch);
+    let mut clock = Clock { position: f64::from(branch.first() + 5_000), speed: 24.0, frame_rate: 60.0, playing: true, generation: 0 };
+    for _ in 0..90 {
+        clock.position += 24.0 / 60.0;
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    let hour = clock.position.floor() as i32;
+    for widget in 0..2 {
+        assert_eq!(page.hosted(widget).body(), &Body::Picture, "widget {widget}");
+    }
+    let chart_model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
+    let runs_model = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
+    assert_eq!((chart_model.hour(), runs_model.hour), (hour, hour));
+    let scope = |view: &'static View| crate::page::scope(view, &view.options(Vec::new()).unwrap(), &view.sources(&view.options(Vec::new()).unwrap()).unwrap()[0], rect).unwrap();
+    let mut other = root.store();
+    let fresh_chart = chart(&Options::defaults(&[]), window(&ask(&mut other, &scores(), hour, scope(&CHART))).0, hour).unwrap();
+    let fresh_runs = runs(&Options::defaults(&[]), window(&ask(&mut other, &pairs(), hour, scope(&TIMELINE))).0, hour).unwrap();
+    assert_eq!(chart_model.gap_spans(), fresh_chart.gap_spans(), "the chart's gaps are the window's recorded darkness");
+    assert_eq!(chart_model.series.lines().len(), fresh_chart.series.lines().len());
+    assert_eq!(**runs_model, *fresh_runs, "the timeline is its window projected at the hour");
+    assert!(!runs_model.spec.0.gaps.is_empty() && !chart_model.gap_spans().is_empty());
+}

@@ -5495,7 +5495,10 @@ dependencies = [
  "views",
  "widget-bars",
  "widget-core",
+ "widget-heat",
  "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
 ]
 
 [[package]]
@@ -17850,8 +17853,15 @@ version = "0.1.0"
 dependencies = [
  "dataset",
  "widget-bars",
+ "widget-breakdown",
+ "widget-card",
  "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
  "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
 ]
 
 [[package]]

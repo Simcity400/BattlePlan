@@ -11,7 +11,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Format, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, on_grid};
-use crate::core::{Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
 use crate::page::{Page, Placement};
 
 fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
@@ -45,7 +45,7 @@ fn refused() -> Arc<State> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: state(request.hour) } }
+    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 struct Kit {
@@ -99,12 +99,12 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
         }
         let c = clock(100.4, speed, playing, 1);
         for r in late {
-            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, state: refused() } });
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(refused()) } });
         }
         page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
         let mut fresh = race_page();
         for r in fresh.requests(&c) {
-            fresh.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, state: refused() } });
+            fresh.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(refused()) } });
         }
         fresh.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
         assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body());
@@ -115,7 +115,7 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
 #[test]
 fn r3_2_a_lookahead_still_outstanding_is_the_current_request_when_the_clock_gets_there() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let first = engine.frame(&clock(100.0, 30.0, true, 0)).requests;
     assert_eq!(hours(&first), [100, 101]);
     engine.deliver(exact(&first[0]));
@@ -129,7 +129,7 @@ fn r3_2_a_lookahead_still_outstanding_is_the_current_request_when_the_clock_gets
 #[test]
 fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     engine.frame(&clock(500.0, 0.0, false, 0));
     engine.set_progress(source, cover(1, 2));
     let sought = engine.frame(&clock(600.0, 0.0, false, 1)).requests;
@@ -141,7 +141,7 @@ fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
 #[test]
 fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     engine.set_progress(source, cover(33_554_431, 33_554_432));
     let first = engine.frame(&clock(500.0, 0.0, false, 0)).requests;
     engine.deliver(Delivery { request: first[0], found: Found::Nothing });
@@ -152,7 +152,7 @@ fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
 #[test]
 fn r3_5_at_fast_playback_with_slow_answers_the_engine_learns_how_late_and_asks_ahead_instead_of_freezing() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let early = engine.frame(&clock(100.0, 1_440.0, true, 0)).requests;
     engine.presented();
     let later = engine.frame(&clock(124.0, 1_440.0, true, 0)).requests;
@@ -169,10 +169,10 @@ fn r3_5_at_fast_playback_with_slow_answers_the_engine_learns_how_late_and_asks_a
 fn r3_7_an_empty_or_older_lookahead_neither_blanks_the_widget_nor_jumps_it_back() {
     for older in [false, true] {
         let mut engine = Engine::new();
-        let source = engine.source(army());
+        let source = engine.source(army(), None);
         let asked = engine.frame(&clock(100.0, 30.0, true, 0)).requests;
         engine.deliver(exact(&asked[0]));
-        let found = if older { Found::Reading { shows: 90, quality: Quality::Beyond, state: state(90) } } else { Found::Nothing };
+        let found = if older { Found::Reading { shows: 90, quality: Quality::Beyond, content: Content::Table(state(90)) } } else { Found::Nothing };
         engine.deliver(Delivery { request: asked[1], found });
         engine.frame(&clock(101.0, 30.0, true, 0));
         assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 }, "older {older}");
@@ -182,7 +182,7 @@ fn r3_7_an_empty_or_older_lookahead_neither_blanks_the_widget_nor_jumps_it_back(
 #[test]
 fn r3_8_the_first_hour_of_a_branch_reached_inside_a_stride_is_read() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     engine.set_extent(Span::new(100, 400).unwrap());
     let before = engine.frame(&clock(99.0, 1_440.0, true, 0)).requests;
     assert_eq!(hours(&before), [99]);
@@ -217,12 +217,12 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
         let mut page = page_of(view, options);
         let before = clock(23.0, 0.0, false, 0);
         for r in page.requests(&before).into_iter().filter(|_| drawn) {
-            page.deliver(Delivery { request: r, found: Found::Reading { shows: 23, quality: Quality::Exact, state: factories(&["AAA"]) } });
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: 23, quality: Quality::Exact, content: Content::Table(factories(&["AAA"])) } });
         }
         page.update(&kit.cx(), &before, 0.0, Fades::NONE, |_, _| {});
         let c = clock(48.0, 0.0, false, 0);
         for r in page.requests(&c) {
-            page.deliver(Delivery { request: r, found: Found::Reading { shows: 47, quality: Quality::Coarse, state: factories(&["BBB"]) } });
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: 47, quality: Quality::Coarse, content: Content::Table(factories(&["BBB"])) } });
         }
         page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
         let panel = page.panel(0);
@@ -242,7 +242,7 @@ fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded()
     let mut page = page_of(view, view.options(Vec::new()).unwrap());
     let c = clock(48.0, 0.0, false, 0);
     for r in page.requests(&c) {
-        page.deliver(Delivery { request: r, found: Found::Reading { shows: 48, quality: Quality::Exact, state: factories(&["AAA"]) } });
+        page.deliver(Delivery { request: r, found: Found::Reading { shows: 48, quality: Quality::Exact, content: Content::Table(factories(&["AAA"])) } });
     }
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
     let prompt = view.choose.expect("the view declares what it asks for").prompt;
@@ -276,7 +276,7 @@ fn r3_24_a_per_hour_program_is_evaluated_at_each_hour_never_restamped() {
     for hour in [700, 701] {
         let c = clock(f64::from(hour), 0.0, false, 0);
         for r in page.requests(&c) {
-            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&shared) } });
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&shared)) } });
         }
         page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
         let model = page.panel(0).model().expect("a picture");

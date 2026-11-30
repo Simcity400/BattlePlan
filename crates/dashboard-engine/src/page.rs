@@ -1,15 +1,19 @@
 use std::any::Any;
 
 use scene_marks::{Fades, Patch, Point, Rect};
-use views::{Options, Program, View, ViewError};
+use dataset::{Instance, Shape};
+use views::{Options, Program, Scope, View, ViewError};
 use widget_bars::Bars;
 use widget_core::body::{Action, Retry};
 use widget_core::{Button, Ctx, Family, Intent, Mods, Nav, Panel};
+use widget_heat::HeatLanes;
 use widget_table::TableFamily;
+use widget_time_chart::TimeChart;
+use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
 use crate::core::{Damage, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId};
-use crate::hosted::{At, BuiltProgram, Hosted, Widget};
+use crate::hosted::{At, BuiltProgram, Hosted, Steps, Widget};
 use crate::store::Read;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,7 +69,25 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
     match placement.view.program {
         Program::Bars(_) | Program::BarsAt(_) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
         Program::Table(program) => Widget::boxed(At::<TableFamily>(program), placement, source),
+        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>(program), placement, source),
+        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>(program), placement, source),
+        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>(program), placement, source),
     }
+}
+
+pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) -> Option<Scope> {
+    let trailing = view.program.trailing(options)?;
+    let px = match instance.descriptor.shape {
+        Shape::Series => (rect.width().max(1.0).ceil() as u32).next_power_of_two(),
+        Shape::Table | Shape::History => 0,
+    };
+    Some(Scope { trailing, px })
+}
+
+fn source_of(placement: &Placement) -> Result<(Instance, Option<Scope>), ViewError> {
+    let instance = placement.view.sources(&placement.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))?;
+    let scope = scope(placement.view, &placement.options, &instance, placement.rect);
+    Ok((instance, scope))
 }
 
 fn now() -> u64 {
@@ -82,18 +104,23 @@ impl Page {
     }
 
     pub fn arrange(&mut self, placements: Vec<Placement>) -> Result<(), ViewError> {
-        let instances = placements.iter().map(|p| p.view.sources(&p.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))).collect::<Result<Vec<_>, _>>()?;
+        let sources = placements.iter().map(source_of).collect::<Result<Vec<_>, _>>()?;
         let mut old: Vec<Option<Box<dyn Hosted>>> = std::mem::take(&mut self.widgets).into_iter().map(Some).collect();
-        for (placement, instance) in placements.into_iter().zip(instances) {
+        for (placement, (instance, scope)) in placements.into_iter().zip(sources) {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| w.placement().key == placement.key)).and_then(Option::take);
             let kept = same.filter(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
             let widget = match kept {
                 Some(mut widget) => {
-                    widget.place(placement.rect);
+                    let source = self.engine.source(instance, scope);
+                    let moved = source != widget.source();
+                    widget.place(placement.rect, source);
+                    if let Some(reading) = self.engine.held(source).filter(|_| moved && !self.hidden.contains(&placement.key)) {
+                        widget.offer(reading);
+                    }
                     widget
                 }
                 None => {
-                    let source = self.engine.source(instance);
+                    let source = self.engine.source(instance, scope);
                     let hidden = self.hidden.contains(&placement.key);
                     let mut widget = host(placement, source);
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
@@ -104,19 +131,37 @@ impl Page {
             };
             self.widgets.push(widget);
         }
+        let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
+        self.hidden.retain(|key| keys.contains(key));
+        self.settle();
+        Ok(())
+    }
+
+    fn settle(&mut self) {
         for source in 0..self.engine.sources() {
             if self.engine.is_live(source) && !self.widgets.iter().any(|w| w.source() == source) {
                 self.engine.release(source);
             }
         }
-        let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
-        self.hidden.retain(|key| keys.contains(key));
         self.hush();
-        Ok(())
     }
 
     pub fn place(&mut self, widget: usize, rect: Rect) {
-        self.widgets[widget].place(rect);
+        let source = self.widgets[widget].source();
+        let placement = self.widgets[widget].placement();
+        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect);
+        if scope == self.engine.scope(source) {
+            self.widgets[widget].place(rect, source);
+            return;
+        }
+        let instance = self.engine.instance(source).clone();
+        let moved = self.engine.source(instance, scope);
+        self.widgets[widget].place(rect, moved);
+        let shown = !self.hidden.contains(&self.widgets[widget].placement().key);
+        if let Some(reading) = self.engine.held(moved).filter(|_| shown) {
+            self.widgets[widget].offer(reading);
+        }
+        self.settle();
     }
 
     pub fn show(&mut self, widget: usize, shown: bool) {

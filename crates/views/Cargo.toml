@@ -12,8 +12,15 @@ doctest = false
 [dependencies]
 dataset.workspace = true
 widget-bars.workspace = true
+widget-breakdown.workspace = true
+widget-card.workspace = true
 widget-core.workspace = true
+widget-flow.workspace = true
+widget-heat.workspace = true
+widget-meter.workspace = true
 widget-table.workspace = true
+widget-time-chart.workspace = true
+widget-timeline.workspace = true
 
 [lints]
 workspace = true
