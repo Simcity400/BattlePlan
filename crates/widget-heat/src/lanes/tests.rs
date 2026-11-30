@@ -248,6 +248,20 @@ fn gap_hours_have_no_run_target() {
 }
 
 #[test]
+fn negative_lower_bound_does_not_bound_magnitude() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::diverging(Format::Integer));
+    b.lane("a", LaneHead::named("A")).lane("b", LaneHead::named("B"));
+    b.run("a", s, None, level(known(3))).run("b", s, None, level(at_least(-10)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let high = &d.layout.census.span.high;
+    assert!(matches!(high, Value::Partial { bound: widget_core::value::Bound::Partial, .. }), "a lower bound below the midpoint bounds no magnitude, so the end is not a bound: {high:?}");
+    assert_eq!(high.measured(), Some(Fixed::integer(3)), "the end is what the exact figures give");
+}
+
+#[test]
 fn subpixel_tile_stops_at_playhead() {
     let kit = Kit::new();
     let s = jan_1936();
