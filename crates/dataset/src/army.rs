@@ -285,10 +285,11 @@ impl Fold for Army {
             all = true;
         }
         self.mix.retain(|_, held| !held.is_empty());
-        if !totals.complete() {
-            if !self.refused || totals.moved {
+        let why = self.holding.refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal(TableId::ArmyTotals)));
+        if let Some(why) = why {
+            if !self.refused || totals.moved || holders.moved {
                 self.shown.clear();
-                self.shown.refuse(Some(Arc::from(totals.refusal(TableId::ArmyTotals))));
+                self.shown.refuse(Some(Arc::from(why)));
                 self.refused = true;
             }
             return;

@@ -244,3 +244,13 @@ fn new_run_uses_its_own_names() {
     assert!(army[4].table.column("part:unknown:artillery").is_some() && army[4].table.column("part:unknown:infantry").is_none(), "in the second run token 0 is artillery");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
+
+#[test]
+fn unavailable_holder_is_not_reused() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(9) }]).covered(TableId::TagHolders, Coverage::Unavailable)];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let factories = states_of(&plan, FACTORIES);
+    assert!(factories[1].table.is_empty(), "no reading is attributed while who holds what is not recorded");
+    assert!(factories[1].missing.as_deref().is_some_and(|why| why.contains(dataset::testing::WITHHELD)), "the rows say why: {:?}", factories[1].missing);
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
