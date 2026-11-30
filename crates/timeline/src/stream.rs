@@ -14,6 +14,7 @@ use std::{
 };
 
 const FLUSH_BYTES: usize = 8 << 20;
+const VERIFY_HOURS: i32 = 1024;
 
 pub struct StreamWriter {
     path: PathBuf,
@@ -253,6 +254,31 @@ impl StreamCursor {
     pub fn refresh(&mut self) -> Result<Frontier, Error> {
         self.timeline.refresh()?;
         Ok(self.frontier())
+    }
+
+    pub fn verify(&mut self) -> Result<Option<i32>, Error> {
+        self.timeline.refresh()?;
+        let (view, first, last) = (self.timeline.view(), self.span().first(), self.timeline.commit.fine_frontier);
+        let mut from = first;
+        while from <= last {
+            let through = from.saturating_add(VERIFY_HOURS - 1).min(last);
+            match read_hours(&view, from, through) {
+                Ok(_) => {}
+                Err(Error::Corrupt(_)) => {
+                    for hour in from..=through {
+                        match read_hours(&view, hour, hour) {
+                            Ok(_) => {}
+                            Err(Error::Corrupt(_)) => return Ok(Some(hour)),
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    return Err(Error::Corrupt("stream chunk"));
+                }
+                Err(error) => return Err(error),
+            }
+            from = through + 1;
+        }
+        Ok(None)
     }
 
     pub fn prefix(&mut self, hour: i32) -> Result<(Position, Cow<'_, [u8]>), Error> {
