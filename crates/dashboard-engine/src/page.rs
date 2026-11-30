@@ -29,6 +29,8 @@ struct Widget {
     decision: Option<Decision>,
     presented: Option<u64>,
     cut: bool,
+    lookahead: Option<i32>,
+    posed: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -99,6 +101,7 @@ impl Widget {
 
     fn clear(&mut self) {
         self.panel.clear_model();
+        self.lookahead = None;
         self.shown = None;
         self.spare = None;
         self.failed = None;
@@ -134,6 +137,7 @@ impl Widget {
                     if let Some(mut model) = self.spare.take().or_else(|| self.panel.model().cloned()) {
                         model.hour = decision.hour;
                         let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, next_hour).ok());
+                        self.lookahead = next.as_ref().map(|m| m.hour);
                         self.panel.set_model(model, next);
                         self.restamped = true;
                     }
@@ -142,6 +146,7 @@ impl Widget {
                     match model(&self.built, &self.placement.options, now, decision.hour) {
                         Ok(model) => {
                             let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, next_hour).ok());
+                            self.lookahead = next.as_ref().map(|m| m.hour);
                             self.panel.set_model(model, next);
                             self.failed = None;
                             built = true;
@@ -149,6 +154,7 @@ impl Widget {
                         Err(_) if !matches!(decision.body, Body::Picture) && self.panel.model().is_some() => kept = self.panel.model().map(|m| m.hour),
                         Err(reason) => {
                             self.panel.clear_model();
+                            self.lookahead = None;
                             self.failed = Some(reason);
                         }
                     }
@@ -198,7 +204,7 @@ impl Page {
             let built = BuiltProgram::of(placement.view, &placement.options);
             let size = (placement.rect.width(), placement.rect.height());
             let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
-            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, spare: None, restamped: false, decision: None, presented: None, cut: false });
+            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, spare: None, restamped: false, decision: None, presented: None, cut: false, lookahead: None, posed: 0.0 });
         }
         Ok(Self { engine, widgets })
     }
@@ -221,6 +227,11 @@ impl Page {
 
     pub fn panel(&self, widget: usize) -> &Panel<Bars> {
         &self.widgets[widget].panel
+    }
+
+    pub fn lookahead(&self, widget: usize) -> Option<(i32, f32)> {
+        let widget = &self.widgets[widget];
+        widget.lookahead.map(|hour| (hour, widget.posed))
     }
 
     pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
@@ -276,6 +287,7 @@ impl Page {
             }
             let held = !matches!(widget.panel.body, Body::Picture);
             let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset: cut };
+            widget.posed = pose.fraction;
             widget.panel.pose(cx, &pose);
             let patch = widget.panel.patch();
             stats.patch_bytes += patch.bytes();
