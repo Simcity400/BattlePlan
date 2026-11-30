@@ -443,7 +443,7 @@ impl<const D: u8> Family for Mutant<D> {
         });
         out.hit(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
         if !Self::broken(l, Defect::LostRows) {
-            out.want_rows(crate::out::RowWindow { first: 0, count: 1 });
+            out.want_art(&std::sync::Arc::from("flag:mutant"));
         }
     }
 
@@ -565,7 +565,7 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
 type Declare = fn(&mut Out<u8>);
 
 fn declarations() -> Vec<(&'static str, Declare)> {
-    use crate::out::{Pulse, RowWindow};
+    use crate::out::Pulse;
     use crate::project::{Domain, Projection, Stack, StackItem};
     use scene_marks::Key;
     use std::sync::Arc;
@@ -585,7 +585,6 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
         }),
         ("want_art", |out| out.want_art(&Arc::from("flag:1"))),
-        ("want_rows", |out| out.want_rows(RowWindow { first: 3, count: 7 })),
         ("wake_after", |out| out.wake_after(250)),
     ]
 }
@@ -639,7 +638,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert_eq!(a.domains, b.domains, "domain");
     assert_eq!(a.projections, b.projections, "project");
     assert_eq!(a.stacks, b.stacks, "stack");
-    assert_eq!(a.wants, b.wants, "want_art, want_rows, wake_after");
+    assert_eq!(a.wants, b.wants, "want_art, wake_after");
     scene.reconcile_from(&mut kept.b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, 1);
     let mut full = Scene::new();

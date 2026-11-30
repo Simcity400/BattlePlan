@@ -31,7 +31,7 @@ pub use format::{
 pub use frame::{CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
 pub use model::{Cell, Codec, Column, Model, Paint, RowKey, Scalars, Spec, Table};
 pub use list::{ListEvent, ListRules, ListState, Rows};
-pub use out::{Axis, AxisKey, Moving, Out, Picture, Pulse, RowWindow, Target, Wants};
+pub use out::{Axis, AxisKey, Moving, Out, Picture, Pulse, Target, Wants};
 pub use panel::Panel;
 pub use pose::{Clock, Pose};
 pub use project::{Domain, Fade, Projection, Stack, StackItem, Window, capacity, decollide};

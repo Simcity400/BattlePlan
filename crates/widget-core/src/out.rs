@@ -52,16 +52,9 @@ pub struct Pulse {
     pub only_playing: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RowWindow {
-    pub first: u32,
-    pub count: u32,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wants {
     pub art: Vec<Arc<str>>,
-    pub rows: Option<RowWindow>,
     pub wake_ms: Option<u32>,
 }
 
@@ -107,7 +100,6 @@ enum Declaration {
     Projection(Projection),
     Stack(Stack),
     Art(Arc<str>),
-    Rows(RowWindow),
     Wake(u32),
 }
 
@@ -131,7 +123,6 @@ impl<T> Picture<T> {
                     self.wants.art.push(h);
                 }
             }
-            Declaration::Rows(w) => self.wants.rows = Some(w),
             Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
         }
     }
@@ -186,7 +177,6 @@ impl<T: Hash + Clone> Out<T> {
         p.projections.clear();
         p.stacks.clear();
         p.wants.art.clear();
-        p.wants.rows = None;
         p.wants.wake_ms = None;
         self.body = None;
         self.dim = 1.0;
@@ -353,10 +343,6 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn want_art(&mut self, handle: &Arc<str>) {
         self.record(Declaration::Art(handle.clone()));
-    }
-
-    pub fn want_rows(&mut self, window: RowWindow) {
-        self.record(Declaration::Rows(window));
     }
 
     pub fn wake_after(&mut self, ms: u32) {
