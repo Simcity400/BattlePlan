@@ -102,6 +102,10 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
+            Action::Resize(size) => {
+                window.size = size;
+                target = Offscreen::new(shell.gpu(), size);
+            }
             Action::Input(more) => events.extend(more),
             Action::RetryWidget(index) => {
                 shell.retry_widget(index);

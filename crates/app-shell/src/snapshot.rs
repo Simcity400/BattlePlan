@@ -63,7 +63,7 @@ pub fn snapshot(shell: &Shell) -> Value {
             "readersDroppedStale": counts.readers_stale,
             "inFlight": shell.in_flight(),
         },
-        "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "idle": counts.idle_turns, "lastDrawnBecause": shell.because, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns() },
+        "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "idle": counts.idle_turns, "lastDrawnBecause": shell.because, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns(), "threadCpuNs": crate::shell::cpu_now(), "seconds": shell.seconds() },
         "hovered": shell.routed_hover().map(|surface| format!("{surface:?}")),
         "exit": shell.exiting(),
         "meter": shell.meter.iter().map(|(mode, (frames, cpu, worst))| (mode.clone(), json!({ "frames": frames, "cpuNsPerFrame": cpu.checked_div(*frames).unwrap_or(0), "worstCpuNs": worst }))).collect::<serde_json::Map<String, Value>>(),

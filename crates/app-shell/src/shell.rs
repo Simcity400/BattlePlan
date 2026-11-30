@@ -1136,6 +1136,10 @@ impl Shell {
         self.routing.hovered
     }
 
+    pub fn seconds(&self) -> f64 {
+        self.time
+    }
+
     pub fn frame_cpu_ns(&self) -> u64 {
         self.frame_cpu_ns
     }
@@ -1149,7 +1153,7 @@ impl Shell {
     }
 }
 
-fn cpu_now() -> u64 {
+pub fn cpu_now() -> u64 {
     if platform::meter::calibrated() { platform::meter::precise_thread_ns() } else { platform::meter::thread_cpu_ns() }
 }
 

@@ -29,6 +29,7 @@ pub enum Step {
     RetryWidget(usize),
     HoldFiles,
     ReleaseFiles,
+    Resize([u32; 2]),
 }
 
 pub enum Action {
@@ -41,6 +42,7 @@ pub enum Action {
     Visible(bool),
     DeviceLost,
     HoldFiles(bool),
+    Resize([u32; 2]),
     Shot(PathBuf),
     Snapshot(PathBuf),
 }
@@ -83,5 +85,6 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::RetryWidget(index) => Action::RetryWidget(index),
         Step::HoldFiles => Action::HoldFiles(true),
         Step::ReleaseFiles => Action::HoldFiles(false),
+        Step::Resize(size) => Action::Resize(size),
     })
 }

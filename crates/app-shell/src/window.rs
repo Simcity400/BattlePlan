@@ -19,6 +19,7 @@ pub type Build = Box<dyn FnOnce(Gpu, [u32; 2], f32, Arc<dyn Fn() + Send + Sync>)
 
 #[derive(Default)]
 struct Driver {
+    proxy: Option<EventLoopProxy<Back>>,
     actions: std::collections::VecDeque<crate::script::Action>,
     wait: f64,
     shot: Option<std::path::PathBuf>,
@@ -36,6 +37,7 @@ impl Driver {
                     events.extend(crate::script::click(at, egui::PointerButton::Primary));
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
+                Action::Resize(size) => drop(self.proxy.as_ref().map(|proxy| proxy.send_event(Back::Resize(size)))),
                 Action::Input(more) => events.extend(more),
                 Action::RetryWidget(index) => {
                     shell.retry_widget(index);
@@ -68,6 +70,7 @@ enum Message {
 enum Back {
     Platform(egui::PlatformOutput),
     Access(egui_winit::accesskit_winit::Event),
+    Resize([u32; 2]),
     Exit,
 }
 
@@ -168,6 +171,11 @@ impl ApplicationHandler<Back> for Main {
                     Access::AccessibilityDeactivated => {}
                 }
             }
+            Back::Resize([width, height]) => {
+                if let Some(window) = &self.window {
+                    let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                }
+            }
             Back::Exit => event_loop.exit(),
         }
     }
@@ -204,7 +212,7 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(
 }
 
 fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>) -> Result<(), String> {
-    let mut driver = Driver { actions: script.into(), ..Driver::default() };
+    let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), ..Driver::default() };
     let _ = platform::meter::precise_thread_ns();
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
     let mut state = window_state(&window, false);
