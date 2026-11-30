@@ -198,7 +198,11 @@ impl Army {
 
     fn population(&self) -> Population {
         let (unplaced, refused) = self.unplaced.clone().unwrap_or_default();
-        let breakdown = if self.parts.is_empty() { self.incomplete.values().next().map(|why| reason(why)) } else { None };
+        let breakdown = match (&self.mix_refused, self.parts.is_empty()) {
+            (Some(why), _) => Some(reason(why)),
+            (None, true) => self.incomplete.values().next().map(|why| reason(why)),
+            (None, false) => None,
+        };
         Population { refused, unplaced, breakdown }
     }
 
