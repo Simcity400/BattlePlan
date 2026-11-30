@@ -138,6 +138,7 @@ pub struct Scene {
     present: usize,
     live: usize,
     slots: Vec<Option<SlotState>>,
+    active_slots: usize,
     slot_index: KeyMap<u16>,
     slot_free: Vec<u16>,
     slot_map: Vec<u16>,
@@ -164,6 +165,8 @@ impl Default for Scene {
 }
 
 fn put(order: &mut Vec<u32>, dirty: &mut Vec<u32>, at: u32, value: u32) {
+    #[cfg(test)]
+    crate::work::add(&crate::work::ORDER_PUTS, 1);
     let i = at as usize;
     if i == order.len() {
         order.push(value);
@@ -212,6 +215,7 @@ impl Scene {
             present: 0,
             live: 0,
             slots: vec![None],
+            active_slots: 0,
             slot_index: KeyMap::default(),
             slot_free: Vec::new(),
             slot_map: Vec::new(),
@@ -269,7 +273,7 @@ impl Scene {
     fn apply(&mut self, build: &mut Build, fades: Fades) {
         self.generation += 1;
         let generation = self.generation;
-        self.reconcile_slots(build, fades);
+        let revived = self.reconcile_slots(build, fades);
         self.stats = ReconcileStats {
             marks_built: build.marks.len(),
             records_built: build.records.len(),
@@ -307,6 +311,7 @@ impl Scene {
                     spoiled.push(rival);
                 }
             }
+            let kept_len = st.pool.len().min(recs.len()) as u32;
             self.live = self.live + recs.len() - st.pool.len();
             st.owner = owner;
             while st.pool.len() > recs.len() {
@@ -337,8 +342,8 @@ impl Scene {
             st.exiting = false;
             st.seen = generation;
             if st.fits() {
-                for (j, &p) in st.pool.iter().enumerate() {
-                    put(&mut self.order, &mut self.dirty_order, st.at + j as u32, p);
+                for j in kept_len.min(st.shown)..st.len() {
+                    put(&mut self.order, &mut self.dirty_order, st.at + j, st.pool[j as usize]);
                 }
                 for j in st.len()..st.shown {
                     put(&mut self.order, &mut self.dirty_order, st.at + j, BLANK);
@@ -350,7 +355,7 @@ impl Scene {
             }
         }
 
-        let same = in_place && self.seq.len() == self.present && self.same_items(build);
+        let same = in_place && !revived && self.same_items(build);
         if same {
             let ends = build.ends();
             let Build { hits, nodes, items, .. } = build;
@@ -369,10 +374,10 @@ impl Scene {
             self.restructure(build, generation);
         }
 
-        self.release_dead_slots();
         self.compact_if_bloated();
         let fading = self.seq.len() != self.present;
-        if build.clips != self.clips || fading {
+        let clips_hold = same && fading && self.clips.starts_with(&build.clips);
+        if !clips_hold && (build.clips != self.clips || fading) {
             let mut clips = build.clips.clone();
             if fading {
                 for key in &self.seq {
@@ -499,11 +504,12 @@ impl Scene {
             }
             self.seq = seq;
         }
-        self.release_dead_slots();
         self.place();
     }
 
     fn place(&mut self) {
+        #[cfg(test)]
+        crate::work::add(&crate::work::PLACES, 1);
         let n = self.seq.len();
         let starts: Vec<u32> = self.seq.iter().map(|k| {
             let st = &self.marks[k];
@@ -593,12 +599,14 @@ impl Scene {
         self.order.truncate(cursor as usize);
     }
 
-    fn reconcile_slots(&mut self, build: &Build, fades: Fades) {
+    fn reconcile_slots(&mut self, build: &Build, fades: Fades) -> bool {
         let generation = self.generation;
         let map = &mut self.slot_map;
         map.clear();
         map.push(0u16);
         let mut missing = 0usize;
+        let mut seen = 0usize;
+        let mut revived = false;
         for (key, t) in &build.slots {
             let Some(&idx) = self.slot_index.get(key) else {
                 missing += 1;
@@ -619,15 +627,28 @@ impl Scene {
                     st.rate = 0.0;
                 }
                 self.dirty_slots.push(u32::from(idx));
+                self.active_slots += 1;
+                revived = true;
             }
             st.seen = generation;
+            seen += 1;
             map.push(idx);
         }
+        let mut unseen = self.active_slots - seen;
+        if unseen > 0 {
+            #[cfg(test)]
+            crate::work::add(&crate::work::SLOT_SCANS, 1);
+            self.active_slots = seen;
+        }
         for i in 1..self.slots.len() {
+            if unseen == 0 {
+                break;
+            }
             let Some(st) = &mut self.slots[i] else { continue };
             if st.seen == generation || st.exiting {
                 continue;
             }
+            unseen -= 1;
             st.exiting = true;
             self.dirty_slots.push(i as u32);
             if fades.exit > 0.0 {
@@ -642,8 +663,9 @@ impl Scene {
             }
         }
         if missing == 0 {
-            return;
+            return revived;
         }
+        self.active_slots += missing;
         if self.slot_free.len() + (SLOT_LIMIT + 1 - self.slots.len()) < missing {
             for st in self.slots.iter_mut().flatten().filter(|s| s.exiting) {
                 st.fade = 0.0;
@@ -671,9 +693,12 @@ impl Scene {
             self.dirty_slots.push(u32::from(idx));
             self.slot_map[at + 1] = idx;
         }
+        revived
     }
 
     fn release_dead_slots(&mut self) {
+        #[cfg(test)]
+        crate::work::add(&crate::work::SLOT_SCANS, 1);
         let mut released = false;
         for i in 1..self.slots.len() {
             let dead = self.slots[i].as_ref().is_some_and(|s| s.exiting && s.fade <= 0.0);
