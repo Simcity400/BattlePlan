@@ -320,6 +320,8 @@ fn scalars_keep_one_canonical_key_order_and_refuse_duplicate_keys() {
     ba.set("a", Cell::Int(1));
     assert_eq!(ab, ba);
     assert_eq!(ab.to_bytes(), ba.to_bytes());
+    let held: Vec<(&str, &Cell)> = ba.entries().collect();
+    assert_eq!(held, [("a", &Cell::Int(1)), ("b", &Cell::Int(2))], "every key is read back, in the canonical order");
     let mut w = Writer::default();
     w.usize(2);
     for _ in 0..2 {
