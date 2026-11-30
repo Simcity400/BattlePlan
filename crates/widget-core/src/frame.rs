@@ -67,7 +67,8 @@ impl TimeChip {
 
     fn short(&self) -> &'static str {
         match self {
-            TimeChip::Live { .. } | TimeChip::Reading { .. } => "",
+            TimeChip::Live { .. } | TimeChip::Reading { spinner: true, .. } => "",
+            TimeChip::Reading { spinner: false, .. } => READING,
             TimeChip::Campaign => WHOLE_CAMPAIGN,
             TimeChip::Pinned { .. } => PINNED,
             TimeChip::Range { .. } => DATE_RANGE,
@@ -411,25 +412,32 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
     let header = (0.0, f.header_height);
+    let node_of = |control: FrameControl| Key::of(("hit", crate::out::Target::<T>::Frame(control)));
     if let Some(g) = l.grip {
         dots(out, Key::of(("frame", "grip")), g, true, cx.ink(ColourRole::TextTertiary), cx);
         out.hit_frame(FrameControl::Grip, hit_of(g, f.hit_target, f.header_height));
+        out.node(Node::new(node_of(FrameControl::Grip), Role::Button, g).name(format!("Move {}", content.title)));
     }
     if let (Some(r), Some(a)) = (l.icon, &content.icon) {
         art(out, Key::of(("frame", "icon")), r, a, cx.radius(RadiusRole::Mark), cx);
         out.hit_frame(FrameControl::Icon, hit_of(r, f.hit_target, f.header_height));
+        out.node(Node::new(node_of(FrameControl::Icon), Role::Image, r).name(content.title.clone()));
     }
     if let Some((x, t)) = &l.title {
         out.b.text(Key::of(("frame", "title")), Point::new(*x, baseline(header.0, header.1, t)), t, cx.ink(ColourRole::TextPrimary));
         if t.truncated {
-            out.hit_frame(FrameControl::Title, Rect::new(*x, 0.0, x + t.width, f.header_height));
+            let r = Rect::new(*x, 0.0, x + t.width, f.header_height);
+            out.hit_frame(FrameControl::Title, r);
+            out.node(Node::new(node_of(FrameControl::Title), Role::Label, r).name(content.title.clone()));
         }
     }
-    if let Some((x, t)) = &l.subtitle {
+    if let (Some((x, t)), Some(text)) = (&l.subtitle, &content.subtitle) {
         out.b.text(Key::of(("frame", "subtitle")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(ColourRole::TextTertiary));
+        out.node(Node::new(Key::of(("frame", "subtitle")), Role::Label, Rect::new(*x, 0.0, x + t.width, f.header_height)).name(text.clone()));
     }
-    if let Some((x, t)) = &l.summary {
+    if let (Some((x, t)), Some(text)) = (&l.summary, &content.summary) {
         out.b.text(Key::of(("frame", "summary")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(f.summary_ink));
+        out.node(Node::new(Key::of(("frame", "summary")), Role::Label, Rect::new(*x, 0.0, x + t.width, f.header_height)).name(text.clone()));
     }
     let chip_radius = cx.radius(RadiusRole::Chip);
     for p in &l.controls {
@@ -508,7 +516,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             }
         }
         out.hit_frame(p.control, p.hit);
-        out.node(Node::new(Key::of(("hit", crate::out::Target::<T>::Frame(p.control))), Role::Button, p.rect).name(p.name.clone()));
+        let mut node = Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone());
+        if let (FrameControl::Country, Some(c)) = (p.control, &content.country) {
+            node = node.value(c.label.clone(), c.label.clone());
+        }
+        out.node(node);
     }
 }
 
