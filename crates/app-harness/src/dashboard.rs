@@ -113,8 +113,8 @@ impl Demo {
         self.page.progress(&mut self.store);
     }
 
-    pub fn offscreen(&self, gpu: &Gpu) -> (Offscreen, Vec<scene_render::WidgetId>) {
-        let mut off = Offscreen::new(gpu, self.size, scene_render::RendererOptions::default());
+    pub fn offscreen(&self, gpu: &Gpu, text: std::sync::Arc<TextSystem>) -> (Offscreen, Vec<scene_render::WidgetId>) {
+        let mut off = Offscreen::new(gpu, self.size, scene_render::RendererOptions::default(), text);
         let look = self.look();
         off.renderer.set_backdrop(look.backdrop);
         off.renderer.set_tier(look.tier);
@@ -122,7 +122,7 @@ impl Demo {
         for (id, ramp) in [(crate::page::SEQUENTIAL, self.tokens.ramp(scene_style::RampKind::Sequential)), (crate::page::DIVERGING, self.tokens.ramp(scene_style::RampKind::Diverging))] {
             off.renderer.set_ramp(id, ramp);
         }
-        let ids = self.slots.iter().map(|slot| off.renderer.add_widget(*slot)).collect();
+        let ids = self.slots.iter().map(|slot| off.renderer.add_widget(*slot).expect("a widget handle")).collect();
         (off, ids)
     }
 
@@ -132,7 +132,7 @@ impl Demo {
         let mut patches = Vec::with_capacity(ids.len());
         self.step(&clock, 0.0, text, |i, p| patches.push((i, p)));
         for (i, patch) in patches {
-            off.renderer.apply(ids[i], &patch, text);
+            off.renderer.apply(ids[i], &patch).expect("a widget patch applies");
         }
         off.shot(gpu)
     }

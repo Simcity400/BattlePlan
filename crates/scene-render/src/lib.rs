@@ -1,14 +1,18 @@
+mod apply;
 mod backdrop;
 mod gpu;
 
-pub use backdrop::{BackdropSpec, Light};
+pub use apply::{Buffer, PatchError};
+pub use backdrop::{BackdropSpec, Light, PassStats};
 pub use scene_style::GlassTier;
 
+use apply::{BLANK, Known, grown};
 use backdrop::{Backdrop, LiveBlur};
 use gpu::{ArtGpu, GlyphGpu, Grow, UniformGpu, WidgetGpu};
 use scene_marks::record::{kind, Record, SlotRecord};
 use scene_marks::{ArtId, GlyphId, Patch, Presented, RampId, Rect};
 use scene_text::{AtlasEntry, GlyphAtlas, Ink, InkedGlyph, TextSystem};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layer {
@@ -23,7 +27,49 @@ pub struct Placement {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct WidgetId(u32);
+pub struct WidgetId {
+    index: u32,
+    generation: u32,
+}
+
+pub const MAX_WIDGETS: usize = 1 << 16;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RenderError {
+    StaleWidget(WidgetId),
+    TooManyWidgets { limit: usize },
+    Patch(PatchError),
+}
+
+impl From<PatchError> for RenderError {
+    fn from(e: PatchError) -> Self {
+        RenderError::Patch(e)
+    }
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtError {
+    EmptyImage { width: u32, height: u32 },
+    PixelBytes { expected: u64, got: usize },
+    LargerThanPage { width: u32, height: u32, page: u32 },
+    AtlasFull,
+}
+
+impl std::fmt::Display for ArtError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+
+impl std::error::Error for ArtError {}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct RendererOptions {
@@ -47,38 +93,86 @@ pub struct Target<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct UploadStats {
-    pub writes: u64,
+pub struct QueueWrites {
+    pub calls: u64,
     pub bytes: u64,
 }
 
+impl QueueWrites {
+    pub(crate) fn count(&mut self, bytes: u64) {
+        self.calls += 1;
+        self.bytes += bytes;
+    }
+
+    fn take(&mut self) -> QueueWrites {
+        std::mem::take(self)
+    }
+}
+
+impl std::ops::Add for QueueWrites {
+    type Output = QueueWrites;
+    fn add(self, o: QueueWrites) -> QueueWrites {
+        QueueWrites { calls: self.calls + o.calls, bytes: self.bytes + o.bytes }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct MemoryStats {
-    pub record_buffer: u64,
-    pub order_buffer: u64,
-    pub slot_buffer: u64,
-    pub clip_buffer: u64,
+pub struct BlurStats {
+    pub backdrop: PassStats,
+    pub live: PassStats,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct GpuMemory {
+    pub records: u64,
+    pub order: u64,
+    pub slots: u64,
+    pub clips: u64,
+    pub widget_table: u64,
     pub glyph_table: u64,
+    pub art_table: u64,
+    pub ramps: u64,
+    pub uniforms: u64,
     pub glyph_atlas: u64,
     pub art_atlas: u64,
     pub backdrop: u64,
     pub live_blur: u64,
-    pub mirrors: u64,
 }
 
-impl MemoryStats {
-    pub fn total(&self) -> u64 {
-        self.record_buffer
-            + self.order_buffer
-            + self.slot_buffer
-            + self.clip_buffer
+impl GpuMemory {
+    pub fn tracked_total(&self) -> u64 {
+        self.records
+            + self.order
+            + self.slots
+            + self.clips
+            + self.widget_table
             + self.glyph_table
+            + self.art_table
+            + self.ramps
+            + self.uniforms
             + self.glyph_atlas
             + self.art_atlas
             + self.backdrop
             + self.live_blur
-            + self.mirrors
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CpuMemory {
+    pub mirrors: u64,
+    pub shadows: u64,
+}
+
+impl CpuMemory {
+    pub fn total(&self) -> u64 {
+        self.mirrors + self.shadows
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MemoryStats {
+    pub gpu: GpuMemory,
+    pub cpu: CpuMemory,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -108,13 +202,29 @@ struct Widget {
     held: Vec<Option<InkedGlyph>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ArtPlace {
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    layer: u32,
+}
+
 struct ArtAtlas {
     page: u32,
     layers: u32,
     shelf: (u32, u32, u32, u32),
     table: Vec<ArtGpu>,
+    places: Vec<Option<ArtPlace>>,
+    known: Vec<bool>,
     texture: wgpu::Texture,
     dirty: bool,
+}
+
+struct Entry {
+    generation: u32,
+    widget: Option<Widget>,
 }
 
 pub struct Renderer {
@@ -138,7 +248,9 @@ pub struct Renderer {
     atlas: GlyphAtlas,
     glyph_texture: wgpu::Texture,
     art: ArtAtlas,
-    widgets: Vec<Option<Widget>>,
+    text: Arc<TextSystem>,
+    ramps_known: [bool; 256],
+    widgets: Vec<Entry>,
     paint: Vec<u32>,
     touched: Vec<u32>,
     outgoing: Vec<InkedGlyph>,
@@ -151,8 +263,9 @@ pub struct Renderer {
     live: LiveBlur,
     tier: GlassTier,
     text_gamma: [f32; 2],
-    upload: UploadStats,
+    writes: QueueWrites,
     shadow: Shadow,
+    sent_uniforms: Option<UniformGpu>,
 }
 
 #[derive(Default)]
@@ -165,7 +278,7 @@ struct Shadow {
 
 const MERGE_BYTES: usize = 4096;
 
-fn flush<T: bytemuck::Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, shadow: &[T], mut spans: Vec<(u32, u32)>, stats: &mut UploadStats) {
+fn flush<T: bytemuck::Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, shadow: &[T], mut spans: Vec<(u32, u32)>, stats: &mut QueueWrites) {
     if spans.is_empty() {
         return;
     }
@@ -175,8 +288,7 @@ fn flush<T: bytemuck::Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, shadow: &
     let mut emit = |a: u32, n: u32| {
         let data: &[T] = &shadow[a as usize..(a + n) as usize];
         queue.write_buffer(buffer, u64::from(a) * size_of::<T>() as u64, bytemuck::cast_slice(data));
-        stats.writes += 1;
-        stats.bytes += (n as usize * size_of::<T>()) as u64;
+        stats.count((n as usize * size_of::<T>()) as u64);
     };
     for &(a, n) in &spans[1..] {
         if a <= cur.0 + cur.1 + gap {
@@ -245,7 +357,7 @@ fn merge(mut runs: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, options: RendererOptions) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, options: RendererOptions, text: Arc<TextSystem>) -> Self {
         assert!(!format.is_srgb(), "the presenter composites sRGB-encoded values and draws to a non-sRGB target");
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene marks"),
@@ -346,6 +458,8 @@ impl Renderer {
             layers: art_layers,
             shelf: (0, 0, 0, 0),
             table: Vec::new(),
+            places: Vec::new(),
+            known: Vec::new(),
             texture: array_texture(device, "scene art atlas", options.art_page, art_layers, wgpu::TextureFormat::Rgba8Unorm),
             dirty: true,
         };
@@ -374,6 +488,8 @@ impl Renderer {
             atlas,
             glyph_texture,
             art,
+            text,
+            ramps_known: [false; 256],
             widgets: Vec::new(),
             paint: Vec::new(),
             touched: Vec::new(),
@@ -385,8 +501,9 @@ impl Renderer {
             bind: None,
             tier: GlassTier::Full,
             text_gamma: TEXT_GAMMA,
-            upload: UploadStats::default(),
+            writes: QueueWrites::default(),
             shadow: Shadow::default(),
+            sent_uniforms: None,
         }
     }
 
@@ -394,7 +511,11 @@ impl Renderer {
         self.format
     }
 
-    pub fn add_widget(&mut self, placement: Placement) -> WidgetId {
+    pub fn text(&self) -> &Arc<TextSystem> {
+        &self.text
+    }
+
+    pub fn add_widget(&mut self, placement: Placement) -> Result<WidgetId, RenderError> {
         let w = Widget {
             placement,
             mirror: Presented::default(),
@@ -406,47 +527,58 @@ impl Renderer {
             drawn: Vec::new(),
             held: Vec::new(),
         };
-        self.table_dirty = true;
-        let i = match self.widgets.iter().position(Option::is_none) {
-            Some(i) => {
-                self.widgets[i] = Some(w);
-                i
-            }
-            None => {
-                self.widgets.push(Some(w));
+        let index = match self.widgets.iter().position(|e| e.widget.is_none()) {
+            Some(i) => i,
+            None if self.widgets.len() < MAX_WIDGETS => {
+                self.widgets.push(Entry { generation: 0, widget: None });
                 self.widgets.len() - 1
             }
+            None => return Err(RenderError::TooManyWidgets { limit: MAX_WIDGETS }),
         };
-        self.paint.push(i as u32);
-        WidgetId(i as u32)
+        self.widgets[index].widget = Some(w);
+        self.table_dirty = true;
+        self.paint.push(index as u32);
+        Ok(WidgetId { index: index as u32, generation: self.widgets[index].generation })
     }
 
-    pub fn raise(&mut self, id: WidgetId) {
-        if let Some(k) = self.paint.iter().position(|&i| i == id.0) {
-            self.paint.remove(k);
-            self.paint.push(id.0);
+    fn live(&self, id: WidgetId) -> Result<usize, RenderError> {
+        match self.widgets.get(id.index as usize) {
+            Some(e) if e.generation == id.generation && e.widget.is_some() => Ok(id.index as usize),
+            _ => Err(RenderError::StaleWidget(id)),
         }
     }
 
-    pub fn set_placement(&mut self, id: WidgetId, placement: Placement) {
-        if let Some(Some(w)) = self.widgets.get_mut(id.0 as usize)
-            && w.placement != placement
-        {
+    pub fn raise(&mut self, id: WidgetId) -> Result<(), RenderError> {
+        self.live(id)?;
+        if let Some(k) = self.paint.iter().position(|&i| i == id.index) {
+            self.paint.remove(k);
+            self.paint.push(id.index);
+        }
+        Ok(())
+    }
+
+    pub fn set_placement(&mut self, id: WidgetId, placement: Placement) -> Result<(), RenderError> {
+        let i = self.live(id)?;
+        let w = self.widgets[i].widget.as_mut().expect("live widget");
+        if w.placement != placement {
             w.placement = placement;
             self.table_dirty = true;
         }
+        Ok(())
     }
 
-    pub fn remove_widget(&mut self, id: WidgetId) {
-        if let Some(slot) = self.widgets.get_mut(id.0 as usize)
-            && let Some(w) = slot.take()
-        {
-            for g in w.held.into_iter().flatten() {
-                self.atlas.release(g);
-            }
-            self.paint.retain(|&i| i != id.0);
-            self.table_dirty = true;
+    pub fn remove_widget(&mut self, id: WidgetId) -> Result<(), RenderError> {
+        let i = self.live(id)?;
+        let e = &mut self.widgets[i];
+        let w = e.widget.take().expect("live widget");
+        e.generation = e.generation.wrapping_add(1);
+        for g in w.held.into_iter().flatten() {
+            self.atlas.release(g);
         }
+        self.atlas.retry(&self.text);
+        self.paint.retain(|&p| p != id.index);
+        self.table_dirty = true;
+        Ok(())
     }
 
     pub fn set_tier(&mut self, tier: GlassTier) {
@@ -471,29 +603,46 @@ impl Renderer {
             self.ramp_data[base + 1 + i] = [lab[0], lab[1], lab[2], 1.0];
         }
         self.ramps_dirty = true;
+        self.ramps_known[usize::from(id.0)] = true;
     }
 
-    pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, width: u32, height: u32, rgba: &[u8]) -> bool {
+    pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
+        if width == 0 || height == 0 {
+            return Err(ArtError::EmptyImage { width, height });
+        }
+        let expected = u64::from(width) * u64::from(height) * 4;
+        if expected != rgba.len() as u64 {
+            return Err(ArtError::PixelBytes { expected, got: rgba.len() });
+        }
         let a = &mut self.art;
+        if width > a.page.saturating_sub(2) || height > a.page.saturating_sub(2) {
+            return Err(ArtError::LargerThanPage { width, height, page: a.page });
+        }
         let (pw, ph) = (width + 2, height + 2);
-        if pw > a.page || ph > a.page {
-            return false;
-        }
-        let (mut x, mut y, mut row, mut layer) = a.shelf;
-        if x + pw > a.page {
-            x = 0;
-            y += row;
-            row = 0;
-        }
-        if y + ph > a.page {
-            x = 0;
-            y = 0;
-            row = 0;
-            layer += 1;
-        }
-        if layer >= a.layers {
-            return false;
-        }
+        let i = id.0 as usize;
+        let reuse = a.places.get(i).copied().flatten().filter(|p| p.width == width && p.height == height);
+        let place = match reuse {
+            Some(p) => p,
+            None => {
+                let (mut x, mut y, mut row, mut layer) = a.shelf;
+                if x + pw > a.page {
+                    x = 0;
+                    y += row;
+                    row = 0;
+                }
+                if y + ph > a.page {
+                    x = 0;
+                    y = 0;
+                    row = 0;
+                    layer += 1;
+                }
+                if layer >= a.layers {
+                    return Err(ArtError::AtlasFull);
+                }
+                a.shelf = (x + pw, y, row.max(ph), layer);
+                ArtPlace { width, height, x, y, layer }
+            }
+        };
         let mut padded = vec![0u8; (pw * ph * 4) as usize];
         for py in 0..ph {
             let sy = py.saturating_sub(1).min(height - 1);
@@ -508,83 +657,43 @@ impl Renderer {
             wgpu::TexelCopyTextureInfo {
                 texture: &a.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: layer },
+                origin: wgpu::Origin3d { x: place.x, y: place.y, z: place.layer },
                 aspect: wgpu::TextureAspect::All,
             },
             &padded,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: None },
             wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
         );
-        let i = id.0 as usize;
+        self.writes.count(padded.len() as u64);
         if a.table.len() <= i {
             a.table.resize(i + 1, ArtGpu::default());
+            a.places.resize(i + 1, None);
+            a.known.resize(i + 1, false);
         }
+        let (x, y) = (place.x, place.y);
         a.table[i] = ArtGpu {
             rect: [(x + 1) as f32, (y + 1) as f32, (x + 1 + width) as f32, (y + 1 + height) as f32],
-            layer,
+            layer: place.layer,
             pad: [0; 3],
         };
-        a.shelf = (x + pw, y, row.max(ph), layer);
+        a.places[i] = Some(place);
+        a.known[i] = true;
         a.dirty = true;
-        true
+        Ok(())
     }
 
-    pub fn apply(&mut self, id: WidgetId, patch: &Patch, text: &TextSystem) {
-        let Some(Some(w)) = self.widgets.get_mut(id.0 as usize) else { return };
+    pub fn apply(&mut self, id: WidgetId, patch: &Patch) -> Result<(), RenderError> {
+        let i = self.live(id)?;
+        let known = Known { glyphs: self.text.glyph_count() as u32, art: &self.art.known, ramps: &self.ramps_known };
+        let w = self.widgets[i].widget.as_mut().expect("live widget");
+        apply::validate(&w.mirror, patch, &known)?;
         let (touched, outgoing, incoming) = (&mut self.touched, &mut self.outgoing, &mut self.incoming);
-        let new_order = patch.order_len.map_or(w.mirror.order.len(), |n| n as usize);
-        let pool = patch.pool_len.map_or(w.mirror.pool.len(), |n| n as usize);
-        w.drawn.resize(w.drawn.len().max(pool), 0);
-        let old_order = w.mirror.order.len();
-        let (mut end, mut grown) = (0usize, 0usize);
-        let mut tidy = true;
-        for run in &patch.order_runs {
-            let first = run.first as usize;
-            tidy &= first >= end;
-            end = first + run.count as usize;
-            grown += end.min(new_order).saturating_sub(first.max(old_order));
-        }
-        tidy &= grown == new_order.saturating_sub(old_order);
-        let mut k = 0;
-        for run in patch.order_runs.iter().filter(|_| tidy) {
-            for (p, &new) in (run.first as usize..).zip(&patch.order[k..k + run.count as usize]) {
-                let old = w.mirror.order.get(p).copied();
-                if old == Some(new) {
-                    continue;
-                }
-                if let Some(n) = old.and_then(|o| w.drawn.get_mut(o as usize)) {
-                    *n = n.saturating_sub(1);
-                    touched.extend(old);
-                }
-                if let Some(n) = w.drawn.get_mut(new as usize) {
-                    *n += 1;
-                    touched.push(new);
-                }
-            }
-            k += run.count as usize;
-        }
-        for &o in w.mirror.order.get(new_order..).filter(|_| tidy).unwrap_or_default() {
-            if let Some(n) = w.drawn.get_mut(o as usize) {
-                *n = n.saturating_sub(1);
-                touched.push(o);
-            }
-        }
-        w.mirror.apply(patch);
+        let lens = apply::commit(&mut w.mirror, &mut w.drawn, touched, patch);
+        let pool = lens.pool.1;
         if pool < w.held.len() {
             outgoing.extend(w.held.drain(pool..).flatten());
         }
         w.held.resize(pool, None);
-        w.drawn.truncate(pool);
-        if !tidy {
-            w.drawn.fill(0);
-            for &o in &w.mirror.order {
-                if let Some(n) = w.drawn.get_mut(o as usize) {
-                    *n += 1;
-                }
-            }
-            touched.extend(0..pool as u32);
-        }
-        touched.extend(patch.record_runs.iter().flat_map(|r| r.first..r.first + r.count));
         for r in touched.drain(..) {
             let i = r as usize;
             let Some(rec) = w.mirror.pool.get(i) else { continue };
@@ -599,8 +708,9 @@ impl Renderer {
             self.atlas.release(g);
         }
         for g in incoming.drain(..) {
-            self.atlas.acquire(g, text);
+            self.atlas.acquire(g, &self.text);
         }
+        self.atlas.retry(&self.text);
         let need = |len: usize, r: Range| len as u32 > r.cap;
         if need(w.mirror.pool.len(), w.records)
             || need(w.mirror.order.len(), w.order)
@@ -611,55 +721,77 @@ impl Renderer {
             self.compact = true;
         }
         if !w.dirty.full {
-            w.dirty.records.extend(patch.record_runs.iter().map(|r| (r.first, r.count)));
-            w.dirty.order.extend(patch.order_runs.iter().map(|r| (r.first, r.count)));
-            if !tidy {
-                w.dirty.order.push((0, w.mirror.order.len() as u32));
-            }
-            w.dirty.slots.extend(patch.slot_runs.iter().map(|r| (r.first, r.count)));
+            w.dirty.records.extend(patch.record_runs.iter().map(|r| (r.first, r.count)).chain(grown(lens.pool)));
+            w.dirty.order.extend(patch.order_runs.iter().map(|r| (r.first, r.count)).chain(grown(lens.order)));
+            w.dirty.slots.extend(patch.slot_runs.iter().map(|r| (r.first, r.count)).chain(grown(lens.slots)));
             w.dirty.clips |= patch.clips.is_some();
         }
-        if patch.widget.is_some() || patch.order_len.is_some() || patch.clips.is_some() {
+        if patch.widget.is_some() || patch.order_len.is_some() || patch.slot_len.is_some() || patch.clips.is_some() {
             self.table_dirty = true;
         }
+        Ok(())
+    }
+
+    fn live_widgets(&self) -> impl Iterator<Item = &Widget> {
+        self.widgets.iter().filter_map(|e| e.widget.as_ref())
     }
 
     pub fn atlas_stats(&self) -> scene_text::AtlasStats {
         self.atlas.stats()
     }
 
-    pub fn take_upload_stats(&mut self) -> UploadStats {
-        std::mem::take(&mut self.upload)
+    pub fn take_queue_writes(&mut self) -> QueueWrites {
+        self.writes.take() + self.backdrop.count.writes.take() + self.live.count.writes.take()
+    }
+
+    pub fn blur_stats(&self) -> BlurStats {
+        BlurStats { backdrop: self.backdrop.count.passes, live: self.live.count.passes }
     }
 
     pub fn instance_count(&self) -> usize {
-        self.widgets.iter().flatten().map(|w| w.mirror.order.len()).sum()
+        self.live_widgets().map(|w| w.mirror.order.len()).sum()
     }
 
     pub fn memory(&self) -> MemoryStats {
         let s = self.atlas.stats();
+        let bytes = |n: usize, size: usize| (n * size) as u64;
+        let sh = &self.shadow;
         MemoryStats {
-            record_buffer: self.records.capacity,
-            order_buffer: self.order.capacity,
-            slot_buffer: self.slots.capacity,
-            clip_buffer: self.clips.capacity,
-            glyph_table: self.glyph_table.capacity,
-            glyph_atlas: (s.max_pages.max(2) * s.page_bytes) as u64,
-            art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers.max(2)),
-            backdrop: self.backdrop.bytes(),
-            live_blur: self.live.bytes(),
-            mirrors: self
-                .widgets
-                .iter()
-                .flatten()
-                .map(|w| {
-                    (w.mirror.pool.capacity() * 64
-                        + w.mirror.order.capacity() * 4
-                        + w.mirror.slots.capacity() * 32
-                        + w.drawn.capacity() * 4
-                        + w.held.capacity() * size_of::<Option<InkedGlyph>>()) as u64
-                })
-                .sum(),
+            gpu: GpuMemory {
+                records: self.records.capacity,
+                order: self.order.capacity,
+                slots: self.slots.capacity,
+                clips: self.clips.capacity,
+                widget_table: self.widget_table.capacity,
+                glyph_table: self.glyph_table.capacity,
+                art_table: self.art_table.capacity,
+                ramps: self.ramps.size(),
+                uniforms: self.uniforms.size(),
+                glyph_atlas: (s.max_pages.max(2) * s.page_bytes) as u64,
+                art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers.max(2)),
+                backdrop: self.backdrop.bytes(),
+                live_blur: self.live.bytes(),
+            },
+            cpu: CpuMemory {
+                mirrors: self
+                    .live_widgets()
+                    .map(|w| {
+                        bytes(w.mirror.pool.capacity(), size_of::<Record>())
+                            + bytes(w.mirror.order.capacity(), 4)
+                            + bytes(w.mirror.slots.capacity(), size_of::<SlotRecord>())
+                            + bytes(w.mirror.clips.capacity(), size_of::<Rect>())
+                            + bytes(w.drawn.capacity(), 4)
+                            + bytes(w.held.capacity(), size_of::<Option<InkedGlyph>>())
+                    })
+                    .sum(),
+                shadows: bytes(sh.records.capacity(), size_of::<Record>())
+                    + bytes(sh.order.capacity(), 4)
+                    + bytes(sh.slots.capacity(), size_of::<SlotRecord>())
+                    + bytes(sh.clips.capacity(), 16)
+                    + bytes(self.glyph_cpu.capacity(), size_of::<GlyphGpu>())
+                    + bytes(self.art.table.capacity(), size_of::<ArtGpu>())
+                    + bytes(self.ramp_data.capacity(), 16),
+            },
         }
     }
 
@@ -668,8 +800,7 @@ impl Renderer {
             return;
         }
         queue.write_buffer(buffer, offset, data);
-        self.upload.writes += 1;
-        self.upload.bytes += data.len() as u64;
+        self.writes.count(data.len() as u64);
     }
 
     fn compact(&mut self, device: &wgpu::Device) {
@@ -677,7 +808,7 @@ impl Renderer {
             if len as u32 <= cap { cap } else { ((len as u32 * 5 / 4).max(64)).next_power_of_two() }
         };
         let mut next = [0u32; 4];
-        for w in self.widgets.iter_mut().flatten() {
+        for w in self.widgets.iter_mut().filter_map(|e| e.widget.as_mut()) {
             let caps = [
                 grow(w.mirror.pool.len(), w.records.cap),
                 grow(w.mirror.order.len(), w.order.cap),
@@ -715,8 +846,8 @@ impl Renderer {
         }
         let mut spans: [Vec<(u32, u32)>; 4] = Default::default();
         let sh = &mut self.shadow;
-        for (i, slot) in self.widgets.iter_mut().enumerate() {
-            let Some(w) = slot else { continue };
+        for (i, e) in self.widgets.iter_mut().enumerate() {
+            let Some(w) = &mut e.widget else { continue };
             let dirty = std::mem::take(&mut w.dirty);
             let m = &w.mirror;
             let clamp = |runs: Vec<(u32, u32)>, len: usize| -> Vec<(u32, u32)> {
@@ -739,8 +870,8 @@ impl Renderer {
             }
             for (a, n) in clamp(ord_runs, m.order.len()) {
                 let base = (w.order.base + a) as usize;
-                for (dst, v) in sh.order[base..base + n as usize].iter_mut().zip(&m.order[a as usize..(a + n) as usize]) {
-                    *dst = v + w.records.base;
+                for (dst, &v) in sh.order[base..base + n as usize].iter_mut().zip(&m.order[a as usize..(a + n) as usize]) {
+                    *dst = if v == BLANK { u32::MAX } else { v + w.records.base };
                 }
                 spans[1].push((base as u32, n));
             }
@@ -758,19 +889,18 @@ impl Renderer {
             }
         }
         let [rs, os, ss, cs] = spans;
-        let mut stats = UploadStats::default();
+        let mut stats = QueueWrites::default();
         flush(queue, &self.records.buffer, &self.shadow.records, rs, &mut stats);
         flush(queue, &self.order.buffer, &self.shadow.order, os, &mut stats);
         flush(queue, &self.slots.buffer, &self.shadow.slots, ss, &mut stats);
         flush(queue, &self.clips.buffer, &self.shadow.clips, cs, &mut stats);
-        self.upload.writes += stats.writes;
-        self.upload.bytes += stats.bytes;
+        self.writes = self.writes + stats;
 
         if self.table_dirty {
             let table: Vec<WidgetGpu> = self
                 .widgets
                 .iter()
-                .map(|w| match w {
+                .map(|e| match &e.widget {
                     Some(w) => {
                         let r = w.placement.rect;
                         WidgetGpu {
@@ -780,7 +910,8 @@ impl Renderer {
                             slot_base: w.slots.base,
                             clip_base: w.clips.base,
                             clip_count: w.mirror.clips.len() as u32,
-                            pad: [0; 3],
+                            slot_count: w.mirror.slots.len() as u32,
+                            pad: [0; 2],
                         }
                     }
                     None => WidgetGpu::default(),
@@ -806,8 +937,7 @@ impl Renderer {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(up.w), rows_per_image: None },
                 wgpu::Extent3d { width: up.w, height: up.h, depth_or_array_layers: 1 },
             );
-            self.upload.writes += 1;
-            self.upload.bytes += up.data.len() as u64;
+            self.writes.count(up.data.len() as u64);
         }
         for (id, e) in self.atlas.take_table() {
             let i = id.index() as usize;
@@ -894,7 +1024,7 @@ impl Renderer {
     }
 
     fn draw_layer(&self, pass: &mut wgpu::RenderPass<'_>, layer: Layer) {
-        for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].as_ref()) {
+        for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].widget.as_ref()) {
             if w.placement.layer != layer || w.mirror.order.is_empty() {
                 continue;
             }
@@ -903,10 +1033,11 @@ impl Renderer {
         }
     }
 
-    fn overlay_region(&self, size: (u32, u32), margin: f32) -> Option<[u32; 4]> {
+    fn live_glass_region(&self, size: (u32, u32), margin: f32) -> Option<[u32; 4]> {
+        let live_glass = |r: &Record| r.kind == kind::GLASS && r.f[2] > 0.5;
         let mut r: Option<Rect> = None;
-        for w in self.widgets.iter().flatten() {
-            if w.placement.layer != Layer::Overlay || w.mirror.order.is_empty() {
+        for w in self.live_widgets() {
+            if w.placement.layer != Layer::Overlay || !w.mirror.order.iter().any(|&o| o != BLANK && live_glass(&w.mirror.pool[o as usize])) {
                 continue;
             }
             let p = w.placement.rect;
@@ -927,11 +1058,11 @@ impl Renderer {
         if self.backdrop.bake(device, queue, encoder, target.size, self.tier == GlassTier::Full) {
             self.bind = None;
         }
-        let region = self.overlay_region(target.size, self.backdrop.live_margin());
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
-        let live = region.filter(|_| self.tier == GlassTier::Full && can_copy);
+        let live = if self.tier == GlassTier::Full && can_copy { self.live_glass_region(target.size, self.backdrop.live_margin()) } else { None };
         if let Some(r) = live {
-            if self.live.ensure(device, target.texture.map(wgpu::Texture::format).unwrap_or(self.format), r) {
+            let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
+            if self.live.ensure(device, queue, format, r, self.backdrop.saturation()) {
                 self.bind = None;
             }
         }
@@ -946,7 +1077,10 @@ impl Renderer {
             pad: [0.0; 2],
             live_rect: live.map_or([0.0; 4], |r| r.map(|v| v as f32)),
         };
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        if self.sent_uniforms.is_none_or(|s| bytemuck::bytes_of(&s) != bytemuck::bytes_of(&uniforms)) {
+            self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
+            self.sent_uniforms = Some(uniforms);
+        }
         let bind = self.bind_group(device);
         {
             let mut pass = begin(encoder, target.view, if target.backdrop { None } else { Some(()) });
@@ -961,7 +1095,7 @@ impl Renderer {
             }
         }
         if let (Some(_), Some(texture)) = (live, target.texture) {
-            self.live.capture(device, queue, encoder, texture, self.backdrop.saturation());
+            self.live.capture(queue, encoder, texture, self.backdrop.saturation());
             let mut pass = begin(encoder, target.view, Some(()));
             pass.set_pipeline(&self.marks);
             pass.set_bind_group(0, &bind, &[]);
