@@ -28,7 +28,7 @@ fn parse<T: std::str::FromStr>(args: &[String], name: &str) -> io::Result<Option
 
 fn instance(text: &str) -> io::Result<Instance> {
     let (name, query) = text.split_once('?').unwrap_or((text, ""));
-    let descriptor = dataset::find(name).ok_or_else(|| io::Error::other(format!("no dataset is named {name}")))?;
+    let descriptor = catalogue::dataset(name).map(|d| d.descriptor()).ok_or_else(|| io::Error::other(format!("no dataset is named {name}")))?;
     let given: Vec<(&str, &str)> = query.split('&').filter(|p| !p.is_empty()).filter_map(|p| p.split_once('=')).collect();
     descriptor.params(given).map(|p| descriptor.instance(p)).map_err(|e| io::Error::other(e.to_string()))
 }
@@ -109,9 +109,9 @@ fn interrupted_check() -> i32 {
 fn run() -> io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
-        for d in dataset::datasets() {
-            let tables: Vec<String> = d.inputs.iter().map(|i| format!("{:?}", i.table)).collect();
-            println!("{}\tv{}\t{}\t{}", d.descriptor.name, d.descriptor.version, d.descriptor.title, tables.join(","));
+        for d in catalogue::datasets() {
+            let tables: Vec<String> = d.inputs().iter().map(|i| format!("{:?}", i.table)).collect();
+            println!("{}\tv{}\t{}\t{}", d.name(), d.descriptor().version, d.descriptor().title, tables.join(","));
         }
         return Ok(0);
     }
@@ -128,7 +128,7 @@ fn run() -> io::Result<i32> {
     let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
     let mut instances: Vec<Instance> = values(&args, "--dataset").iter().map(|t| instance(t)).collect::<io::Result<_>>()?;
     if instances.is_empty() {
-        instances = dataset::all().map(|d| d.instance(d.defaults())).collect();
+        instances = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
     }
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
@@ -143,6 +143,7 @@ fn run() -> io::Result<i32> {
         workers: parse(&args, "--workers")?.unwrap_or(1),
         coarse: !args.iter().any(|a| a == "--hourly-only"),
         fine: !args.iter().any(|a| a == "--daily-only"),
+        registered: catalogue::datasets().collect(),
     };
     let report = if args.iter().any(|a| a == "--verify-only") {
         None

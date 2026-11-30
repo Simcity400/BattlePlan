@@ -1,59 +1,26 @@
-use dataset::stream::StreamDataset;
-use dataset::{Dataset, Descriptor};
+use dataset::Registration;
 use views::View;
 
 #[derive(Clone, Copy)]
 pub struct Batch {
-    pub chains: &'static [&'static Dataset],
-    pub streams: &'static [&'static StreamDataset],
+    pub datasets: &'static [Registration],
     pub views: &'static [&'static View],
 }
 
-impl Batch {
-    pub const EMPTY: Batch = Batch { chains: &[], streams: &[], views: &[] };
-}
+static CORE: &[Registration] = &[Registration::Chain(&dataset::army::DATASET), Registration::Chain(&dataset::factories::DATASET)];
 
 pub static BATCHES: &[Batch] = &[
-    Batch { chains: dataset::DATASETS, views: views::VIEWS, ..Batch::EMPTY },
-    Batch { streams: native_world::DATASETS, views: native_world::VIEWS, ..Batch::EMPTY },
-    Batch { streams: native_diplomacy::DATASETS, views: native_diplomacy::VIEWS, ..Batch::EMPTY },
+    Batch { datasets: CORE, views: views::VIEWS },
+    Batch { datasets: native_world::DATASETS, views: native_world::VIEWS },
+    Batch { datasets: native_diplomacy::DATASETS, views: native_diplomacy::VIEWS },
 ];
 
-#[derive(Clone, Copy)]
-pub enum Registered {
-    Chain(&'static Dataset),
-    Stream(&'static StreamDataset),
+pub fn datasets() -> impl Iterator<Item = Registration> {
+    BATCHES.iter().flat_map(|b| b.datasets.iter().copied())
 }
 
-impl Registered {
-    pub fn descriptor(&self) -> &'static Descriptor {
-        match self {
-            Registered::Chain(d) => d.descriptor,
-            Registered::Stream(d) => d.descriptor,
-        }
-    }
-
-    pub fn chain(&self) -> Option<&'static Dataset> {
-        match self {
-            Registered::Chain(d) => Some(d),
-            Registered::Stream(_) => None,
-        }
-    }
-
-    pub fn stream(&self) -> Option<&'static StreamDataset> {
-        match self {
-            Registered::Stream(d) => Some(d),
-            Registered::Chain(_) => None,
-        }
-    }
-}
-
-pub fn datasets() -> impl Iterator<Item = Registered> {
-    BATCHES.iter().flat_map(|b| b.chains.iter().map(|d| Registered::Chain(d)).chain(b.streams.iter().map(|d| Registered::Stream(d))))
-}
-
-pub fn dataset(name: &str) -> Option<Registered> {
-    datasets().find(|d| d.descriptor().name == name)
+pub fn dataset(name: &str) -> Option<Registration> {
+    datasets().find(|d| d.name() == name)
 }
 
 pub fn views() -> impl Iterator<Item = &'static View> {

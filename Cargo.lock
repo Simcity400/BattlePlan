@@ -655,6 +655,8 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "libc",
+ "native-diplomacy",
+ "native-world",
  "platform",
  "proptest",
  "replay-columnar",
@@ -9415,6 +9417,7 @@ name = "native-diplomacy"
 version = "0.1.0"
 dependencies = [
  "dataset",
+ "replay-data",
  "views",
  "widget-core",
  "widget-timeline",
@@ -9442,6 +9445,7 @@ name = "native-world"
 version = "0.1.0"
 dependencies = [
  "dataset",
+ "replay-data",
  "views",
  "widget-core",
  "widget-time-chart",

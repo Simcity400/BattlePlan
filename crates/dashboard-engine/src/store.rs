@@ -4,8 +4,8 @@ use std::sync::Arc;
 use dataset::chart_read::{self, Edge, level_for};
 use dataset::level::{LEVELS, bucket_of, bucket_start, level_span};
 use dataset::stream::Decoder;
-use dataset::{Failure, Instance, Recording, Shape, StateCodec};
-use timeline::{Cache, CacheKey, Cursor, Quality, Span, StreamCursor, ViewKey};
+use dataset::{Failure, Instance, Level, Recording, Shape, StateCodec};
+use timeline::{Cache, Cursor, Quality, Span, StreamCursor};
 use views::{Base, Gain, Scope, Slice, Window};
 
 use crate::core::{Content, Damage, Delivery, Found, Progress, Request};
@@ -16,26 +16,6 @@ pub trait Read {
     fn read(&mut self, instance: &Instance, request: &Request) -> Delivery;
 
     fn progress(&mut self, instance: &Instance) -> Progress;
-}
-
-pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level: Option<u32>) -> CacheKey {
-    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string()).param("level", level.map_or_else(|| "hour".to_owned(), |shift| shift.to_string()));
-    for (name, value) in instance.params.iter() {
-        view = view.param(name, value);
-    }
-    let mut bytes = recording.identity.clone();
-    bytes.extend_from_slice(&recording.branch.to_le_bytes());
-    bytes.extend_from_slice(&u64::try_from(recording.segments.len()).unwrap_or(u64::MAX).to_le_bytes());
-    for &(run, first, last) in &recording.segments {
-        bytes.extend_from_slice(&run.to_le_bytes());
-        bytes.extend_from_slice(&first.to_le_bytes());
-        bytes.extend_from_slice(&last.to_le_bytes());
-    }
-    let key = CacheKey::new(bytes, u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
-    match (&recording.content, instance.descriptor.content) {
-        (Some((content, language)), true) => key.with_content(content.to_vec(), language.clone()),
-        _ => key,
-    }
 }
 
 pub fn shift_for(hours: i64, px: u32) -> u32 {
@@ -79,7 +59,8 @@ impl Files<'_> {
         let key = (self.instance.clone(), chunk, level);
         if !self.streams.contains_key(&key) {
             let span = level.map_or(self.chunks[chunk], |shift| level_span(self.chunks[chunk], shift));
-            let Some(cursor) = self.cache.open_stream(&stream_key(self.recording, self.instance, self.chunks[chunk], level), span)? else { return Ok(None) };
+            let stored = level.map_or(Level::Hour, Level::Shift);
+            let Some(cursor) = self.cache.open_stream(&dataset::stream_key(self.recording, self.instance, self.chunks[chunk], stored), span)? else { return Ok(None) };
             self.streams.insert(key.clone(), cursor);
         }
         Ok(self.streams.get_mut(&key))

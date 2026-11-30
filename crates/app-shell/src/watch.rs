@@ -22,9 +22,7 @@ impl Drop for Watcher {
         if let Some(stop) = self.stop.take() {
             stop.stop();
         }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        drop(self.thread.take());
     }
 }
 
@@ -188,6 +186,26 @@ mod os {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+
+    use super::Watcher;
+
+    #[test]
+    fn changing_folder_returns_while_the_old_watcher_is_stopping() {
+        let (release, gate) = mpsc::channel::<()>();
+        let (finished, ended) = mpsc::channel::<bool>();
+        let thread = std::thread::spawn(move || {
+            let released = gate.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+            let _ = finished.send(released);
+        });
+        let (_, changes) = mpsc::channel();
+        let watcher = Watcher { folder: PathBuf::new(), changes, stop: None, thread: Some(thread) };
+        drop(watcher);
+        release.send(()).unwrap();
+        assert!(ended.recv().unwrap(), "dropping the old watcher returned before its thread ended");
+    }
+
     #[test]
     fn a_new_file_in_the_watched_folder_is_reported() {
         let folder = std::env::temp_dir().join(format!("battleplan-watch-{}", std::process::id()));
