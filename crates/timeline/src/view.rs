@@ -1,23 +1,26 @@
 use crate::{
     Error,
     format::{
-        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, NONE, Pass, READING, RecordHeader, Ref,
-        SUB, crc, decode_record,
+        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, NONE, Pass, READING, RECORD_HEADER,
+        RecordHeader, Ref, SUB, crc, decode_record,
     },
     image::Image,
+    sys,
 };
+use std::{borrow::Cow, fs::File, io};
 
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a> {
+    pub file: &'a File,
     pub image: &'a Image,
     pub header: &'a Header,
     pub commit: &'a Commit,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Record<'a> {
     pub header: RecordHeader,
-    entries: &'a [u8],
+    bytes: Cow<'a, [u8]>,
 }
 
 impl Record<'_> {
@@ -26,7 +29,8 @@ impl Record<'_> {
     }
 
     pub(crate) fn entry(&self, index: usize) -> Entry {
-        Entry::decode(&self.entries[index * ENTRY..(index + 1) * ENTRY])
+        let at = RECORD_HEADER + index * ENTRY;
+        Entry::decode(&self.bytes[at..at + ENTRY])
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = Entry> + '_ {
@@ -57,11 +61,8 @@ impl<'a> View<'a> {
         if day >= self.baked_days(pass) {
             return Err(Error::Corrupt("directory slot past the frontier"));
         }
-        let bytes = self
-            .image
-            .bytes(self.header.dir_offset(pass, day), DIR_SLOT)
-            .ok_or(Error::Corrupt("directory is truncated"))?;
-        let slot = DirSlot::decode(bytes).ok_or(Error::Corrupt("directory slot checksum"))?;
+        let bytes = self.read(self.header.dir_offset(pass, day), DIR_SLOT, |bytes| DirSlot::decode(bytes).is_some(), "directory slot")?;
+        let slot = DirSlot::decode(&bytes).ok_or(Error::Corrupt("directory slot checksum"))?;
         if slot.last_change != NONE && slot.last_change > day {
             return Err(Error::Corrupt("directory slot names a later day"));
         }
@@ -104,30 +105,31 @@ impl<'a> View<'a> {
         Ok(record)
     }
 
-    pub(crate) fn initial(&self) -> Result<&'a [u8], Error> {
+    pub(crate) fn initial(&self) -> Result<Cow<'a, [u8]>, Error> {
         let initial = self.header.initial;
-        let bytes = self
-            .image
-            .bytes(initial.offset, initial.len as usize)
-            .ok_or(Error::Corrupt("initial state is truncated"))?;
-        if crc(&[bytes]) != initial.crc {
-            return Err(Error::Corrupt("initial state checksum"));
-        }
-        Ok(bytes)
+        self.read(initial.offset, initial.len as usize, |bytes| crc(&[bytes]) == initial.crc, "initial state")
     }
 
-    pub(crate) fn payload(&self, payload: Ref) -> Result<&'a [u8], Error> {
+    pub(crate) fn payload(&self, payload: Ref) -> Result<Cow<'a, [u8]>, Error> {
         if payload.offset < self.header.initial.end() || payload.end() > self.commit.data_end {
             return Err(Error::Corrupt("payload outside committed data"));
         }
-        let bytes = self
-            .image
-            .bytes(payload.offset, payload.len as usize)
-            .ok_or(Error::Corrupt("payload is truncated"))?;
-        if crc(&[bytes]) != payload.crc {
-            return Err(Error::Corrupt("payload checksum"));
+        self.read(payload.offset, payload.len as usize, |bytes| crc(&[bytes]) == payload.crc, "payload")
+    }
+
+    fn read(&self, offset: u64, len: usize, valid: impl Fn(&[u8]) -> bool, what: &'static str) -> Result<Cow<'a, [u8]>, Error> {
+        if let Some(bytes) = self.image.bytes(offset, len)
+            && valid(bytes)
+        {
+            return Ok(Cow::Borrowed(bytes));
         }
-        Ok(bytes)
+        let mut bytes = vec![0; len];
+        match sys::read_exact_at(self.file, &mut bytes, offset) {
+            Ok(()) if valid(&bytes) => Ok(Cow::Owned(bytes)),
+            Ok(()) => Err(Error::Corrupt(what)),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(Error::Corrupt(what)),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn record(&self, pass: Pass, day: u32, (offset, len): (u64, u32), partial: bool) -> Result<Record<'a>, Error> {
@@ -135,9 +137,9 @@ impl<'a> View<'a> {
         if offset < self.header.initial.end() || end > self.commit.data_end {
             return Err(Error::Corrupt("record outside committed data"));
         }
-        let bytes = self.image.bytes(offset, len as usize).ok_or(Error::Corrupt("record is truncated"))?;
-        let (header, entries) = decode_record(bytes)?;
-        let record = Record { header, entries };
+        let bytes = self.read(offset, len as usize, |bytes| decode_record(bytes).is_ok(), "record")?;
+        let (header, _) = decode_record(&bytes)?;
+        let record = Record { header, bytes };
         check_record(&record, self, pass, day, partial)?;
         Ok(record)
     }

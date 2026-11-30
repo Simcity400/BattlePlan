@@ -206,7 +206,7 @@ fn main() {
         writer.close().expect("close");
         let bake_ns = clock::thread_ns() - bake_start;
         let bytes = std::fs::metadata(&path).expect("metadata").len();
-        let mut cursor = Cursor::open(&path, &key("bench"), Timed::default()).expect("open");
+        let mut cursor = Cursor::open(&path, &key("bench"), span, Timed::default()).expect("open");
         let mut rng = Rng(77);
         let runs = |stride: i32, count: usize, rng: &mut Rng| {
             let mut hours = Vec::new();

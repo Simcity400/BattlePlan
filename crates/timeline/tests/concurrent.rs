@@ -41,7 +41,7 @@ proptest! {
         let states = table_states(seed, profile, hours);
         let state_at = |hour: i32| &states[(hour - span.first()) as usize];
         let mut writer = Writer::create(&path, &key("follow"), span, Keyed::default(), &states[0]).expect("create");
-        let mut cursor = Cursor::open(&path, &key("follow"), Keyed::default()).expect("open");
+        let mut cursor = Cursor::open(&path, &key("follow"), span, Keyed::default()).expect("open");
         let mut rng = Rng(seed);
         let mut at = span.first();
         for op in ops {
@@ -94,7 +94,7 @@ fn flushed_but_uncommitted_readings_stay_invisible() {
         writer.append_hour(hour, Some(&states[(hour - span.first()) as usize])).expect("append");
     }
     let committed = writer.commit().expect("commit");
-    let mut cursor = Cursor::open(&path, &key("flushed"), Opaque::default()).expect("open");
+    let mut cursor = Cursor::open(&path, &key("flushed"), span, Opaque::default()).expect("open");
     let on_disk = std::fs::metadata(&path).expect("metadata").len();
     for hour in span.first() + 10..span.first() + 40 {
         writer.append_hour(hour, Some(&states[(hour - span.first()) as usize])).expect("append");
@@ -124,7 +124,7 @@ fn readers_on_other_threads_see_only_committed_states() {
         for reader in 0..3u64 {
             let (path, states) = (&path, &states);
             scope.spawn(move || {
-                let mut cursor = Cursor::open(path, &key("threads"), Keyed::default()).expect("open");
+                let mut cursor = Cursor::open(path, &key("threads"), span, Keyed::default()).expect("open");
                 let mut rng = Rng(reader);
                 loop {
                     let hour = span.first() + rng.below(hours as u64) as i32;

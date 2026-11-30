@@ -60,7 +60,7 @@ fn apply(bytes: &mut Vec<u8>, damage: &Damage) {
 }
 
 fn read_everything(path: &std::path::Path, valid: &Valid, rng: &mut Rng) -> Result<(), TestCaseError> {
-    let Ok(mut cursor) = Cursor::open(path, &key("fuzz"), Keyed::default()) else {
+    let Ok(mut cursor) = Cursor::open(path, &key("fuzz"), valid.span, Keyed::default()) else {
         return Ok(());
     };
     let span = valid.span;
@@ -118,7 +118,7 @@ proptest! {
             bytes[..8].copy_from_slice(b"BPTLINE\x01");
         }
         fs::write(&path, &bytes).expect("write");
-        prop_assert!(Cursor::open(&path, &key("fuzz"), Keyed::default()).is_err());
+        prop_assert!(Cursor::open(&path, &key("fuzz"), Span::new(EPOCH, EPOCH + 10).expect("span"), Keyed::default()).is_err());
         prop_assert!(Writer::resume(&path, &key("fuzz"), Keyed::default()).is_err());
     }
 }
