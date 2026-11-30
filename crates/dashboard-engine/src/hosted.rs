@@ -8,7 +8,7 @@ use views::{Options, Program, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
-use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip};
+use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip};
 
 use crate::core::{Decision, Progress, Reading, SourceId};
 use crate::page::{Input, Placement};
@@ -117,6 +117,8 @@ pub trait Hosted {
     fn semantics(&self) -> Vec<Node>;
 
     fn drawn(&self) -> Vec<widget_core::Drawn>;
+
+    fn tooltip(&self) -> Option<Tooltip>;
 
     fn lookahead(&self) -> Option<i32>;
 
@@ -385,6 +387,11 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn drawn(&self) -> Vec<widget_core::Drawn> {
         self.panel.drawn()
+    }
+
+    fn tooltip(&self) -> Option<Tooltip> {
+        let rect = self.placement.rect;
+        self.panel.tooltip().map(|tip| Tooltip { anchor: Rect::new(tip.anchor.x0 + rect.x0, tip.anchor.y0 + rect.y0, tip.anchor.x1 + rect.x0, tip.anchor.y1 + rect.y0), ..tip })
     }
 
     fn lookahead(&self) -> Option<i32> {

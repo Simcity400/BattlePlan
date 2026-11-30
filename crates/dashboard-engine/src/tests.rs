@@ -751,3 +751,23 @@ fn a_widget_placed_on_a_source_in_hand_is_offered_what_the_source_holds() {
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(1).body(), &Body::Held { since: 11 }, "the table draws the reading its source holds");
 }
+
+#[test]
+fn a_hovered_widget_gives_its_tooltip_anchored_in_page_coordinates() {
+    use crate::page::Input;
+    use widget_core::Target;
+    let kit = Kit::new();
+    let rect = Rect::new(100.0, 50.0, 580.0, 350.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &paused);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).tooltip(), None, "nothing pointed, nothing to say");
+    let local = find(page.panel(0), |t| matches!(t, Target::Body(widget_bars::BarTarget::Row(_))));
+    page.input(0, &kit.cx(), Input::Move(scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0)));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let tip = page.hosted(0).tooltip().expect("the hovered row's tooltip");
+    let own = page.panel(0).tooltip().unwrap();
+    assert_eq!((tip.title.as_str(), tip.rows.len()), (own.title.as_str(), own.rows.len()));
+    assert_eq!((tip.anchor.x0, tip.anchor.y0), (own.anchor.x0 + rect.x0, own.anchor.y0 + rect.y0), "the anchor is moved into the page");
+}
