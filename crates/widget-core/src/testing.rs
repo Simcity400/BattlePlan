@@ -418,7 +418,8 @@ where
             }
             self.compare(&format!("step {k}"))?;
             previous = Some((shown, step.revision, step.size));
-            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared: std::mem::take(&mut cleared) });
+            reports.push(Report { stats, input: std::mem::take(&mut self.input), cleared });
+            cleared &= step.model.is_none();
             if scheduled {
                 let act = ACTS[(seed + k) % ACTS.len()];
                 if self.act(act, k, shown, k + 1 < steps.len())? {

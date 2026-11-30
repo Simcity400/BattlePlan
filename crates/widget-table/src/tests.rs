@@ -2082,7 +2082,7 @@ proptest! {
         for (k, report) in stats.iter().enumerate().skip(1) {
             let (change, _) = &changes[k - 1];
             let r = &report.stats;
-            clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..)));
+            clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..) | widget_core::testing::Poke::Press(..) | widget_core::testing::Poke::Release(..)));
             track_b ^= matches!(change, KStep::Rekind);
             if !with_next && !clicked && !report.cleared && report.input.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
                 match change {
