@@ -37,6 +37,7 @@ pub enum Act {
     PickTheme,
     PickImage,
     PickExport(app_state::settings::Theme),
+    CopySnapshot,
 }
 
 pub struct Shown<'a> {
@@ -51,6 +52,7 @@ pub struct Shown<'a> {
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub header: Option<&'a HeaderShown>,
+    pub diagnostics: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -214,7 +216,7 @@ impl Chrome {
             notices(ui, shown, &kit, &mut acts);
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, drafts, &mut acts),
+                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, shown.diagnostics, drafts, &mut acts),
                 Location::Analytics if analytics => {
                     egui::Frame::new().inner_margin(kit.space(SpaceRole::Sm) as i8).show(ui, |ui| crate::arrange::toolbar(ui, &kit, app, &mut acts));
                     let (rect, offset) = grid(ui, shown.grid_height, scroll_by);

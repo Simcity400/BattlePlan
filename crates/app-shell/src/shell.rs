@@ -140,6 +140,7 @@ pub enum Done {
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
     Flags(crate::flags::Done),
+    CacheSize { bytes: u64 },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { role: Role, hour: i32, result: Result<Vec<crate::header::Country>, String> },
     HeaderFlag { tag: String, result: Result<dashboard_base::flags::Image, String> },
@@ -244,6 +245,9 @@ pub struct Shell {
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
     pub(crate) flags: crate::flags::Art,
+    cache_bytes: Option<u64>,
+    measuring: bool,
+    pub(crate) copied: Option<String>,
     pub(crate) countries: BTreeMap<Role, (i32, Vec<crate::header::Country>)>,
     countries_asked: Option<(Role, i32)>,
     header_flags: BTreeMap<String, Result<egui::TextureHandle, String>>,
@@ -269,6 +273,14 @@ pub fn zoom(settings: &app_state::settings::Settings) -> f32 {
 
 pub fn map_zoom(settings: &app_state::settings::Settings) -> f32 {
     f32::from(settings.map.map_scale) / 100.0
+}
+
+fn folder_bytes(folder: &Path) -> u64 {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| match entry.metadata() {
+        Ok(meta) if meta.is_dir() => folder_bytes(&entry.path()),
+        Ok(meta) => meta.len(),
+        Err(_) => 0,
+    }).sum()
 }
 
 fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
@@ -372,6 +384,9 @@ impl Shell {
             rebakes: (0, 0),
             intents: Vec::new(),
             flags: crate::flags::Art::default(),
+            cache_bytes: None,
+            measuring: false,
+            copied: None,
             countries: BTreeMap::new(),
             countries_asked: None,
             header_flags: BTreeMap::new(),
@@ -728,6 +743,7 @@ impl Shell {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
         let header = self.header_shown();
+        let diagnostics = (self.app.location() == Location::Settings(app_state::app::Section::Diagnostics)).then(|| self.diagnostics());
         let arrangement = self.app.arrangement();
         let grid_height = arrangement.height;
         let semantics = self.semantics();
@@ -751,6 +767,7 @@ impl Shell {
             }),
             unavailable: &self.unavailable,
             header: header.as_ref(),
+            diagnostics: diagnostics.as_deref(),
         };
         let zoom = zoom(self.app.settings().value());
         let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
@@ -772,6 +789,11 @@ impl Shell {
             match act {
                 Act::App(event) => self.act(event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
+                Act::CopySnapshot => {
+                    let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(self)).unwrap_or_default();
+                    self.chrome.context().copy_text(text.clone());
+                    self.copied = Some(text);
+                }
                 Act::PickTheme => self.pool.run(|| Done::Chosen { job: crate::io::pick_file(crate::settings_page::IMPORT_THEME, "json").map(|from| app_state::files::Job::ImportTheme { from }) }, |why| panicked("file picker", why, Done::Chosen { job: None })),
                 Act::PickImage => self.pool.run(
                     || Done::Chosen { job: crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png").map(|from| app_state::files::Job::StoreImage { from, use_for: app_state::files::ImageUse::Backdrop }) },
@@ -823,6 +845,33 @@ impl Shell {
                 }, move |why| Done::Flags(crate::flags::Done::Loaded { token, handle: failed, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
             }
         }
+    }
+
+    fn diagnostics(&mut self) -> String {
+        if self.cache_bytes.is_none() && !self.measuring {
+            self.measuring = true;
+            let data = self.folders.data.clone();
+            self.pool.run(move || Done::CacheSize { bytes: folder_bytes(&data) }, |_| Done::CacheSize { bytes: 0 });
+        }
+        let settings = self.app.settings().value();
+        let recordings: Vec<serde_json::Value> = self.readers.iter().map(|(role, reader)| {
+            let bake = self.bakes.of(&reader.id).map(|(branch, state)| format!("branch {branch}: {state:?}"));
+            let branch = self.app.campaigns().slot(*role).and_then(|slot| match slot.state() {
+                Campaign::Open { branch, .. } => Some(*branch),
+                _ => None,
+            });
+            serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch, "bake": bake })
+        }).collect();
+        let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
+        let report = serde_json::json!({
+            "versions": { "battleplan": env!("CARGO_PKG_VERSION"), "timelineFormat": timeline::FORMAT_VERSION },
+            "folders": { "saved": settings.folders, "session": self.app.session() },
+            "recordings": recordings,
+            "progress": self.progress.as_ref().map(|(recording, branch, progress)| serde_json::json!({ "recording": recording.0, "branch": branch, "hoursBaked": progress.hours_baked, "hours": progress.hours })),
+            "cacheBytes": self.cache_bytes,
+            "failures": failures,
+        });
+        serde_json::to_string_pretty(&report).unwrap_or_default()
     }
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
@@ -1574,6 +1623,11 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::CacheSize { bytes } => {
+                self.measuring = false;
+                self.cache_bytes = Some(bytes);
+                self.redraw = true;
+            }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
             Done::Countries { role, hour, result } => {
                 self.countries_asked = None;

@@ -1409,3 +1409,20 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
     };
     assert!(find(&end, &label).is_some(), "the header shows the picked country by its recorded name: {label} {:#}", end["app"]["header_countries"]);
 }
+
+#[test]
+fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
+    use app_shell::settings_page::{COPY, DIAGNOSTICS};
+    let run = Run::new("diagnostics");
+    let recording = run.recording("campaign");
+    let steps = script([opened(&recording), vec![app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": COPY }), frames(2)]]);
+    let end = run.play(steps, &[]);
+    let shown = run.snapshot("shown.json");
+    let text = shown["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert!(report["cacheBytes"].as_u64().is_some(), "the cache size was measured: {report:#}");
+    assert_eq!(report["recordings"][0]["identity"], shown["app"]["campaigns"][0]["recording"]);
+    assert!(find(&shown, DIAGNOSTICS).is_some());
+    let copied: Value = serde_json::from_str(end["copied"].as_str().expect("Copy put text on the clipboard")).unwrap();
+    assert!(copied["app"].is_object() && copied["accessibility"].is_array(), "the same JSON as --snapshot");
+}
