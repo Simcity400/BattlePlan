@@ -813,6 +813,18 @@ fn shown_on(page: &Page, index: usize) -> Shown {
     Shown { body: hosted.body().clone(), chip: hosted.frame().time, hour, drawn: value.and_then(Drawn::decode), lookahead: page.lookahead(index), fraction: page.fraction(index) }
 }
 
+fn stepped_is_projected(run: &Run, widget: usize) -> Result<(), String> {
+    let index = run.index(widget);
+    let (content, hour) = run.page.hosted(index).shows().ok_or("a stepped picture with nothing drawn")?;
+    let slice = content.slice().ok_or("a stepped picture drawn from a table")?;
+    let model = run.page.panel_of::<TimeChart>(index).and_then(Panel::model).ok_or("a stepped picture with no model")?;
+    let fresh = chart(&run.views[widget].1, slice, hour)?;
+    if **model != *fresh {
+        return Err(format!("the chart stepped to hour {hour} is not its window projected at that hour ({} stepped, {} projected)", run.page.hosted(index).work().stepped, run.page.hosted(index).work().projected));
+    }
+    Ok(())
+}
+
 fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
     let source = run.source_of(widget);
     let (clock, hour, g) = (at.hour, run.at(source, at), at.generation);
@@ -830,7 +842,10 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             if s.chip != Some(TimeChip::Live { playing }) || s.hour != Some(hour) || s.drawn != Some(Drawn { generation: g, shows: hour, grade: 2 }) {
                 return Err(format!("a picture at hour {hour} labelled {:?} draws {:?} at hour {:?}", s.chip, s.drawn, s.hour));
             }
-            let ready = at.next.filter(|&n| run.told(source, n).is_some_and(|t| t.drawable_exact(widget, n)));
+            let ready = at.next.filter(|&n| widget != STREAM_WIDGET && run.told(source, n).is_some_and(|t| t.drawable_exact(widget, n)));
+            if widget == STREAM_WIDGET {
+                stepped_is_projected(run, widget)?;
+            }
             match (s.lookahead, ready) {
                 (Some(n), Some(r)) if n == r && (s.fraction - at.fraction).abs() < 1e-6 => {}
                 (None, None) if s.fraction == 0.0 => {}

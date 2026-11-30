@@ -2,7 +2,7 @@ use std::any::Any;
 use dataset::State;
 use dataset::rows::Population;
 use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
-use views::{Options, Program, Stepping, View};
+use views::{Gain, Options, Program, Stepping, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
@@ -26,9 +26,19 @@ pub trait Projection: 'static {
         let _ = (model, hour);
         Err(NOT_RESTAMPED.to_owned())
     }
+
+    fn steps(&self) -> bool {
+        false
+    }
+
+    fn step(&self, options: &Options, model: &mut Model<Self>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+        let _ = (options, model, gains, hour);
+        Err(NOT_STEPPED.to_owned())
+    }
 }
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
+const NOT_STEPPED: &str = "This family's model is projected again for each hour, not stepped";
 const NOT_A_TABLE: &str = "This view reads a table at each hour, and its source answered a window";
 const NOT_A_WINDOW: &str = "This view steps through a window, and its source answered a table";
 
@@ -55,6 +65,14 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<F::Model>, String> {
         let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
         (self.0.project)(options, slice, hour)
+    }
+
+    fn steps(&self) -> bool {
+        true
+    }
+
+    fn step(&self, options: &Options, model: &mut Valid<F::Model>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+        (self.0.step)(options, model, gains, hour)
     }
 }
 
@@ -141,7 +159,19 @@ pub trait Hosted {
 
     fn fraction(&self) -> f32;
 
+    fn work(&self) -> Work;
+
     fn panel(&self) -> &dyn Any;
+
+    #[cfg(test)]
+    fn shows(&self) -> Option<(Content, i32)>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    pub projected: u64,
+    pub stepped: u64,
+    pub cloned: u64,
 }
 
 struct Kept<M> {
@@ -161,7 +191,10 @@ pub(crate) struct Widget<P: Projection> {
     offered: bool,
     drawn: Option<(Content, i32, Option<Content>)>,
     spare: Option<Model<P>>,
+    spare_at: Option<(Content, i32)>,
+    retiring: Option<(Content, i32)>,
     restamped: bool,
+    work: Work,
     decision: Option<Decision>,
     presented: Option<u64>,
     cut: bool,
@@ -191,7 +224,25 @@ impl<P: Projection> Widget<P> {
     pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
-        Box::new(Widget { placement, source, projection, panel, kept: None, offered: false, drawn: None, spare: None, restamped: false, decision: None, presented: None, cut: false, lookahead: None, posed: 0.0 })
+        Box::new(Widget {
+            placement,
+            source,
+            projection,
+            panel,
+            kept: None,
+            offered: false,
+            drawn: None,
+            spare: None,
+            spare_at: None,
+            retiring: None,
+            restamped: false,
+            work: Work::default(),
+            decision: None,
+            presented: None,
+            cut: false,
+            lookahead: None,
+            posed: 0.0,
+        })
     }
 
     fn unbound(&self) -> Option<Body> {
@@ -207,7 +258,50 @@ impl<P: Projection> Widget<P> {
         self.panel.clear_model();
         self.drawn = None;
         self.spare = None;
+        self.spare_at = None;
         self.lookahead = None;
+    }
+
+    fn step_to(&mut self, state: &Content, hour: i32) -> Option<Result<(), String>> {
+        let target = state.slice()?;
+        let fits = |at: Option<&(Content, i32)>| at.is_some_and(|(c, h)| *h <= hour && c.slice().is_some_and(|s| target.follows(s)));
+        let (mut model, from) = match (self.spare.take(), self.spare_at.take()) {
+            (Some(spare), Some(at)) if fits(Some(&at)) => (spare, at.1),
+            _ => {
+                let drawn = self.drawn.as_ref().filter(|(c, h, _)| fits(Some(&(c.clone(), *h))))?.1;
+                let model = self.panel.model()?.clone();
+                self.work.cloned += 1;
+                (model, drawn)
+            }
+        };
+        let stepped = target.gains(from, |gains| self.projection.step(&self.placement.options, &mut model, gains, hour));
+        Some(stepped.map(|()| {
+            self.retiring = self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h));
+            self.restamped = true;
+            self.work.stepped += 1;
+            self.set_model(model, None);
+        }))
+    }
+
+    fn draw_stepped(&mut self, state: &Content, hour: i32) -> Result<bool, String> {
+        if self.drawn.as_ref().is_some_and(|(s, h, _)| s.same(state) && *h == hour) {
+            return Ok(false);
+        }
+        if let Some(Ok(())) = self.step_to(state, hour) {
+            self.drawn = Some((state.clone(), hour, None));
+            return Ok(false);
+        }
+        self.spare = None;
+        self.spare_at = None;
+        let fresh = self.kept.as_mut().filter(|k| k.content.same(state) && k.shows == hour).and_then(|k| k.model.take());
+        let main = match fresh {
+            Some(main) => main,
+            None => self.project(state, hour)?,
+        };
+        self.work.projected += 1;
+        self.set_model(main, None);
+        self.drawn = Some((state.clone(), hour, None));
+        Ok(true)
     }
 
     fn set_model(&mut self, model: Model<P>, next: Option<(Model<P>, i32)>) {
@@ -216,6 +310,9 @@ impl<P: Projection> Widget<P> {
     }
 
     fn draw(&mut self, state: &Content, hour: i32, next: Option<(&Content, i32)>) -> Result<bool, String> {
+        if self.projection.steps() {
+            return self.draw_stepped(state, hour);
+        }
         let next_state = next.map(|(n, _)| n);
         let restamp = match &self.drawn {
             Some((s, h, n)) if s.same(state) => {
@@ -249,6 +346,7 @@ impl<P: Projection> Widget<P> {
                     Some(main) => main,
                     None => self.project(state, hour)?,
                 };
+                self.work.projected += 1;
                 self.set_model(main, next_model);
                 true
             }
@@ -279,7 +377,7 @@ impl<P: Projection> Hosted for Widget<P> {
             return;
         }
         let restamp = self.projection.restamps() && self.kept.as_ref().is_some_and(|k| k.content.same(&reading.content));
-        let model = if restamp {
+        let model = if restamp || self.projection.steps() {
             None
         } else {
             match self.project(&reading.content, reading.shows) {
@@ -361,6 +459,7 @@ impl<P: Projection> Hosted for Widget<P> {
         let restamped = std::mem::take(&mut self.restamped);
         if restamped {
             self.spare = displaced;
+            self.spare_at = self.retiring.take();
         }
         let settle = if cut { fades.enter.max(fades.exit) } else { 0.0 };
         let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut, ..clock };
@@ -425,6 +524,15 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn fraction(&self) -> f32 {
         self.posed
+    }
+
+    fn work(&self) -> Work {
+        self.work
+    }
+
+    #[cfg(test)]
+    fn shows(&self) -> Option<(Content, i32)> {
+        self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h))
     }
 
     fn panel(&self) -> &dyn Any {
