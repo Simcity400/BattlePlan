@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Key, Node, NodeId, Point, Rect, RectStyle, Role, SlotId, Tween};
+use scene_marks::{ClipId, Key, Node, Point, Rect, RectStyle, Role, Tween};
 use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
@@ -9,6 +9,10 @@ use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
 use crate::model::{BarsModel, Form};
 
 const UNRANKED: &str = "Ranking incomplete";
+
+fn list_key() -> Key {
+    Key::of(("bars", "list"))
+}
 
 pub fn axis_key(i: usize) -> AxisKey {
     AxisKey(Key::of(("bars-axis", i)))
@@ -31,26 +35,28 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), rows_bottom), &RectStyle::fill(cx.ink(role)));
         });
     }
-    let mut node = Node::new(Key::of(("bars", "list")), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour);
+    let mut node = Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour);
     let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.unranked.iter().filter(|_| spec.ranks).map(|w| w.to_string())).collect();
     if !named.is_empty() {
         node = node.name(named.join(", "));
     }
-    let list = out.node(node);
+    out.node(node);
     let offset = l.rows_top - l.scroll;
     for p in &l.visible {
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
-        let mut bars = [SlotId::NONE, SlotId::NONE];
+        let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
             if p.axes & (1 << ai) != 0 {
-                bars[ai] = out.moving(Moving { key: p.ids.bar.child(ai), x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+                let key = p.ids.bar.child(ai);
+                out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+                bars[ai] = Some(key);
             }
         }
         out.b.set_slot(row_slot);
         if p.head > 0 {
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
-        out.group(p.ids.group, p.stamp, |out| row(l, p, list, clip, &bars, cx, out));
+        out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
@@ -170,7 +176,7 @@ fn head(p: &Placed, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     }
 }
 
-fn row(l: &BarsLayout, p: &Placed, list: NodeId, clip: ClipId, bars: &[SlotId], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let rk = p.key.as_str();
     let mut n = p.head as u32;
     for m in &p.marks[p.head..] {
@@ -187,16 +193,16 @@ fn row(l: &BarsLayout, p: &Placed, list: NodeId, clip: ClipId, bars: &[SlotId], 
     }
     let rect = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
     let role = if p.section { Role::Label } else { Role::ListItem };
-    let mut node = Node::new(Key::of(("bars", "node", rk)), role, rect).parent(list).name(p.spoken.name.clone());
+    let mut node = Node::new(Key::of(("bars", "node", rk)), role, rect).name(p.spoken.name.clone());
     if !p.section {
         node = node.value(p.spoken.printed.clone(), p.spoken.spoken.clone());
     }
-    out.node(node);
+    out.b.node_in(node, list_key());
+    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport);
 
-    for (ai, &slot) in bars.iter().enumerate().take(l.axes.len()) {
-        if p.axes & (1 << ai) == 0 {
-            continue;
-        }
+    for (ai, key) in bars.iter().enumerate().take(l.axes.len()) {
+        let Some(key) = *key else { continue };
+        let slot = out.b.select_slot(key);
         out.b.set_slot(slot);
         for m in &p.marks {
             match m {
@@ -213,7 +219,8 @@ fn row(l: &BarsLayout, p: &Placed, list: NodeId, clip: ClipId, bars: &[SlotId], 
                     }
                     out.b.rect(next_key("bar"), *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
                     if half.is_some() {
-                        out.b.set_clip(clip);
+                        let c = out.b.clip(rows);
+                        out.b.set_clip(c);
                     }
                 }
                 Mark::Outline { axis, rect, colour, width, radius } if *axis == ai => {
