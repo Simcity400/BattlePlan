@@ -38,6 +38,7 @@ pub enum Poke {
     Move(Point),
     Leave,
     Wheel(Point),
+    WheelAt(Point, Point),
     Click(Point),
 }
 
@@ -84,10 +85,78 @@ fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) {
         Poke::Wheel(delta) => {
             p.wheel(cx, Point::new(0.0, 0.0), *delta);
         }
+        Poke::WheelAt(at, delta) => {
+            p.wheel(cx, *at, *delta);
+        }
         Poke::Click(at) => {
             p.press(cx, *at, Button::Primary);
             p.release(cx, *at, Button::Primary);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scene_marks::{Point, Rect};
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+
+    use super::{MonoMeasure, Poke, poke};
+    use crate::body::{Body, Subject};
+    use crate::ctx::Ctx;
+    use crate::family::{Family, Input, Intent, Skeleton};
+    use crate::frame::FrameContent;
+    use crate::out::Out;
+    use crate::panel::Panel;
+    use crate::tooltip::Tooltip;
+
+    struct Echo;
+
+    impl Family for Echo {
+        type Model = ();
+        type State = Vec<String>;
+        type Layout = ();
+        type Target = u8;
+
+        const SKELETON: Skeleton = Skeleton::Rows;
+
+        fn layout(_: &(), _: Option<&()>, _: &Vec<String>, _: Rect, _: &Ctx<'_>) {}
+
+        fn marks(_: &(), _: &(), _: &Vec<String>, _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn reduce(_: &(), _: &(), state: &Vec<String>, input: &Input<u8>, _: &Ctx<'_>) -> (Vec<String>, Vec<Intent>) {
+            let mut s = state.clone();
+            s.push(match input {
+                Input::Press { at, .. } => format!("press {} {}", at.x, at.y),
+                Input::Release { at, .. } => format!("release {} {}", at.x, at.y),
+                Input::Wheel { at, delta } => format!("wheel {} {} by {}", at.x, at.y, delta.y),
+                other => format!("{other:?}"),
+            });
+            (s, Vec::new())
+        }
+
+        fn pointed(_: &(), _: &Vec<String>, _: &()) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_click_presses_and_releases_and_a_placed_wheel_turns_where_it_is() {
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let subject = Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+        let mut panel: Panel<Echo> = Panel::new(FrameContent::default(), subject, (200.0, 100.0));
+        panel.set_body(Body::Picture);
+        panel.set_model((), None);
+        panel.rebuild(&cx, scene_marks::Fades::NONE);
+        poke(&mut panel, &cx, &Poke::Click(Point::new(40.0, 50.0)), 0);
+        poke(&mut panel, &cx, &Poke::WheelAt(Point::new(60.0, 70.0), Point::new(0.0, -1.0)), 1);
+        assert_eq!(panel.state(), &vec!["press 40 50".to_owned(), "release 40 50".to_owned(), "wheel 60 70 by -1".to_owned()]);
     }
 }
 

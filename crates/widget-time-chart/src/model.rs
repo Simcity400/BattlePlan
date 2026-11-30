@@ -178,7 +178,7 @@ impl TimeChartModel {
     }
 
     pub fn step(&self, hour: i32) -> Result<ChartStep<'_>, BuildError> {
-        Ok(ChartStep { model: self, hour, series: self.series.step(hour).map_err(BuildError::Series)?, gaps: None, markers: None, error: None })
+        Ok(ChartStep { model: self, hour, series: self.series.step(hour).map_err(BuildError::Series)?, readings: Vec::new(), gaps: None, markers: None, error: None })
     }
 
     pub fn memory(&self) -> usize {
@@ -217,6 +217,7 @@ pub enum BuildError {
     BlankText,
     ReadingInGap { key: RowKey, hour: i32 },
     TwoReadingsAtOneHour { key: RowKey, hour: i32 },
+    MarkerOutsideStep { key: RowKey, hour: i32 },
     Series(SeriesError),
 }
 
@@ -227,6 +228,7 @@ impl fmt::Display for BuildError {
             BuildError::BlankText => f.write_str("a chart title, marker or reason is blank"),
             BuildError::ReadingInGap { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, inside a recording gap"),
             BuildError::TwoReadingsAtOneHour { key, hour } => write!(f, "series {key:?} has two readings at hour {hour}"),
+            BuildError::MarkerOutsideStep { key, hour } => write!(f, "marker {key:?} at hour {hour} is outside the hours this step covers"),
             BuildError::Series(e) => e.fmt(f),
         }
     }
@@ -264,6 +266,10 @@ impl Who {
 
 fn text_cell(text: &str) -> Result<Cell, BuildError> {
     Text::new(text).map(|t| Cell::Text(TextValue::Known(t))).map_err(|_| BuildError::BlankText)
+}
+
+fn gap_key(first: i32) -> RowKey {
+    RowKey::new(format!("gap:{first}"))
 }
 
 fn role_index(role: Role) -> i64 {
@@ -479,9 +485,9 @@ impl TimeChartBuilder {
         }
         let mut series = Series::new(self.origin, self.hour).map_err(BuildError::Series)?;
         let mut gaps = Log::new(gap_columns());
-        for (i, (first, last, reason)) in self.gaps.iter().enumerate() {
+        for (first, last, reason) in &self.gaps {
             let cells = vec![Cell::Int(i64::from(*first)), last.map_or(Cell::Empty, |l| Cell::Int(i64::from(l))), Cell::Text(TextValue::Known(Text::new(reason.as_str()).map_err(|_| BuildError::BlankText)?))];
-            gaps.append(RowKey::new(format!("gap:{i}")), cells).map_err(|_| BuildError::DuplicateKey(RowKey::new(format!("gap:{i}"))))?;
+            gaps.append(gap_key(*first), cells).map_err(|_| BuildError::DuplicateKey(gap_key(*first)))?;
         }
         let in_gap = |h: i32| self.gaps.iter().any(|(f, l, _)| h >= *f && l.is_none_or(|l| h <= l));
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
@@ -515,6 +521,7 @@ pub struct ChartStep<'a> {
     model: &'a TimeChartModel,
     hour: i32,
     series: widget_core::model::SeriesStep<'a>,
+    readings: Vec<(RowKey, i32)>,
     gaps: Option<Log>,
     markers: Option<Log>,
     error: Option<BuildError>,
@@ -527,8 +534,12 @@ impl ChartStep<'_> {
     }
 
     pub fn reading_at(&mut self, key: &str, hour: i32, value: &Value) -> &mut Self {
-        if let Err(e) = self.series.reading(&RowKey::from(key), hour, value) {
-            self.error.get_or_insert(BuildError::Series(e));
+        let key = RowKey::from(key);
+        match self.series.reading(&key, hour, value) {
+            Ok(_) => self.readings.push((key, hour)),
+            Err(e) => {
+                self.error.get_or_insert(BuildError::Series(e));
+            }
         }
         self
     }
@@ -545,7 +556,7 @@ impl ChartStep<'_> {
             }
         }
         let log = self.gaps.get_or_insert_with(|| self.model.gaps.clone());
-        let key = RowKey::new(format!("gap:{}", log.len()));
+        let key = gap_key(hour);
         let cells = vec![Cell::Int(i64::from(hour)), Cell::Empty, Cell::Text(TextValue::Known(Text::new(r.as_str()).expect("checked reason")))];
         if log.append(key.clone(), cells).is_err() {
             self.error.get_or_insert(BuildError::DuplicateKey(key));
@@ -563,16 +574,19 @@ impl ChartStep<'_> {
         self
     }
 
-    pub fn marker(&mut self, key: &str, title: &str) -> &mut Self {
-        self.marker_with(key, title, None, None)
+    pub fn marker(&mut self, key: &str, hour: i32, title: &str) -> &mut Self {
+        self.marker_with(key, hour, title, None, None)
     }
 
-    pub fn marker_with(&mut self, key: &str, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
+    pub fn marker_with(&mut self, key: &str, hour: i32, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
         let (Ok(t), Ok(d)) = (text_cell(title), detail.map_or(Ok(Cell::Empty), text_cell)) else {
             self.error.get_or_insert(BuildError::BlankText);
             return self;
         };
-        let hour = self.hour;
+        if hour <= self.model.hour() || hour > self.hour {
+            self.error.get_or_insert(BuildError::MarkerOutsideStep { key: RowKey::from(key), hour });
+            return self;
+        }
         let log = self.markers.get_or_insert_with(|| self.model.markers.clone());
         if log.append(RowKey::from(key), vec![Cell::Int(i64::from(hour)), t, d, art.map_or(Cell::Empty, Cell::Art), Cell::Empty]).is_err() {
             self.error.get_or_insert(BuildError::DuplicateKey(RowKey::from(key)));
@@ -583,6 +597,12 @@ impl ChartStep<'_> {
     pub fn finish(self) -> Result<TimeChartDelta, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
+        }
+        let gaps = self.gaps.as_ref().unwrap_or(&self.model.gaps);
+        let (first, last) = (gaps.column(col::FIRST).unwrap_or_default(), gaps.column(col::LAST).unwrap_or_default());
+        let spans: Vec<(i64, Option<i64>)> = gaps.rows().filter_map(|r| Some((r.cells[first].int()?, r.cells[last].int()))).collect();
+        if let Some((key, hour)) = self.readings.iter().find(|(_, h)| spans.iter().any(|&(a, z)| i64::from(*h) >= a && z.is_none_or(|z| i64::from(*h) <= z))) {
+            return Err(BuildError::ReadingInGap { key: key.clone(), hour: *hour });
         }
         Ok(TimeChartDelta {
             spec: None,
