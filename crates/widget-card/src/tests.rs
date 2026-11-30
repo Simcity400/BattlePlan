@@ -1238,3 +1238,40 @@ fn percentage_loss_prints_signed_change() {
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Hero(Arc::from("stab"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.value == TipValue::Exact("+25%".into())), "a rise is signed too: {:?}", tip.rows);
 }
+
+#[test]
+fn next_meter_schema_invalidates_tween() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let card = || {
+        let mut b = CardBuilder::new(HOUR, "Progress", Format::Integer);
+        b.meter("m", None, Who::named("Rail"), known(20), known(100));
+        b.build().unwrap().into_model()
+    };
+    let (now, next) = (card(), card());
+    let mut swapped = card();
+    let mut columns = swapped.meters.rows.columns().to_vec();
+    let (vi, mi) = (swapped.meters.rows.column(widget_meter::col::VALUE).unwrap(), swapped.meters.rows.column(widget_meter::col::MAX).unwrap());
+    let (vk, mk) = (columns[vi].key.clone(), columns[mi].key.clone());
+    columns[vi].key = mk;
+    columns[mi].key = vk;
+    let mut t = Table::new(columns);
+    for r in swapped.meters.rows.rows() {
+        t.push(r.key.clone(), r.cells.clone()).unwrap();
+    }
+    swapped.meters.rows = t;
+    let swapped = v(swapped);
+    let body = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let state = CardState::default();
+    let first = Card::layout(&now, Some(&next), &state, body, &cx);
+    let kept = Card::relayout(&now, Some(&swapped), &state, body, &cx, widget_core::Previous { model: &now, next: Some(&next), state: &state, body, layout: first });
+    let fresh = Card::layout(&now, Some(&swapped), &state, body, &cx);
+    let fill = |l: &CardLayout| {
+        placed(l, "m").marks.iter().find_map(|mk| match mk {
+            crate::Mark::Meter(row) => row.marks.iter().find_map(|m| if let widget_meter::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }),
+            _ => None,
+        })
+    };
+    assert!(fill(&fresh).is_some_and(|f| f.to.x1 > f.from.x1), "a fresh panel tweens toward the swapped next reading: {:?}", fill(&fresh));
+    assert_eq!(fill(&kept), fill(&fresh), "the kept row tweens as a fresh one does");
+}
