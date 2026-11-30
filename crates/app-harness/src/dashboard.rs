@@ -77,8 +77,7 @@ impl Demo {
             placements.push(Placement { view, options: options(view, given)?, rect });
             slots.push(Slot { rect, layer: Layer::Page });
         }
-        let mut page = Page::new(placements).map_err(|e| io::Error::other(e.to_string()))?;
-        page.set_extent(span);
+        let page = Page::new(placements, span).map_err(|e| io::Error::other(e.to_string()))?;
         let scale = Scale::new(scale).map_err(|_| io::Error::other("the scale must be positive"))?;
         let revision = crate::ctx_revision(mode, scale.factor());
         Ok(Self { page, store, span, tokens: Tokens::resolve(Theme::built_in(mode), scale), styles: FamilyStyles::at(scale), revision, slots, size, country })

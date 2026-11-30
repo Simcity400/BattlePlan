@@ -238,7 +238,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         Placement { view: race, options: race.options(Vec::new()).unwrap(), rect },
         Placement { view: mix, options: mix.options(Vec::new()).unwrap(), rect },
     ];
-    let mut page = Page::new(placements).unwrap();
+    let mut page = Page::new(placements, timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     assert_eq!(page.engine().sources(), 1);
     let mut store = Fake { frontier: 1_000, reads: 0 };
     let paused = clock(700.0, 0.0, false, 0);

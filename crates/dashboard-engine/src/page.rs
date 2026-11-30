@@ -154,8 +154,9 @@ fn now() -> u64 {
 }
 
 impl Page {
-    pub fn new(placements: Vec<Placement>) -> Result<Self, ViewError> {
+    pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
+        engine.set_extent(extent);
         let mut widgets = Vec::with_capacity(placements.len());
         for placement in placements {
             let source = placement.view.sources(&placement.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))?;
@@ -166,10 +167,6 @@ impl Page {
             widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, spare: None, restamped: false, decision: None });
         }
         Ok(Self { engine, widgets, seen_generation: None })
-    }
-
-    pub fn set_extent(&mut self, extent: timeline::Span) {
-        self.engine.set_extent(extent);
     }
 
     pub fn engine(&self) -> &Engine {
