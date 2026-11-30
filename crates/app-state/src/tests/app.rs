@@ -570,7 +570,7 @@ fn failed_layout_retry_writes_the_current_draft() {
     app.step(AppEvent::Pages(PagesEvent::Done));
     let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
-    assert_eq!(app.pages().kind(), "not-saved");
+    assert_eq!(app.snapshot().page.state, "not-saved");
     let again = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects();
     assert_eq!(writes(&again).len(), 1, "saving again after a failure writes again: {again:?}");
     assert_eq!(app.pages().kind(), "saving");
@@ -716,4 +716,22 @@ fn an_import_cannot_succeed_without_delivering_its_theme() {
     assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })), Outcome::refuse(crate::app::WAIT_FOR_IMPORT), "the editor waits for the import it would hide");
     assert!(app.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
     assert!(matches!(app.theme(), crate::settings::ThemeEditor::Editing { draft, .. } if draft.id == "b"), "the imported theme is delivered: {:?}", app.theme());
+}
+
+#[test]
+fn a_retried_layout_write_that_lands_closes_the_save_panel_and_a_new_name_writes_nothing_old() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
+    assert_eq!(app.snapshot().page.state, "not-saved");
+    let second = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(second)));
+    assert_eq!((app.snapshot().page.state, app.layouts().kind()), ("viewing", "saved"), "X is on disk, so the panel is closed");
+    assert_eq!(app.pages().document().shown().layout().name, "X");
+    assert_eq!(app.layouts().value(), app.pages().document());
+    assert!(writes(&app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))).effects()).is_empty(), "no old document is written over X");
 }

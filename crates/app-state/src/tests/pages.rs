@@ -108,8 +108,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         23 => PagesEvent::Remove(id),
         24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second", "Air", " "][pick as usize % 7].into()),
         25 | 26 => PagesEvent::Save(if pick % 2 == 0 { SaveAs::Update } else { SaveAs::New }),
-        28 | 29 => PagesEvent::Written,
-        30 | 31 => PagesEvent::NotWritten("The disk is full.".into()),
+        28..=31 => PagesEvent::Written,
         _ => PagesEvent::Change(
             id,
             match pick % 7 {
@@ -273,7 +272,7 @@ fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
 
 
 #[test]
-fn a_failed_layout_write_keeps_the_draft_on_screen_with_the_failure() {
+fn a_requested_layout_save_keeps_the_draft_on_screen_until_its_write_lands() {
     let mut pages = pages();
     let overview = pages.shown().clone();
     pages.step(PagesEvent::Edit);
@@ -281,12 +280,11 @@ fn a_failed_layout_write_keeps_the_draft_on_screen_with_the_failure() {
     let draft = pages.placements().to_vec();
     pages.step(PagesEvent::Done);
     pages.step(PagesEvent::Save(SaveAs::Update));
-    pages.step(PagesEvent::NotWritten("The disk is full.".into()));
-    assert_eq!(pages.kind(), "not-saved");
+    assert_eq!(pages.kind(), "saving");
     assert_eq!(pages.placements(), draft, "the draft stays on screen");
     assert!(pages.dirty(&overview), "the saved layout is unchanged until a write lands");
     assert_eq!(crate::pages::NOT_SAVED, "Couldn’t save this layout. Your changes are still here.");
-    assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]));
+    assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]), "asking again asks for the same document");
     pages.step(PagesEvent::Written);
     assert_eq!((pages.kind(), pages.dirty(&overview)), ("viewing", false));
     assert_eq!(pages.document().shown().layout().placements, draft);

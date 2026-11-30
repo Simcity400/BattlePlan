@@ -6,7 +6,7 @@ use playback_clock::Sample;
 use serde::{Deserialize, Serialize};
 
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
-use crate::document::{Document, Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
+use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent, Place};
@@ -511,7 +511,7 @@ impl App {
             AppEvent::SettingsWrite(event) => self.settings.step(event).map(AppEffect::Settings),
             AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Playback(event) => self.playback.step(event).map(|never| match never {}),
-            AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::NotWritten(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
@@ -856,16 +856,19 @@ impl App {
         }
     }
 
+    pub fn page_state(&self) -> &'static str {
+        match (self.pages.kind(), self.layouts.kind()) {
+            ("saving", "failed") => "not-saved",
+            (kind, _) => kind,
+        }
+    }
+
     fn follow_layout_save(&mut self, effects: &mut Vec<AppEffect>) {
-        match (self.pages.kind(), self.layouts.state()) {
-            ("saving", Save::Saved { .. }) => {
+        match (self.pages.kind(), self.layouts.kind()) {
+            ("saving", "saved") => {
                 self.pages.step(PagesEvent::Written);
             }
-            ("saving", Save::Failed { why, .. }) => {
-                let why = why.clone();
-                self.pages.step(PagesEvent::NotWritten(why));
-            }
-            ("saving" | "not-saved", _) => {}
+            ("saving", _) => {}
             _ if self.layouts.value() != self.pages.document() => {
                 let current = self.pages.document().clone();
                 effects.extend(self.layouts.step(SaveEvent::Change(current)).effects().into_iter().map(AppEffect::Layouts));

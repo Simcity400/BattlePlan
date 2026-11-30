@@ -11,7 +11,6 @@ pub enum Panel {
     Picker { query: String, chosen: Option<ViewRef> },
     Naming { name: String },
     Saving { name: String, document: Box<PagesDocument> },
-    NotSaved { name: String, why: String },
     ConfirmDiscard,
     ConfirmReset,
 }
@@ -73,8 +72,6 @@ pub enum PagesEvent {
     AddBelow { source: PlacementId, view: ViewRef },
     #[serde(skip)]
     Written,
-    #[serde(skip)]
-    NotWritten(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +108,6 @@ impl Kind for PagesEvent {
             PagesEvent::Change(..) => "change",
             PagesEvent::AddBelow { .. } => "add-below",
             PagesEvent::Written => "written",
-            PagesEvent::NotWritten(_) => "not-written",
         }
     }
 }
@@ -413,7 +409,7 @@ impl Pages {
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
         let (draft, name) = match self.edits.get(&page).cloned() {
-            Some(Edit::Editing { draft, panel: Panel::Naming { name } | Panel::NotSaved { name, .. } }) => (draft, name),
+            Some(Edit::Editing { draft, panel: Panel::Naming { name } | Panel::Saving { name, .. } }) => (draft, name),
             _ => return Outcome::Ignored(Ignored::NotNow),
         };
         let name = name.trim().to_owned();
@@ -520,7 +516,7 @@ impl Machine for Pages {
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } })
             }
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } | Panel::NotSaved { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
+            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } | Panel::Saving { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
@@ -568,13 +564,12 @@ impl Machine for Pages {
                 }
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name: next } })
             }
-            (Edit::Editing { panel: Panel::Naming { .. } | Panel::NotSaved { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
-            (Edit::Editing { draft, panel: Panel::NotSaved { .. } }, PagesEvent::Name(name)) => self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } }),
+            (Edit::Editing { panel: Panel::Naming { .. } | Panel::Saving { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
+            (Edit::Editing { draft, panel: Panel::Saving { .. } }, PagesEvent::Name(name)) => self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } }),
             (Edit::Editing { panel: Panel::Saving { document, .. }, .. }, PagesEvent::Written) => {
                 self.doc = *document;
                 self.set_edit(Edit::Viewing)
             }
-            (Edit::Editing { draft, panel: Panel::Saving { name, .. } }, PagesEvent::NotWritten(why)) => self.set_edit(Edit::Editing { draft, panel: Panel::NotSaved { name, why } }),
             _ => Outcome::Ignored(Ignored::NotNow),
         }
     }
@@ -591,7 +586,6 @@ impl Machine for Pages {
             Edit::Editing { panel: Panel::Picker { .. }, .. } => "picking",
             Edit::Editing { panel: Panel::Naming { .. }, .. } => "naming",
             Edit::Editing { panel: Panel::Saving { .. }, .. } => "saving",
-            Edit::Editing { panel: Panel::NotSaved { .. }, .. } => "not-saved",
             Edit::Editing { panel: Panel::ConfirmDiscard, .. } => "confirming-discard",
             Edit::Editing { panel: Panel::ConfirmReset, .. } => "confirming-reset",
         }
@@ -644,13 +638,11 @@ const PAGES_TABLE: &[Transition] = table! {
     "naming", "discard" => "confirming-discard";
     "naming", "name" => "naming";
     "naming", "save" => "saving" ["save"];
-    "not-saved", "save" => "saving" ["save"];
-    "not-saved", "name" => "naming";
-    "not-saved", "back" => "editing";
-    "not-saved", "discard" => "confirming-discard";
+    "saving", "save" => "saving" ["save"];
+    "saving", "name" => "naming";
+    "saving", "discard" => "confirming-discard";
     "saving", "back" => "editing";
     "saving", "written" => "viewing";
-    "saving", "not-written" => "not-saved";
     "picking", "add" => "picking";
     "picking", "back" => "editing";
     "picking", "pick" => "picking";
