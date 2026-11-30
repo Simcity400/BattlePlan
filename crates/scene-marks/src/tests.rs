@@ -2463,3 +2463,27 @@ fn a_dropped_join_gives_back_the_selection_it_opened_with() {
     assert_eq!(scene.semantics().iter().map(|n| (n.key, n.parent.map(|p| p.0))).collect::<Vec<_>>(), [(Key::of("root"), None), (Key::of("leaf"), Some(0))]);
     assert_eq!(&*scene.faults(), [fault(FaultKind::JoinOffSlot, Key::of("h"), Some(Key::of("j")))]);
 }
+
+#[test]
+fn a_dropped_group_retires_an_exit_already_in_flight() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for step in 0..3 {
+        if !b.group(Key::of("g"), Stamp::fresh()) {
+            let (slot, mark, copies) = if step == 0 { ("s", "m", 1) } else { ("t", "n", step) };
+            let s = b.slot(Key::of(slot), Transform::translate(0.0, 10.0));
+            b.set_slot(s);
+            for _ in 0..copies {
+                rect_in(&mut b, mark, 0x111111 * (step as u32 + 1));
+            }
+            b.end_group();
+        }
+        scene.reconcile_from(&mut b, fades);
+        if step == 1 {
+            assert_eq!(scene.draw_list().len(), 2, "M fades while N is drawn");
+        }
+    }
+    assert!(scene.draw_list().is_empty(), "{:?}", scene.draw_list());
+    assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateMark, Key::of("n"), Some(Key::of("g")))]);
+}
