@@ -100,6 +100,18 @@ impl BuiltProgram {
 }
 
 impl Widget {
+    fn new(placement: Placement, source: SourceId) -> Self {
+        let built = BuiltProgram::of(placement.view, &placement.options);
+        let size = (placement.rect.width(), placement.rect.height());
+        let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
+        Widget { placement, source, built, panel, kept: None, offered: false, drawn: None, spare: None, restamped: false, decision: None, presented: None, cut: false, lookahead: None, posed: 0.0 }
+    }
+
+    fn place(&mut self, rect: Rect) {
+        self.placement.rect = rect;
+        self.panel.resize((rect.width(), rect.height()));
+    }
+
     fn unbound(&self) -> Option<Body> {
         let choose = self.placement.view.unbound(&self.placement.options)?;
         Some(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } })
@@ -248,16 +260,35 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut widgets = Vec::with_capacity(placements.len());
-        for placement in placements {
-            let source = placement.view.sources(&placement.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))?;
-            let source = engine.source(source);
-            let built = BuiltProgram::of(placement.view, &placement.options);
-            let size = (placement.rect.width(), placement.rect.height());
-            let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
-            widgets.push(Widget { placement, source, built, panel, kept: None, offered: false, drawn: None, spare: None, restamped: false, decision: None, presented: None, cut: false, lookahead: None, posed: 0.0 });
+        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new() };
+        page.arrange(placements)?;
+        Ok(page)
+    }
+
+    pub fn arrange(&mut self, placements: Vec<Placement>) -> Result<(), ViewError> {
+        let instances = placements.iter().map(|p| p.view.sources(&p.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))).collect::<Result<Vec<_>, _>>()?;
+        let mut old: Vec<Option<Widget>> = std::mem::take(&mut self.widgets).into_iter().map(Some).collect();
+        for (placement, instance) in placements.into_iter().zip(instances) {
+            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| std::ptr::eq(w.placement.view, placement.view) && w.placement.options == placement.options));
+            let widget = match same.and_then(Option::take) {
+                Some(mut widget) => {
+                    widget.place(placement.rect);
+                    widget
+                }
+                None => Widget::new(placement, self.engine.source(instance)),
+            };
+            self.widgets.push(widget);
         }
-        Ok(Self { engine, widgets, due: Vec::new() })
+        for source in 0..self.engine.sources() {
+            if self.engine.is_live(source) && !self.widgets.iter().any(|w| w.source == source) {
+                self.engine.release(source);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn place(&mut self, widget: usize, rect: Rect) {
+        self.widgets[widget].place(rect);
     }
 
     pub fn engine(&self) -> &Engine {
@@ -310,7 +341,7 @@ impl Page {
     }
 
     pub fn sources(&self) -> impl Iterator<Item = (SourceId, &dataset::Instance)> + '_ {
-        (0..self.engine.sources()).map(|source| (source, self.engine.instance(source)))
+        (0..self.engine.sources()).filter(|&source| self.engine.is_live(source)).map(|source| (source, self.engine.instance(source)))
     }
 
     pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
@@ -319,8 +350,10 @@ impl Page {
 
     pub fn progress(&mut self, store: &mut dyn Read) {
         for source in 0..self.engine.sources() {
-            let progress = store.progress(self.engine.instance(source));
-            self.set_progress(source, progress);
+            if self.engine.is_live(source) {
+                let progress = store.progress(self.engine.instance(source));
+                self.set_progress(source, progress);
+            }
         }
     }
 

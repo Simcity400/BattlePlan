@@ -27,6 +27,7 @@ const SPEEDS: [f64; 7] = [0.0, 15.0, 30.0, 60.0, 240.0, 720.0, 1_440.0];
 const FAILURE: &str = "the store could not read this hour";
 const WIDGETS: usize = 2;
 const DT: f32 = 1.0 / 60.0;
+const RECT: Rect = Rect::new(0.0, 0.0, 480.0, 300.0);
 
 fn refused(hour: i32) -> bool {
     hour.rem_euclid(37) == 0
@@ -157,6 +158,7 @@ enum Op {
     Fail { pick: usize },
     DeliverAll,
     Retry,
+    Place { pick: usize },
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -169,6 +171,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => any::<usize>().prop_map(|pick| Op::Fail { pick }),
         1 => Just(Op::DeliverAll),
         1 => Just(Op::Retry),
+        1 => any::<usize>().prop_map(|pick| Op::Place { pick }),
     ]
 }
 
@@ -271,7 +274,7 @@ impl Run {
         let race = views::find("factories", "race").unwrap();
         let country = views::find("factories", "country").unwrap();
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap())];
-        let placements = views.iter().map(|(view, options)| Placement { view, options: options.clone(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }).collect();
+        let placements = views.iter().map(|(view, options)| Placement { view, options: options.clone(), rect: RECT }).collect();
         let page = Page::new(placements, Span::new(FIRST, LAST).unwrap()).unwrap();
         let clock = Clock { position: f64::from(case.start), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
         let world = World { now: Frontiers { fine: case.fine, coarse: case.coarse.max(case.fine) }, states: HashMap::new() };
@@ -739,6 +742,12 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.check()?;
             }
             Op::Retry => run.retry()?,
+            Op::Place { pick } => {
+                let widget = pick % WIDGETS;
+                let rect = if run.page.rect(widget) == RECT { Rect::new(12.0, 40.0, 732.0, 300.0) } else { RECT };
+                run.page.place(widget, rect);
+                run.check()?;
+            }
         }
     }
     invariant_6_ahead_of_the_clock(&mut run, case)?;

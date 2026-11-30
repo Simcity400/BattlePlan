@@ -154,6 +154,7 @@ pub(crate) struct Source {
     pub(crate) verdict: Option<Final>,
     ahead: Vec<Reading>,
     late: u64,
+    live: bool,
 }
 
 impl Source {
@@ -248,10 +249,26 @@ impl Engine {
 
     pub fn source(&mut self, instance: Instance) -> SourceId {
         if let Some(at) = self.sources.iter().position(|s| s.instance == instance) {
+            self.sources[at].live = true;
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: 0 });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: 0, live: true });
         self.sources.len() - 1
+    }
+
+    pub fn release(&mut self, source: SourceId) {
+        let source = &mut self.sources[source];
+        source.live = false;
+        source.asked.clear();
+        source.answers.clear();
+        source.ahead.clear();
+        source.picture = None;
+        source.verdict = None;
+        source.late = 0;
+    }
+
+    pub fn is_live(&self, source: SourceId) -> bool {
+        self.sources[source].live
     }
 
     pub fn instance(&self, source: SourceId) -> &Instance {
@@ -320,7 +337,7 @@ impl Engine {
         let kept = cadence.slot.min(last);
         let shown = self.shown;
         let mut out = Frame::default();
-        for (id, source) in self.sources.iter_mut().enumerate() {
+        for (id, source) in self.sources.iter_mut().enumerate().filter(|(_, s)| s.live) {
             let at = source.at(cadence.slot, cadence.hour);
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
             source.answers.retain(|a| a.hour >= kept);
