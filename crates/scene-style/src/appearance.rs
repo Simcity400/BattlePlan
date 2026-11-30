@@ -16,12 +16,19 @@ pub enum ChartMotion {
     Cinematic,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CountryColours {
+    Raw,
+    Fixed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Appearance {
     pub glass: f32,
     pub chrome_glass: f32,
     pub radius: f32,
     pub chart_motion: ChartMotion,
+    pub country_colours: CountryColours,
 }
 
 impl Appearance {
@@ -30,6 +37,7 @@ impl Appearance {
         chrome_glass: CHROME_GLASS_SETTING.reference,
         radius: RADIUS_SETTING.reference,
         chart_motion: ChartMotion::Smooth,
+        country_colours: CountryColours::Raw,
     };
     pub const GLASS: RangeInclusive<f32> = RangeInclusive::new(GLASS_SETTING.min, GLASS_SETTING.max);
     pub const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
@@ -44,6 +52,7 @@ impl Appearance {
             chrome_glass: within(self.chrome_glass, CHROME_GLASS_SETTING.reference, Self::CHROME_GLASS),
             radius: within(self.radius, RADIUS_SETTING.reference, Self::RADIUS),
             chart_motion: self.chart_motion,
+            country_colours: self.country_colours,
         }
     }
 

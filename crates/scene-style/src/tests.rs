@@ -992,7 +992,7 @@ fn the_reference_appearance_resolves_today_s_tokens_field_for_field() {
     for theme in appearance_themes() {
         let same = theme.with_appearance(&Appearance::REFERENCE);
         assert_eq!(same, theme, "{:?}", theme.inputs());
-        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0, chart_motion: ChartMotion::Cinematic }).with_appearance(&Appearance::default());
+        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0, chart_motion: ChartMotion::Cinematic, country_colours: CountryColours::Fixed }).with_appearance(&Appearance::default());
         assert_eq!(glazed_and_back, theme, "{:?}", theme.inputs());
         for scale in scales() {
             assert_eq!(Tokens::resolve(&same, scale), Tokens::resolve(&theme, scale), "{:?} at {scale:?}", theme.inputs());
@@ -1106,4 +1106,31 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
     let spring = |t: &Tokens| t.motion.axis.spring().unwrap().omega;
     assert!(spring(&snappy) > spring(&smooth) && spring(&smooth) > spring(&cinematic), "the axis spring settles in its scaled time");
     assert_eq!(Tokens { motion: smooth.motion, followers: smooth.followers, appearance: smooth.appearance, ..cinematic }, smooth, "chart motion changes nothing else");
+}
+
+#[test]
+fn a_fixed_country_colour_always_passes_the_mark_gate_and_a_raw_one_is_the_recording() {
+    const STEPS: [u8; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
+    let recorded: Vec<Srgb8> = STEPS.into_iter().flat_map(|r| STEPS.into_iter().flat_map(move |g| STEPS.into_iter().map(move |b| Srgb8::new(r, g, b)))).collect();
+    let mut moved = 0;
+    for base in appearance_themes() {
+        for glass in [Appearance::REFERENCE.glass, 100.0] {
+            let appearance = Appearance { glass, ..Appearance::REFERENCE };
+            let raw = Tokens::resolve(&base.with_appearance(&Appearance { country_colours: CountryColours::Raw, ..appearance }), Scale::ONE);
+            let theme = base.with_appearance(&Appearance { country_colours: CountryColours::Fixed, ..appearance });
+            let fixed = Tokens::resolve(&theme, Scale::ONE);
+            for &c in &recorded {
+                assert_eq!(raw.country_colour(c), Colour::opaque(c), "raw is the recorded colour untouched");
+                let drawn = fixed.country_colour(c);
+                assert_eq!(drawn.alpha, 1.0);
+                assert!(theme.mark_contrast(drawn).is_ok(), "{c:?} drawn as {:?} on {:?} at glass {glass}", drawn.srgb, theme.inputs());
+                if theme.mark_contrast(Colour::opaque(c)).is_ok() {
+                    assert_eq!(drawn, Colour::opaque(c), "a colour that already passes is drawn as recorded");
+                } else {
+                    moved += 1;
+                }
+            }
+        }
+    }
+    assert!(moved > 0, "some recorded colours are adjusted");
 }
