@@ -1,4 +1,7 @@
+mod files;
 pub mod meter;
+
+pub use files::refuse_overwriting;
 
 use std::{
     ffi::OsString,
