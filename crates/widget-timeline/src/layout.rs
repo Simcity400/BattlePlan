@@ -6,7 +6,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::{Ctx, baseline, mix, shifted};
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_height, missing_stub};
-use widget_core::stamp::{logged_unchanged, row_stamp};
+use widget_core::stamp::{logged_unchanged, row_stamp, unchanged};
 use widget_core::{Drawn, ListState, Look, Previous, Rows, Shown, TextValue};
 
 use crate::axis::{Tick, ticks};
@@ -88,6 +88,7 @@ pub struct Placed {
     pub top: f32,
     pub height: f32,
     pub kind: Kind,
+    pub depth: u32,
     pub flags: (bool, bool, bool, Option<bool>),
     pub head: Vec<Mark>,
     pub head_stamp: Stamp,
@@ -118,8 +119,10 @@ pub struct Index {
     pub by_lane: HashMap<RowKey, Vec<RowKey>>,
     pub count: usize,
     pub dropped: u64,
-    pub first: Option<RowKey>,
-    pub last: Option<RowKey>,
+}
+
+fn same_key(a: &RowKey, b: &RowKey) -> bool {
+    Arc::ptr_eq(&a.0, &b.0) || a == b
 }
 
 impl Index {
@@ -136,16 +139,11 @@ impl Index {
             }
         }
         self.count = m.runs.len();
-        self.first = m.runs.row_at(0).map(|r| r.key.clone());
-        self.last = m.runs.row_at(self.count.wrapping_sub(1)).map(|r| r.key.clone());
     }
 
-    fn follow(mut self, m: &TimelineModel) -> Index {
-        let runs = &m.runs;
-        let same = runs.dropped() == self.dropped
-            && runs.len() >= self.count
-            && runs.row_at(0).map(|r| &r.key) == self.first.as_ref()
-            && (self.count == 0 || runs.row_at(self.count - 1).map(|r| &r.key) == self.last.as_ref());
+    fn follow(mut self, before: &TimelineModel, m: &TimelineModel) -> Index {
+        let (was, now) = (&before.runs, &m.runs);
+        let same = self.count == was.len() && self.dropped == was.dropped() && now.dropped() == was.dropped() && now.len() >= was.len() && was.rows().zip(now.rows()).all(|(a, b)| same_key(&a.key, &b.key));
         if !same {
             return Index::build(m);
         }
@@ -223,6 +221,31 @@ impl TimelineLayout {
 
     pub fn hour_at(&self, x: f32) -> i32 {
         hour_at(self.window, self.geo.plot, x)
+    }
+
+    pub fn to_panel(&self, p: &Placed, r: Rect, data: bool) -> Rect {
+        let y = self.geo.rows_top + p.top - self.scroll;
+        if !data {
+            return Rect::new(r.x0, r.y0 + y, r.x1, r.y1 + y);
+        }
+        let per = crate::window::hours_px(self.window, self.geo.plot);
+        let origin = i64::from(self.window.start) - i64::from(self.first);
+        let x = |d: f32| self.geo.plot.0 + ((f64::from(d) - origin as f64) * per) as f32;
+        Rect::new(x(r.x0), r.y0 + y, x(r.x1), r.y1 + y)
+    }
+
+    pub fn hit_rects(&self) -> Vec<(TimelineTarget, Rect)> {
+        let mut out = Vec::new();
+        for p in &self.placed {
+            for (marks, data) in [(&p.head, false), (&p.runs, true), (&p.live, true)] {
+                for m in marks {
+                    if let Mark::Hit { target, rect } = m {
+                        out.push((target.clone(), self.to_panel(p, *rect, data)));
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn drawn(&self) -> Vec<Drawn> {
@@ -375,16 +398,16 @@ pub fn relayout(model: &TimelineModel, next: Option<&TimelineModel>, state: &Tim
 
 struct Prior<'a> {
     model: &'a TimelineModel,
-    next: Option<&'a TimelineModel>,
     layout: TimelineLayout,
 }
 
 fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
+    let next = next.filter(|n| facts::tweens(model, n));
     let geo = geometry(model, body, cx);
-    let prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, next: p.next, layout: p.layout });
+    let prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
     let (index, mut prior) = match prior {
         Some(mut p) => {
-            let ix = std::mem::take(&mut p.layout.index).follow(model);
+            let ix = std::mem::take(&mut p.layout.index).follow(p.model, model);
             (ix, Some(p))
         }
         None => (Index::build(model), None),
@@ -465,7 +488,7 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
     let head_kept = before.as_ref().and_then(|b| {
         let p = prior?;
         let j = p.model.lanes.position(&key)?;
-        let context = b.flags == fl && b.height == line.height && b.index == line.index;
+        let context = b.flags == fl && b.height == line.height && b.index == line.index && b.depth == line.depth && (b.top > 0.0) == (line.top > 0.0);
         (row_stamp((t, line.index), Some(((&p.model.lanes, j), b.head_stamp)), None, context) == b.head_stamp).then(|| (b.head.clone(), b.head_stamp, b.unshown.clone(), b.spoken.clone()))
     });
     let (head, head_stamp, unshown, spoken) = match head_kept {
@@ -483,6 +506,7 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         top: line.top,
         height: line.height,
         kind: lane.kind,
+        depth: line.depth,
         flags: fl,
         head,
         head_stamp,
@@ -499,7 +523,8 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         cache: Vec::new(),
     };
     if lane.kind != Kind::Heading {
-        place_runs(c, line, &lane, prior, before, &mut p);
+        let lane_same = prior.and_then(|pr| pr.model.lanes.position(&key).map(|j| unchanged(Some((t, line.index)), Some((&pr.model.lanes, j)), None))).unwrap_or(false);
+        place_runs(c, line, &lane, prior.filter(|_| lane_same), before, &mut p);
     }
     p
 }
@@ -788,7 +813,7 @@ fn faded(c: Color, by: f32) -> Color {
     Color::rgba(c.r(), c.g(), c.b(), (f32::from(c.a()) * by).round() as u8)
 }
 
-#[allow(clippy::too_many_arguments, reason = "one item is placed from the lane's geometry, its scale and its cached labels together")]
+#[expect(clippy::too_many_arguments, reason = "one item is placed from the lane's geometry, its scale and its cached labels together")]
 fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'_>, it: &Item<'_>, fits: bool, caches: &[RunCache], out: &mut Vec<Mark>) {
     let cx = c.cx;
     let st = &cx.styles.timeline;
@@ -878,7 +903,7 @@ fn m_end(c: &Context<'_, '_>) -> i32 {
 fn next_end(c: &Context<'_, '_>, f: &RunFacts<'_>) -> i32 {
     let Some(n) = c.next else { return m_end(c) };
     match n.runs.row(f.key).and_then(|r| facts::run(n, r)) {
-        Some(g) if g.start == f.start => g.end.map_or(n.hour.saturating_add(1), |e| e.saturating_add(1)),
+        Some(g) if facts::same_run(f, &g) => g.end.map_or(n.hour.saturating_add(1), |e| e.saturating_add(1)),
         _ => m_end(c),
     }
 }
@@ -893,7 +918,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
         if it.shape != Shape::Bar {
             continue;
         }
-        let continues = c.next.is_none_or(|n| it.facts.first().and_then(|f| n.runs.row(f.key)).and_then(|r| facts::run(n, r)).is_some_and(|g| g.end.is_none() || g.end == Some(n.hour)));
+        let continues = c.next.is_none_or(|n| it.facts.first().is_some_and(|f| n.runs.row(f.key).and_then(|r| facts::run(n, r)).is_some_and(|g| facts::same_run(f, &g) && (g.end.is_none() || g.end == Some(n.hour)))));
         if !continues {
             continue;
         }
