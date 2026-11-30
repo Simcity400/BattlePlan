@@ -73,7 +73,7 @@ proptest! {
         let mut writer = Writer::create(&path, &key("keyed"), span, Keyed::default(), &states[0]).expect("create");
         bake_fine(&mut writer, &states, span.last(), &mut Rng(seed ^ 1), commits);
         writer.close().expect("close");
-        let mut cursor = Cursor::open(&path, &key("keyed"), Keyed::default()).expect("open");
+        let mut cursor = Cursor::open(&path, &key("keyed"), span, Keyed::default()).expect("open");
         check_every_hour(&mut cursor, &states)?;
         check_steps(&mut cursor, &states, seed ^ 2)?;
     }
@@ -94,7 +94,7 @@ proptest! {
         let mut writer = Writer::create(&path, &key("opaque"), span, Opaque::default(), &states[0]).expect("create");
         bake_fine(&mut writer, &states, span.last(), &mut Rng(seed), 50);
         writer.close().expect("close");
-        let mut cursor = Cursor::open(&path, &key("opaque"), Opaque::default()).expect("open");
+        let mut cursor = Cursor::open(&path, &key("opaque"), span, Opaque::default()).expect("open");
         check_every_hour(&mut cursor, &states)?;
         check_steps(&mut cursor, &states, seed ^ 3)?;
     }
@@ -120,7 +120,7 @@ proptest! {
         let fine_until = span.first() + ((hours as i32 - 1) * fine_share as i32) / 100;
         bake_fine(&mut writer, &states, fine_until, &mut rng, 100);
         writer.commit().expect("commit");
-        let mut cursor = Cursor::open(&path, &key("coarse"), Keyed::default()).expect("open");
+        let mut cursor = Cursor::open(&path, &key("coarse"), span, Keyed::default()).expect("open");
         let frontier = cursor.frontier();
         prop_assert_eq!(frontier.fine_through, fine_until);
         let known_max = frontier.coarse_through.map_or(frontier.fine_through, |coarse| coarse.max(frontier.fine_through));
@@ -156,7 +156,7 @@ fn fast_large_source_uses_sub_bases_keyframes_and_shares_coarse_bytes() {
     assert!(stats.sub_bases > 0, "{stats:?}");
     assert!(stats.keyframes >= 2, "{stats:?}");
     assert!(stats.shared_payloads > 0, "{stats:?}");
-    let mut cursor = Cursor::open(&path, &key("rules"), Keyed::default()).expect("open");
+    let mut cursor = Cursor::open(&path, &key("rules"), span, Keyed::default()).expect("open");
     for hour in span.first()..=span.last() {
         cursor.seek(hour).expect("seek");
         assert_eq!(cursor.state(), Some(&states[(hour - span.first()) as usize]), "hour {hour}");
@@ -192,7 +192,7 @@ fn outside_hours_and_backward_steps_are_refused() {
     bake_fine(&mut writer, &states, span.last(), &mut Rng(1), 0);
     assert!(matches!(writer.append_hour(span.last() + 1, None), Err(timeline::Error::Complete)));
     writer.close().expect("close");
-    let mut cursor = Cursor::open(&path, &key("outside"), Keyed::default()).expect("open");
+    let mut cursor = Cursor::open(&path, &key("outside"), span, Keyed::default()).expect("open");
     assert!(matches!(cursor.seek(EPOCH + 4), Err(timeline::Error::Outside { .. })));
     assert!(matches!(cursor.seek(EPOCH + 101), Err(timeline::Error::Outside { .. })));
     cursor.seek(EPOCH + 50).expect("seek");
