@@ -524,7 +524,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
     let page = PageId(["overview", "land"][pick as usize % 2].into());
     let dirty = app.pages().dirty(app.pages().shown());
     let zoomed = AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::Zoom(150)));
-    match choice % 31 {
+    match choice % 49 {
         0..=3 => match (app.pages().kind(), pick % 5) {
             (_, 0) => AppEvent::Pages(PagesEvent::Show(page)),
             ("viewing", _) => AppEvent::Pages(PagesEvent::Edit),
@@ -585,7 +585,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
                 _ => AppEvent::SettingsWrite(SaveEvent::NotWritten(failed(Request::Settings), "full".into())),
             }
         }
-        25..=30 => {
+        37..=48 => {
             let (zoom, map) = app.pages().placements().first().map_or((100, false), |p| (p.zoom, p.view.kind == "map"));
             match (app.frames().kind(), app.pages().kind()) {
                 ("undoable", "viewing") => [AppEvent::Pages(PagesEvent::ResetPages), AppEvent::Frames(crate::frame::FramesEvent::Undo)][pick as usize % 2].clone(),
@@ -595,7 +595,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
                 _ => AppEvent::Pages([PagesEvent::Back, PagesEvent::Discard, PagesEvent::Confirm][pick as usize % 3].clone()),
             }
         }
-        21 | 22 => match (app.files().kind(), pick % 3) {
+        21..=28 => match (app.files().kind(), pick % 3) {
             ("idle", _) => AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop })),
             ("busy", 0) => {
                 let mut next = app.settings().value().clone();
@@ -606,18 +606,19 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
             ("busy", _) => AppEvent::Files(FilesEvent::Stored { token: token_for(app, |r| *r == Request::Files, pick | 1), image: "sky".into() }),
             _ => AppEvent::Files([FilesEvent::Retry, FilesEvent::Dismiss][pick as usize % 2].clone()),
         },
-        23 | 24 => match app.campaigns().shown() {
+        29..=36 => match app.campaigns().shown() {
             None => match awaited(app).into_iter().find(|(request, _)| matches!(request, Request::Campaign { .. })) {
                 Some((Request::Campaign { role }, token)) => AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: super::session::recording(&std::path::PathBuf::from("campaign-0.battleplan"), 2) }),
                 _ => AppEvent::Load("campaign-0.battleplan".into()),
             },
             Some((recording, _)) => {
                 let camera = app.map(MapSurface::Page).map(|map| map.camera().clone()).unwrap_or_default();
-                match pick % 4 {
-                    0 => AppEvent::Note(NoteEdit::Aircraft(recording.id.clone(), Some("P".into()))),
-                    1 => AppEvent::NotesWrite(SaveEvent::Written(token_for(app, |r| *r == Request::Notes, pick | 1))),
-                    2 => AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { overlays: !camera.overlays, ..camera })),
-                    _ => AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { aircraft: Some("Q".into()), ..camera })),
+                let saved = app.notes().value().of(&recording.id).and_then(|notes| notes.aircraft.clone());
+                match (saved.as_deref(), pick % 4) {
+                    (Some("P"), 0) => AppEvent::NotesWrite(SaveEvent::Written(token_for(app, |r| *r == Request::Notes, pick | 1))),
+                    (Some("P"), _) => AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { overlays: !camera.overlays, ..camera })),
+                    (_, 0) => AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { aircraft: Some("Q".into()), ..camera })),
+                    _ => AppEvent::Note(NoteEdit::Aircraft(recording.id.clone(), Some("P".into()))),
                 }
             }
         },
