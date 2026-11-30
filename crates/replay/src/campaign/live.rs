@@ -254,23 +254,6 @@ fn held() -> fs::OpenOptions {
     options
 }
 
-fn sole_writer(file: File, path: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            return Err(io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                format!("{}: another writer has this recording open", path.display()),
-            ));
-        }
-        Err(fs::TryLockError::Error(error)) => return Err(error),
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(file)
-}
-
 fn reading(path: &Path) -> io::Result<File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -464,7 +447,7 @@ impl LiveWriter {
     }
 
     fn take_up(&mut self) -> io::Result<()> {
-        let file = sole_writer(held().open(&self.path)?, &self.path)?;
+        let file = super::writer::open_for_writing(&held(), &self.path)?;
         let (root_extent, length) = container::locate(&file, Open::Newest)?
             .ok_or_else(|| invalid("The recording has no footer whose root verifies"))?;
         file.set_len(length)?;
@@ -1165,7 +1148,7 @@ impl LiveWriter {
     fn file(&mut self) -> io::Result<&mut FileWriter<File>> {
         if self.file.is_none() {
             let (identity, _) = self.begun.as_ref().ok_or_else(|| invalid("A capture's records precede its start"))?;
-            let file = sole_writer(held().create_new(true).open(&self.path)?, &self.path)?;
+            let file = super::writer::open_for_writing(held().create_new(true), &self.path)?;
             state_file::remove_at(&self.state_path)?;
             let state = StateFile::open(&self.state_path)?;
             let mut writer = FileWriter::create(file, identity.clone(), self.kinds.len(), self.settings, Some(state))?;

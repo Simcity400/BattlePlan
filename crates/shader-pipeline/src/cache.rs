@@ -95,12 +95,21 @@ pub struct Cache {
     warning: Option<String>,
 }
 
+static PERSISTED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+
+pub fn persist_in_user_cache() {
+    PERSISTED.get_or_init(|| {
+        platform::cache_dir().map(|root| root.join("shader-cache").join("v2")).map_err(|error| error.to_string())
+    });
+}
+
 impl Default for Cache {
     fn default() -> Self {
-        let root = platform::cache_dir().map(|root| root.join("shader-cache").join("v2"));
-        let unset = root.as_ref().err().map(ToString::to_string);
-        let mut cache = Self::new(root.ok(), Arc::new(Runtime::default()));
-        if let Some(unset) = unset {
+        let Some(root) = PERSISTED.get() else {
+            return Self::new(None, Arc::new(Runtime::default()));
+        };
+        let mut cache = Self::new(root.as_ref().ok().cloned(), Arc::new(Runtime::default()));
+        if let Err(unset) = root {
             let warning = format!("{unset}: compiled shaders are not persisted");
             cache.warn(warning.clone());
             cache.warning = Some(warning);
@@ -291,6 +300,11 @@ pub(crate) mod tests {
             b"gfx/FX/common.fxh" => format!("Code [[ {include} ]]\n").into_bytes(),
             _ => Vec::new(),
         })).unwrap()
+    }
+
+    #[test]
+    fn a_default_cache_persists_nowhere_until_an_application_chooses_the_user_cache() {
+        assert_eq!(Cache::default().root, None);
     }
 
     #[test]
