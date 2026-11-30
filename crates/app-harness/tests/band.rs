@@ -34,6 +34,13 @@ fn block(s: &Shot, x0: u32, y0: u32, w: u32, h: u32) -> Vec<u8> {
     }).collect()
 }
 
+fn checked(name: &str, shot: &Shot) {
+    if let Some(dir) = std::env::var_os("BATTLEPLAN_CAPTURES") {
+        shot.write_png(&std::path::PathBuf::from(dir).join(format!("{name}.png"))).expect("write capture");
+    }
+    golden(name, shot);
+}
+
 fn hatch() -> Hatch {
     Hatch { pitch: 5.0, width: 1.0, radius: 0.0, line: Color::hex(0x9aa3b0).with_alpha(0.6), ground: Color::hex(0x9aa3b0).with_alpha(0.08) }
 }
@@ -49,7 +56,7 @@ fn a_straight_band_antialiases_exactly_like_the_trapezoid_it_equals() {
     b.area(Key::of("sloped bottom"), Area { x0: 10.0, x1: 100.0, top0: 110.5, top1: 76.75, bottom: 64.0 }, &AreaPaint::Solid(fill));
     b.band(Key::of("band, sloped bottom"), (130.0, 220.0), BandEdges { a0: 64.0, a1: 110.5, b0: 64.0, b1: 76.75 }, &BandStyle::solid(fill));
     let shot = render(&gpu, SIZE, b.finish(), 0.0);
-    golden("band_straight_beside_trapezoid", &shot);
+    checked("band_straight_beside_trapezoid", &shot);
     assert_eq!(block(&shot, 4, 4, 104, 112), block(&shot, 124, 4, 104, 112), "a straight band covers every pixel exactly as the trapezoid with the same edges");
 }
 
@@ -73,7 +80,7 @@ fn a_curved_band_matches_its_goldens_at_both_scales() {
         let mut b = SceneBuilder::new();
         ground(&mut b, size);
         curved(&mut b, k);
-        golden(&format!("band_curved_{name}"), &render(&gpu, size, b.finish(), 0.5));
+        checked(&format!("band_curved_{name}"), &render(&gpu, size, b.finish(), 0.5));
     }
 }
 
@@ -115,4 +122,53 @@ fn a_band_draws_nothing_outside_its_clip() {
         }
     }
     assert!(with != without, "the band is drawn inside its clip");
+}
+
+fn pixel(s: &Shot, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * s.width + x) * 4) as usize;
+    [s.rgba[at], s.rgba[at + 1], s.rgba[at + 2], s.rgba[at + 3]]
+}
+
+#[test]
+fn collapsed_band_has_zero_coverage() {
+    let gpu = gpu();
+    let page = |band: &dyn Fn(&mut SceneBuilder), fraction: f32| {
+        let mut b = SceneBuilder::new();
+        ground(&mut b, SIZE);
+        band(&mut b);
+        render(&gpu, SIZE, b.finish(), fraction)
+    };
+    let without = page(&|_| {}, 0.0);
+    let flat = BandEdges { a0: 20.5, a1: 20.5, b0: 20.5, b1: 20.5 };
+    let fill = BandStyle::solid(Color::hex(FILL));
+    let collapsed = page(&|b| b.band(Key::of("collapsed"), (0.0, 100.0), flat, &fill), 0.0);
+    assert!(collapsed == without, "a band of zero area covers nothing; at (25, 20) it gave {:?} over {:?}", pixel(&collapsed, 25, 20), pixel(&without, 25, 20));
+    let wide = BandEdges { a0: 10.5, a1: 30.5, b0: 10.5, b1: 30.5 };
+    let vanishing = page(&|b| b.band(Key::of("vanishing"), (0.0, 100.0), Tween::new(wide, flat), &fill), 1.0);
+    assert!(vanishing == without, "a tween posed where it collapses covers nothing; at (25, 20) it gave {:?}", pixel(&vanishing, 25, 20));
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.hit_band(Key::of("collapsed"), (0.0, 100.0), flat, 0.0);
+    scene.reconcile(b.finish(), Fades::NONE);
+    assert_eq!(scene.hit(scene_marks::Point::new(25.5, 20.5)), None, "and hits nothing");
+    let thick = 128.0 / 255.0;
+    let thin = BandEdges { a0: 40.5 - thick / 2.0, a1: 40.5 + thick / 2.0, b0: 40.5 - thick / 2.0, b1: 40.5 + thick / 2.0 };
+    let sub = page(&|b| b.band(Key::of("thin"), (0.0, 100.0), thin, &fill), 0.0);
+    let full = BandEdges { a0: 30.0, a1: 50.0, b0: 30.0, b1: 50.0 };
+    let faint = page(&|b| b.band(Key::of("faint"), (0.0, 100.0), full, &BandStyle::solid(Color::hex(FILL).with_alpha(thick))), 0.0);
+    let (a, f) = (pixel(&sub, 50, 40), pixel(&faint, 50, 40));
+    assert!(a.iter().zip(&f).all(|(x, y)| x.abs_diff(*y) <= 1), "a band thinner than a pixel covers it in proportion to its thickness: {a:?} against {f:?} at {thick} coverage");
+}
+
+#[test]
+fn crossed_band_is_empty() {
+    let gpu = gpu();
+    let mut plain = SceneBuilder::new();
+    ground(&mut plain, SIZE);
+    let without = render(&gpu, SIZE, plain.finish(), 0.0);
+    let mut b = SceneBuilder::new();
+    ground(&mut b, SIZE);
+    b.band(Key::of("crossed"), (0.0, 100.0), BandEdges { a0: 10.0, a1: 30.0, b0: 30.0, b1: 10.0 }, &BandStyle::solid(Color::hex(FILL)));
+    let with = render(&gpu, SIZE, b.finish(), 0.0);
+    assert!(with == without, "a crossed band draws nothing; at (25, 20) it gave {:?}", pixel(&with, 25, 20));
 }

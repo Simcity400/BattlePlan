@@ -389,20 +389,23 @@ fn every_state_the_reading_can_report_changes_the_scene() {
         assert_eq!(shown_as(&d.layout, subject, fact), Some(shown), "{what}");
         assert_ne!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: the reading says {shown:?}, so the row draws differently from its exact twin");
     }
-    let split = |steel: i64| {
+    let split = |steel: Value| {
         let mut b = trade();
         b.part("oil", text("Oil"), Some(Paint::Series(0)));
         b.part("steel", text("Steel"), Some(Paint::Series(1)));
         b.node("USA", Side::Centre, Who::named("United States"));
         b.node("HOL", Side::Left, Who::named("Netherlands"));
-        b.edge("HOL", "USA", known(26)).part("oil", known(20)).part("steel", known(steel));
+        b.edge("HOL", "USA", known(26)).part("oil", known(20)).part("steel", steel);
         b.build().unwrap().into_model()
     };
-    let (fits, over) = (draw(&kit, &split(6), 640.0, 240.0), draw(&kit, &split(16), 640.0, 240.0));
+    let (fits, over, unattributed) = (draw(&kit, &split(known(6)), 640.0, 240.0), draw(&kit, &split(known(16)), 640.0, 240.0), draw(&kit, &split(unread()), 640.0, 240.0));
+    assert_eq!(shown_as(&fits.layout, "HOL>USA", "split"), None);
     assert_eq!(shown_as(&over.layout, "HOL>USA", "split"), Some(Shown::Withheld));
     assert_ne!(drawing(&over.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a withheld split draws differently from a drawn one");
+    assert_eq!(shown_as(&unattributed.layout, "HOL>USA", "split"), Some(Shown::Partial));
+    assert_ne!(drawing(&unattributed.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a split with an unattributed rest draws differently from a whole one");
     let (known_fold, unsure_fold) = (draw(&kit, &many(40, None), 846.0, 360.0), draw(&kit, &many(40, Some(3)), 846.0, 360.0));
-    assert_eq!(shown_as(&unsure_fold.layout, "others:left", "membership"), Some(Shown::Withheld));
+    assert_eq!(shown_as(&unsure_fold.layout, &End::Others(Side::Left).id(), "membership"), Some(Shown::Withheld));
     assert_ne!(known_fold.layout.fixed.legend, unsure_fold.layout.fixed.legend, "the unknown membership draws its notice");
     struct Missing;
     impl ArtAtlas for Missing {
@@ -475,7 +478,7 @@ fn an_unread_sender_is_never_folded_and_sits_after_others() {
     let m = many(40, Some(3));
     let d = draw(&kit, &m, 846.0, 360.0);
     let lefts: Vec<String> = d.layout.plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| e.end.id()).collect();
-    let others = lefts.iter().position(|k| k == "others:left").unwrap();
+    let others = lefts.iter().position(|k| *k == End::Others(Side::Left).id()).unwrap();
     assert_eq!(lefts.last().map(String::as_str), Some("C0003"), "{lefts:?}");
     assert!(others < lefts.len() - 1);
 }
@@ -999,4 +1002,163 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         Expected { name: "forty senders fold into Others, which lists them", steps: vec![step(many(40, None), None, Vec::new())], holds: &folded },
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
+}
+
+fn band_widths(p: &crate::Placed) -> (Vec<scene_marks::BandEdges>, Vec<scene_marks::BandEdges>) {
+    let solid = p.marks.iter().filter_map(|m| if let Mark::Band { edges, .. } = m { Some(edges.from) } else { None }).collect();
+    let hatched = p.marks.iter().filter_map(|m| if let Mark::BandHatch { edges, .. } = m { Some(edges.from) } else { None }).collect();
+    (solid, hatched)
+}
+
+#[test]
+fn split_preserves_unattributed_amount() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.part("oil", text("Oil"), Some(Paint::Series(0)));
+    b.part("steel", text("Steel"), Some(Paint::Series(1)));
+    b.node("A", Side::Left, Who::named("A"));
+    b.node("B", Side::Right, Who::named("B"));
+    b.edge("A", "B", known(100)).part("oil", known(20)).part("steel", unread());
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let p = placed(&d.layout, &ribbon("A", "B"));
+    let whole = match p.hits.first() {
+        Some(crate::Hit::Band { edges, .. }) => edges.from,
+        other => panic!("{other:?}"),
+    };
+    let width = whole.a1 - whole.a0;
+    let (solid, hatched) = band_widths(p);
+    assert_eq!(solid.len(), 1, "only oil is attributed: {solid:?}");
+    let oil = solid[0];
+    assert!(((oil.a1 - oil.a0) - width / 5.0).abs() < 1e-3, "oil takes a fifth of the ribbon: {} of {width}", oil.a1 - oil.a0);
+    assert_eq!(hatched.len(), 1, "the rest is drawn as not attributed: {hatched:?}");
+    let rest = hatched[0];
+    assert!((rest.a0 - oil.a1).abs() < 1e-3 && (rest.a1 - whole.a1).abs() < 1e-3, "the hatch fills the rest of the ribbon: {rest:?} after {oil:?} in {whole:?}");
+    assert_eq!(shown_as(&d.layout, "A>B", "split"), Some(Shown::Partial));
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B")).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Exact("20".into())), "{:?}", tip.rows);
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Partly recorded")), "the hatch is explained");
+}
+
+#[test]
+fn real_key_cannot_hide_others() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.top(1);
+    b.node("others:left", Side::Left, Who::named("Real"));
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("B", Side::Left, Who::named("Beta"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("others:left", "R", known(100));
+    b.edge("A", "R", known(10));
+    b.edge("B", "R", known(1));
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let layout = Flow::layout(&m, None, &FlowState::default(), Rect::new(0.0, 0.0, 640.0, 300.0), &cx);
+    let mut out = Out::new();
+    Flow::marks(&m, &layout, &FlowState::default(), &cx, &mut out);
+    let (build, _) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    assert!(scene.faults().is_empty(), "a model key collides with a generated one: {}", scene.faults());
+    let others = placed(&layout, &FlowTarget::Node(End::Others(Side::Left)));
+    let real = placed(&layout, &node("others:left"));
+    assert_ne!(others.subject, real.subject);
+    let names: Vec<String> = scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).map(|n| n.name).collect();
+    assert!(names.contains(&others.sem.name) && names.contains(&real.sem.name), "both the real node and Others are drawn: {names:?}");
+    assert!(others.sem.printed.contains("11"), "the folded aggregate is shown: {}", others.sem.printed);
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A>B", Side::Left, Who::named("One"));
+    b.node("A", Side::Left, Who::named("Two"));
+    b.node("C", Side::Right, Who::named("Three"));
+    b.node("B>C", Side::Right, Who::named("Four"));
+    b.edge("A>B", "C", known(5));
+    b.edge("A", "B>C", known(7));
+    let m = b.build().expect("two edges between different nodes are two edges").into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let (one, two) = (placed(&d.layout, &ribbon("A>B", "C")), placed(&d.layout, &ribbon("A", "B>C")));
+    assert_ne!(one.subject, two.subject);
+    assert_ne!(one.group, two.group);
+}
+
+#[test]
+fn partial_contender_makes_membership_unknown() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.top(1);
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("B", Side::Left, Who::named("Beta"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", known(10));
+    b.edge("B", "R", partial(9));
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    assert!(d.layout.plan.entries.iter().any(|e| e.end == End::Others(Side::Left) && e.members == vec![RowKey::from("B")]), "B is folded: {:?}", d.layout.plan.entries);
+    assert_eq!(d.layout.plan.unsure, vec![(Side::Left, reason("2 deals unread"))], "a partial figure folded below the cut could belong above it");
+    assert_eq!(shown_as(&d.layout, &End::Others(Side::Left).id(), "membership"), Some(Shown::Withheld));
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.2.as_deref() == Some(crate::layout::MEMBERSHIP)));
+}
+
+#[test]
+fn lower_bound_cannot_prove_excess() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A", Side::Left, Who::named("Alpha")).total(at_least(10));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", known(20));
+    let m = b.build().unwrap().into_model();
+    let cols = Cols::of(&m);
+    let ix = Index::of(&m, &cols);
+    let f = compose_node(&m, &cols, &ix, 0);
+    assert_ne!(f.unaccounted, Unaccounted::Withheld(reason(FLOWS_EXCEED)), "a total of at least 10 does not bound the flows from above");
+    assert_eq!(f.unaccounted, Unaccounted::Withheld(reason(crate::facts::FLOWS_ABOVE_PART)), "what is unaccounted is not known");
+    let kit = Kit::new();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let tip = Flow::tooltip(&m, &d.layout, &node("A")).unwrap();
+    assert!(tip.rows.iter().all(|r| !format!("{:?}", r.value).contains(FLOWS_EXCEED)), "{:?}", tip.rows);
+    assert!(!placed(&d.layout, &node("A")).sem.spoken.contains(FLOWS_EXCEED));
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.part("oil", text("Oil"), Some(Paint::Series(0)));
+    b.part("steel", text("Steel"), Some(Paint::Series(1)));
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", at_least(10)).part("oil", known(8)).part("steel", known(6));
+    let m = b.build().unwrap().into_model();
+    let e = compose_edge(&m, &Cols::of(&m), 0);
+    assert_ne!(e.split, Some(reason(PARTS_EXCEED)), "an amount of at least 10 does not bound its parts from above");
+    assert_eq!(e.split, Some(reason(crate::facts::PARTS_ABOVE_PART)), "the split cannot be drawn within the recorded part of the amount");
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "R")).unwrap();
+    assert!(tip.rows.iter().all(|r| !format!("{:?}", r.value).contains(PARTS_EXCEED)), "{:?}", tip.rows);
+}
+
+#[test]
+fn unread_edge_contributes_no_solid_bar() {
+    let solid = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Rect { rect, .. } = m { Some(rect.from) } else { None }).filter(|r| r.height() > 0.0 && r.width() > 0.0).collect::<Vec<_>>();
+    let hatched = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Hatch { rect } = m { Some(*rect) } else { None }).collect::<Vec<_>>();
+    let kit = Kit::new();
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A", Side::Left, Who::named("Alpha")).total(known(100));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", unread());
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let a = placed(&d.layout, &node("A"));
+    assert_eq!(solid(a), Vec::<Rect>::new(), "no outgoing amount is measured, so nothing of A's bar is solid");
+    assert!(!hatched(a).is_empty(), "what is not measured is hatched");
+    let mut b = trade();
+    b.node("USA", Side::Centre, Who::named("United States"));
+    b.node("HOL", Side::Left, Who::named("Netherlands"));
+    b.node("RAJ", Side::Left, Who::named("Raj"));
+    b.edge("HOL", "USA", known(40));
+    b.edge("RAJ", "USA", unread());
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let hol = d.layout.links.iter().find(|p| p.target == ribbon("HOL", "USA")).unwrap();
+    let band = match hol.hits.first() {
+        Some(crate::Hit::Band { edges, .. }) => edges.from.b1 - edges.from.b0,
+        other => panic!("{other:?}"),
+    };
+    let usa = placed(&d.layout, &node("USA"));
+    let tall: f32 = solid(usa).iter().map(Rect::height).sum();
+    assert!((tall - band).abs() < 1e-3, "the centre's solid bar is as tall as the measured flows ({band}), not the unread stub too: {tall}");
 }
