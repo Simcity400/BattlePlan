@@ -116,7 +116,7 @@ fn simulate(opts: &Opts, frames: u32) -> Result<(), String> {
     let mut position = hour_of(&demo, opts.at.or(opts.at_share).unwrap_or(0.0));
     let dt = 1.0 / 60.0;
     let (mut cpu, mut worst, mut models, mut asked, mut bytes) = (0u64, 0u64, 0usize, 0usize, 0usize);
-    let (mut model_ns, mut build_ns) = (0u64, 0u64);
+    let (mut model_ns, mut build_ns, mut read_ns, mut restamps) = (0u64, 0u64, 0u64, 0usize);
     let mut peak = 0u64;
     let first = demo.store.refreshes();
     for frame in 0..frames {
@@ -126,8 +126,12 @@ fn simulate(opts: &Opts, frames: u32) -> Result<(), String> {
             demo.refresh_progress();
         }
         let start = platform::meter::precise_thread_ns();
-        let (a, _, stats) = demo.step(&clock, dt as f32, &text, |_, _| {});
+        let (a, _) = demo.read(&clock);
+        let read = platform::meter::precise_thread_ns();
+        let stats = demo.update(&clock, dt as f32, &text, |_, _| {});
         let spent = platform::meter::precise_thread_ns().saturating_sub(start);
+        read_ns += read.saturating_sub(start);
+        restamps += stats.restamps;
         cpu += spent;
         worst = worst.max(spent);
         models += stats.models;
@@ -139,10 +143,12 @@ fn simulate(opts: &Opts, frames: u32) -> Result<(), String> {
     }
     let n = f64::from(frames.max(1));
     println!(
-        "{{\"frames\":{frames},\"speed\":{},\"engineCpuMsPerFrame\":{:.4},\"worstFrameMs\":{:.3},\"modelMsPerFrame\":{:.4},\"layoutAndMarksMsPerFrame\":{:.4},\"requestsPerFrame\":{:.3},\"modelsPerFrame\":{:.3},\"refreshesPerFrame\":{:.3},\"patchBytesPerFrame\":{:.0},\"peakPrivateMiB\":{:.1}}}",
+        "{{\"frames\":{frames},\"speed\":{},\"engineCpuMsPerFrame\":{:.4},\"worstFrameMs\":{:.3},\"readMsPerFrame\":{:.4},\"restampsPerFrame\":{:.3},\"modelMsPerFrame\":{:.4},\"layoutAndMarksMsPerFrame\":{:.4},\"requestsPerFrame\":{:.3},\"modelsPerFrame\":{:.3},\"refreshesPerFrame\":{:.3},\"patchBytesPerFrame\":{:.0},\"peakPrivateMiB\":{:.1}}}",
         opts.speed,
         cpu as f64 / 1e6 / n,
         worst as f64 / 1e6,
+        read_ns as f64 / 1e6 / n,
+        restamps as f64 / n,
         model_ns as f64 / 1e6 / n,
         build_ns as f64 / 1e6 / n,
         asked as f64 / n,

@@ -178,12 +178,20 @@ fn item_7_a_reused_state_is_stamped_with_the_hour_it_is_shown_for() {
     let shared = state(700);
     let held = Arc::clone(&shared);
     let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&held) }, reads: 0 };
-    for hour in [700.0, 701.0] {
-        let c = clock(hour, 0.0, false, 0);
+    let mut first = None;
+    let mut restamps = 0;
+    for hour in 700..=704 {
+        let c = clock(f64::from(hour), 0.0, false, 0);
         page.read(&mut store, &c);
-        page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
+        restamps += page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {}).restamps;
+        let model = page.panel(0).model().expect("a picture");
+        assert_eq!(model.hour, hour);
+        let rows = first.get_or_insert_with(|| model.rows.clone());
+        assert_eq!(&model.rows, rows, "a restamped model keeps the rows it was projected with");
+        let list = page.panel(0).semantics().into_iter().find(|n| n.role == scene_marks::Role::List).expect("a list node");
+        assert_eq!(list.hour, Some(hour), "the list node speaks the hour shown");
     }
-    assert_eq!(page.panel(0).model().map(|m| m.hour), Some(701));
+    assert_eq!(restamps, 4, "each later hour of one reading is a restamp, the spare handed back by the panel included");
 }
 
 fn factories(tags: &[&str]) -> Arc<State> {

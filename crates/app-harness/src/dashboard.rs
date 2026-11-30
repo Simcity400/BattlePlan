@@ -87,13 +87,20 @@ impl Demo {
         crate::family_page::look(&self.tokens)
     }
 
-    pub fn step(&mut self, clock: &Clock, dt: f32, text: &TextSystem, mut out: impl FnMut(usize, Patch)) -> (usize, usize, FrameStats) {
-        let (asked, delivered) = self.page.read(&mut self.store, clock);
+    pub fn step(&mut self, clock: &Clock, dt: f32, text: &TextSystem, out: impl FnMut(usize, Patch)) -> (usize, usize, FrameStats) {
+        let (asked, delivered) = self.read(clock);
+        (asked, delivered, self.update(clock, dt, text, out))
+    }
+
+    pub fn read(&mut self, clock: &Clock) -> (usize, usize) {
+        self.page.read(&mut self.store, clock)
+    }
+
+    pub fn update(&mut self, clock: &Clock, dt: f32, text: &TextSystem, mut out: impl FnMut(usize, Patch)) -> FrameStats {
         let cx = Ctx::new(&self.tokens, &self.styles, text, self.revision);
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let fades = if dt > 0.0 { crate::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
-        let stats = self.page.update(&cx, clock, dt, fades, &mut out);
-        (asked, delivered, stats)
+        self.page.update(&cx, clock, dt, fades, &mut out)
     }
 
     pub fn refresh_progress(&mut self) {
