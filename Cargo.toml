@@ -95,6 +95,8 @@ dataset = { path = "crates/dataset" }
 views = { path = "crates/views" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 bake = { path = "crates/bake" }
+native-world = { path = "crates/native-world" }
+native-diplomacy = { path = "crates/native-diplomacy" }
 app-harness = { path = "crates/app-harness" }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 dashboard-base = { path = "crates/dashboard-base" }

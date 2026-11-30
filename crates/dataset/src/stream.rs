@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use widget_core::model::{CodecError, Reader, Writer};
 
-use crate::fold::{Facts, Hour, Input};
+use crate::fold::{Dataset, Facts, Hour, Input, Seed};
 use crate::{Descriptor, Instance};
 
 pub const SEGMENT_SHIFT: u32 = 8;
@@ -30,6 +30,19 @@ impl Dark {
 pub enum Reading {
     Value(i64),
     Missing(Arc<str>),
+}
+
+impl Reading {
+    pub fn share(part: i64, whole: i64, zero: &str) -> Reading {
+        if whole == 0 {
+            return Reading::Missing(Arc::from(zero));
+        }
+        let scaled = i128::from(part) * 10i128.pow(u32::from(crate::level::SHARE_DECIMALS));
+        let whole = i128::from(whole);
+        let (quotient, rest) = (scaled / whole, scaled % whole);
+        let rounded = if 2 * rest.abs() >= whole.abs() { quotient + scaled.signum() * whole.signum() } else { quotient };
+        i64::try_from(rounded).map_or_else(|_| Reading::Missing(Arc::from(crate::level::SHARE_OVERFLOW)), Reading::Value)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,5 +206,68 @@ pub struct StreamDataset {
     pub descriptor: &'static Descriptor,
     pub inputs: &'static [Input],
     pub kind: Kind,
+    pub seed: Seed,
     pub open: fn(&Instance, &Facts) -> Box<dyn Stream>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Registration {
+    Chain(&'static Dataset),
+    Stream(&'static StreamDataset),
+}
+
+impl Registration {
+    pub fn descriptor(self) -> &'static Descriptor {
+        match self {
+            Registration::Chain(d) => d.descriptor,
+            Registration::Stream(d) => d.descriptor,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        self.descriptor().name
+    }
+
+    pub fn inputs(self) -> &'static [Input] {
+        match self {
+            Registration::Chain(d) => d.inputs,
+            Registration::Stream(d) => d.inputs,
+        }
+    }
+
+    pub fn seed(self) -> Seed {
+        match self {
+            Registration::Chain(d) => d.seed,
+            Registration::Stream(d) => d.seed,
+        }
+    }
+
+    pub fn chain(self) -> bool {
+        matches!(self, Registration::Chain(_))
+    }
+
+    pub fn streams(self) -> Option<Kind> {
+        match self {
+            Registration::Chain(d) => d.series.then_some(Kind::Series),
+            Registration::Stream(d) => Some(d.kind),
+        }
+    }
+}
+
+impl From<&'static Dataset> for Registration {
+    fn from(dataset: &'static Dataset) -> Self {
+        Registration::Chain(dataset)
+    }
+}
+
+impl From<&'static StreamDataset> for Registration {
+    fn from(dataset: &'static StreamDataset) -> Self {
+        Registration::Stream(dataset)
+    }
+}
+
+impl std::fmt::Debug for Registration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name())
+    }
 }

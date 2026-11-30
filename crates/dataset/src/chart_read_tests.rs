@@ -107,6 +107,11 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16], a: u16, b: u16, shift: u32) -
     prop_assert!(per <= 16, "a bucket at shift {} folds {} stored records per key", shift, per);
     let keys = want.values().map(|b| b.len() as u64).max().unwrap_or(0) + 1;
     prop_assert!(read.cost.window_records <= per * keys * read.closed.len() as u64 + per * keys, "window records {} for {} buckets of {} keys", read.cost.window_records, read.closed.len(), keys);
+    if level_for(shift).is_none() {
+        let segment = 1u64 << crate::stream::SEGMENT_SHIFT;
+        let span = u64::try_from(to - window + 1).unwrap_or(0);
+        prop_assert!(read.cost.hour_entries < span + segment, "a window of {} hours at shift {} read {} hour entries: it starts at the segment seed, not the chunk start", span, shift, read.cost.hour_entries);
+    }
     if to < last_hour {
         let mut edge = read.edge;
         let (gains, _) = edge.append(&mut source, to + 1).map_err(TestCaseError::fail)?;
