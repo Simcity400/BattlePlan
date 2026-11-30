@@ -2183,12 +2183,11 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
     let m = t.build().unwrap();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let row = |k: &str| TableTarget::Row(RowKey::from(k));
-    let real: Vec<TableTarget> = d.layout.placed.iter().filter(|p| !p.ghost).map(|p| TableTarget::Row(p.key.clone())).collect();
-    assert_eq!(real, [row("a"), row("b"), row("d")], "the followed row is placed");
-    assert_eq!(nav_targets(&d.layout), [row("a"), row("b"), row("d")], "and navigable");
-    assert_eq!(d.layout.placed(&RowKey::from("d")).unwrap().rank, 4, "at its true rank");
-    let ghosts: Vec<&str> = d.layout.placed.iter().filter(|p| p.ghost).map(|p| p.key.as_str()).collect();
-    assert_eq!(ghosts, ["c"], "the next row waits unseen below");
+    let o = &d.layout.order;
+    assert_eq!(nav_targets(&d.layout), [row("a"), row("b"), row("d")], "the followed row is kept");
+    let d_line = o.position(&LineId::Row(RowKey::from("d"))).unwrap();
+    assert_eq!(o.lines[d_line].rank, 4, "at its true rank");
+    assert_eq!(d.layout.panes[0].ghost.map(|g| o.lines[g].key.as_str()), Some("c"), "the next row waits unseen below");
     let rows: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).map(|n| n.name).collect();
     assert_eq!(rows, ["a", "b", "d"]);
 
@@ -2202,9 +2201,8 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
     }
     let m = t.build().unwrap();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
-    let heads: Vec<&str> = d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Group && !p.ghost).map(|p| p.name.as_str()).collect();
-    assert_eq!(heads, ["One, 2 rows"], "a group with no kept member has no header");
-    assert_eq!(nav_targets(&d.layout).len(), 3);
+    let one = TableTarget::Group { pane: 0, group: Some("one".into()) };
+    assert_eq!(nav_targets(&d.layout), [one, row("a"), row("c")], "a group with no kept member has no header");
 }
 
 #[test]
@@ -2216,7 +2214,7 @@ fn the_wheel_starts_from_the_scroll_the_layout_shows() {
     p.rebuild(&cx, Fades::NONE);
     p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 1.0e7));
     p.rebuild(&cx, Fades::NONE);
-    p.set_model(big(20, 1, None), None);
+    p.set_model(big(60, 1, None), None);
     p.rebuild(&cx, Fades::NONE);
     let shown = p.layout().unwrap().scroll;
     assert!(shown > 0.0);
@@ -2226,7 +2224,7 @@ fn the_wheel_starts_from_the_scroll_the_layout_shows() {
 
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Country").pinned().id();
-    let cols: Vec<_> = (0..12).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    let cols: Vec<_> = (0..24).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
     t.sort(cols[0], Direction::Descending).scroll_when_narrow();
     let mut r = t.row("A").who(name, Who::named("Arvenia"));
     for c in &cols {
@@ -2271,24 +2269,25 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
     let base = 60_759_360;
     let rows = [("e1", base, 1), ("e2", base + day, 3), ("e3", base + day * 2, 2)];
     let m = dated(base + day * 3, &rows, false);
-    let kinds = |d: &Drawn| d.layout.placed.iter().map(|p| if p.kind == PlacedKind::Gap { "gap".to_owned() } else { p.key.as_str().to_owned() }).collect::<Vec<_>>();
+    let kinds = |d: &Drawn| d.layout.order.lines.iter().map(|l| if matches!(l.kind, LineKind::Gap(_)) { "gap".to_owned() } else { l.key.as_str().to_owned() }).collect::<Vec<_>>();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     assert_eq!(kinds(&d), ["e3", "e2", "gap", "e1"], "sorted newest first by date");
     let up = TableState { sort: Some(("date".into(), Direction::Ascending)), ..TableState::default() };
     let d = draw(&kit, &m, None, &up, body(700.0, 400.0));
     assert_eq!(kinds(&d), ["e1", "gap", "e2", "e3"], "and oldest first");
-    let notice = |d: &Drawn| d.scene.semantics().into_iter().filter(|n| n.role == Role::Status && n.name.contains("Collector stopped")).count();
-    assert_eq!(notice(&d), 1);
+    assert!(d.layout.order.unplaced.is_empty() && d.layout.notice.is_none());
     let by_score = TableState { sort: Some(("s".into(), Direction::Descending)), ..TableState::default() };
     let d = draw(&kit, &m, None, &by_score, body(700.0, 400.0));
     assert_eq!(kinds(&d), ["e2", "e3", "e1"], "a gap is not placed among rows that are not in time order");
-    assert_eq!(notice(&d), 1, "the missing span is said once for the table");
+    assert_eq!(d.layout.order.unplaced, [0], "the missing span is said once for the table");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.contains("Collector stopped")), "and spoken");
 
     let m = dated(base + day * 3, &[("e1", base, 1), ("e2", base, 3), ("e3", base + day * 2, 2), ("e4", base + day * 2, 2)], true);
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
-    let gaps: Vec<usize> = d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Gap).map(|p| p.pane).collect();
-    assert_eq!(gaps, [0, 1], "each pane keeps the gap in its own time order");
-    assert_eq!(notice(&d), 2);
+    let gaps: Vec<&LineId> = d.layout.order.lines.iter().filter(|l| matches!(l.kind, LineKind::Gap(_))).map(|l| &l.id).collect();
+    let first = rows[0].1 + 1;
+    assert_eq!(gaps, [&LineId::Gap { pane: 0, first }, &LineId::Gap { pane: 1, first }], "each pane keeps the gap in its own time order");
+    assert!(d.layout.order.unplaced.is_empty());
 
     let mut t = TableBuilder::log(100, None);
     t.text("n", "Event");

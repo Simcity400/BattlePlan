@@ -191,7 +191,6 @@ fn a_bounded_log_keeps_its_tail_and_counts_what_fell_off() {
     let before = near.clone();
     assert_eq!(near.apply(&LogDelta { appended: vec![row("a"), row("b")], ..LogDelta::default() }), Err(DeltaError::Overflow), "a delta past the last position is refused whole");
     assert_eq!(near, before, "and changes nothing");
-    let _ = last;
 }
 
 proptest! {
