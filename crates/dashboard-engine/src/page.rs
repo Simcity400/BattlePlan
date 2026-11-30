@@ -309,10 +309,18 @@ impl Page {
         self.engine.retry(self.widgets[widget].source)
     }
 
+    pub fn sources(&self) -> impl Iterator<Item = (SourceId, &dataset::Instance)> + '_ {
+        (0..self.engine.sources()).map(|source| (source, self.engine.instance(source)))
+    }
+
+    pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
+        self.engine.set_progress(source, progress);
+    }
+
     pub fn progress(&mut self, store: &mut dyn Read) {
         for source in 0..self.engine.sources() {
             let progress = store.progress(self.engine.instance(source));
-            self.engine.set_progress(source, progress);
+            self.set_progress(source, progress);
         }
     }
 
