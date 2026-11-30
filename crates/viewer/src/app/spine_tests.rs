@@ -1009,3 +1009,15 @@ fn a_picture_composed_before_a_seek_is_stamped_with_the_generation_it_was_made_f
     }
     assert_eq!(viewer.shown(), Some((BRANCH, 8, false)));
 }
+
+#[test]
+fn an_opener_for_a_branch_no_longer_followed_lets_the_followed_branch_open() {
+    let mut viewer = hosted("an opener for another branch");
+    viewer.extents.insert(BRANCH + 1, Some(playback_clock::Extent { first: 0, last: LAST }));
+    act(&mut viewer, sample(2.0, false, 1.0, 1)).unwrap();
+    drop(viewer.playhead_map.take());
+    viewer.playhead_opened = true;
+    viewer.playhead_refused = Some("The reader of branch 1 could not open".into());
+    act(&mut viewer, elsewhere(BRANCH + 1, sample(3.0, false, 1.0, 2))).unwrap();
+    assert_eq!((viewer.playhead_opened, viewer.playhead_refused.clone()), (false, None), "the next frame opens a reader on branch {}", BRANCH + 1);
+}
