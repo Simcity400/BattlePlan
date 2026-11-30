@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use scene_marks::{Fades, Point, Rect, Role};
-use widget_core::model::{Codec, Model, Paint, RowKey};
-use widget_core::testing::{Expected, KeptKit, Poke, Step, expected_facts_hold, kept_matches_full};
+use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
+use widget_core::testing::{Expected, KeptKit, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
 use widget_core::tooltip::TipValue;
 use widget_core::value::Reason;
 use widget_core::{Art, Family, Fixed, Format, Panel, Shown, Target, Value};
@@ -17,7 +17,7 @@ fn head(name: &str, i: usize) -> Head {
     Head::named(name).art(Art::new(format!("flag:{i}"), name.chars().take(3).collect::<String>())).paint(Paint::Series((i % 20) as u8))
 }
 
-fn small() -> MatrixModel {
+fn small() -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(240, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
     b.corner("Opinion of ↓ · toward →");
     for (k, n, g) in [("ENG", "United Kingdom", ("f1", "Allies")), ("FRA", "France", ("f1", "Allies")), ("GER", "German Reich", ("f2", "Axis"))] {
@@ -167,7 +167,7 @@ fn a_missing_cell_is_hatch_alone_and_never_the_lowest_ramp_colour() {
     assert_eq!(cells[1].look, CellLook::Hatch);
 }
 
-fn big(n: usize) -> MatrixModel {
+fn big(n: usize) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     for i in 0..n {
         b.column(&format!("C{i:04}"), Head::named(&format!("Country {i}")));
@@ -207,27 +207,31 @@ fn a_delta_round_trips_through_bytes_and_rebuilds_the_next_model() {
     let mut m = a;
     m.apply(&back).unwrap();
     assert_eq!(m, next);
-    assert_eq!(MatrixModel::read(&next.to_bytes()).unwrap(), next);
+    assert_eq!(Valid::<MatrixModel>::read(&next.to_bytes()).unwrap(), next);
+}
+
+fn refused() -> Vec<Refused<MatrixModel>> {
+    let m = small();
+    let i = m.rows.position(&RowKey::from("ENG")).unwrap();
+    let c = m.rows.column(crate::matrix::model::col::CELLS).unwrap();
+    let mut bad = m.clone().into_model();
+    bad.rows.set(i, c, crate::matrix::model::MCell::Entries(Arc::from([(Arc::from("ZZZ"), Entry::value(known(1)))])));
+    let mut out_of_range = m.clone().into_model();
+    out_of_range.rows.set(i, c, crate::matrix::model::MCell::Entries(Arc::from([(Arc::from("FRA"), Entry::value(known(500)))])));
+    let delta = m.diff(&out_of_range);
+    vec![
+        Refused::Bytes { bytes: bad.to_bytes(), names: Names { row: Some("ENG"), column: Some("ZZZ"), rule: crate::matrix::model::UNKNOWN_COLUMN } },
+        Refused::Delta { from: m, delta, names: Names { row: Some("ENG"), column: Some("FRA"), rule: crate::scale::OUTSIDE_RANGE } },
+    ]
 }
 
 #[test]
 fn refused_bytes_and_deltas_are_refused_by_name() {
-    let m = small();
-    let mut bad = m.clone();
-    let i = bad.rows.position(&RowKey::from("ENG")).unwrap();
-    let c = bad.rows.column(crate::matrix::model::col::CELLS).unwrap();
-    bad.rows.set(i, c, crate::matrix::model::MCell::Entries(Arc::from([(Arc::from("ZZZ"), Entry::value(known(1)))])));
-    let refused = MatrixModel::read(&bad.to_bytes()).unwrap_err();
-    assert!(matches!(&refused, widget_core::model::CodecError::Refused(r) if r.rule == crate::matrix::model::UNKNOWN_COLUMN), "{refused:?}");
-    let mut out_of_range = m.clone();
-    out_of_range.rows.set(i, c, crate::matrix::model::MCell::Entries(Arc::from([(Arc::from("FRA"), Entry::value(known(500)))])));
-    let delta = m.diff(&out_of_range);
-    let mut held = m.clone();
-    match held.apply(&delta) {
-        Err(widget_core::model::DeltaError::Refused(r)) => assert_eq!((r.rule.as_str(), r.row.as_ref().map(RowKey::as_str), r.column.as_deref()), (crate::scale::OUTSIDE_RANGE, Some("ENG"), Some("FRA"))),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(held, m, "a refused delta changes nothing");
+    let kit = Kit::new();
+    let list = refused();
+    let check = kit_of(&kit, &summary, &list, 0);
+    let r = kept_matches_full(&check, &[Step { model: Some((small(), None)), revision: 0, size: (520.0, 260.0), pokes: Vec::new() }]);
+    assert!(r.is_ok(), "{}", r.unwrap_err());
 }
 
 #[derive(Clone, Debug)]
@@ -264,7 +268,7 @@ fn arb_spec() -> impl Strategy<Value = Spec> {
     })
 }
 
-fn model_of(s: &Spec) -> MatrixModel {
+fn model_of(s: &Spec) -> Valid<MatrixModel> {
     let scale = if s.diverging { Scale::diverging(Format::Integer) } else { Scale::sequential(Format::Integer) };
     let scale = if s.fixed { scale.fixed(Fixed::integer(-100), Fixed::integer(100)) } else { scale };
     let mut b = MatrixBuilder::new(5, scale);
@@ -407,7 +411,7 @@ fn targets(l: &MatrixLayout) -> Vec<Rect> {
     l.visible.iter().filter_map(|p| p.margin.as_ref()).map(|m| Rect::new(m.rect.x0, m.rect.y0 + dy, m.rect.x1, m.rect.y1 + dy)).collect()
 }
 
-fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&MatrixLayout) -> String, seed: u64) -> KeptKit<'a, HeatMatrix> {
+fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&MatrixLayout) -> String, refused: &'a [Refused<MatrixModel>], seed: u64) -> KeptKit<'a, HeatMatrix> {
     KeptKit {
         cx: kit.cx(),
         frame: widget_core::FrameContent { title: "Diplomatic relations".into(), ..widget_core::FrameContent::default() },
@@ -416,6 +420,7 @@ fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&MatrixLayout) -> String, seed: u64
         layout: view,
         targets: &targets,
         acted: &widget_core::testing::acts_through_intents,
+        refused,
         seed,
     }
 }
@@ -431,7 +436,8 @@ proptest! {
     #[test]
     fn a_kept_matrix_draws_what_a_fresh_one_draws(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 120.0f32..600.0, seed in any::<u64>()) {
         let kit = Kit::new();
-        let check = kit_of(&kit, &summary, seed);
+        let list = refused();
+        let check = kit_of(&kit, &summary, &list, seed);
         let steps = steps_of(spec, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -459,7 +465,7 @@ proptest! {
         for p in &d.layout.visible {
             for c in &p.cells {
                 let f = crate::matrix::facts::cell(&m, p.index, &c.column);
-                let absent = matches!(f.said, crate::matrix::facts::Said::Figure(ref x) if x.value.measured().is_none());
+                let absent = matches!(f.said, crate::matrix::facts::Said::Figure(ref x) if x.value().measured().is_none());
                 if absent {
                     prop_assert!(matches!(c.shown, Shown::Missing | Shown::Withheld), "{:?} shown {:?}", c.column, c.shown);
                     prop_assert!(!matches!(c.look, CellLook::Ramp { .. }), "{:?} took a ramp colour", c.column);
@@ -526,9 +532,9 @@ proptest! {
 #[test]
 fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
     let kit = Kit::new();
-    let check = kit_of(&kit, &summary, 0);
+    let check = kit_of(&kit, &summary, &[], 0);
     let size = (520.0, 260.0);
-    let step = |m: MatrixModel, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
+    let step = |m: Valid<MatrixModel>, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
     let first = small();
     let mut probe = Panel::<HeatMatrix>::new(check.frame.clone(), check.subject.clone(), size);
     probe.set_body(widget_core::Body::Picture);

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use game_model::calendar::first_hour_of_month;
 use proptest::prelude::*;
 use scene_marks::{Fades, Point, Rect, Role};
-use widget_core::model::{Codec, Model, Paint, RowKey};
-use widget_core::testing::{Expected, KeptKit, Poke, Step, expected_facts_hold, kept_matches_full};
+use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
+use widget_core::testing::{Expected, KeptKit, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
 use widget_core::tooltip::TipValue;
 use widget_core::value::Reason;
 use widget_core::{Art, Family, Fixed, Format, Panel, Shown, Target, Value};
@@ -30,7 +30,7 @@ fn level(v: Value) -> Tile {
     Tile::Level(v)
 }
 
-fn convoy(hour: i32) -> LanesModel {
+fn convoy(hour: i32) -> Valid<LanesModel> {
     let s = jan_1936();
     let mut b = LanesBuilder::new(s + hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
     b.gap(s + 48, s + 71, reason("The collector was paused."));
@@ -83,7 +83,7 @@ fn the_state_at_an_hour_is_a_prefix_so_the_next_hour_only_appends_and_closes() {
     let mut m = a;
     m.apply(&crate::LanesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
     assert_eq!(m, b);
-    assert_eq!(LanesModel::read(&b.to_bytes()).unwrap(), b);
+    assert_eq!(Valid::<LanesModel>::read(&b.to_bytes()).unwrap(), b);
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
     assert!(stats.groups_kept + 4 >= stats.groups, "{stats:?}");
 }
 
-fn big(n: usize) -> LanesModel {
+fn big(n: usize) -> Valid<LanesModel> {
     let s = jan_1936();
     let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
     for i in 0..n {
@@ -248,7 +248,7 @@ fn arb_spec() -> impl Strategy<Value = Spec> {
 
 const CATS: [&str; 4] = ["rain", "snow", "fog", "clear"];
 
-fn model_of(s: &Spec) -> LanesModel {
+fn model_of(s: &Spec) -> Valid<LanesModel> {
     let o = jan_1936();
     let hour = o + s.hour;
     let scale = if s.diverging { Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)) } else { Scale::sequential(Format::Integer) };
@@ -362,10 +362,10 @@ fn steps_of(spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next: bo
             let i = names.len() % m.lanes.len();
             let c = m.lanes.column(crate::lanes::model::col::NAME).unwrap();
             let fresh = format!("Renamed {}", names.join(""));
-            let mut b = m.clone();
+            let mut b = m.clone().into_model();
             b.lanes.set(i, c, widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(fresh).unwrap())));
-            if b.check().is_ok() {
-                m = b;
+            if let Ok(v) = Valid::new(b) {
+                m = v;
             }
         }
         m
@@ -400,7 +400,7 @@ fn targets(l: &LanesLayout) -> Vec<Rect> {
     out
 }
 
-fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&LanesLayout) -> String, seed: u64) -> KeptKit<'a, HeatLanes> {
+fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&LanesLayout) -> String, refused: &'a [Refused<LanesModel>], seed: u64) -> KeptKit<'a, HeatLanes> {
     KeptKit {
         cx: kit.cx(),
         frame: widget_core::FrameContent { title: "Convoy health".into(), ..widget_core::FrameContent::default() },
@@ -409,6 +409,7 @@ fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&LanesLayout) -> String, seed: u64)
         layout: view,
         targets: &targets,
         acted: &widget_core::testing::acts_through_intents,
+        refused,
         seed,
     }
 }
@@ -424,7 +425,8 @@ proptest! {
     #[test]
     fn kept_lanes_draw_what_fresh_lanes_draw(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 240.0f32..900.0, h in 120.0f32..500.0, seed in any::<u64>()) {
         let kit = Kit::new();
-        let check = kit_of(&kit, &summary, seed);
+        let list = refused();
+        let check = kit_of(&kit, &summary, &list, seed);
         let steps = steps_of(spec, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -513,37 +515,48 @@ proptest! {
         later.hour = (later.hour + more).min(24 * 60);
         let b = model_of(&later);
         let d = a.diff(&b);
-        prop_assert_eq!(a.admits(&d).is_ok(), { let mut x = a; x.change(&d).is_ok() && x.check().is_ok() });
+        prop_assert_eq!(a.admits(&d).is_ok(), { let mut x = a.into_model(); x.change(&d).is_ok() && x.check().is_ok() });
     }
+}
+
+fn refused() -> Vec<Refused<LanesModel>> {
+    let m = convoy(119);
+    let s = jan_1936();
+    let leak = |k: String| -> &'static str { Box::leak(k.into_boxed_str()) };
+    let mut overlapping = m.clone().into_model();
+    overlapping.runs.append(crate::Run::key(&RowKey::from("11"), s + 20), vec![crate::Run { lane: RowKey::from("11"), start: s + 20, end: None, tile: level(known(1)) }]).unwrap();
+    let mut late = m.clone().into_model();
+    late.runs.append(crate::Run::key(&RowKey::from("11"), s + 200), vec![crate::Run { lane: RowKey::from("11"), start: s + 200, end: None, tile: level(known(1)) }]).unwrap();
+    let mut unknown = m.clone().into_model();
+    unknown.runs.append(crate::Run::key(&RowKey::from("11"), s + 100), vec![crate::Run { lane: RowKey::from("11"), start: s + 100, end: None, tile: Tile::Category("hail".into()) }]).unwrap();
+    let mut late_hour = m.clone().into_model();
+    late_hour.hour = window().1 + 1;
+    let overrun = m.diff(&late_hour);
+    let delta = m.diff(&late);
+    let unknown_delta = m.diff(&unknown);
+    vec![
+        Refused::Bytes { bytes: overlapping.to_bytes(), names: Names { row: Some(leak(format!("11@{}", s + 20))), column: None, rule: crate::lanes::model::RUN_ORDER } },
+        Refused::Delta { from: m.clone(), delta, names: Names { row: Some(leak(format!("11@{}", s + 200))), column: None, rule: crate::lanes::model::RUN_SPAN } },
+        Refused::Delta { from: m.clone(), delta: unknown_delta, names: Names { row: Some(leak(format!("11@{}", s + 100))), column: None, rule: crate::lanes::model::UNKNOWN_CATEGORY } },
+        Refused::Delta { from: m, delta: overrun, names: Names { row: None, column: None, rule: crate::lanes::model::WINDOW } },
+    ]
 }
 
 #[test]
 fn refused_lane_bytes_and_deltas_are_refused_by_name() {
-    let m = convoy(119);
-    let s = jan_1936();
-    let mut overlapping = m.clone();
-    overlapping.runs.append(crate::Run::key(&RowKey::from("11"), s + 20), vec![crate::Run { lane: RowKey::from("11"), start: s + 20, end: None, tile: level(known(1)) }]).unwrap();
-    match LanesModel::read(&overlapping.to_bytes()) {
-        Err(widget_core::model::CodecError::Refused(r)) => assert_eq!(r.rule, crate::lanes::model::RUN_ORDER),
-        other => panic!("{other:?}"),
-    }
-    let mut late = m.clone();
-    late.runs.append(crate::Run::key(&RowKey::from("11"), s + 200), vec![crate::Run { lane: RowKey::from("11"), start: s + 200, end: None, tile: level(known(1)) }]).unwrap();
-    let d = m.diff(&late);
-    let mut held = m.clone();
-    match held.apply(&d) {
-        Err(widget_core::model::DeltaError::Refused(r)) => assert_eq!((r.rule.as_str(), r.row.as_ref().map(RowKey::as_str)), (crate::lanes::model::RUN_SPAN, Some(format!("11@{}", s + 200).as_str()))),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(held, m);
+    let kit = Kit::new();
+    let list = refused();
+    let check = kit_of(&kit, &summary, &list, 0);
+    let r = kept_matches_full(&check, &[Step { model: Some((convoy(119), None)), revision: 0, size: (720.0, 260.0), pokes: Vec::new() }]);
+    assert!(r.is_ok(), "{}", r.unwrap_err());
 }
 
 #[test]
 fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     let kit = Kit::new();
-    let check = kit_of(&kit, &summary, 0);
+    let check = kit_of(&kit, &summary, &[], 0);
     let size = (720.0, 260.0);
-    let step = |m: LanesModel, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
+    let step = |m: Valid<LanesModel>, pokes: Vec<Poke>| Step { model: Some((m, None)), revision: 0, size, pokes };
     let first = convoy(119);
     let mut probe = Panel::<HeatLanes>::new(check.frame.clone(), check.subject.clone(), size);
     probe.set_body(widget_core::Body::Picture);
