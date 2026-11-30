@@ -10,7 +10,7 @@ use dashboard_base::{
     catalogue::{self, Catalogue},
     products::{
         Country, LoadContext,
-        at_hour::{At, AtHour, Owner, Read, ReadsAt},
+        at_hour::{At, AtHour, Owner, Read, ReadsAt, field_columns},
     },
 };
 use dashboard_query::{coverage::population, series::ranked::GroupSelection};
@@ -123,6 +123,18 @@ impl AtHour for ArmyAt {
                 if tokens.is_empty() { Vec::new() } else { vec![Read::these(TableId::LexicalTokens, tokens)] }
             }
             _ => Vec::new(),
+        }
+    }
+
+    fn projection(params: &Self::Params, table: TableId, _plan: &[(Vec<Read>, i32)], _context: &Self::Context) -> Option<Vec<usize>> {
+        let battalions = match params.count_for {
+            ArmyAttribution::Owner => "owner_battalions",
+            ArmyAttribution::Host => "host_battalions",
+        };
+        match table {
+            TableId::ArmyTotals => Some(field_columns(table, &[battalions])),
+            TableId::ArmyMix => Some(field_columns(table, &["battalions"])),
+            _ => None,
         }
     }
 

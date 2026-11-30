@@ -121,4 +121,52 @@ impl Demo {
         }
         off.shot(gpu)
     }
+
+    pub fn read_cost(&mut self, steps: u32) -> Vec<ReadCost> {
+        let mut out = Vec::new();
+        let mut seed = 0x9e37_79b9_u64;
+        let mut next = move |span: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i32::try_from(seed % u64::try_from(span.max(1)).unwrap_or(1)).unwrap_or(0)
+        };
+        let (first, last) = (self.span.first(), self.span.last());
+        for descriptor in dataset::all() {
+            let instance = descriptor.instance(descriptor.defaults());
+            let mut timed = |store: &mut Store, hours: &[i32], which: Which| {
+                let start = platform::meter::precise_thread_ns();
+                let mut changed = 0u32;
+                let mut held: Option<Arc<dataset::State>> = None;
+                for (i, &hour) in hours.iter().enumerate() {
+                    let request = dashboard_engine::Request { source: 0, which, hour, generation: i as u64 };
+                    if let dashboard_engine::Found::Reading { state, .. } = store.read(&instance, &request).found {
+                        changed += u32::from(held.as_ref().is_none_or(|h| !Arc::ptr_eq(h, &state)));
+                        held = Some(state);
+                    }
+                }
+                (platform::meter::precise_thread_ns().saturating_sub(start) as f64 / 1e3 / hours.len().max(1) as f64, changed)
+            };
+            let start = first + next(i64::from(last - first) / 2);
+            let hourly: Vec<i32> = (0..steps as i32).map(|i| (start + i).min(last)).collect();
+            let daily: Vec<i32> = (0..steps as i32).map(|i| dashboard_engine::on_grid((start + 24 * i).min(last), 24)).filter(|h| *h >= first).collect();
+            let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(i64::from(last - first))).collect();
+            let (hour_us, hour_changes) = timed(&mut self.store, &hourly, Which::Now);
+            let (day_us, day_changes) = timed(&mut self.store, &daily, Which::Next);
+            let (seek_us, _) = timed(&mut self.store, &seeks, Which::Now);
+            out.push(ReadCost { dataset: instance.to_string(), hour_us, hour_changes, day_us, day_changes, seek_us, steps });
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadCost {
+    pub dataset: String,
+    pub hour_us: f64,
+    pub hour_changes: u32,
+    pub day_us: f64,
+    pub day_changes: u32,
+    pub seek_us: f64,
+    pub steps: u32,
 }

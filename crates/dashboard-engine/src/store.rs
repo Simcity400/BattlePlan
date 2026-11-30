@@ -17,22 +17,28 @@ pub struct Store {
     recording: Recording,
     chunks: Vec<Span>,
     cursors: HashMap<(Instance, Which, usize), Cursor<StateCodec>>,
+    complete: HashMap<(Instance, usize), (u64, u64)>,
+    refreshes: u64,
 }
 
 impl Store {
     pub fn new(cache: Cache, recording: Recording, branch: Span) -> Self {
-        Self { cache, recording, chunks: dataset::chunks(branch), cursors: HashMap::new() }
+        Self { cache, recording, chunks: dataset::chunks(branch), cursors: HashMap::new(), complete: HashMap::new(), refreshes: 0 }
     }
 
     pub fn chunks(&self) -> &[Span] {
         &self.chunks
     }
 
+    pub fn refreshes(&self) -> u64 {
+        self.refreshes
+    }
+
     fn cursor(&mut self, instance: &Instance, which: Which, chunk: usize) -> Result<Option<&mut Cursor<StateCodec>>, timeline::Error> {
         let key = (instance.clone(), which, chunk);
         if !self.cursors.contains_key(&key) {
             let cache_key = dataset::cache_key(&self.recording, instance, self.chunks[chunk]);
-            match self.cache.open(&cache_key, StateCodec)? {
+            match self.cache.open(&cache_key, self.chunks[chunk], StateCodec)? {
                 Some(cursor) => {
                     self.cursors.insert(key.clone(), cursor);
                 }
@@ -43,6 +49,7 @@ impl Store {
     }
 
     fn at(&mut self, instance: &Instance, which: Which, chunk: usize, hour: i32) -> Result<Option<Found>, timeline::Error> {
+        self.refreshes += 1;
         let Some(cursor) = self.cursor(instance, which, chunk)? else { return Ok(None) };
         let position = match cursor.position() {
             Some(held) if held.hour <= hour => cursor.step_to(hour)?,
@@ -83,12 +90,21 @@ impl Read for Store {
             let span = self.chunks[chunk];
             hours += u64::try_from(span.last() - span.first() + 1).unwrap_or(0);
             days += u64::from(span.day_count());
+            if let Some(&(h, d)) = self.complete.get(&(instance.clone(), chunk)) {
+                hourly += h;
+                daily += d;
+                continue;
+            }
+            self.refreshes += 1;
             let Ok(Some(cursor)) = self.cursor(instance, Which::Now, chunk) else { continue };
             let Ok(frontier) = cursor.refresh() else { continue };
-            hourly += u64::try_from(frontier.fine_through - span.first() + 1).unwrap_or(0);
-            if let Some(coarse) = frontier.coarse_through {
-                daily += u64::from(span.day_of(coarse) + 1);
+            let h = u64::try_from(frontier.fine_through - span.first() + 1).unwrap_or(0);
+            let d = frontier.coarse_through.map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
+            if frontier.fine_through == span.last() && frontier.coarse_through == Some(span.last()) {
+                self.complete.insert((instance.clone(), chunk), (h, d));
             }
+            hourly += h;
+            daily += d;
         }
         let share = |a: u64, b: u64| if b == 0 { 0.0 } else { (a as f64 / b as f64) as f32 };
         Progress { hourly: share(hourly, hours), daily: share(daily, days) }

@@ -10,7 +10,7 @@ use serde_json::json;
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--game DIR --user DIR --content-cache DIR] [--dataset NAME[?k=v&...]]... \
-[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--seed N] [--list]";
+[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list]";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -89,10 +89,23 @@ fn run() -> io::Result<()> {
             verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "firstDifference": v.first_difference }));
         }
     }
+    let mut compared = Vec::new();
+    if let Some(other) = value(&args, "--compare") {
+        let other = timeline::Cache::new(PathBuf::from(other), u64::MAX)?;
+        for instance in &plan.instances {
+            let v = bake::compare(&opened, &cache, &other, instance)?;
+            compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "firstDifference": v.first_difference }));
+        }
+    }
+    let mut pictures = None;
+    if let Some(samples) = parse::<u32>(&args, "--verify-pictures")? {
+        let p = bake::verify_pictures(&opened, &cache, samples, parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed))?;
+        pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
+    }
     let hours = opened.span.last() - opened.span.first() + 1;
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
         "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
+        "skipped": c.skipped, "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "evaluateQuietMs": c.quiet_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
     })).collect();
     let out = json!({
         "recording": recording.display().to_string(),
@@ -106,6 +119,8 @@ fn run() -> io::Result<()> {
         "fileBytes": report.as_ref().map(|r| &r.file_bytes),
         "costs": costs,
         "verified": verified,
+        "pictures": pictures,
+        "comparedWith": compared,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
     Ok(())
