@@ -1063,3 +1063,18 @@ fn widget_release_reaches_the_placement_that_received_the_press() {
     let a = widgets[0]["placement"].clone();
     assert_eq!(end["releases"], json!([a, a]), "both releases reach the widget that took the press, never the one under the pointer or nowhere");
 }
+
+#[test]
+fn dashboard_delivery_while_in_settings_returns_to_idle() {
+    let run = Run::new("settings-idle");
+    let recording = run.recording("campaign");
+    let (first, _) = extent(&run.play(script([opened(&recording)]), &[]));
+    let steps = script([opened(&recording), vec![
+        app(json!({ "Playback": { "Seek": first + 30 } })), frames(1),
+        app(json!({ "Go": { "Settings": "Folders" } })), frames(1), json!("settle"), frames(5),
+        json!({ "snapshot": run.path("settled.json") }), frames(30),
+    ]]);
+    let end = run.play(steps, &[]);
+    let settled = run.snapshot("settled.json");
+    assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "the settings page settles: {:#}", end["frames"]);
+}

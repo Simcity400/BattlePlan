@@ -295,7 +295,7 @@ impl Dashboard {
         }
     }
 
-    fn offer(&mut self) {
+    pub fn offer(&mut self) {
         for (generation, deliveries) in std::mem::take(&mut self.waiting) {
             match self.page.as_mut().filter(|_| generation == self.generation) {
                 Some(page) => self.delivered += deliveries.into_iter().map(|delivery| u64::from(page.deliver(delivery))).sum::<u64>(),
