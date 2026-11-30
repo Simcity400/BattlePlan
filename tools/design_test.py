@@ -1,6 +1,7 @@
 """Tests for tools/design.py: python tools/design_test.py"""
 
 import contextlib
+import decimal
 import difflib
 import importlib.util
 import io
@@ -23,6 +24,14 @@ def run(root, command):
     with contextlib.redirect_stdout(out):
         code = design.main([command, "--root", str(root)])
     return code, out.getvalue()
+
+
+def tokens(**options):
+    return json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"), **options)
+
+
+def first(table):
+    return f"{table}.{tokens()[table][0]['role']}"
 
 
 PENDING = [
@@ -86,7 +95,7 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", lambda t: t["colour"][0].update(dark="=nothing"))
             code, out = run(root, "check")
             self.assertEqual(code, 1)
-            self.assertIn("names nothing", out)
+            self.assertIn(f"{first('colour')}.dark: '=nothing' names nothing", out)
             shutil.copy(ROOT / "design" / "tokens.json", root / "design" / "tokens.json")
             self.edit(root, "family-styles.json", lambda s: s["table"].update(nameFont="type-bodyy"))
             code, out = run(root, "check")
@@ -131,7 +140,7 @@ class Design(unittest.TestCase):
             self.refused(root, "family-styles.json", lambda s: s["frame"].update(headerHeight=-36), "frame.headerHeight")
             self.refused(root, "family-styles.json", lambda s: s["frame"].update(chevronSize=[4, 0]), "frame.chevronSize")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["space"] if e["role"] == "space-md").update(value=0), "space.space-md")
-            self.refused(root, "tokens.json", lambda t: t["type"][0].update(line=0), "type.type-figure-hero")
+            self.refused(root, "tokens.json", lambda t: t["type"][0].update(line=0), first("type"))
             self.refused(root, "family-styles.json", lambda s: s["bars"].update(flagRadius=-1), "bars.flagRadius")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["radius"] if e["role"] == "radius-mark").update(value=-1), "radius.radius-mark")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["stroke"] if e["role"] == "stroke-axis").update(value=-1), "stroke.stroke-axis")
@@ -176,8 +185,8 @@ class Design(unittest.TestCase):
             root = self.copy(temp)
             self.refused(root, "family-styles.json", lambda s: s["legend"].update(ink="invisible-typo"), "legend.ink", "invisible-typo", "ColourRole")
             self.refused(root, "family-styles.json", lambda s: s["frame"].update(heldOpacity=1.5), "frame.heldOpacity", "0 to 1")
-            self.refused(root, "tokens.json", lambda t: t["blur"][0].update(value=-1), "blur.blur-panel")
-            self.refused(root, "tokens.json", lambda t: t["type"][0].update(weight=65536), "type.type-figure-hero", "u16")
+            self.refused(root, "tokens.json", lambda t: t["blur"][0].update(value=-1), first("blur"))
+            self.refused(root, "tokens.json", lambda t: t["type"][0].update(weight=65536), first("type"), "u16")
             self.refused(root, "tokens.json", lambda t: t["diverging"].update(dark=t["diverging"]["dark"][:1], light=t["diverging"]["light"][:1]), "diverging", "two steps")
             self.refused(root, "tokens.json", lambda t: t["series"].update(dark=[], light=[]), "series", "at least one")
             self.refused(root, "tokens.json", lambda t: t["glass"]["backdrop"]["lights"].append("backdrop-glow-a"), "glass.backdrop.lights", "exactly 2")
@@ -189,12 +198,13 @@ class Design(unittest.TestCase):
             glow = lambda t: next(e for e in t["colour"] if e["role"] == "backdrop-glow-a")
             self.edit(root, "tokens.json", lambda t: glow(t).update(dark="=accent/0.00001"))
             path = root / "design" / "tokens.json"
-            path.write_text(re.sub(r"\"contrastRange\": \[\s*50,", "\"contrastRange\": [50.00000001,", path.read_text(encoding="utf-8")), encoding="utf-8")
+            lower = str(tokens(parse_float=decimal.Decimal)["derivation"]["contrastRange"][0] + decimal.Decimal("0.00000001"))
+            path.write_text(re.sub(r"\"contrastRange\": \[\s*[0-9.]+,", f"\"contrastRange\": [{lower},", path.read_text(encoding="utf-8")), encoding="utf-8")
             code, out = run(root, "generate")
             self.assertEqual(code, 0, out)
             generated = (root / design.OUTPUT).read_text(encoding="utf-8")
             self.assertIn("alpha: Some(0.00001)", generated)
-            self.assertIn("CONTRAST_RANGE: (f64, f64) = (50.00000001, 100.0)", generated)
+            self.assertIn(f"CONTRAST_RANGE: (f64, f64) = ({lower}, ", generated)
 
     def test_references_that_cross_between_modes_resolve_in_each_mode_s_own_order(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -225,7 +235,7 @@ class Design(unittest.TestCase):
                 ("family-styles.json", lambda s: s["timeChart"].update(yearStepRatios=[0.1, 2, 5, 10, 20, 50]), ("timeChart.yearStepRatios",)),
                 ("family-styles.json", lambda s: s["timeChart"].update(dayStepRatios=[1, 2, 3, 5, 7]), ("timeChart.dayStepRatios", "6")),
                 ("family-styles.json", lambda s: s["frame"].update(headerHeight=1e-46), ("frame.headerHeight",)),
-                ("tokens.json", lambda t: t["stroke"][0].update(device="true"), ("stroke.stroke-hairline.device", "true or false")),
+                ("tokens.json", lambda t: t["stroke"][0].update(device="true"), (f"{first('stroke')}.device", "true or false")),
                 ("tokens.json", lambda t: follower(t, "rank-follower").update(bogus=1), ("followers.rank-follower.bogus", "not a key")),
                 ("tokens.json", lambda t: t["spring"].update(omegaSettle=-1), ("spring.omegaSettle",)),
                 ("tokens.json", lambda t: follower(t, "rank-follower").update(minMs=500, maxMs=400), ("followers.rank-follower.minMs", "maxMs")),
@@ -239,14 +249,14 @@ class Design(unittest.TestCase):
     def test_a_valid_value_is_accepted_and_written_as_authored(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            self.edit(root, "tokens.json", lambda t: t["type"][0].update(weight=600.0))
+            self.edit(root, "tokens.json", lambda t: t["type"][0].update(weight=650.0))
             path = root / "design" / "tokens.json"
             path.write_text(re.sub(r'"saturation": [0-9.]+', '"saturation": 1.00000005960464477539062500001', path.read_text(encoding="utf-8")), encoding="utf-8")
             code, out = run(root, "generate")
             self.assertEqual(code, 0, out)
             generated = (root / design.OUTPUT).read_text(encoding="utf-8")
             self.assertIn("1.00000005960464477539062500001", generated)
-            self.assertIn(", 600, ", generated)
+            self.assertIn(", 650, ", generated)
 
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
