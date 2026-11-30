@@ -426,7 +426,7 @@ fn a_settled_app_draws_nothing_and_an_event_draws_then_settles_again() {
     let recording = run.recording("campaign");
     let steps = script([
         vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Map" }))],
-        vec![frames(120), json!("settle"), frames(30), json!({ "snapshot": run.path("settled.json") }), frames(30), json!({ "snapshot": run.path("still.json") })],
+        vec![json!({ "until": { "label": app_shell::map::COULD_NOT_OPEN, "frames": 6000 } }), frames(120), json!("settle"), frames(30), json!({ "snapshot": run.path("settled.json") }), frames(30), json!({ "snapshot": run.path("still.json") })],
         vec![json!({ "click": { "x": 5.0, "y": 300.0 } }), frames(1), json!({ "snapshot": run.path("clicked.json") }), frames(120), json!({ "snapshot": run.path("after.json") }), frames(30), json!({ "snapshot": run.path("again.json") })],
     ]);
     run.play(steps, &[]);
@@ -729,7 +729,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "snapshot": run.path("editing.json") }), json!({ "shot": run.path("editing.png") })],
-        vec![json!({ "press": format!("Move “{title}” left") }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "snapshot": run.path("moved.json") })],
+        vec![json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowLeft" } }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "snapshot": run.path("moved.json") })],
         vec![json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
         vec![json!({ "press": "Layout: Tall" }), frames(2), json!({ "press": "Default" }), frames(2), json!("settle"), frames(1)],
     ]);
@@ -758,7 +758,7 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let title = probe["dashboard"]["widgets"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_owned();
     let steps = script([
         opened(&recording),
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
@@ -1286,6 +1286,27 @@ fn notices_cover_no_widget_and_no_control() {
         }
         for control in &controls {
             assert!(!overlap(*notice, *control), "a notice {notice:?} covers a control {control:?}");
+        }
+    }
+}
+
+#[test]
+fn in_edit_mode_only_a_small_remove_in_the_header_covers_a_widget() {
+    use app_shell::arrange::*;
+    let run = Run::new("edit-chrome");
+    let recording = run.recording("campaign");
+    let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3), json!({ "shot": run.path("edit.png") })]]), &[]);
+    let tree = end["accessibility"].as_array().unwrap();
+    assert!(!tree.iter().any(|n| n["label"].as_str().is_some_and(|l| l.starts_with("Move “"))), "no move buttons cover the widget");
+    for widget in end["dashboard"]["widgets"].as_array().unwrap() {
+        let r: Vec<f64> = widget["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let name = widget["name"].as_str().unwrap();
+        let remove = tree.iter().find(|n| n["label"].as_str() == Some(&format!("{REMOVE}: “{name}”"))).unwrap_or_else(|| panic!("{name} offers Remove"));
+        let b = rect(remove).unwrap();
+        assert!(b[1] >= r[1] && b[3] <= r[1] + 40.0, "Remove sits in {name}'s header: {b:?} in {r:?}");
+        for control in tree.iter().filter(|n| n["role"] == "Button" && !n["label"].as_str().is_some_and(|l| l.starts_with(MOVE_OR_RESIZE))).filter_map(rect) {
+            let inside_body = control[1] > r[1] + 40.0 && control[3] < r[3] - 16.0 && control[0] > r[0] && control[2] < r[2];
+            assert!(!inside_body, "no control sits over {name}'s rows: {control:?}");
         }
     }
 }
