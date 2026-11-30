@@ -19,3 +19,23 @@ mod check;
 mod tests;
 
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
+
+pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 12] {
+    fn of<M: Machine>(name: &'static str) -> (&'static str, &'static [Transition], &'static [&'static str]) {
+        (name, M::TABLE, M::RESTING)
+    }
+    [
+        of::<session::Slot>("campaign"),
+        of::<library::Library>("library"),
+        of::<document::Persisted<settings::Settings>>("persisted document"),
+        of::<playback::Playback>("playback"),
+        of::<pages::Pages>("pages"),
+        of::<frame::Frames>("widget frames"),
+        of::<export::Export>("export"),
+        of::<update::Update>("update"),
+        of::<leaving::Leaving>("leaving"),
+        of::<settings::ThemeEditor>("theme editor"),
+        of::<input::Input>("input"),
+        of::<document::Persisted<session::CampaignNotes>>("campaign notes"),
+    ]
+}
