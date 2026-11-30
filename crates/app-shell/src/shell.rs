@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -132,7 +131,7 @@ pub enum Done {
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool },
     Rebaked { generation: u64, damage: dashboard_engine::Damage, result: Result<(), String> },
-    BakeStarted { recording: RecordingId, branch: u64, child: Result<Child, String> },
+    BakeStarted { recording: RecordingId, branch: u64, child: Result<u32, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     Flags(crate::flags::Done),
@@ -1449,7 +1448,8 @@ impl Shell {
         }
         let order = crate::bake::order(&self.folders.baker, &path, branch, &self.folders.data, &self.folders.content_cache, &joins);
         self.bakes.starting(recording.clone(), branch);
-        self.pool.run(move || Done::BakeStarted { recording, branch, child: crate::bake::start(&order) });
+        let registry = self.bakes.registry();
+        self.pool.run(move || Done::BakeStarted { child: crate::bake::start(&registry, recording.clone(), branch, &order), recording, branch });
     }
 
     pub fn routed_hover(&self) -> Option<Surface> {
