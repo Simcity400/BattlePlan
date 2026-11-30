@@ -241,6 +241,7 @@ pub struct Shell {
     pub(crate) flags: crate::flags::Art,
     busy: Vec<(f64, u64, dashboard_engine::Damage)>,
     pub(crate) releases: Vec<u32>,
+    pub(crate) paged: Vec<String>,
     pub(crate) due_why: &'static str,
     pub(crate) held_frames: Vec<u32>,
     exit: bool,
@@ -378,6 +379,7 @@ impl Shell {
             flags: crate::flags::Art::default(),
             busy: Vec::new(),
             releases: Vec::new(),
+            paged: Vec::new(),
             due_why: "",
             held_frames: Vec::new(),
             exit: false,
@@ -720,6 +722,12 @@ impl Shell {
             spots: &spots,
             tooltips: &tooltips,
             columns: &columns,
+            cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
+                columns: arrangement.columns,
+                width: self.central.width(),
+                metrics: self.grid,
+                origin: self.central.min - egui::vec2(0.0, self.dashboard.offset() / self.pixels_per_point),
+            }),
             unavailable: &self.unavailable,
         };
         let zoom = zoom(self.app.settings().value());
@@ -787,6 +795,9 @@ impl Shell {
     }
 
     fn act(&mut self, event: AppEvent) {
+        if let AppEvent::Pages(pages) = &event {
+            self.paged.push(format!("{pages:?}"));
+        }
         let mut queue = VecDeque::new();
         match self.app.step(event) {
             Outcome::Applied(effects) => {
@@ -1039,7 +1050,6 @@ impl Shell {
                 self.drain([AppEvent::Input(input)].into());
                 self.routing.event = None;
                 if let Some(over) = pressed
-                    && !matches!(over, Surface::Chrome)
                     && self.app.input().focus() != over
                 {
                     self.drain([AppEvent::Input(InputEvent::Focus(over))].into());
