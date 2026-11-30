@@ -85,6 +85,7 @@ pub(crate) enum Answer {
     Nothing,
     Outside,
     Failed(String),
+    Retried,
 }
 
 #[derive(Clone, Debug)]
@@ -99,7 +100,7 @@ impl Answered {
         match &self.answer {
             Answer::Reading(r) => r.is_final(),
             Answer::Outside => true,
-            Answer::Nothing | Answer::Failed(_) => false,
+            Answer::Nothing | Answer::Failed(_) | Answer::Retried => false,
         }
     }
 }
@@ -150,6 +151,7 @@ impl Source {
         }
         match self.answer(hour) {
             Some(a) if a.is_final() => false,
+            Some(Answered { answer: Answer::Retried, .. }) => true,
             Some(a) => self.revision > a.issued,
             None => wanted,
         }
@@ -164,17 +166,17 @@ impl Source {
     }
 
     fn settle(&mut self, hour: i32, generation: u64) {
-        if let Some(a) = self.answers.iter().find(|a| a.hour == hour && a.is_final()) {
-            match &a.answer {
-                Answer::Reading(r) if !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
-                Answer::Outside => self.verdict = Some(Final { hour, generation, verdict: Verdict::Outside }),
-                _ => {}
-            }
-            if self.verdict.as_ref().is_some_and(|f| f.generation == generation) {
-                self.picture.take_if(|r| r.generation != generation);
-            }
+        let answer = self.answers.iter().find(|a| a.hour == hour);
+        match answer.filter(|a| a.is_final()).map(|a| &a.answer) {
+            Some(Answer::Reading(r)) if !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
+            Some(Answer::Outside) => self.verdict = Some(Final { hour, generation, verdict: Verdict::Outside }),
+            _ => {}
         }
-        let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.hour <= hour);
+        let failed = answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_)));
+        if failed || self.verdict_for(hour, generation).is_some() {
+            self.picture.take_if(|r| r.generation != generation);
+        }
+        let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.shows <= hour);
         self.ahead = ahead;
         let Some(best) = due.into_iter().max_by_key(Reading::rank) else { return };
         let better = match &self.picture {
@@ -294,6 +296,17 @@ impl Engine {
         out
     }
 
+    pub fn retry(&mut self, source: SourceId) -> bool {
+        let Some(hour) = self.cadence.map(|c| c.hour) else { return false };
+        match self.sources[source].answers.iter_mut().find(|a| a.hour == hour) {
+            Some(a) if matches!(a.answer, Answer::Failed(_)) => {
+                a.answer = Answer::Retried;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn deliver(&mut self, delivery: Delivery) -> bool {
         let Delivery { request, found } = delivery;
         let generation = self.generation;
@@ -375,7 +388,7 @@ impl Engine {
         }
         if let Some(Answered { answer: Answer::Failed(why), .. }) = source.answer(hour) {
             let failure = widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() };
-            return Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, ..waiting };
+            return Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
         }
         if let Some(r) = &source.picture {
             return Decision {
@@ -387,7 +400,7 @@ impl Engine {
                 ..waiting
             };
         }
-        if source.answer(hour).is_some() {
+        if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {
             return waiting;
         }
         Decision { body: Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false }, progress: None, ..waiting }
