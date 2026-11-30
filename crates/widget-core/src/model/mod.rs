@@ -13,7 +13,41 @@ pub use log::{AppendError, Log, LogDelta};
 pub use series::{Line, Reading, Series, SeriesDelta, SeriesError, SeriesStep, Summary};
 pub use table::{Column, Row, Table, TableDelta, TableError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub row: Option<RowKey>,
+    pub column: Option<std::sync::Arc<str>>,
+    pub rule: String,
+}
+
+impl Refusal {
+    pub fn new(rule: impl Into<String>) -> Self {
+        Refusal { row: None, column: None, rule: rule.into() }
+    }
+
+    pub fn row(self, row: RowKey) -> Self {
+        Refusal { row: Some(row), ..self }
+    }
+
+    pub fn column(self, column: impl Into<std::sync::Arc<str>>) -> Self {
+        Refusal { column: Some(column.into()), ..self }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.rule)?;
+        if let Some(row) = &self.row {
+            write!(f, " (row {row:?})")?;
+        }
+        if let Some(column) = &self.column {
+            write!(f, " (column {column:?})")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeltaError {
     DuplicateKey,
     Width,
@@ -23,13 +57,17 @@ pub enum DeltaError {
     Bound,
     Reading,
     Kind,
-    Schema,
+    Refused(Refusal),
     Overflow,
 }
 
 impl fmt::Display for DeltaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let DeltaError::Refused(r) = self {
+            return write!(f, "the delta is refused: {r}");
+        }
         f.write_str(match self {
+            DeltaError::Refused(_) => "",
             DeltaError::DuplicateKey => "the delta names one row key twice, or adds a row key the model already holds",
             DeltaError::Width => "the delta adds a row with the wrong number of cells",
             DeltaError::UnknownKey => "the delta names a row the model does not hold",
@@ -39,7 +77,6 @@ impl fmt::Display for DeltaError {
             DeltaError::Reading => "the delta gives a line a reading it cannot take",
             DeltaError::Kind => "the delta is for a different kind of model",
             DeltaError::Overflow => "the delta numbers a row past the last position a log can hold",
-            DeltaError::Schema => "the delta leaves a table whose columns do not fit the model's form",
         })
     }
 }
@@ -51,7 +88,25 @@ pub trait Model: Sized {
 
     fn diff(&self, next: &Self) -> Self::Delta;
 
-    fn apply(&mut self, delta: &Self::Delta) -> Result<(), DeltaError>;
+    fn change(&mut self, delta: &Self::Delta) -> Result<(), DeltaError>;
+
+    fn check(&self) -> Result<(), Refusal>;
+
+    fn admits(&self, delta: &Self::Delta) -> Result<(), Refusal>;
+
+    fn apply(&mut self, delta: &Self::Delta) -> Result<(), DeltaError> {
+        self.admits(delta).map_err(DeltaError::Refused)?;
+        self.change(delta)
+    }
+
+    fn read(bytes: &[u8]) -> Result<Self, CodecError>
+    where
+        Self: Codec,
+    {
+        let model = Self::from_bytes(bytes)?;
+        model.check().map_err(CodecError::Refused)?;
+        Ok(model)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -60,11 +115,19 @@ pub struct Spec<S>(pub S);
 impl<S: Clone + PartialEq + Codec> Model for Spec<S> {
     type Delta = Option<S>;
 
+    fn check(&self) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &Option<S>) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     fn diff(&self, next: &Self) -> Option<S> {
         (self.0 != next.0).then(|| next.0.clone())
     }
 
-    fn apply(&mut self, delta: &Option<S>) -> Result<(), DeltaError> {
+    fn change(&mut self, delta: &Option<S>) -> Result<(), DeltaError> {
         if let Some(s) = delta {
             self.0 = s.clone();
         }
@@ -119,13 +182,21 @@ impl Scalars {
 impl Model for Scalars {
     type Delta = ScalarsDelta;
 
+    fn check(&self) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &ScalarsDelta) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     fn diff(&self, next: &Self) -> ScalarsDelta {
         let set = next.0.iter().filter(|(k, c)| self.get(k) != c || !self.0.iter().any(|(j, _)| j == k)).cloned().collect();
         let removed = self.0.iter().filter(|(k, _)| !next.0.iter().any(|(j, _)| j == k)).map(|(k, _)| k.clone()).collect();
         ScalarsDelta { set, removed }
     }
 
-    fn apply(&mut self, d: &ScalarsDelta) -> Result<(), DeltaError> {
+    fn change(&mut self, d: &ScalarsDelta) -> Result<(), DeltaError> {
         self.0.retain(|(k, _)| !d.removed.contains(k));
         for (k, c) in &d.set {
             self.set(k.clone(), c.clone());
@@ -168,3 +239,29 @@ impl Codec for ScalarsDelta {
 
 #[cfg(test)]
 mod tests;
+
+impl Codec for () {
+    fn encode(&self, _: &mut Writer) {}
+
+    fn decode(_: &mut Reader<'_>) -> Result<(), CodecError> {
+        Ok(())
+    }
+}
+
+impl Model for () {
+    type Delta = ();
+
+    fn diff(&self, _: &()) {}
+
+    fn change(&mut self, _: &()) -> Result<(), DeltaError> {
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &()) -> Result<(), Refusal> {
+        Ok(())
+    }
+}

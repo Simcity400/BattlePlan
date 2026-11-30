@@ -132,15 +132,15 @@ fn item_4_after_a_seek_the_old_picture_is_held_with_its_hour_never_drawn_as_curr
     let shown = clock(700.0, 0.0, false, 0);
     page.read(&mut store, &shown);
     page.update(&kit.cx(), &shown, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body, Body::Picture);
+    assert_eq!(*page.panel(0).body(), Body::Picture);
     let sought = clock(100.0, 0.0, false, 1);
     page.read(&mut store, &sought);
     page.update(&kit.cx(), &sought, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body, Body::Held { since: 700 }, "the old picture is labelled with its own hour");
+    assert_eq!(*page.panel(0).body(), Body::Held { since: 700 }, "the old picture is labelled with its own hour");
     let mut fresh = race_page();
     fresh.read(&mut store, &sought);
     fresh.update(&kit.cx(), &sought, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(fresh.panel(0).body, Body::Waiting);
+    assert_eq!(*fresh.panel(0).body(), Body::Waiting);
     assert!(fresh.panel(0).model().is_none(), "nothing to hold: waiting with no picture");
 }
 
@@ -221,11 +221,11 @@ fn item_8_a_projection_error_lasts_while_its_inputs_do_and_clears_the_picture() 
     let first = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &first);
     page.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(page.panel(0).body, Body::NotRecorded { .. }));
+    assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }));
     let second = clock(11.0, 0.0, false, 0);
     page.read(&mut store, &second);
     page.update(&kit.cx(), &second, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(page.panel(0).body, Body::NotRecorded { .. }), "the same failing inputs still fail: {:?}", page.panel(0).body);
+    assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "the same failing inputs still fail: {:?}", page.panel(0).body());
     assert!(page.panel(0).model().is_none());
 }
 
@@ -238,7 +238,7 @@ fn item_8_a_dataset_refusal_is_shown_as_itself() {
     let c = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(&page.panel(0).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("Army totals")), "{:?}", page.panel(0).body);
+    assert!(matches!(&page.panel(0).body(), Body::NotRecorded { reason: Some(r), .. } if r.contains("Army totals")), "{:?}", page.panel(0).body());
 }
 
 #[test]

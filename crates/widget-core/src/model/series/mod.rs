@@ -421,6 +421,14 @@ impl Series {
 impl Model for Series {
     type Delta = SeriesDelta;
 
+    fn check(&self) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &SeriesDelta) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+
     fn diff(&self, next: &Self) -> SeriesDelta {
         let reset = || SeriesDelta { reset: Some(Box::new(next.clone())), ..SeriesDelta::default() };
         if self.origin != next.origin || next.hour < self.hour || !next.reasons.starts_with(&self.reasons) {
@@ -454,7 +462,7 @@ impl Model for Series {
         d
     }
 
-    fn apply(&mut self, d: &SeriesDelta) -> Result<(), DeltaError> {
+    fn change(&mut self, d: &SeriesDelta) -> Result<(), DeltaError> {
         self.check(d)?;
         if let Some(r) = &d.reset {
             *self = (**r).clone();

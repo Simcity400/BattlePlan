@@ -2,12 +2,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::value::{Direction, Reason, compare_rows};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Readout, Who};
+use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Who};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parts {
@@ -101,7 +100,7 @@ fn no_row() -> Value {
 }
 
 fn absent_who(key: &RowKey) -> Who {
-    Who::new(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason")), Paint::Role(ColourRole::Missing))
+    Who::unpainted(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason")))
 }
 
 #[derive(Clone, Debug)]
@@ -181,8 +180,10 @@ fn value_of(cell: &Cell) -> Value {
 
 fn who(table: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>) -> Who {
     let name = name.and_then(|c| table.cell(row, c).text().cloned()).unwrap_or_else(|| TextValue::NotRecorded(Reason::new(crate::model::NO_NAME).expect("fixed reason")));
-    let paint = paint.and_then(|c| table.cell(row, c).paint()).unwrap_or(Paint::Role(ColourRole::Missing));
-    let who = Who::new(name, paint);
+    let who = match paint.and_then(|c| table.cell(row, c).paint()) {
+        Some(paint) => Who::new(name, paint),
+        None => Who::unpainted(name),
+    };
     match art.and_then(|c| table.cell(row, c).art().cloned()) {
         Some(art) => who.art(art),
         None => who,
@@ -271,17 +272,40 @@ fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>, chosen
     (order, rank)
 }
 
-fn signed(total: &Value, format: &Format) -> Readout {
-    let shown = widget_core::format_value(total, format, &widget_core::FormatOptions::default()).map_or_else(|_| total.measured().map_or_else(String::new, |n| n.to_string()), |f| f.drawn);
-    Readout { primary: shown, note: None, shortfall: None }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Population {
+    pub refused: Option<Reason>,
+    pub unplaced: u32,
+    pub breakdown: Option<Reason>,
 }
 
+const NO_PARTS: &str = "The breakdown is not recorded: the dataset holds no part columns for it.";
+
 pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindError> {
+    project_population(bind, table, &Population::default(), hour)
+}
+
+fn unread(table: &Table, measure: usize, picks: &[Pick]) -> usize {
+    picks
+        .iter()
+        .filter(|p| match p {
+            Pick::Row(i) => table.cell(*i, measure).value().is_none_or(|v| matches!(v, Value::NotRecorded(_) | Value::Pending(_))),
+            Pick::Missing { value, .. } => matches!(value, Value::NotRecorded(_) | Value::Pending(_)),
+        })
+        .count()
+}
+
+pub fn project_population(bind: &Bind, table: &Table, population: &Population, hour: i32) -> Result<BarsModel, BindError> {
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
     let mut followed_rank: Option<(RowKey, i64)> = None;
     let chosen = choose(bind, table);
     let follow = chosen.followed.clone();
+    let mut unranked: Option<String> = match (&population.refused, population.unplaced) {
+        (Some(why), _) => Some(why.as_str().to_owned()),
+        (None, 0) => None,
+        (None, n) => Some(crate::model::incomplete(usize::try_from(n).unwrap_or(usize::MAX), "not placed")),
+    };
     let mut builder = match &bind.measure {
         Measure::Race { value } | Measure::RaceParts { value, .. } => {
             let v = column(value)?;
@@ -294,6 +318,10 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             };
             let declared = declared_parts(table, &columns);
             let mut b = if columns.is_empty() { BarsBuilder::race(hour, &label, format) } else { BarsBuilder::race_with_parts(hour, &label, format, &declared) };
+            let missing = unread(table, v, &chosen.picks);
+            if unranked.is_none() && missing > 0 {
+                unranked = Some(crate::model::incomplete(missing, "not recorded"));
+            }
             let (picks, beyond) = order(bind, table, v, name, chosen);
             followed_rank = beyond.filter(|_| bind.ranks);
             for pick in picks {
@@ -323,10 +351,19 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             let columns = part_columns(table, parts)?;
             let declared = declared_parts(table, &columns);
             let mut b = if matches!(bind.measure, Measure::Shares { .. }) {
-                BarsBuilder::shares(hour, &label, format.clone(), &declared)
+                BarsBuilder::shares(hour, &label, format, &declared)
             } else {
-                BarsBuilder::stacked(hour, &label, format.clone(), &declared)
+                BarsBuilder::stacked(hour, &label, format, &declared)
             };
+            match (&population.breakdown, columns.is_empty()) {
+                (Some(why), _) => {
+                    b.unsplit(why.as_str());
+                }
+                (None, true) => {
+                    b.unsplit(NO_PARTS);
+                }
+                (None, false) => {}
+            }
             for pick in order(bind, table, w, name, chosen).0 {
                 let i = match pick {
                     Pick::Row(i) => i,
@@ -339,12 +376,8 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
                 let whole = value_of(&row.cells[w]);
                 match below_zero(&whole) {
                     Some(n) => {
-                        let partial = match &whole {
-                            Value::Partial { reason, .. } => format!(" The total is partial: {}", reason.as_str()),
-                            _ => String::new(),
-                        };
-                        let why = || withheld(format!("{label} is below zero here ({n}), so it cannot be drawn as a bar split into its parts.{partial}"));
-                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), why(), declared.iter().map(|p| (p.key.clone(), why()))).readout(signed(&whole, &format));
+                        let why = || withheld(format!("{label} is below zero here ({n}), so it cannot be drawn as a bar split into its parts."));
+                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole.clone(), declared.iter().map(|p| (p.key.clone(), why())));
                     }
                     None => {
                         b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole, breakdown(table, i, &columns, &declared));
@@ -354,6 +387,10 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             b
         }
     };
+    if let (true, Some(why)) = (bind.ranks, &unranked) {
+        builder.unranked(why);
+        followed_rank = None;
+    }
     builder.axis(bind.axis);
     if let Measure::Race { .. } | Measure::RaceParts { .. } = bind.measure {
         builder.sorted(bind.direction);

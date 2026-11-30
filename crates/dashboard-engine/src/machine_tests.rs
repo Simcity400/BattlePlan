@@ -296,7 +296,7 @@ impl Run {
         let panel = self.page.panel(widget);
         let model = panel.model();
         let value = model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured));
-        Shown { body: panel.body.clone(), chip: panel.frame.time, hour: model.map(|m| m.hour), drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
+        Shown { body: panel.body().clone(), chip: panel.frame().time, hour: model.map(|m| m.hour), drawn: value.and_then(Drawn::decode), lookahead: self.page.lookahead(widget), fraction: self.page.fraction(widget) }
     }
 
     fn report(&mut self) {
@@ -343,7 +343,7 @@ impl Run {
     }
 
     fn retry(&mut self) -> Result<(), String> {
-        let Some(widget) = (0..WIDGETS).rev().find(|&w| matches!(self.page.panel(w).body, Body::Failed { .. })) else { return Ok(()) };
+        let Some(widget) = (0..WIDGETS).rev().find(|&w| matches!(self.page.panel(w).body(), Body::Failed { .. })) else { return Ok(()) };
         if !self.page.retry(widget) {
             return Err("the retry the failure advertises does nothing".into());
         }
@@ -379,9 +379,9 @@ impl Run {
         let Some(model) = panel.model() else { return Ok(()) };
         let next = self.page.lookahead(widget).and_then(|n| self.told(n).and_then(|t| t.exact(n)).and_then(|s| self.project(widget, s, n).ok()));
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
-        let mut fresh = Panel::<Bars>::new(panel.frame.clone(), panel.subject.clone(), panel.size);
+        let mut fresh = Panel::<Bars>::new(panel.frame().clone(), panel.subject().clone(), panel.size());
         fresh.set_model(model.clone(), next);
-        fresh.set_body(panel.body.clone());
+        fresh.set_body(panel.body().clone());
         fresh.rebuild(&cx, Fades::NONE);
         let fraction = self.page.fraction(widget);
         fresh.pose(&cx, &widget_core::Clock { dt: DT, fraction, interval: at.interval, playing: self.clock.playing, reduced: false, reset: true });
@@ -566,7 +566,7 @@ fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), S
         }
     }
     for widget in 0..WIDGETS {
-        let body = &run.page.panel(widget).body;
+        let body = &run.page.panel(widget).body();
         let ok = match body {
             Body::Picture => recorded(hour) && drawable(widget, hour),
             Body::NotRecorded { .. } => recorded(hour) && !drawable(widget, hour),

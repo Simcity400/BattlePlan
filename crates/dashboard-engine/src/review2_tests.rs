@@ -118,7 +118,7 @@ fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_re
     let c = clock(48.0, 0.0, false, 0);
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body, Body::Waiting, "hour 48 is not known to be unrecorded");
+    assert_eq!(*page.panel(0).body(), Body::Waiting, "hour 48 is not known to be unrecorded");
     assert!(page.panel(0).model().is_none());
 }
 
@@ -140,7 +140,7 @@ fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
     let c = clock(100.0, 30.0, true, 1);
     fresh.read(&mut other, &c);
     fresh.update(&kit.cx(), &c, 1.0 / 60.0, kit.fades(), |_, _| {});
-    assert!(matches!(page.panel(0).body, Body::NotRecorded { .. }));
+    assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }));
     assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "the old rows are still fading out over the refusal");
 }
 
@@ -172,7 +172,7 @@ fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current(
         page.read(&mut store, &c);
         page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
     }
-    assert_eq!(page.panel(0).body, Body::Picture, "the last hour is current, not held");
+    assert_eq!(*page.panel(0).body(), Body::Picture, "the last hour is current, not held");
     assert_eq!(page.panel(0).model().map(|m| m.hour), Some(121));
 }
 
