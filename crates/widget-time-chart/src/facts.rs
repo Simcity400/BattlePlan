@@ -4,7 +4,7 @@ use widget_core::date::format_date_time;
 use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
-use widget_core::model::series::{History, Summary};
+use widget_core::model::series::{History, Summary, flag};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::{Fact, Formatted, Shown, TextValue, Value};
 
@@ -176,6 +176,10 @@ impl<'a> Raw<'a> {
         Raw { history, lo, hi, hours: None }
     }
 
+    fn floor(&self, b: u64, shift: u32) -> u32 {
+        self.history.prefix().filter(|p| u128::from(b) << shift < u128::from(p.end())).map_or(0, |p| p.shift)
+    }
+
     pub fn sum(&mut self, at: u64, n: u64) -> Summary {
         let (h, lo, hi) = (self.history, self.lo, self.hi);
         let hours = self.hours.get_or_insert_with(|| {
@@ -203,6 +207,11 @@ pub fn split(raw: &mut Raw<'_>, shift: u32, b: u64, sum: Summary, head: f32, out
     }
     if shift == 0 || !uneven(&sum, false) {
         out.push(Piece { x: centre(b, shift, head), lo: b << shift, hi: (b + 1) << shift, sum });
+        return;
+    }
+    if shift <= raw.floor(b, shift) {
+        let alone = Summary { flags: sum.flags | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..sum };
+        out.push(Piece { x: centre(b, shift, head), lo: b << shift, hi: (b + 1) << shift, sum: alone });
         return;
     }
     let k = shift - 1;

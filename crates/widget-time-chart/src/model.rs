@@ -449,12 +449,15 @@ fn role_index(role: Role) -> i64 {
     ROLES.iter().position(|r| *r == role).and_then(|i| i64::try_from(i).ok()).unwrap_or_default()
 }
 
+type Window = (u32, i32, Vec<widget_core::model::series::Summary>, Option<(i32, Value)>);
+
 pub struct TimeChartBuilder {
     spec: ChartSpec,
     origin: i32,
     hour: i32,
     looks: Table,
     lines: Vec<(RowKey, Vec<(i32, Value)>)>,
+    windows: std::collections::HashMap<usize, Window>,
     markers: Log,
     gaps: Vec<(i32, Option<i32>, Reason)>,
     error: Option<BuildError>,
@@ -476,6 +479,13 @@ impl LineMut<'_> {
     pub fn readings(self, readings: impl IntoIterator<Item = (i32, Value)>) -> Self {
         if let Some(i) = self.line {
             self.b.lines[i].1.extend(readings);
+        }
+        self
+    }
+
+    pub fn window(self, shift: u32, first: i32, sums: Vec<widget_core::model::series::Summary>, enter: Option<(i32, Value)>) -> Self {
+        if let Some(i) = self.line {
+            self.b.windows.insert(i, (shift, first, sums, enter));
         }
         self
     }
@@ -534,6 +544,7 @@ impl TimeChartBuilder {
             hour,
             looks: Table::new(look_columns()),
             lines: Vec::new(),
+            windows: std::collections::HashMap::new(),
             markers: Log::new(marker_columns()),
             gaps: Vec::new(),
             error: None,
@@ -664,8 +675,12 @@ impl TimeChartBuilder {
         }
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
         let mut given: Vec<(RowKey, i32, Value)> = Vec::new();
+        let mut windows = self.windows;
         for (li, (key, readings)) in self.lines.into_iter().enumerate() {
-            series.add_line(key.clone()).map_err(BuildError::Series)?;
+            match windows.remove(&li) {
+                Some((shift, first, sums, enter)) => series.add_window(key.clone(), shift, first, sums, enter.as_ref().map(|(h, v)| (*h, v))).map_err(BuildError::Series)?,
+                None => series.add_line(key.clone()).map_err(BuildError::Series)?,
+            };
             let mut readings = readings;
             readings.sort_by_key(|(h, _)| *h);
             if let Some(w) = readings.windows(1 + 1).find(|w| w[0].0 == w[1].0) {

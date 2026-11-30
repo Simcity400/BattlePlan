@@ -2037,3 +2037,72 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
 mod interaction;
 mod said;
 mod reading;
+
+pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> TimeChartModel {
+    let s = &full.series;
+    let origin = s.origin();
+    let edge = u64::try_from(edge_hour - origin).unwrap() >> shift << shift;
+    let mut b = TimeChartBuilder::lines(origin, full.hour(), &full.spec().measure, full.spec().format.clone());
+    if full.spec().interpolation == crate::Interpolation::Step {
+        b.step();
+    }
+    for g in full.gap_spans() {
+        b.gap(g.first, g.last, &g.reason);
+    }
+    for (i, line) in s.lines().iter().enumerate() {
+        let mut sums = Vec::new();
+        line.history.buckets(shift, 0, usize::try_from(edge >> shift).unwrap(), &mut sums);
+        let enter = edge.checked_sub(1).and_then(|e| line.history.at(e)).map(|p| (s.hour_of(u64::from(p.at)), s.value(&p.reading)));
+        let name = full.name(&line.key).and_then(|t| t.text()).map_or_else(String::new, |t| t.as_str().to_owned());
+        let readings: Vec<(i32, Value)> = line.history.points().into_iter().filter(|p| u64::from(p.at) >= edge).map(|p| (s.hour_of(u64::from(p.at)), s.value(&p.reading))).collect();
+        b.line(line.key.as_str(), who(&name, (i % 20) as u8)).window(shift, origin, sums, enter).readings(readings);
+    }
+    b.build().unwrap().into_model()
+}
+
+fn gappy_years(n: usize) -> TimeChartModel {
+    let (start, end) = (H1936, H1936 + 3 * 8_760);
+    let mut b = TimeChartBuilder::lines(start, end, "Divisions", Format::Integer);
+    b.gap(start + 9_000, Some(start + 9_200), "No session was recorded at these hours");
+    for e in 0..n {
+        let mut line = b.line(&format!("C{e:02}"), who(&format!("Country {e}"), (e % 20) as u8));
+        let mut h = start;
+        while h <= end {
+            if !(start + 9_000..=start + 9_200).contains(&h) {
+                line = line.reading(h, if (h / 24 + e as i32) % 97 == 0 { Value::NotRecorded(reason("Country unread")) } else { known(wave(e, h)) });
+            }
+            h += 24;
+        }
+    }
+    b.build().unwrap().into_model()
+}
+
+#[test]
+fn a_chart_held_as_its_window_at_its_shift_draws_what_its_readings_draw() {
+    let kit = Kit::new();
+    let full = chart(20, H1936, H1936 + 3 * 8_760, 24, None);
+    let whole = draw(&kit, &full, None, &ChartState::default(), 500.0, 300.0);
+    let shift = whole.layout.shift;
+    assert!(shift >= 4, "a three-year window at 500 px draws buckets of at least 16 hours, not {shift}");
+    let held = windowed(&full, shift, full.hour() - 200);
+    assert!(held.memory() * 4 < full.memory(), "the window costs a fraction of the readings: {} against {}", held.memory(), full.memory());
+    let part = draw(&kit, &held, None, &ChartState::default(), 500.0, 300.0);
+    assert_eq!(part.layout.shift, shift);
+    assert_eq!(presented(&part), presented(&whole), "the same marks, slot for slot");
+    let wide = draw(&kit, &held, None, &ChartState::default(), 4_000.0, 300.0);
+    assert!(wide.layout.shift >= shift, "a chart never draws finer than the window it holds");
+}
+
+#[test]
+fn a_held_window_never_draws_a_line_through_a_missing_hour_it_cannot_place() {
+    let kit = Kit::new();
+    let full = gappy_years(1);
+    let whole = draw(&kit, &full, None, &ChartState::default(), 500.0, 300.0);
+    let held = windowed(&full, whole.layout.shift, full.hour() - 200);
+    let part = draw(&kit, &held, None, &ChartState::default(), 500.0, 300.0);
+    for line in full.series.lines() {
+        let bad = crossings(&part, &line.history);
+        assert!(bad.is_empty(), "{}: {bad:?}", line.key.as_str());
+    }
+    assert!(presented(&part).len() <= presented(&whole).len(), "a bucket it cannot place is drawn whole and alone, never as finer pieces it does not hold");
+}
