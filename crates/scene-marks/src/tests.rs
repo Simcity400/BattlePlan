@@ -733,7 +733,7 @@ fn kept_and_fresh(draw: &dyn Fn(&mut SceneBuilder, usize), steps: usize) -> Vec<
         assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())), "step {step}");
         assert_eq!(kept.semantics(), full.semantics(), "step {step}");
         assert_eq!(kept.faults(), full.faults(), "step {step}");
-        out.push((kept.draw_list().iter().map(|(r, _)| r.color).collect(), kept.faults()));
+        out.push((kept.draw_list().iter().map(|(r, _)| r.color).collect(), kept.faults().len()));
     }
     out
 }
@@ -753,17 +753,17 @@ fn a_duplicate_mark_key_is_not_drawn_and_is_counted() {
     scene.reconcile_from(&mut b, Fades::NONE);
     let drawn: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
     assert_eq!(drawn, colours(&[red, blue]));
-    assert_eq!(scene.faults(), 1);
+    assert_eq!(scene.faults().len(), 1);
     let _ = scene.patch();
     rect_in(&mut b, "k", green);
     scene.reconcile_from(&mut b, Fades::NONE);
-    assert_eq!(scene.faults(), 0);
+    assert_eq!(scene.faults().len(), 0);
     let p = scene.patch();
     assert_eq!(p.records.len(), 1, "the second key that now appears alone is the same mark");
     assert!(p.order_runs.iter().all(|r| r.first == 0), "{p:?}");
     scene.reconcile_from(&mut b, Fades::NONE);
     assert!(scene.draw_list().is_empty());
-    assert_eq!(scene.faults(), 0);
+    assert_eq!(scene.faults().len(), 0);
 }
 
 #[test]
@@ -798,7 +798,7 @@ fn a_loose_mark_before_a_kept_group_takes_its_key_and_the_group_is_rebuilt_next(
         }
     };
     let steps = kept_and_fresh(&draw, 4);
-    assert_eq!(steps[1], (colours(&[0x222222, 0x333333]), 1));
+    assert_eq!(steps[1], (colours(&[0x222222]), 1), "the group that loses its key is dropped whole");
     assert_eq!(steps[2], (colours(&[0x111111, 0x333333]), 0));
     assert_eq!(steps[3], (colours(&[0x111111, 0x333333]), 0));
 }
@@ -971,7 +971,7 @@ fn replacing_half_the_slot_space_with_as_many_other_slots_fits() {
             let live: Vec<(Record, SlotRecord)> = scene.draw_list().into_iter().filter(|(_, s)| s.opacity == 1.0).collect();
             assert_eq!(bytes(&resolved(live)), bytes(&want), "{fades:?} step {space}");
             assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
-            assert_eq!(scene.faults(), 0);
+            assert_eq!(scene.faults().len(), 0);
         }
     }
 }
@@ -987,7 +987,7 @@ fn a_slot_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
     b.hit(Key::of("refused hit"), Rect::new(0.0, 0.0, 10.0, 10.0));
     b.node(Node::new(Key::of("refused node"), Role::Row, Rect::new(0.0, 0.0, 10.0, 10.0)));
     scene.reconcile_from(&mut b, Fades::NONE);
-    assert_eq!(scene.faults(), 2);
+    assert_eq!(scene.faults().len(), 2);
     assert_eq!(scene.draw_list().len(), limit as usize);
     assert_eq!(scene.hit(Point::new(5.0, 5.0)), None);
     assert!(scene.semantics().is_empty());
@@ -1099,36 +1099,6 @@ fn a_re_emitted_loose_mark_writes_only_the_order_it_changed() {
 }
 
 #[test]
-fn moving_marks_between_rebuilt_groups_checks_owners_without_scanning_items() {
-    use crate::work::{OWNER_VISITS, take};
-    let draw = |b: &mut SceneBuilder, step: u32, keep: Stamp| {
-        if !b.group(Key::of("still"), keep) {
-            rect_in(b, "still", 0x111111);
-            b.end_group();
-        }
-        for g in 0..200u32 {
-            if !b.group(Key::of(("g", g)), Stamp::fresh()) {
-                b.rect(Key::of(("m", (g + step) % 200)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x123456)));
-                b.end_group();
-            }
-        }
-    };
-    let still = Stamp::fresh();
-    let mut scene = Scene::new();
-    let mut b = SceneBuilder::new();
-    for step in 0..3 {
-        let keep = if step == 2 { Stamp::fresh() } else { still };
-        draw(&mut b, step, keep);
-        take(&OWNER_VISITS);
-        scene.reconcile_from(&mut b, Fades::NONE);
-        let visits = take(&OWNER_VISITS);
-        let kept = scene.last_reconcile().groups_kept;
-        assert_eq!(kept, usize::from(step == 1), "step {step}");
-        assert!(visits <= if kept == 0 { 0 } else { 201 }, "step {step}: {visits} item visits");
-    }
-}
-
-#[test]
 fn semantics_resolve_each_inherited_hour_once() {
     use crate::work::{ANCESTORS, take};
     let mut scene = Scene::new();
@@ -1153,13 +1123,12 @@ fn a_parent_cycle_is_refused_and_counted() {
     b.node_in(Node::new(Key::of("b"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("a"));
     b.node_in(Node::new(Key::of("c"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("b"));
     scene.reconcile_from(&mut b, Fades::NONE);
-    assert_eq!(scene.faults(), 0);
     let nodes = scene.semantics();
     assert_eq!(nodes[0].parent, Some(NodeId(1)));
     assert_eq!(nodes[1].parent, None, "the later node in the cycle keeps no parent");
     assert_eq!(nodes[2].parent, Some(NodeId(1)));
     assert_eq!(nodes.iter().map(|n| n.hour).collect::<Vec<_>>(), [Some(5), None, None]);
-    assert_eq!(scene.faults(), 1);
+    assert_eq!(scene.faults().len(), 1);
 }
 
 #[test]
@@ -1406,48 +1375,22 @@ proptest! {
 }
 
 #[test]
-fn a_join_member_under_another_slot_than_its_first_is_not_drawn_and_is_counted() {
-    let fades = Fades { enter: 0.0, exit: 0.5 };
+fn a_join_with_a_member_under_another_slot_is_dropped_whatever_the_member_order() {
     for (first, second) in [("a", "b"), ("b", "a")] {
-        let draw = |b: &mut SceneBuilder, joined: bool| {
-            let a = b.slot(Key::of("a"), Transform::IDENTITY);
-            let s = b.slot(Key::of("b"), Transform::IDENTITY);
-            if !joined {
-                return;
-            }
-            let pick = |name: &str| if name == "a" { a } else { s };
-            b.join(Key::of("run"));
-            b.set_slot(pick(first));
-            rect_in(b, "first", 0xff0000);
-            b.set_slot(pick(second));
-            rect_in(b, "second", 0x0000ff);
-            b.end_join();
-            b.set_slot(SlotId::NONE);
-        };
+        let mut b = SceneBuilder::new();
+        let a = b.slot(Key::of("a"), Transform::IDENTITY);
+        let s = b.slot(Key::of("b"), Transform::IDENTITY);
+        let pick = |name: &str| if name == "a" { a } else { s };
+        b.join(Key::of("run"));
+        b.set_slot(pick(first));
+        rect_in(&mut b, "first", 0xff0000);
+        b.set_slot(pick(second));
+        rect_in(&mut b, "second", 0x0000ff);
+        b.end_join();
         let mut scene = Scene::new();
-        let mut b = SceneBuilder::new();
-        draw(&mut b, true);
-        scene.reconcile_from(&mut b, fades);
-        let drawn: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
-        assert_eq!(drawn, colours(&[0xff0000]), "{first} then {second}");
-        assert_eq!(scene.faults(), 1, "{first} then {second}");
-        let mut b = SceneBuilder::new();
-        b.slot(Key::of(first), Transform::IDENTITY);
-        scene.reconcile_from(&mut b, fades);
-        scene.advance(0.1);
-        let fading: Vec<(u32, f32)> = scene.draw_list().iter().map(|(r, s)| (r.color, s.opacity)).collect();
-        assert!(fading.is_empty(), "{first} then {second}: the join lives and dies with its first member's slot, {fading:?}");
-        let mut b = SceneBuilder::new();
-        draw(&mut b, true);
-        scene.reconcile_from(&mut b, fades);
-        let mut b = SceneBuilder::new();
-        b.slot(Key::of(second), Transform::IDENTITY);
-        scene.reconcile_from(&mut b, fades);
-        scene.advance(0.1);
-        let fading: Vec<(u32, f32)> = scene.draw_list().iter().map(|(r, s)| (r.color, s.opacity)).collect();
-        assert_eq!(fading.len(), 1, "{first} then {second}: {fading:?}");
-        assert_eq!(fading[0].0, Color::hex(0xff0000).0);
-        assert!(fading[0].1 > 0.0 && fading[0].1 < 1.0, "{fading:?}");
+        scene.reconcile_from(&mut b, Fades { enter: 0.0, exit: 0.5 });
+        assert!(scene.draw_list().is_empty(), "{first} then {second}");
+        assert_eq!(&*scene.faults(), [fault(FaultKind::JoinOffSlot, Key::of("second"), Some(Key::of("run")))], "{first} then {second}");
     }
 }
 
@@ -1458,7 +1401,6 @@ fn outside_steps(draw: &dyn Fn(&mut SceneBuilder, usize), steps: usize) -> Vec<(
     }
     out
 }
-
 #[test]
 fn a_group_body_selecting_an_outside_slot_handle_is_a_fault() {
     let stamp = Stamp::fresh();
@@ -1521,4 +1463,135 @@ fn a_group_body_selecting_a_refused_slot_handle_is_a_fault_and_stays_one_when_it
         }
     };
     outside_steps(&draw, 2);
+}
+
+fn fault(kind: FaultKind, key: Key, dropped: Option<Key>) -> Fault {
+    Fault { kind, key, dropped }
+}
+
+#[test]
+fn a_fault_inside_a_group_drops_the_whole_group_and_names_it() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder| {
+        let outside = b.slot(Key::of("outside"), Transform::translate(0.0, 40.0));
+        rect_in(b, "loose", 0x111111);
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "first", 0x222222);
+            b.hit(Key::of("h"), Rect::new(0.0, 0.0, 20.0, 10.0));
+            b.node(Node::new(Key::of("n"), Role::Row, Rect::new(0.0, 0.0, 20.0, 10.0)));
+            b.set_slot(outside);
+            rect_in(b, "second", 0x333333);
+            b.end_group();
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for step in 0..2 {
+        draw(&mut b);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        assert_eq!(scene.last_reconcile().groups_kept, 0, "step {step}: a faulted group is rebuilt");
+        let drawn: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
+        assert_eq!(drawn, colours(&[0x111111]), "step {step}");
+        assert_eq!(scene.hit(Point::new(5.0, 5.0)), None, "step {step}");
+        assert!(scene.semantics().is_empty(), "step {step}");
+        assert_eq!(&*scene.faults(), [fault(FaultKind::OutsideSelection, Key::of("outside"), Some(Key::of("g")))], "step {step}");
+    }
+}
+
+#[test]
+fn an_off_slot_join_member_leaves_no_invisible_control_behind() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let a = b.slot(Key::of("a"), Transform::IDENTITY);
+    let s = b.slot(Key::of("b"), Transform::IDENTITY);
+    b.join(Key::of("j"));
+    b.set_slot(a);
+    rect_in(&mut b, "m1", 0x111111);
+    b.set_slot(s);
+    b.rect(Key::of("m2"), Rect::new(50.0, 50.0, 60.0, 60.0), &RectStyle::fill(Color::hex(0x222222)));
+    b.hit(Key::of("h"), Rect::new(50.0, 50.0, 60.0, 60.0));
+    b.node(Node::new(Key::of("n"), Role::Button, Rect::new(50.0, 50.0, 60.0, 60.0)));
+    b.end_join();
+    b.hit(Key::of("loose"), Rect::new(80.0, 80.0, 90.0, 90.0));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(scene.draw_list().is_empty());
+    assert_eq!(scene.hit(Point::new(55.0, 55.0)), None);
+    assert_eq!(scene.hit(Point::new(85.0, 85.0)), Some(Key::of("loose")), "a loose hit stays its own declaration");
+    assert!(scene.semantics().is_empty());
+    assert_eq!(&*scene.faults(), [fault(FaultKind::JoinOffSlot, Key::of("m2"), Some(Key::of("j")))]);
+}
+
+#[test]
+fn a_duplicate_join_after_a_group_is_one_fault_built_or_kept() {
+    let stamp = Stamp::fresh();
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let mut lists = Vec::new();
+    for _ in 0..2 {
+        let a = b.slot(Key::of("a"), Transform::IDENTITY);
+        let s = b.slot(Key::of("b"), Transform::IDENTITY);
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(&mut b, "k", 0x111111);
+            b.end_group();
+        }
+        b.join(Key::of("k"));
+        b.set_slot(a);
+        rect_in(&mut b, "m1", 0x222222);
+        b.set_slot(s);
+        rect_in(&mut b, "m2", 0x333333);
+        b.end_join();
+        scene.reconcile_from(&mut b, Fades::NONE);
+        lists.push(scene.faults());
+    }
+    assert_eq!(scene.last_reconcile().groups_kept, 1);
+    assert_eq!(lists[0], lists[1]);
+    assert_eq!(&*lists[0], [fault(FaultKind::DuplicateMark, Key::of("k"), Some(Key::of("k")))]);
+}
+
+#[test]
+fn a_parent_cycle_is_a_fault_before_semantics_is_asked() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.node_in(Node::new(Key::of("a"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("b"));
+    b.node_in(Node::new(Key::of("b"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("a"));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let before = scene.faults();
+    let _ = scene.semantics();
+    assert_eq!(before, scene.faults());
+    assert_eq!(&*before, [fault(FaultKind::ParentCycle, Key::of("b"), None)]);
+}
+
+#[test]
+fn a_duplicate_node_key_is_not_exposed_and_the_first_wins() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.node(Node::new(Key::of("k"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).hour(1));
+    let p = b.node(Node::new(Key::of("k"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).hour(2));
+    b.node(Node::new(Key::of("c"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).parent(p));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let nodes = scene.semantics();
+    assert_eq!(nodes.iter().map(|n| (n.key, n.parent, n.hour)).collect::<Vec<_>>(), [(Key::of("k"), None, Some(1)), (Key::of("c"), Some(NodeId(0)), Some(1))]);
+    assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateNode, Key::of("k"), None)]);
+}
+
+#[test]
+fn a_clip_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
+    let limit = u32::from(u16::MAX);
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for k in 0..limit {
+        b.clip(Rect::new(0.0, k as f32, 10.0, k as f32 + 1.0));
+    }
+    let over = Rect::new(0.0, -5.0, 10.0, -4.0);
+    let c = b.clip(over);
+    b.set_clip(c);
+    rect_in(&mut b, "under", 0x111111);
+    b.hit(Key::of("h"), Rect::new(0.0, 0.0, 10.0, 10.0));
+    b.set_clip(ClipId::WIDGET);
+    rect_in(&mut b, "free", 0x222222);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.draw_list().iter().map(|(r, _)| r.color).collect::<Vec<_>>(), colours(&[0x222222]));
+    assert_eq!(scene.hit(Point::new(5.0, 5.0)), None);
+    assert_eq!(scene.faults().len(), 1);
+    assert_eq!(scene.faults()[0].kind, FaultKind::ClipLimit);
 }

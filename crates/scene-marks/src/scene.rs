@@ -1,4 +1,5 @@
-use crate::builder::{Build, BuiltHit, BuiltItem, BuiltNode, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
+use crate::fault::{Fault, FaultKind, Faults};
+use crate::builder::{Build, BuiltHit, BuiltNode, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
@@ -90,7 +91,6 @@ struct SlotState {
 #[derive(Clone, Debug)]
 struct MarkState {
     pool: Vec<u32>,
-    owner: Option<Key>,
     slot: u16,
     text: bool,
     exiting: bool,
@@ -149,8 +149,8 @@ pub struct Scene {
     opacity: f32,
     generation: u64,
     stats: ReconcileStats,
-    faults: usize,
-    semantic_faults: std::cell::Cell<usize>,
+    faults: Vec<Fault>,
+    resolved: std::cell::OnceCell<Resolved>,
     dirty_records: Vec<u32>,
     dirty_order: Vec<u32>,
     dirty_slots: Vec<u32>,
@@ -227,8 +227,8 @@ impl Scene {
             opacity: 1.0,
             generation: 0,
             stats: ReconcileStats::default(),
-            faults: 0,
-            semantic_faults: std::cell::Cell::new(0),
+            faults: Vec::new(),
+            resolved: std::cell::OnceCell::new(),
             dirty_records: vec![BLANK],
             dirty_order: Vec::new(),
             dirty_slots: vec![0],
@@ -260,8 +260,23 @@ impl Scene {
         self.stats
     }
 
-    pub fn faults(&self) -> usize {
-        self.faults + self.semantic_faults.get()
+    pub fn faults(&self) -> Faults {
+        Faults(self.resolved().faults.clone())
+    }
+
+    fn resolved(&self) -> &Resolved {
+        self.resolved.get_or_init(|| {
+            let nodes: Vec<&BuiltNode> = self.items.iter().flat_map(|it| &it.nodes).collect();
+            let mut index: KeyMap<u32> = KeyMap::default();
+            for (i, n) in nodes.iter().enumerate() {
+                index.entry(n.node.key).or_insert(i as u32);
+            }
+            let mut parents: Vec<Option<u32>> = nodes.iter().map(|n| n.parent.and_then(|k| index.get(&k).copied())).collect();
+            let mut faults = self.faults.clone();
+            faults.extend(cut_cycles(&mut parents).into_iter().map(|i| Fault { kind: FaultKind::ParentCycle, key: nodes[i].node.key, dropped: None }));
+            let hours = inherited_hours(&nodes, &parents);
+            Resolved { parents, hours, faults }
+        })
     }
 
     pub fn reconcile(&mut self, build: Build, fades: Fades) {
@@ -288,38 +303,21 @@ impl Scene {
 
         let mut in_place = true;
         let ends = build.ends();
-        self.faults = build.faults;
-        self.semantic_faults.set(0);
-        let kept = self.stats.groups_kept;
-        let mut kept_at: Option<KeyMap<usize>> = None;
-        let Build { marks: built, records, items: built_items, spoiled, .. } = &mut *build;
+        self.faults.clone_from(&build.faults);
+        self.resolved = std::cell::OnceCell::new();
+        let Build { marks: built, records, items: built_items, .. } = &*build;
         for (ii, it) in built_items.iter().enumerate() {
             if it.kept {
                 continue;
             }
-            let owner = it.group.map(|g| g.0);
-            for m in &mut built[ranges(built_items, ends, ii).marks] {
+            for m in &built[ranges(built_items, ends, ii).marks] {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
             let text = m.text;
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), owner, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
-            if let Some(rival) = st.owner.filter(|g| kept > 0 && Some(*g) != owner) {
-                let at = kept_at.get_or_insert_with(|| kept_items(built_items)).get(&rival).copied();
-                if let Some(at) = at {
-                    self.faults += 1;
-                    in_place = false;
-                    if at < ii {
-                        m.dropped = true;
-                        spoiled.extend(owner);
-                        continue;
-                    }
-                    spoiled.push(rival);
-                }
-            }
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
             let kept_len = st.pool.len().min(recs.len()) as u32;
             let placed = st.at != UNPLACED;
             let before = if placed { st.need() as usize } else { 0 };
-            st.owner = owner;
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
                 self.free.push(i);
@@ -455,23 +453,19 @@ impl Scene {
             let r = ranges(built_items, ends, i);
             if it.kept {
                 let (key, _) = it.group.expect("a kept item is a group");
-                let mut old = old_items.remove(&key).filter(|o| o.group == it.group).expect("a kept group must be the one this scene received last");
-                old.marks.retain(|k| {
+                let old = old_items.remove(&key).filter(|o| o.group == it.group).expect("a kept group must be the one this scene received last");
+                for k in &old.marks {
                     let st = self.marks.get_mut(k).expect("kept mark");
-                    if st.owner != Some(key) {
-                        return false;
-                    }
                     st.seen = generation;
                     st.exiting = false;
-                    true
-                });
+                }
                 present.extend_from_slice(&old.marks);
                 items.push(old);
             } else {
                 let mut item = it.group.and_then(|(k, _)| old_items.remove(&k)).unwrap_or_default();
                 item.group = it.group;
                 item.marks.clear();
-                item.marks.extend(built[r.marks.clone()].iter().filter(|m| !m.dropped).map(|m| m.key));
+                item.marks.extend(built[r.marks.clone()].iter().map(|m| m.key));
                 present.extend_from_slice(&item.marks);
                 fill(&mut item, hits, &mut nodes, &r, &self.slot_map);
                 items.push(item);
@@ -493,7 +487,6 @@ impl Scene {
             let slot_exiting = self.slots[usize::from(st.slot)].as_ref().is_some_and(|s| s.exiting);
             if st.slot != 0 && slot_exiting {
                 st.exiting = true;
-                st.owner = None;
                 match last_present {
                     Some(p) => anchors.entry(p).or_default().push(key),
                     None => head.push(key),
@@ -922,17 +915,9 @@ impl Scene {
     }
 
     pub fn semantics(&self) -> Vec<Node> {
-        let nodes: Vec<&BuiltNode> = self.items.iter().flat_map(|it| &it.nodes).collect();
-        let mut index: KeyMap<u32> = KeyMap::default();
-        for (i, n) in nodes.iter().enumerate() {
-            index.entry(n.node.key).or_insert(i as u32);
-        }
-        let mut parents: Vec<Option<u32>> = nodes.iter().map(|n| n.parent.and_then(|k| index.get(&k).copied())).collect();
-        let cycles = cut_cycles(&mut parents);
-        self.semantic_faults.set(cycles);
-        let hours = inherited_hours(&nodes, &parents);
+        let resolved = self.resolved();
+        let nodes = self.items.iter().flat_map(|it| &it.nodes);
         nodes
-            .iter()
             .enumerate()
             .map(|(i, n)| {
                 let mut bounds = transform_rect(&self.slot_transform(n.slot), n.node.bounds);
@@ -940,7 +925,7 @@ impl Scene {
                     let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
                     bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
                 }
-                Node { bounds, parent: parents[i].map(NodeId), hour: hours[i], ..n.node.clone() }
+                Node { bounds, parent: resolved.parents[i].map(NodeId), hour: resolved.hours[i], ..n.node.clone() }
             })
             .collect()
     }
@@ -957,13 +942,13 @@ pub(crate) fn compaction_threshold(need: usize, marks: usize) -> usize {
     2 * (need + marks) + 64
 }
 
-fn cut_cycles(parents: &mut [Option<u32>]) -> usize {
+fn cut_cycles(parents: &mut [Option<u32>]) -> Vec<usize> {
     const NEW: u8 = 0;
     const WALKING: u8 = 1;
     const DONE: u8 = 2;
     let mut state = vec![NEW; parents.len()];
     let mut path = Vec::new();
-    let mut cycles = 0;
+    let mut cycles = Vec::new();
     for start in 0..parents.len() {
         if state[start] != NEW {
             continue;
@@ -981,7 +966,7 @@ fn cut_cycles(parents: &mut [Option<u32>]) -> usize {
                     let from = path.iter().rposition(|&q| q == p).expect("a walking node is on the path");
                     let cut = path[from..].iter().copied().max().expect("a cycle has a node");
                     parents[cut] = None;
-                    cycles += 1;
+                    cycles.push(cut);
                     break;
                 }
                 _ => break,
@@ -1022,10 +1007,11 @@ fn inherited_hours(nodes: &[&BuiltNode], parents: &[Option<u32>]) -> Vec<Option<
     hours.into_iter().map(Option::flatten).collect()
 }
 
-fn kept_items(items: &[BuiltItem]) -> KeyMap<usize> {
-    #[cfg(test)]
-    crate::work::add(&crate::work::OWNER_VISITS, items.len());
-    items.iter().enumerate().filter(|(_, it)| it.kept).filter_map(|(i, it)| it.group.map(|g| (g.0, i))).collect()
+#[derive(Clone, Debug)]
+struct Resolved {
+    parents: Vec<Option<u32>>,
+    hours: Vec<Option<i32>>,
+    faults: Vec<Fault>,
 }
 
 fn fill(item: &mut ItemState, hits: &[BuiltHit], nodes: &mut impl Iterator<Item = BuiltNode>, r: &ItemRanges, map: &[u16]) {
