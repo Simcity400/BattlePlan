@@ -275,10 +275,22 @@ pub fn rebake(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, 
 
 pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::CacheKey, chunk: Span, stop: &AtomicBool, make: impl FnMut() -> io::Result<(Box<dyn dataset::Fold>, Box<dyn drive::Feed + 'a>)>) -> io::Result<Done> {
     platform::refuse_overwriting(input, &cache.path(key))?;
+    timeline_unit(cache, key, chunk)?;
     if !cache.discard(key)? {
         return Ok(Done::Skipped(Skip::ReadersPresent));
     }
     drive::rebuild(cache, key, chunk, &[Pass::Coarse, Pass::Fine], stop, make).1
+}
+
+fn timeline_unit(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<()> {
+    let path = cache.path(key);
+    match timeline::Cursor::open(&path, key, chunk, StateCodec) {
+        Ok(_) | Err(timeline::Error::Corrupt(_) | timeline::Error::Codec(_) | timeline::Error::InUse) => Ok(()),
+        Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(timeline::Error::Mismatch(why)) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} is not removed for a rebake: {why}", path.display()))),
+        Err(timeline::Error::ForeignKey) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} is not removed for a rebake: it is another unit's timeline", path.display()))),
+        Err(error) => Err(io(error)),
+    }
 }
 
 pub(crate) struct Settled<'a> {

@@ -524,6 +524,12 @@ fn rebake_preserves_input_recording() {
     let refused = crate::rebake_with(&recording, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>)));
     assert!(refused.as_ref().is_err_and(|why| why.to_string().contains("input recording")), "a rebake over its own input must be refused: {refused:?}");
     assert_eq!(std::fs::read(&recording).unwrap(), b"the user's recording", "the recording was discarded");
+    let input = root.0.join("campaign.battleplan");
+    std::fs::write(&input, b"the user's recording, under its own name").unwrap();
+    std::fs::write(&recording, b"a file that is not a timeline").unwrap();
+    let refused = crate::rebake_with(&input, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>)));
+    assert!(refused.as_ref().is_err_and(|why| why.to_string().contains("not a timeline")), "only a timeline unit is discarded: {refused:?}");
+    assert_eq!(std::fs::read(&recording).unwrap(), b"a file that is not a timeline", "a file that is not a timeline was discarded");
 }
 
 #[test]
