@@ -115,6 +115,6 @@ pub(super) fn reader(replay: Arc<Replay>, timeline: Arc<Timeline>, holders: Arc<
             *held = None;
             (Arc::new(Err(dashboard_base::products::Finish::refusal(&e))), true, hour)
         });
-        dashboard_follow::panel::ProductRead { value, rows, fresh, pending: false, live: None, lanes: Vec::new(), from }
+        dashboard_follow::panel::ProductRead { typed: None, value, rows, fresh, pending: false, live: None, lanes: Vec::new(), from }
     })
 }

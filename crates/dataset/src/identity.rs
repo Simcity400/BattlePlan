@@ -1,0 +1,77 @@
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use scene_style::ColourRole;
+use widget_core::model::{Cell, Paint};
+use widget_core::{Art, Reason, TextValue};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub name: TextValue,
+    pub paint: Paint,
+    pub art: Option<Art>,
+}
+
+impl Identity {
+    pub fn unknown(reason: &str) -> Self {
+        let reason = Reason::new(reason).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
+        Self { name: TextValue::NotRecorded(reason), paint: Paint::Role(ColourRole::Missing), art: None }
+    }
+
+    pub fn cells(&self) -> [Cell; 3] {
+        [Cell::Text(self.name.clone()), Cell::Paint(self.paint), self.art.clone().map_or(Cell::Empty, Cell::Art)]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Run {
+    from: i32,
+    identity: Identity,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Identities {
+    runs: HashMap<Arc<str>, Vec<Run>>,
+    edges: BTreeSet<i32>,
+    unknown: Option<Arc<str>>,
+}
+
+impl Identities {
+    pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
+        Self { unknown: Some(reason.into()), ..Self::default() }
+    }
+
+    pub fn push(&mut self, tag: &str, from: i32, identity: Identity) {
+        let runs = self.runs.entry(Arc::from(tag)).or_default();
+        if runs.last().is_some_and(|run| run.identity == identity) {
+            return;
+        }
+        let at = runs.partition_point(|run| run.from <= from);
+        runs.insert(at, Run { from, identity });
+        self.edges.insert(from);
+    }
+
+    pub fn at(&self, tag: &str, hour: i32) -> Identity {
+        if let Some(reason) = &self.unknown {
+            return Identity::unknown(reason);
+        }
+        let Some(runs) = self.runs.get(tag) else { return Identity::unknown("The recording holds no identity for this country") };
+        let at = runs.partition_point(|run| run.from <= hour);
+        match at.checked_sub(1).and_then(|at| runs.get(at)) {
+            Some(run) => run.identity.clone(),
+            None => Identity::unknown("The recording holds no identity for this country at this hour"),
+        }
+    }
+
+    pub fn changes_in(&self, after: i32, through: i32) -> bool {
+        after < through && self.edges.range(after + 1..=through).next().is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+}

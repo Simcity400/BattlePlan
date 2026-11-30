@@ -25,6 +25,7 @@ impl Domain {
 pub struct Window {
     pub px: (f32, f32),
     pub data: Tween<(f32, f32)>,
+    pub origin: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,8 +55,8 @@ impl Projection {
     pub fn scales(&self, fraction: f32, domain: Option<(f32, f32)>) -> (f32, f32, f32, f32) {
         let (sx, tx) = match self.x {
             Some(w) => {
-                let d0 = lerp(w.data.from.0, w.data.to.0, fraction);
-                let d1 = lerp(w.data.from.1, w.data.to.1, fraction);
+                let d0 = lerp(w.data.from.0 - w.origin, w.data.to.0 - w.origin, fraction);
+                let d1 = lerp(w.data.from.1 - w.origin, w.data.to.1 - w.origin, fraction);
                 let sx = if d1 > d0 { (w.px.1 - w.px.0) / (d1 - d0) } else { 0.0 };
                 (sx, w.px.0 - d0 * sx)
             }
@@ -74,8 +75,9 @@ impl Projection {
 
     pub fn transform(&self, fraction: f32, domain: Option<(f32, f32)>) -> Transform {
         let (sx, tx, sy, ty) = self.scales(fraction, domain);
+        let origin = self.x.map_or(0.0, |w| w.origin);
         let fade = self.fade.map_or(1.0, |f| {
-            let p = Point::new(f.at.x * sx + tx, f.at.y * sy + ty);
+            let p = Point::new((f.at.x - origin) * sx + tx, f.at.y * sy + ty);
             let ramp = |d: f32| if f.px > 0.0 { (d / f.px + 1.0).clamp(0.0, 1.0) } else if d >= 0.0 { 1.0 } else { 0.0 };
             let mut o = 1.0f32;
             if f.top && self.y.is_some() {
@@ -90,7 +92,7 @@ impl Projection {
         match self.point {
             Some(pt) => {
                 let q = Point::new(lerp(pt.from.x, pt.to.x, fraction), lerp(pt.from.y, pt.to.y, fraction));
-                let x = if self.x.is_some() { q.x * sx + tx } else { q.x };
+                let x = if self.x.is_some() { (q.x - origin) * sx + tx } else { q.x };
                 let y = if self.y.is_some() { q.y * sy + ty } else { q.y };
                 Transform { translate: Point::new(x, y), scale: Point::new(1.0, 1.0), opacity }
             }
@@ -125,6 +127,11 @@ impl Stack {
         let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
         decollide(&wanted, &heights, self.lane, self.gap)
     }
+}
+
+pub fn capacity(lane: (f32, f32), height: f32, gap: f32) -> usize {
+    let n = ((lane.1 - lane.0 + gap) / (height + gap)).floor();
+    if n > 0.0 { n as usize } else { 0 }
 }
 
 pub fn decollide(wanted: &[f32], heights: &[f32], lane: (f32, f32), gap: f32) -> Vec<f32> {

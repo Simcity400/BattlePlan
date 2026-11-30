@@ -248,20 +248,20 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     let kit = Kit::new();
     let m = power(hour(1941, 9, 15));
     let zoom = (H1936 + 24 * 400, H1936 + 24 * 500);
-    let state = ChartState { zoom: Some(zoom), ..ChartState::default() };
+    let state = ChartState { zoom: Some(crate::Zoom::Window(zoom.0, zoom.1)), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 800.0, 300.0);
     assert_eq!(d.layout.window, ((zoom.0 - m.series.origin()) as f32, (zoom.1 - m.series.origin()) as f32));
-    assert!(d.layout.axis.hi > 200.0, "the zoomed window holds the 220 reading");
+    assert!(d.layout.axis.lo < 0.0 && d.layout.axis.hi < 200.0, "the zoomed window holds its own -10 and is not flattened by the 220 recorded after it: {:?}", d.layout.axis);
     assert!(d.layout.labels.is_empty(), "end labels belong to the head, which is out of view");
     let plot = d.layout.plot;
     let mid = Point::new(plot.centre().x, plot.centre().y);
     let (wheeled, _) = TimeChart::reduce(&m, &d.layout, &state, &Input::Wheel { at: mid, delta: Point::new(0.0, -1.0) }, &kit.cx());
-    let (a, z) = wheeled.zoom.unwrap();
+    let Some(crate::Zoom::Window(a, z)) = wheeled.zoom else { panic!("{:?}", wheeled.zoom) };
     assert!(z - a < zoom.1 - zoom.0, "wheel up zooms in");
     let press = Input::Press { at: mid, over: Some(ChartTarget::Hour(0)), button: widget_core::Button::Primary };
     let (s, _) = TimeChart::reduce(&m, &d.layout, &state, &press, &kit.cx());
     let (s, _) = TimeChart::reduce(&m, &d.layout, &s, &Input::Move { at: Point::new(mid.x - 80.0, mid.y), over: None }, &kit.cx());
-    assert!(s.zoom.unwrap().0 > zoom.0, "dragging left pans later in time");
+    assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a > zoom.0), "dragging left pans later in time");
     let (s, _) = TimeChart::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Escape, mods: Mods::default(), time_ms: 0 }, &kit.cx());
     assert_eq!(s.zoom, None);
 }
@@ -481,29 +481,8 @@ proptest! {
         let kit = Kit::new();
         prop_assume!(m.spec().form == crate::Form::Lines && lines.len() == 1);
         let d = draw(&kit, &m, None, &ChartState::default(), w, 400.0);
-        let mut p = scene_marks::Presented::default();
-        p.apply(&d.first);
-        let line = &m.series.lines()[0].history;
-        let s = d.layout.shift;
-        for (r, slot) in p.draw_list() {
-            if r.kind != kind::CAPSULE || slot.scale[0] == 1.0 || slot.scale[1] == 1.0 {
-                continue;
-            }
-            let (a, b) = (r.a[0].min(r.a[2]), r.a[0].max(r.a[2]));
-            if b - a <= 0.0 {
-                continue;
-            }
-            let (ba, bb) = ((a.max(0.0) as u64) >> s, (b.max(0.0) as u64) >> s);
-            for bucket in ba..=bb {
-                let sum = line.bucket(s, bucket);
-                prop_assert!(sum.has_value(), "a segment from {} to {} crosses bucket {} with no value", a, b, bucket);
-            }
-            if s == 0 {
-                for h in (a.ceil() as u64)..=(b.floor() as u64) {
-                    prop_assert!(line.bucket(0, h).has_value(), "a segment from {} to {} crosses unread hour {}", a, b, h);
-                }
-            }
-        }
+        let bad = crossings(&d, &m.series.lines()[0].history);
+        prop_assert!(bad.is_empty(), "{:?}", bad);
     }
 
     #[test]
@@ -527,4 +506,781 @@ proptest! {
             }
         }
     }
+}
+
+type Drawn2 = Vec<(scene_marks::record::Record, scene_marks::record::SlotRecord)>;
+
+fn presented(d: &Drawn) -> Drawn2 {
+    let mut p = scene_marks::Presented::default();
+    p.apply(&d.first);
+    p.draw_list()
+}
+
+fn in_data(slot: &scene_marks::record::SlotRecord) -> bool {
+    slot.scale[0] != 1.0 && slot.scale[1] != 1.0
+}
+
+fn hour_at_px(l: &ChartLayout, px: f32) -> f64 {
+    f64::from(l.window.0) + f64::from(px - l.plot.x0) / f64::from(l.px_per_hour)
+}
+
+fn local_hour(l: &ChartLayout, slot: &scene_marks::record::SlotRecord, x: f32) -> f64 {
+    hour_at_px(l, x * slot.scale[0] + slot.translate[0])
+}
+
+fn crossings(d: &Drawn, line: &widget_core::model::series::History) -> Vec<String> {
+    let l = &d.layout;
+    let mut bad = Vec::new();
+    for (r, slot) in presented(d) {
+        if r.kind != kind::CAPSULE || !in_data(&slot) {
+            continue;
+        }
+        let (a, b) = (local_hour(l, &slot, r.a[0]), local_hour(l, &slot, r.a[2]));
+        let (a, b) = (a.min(b), a.max(b));
+        let mut h = (a + 1e-3).ceil();
+        while h < b - 1e-3 {
+            if h >= 0.0 && !line.bucket(0, h as u64).has_value() {
+                bad.push(format!("a segment from {a} to {b} crosses unrecorded hour {h}"));
+            }
+            h += 1.0;
+        }
+    }
+    bad
+}
+
+fn points_at(d: &Drawn) -> Vec<(f64, f32)> {
+    presented(d)
+        .into_iter()
+        .filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s) && r.a[0] == r.a[2] && r.a[1] == r.a[3])
+        .map(|(r, s)| (local_hour(&d.layout, &s, r.a[0]), r.a[1]))
+        .collect()
+}
+
+#[test]
+fn a_line_never_joins_across_a_missing_hour_inside_a_compressed_bucket() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 2000, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 101, Value::NotRecorded(reason("Country unread"))), (H1936 + 102, known(5))]);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 640.0, 240.0);
+    assert_eq!(d.layout.shift, 2, "a bucket holds four hours at this size");
+    let bad = crossings(&d, &m.series.lines()[0].history);
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn a_lone_recorded_reading_is_drawn_as_a_point() {
+    let kit = Kit::new();
+    for (end, at) in [(100, 50), (20_000, 5_000)] {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + end, "V", Format::Integer);
+        b.line("A", who("A", 0)).readings([(H1936, Value::NotRecorded(reason("Country unread"))), (H1936 + at, known(7)), (H1936 + at + 1, Value::NotRecorded(reason("Country unread")))]);
+        let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+        let found = points_at(&d);
+        assert!(found.iter().any(|(h, v)| (*h - f64::from(at)).abs() < 1.0 && *v == 7.0), "end {end}: {found:?}");
+    }
+}
+
+fn fills_of(d: &Drawn, line: usize, cx: &Ctx<'_>) -> Vec<(f64, f64, f32, f32)> {
+    let l = &d.layout;
+    let p = &l.lines[line];
+    let fill = p.colour.with_alpha(cx.styles.time_chart.stack_fill_opacity * p.opacity);
+    presented(d)
+        .into_iter()
+        .filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s) && r.color == fill.0)
+        .map(|(r, s)| (local_hour(l, &s, r.a[0]), local_hour(l, &s, r.a[1]), r.a[2], r.b[0]))
+        .collect()
+}
+
+#[test]
+fn a_share_paints_a_contributor_only_from_its_first_reading() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(10));
+    b.line("B", who("B", 1)).reading(H1936 + 12, known(10));
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    assert_eq!(d.layout.shift, 3, "hours 8 to 15 share one bucket");
+    let first = fills_of(&d, 1, &kit.cx()).iter().map(|f| f.0).fold(f64::INFINITY, f64::min);
+    assert!(first >= 12.0 - 1e-3, "B is painted from hour {first}, before its first reading at 12");
+    let a = fills_of(&d, 0, &kit.cx());
+    assert!(a.iter().any(|f| f.0 <= 8.0 + 1e-3 && f.1 >= 12.0 - 1e-3 && (f.2 - f.3 - 1.0).abs() < 1e-6), "A holds the whole share until B arrives: {a:?}");
+}
+
+#[test]
+fn a_share_with_a_partial_contributor_is_drawn_as_unknown_not_normalised() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 500, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(10));
+    b.line("B", who("B", 1)).reading(H1936, Value::partial(Fixed::integer(10), reason("2 states unread"), Bound::AtLeast));
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let cx = kit.cx();
+    assert!(fills_of(&d, 0, &cx).is_empty() && fills_of(&d, 1, &cx).is_empty(), "a total with a partial part is never split into shares");
+    assert!(presented(&d).iter().any(|(r, _)| r.kind == kind::HATCH), "the unknown total is drawn with the missing hatch");
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 500, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(10));
+    b.line("B", who("B", 1)).reading(H1936, Value::NotRecorded(reason("Country unread")));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    assert!(presented(&d).iter().any(|(r, _)| r.kind == kind::HATCH), "an unknown part of a stack is drawn with the missing hatch");
+}
+
+#[test]
+fn a_step_refuses_a_reading_inside_a_gap_it_or_the_model_declares() {
+    let m = chart(2, H1936, H1936 + 100, 1, None);
+    let mut st = m.step(H1936 + 105).unwrap();
+    st.gap_begins(H1936 + 102, "Game not running");
+    st.reading_at("C00", H1936 + 103, &known(1));
+    assert!(matches!(st.finish(), Err(crate::BuildError::ReadingInGap { hour, .. }) if hour == H1936 + 103));
+    let mut st = m.step(H1936 + 105).unwrap();
+    st.gap_begins(H1936 + 102, "Game not running").gap_ends(H1936 + 103);
+    st.reading_at("C00", H1936 + 104, &known(1));
+    assert!(st.finish().is_ok(), "a reading after the gap ends is accepted");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
+    b.gap(H1936 + 5, None, "Game not running");
+    b.line("A", who("A", 0)).reading(H1936, known(1));
+    let open = b.build().unwrap();
+    let mut st = open.step(H1936 + 12).unwrap();
+    st.reading_at("A", H1936 + 11, &known(2));
+    assert!(matches!(st.finish(), Err(crate::BuildError::ReadingInGap { .. })), "a gap the model holds open refuses the reading too");
+}
+
+#[test]
+fn configured_bounds_are_a_target_and_never_clip_a_recorded_value() {
+    let kit = Kit::new();
+    let d = draw(&kit, &percent(120, Some(20), Some(80)), None, &ChartState::default(), 600.0, 220.0);
+    assert_eq!((d.layout.axis.lo, d.layout.axis.hi), (20.0, 80.0));
+    assert!(d.layout.domain.shown_at_rest().1 >= 120.0, "{:?}", d.layout.domain);
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 50, "V", Format::Integer);
+    b.min(Fixed::integer(100_000_000)).max(Fixed::integer(100_000_001));
+    b.line("A", who("A", 0)).reading(H1936, known(100_000_000));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 220.0);
+    let (lo, hi) = d.layout.domain.shown_at_rest();
+    assert!(hi > lo && d.layout.domain.target.1 > d.layout.domain.target.0, "{:?}", d.layout.domain);
+}
+
+#[test]
+fn the_automatic_domain_measures_what_is_drawn_in_the_window() {
+    let kit = Kit::new();
+    let flat = |spike: Option<i32>, end: i32| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + end, "V", Format::Integer);
+        b.trailing_days(1000);
+        let mut pts = vec![(H1936, known(10))];
+        if let Some(s) = spike {
+            pts.extend([(H1936 + s, known(1000)), (H1936 + s + 1, known(10))]);
+        }
+        b.line("A", who("A", 0)).readings(pts);
+        b.build().unwrap()
+    };
+    let mut seen = false;
+    for end in 40_000..40_064 {
+        let d = draw(&kit, &flat(None, end), None, &ChartState::default(), 520.0, 240.0);
+        let (s, w0) = (d.layout.shift, d.layout.window.0);
+        let start = ((w0 as u64) >> s) << s;
+        let into = w0 - start as f32;
+        if s < 6 || into < 16.0 || into > ((1u64 << s) as f32 - 1.0) / 2.0 {
+            continue;
+        }
+        seen = true;
+        let d = draw(&kit, &flat(Some(start as i32), end), None, &ChartState::default(), 520.0, 240.0);
+        assert!(d.layout.domain.shown_at_rest().1 >= 1000.0, "the spike drawn by the bucket at the window's start is in the domain: {:?}", d.layout.domain);
+    }
+    assert!(seen, "some head puts a drawn spike before the window start");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 5000, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 4000, known(100_000)), (H1936 + 4001, known(10))]);
+    let state = ChartState { zoom: Some(crate::Zoom::Window(H1936 + 100, H1936 + 400)), ..ChartState::default() };
+    let d = draw(&kit, &b.build().unwrap(), None, &state, 600.0, 240.0);
+    assert!(d.layout.domain.shown_at_rest().1 < 1000.0, "a spike after a zoomed window does not flatten it: {:?}", d.layout.domain);
+}
+
+#[test]
+fn a_step_series_holds_its_value_until_the_change_hour() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.step();
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 100, known(10))]);
+    let m = b.build().unwrap();
+    let mut n = m.clone();
+    let mut st = m.step(H1936 + 101).unwrap();
+    st.reading("A", &known(20));
+    n.apply(&st.finish().unwrap()).unwrap();
+    let d = draw(&kit, &m, Some(&n), &ChartState::default(), 600.0, 240.0);
+    let h = d.layout.lines[0].head.unwrap();
+    assert_eq!(h.next.y, h.now.y, "the dot holds 10 until hour 101 arrives");
+    let label = &d.layout.labels[0];
+    assert_eq!(label.anchor.to, label.anchor.from);
+}
+
+#[test]
+fn hover_rows_announcements_and_the_point_node_carry_each_reading_s_own_hour() {
+    let kit = Kit::new();
+    let m = gappy();
+    let state = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 600.0, 240.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 30)).unwrap();
+    assert_eq!(tip.hour, Some(H1936 + 30));
+    assert_eq!(tip.rows.iter().map(|r| r.hour).collect::<Vec<_>>(), vec![Some(H1936 + 20), Some(H1936)]);
+    let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).unwrap();
+    assert_eq!(point.hour, Some(H1936 + 20));
+    assert!(point.name.contains(&widget_core::date::format_date_time(H1936 + 20)), "{}", point.name);
+    let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
+    let cursor = ChartState { cursor: Some(H1936 + 30), line: Some(RowKey::from("B")), ..ChartState::default() };
+    let (_, intents) = TimeChart::reduce(&m, &d.layout, &cursor, &key(Nav::Up), &kit.cx());
+    let said = intents.iter().find_map(|i| if let Intent::Announce(t) = i { Some(t.clone()) } else { None }).unwrap();
+    assert!(said.contains(&widget_core::date::format_date_time(H1936 + 20)), "{said}");
+}
+
+#[test]
+fn a_marker_found_in_a_long_step_keeps_its_own_hour() {
+    let m = chart(1, H1936, H1936 + 499, 1, None);
+    let mut st = m.step(H1936 + 502).unwrap();
+    st.marker("war", H1936 + 500, "War declared");
+    let mut n = m.clone();
+    n.apply(&st.finish().unwrap()).unwrap();
+    assert_eq!(n.marker_hours().iter().map(|k| k.hour).collect::<Vec<_>>(), vec![H1936 + 500]);
+    let mut st = m.step(H1936 + 502).unwrap();
+    st.marker("late", H1936 + 503, "After the step");
+    assert!(st.finish().is_err(), "a marker after the step's hour is refused");
+}
+
+#[test]
+fn a_hovered_gap_band_names_its_reason_and_never_a_neighbour_s_number() {
+    let kit = Kit::new();
+    let end = H1936 + 24 * 365 * 3;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
+    b.gap(H1936 + 5000, Some(H1936 + 5000), "Game not running");
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let g = &d.layout.gaps[0];
+    let mid = Point::new(d.layout.to_px(f32::midpoint(g.x0, g.x1)), d.layout.plot.centre().y);
+    let over = d.scene.hit(mid).and_then(|k| d.picture.target(k));
+    let Some(widget_core::Target::Body(t @ ChartTarget::Gap(_))) = over else { panic!("{over:?}") };
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &Input::Move { at: mid, over: Some(t) }, &kit.cx());
+    let pointed = TimeChart::pointed(&m, &s, &d.layout).unwrap();
+    let tip = TimeChart::tooltip(&m, &d.layout, &pointed).unwrap();
+    let words = format!("{:?} {:?}", tip.rows, tip.note);
+    assert!(words.contains("Game not running") && !words.contains("Exact"), "{words}");
+}
+
+#[test]
+fn an_inspected_missing_reading_stays_in_the_accessibility_tree() {
+    let kit = Kit::new();
+    let m = gappy();
+    let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 45), line: Some(RowKey::from("A")), ..ChartState::default() }, 600.0, 240.0);
+    let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).expect("a point node for the missing reading");
+    assert!(point.value.as_ref().is_some_and(|v| v.spoken.contains("Country unread")), "{point:?}");
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(10));
+    b.line("B", who("B", 1)).reading(H1936, known(5));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState { hover: Some(H1936 + 50), ..ChartState::default() }, 600.0, 240.0);
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Point), "a stacked chart speaks its inspected reading");
+}
+
+#[test]
+fn wheel_zoom_clamps_its_span_and_the_whole_campaign_is_not_the_default_window() {
+    let kit = Kit::new();
+    let m = chart(1, H1936, H1936 + 24 * 400, 24, Some(30));
+    let wheel = |state: &ChartState, dy: f32| {
+        let d = draw(&kit, &m, None, state, 600.0, 240.0);
+        let at = Point::new(d.layout.plot.x0 + d.layout.plot.width() * 0.3, d.layout.plot.centre().y);
+        TimeChart::reduce(&m, &d.layout, state, &Input::Wheel { at, delta: Point::new(0.0, dy) }, &kit.cx()).0
+    };
+    let mut state = ChartState::default();
+    for _ in 0..64 {
+        state = wheel(&state, 1.0);
+    }
+    assert_eq!(state.zoom, Some(crate::Zoom::Whole));
+    assert_eq!(draw(&kit, &m, None, &state, 600.0, 240.0).layout.window.0, 0.0, "zooming out reaches the whole campaign, not the trailing window");
+    for _ in 0..64 {
+        state = wheel(&state, -1.0);
+    }
+    let at_min = state.zoom;
+    let Some(crate::Zoom::Window(a, z)) = at_min else { panic!("{at_min:?}") };
+    assert_eq!(i64::from(z - a), i64::from(kit.styles.time_chart.min_zoom_count));
+    assert_eq!(wheel(&state, -1.0).zoom, at_min, "another inward step at the minimum span leaves the window where it is");
+}
+
+#[test]
+fn a_marker_hit_follows_the_window_the_screen_shows() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 60, "V", Format::Integer);
+    b.trailing_days(14);
+    b.line("A", who("A", 0)).readings((0..=60).map(|d| (H1936 + 24 * d, known(i64::from(d)))));
+    b.marker("m", H1936 + 24 * 52, "War declared");
+    let m = b.build().unwrap();
+    let mut n = m.clone();
+    let mut st = m.step(m.hour() + 72).unwrap();
+    st.reading("A", &known(7));
+    n.apply(&st.finish().unwrap()).unwrap();
+    let mut d = draw(&kit, &m, Some(&n), &ChartState::default(), 600.0, 240.0);
+    d.pose.apply(&d.picture, &Clock::still(1.0), &kit.tokens, &mut d.scene);
+    let l = &d.layout;
+    let at = l.markers[0].at;
+    let shown = l.plot.x0 + (at - l.window_next.0) * l.plot.width() / (l.window_next.1 - l.window_next.0);
+    assert!((shown - l.markers[0].hit.centre().x).abs() > 4.0, "the window moves far enough to tell");
+    let over = d.scene.hit(Point::new(shown, l.marker_lane.centre().y)).and_then(|k| d.picture.target(k));
+    assert!(matches!(over, Some(widget_core::Target::Body(ChartTarget::Marker(_)))), "{over:?}");
+}
+
+#[test]
+fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 500, "Divisions", Format::Integer);
+    for e in 0..12 {
+        b.line(&format!("C{e:02}"), who(&format!("Country {e}"), e as u8)).readings([(H1936, known(100)), (H1936 + 500, known(100 + e))]);
+    }
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 190.0);
+    let l = &d.layout;
+    let st = &kit.styles.time_chart;
+    let lane = l.label_lane;
+    assert!(!l.labels.is_empty() && l.labels.len() < 12, "{} labels", l.labels.len());
+    let ys = d.picture.stacks[0].place(0.0, d.pose.domain(crate::axis_key()).unwrap());
+    let half = f32::midpoint(st.end_label_height, 0.0);
+    assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
+    let (_, entries, hits) = l.legend.as_ref().expect("a legend once labels give way");
+    assert_eq!((entries.len(), hits.len()), (12, 12));
+    assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Series).count(), 12);
+}
+
+#[test]
+fn stacked_end_labels_anchor_on_the_signed_bands_drawn() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Balance", Format::Integer);
+    b.line("T", who("Others", 0).role(crate::Role::Tail)).reading(H1936, known(10));
+    b.line("N", who("Negative", 1)).reading(H1936 + 100, known(-10));
+    b.line("P", who("Positive", 2)).reading(H1936 + 100, known(10));
+    b.end_labels(true);
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 300.0);
+    let anchor = |k: &str| d.layout.labels.iter().find(|e| e.key == RowKey::from(k)).map(|e| e.anchor.from);
+    assert_eq!(anchor("N"), Some(-5.0), "a negative band anchors at its own middle");
+    assert_eq!(anchor("P"), Some(15.0), "a hidden band below still lifts the band above it");
+}
+
+#[test]
+fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.unit("civilian and military factories, all states");
+    for e in 0..4 {
+        b.line(&format!("C{e}"), who(&format!("Country number {e}"), e as u8)).reading(H1936, known(10));
+    }
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 420.0, 300.0);
+    let (rect, entries, hits) = d.layout.legend.as_ref().unwrap();
+    let rows = widget_core::paint::legend_rows(entries, rect.width(), Some("civilian and military factories, all states"), &cx);
+    assert!(rows.len() > 1, "the note wraps the legend");
+    let mut tops: Vec<f32> = hits.iter().map(|(_, r)| r.y0).collect();
+    tops.dedup();
+    assert_eq!(tops.len(), rows.len());
+    for (r, range) in rows.iter().enumerate() {
+        for i in range.clone() {
+            assert_eq!(hits[i].1.y0, tops[r], "entry {i} is hit in the row it is painted in");
+        }
+    }
+}
+
+#[test]
+fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
+    let kit = Kit::new();
+    for end in [87_599, 438_000] {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + end, "V", Format::Integer);
+        b.trailing_days(1);
+        b.line("A", who("A", 0)).readings((end - 40..=end).map(|h| (H1936 + h, known(i64::from(h % 7)))));
+        let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+        let l = &d.layout;
+        assert_eq!(l.shift, 0);
+        let per = f64::from(l.plot.width()) / f64::from(l.window.1 - l.window.0);
+        let worst = presented(&d)
+            .into_iter()
+            .filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s))
+            .flat_map(|(r, s)| [r.a[0], r.a[2]].map(|x| f64::from(x * s.scale[0] + s.translate[0])))
+            .filter(|px| *px >= f64::from(l.plot.x0) && *px <= f64::from(l.plot.x1))
+            .map(|px| {
+                let k = ((px - f64::from(l.plot.x0)) / per - f64::from(l.window.0.fract())).round();
+                (px - (f64::from(l.plot.x0) + (k + f64::from(l.window.0.fract())) * per)).abs()
+            })
+            .fold(0.0f64, f64::max);
+        assert!(worst < 0.01, "end {end}: an hour draws {worst} px from its place");
+    }
+}
+
+#[test]
+fn a_negative_end_label_figure_uses_the_text_role() {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 50, "V", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936 + 50, known(-4));
+    let m = b.build().unwrap();
+    for mode in [Mode::Dark, Mode::Light] {
+        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+        assert_eq!(d.layout.labels[0].value_ink, kit.cx().ink(scene_style::ColourRole::TextNegative), "{mode:?}");
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Step(i32, Vec<Option<G>>),
+    GapBegin,
+    GapEnd,
+    Marker,
+    Nothing,
+    Replace(i64),
+    AddLine,
+    RemoveLine(usize),
+    RenameLine(usize),
+    Reorder(usize),
+    Form(u8),
+    Theme,
+    Resize(f32, f32),
+    Input,
+}
+
+#[derive(Clone, Debug)]
+enum PokeSpec {
+    Move(f32, f32),
+    Leave,
+    Click(f32, f32),
+    Key(u8),
+    Wheel(f32, f32, bool),
+}
+
+fn arb_edit() -> impl Strategy<Value = Edit> {
+    prop_oneof![
+        8 => (1i32..48, prop::collection::vec(prop::option::of(arb_g()), 4)).prop_map(|(h, v)| Edit::Step(h, v)),
+        1 => Just(Edit::GapBegin),
+        1 => Just(Edit::GapEnd),
+        1 => Just(Edit::Marker),
+        3 => Just(Edit::Nothing),
+        1 => (1i64..9).prop_map(Edit::Replace),
+        1 => Just(Edit::AddLine),
+        1 => (0usize..4).prop_map(Edit::RemoveLine),
+        1 => (0usize..4).prop_map(Edit::RenameLine),
+        1 => (1usize..4).prop_map(Edit::Reorder),
+        1 => (0u8..3).prop_map(Edit::Form),
+        1 => Just(Edit::Theme),
+        1 => (0.6f32..1.4, 0.6f32..1.4).prop_map(|(w, h)| Edit::Resize(w, h)),
+        2 => Just(Edit::Input),
+    ]
+}
+
+fn arb_poke() -> impl Strategy<Value = PokeSpec> {
+    prop_oneof![
+        3 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| PokeSpec::Move(x, y)),
+        1 => Just(PokeSpec::Leave),
+        2 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| PokeSpec::Click(x, y)),
+        2 => (0u8..8).prop_map(PokeSpec::Key),
+        2 => (0.0f32..1.0, 0.0f32..1.0, any::<bool>()).prop_map(|(x, y, inward)| PokeSpec::Wheel(x, y, inward)),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Script {
+    form: u8,
+    step: bool,
+    days: Option<u32>,
+    keys: Vec<String>,
+    born: usize,
+    readings: Vec<(i32, String, Value)>,
+    gaps: Vec<(i32, Option<i32>)>,
+    markers: Vec<(String, i32)>,
+    hour: i32,
+}
+
+impl Script {
+    fn build(&self) -> TimeChartModel {
+        let mut b = match self.form {
+            0 => TimeChartBuilder::lines(H1936, self.hour, "Value", Format::Integer),
+            1 => TimeChartBuilder::stacked(H1936, self.hour, "Value", Format::Integer),
+            _ => TimeChartBuilder::share(H1936, self.hour, "Value", Format::Integer),
+        };
+        if self.step {
+            b.step();
+        }
+        if let Some(d) = self.days {
+            b.trailing_days(d);
+        }
+        for &(first, last) in &self.gaps {
+            b.gap(first, last, "Game not running");
+        }
+        for (i, k) in self.keys.iter().enumerate() {
+            b.line(k, who(&format!("Line {k}"), i as u8)).readings(self.readings.iter().filter(|r| &r.1 == k).map(|r| (r.0, r.2.clone())));
+        }
+        for (k, h) in &self.markers {
+            b.marker(k, *h, "Event");
+        }
+        b.build().unwrap()
+    }
+
+    fn open(&self) -> bool {
+        self.gaps.last().is_some_and(|g| g.1.is_none())
+    }
+}
+
+fn arb_script() -> impl Strategy<Value = Script> {
+    (0u8..3, any::<bool>(), prop::option::of(1u32..120), 1usize..4, 24i32..3000, prop::collection::vec((0i32..3000, 0usize..3, arb_g()), 0..30)).prop_map(|(form, step, days, lines, span, raw)| {
+        let hour = H1936 + span;
+        let keys: Vec<String> = (0..lines).map(|i| format!("L{i}")).collect();
+        let mut readings: Vec<(i32, String, Value)> = raw.into_iter().filter(|(h, l, _)| *h <= span && *l < lines).map(|(h, l, g)| (H1936 + h, keys[l].clone(), g.value())).collect();
+        readings.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        readings.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+        Script { form, step, days, keys, born: lines, readings, gaps: Vec::new(), markers: Vec::new(), hour }
+    })
+}
+
+fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -> TimeChartModel {
+    match edit {
+        Edit::Replace(nudge) => {
+            if let Some(r) = script.readings.iter_mut().find(|r| matches!(r.2, Value::Known(_))) {
+                let v = r.2.measured().map_or(0, |f| f.approx_f64() as i64);
+                r.2 = known(v + nudge);
+                return script.build();
+            }
+            return model.clone();
+        }
+        Edit::AddLine => {
+            script.keys.push(format!("L{}", script.born));
+            script.born += 1;
+            return script.build();
+        }
+        Edit::RemoveLine(i) if script.keys.len() > 1 => {
+            let i = i % script.keys.len();
+            script.keys.remove(i);
+            return script.build();
+        }
+        Edit::RenameLine(i) => {
+            let i = i % script.keys.len();
+            let new = format!("L{}", script.born);
+            script.born += 1;
+            for r in &mut script.readings {
+                if r.1 == script.keys[i] {
+                    r.1.clone_from(&new);
+                }
+            }
+            script.keys[i] = new;
+            return script.build();
+        }
+        Edit::Reorder(by) => {
+            let n = script.keys.len();
+            script.keys.rotate_left(by % n);
+            return script.build();
+        }
+        Edit::Form(f) => {
+            script.form = *f;
+            return script.build();
+        }
+        _ => {}
+    }
+    let to = script.hour + match edit {
+        Edit::Step(h, _) => *h,
+        Edit::GapBegin | Edit::GapEnd | Edit::Marker => 1,
+        _ => 0,
+    };
+    if to == script.hour {
+        return model.clone();
+    }
+    let mut st = model.step(to).unwrap();
+    match edit {
+        Edit::GapBegin if !script.open() => {
+            st.gap_begins(to, "Game not running");
+            script.gaps.push((to, None));
+        }
+        Edit::GapEnd if script.open() => {
+            st.gap_ends(to - 1);
+            if let Some(g) = script.gaps.last_mut() {
+                g.1 = Some(to - 1);
+            }
+        }
+        Edit::Marker => {
+            let key = format!("m{k}");
+            st.marker(&key, to, "Event");
+            script.markers.push((key, to));
+        }
+        _ => {}
+    }
+    if !script.open()
+        && let Edit::Step(_, values) = edit
+    {
+        for (key, v) in script.keys.iter().zip(values) {
+            if let Some(g) = v {
+                st.reading_at(key, to, &g.value());
+                script.readings.push((to, key.clone(), g.value()));
+            }
+        }
+    }
+    script.hour = to;
+    let mut next = model.clone();
+    next.apply(&st.finish().unwrap()).unwrap();
+    next
+}
+
+fn poke_of(p: &PokeSpec, size: (f32, f32)) -> widget_core::testing::Poke {
+    use widget_core::testing::Poke;
+    let at = |x: f32, y: f32| Point::new(size.0 * x, size.1 * y);
+    let navs = [Nav::Left, Nav::Right, Nav::Up, Nav::Down, Nav::Home, Nav::End, Nav::Activate, Nav::Escape];
+    match *p {
+        PokeSpec::Move(x, y) => Poke::Move(at(x, y)),
+        PokeSpec::Leave => Poke::Leave,
+        PokeSpec::Click(x, y) => Poke::Click(at(x, y)),
+        PokeSpec::Key(n) => Poke::Key(navs[usize::from(n) % navs.len()]),
+        PokeSpec::Wheel(x, y, inward) => Poke::WheelAt(at(x, y), Point::new(0.0, if inward { -1.0 } else { 1.0 })),
+    }
+}
+
+fn summary(l: &ChartLayout) -> String {
+    static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
+    let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
+    let mut l = l.clone();
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one };
+    for e in &mut l.labels {
+        e.stamp = one;
+        e.who = one;
+    }
+    format!("{l:?}")
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+
+    #[test]
+    fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in prop::collection::vec((arb_edit(), prop::collection::vec(arb_poke(), 0..3)), 1..14), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0) {
+        let kit = Kit::new();
+        let mut script = script;
+        let mut models = vec![script.build()];
+        let mut sizes = vec![(w, h)];
+        let mut revisions = vec![1u64];
+        for (k, (e, _)) in edits.iter().enumerate() {
+            models.push(advance(&mut script, models.last().unwrap(), e, k));
+            let (mut size, mut revision) = (*sizes.last().unwrap(), *revisions.last().unwrap());
+            match e {
+                Edit::Theme => revision += 1,
+                Edit::Resize(a, b) => size = ((size.0 * a).clamp(200.0, 900.0), (size.1 * b).clamp(140.0, 520.0)),
+                _ => {}
+            }
+            sizes.push(size);
+            revisions.push(revision);
+        }
+        let steps: Vec<widget_core::testing::Step<TimeChartModel>> = (0..models.len())
+            .map(|k| {
+                let edit = k.checked_sub(1).map(|i| &edits[i]);
+                let pokes = match edit {
+                    Some((Edit::Nothing, _)) | None => Vec::new(),
+                    Some((_, p)) => p.iter().map(|p| poke_of(p, sizes[k])).collect(),
+                };
+                let model = match edit {
+                    Some((Edit::Theme | Edit::Resize(..), _)) => None,
+                    _ => Some((models[k].clone(), if with_next { models.get(k + 1).cloned() } else { None })),
+                };
+                widget_core::testing::Step { model, revision: revisions[k], size: sizes[k], pokes }
+            })
+            .collect();
+        let check = widget_core::testing::KeptKit::<TimeChart> {
+            cx: kit.cx(),
+            frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
+            subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
+            grid: (8, 8),
+            fractions: &[0.0, 0.5, 1.0],
+            layout: &summary,
+        };
+        let result = widget_core::testing::kept_matches_full(&check, &steps);
+        prop_assert!(result.is_ok(), "{:?}", result);
+    }
+}
+
+#[test]
+fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "Divisions".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
+    panel.set_body(widget_core::Body::Picture);
+    let a = chart(6, H1936, H1936 + 24 * 400, 1, None);
+    let mut b = a.clone();
+    b.apply(&step_to(&a, a.hour() + 1, 1)).unwrap();
+    panel.set_model(a.clone(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let _ = panel.patch();
+    panel.set_model(a, None);
+    panel.rebuild(&cx, Fades::NONE);
+    let r = panel.scene().last_reconcile();
+    assert_eq!((r.groups_kept, r.records_built), (r.groups, 0), "{r:?}");
+    let _ = panel.patch();
+    let stamps = |p: &widget_core::Panel<TimeChart>| p.layout().unwrap().stamps.chunks.iter().map(|c| c.2).collect::<Vec<_>>();
+    let before = stamps(&panel);
+    panel.set_model(b, None);
+    panel.rebuild(&cx, Fades::NONE);
+    let after = stamps(&panel);
+    let kept = after.iter().filter(|s| before.contains(s)).count();
+    assert!(after.len() > 4 && kept + 2 >= after.len(), "an hourly step keeps every sealed chunk: {kept} of {}", after.len());
+    let _ = panel.patch();
+    let mut other = chart(6, H1936 + 1, H1936 + 24 * 400 + 1, 1, None);
+    other.spec = panel.model().unwrap().spec.clone();
+    panel.set_model(other, None);
+    panel.rebuild(&cx, Fades::NONE);
+    assert!(stamps(&panel).iter().all(|s| !after.contains(s)), "a replaced history keeps no history chunk");
+}
+
+
+#[test]
+fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
+    let kit = Kit::new();
+    let build = |order: &[&str], gaps: &[(i32, &str)]| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+        for &(first, reason) in gaps {
+            b.gap(H1936 + first, Some(H1936 + first + 2), reason);
+        }
+        for (i, k) in order.iter().enumerate() {
+            b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10 + i as i64)), (H1936 + 90, known(20 + i as i64))]);
+        }
+        b.build().unwrap()
+    };
+    let before = build(&["A", "B", "C"], &[(40, "Game not running")]);
+    let gap = before.gap_spans()[0].key.clone();
+    let state = ChartState { focus: Some(RowKey::from("B")), line: Some(RowKey::from("B")), pinned: Some(H1936 + 95), over: Some(ChartTarget::Gap(gap)), ..ChartState::default() };
+    let after = build(&["C", "B"], &[(20, "Country unread"), (40, "Game not running")]);
+    let d = draw(&kit, &after, None, &state, 600.0, 240.0);
+    let l = &d.layout;
+    assert!(l.line(&RowKey::from("B")).unwrap().opacity == 1.0 && l.line(&RowKey::from("C")).unwrap().opacity < 1.0, "focus still names B");
+    assert_eq!(l.hover.as_ref().and_then(|h| h.nearest.clone()), Some(RowKey::from("B")), "the selected line is still B");
+    let hovering = ChartState { pinned: None, ..state };
+    let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap()).unwrap();
+    assert_eq!(tip.note.as_deref(), Some("Game not running"), "a hovered gap still names the same gap: {tip:?}");
+}
+
+#[test]
+// quarantine: #1851 waits for the hit path to report the pointer in the projection's own coordinate
+#[ignore = "item 15, scheduled after the panel and hit-test changes: the plot's hit under the time projection reports the pointer's hour, and the reducer reads it"]
+fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glide() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.apply(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
+    panel.set_body(widget_core::Body::Picture);
+    panel.set_model(a, Some(b));
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(1.0));
+    let l = panel.layout().unwrap().clone();
+    let shown = l.origin + l.window_next.0 as i32 + 100;
+    let x = l.plot.x0 + 100.0 * l.plot.width() / (l.window_next.1 - l.window_next.0);
+    let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
+    assert_eq!(panel.state().hover, Some(shown), "at fraction 1 the screen shows the next window");
+}
+
+#[test]
+// quarantine: #1851 waits for a trapezoid with a sloped bottom edge
+#[ignore = "item 19, scheduled after the trapezoid gains a sloped bottom: a linear stacked band slopes between bucket centres at both edges"]
+fn a_linear_stacked_band_slopes_at_both_edges() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 40, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).readings((0..=40).map(|h| (H1936 + h, known(10 + i64::from(h)))));
+    b.line("B", who("B", 1)).readings((0..=40).map(|h| (H1936 + h, known(5 + i64::from(h % 3)))));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 700.0, 300.0);
+    let l = &d.layout;
+    let fill = l.lines[1].colour.with_alpha(kit.styles.time_chart.stack_fill_opacity * l.lines[1].opacity);
+    let tops: Vec<(f32, f32)> = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s) && r.color == fill.0).map(|(r, _)| (r.a[2], r.a[3])).collect();
+    assert!(tops.iter().any(|(a, z)| a != z), "B's band slopes between bucket centres, and its bottom (A's top) slopes with it: {tops:?}");
 }

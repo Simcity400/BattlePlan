@@ -22,7 +22,7 @@ impl Col {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fit {
     pub cols: Vec<Col>,
     pub rank_w: f32,

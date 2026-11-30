@@ -153,7 +153,7 @@ fn a_log_appends_rows_and_changes_their_state() {
 }
 
 fn log_of(limit: u32, keys: std::ops::Range<u32>) -> Log {
-    let mut log = Log::bounded(vec![Column::new("state", "State")], limit);
+    let mut log = Log::bounded(vec![Column::new("state", "State")], std::num::NonZeroU32::new(limit).unwrap());
     for k in keys {
         log.append(RowKey::new(format!("E{k}")), vec![Cell::Int(i64::from(k))]).unwrap();
     }
@@ -167,6 +167,23 @@ fn a_bounded_log_keeps_its_tail_and_counts_what_fell_off() {
     assert_eq!(log.position(&RowKey::new("E2")), Some(0));
     assert_eq!(log.position(&RowKey::new("E1")), None);
     assert_eq!(Log::from_bytes(&log.to_bytes()).unwrap(), log);
+    let mut w = Writer::default();
+    w.list(&[Column::new("state", "State")], |w, c| c.encode(w));
+    w.opt(&Some(0u64), |w, l| w.u64(*l));
+    w.u64(0);
+    w.usize(0);
+    assert!(Log::<Cell>::from_bytes(&w.bytes).is_err(), "a log bounded at zero is refused");
+    let empty = log_of(3, 0..0);
+    let far = 1_000_000_000_000_000u64;
+    let mut later = log_of(3, 0..0).starting_at(far);
+    later.append(RowKey::new("late"), vec![Cell::Int(1)]).unwrap();
+    let d = empty.diff(&later);
+    assert!(d.reset.is_some() && d.dropped == 0, "a jump past an empty window resets instead of naming every discarded row");
+    let mut c = empty.clone();
+    c.apply(&d).unwrap();
+    assert_eq!((c.total(), c.position(&RowKey::new("late"))), (far + 1, Some(0)));
+    let mut c = empty;
+    assert_eq!(c.apply(&LogDelta { dropped: far, ..LogDelta::default() }), Err(DeltaError::Position), "an empty window refuses a drop at once");
 }
 
 proptest! {
@@ -178,8 +195,8 @@ proptest! {
             b.update(&RowKey::new(format!("E{k}")), 0, Cell::Int(*v));
         }
         let d = a.diff(&b);
-        prop_assert!(d.reset.is_none());
-        prop_assert!(d.appended.len() <= grow.min(limit) as usize);
+        prop_assert_eq!(d.reset.is_some(), b.dropped() - a.dropped() > a.len() as u64, "only a tail that moved past every row held resets");
+        prop_assert!(d.reset.is_some() || d.appended.len() <= grow.min(limit) as usize);
         prop_assert!(d.cells.len() <= edits.len());
         let back = LogDelta::from_bytes(&d.to_bytes()).unwrap();
         let mut c = a;
@@ -205,6 +222,8 @@ fn a_delta_that_breaks_the_log_is_refused_and_leaves_it_unchanged() {
         LogDelta { cells: vec![(k("E9"), 0, Cell::Int(9))], ..LogDelta::default() },
         LogDelta { cells: vec![(k("E0"), 1, Cell::Int(9))], ..LogDelta::default() },
         LogDelta { dropped: 1, cells: vec![(k("E0"), 0, Cell::Int(9))], ..LogDelta::default() },
+        LogDelta { dropped: 3, ..LogDelta::default() },
+        LogDelta { dropped: u64::MAX, ..LogDelta::default() },
     ];
     let want = [
         DeltaError::Width,
@@ -214,6 +233,8 @@ fn a_delta_that_breaks_the_log_is_refused_and_leaves_it_unchanged() {
         DeltaError::UnknownKey,
         DeltaError::Column,
         DeltaError::UnknownKey,
+        DeltaError::Position,
+        DeltaError::Position,
     ];
     for (d, want) in bad.into_iter().zip(want) {
         let mut c = a.clone();

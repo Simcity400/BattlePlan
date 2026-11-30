@@ -1,0 +1,214 @@
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use dashboard_engine::{Clock, FrameStats, Page, Placement, Read, Store, Which};
+use dataset::Manifest;
+use scene_marks::{Patch, Rect};
+use scene_render::{Layer, Placement as Slot};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use scene_text::TextSystem;
+use timeline::{Cache, Span};
+use views::{OptionValue, View};
+use widget_core::Ctx;
+use widget_core::model::RowKey;
+
+use crate::{Gpu, Look, Offscreen, Shot};
+
+pub const SPEEDS: [f64; 7] = [1.0, 6.0, 24.0, 60.0, 240.0, 720.0, 1_440.0];
+
+pub struct Demo {
+    pub page: Page,
+    pub store: Store,
+    pub span: Span,
+    pub tokens: Tokens,
+    pub styles: FamilyStyles,
+    pub revision: u64,
+    pub slots: Vec<Slot>,
+    pub size: (u32, u32),
+    pub country: Option<String>,
+}
+
+fn view(kind: &str, name: &str) -> io::Result<&'static View> {
+    views::find(kind, name).ok_or_else(|| io::Error::other(format!("no view {kind}/{name} is declared")))
+}
+
+fn options(view: &'static View, given: Vec<(&str, OptionValue)>) -> io::Result<views::Options> {
+    view.options(given.into_iter().map(|(k, v)| (k.to_owned(), v))).map_err(|e| io::Error::other(e.to_string()))
+}
+
+fn leader(store: &mut Store, at: i32) -> Option<String> {
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let request = dashboard_engine::Request { source: 0, which: Which::Now, hour: at, generation: 0 };
+    let dashboard_engine::Found::Reading { state, .. } = store.read(&factories, &request).found else { return None };
+    let column = state.table.column("all.available")?;
+    state.table.rows().iter().enumerate().filter_map(|(i, row)| Some((state.table.cell(i, column).value()?.measured()?, row.key.clone()))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, key): (_, RowKey)| key.as_str().to_owned())
+}
+
+impl Demo {
+    pub fn open(recording: &Path, cache: &Path, size: (u32, u32), scale: f32, mode: Mode, country: Option<String>) -> io::Result<Self> {
+        let identity = dataset::recording_identity(recording)?;
+        let cache = Cache::new(cache, u64::MAX)?;
+        let manifest: Manifest = dataset::read_manifests(&cache, &identity)?.into_iter().next().ok_or_else(|| io::Error::other("nothing is baked for this recording yet: run battleplan-bake on it"))?;
+        let span = manifest.span;
+        let mut store = Store::new(cache, manifest.recording, span);
+        let country = country.or_else(|| leader(&mut store, span.first() + (span.last() - span.first()) / 3));
+        let tag = country.clone().map(Arc::from);
+        let grid = [
+            (view("army-size", "race")?, vec![]),
+            (view("army-size", "mix")?, vec![]),
+            (view("factories", "race")?, vec![]),
+            (view("factories", "mix")?, vec![]),
+            (view("factories", "race")?, vec![("split", OptionValue::Toggle(true)), ("mode", OptionValue::Choice(Arc::from("built")))]),
+            (view("factories", "country")?, vec![("country", OptionValue::Country(tag))]),
+        ];
+        let (cols, rows) = (3usize, 2usize);
+        let gap = (12.0 * scale).round();
+        let (pw, ph) = (size.0 as f32, size.1 as f32);
+        let cw = ((pw - gap * (cols as f32 + 1.0)) / cols as f32).floor();
+        let rh = ((ph - gap * (rows as f32 + 1.0)) / rows as f32).floor();
+        let mut placements = Vec::new();
+        let mut slots = Vec::new();
+        for (i, (view, given)) in grid.into_iter().enumerate() {
+            let (c, r) = ((i % cols) as f32, (i / cols) as f32);
+            let x = (gap + c * (cw + gap)).round();
+            let y = (gap + r * (rh + gap)).round();
+            let rect = Rect::new(x, y, x + cw, y + rh);
+            placements.push(Placement { view, options: options(view, given)?, rect });
+            slots.push(Slot { rect, layer: Layer::Page });
+        }
+        let page = Page::new(placements, span).map_err(|e| io::Error::other(e.to_string()))?;
+        let scale = Scale::new(scale).map_err(|_| io::Error::other("the scale must be positive"))?;
+        let revision = crate::ctx_revision(mode, scale.factor());
+        Ok(Self { page, store, span, tokens: Tokens::resolve(Theme::built_in(mode), scale), styles: FamilyStyles::at(scale), revision, slots, size, country })
+    }
+
+    pub fn look(&self) -> Look {
+        crate::family_page::look(&self.tokens)
+    }
+
+    pub fn step(&mut self, clock: &Clock, dt: f32, text: &TextSystem, out: impl FnMut(usize, Patch)) -> (usize, usize, FrameStats) {
+        let (asked, delivered) = self.read(clock);
+        (asked, delivered, self.update(clock, dt, text, out))
+    }
+
+    pub fn read(&mut self, clock: &Clock) -> (usize, usize) {
+        self.page.read(&mut self.store, clock)
+    }
+
+    pub fn update(&mut self, clock: &Clock, dt: f32, text: &TextSystem, mut out: impl FnMut(usize, Patch)) -> FrameStats {
+        let cx = Ctx::new(&self.tokens, &self.styles, text, self.revision);
+        let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
+        let fades = if dt > 0.0 { crate::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
+        self.page.update(&cx, clock, dt, fades, &mut out)
+    }
+
+    pub fn timed_step(&mut self, clock: &Clock, dt: f32, text: &TextSystem, out: impl FnMut(usize, Patch)) -> (u64, usize, FrameStats) {
+        let cpu = platform::meter::thread_cpu_ns();
+        let (asked, _, stats) = self.step(clock, dt, text, out);
+        (platform::meter::thread_cpu_ns().saturating_sub(cpu), asked, stats)
+    }
+
+    pub fn refresh_progress(&mut self) {
+        self.page.progress(&mut self.store);
+    }
+
+    pub fn offscreen(&self, gpu: &Gpu) -> (Offscreen, Vec<scene_render::WidgetId>) {
+        let mut off = Offscreen::new(gpu, self.size, scene_render::RendererOptions::default());
+        let look = self.look();
+        off.renderer.set_backdrop(look.backdrop);
+        off.renderer.set_tier(look.tier);
+        off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        for (id, ramp) in [(crate::page::SEQUENTIAL, self.tokens.ramp(scene_style::RampKind::Sequential)), (crate::page::DIVERGING, self.tokens.ramp(scene_style::RampKind::Diverging))] {
+            off.renderer.set_ramp(id, ramp);
+        }
+        let ids = self.slots.iter().map(|slot| off.renderer.add_widget(*slot)).collect();
+        (off, ids)
+    }
+
+    pub fn shot(&mut self, off: &mut Offscreen, ids: &[scene_render::WidgetId], gpu: &Gpu, text: &TextSystem, hour: i32, generation: u64) -> Shot {
+        self.refresh_progress();
+        let clock = Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation };
+        let mut patches = Vec::with_capacity(ids.len());
+        self.step(&clock, 0.0, text, |i, p| patches.push((i, p)));
+        for (i, patch) in patches {
+            off.renderer.apply(ids[i], &patch, text);
+        }
+        off.shot(gpu)
+    }
+
+    pub fn read_cost(&mut self, steps: u32) -> Vec<ReadCost> {
+        let mut out = Vec::new();
+        let mut seed = 0x9e37_79b9_u64;
+        let mut next = move |span: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i32::try_from(seed % u64::try_from(span.max(1)).unwrap_or(1)).unwrap_or(0)
+        };
+        let (first, last) = (self.span.first(), self.span.last());
+        for descriptor in dataset::all() {
+            let instance = descriptor.instance(descriptor.defaults());
+            let timed = |store: &mut Store, hours: &[i32], which: Which| {
+                let start = platform::meter::precise_thread_ns();
+                let mut changed = 0u32;
+                let mut held: Option<Arc<dataset::State>> = None;
+                for (i, &hour) in hours.iter().enumerate() {
+                    let request = dashboard_engine::Request { source: 0, which, hour, generation: i as u64 };
+                    if let dashboard_engine::Found::Reading { state, .. } = store.read(&instance, &request).found {
+                        changed += u32::from(held.as_ref().is_none_or(|h| !Arc::ptr_eq(h, &state)));
+                        held = Some(state);
+                    }
+                }
+                (platform::meter::precise_thread_ns().saturating_sub(start) as f64 / 1e3 / hours.len().max(1) as f64, changed)
+            };
+            let start = first + next(i64::from(last - first) / 2);
+            let hourly: Vec<i32> = (0..steps as i32).map(|i| (start + i).min(last)).collect();
+            let daily: Vec<i32> = (0..steps as i32).map(|i| dashboard_engine::on_grid((start + 24 * i).min(last), 24)).filter(|h| *h >= first).collect();
+            let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(i64::from(last - first))).collect();
+            let (hour_us, hour_changes) = timed(&mut self.store, &hourly, Which::Now);
+            let (day_us, day_changes) = timed(&mut self.store, &daily, Which::Next);
+            let (seek_us, _) = timed(&mut self.store, &seeks, Which::Now);
+            out.push(ReadCost { dataset: instance.to_string(), hour_us, hour_changes, day_us, day_changes, seek_us, steps });
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadCost {
+    pub dataset: String,
+    pub hour_us: f64,
+    pub hour_changes: u32,
+    pub day_us: f64,
+    pub day_changes: u32,
+    pub seek_us: f64,
+    pub steps: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Demo;
+    use dashboard_engine::Clock;
+    use scene_style::Mode;
+    use scene_text::TextSystem;
+
+    #[test]
+    fn an_interactive_frame_never_calibrates_the_bench_clock() {
+        let dir = std::env::temp_dir().join(format!("demo-frame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let recording = dir.join("campaign.battleplan");
+        std::fs::write(&recording, b"not a real recording, only its key matters here").unwrap();
+        let cache = timeline::Cache::new(dir.join("cache"), u64::MAX).unwrap();
+        let identity = dataset::recording_identity(&recording).unwrap();
+        let span = timeline::Span::new(0, 4_319).unwrap();
+        dataset::write_manifest(&cache, &dataset::Manifest { recording: dataset::Recording { identity, branch: 1, segments: vec![(1, 0, 4_319)], content: None }, span }).unwrap();
+        let mut demo = Demo::open(&recording, &dir.join("cache"), (800, 600), 1.0, Mode::Dark, None).unwrap();
+        let text = TextSystem::new();
+        let clock = Clock { position: 100.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+        demo.timed_step(&clock, 1.0 / 60.0, &text, |_, _| {});
+        assert!(!platform::meter::calibrated(), "the first window frame waited for the bench clock");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

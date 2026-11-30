@@ -34,7 +34,7 @@ pub use list::{ListEvent, ListRules, ListState, Rows};
 pub use out::{Axis, AxisKey, Moving, Out, Picture, Pulse, RowWindow, Target, Wants};
 pub use panel::Panel;
 pub use pose::{Clock, Pose};
-pub use project::{Domain, Fade, Projection, Stack, StackItem, Window, decollide};
+pub use project::{Domain, Fade, Projection, Stack, StackItem, Window, capacity, decollide};
 pub use scene_marks::TextMeasure;
 pub use tooltip::{TipRow, TipValue, Tone, Tooltip};
 pub use value::{Bound, Direction, Reason, Text, TextValue, Value, ValueKind};
