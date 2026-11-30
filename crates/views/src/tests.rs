@@ -76,3 +76,52 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
     assert!(program(&gone, &factories(), 0).unwrap_err().contains("ZZZ"));
 }
+
+fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_bars::BarsModel {
+    let view = find(kind, view).unwrap();
+    let Program::Bars(program) = view.program else { panic!("a plain binding") };
+    widget_bars::project(&program(&view.options(options).unwrap()), &state.table, 5).unwrap()
+}
+
+fn cell_of<'a>(model: &'a widget_bars::BarsModel, row: &str, column: &str) -> &'a Value {
+    let r = model.rows.position(&RowKey::from(row)).unwrap();
+    model.rows.cell(r, model.rows.column(column).unwrap()).value().unwrap()
+}
+
+fn parts_of(model: &widget_bars::BarsModel) -> Vec<String> {
+    model.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::PART)).map(|c| c.key.to_string()).collect()
+}
+
+#[test]
+fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
+    let split = bound("factories", "race", vec![("split".to_owned(), OptionValue::Toggle(true))], &factories());
+    assert_eq!(split.spec.0.form, widget_bars::Form::Race, "split bars are a race with parts, not a percentage chart");
+    assert_eq!(cell_of(&split, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(122)), "the bar is the country's factory count");
+    let rank = split.rows.column(widget_bars::col::RANK).unwrap();
+    let ranks: Vec<_> = (0..split.rows.len()).map(|i| split.rows.cell(i, rank).int()).collect();
+    assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
+    let parts = parts_of(&split);
+    assert_eq!(parts.len(), 3);
+    assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(32)), "each part is sized by its own amount");
+}
+
+#[test]
+fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
+    let mut state = factories();
+    let naval = state.table.column("naval.available").unwrap();
+    let bbb = state.table.position(&RowKey::from("BBB")).unwrap();
+    state.table.set(bbb, naval, Cell::Value(Value::known(Fixed::integer(-2))));
+    let mix = bound("factories", "mix", Vec::new(), &state);
+    let parts = parts_of(&mix);
+    assert_eq!(cell_of(&mix, "AAA", &parts[1]).measured(), Some(Fixed::integer(22)), "other countries keep their breakdown");
+    assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(22)));
+    assert_eq!(cell_of(&mix, "BBB", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");
+    for p in &parts {
+        let v = cell_of(&mix, "BBB", p);
+        assert!(v.is_absent() && v.measured().is_none(), "{p}: {v:?}");
+    }
+    let split = bound("factories", "race", vec![("split".to_owned(), OptionValue::Toggle(true))], &state);
+    let parts = parts_of(&split);
+    assert_eq!(cell_of(&split, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(122)));
+    assert!(parts.iter().all(|p| cell_of(&split, "BBB", p).measured().is_none()), "the split race withholds the same breakdown");
+}
