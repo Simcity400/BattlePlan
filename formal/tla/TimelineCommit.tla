@@ -1,18 +1,17 @@
 --------------------------- MODULE TimelineCommit ---------------------------
 (***************************************************************************)
-(* Models: crates/timeline/src/writer.rs (Writer::publish, Writer::resume, *)
-(*         Writer::roll_back), crates/timeline/src/cursor.rs (read_slots,  *)
-(*         latest_commit, Timeline::open, Timeline::refresh),              *)
-(*         crates/timeline/src/view.rs (every read bounded by the selected *)
-(*         commit), crates/timeline/src/sys.rs (the presence lock).        *)
+(* Models: crates/timeline/src/writer.rs (Writer::publish, Writer::resume), *)
+(*         crates/timeline/src/cursor.rs (read_slots, latest_commit,        *)
+(*         Timeline::open, Timeline::refresh), crates/timeline/src/view.rs  *)
+(*         (every read bounded by the selected commit).                    *)
 (*                                                                         *)
 (* Leaves out: the memory mapping and remapping (every read here is a      *)
 (* coherent read of the file, which is what a following reader does and    *)
-(* what a settled reader's rule guarantees); salvage (only the fallback to *)
-(* an older slot is modelled as a rollback); partial-day (open) records,   *)
-(* directory slots and records as separate writes (one index entry per     *)
-(* reading stands for them); the coarse pass; more than one reader; more   *)
-(* than N = 3 readings.                                                    *)
+(* what a settled reader's rule guarantees); a file that does not resume   *)
+(* (Writer::resume returns Corrupt and Cache::writer rebuilds it, which is *)
+(* a new file); partial-day records, directory slots and records as        *)
+(* separate writes (one index entry per reading stands for them); the      *)
+(* coarse pass; more than one reader; more than N readings.                *)
 (*                                                                         *)
 (* Reading i's payload bytes sit at file position i, so the file length is *)
 (* the highest position holding bytes and a commit's data end is its       *)
@@ -23,70 +22,60 @@
 (* torn. A slot can be selected only when it is valid and fits the file.   *)
 (* A value names the writer session that wrote it.                         *)
 (*                                                                         *)
-(* Writer process crash: the page cache survives, a torn slot stays torn,  *)
-(* the writer's locks are released. System crash: every write since the    *)
-(* last sync independently reaches the disk or not, a changed slot may also *)
-(* be torn, all processes die. Truncation (its own budget): the file loses *)
-(* a tail while nothing has it open, keeping a commit that still fits.     *)
-(*                                                                         *)
-(* Resume is clean when the newest valid slot fits: it keeps both slots    *)
-(* and may or may not manage to cut the uncommitted tail. Otherwise it is   *)
-(* a rollback: it takes the presence lock exclusively (refused while a     *)
-(* reader is present), cuts the tail, syncs, overwrites the other slot,    *)
-(* syncs, and releases the lock. A reader is present from open to close    *)
-(* and cannot open while the lock is held exclusively.                     *)
+(* Writer process crash: the page cache survives, a torn slot stays torn.  *)
+(* System crash: every write since the last sync independently reaches the *)
+(* disk or not, a changed slot may also be torn, all processes die.        *)
+(* Resume takes the newest valid slot, which must fit; it cuts the         *)
+(* uncommitted tail or, when it cannot, leaves it. It never falls back.    *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS N, MaxCrashes, MaxTruncations,
-          CommitBeforeSync, ReaderTrustsIndex, SingleSlot, RetainSuperseded, RollbackIgnoresReaders
+CONSTANTS N, MaxCrashes, CommitBeforeSync, ReaderTrustsIndex, SingleSlot, FallBack
 
 Slots == {0, 1}
 Readings == 1..N
-Sessions == 0..(MaxCrashes + MaxTruncations + 1)
+Sessions == 0..(MaxCrashes + 1)
 Torn == [seq |-> 0, f |-> 0, ok |-> FALSE]
 SlotOf(seq) == IF SingleSlot THEN 0 ELSE seq % 2
-Rollback == {"exclusive", "cut", "resumeSync", "retire", "retireSync", "release"}
 
 VARIABLES dataC, dataD, idxC, idxD, slotC, slotD,
-          wpc, wsess, wnext, wseq, wf, wslot, wexcl,
+          wpc, wsess, wnext, wseq, wf, wslot,
           rpc, rsel, rseq, rslots, ri, rIdx, rData,
-          crashes, truncations, crashedRetiring
+          crashes, restarted, crashedAfterRestart
 
-vars == <<dataC, dataD, idxC, idxD, slotC, slotD, wpc, wsess, wnext, wseq, wf, wslot, wexcl,
-          rpc, rsel, rseq, rslots, ri, rIdx, rData, crashes, truncations, crashedRetiring>>
-writer == <<wpc, wsess, wnext, wseq, wf, wslot, wexcl>>
+vars == <<dataC, dataD, idxC, idxD, slotC, slotD, wpc, wsess, wnext, wseq, wf, wslot,
+          rpc, rsel, rseq, rslots, ri, rIdx, rData, crashes, restarted, crashedAfterRestart>>
+writer == <<wpc, wsess, wnext, wseq, wf, wslot>>
 reader == <<rpc, rsel, rseq, rslots, ri, rIdx, rData>>
-budgets == <<crashes, truncations, crashedRetiring>>
+budgets == <<crashes, restarted, crashedAfterRestart>>
 
 FileLen(data) == IF \E i \in Readings : data[i] /= 0
                  THEN CHOOSE i \in Readings : data[i] /= 0 /\ \A j \in Readings : data[j] /= 0 => j <= i
                  ELSE 0
 Fits(slot, data) == slot.ok /\ slot.f <= FileLen(data)
 Cut(data, k) == [i \in Readings |-> IF i > k THEN 0 ELSE data[i]]
-Present == rpc /= "absent"
 
-SlotValues == [seq : 0..((MaxCrashes + MaxTruncations + 1) * (N + 1) + 1), f : 0..N, ok : BOOLEAN]
+SlotValues == [seq : 0..((MaxCrashes + 1) * (N + 1) + 1), f : 0..N, ok : BOOLEAN]
 
 TypeOK ==
     /\ dataC \in [Readings -> Sessions] /\ dataD \in [Readings -> Sessions]
     /\ idxC \in [Readings -> Sessions] /\ idxD \in [Readings -> Sessions]
     /\ slotC \in [Slots -> SlotValues] /\ slotD \in [Slots -> SlotValues]
-    /\ wpc \in {"idle", "index", "sync", "slot", "slotEnd", "lateSync", "dead", "truncate"} \cup Rollback
-    /\ wnext \in 1..(N + 1) /\ wf \in 0..N /\ wslot \in Slots /\ wexcl \in BOOLEAN
+    /\ wpc \in {"idle", "index", "sync", "slot", "slotEnd", "lateSync", "dead", "truncate"}
+    /\ wnext \in 1..(N + 1) /\ wf \in 0..N /\ wslot \in Slots
     /\ rpc \in {"absent", "slot0", "slot1", "fit", "pick", "index", "data", "checked"}
     /\ rsel \in 0..N /\ rslots \in [Slots -> SlotValues] /\ ri \in Readings
-    /\ crashes \in 0..MaxCrashes /\ truncations \in 0..MaxTruncations /\ crashedRetiring \in BOOLEAN
+    /\ crashes \in 0..MaxCrashes /\ restarted \in BOOLEAN /\ crashedAfterRestart \in BOOLEAN
 
 Init ==
     /\ dataC = [i \in Readings |-> 0] /\ dataD = dataC
     /\ idxC = [i \in Readings |-> 0] /\ idxD = idxC
     /\ slotC = [s \in Slots |-> IF s = SlotOf(1) THEN [seq |-> 1, f |-> 0, ok |-> TRUE] ELSE Torn]
     /\ slotD = slotC
-    /\ wpc = "idle" /\ wsess = 1 /\ wnext = 1 /\ wseq = 1 /\ wf = 0 /\ wslot = SlotOf(1) /\ wexcl = FALSE
+    /\ wpc = "idle" /\ wsess = 1 /\ wnext = 1 /\ wseq = 1 /\ wf = 0 /\ wslot = SlotOf(1)
     /\ rpc = "absent" /\ rsel = 0 /\ rseq = 0 /\ rslots = [s \in Slots |-> Torn]
     /\ ri = 1 /\ rIdx = 0 /\ rData = 0
-    /\ crashes = 0 /\ truncations = 0 /\ crashedRetiring = FALSE
+    /\ crashes = 0 /\ restarted = FALSE /\ crashedAfterRestart = FALSE
 
 ReaderGone ==
     /\ rpc' = "absent" /\ rsel' = 0 /\ rseq' = 0 /\ rslots' = [s \in Slots |-> Torn]
@@ -97,7 +86,7 @@ WriteData ==
     /\ wpc = "idle" /\ wnext <= N
     /\ dataC' = [dataC EXCEPT ![wnext] = wsess]
     /\ wpc' = "index"
-    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, wexcl, reader, budgets>>
+    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, budgets>>
 
 (* Writer::put_record and Writer::slot: the entry that points at the bytes. *)
 WriteIndex ==
@@ -105,23 +94,20 @@ WriteIndex ==
     /\ idxC' = [idxC EXCEPT ![wnext] = wsess]
     /\ wnext' = wnext + 1
     /\ wpc' = "idle"
-    /\ UNCHANGED <<dataC, dataD, idxD, slotC, slotD, wsess, wseq, wf, wslot, wexcl, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxD, slotC, slotD, wsess, wseq, wf, wslot, reader, budgets>>
 
 (* Writer::publish begins once something new was appended. *)
 StartCommit ==
     /\ wpc = "idle" /\ wnext - 1 > wf
     /\ wpc' = IF CommitBeforeSync THEN "slot" ELSE "sync"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, wexcl, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, budgets>>
 
 (* File::sync_data: everything in the cache, slots and truncations too. *)
 Sync ==
-    /\ wpc \in {"sync", "lateSync", "resumeSync", "retireSync"}
+    /\ wpc \in {"sync", "lateSync"}
     /\ dataD' = dataC /\ idxD' = idxC /\ slotD' = slotC
-    /\ wpc' = CASE wpc = "sync" -> "slot"
-               [] wpc = "lateSync" -> "idle"
-               [] wpc = "resumeSync" -> "retire"
-               [] wpc = "retireSync" -> "release"
-    /\ UNCHANGED <<dataC, idxC, slotC, wsess, wnext, wseq, wf, wslot, wexcl, reader, budgets>>
+    /\ wpc' = IF wpc = "sync" THEN "slot" ELSE "idle"
+    /\ UNCHANGED <<dataC, idxC, slotC, wsess, wnext, wseq, wf, wslot, reader, budgets>>
 
 (* The commit slot write starts: until it ends a reader can see it torn. *)
 BeginSlot ==
@@ -129,20 +115,24 @@ BeginSlot ==
     /\ wslot' = SlotOf(wseq + 1)
     /\ slotC' = [slotC EXCEPT ![SlotOf(wseq + 1)] = Torn]
     /\ wpc' = "slotEnd"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wseq, wf, wexcl, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wseq, wf, reader, budgets>>
 
 EndSlot ==
     /\ wpc = "slotEnd"
     /\ slotC' = [slotC EXCEPT ![wslot] = [seq |-> wseq + 1, f |-> wnext - 1, ok |-> TRUE]]
     /\ wseq' = wseq + 1 /\ wf' = wnext - 1
     /\ wpc' = IF CommitBeforeSync THEN "lateSync" ELSE "idle"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wslot, wexcl, reader, budgets>>
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wslot, reader, budgets>>
+
+CrashCounted ==
+    /\ crashes' = crashes + 1
+    /\ crashedAfterRestart' = (crashedAfterRestart \/ (restarted /\ wpc \in {"sync", "slot", "slotEnd"}))
+    /\ UNCHANGED restarted
 
 WriterCrash ==
     /\ wpc /= "dead" /\ crashes < MaxCrashes
-    /\ wpc' = "dead" /\ wexcl' = FALSE /\ crashes' = crashes + 1
-    /\ crashedRetiring' = (crashedRetiring \/ wpc = "retireSync")
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, truncations>>
+    /\ wpc' = "dead" /\ CrashCounted
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader>>
 
 Persisted(cache, durable) ==
     {f \in [Readings -> Sessions] : \A i \in Readings : f[i] \in {cache[i], durable[i]}}
@@ -155,69 +145,32 @@ SystemCrash ==
            /\ dataD' = dd /\ dataC' = dd /\ idxD' = id /\ idxC' = id
            /\ slotD' = [s \in Slots |-> IF s = 0 THEN s0 ELSE s1]
            /\ slotC' = [s \in Slots |-> IF s = 0 THEN s0 ELSE s1]
-    /\ wpc' = "dead" /\ wexcl' = FALSE /\ crashes' = crashes + 1
-    /\ crashedRetiring' = (crashedRetiring \/ wpc = "retireSync")
+    /\ wpc' = "dead" /\ CrashCounted
     /\ ReaderGone
-    /\ UNCHANGED <<wsess, wnext, wseq, wf, wslot, truncations>>
+    /\ UNCHANGED <<wsess, wnext, wseq, wf, wslot>>
 
-(* The file loses its tail while nothing has it open, short of every commit. *)
-Truncation ==
-    /\ wpc = "dead" /\ ~Present /\ truncations < MaxTruncations
-    /\ \E k \in 0..N :
-           /\ k < FileLen(dataC)
-           /\ \E s \in Slots : Fits(slotC[s], Cut(dataC, k)) /\ Fits(slotD[s], Cut(dataD, k))
-           /\ dataC' = Cut(dataC, k) /\ dataD' = Cut(dataD, k)
-    /\ truncations' = truncations + 1
-    /\ UNCHANGED <<idxC, idxD, slotC, slotD, writer, reader, crashes, crashedRetiring>>
+Valid(s) == slotC[s].ok
+NewestValid == CHOOSE s \in Slots : Valid(s) /\ \A t \in Slots : Valid(t) => slotC[t].seq <= slotC[s].seq
 
-NewestFitting == CHOOSE s \in Slots : Fits(slotC[s], dataC) /\ \A t \in Slots : Fits(slotC[t], dataC) => slotC[t].seq <= slotC[s].seq
-NewestValid == CHOOSE s \in Slots : slotC[s].ok /\ \A t \in Slots : slotC[t].ok => slotC[t].seq <= slotC[s].seq
+(* Writer::resume: the newest valid slot, which must fit; FallBack takes any fitting one. *)
+Resume ==
+    /\ wpc = "dead" /\ \E s \in Slots : Valid(s)
+    /\ \E s \in Slots :
+           /\ IF FallBack THEN Fits(slotC[s], dataC) ELSE s = NewestValid /\ Fits(slotC[s], dataC)
+           /\ wslot' = s /\ wf' = slotC[s].f /\ wseq' = slotC[s].seq
+    /\ wpc' = "truncate" /\ restarted' = TRUE
+    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, reader, crashes, crashedAfterRestart>>
 
-(* Writer::resume: latest_commit over the file; clean if that is the newest valid slot. *)
-ResumePick ==
-    /\ wpc = "dead" /\ \E s \in Slots : Fits(slotC[s], dataC)
-    /\ wslot' = NewestFitting
-    /\ wf' = slotC[NewestFitting].f /\ wseq' = slotC[NewestFitting].seq
-    /\ wpc' = IF NewestFitting = NewestValid THEN "truncate" ELSE "exclusive"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wexcl, reader, budgets>>
-
-(* Clean resume: set_len may fail on a mapped file; carry on either way. *)
-CleanTruncate ==
+(* set_len may fail on a mapped file; carry on either way. *)
+ResumeTruncate ==
     /\ wpc = "truncate"
     /\ \E cut \in BOOLEAN : dataC' = IF cut THEN Cut(dataC, wf) ELSE dataC
     /\ wsess' = wsess + 1 /\ wnext' = wf + 1 /\ wpc' = "idle"
-    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wseq, wf, wslot, wexcl, reader, budgets>>
+    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wseq, wf, wslot, reader, budgets>>
 
-(* Rollback: try_lock(Presence, exclusive). Refused while a reader is present. *)
-TakeExclusive ==
-    /\ wpc = "exclusive"
-    /\ IF RollbackIgnoresReaders \/ ~Present
-       THEN wexcl' = TRUE /\ wpc' = "cut"
-       ELSE wexcl' = FALSE /\ wpc' = "dead"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, budgets>>
-
-RollbackTruncate ==
-    /\ wpc = "cut"
-    /\ dataC' = Cut(dataC, wf)
-    /\ wsess' = wsess + 1 /\ wnext' = wf + 1
-    /\ wpc' = IF RetainSuperseded THEN "release" ELSE "resumeSync"
-    /\ UNCHANGED <<dataD, idxC, idxD, slotC, slotD, wseq, wf, wslot, wexcl, reader, budgets>>
-
-(* Writer::roll_back: between its two syncs, the zeroed slot write. *)
-Retire ==
-    /\ wpc = "retire"
-    /\ slotC' = [slotC EXCEPT ![1 - wslot] = Torn]
-    /\ wpc' = "retireSync"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotD, wsess, wnext, wseq, wf, wslot, wexcl, reader, budgets>>
-
-Release ==
-    /\ wpc = "release"
-    /\ wexcl' = FALSE /\ wpc' = "idle"
-    /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, wsess, wnext, wseq, wf, wslot, reader, budgets>>
-
-(* Timeline::open: try_lock(Presence, shared), refused while held exclusively. *)
+(* Timeline::open and dropping the cursor. *)
 Arrive ==
-    /\ rpc = "absent" /\ ~wexcl
+    /\ rpc = "absent"
     /\ rpc' = "slot0"
     /\ UNCHANGED <<dataC, dataD, idxC, idxD, slotC, slotD, writer, rsel, rseq, rslots, ri, rIdx, rData, budgets>>
 
@@ -275,8 +228,7 @@ Again ==
 
 Next ==
     \/ WriteData \/ WriteIndex \/ StartCommit \/ Sync \/ BeginSlot \/ EndSlot
-    \/ WriterCrash \/ SystemCrash \/ Truncation
-    \/ ResumePick \/ CleanTruncate \/ TakeExclusive \/ RollbackTruncate \/ Retire \/ Release
+    \/ WriterCrash \/ SystemCrash \/ Resume \/ ResumeTruncate
     \/ Arrive \/ Leave \/ ReadSlot0 \/ ReadSlot1 \/ Fit \/ Pick \/ ReadIndex \/ ReadData \/ Again
 
 Spec == Init /\ [][Next]_vars
@@ -300,13 +252,15 @@ SelectableDurable ==
 DurableCommit ==
     \A s \in Slots : Fits(slotD[s], dataD) => \A i \in 1..slotD[s].f : dataD[i] /= 0 /\ dataD[i] = idxD[i]
 
-(* After any crash the disk still holds a valid commit that fits. *)
-Recoverable == \E s \in Slots : Fits(slotD[s], dataD)
+(* After any crash the disk still holds a valid commit, and the newest one fits. *)
+Recoverable ==
+    /\ \E s \in Slots : slotD[s].ok
+    /\ \A s \in Slots : (slotD[s].ok /\ \A t \in Slots : slotD[t].ok => slotD[t].seq <= slotD[s].seq) => Fits(slotD[s], dataD)
 
 (* A resumed writer's frontier only names readings that are present. *)
 ResumedFrontier == wpc = "idle" => \A i \in 1..wf : dataC[i] /= 0 /\ dataC[i] = idxC[i]
 
-(* Reachability witness, expected to be violated: the writer crashes after  *)
-(* writing the zeroed slot and before syncing it.                           *)
-NoCrashWhileRetiring == ~crashedRetiring
+(* Reachability witness, expected to be violated: a crash in the middle of *)
+(* a commit made after a restart.                                          *)
+NoCrashAfterRestart == ~crashedAfterRestart
 =============================================================================
