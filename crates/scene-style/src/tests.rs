@@ -678,6 +678,28 @@ fn an_alias_of_a_fading_colour_is_measured_at_its_final_opacity_as_a_floor_targe
 }
 
 #[test]
+fn a_floor_on_a_role_holds_when_only_its_target_fades() {
+    let [target, ink] = labels();
+    for (ratio, reached) in [(4.0, true), (12.0, false)] {
+        let mut design = Design::new(Mode::Dark);
+        design.set(target, literal("#e9edf3", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+        design.set(ink, literal("#3a3f46", 1.0, Keep::Fixed, false, Some(Floor { ratio, on: FloorOn::Role(target) })));
+        let full = design.derive(design.reference).unwrap();
+        assert!(f64::from(contrast_ratio(full.colour().get(ink).srgb, full.colour().get(target).srgb)) >= ratio.min(9.0), "{ratio}");
+        match design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }) {
+            Ok(theme) => {
+                let measured = f64::from(contrast_ratio(theme.colour().get(ink).srgb, theme.colour().get(target).srgb));
+                assert!(reached && measured >= ratio, "{ratio}: {measured}");
+            }
+            Err(refused) => assert!(
+                !reached && matches!(refused, ThemeError::FloorUnreachable { role, on: FloorTarget::Role(on), .. } if role == ink && on == target),
+                "{ratio}: {refused}"
+            ),
+        }
+    }
+}
+
+#[test]
 fn at_lower_contrast_a_text_role_clears_the_surfaces_its_aliases_are_drawn_on() {
     let [ink, alias, faint, band] = labels();
     let mut design = Design::new(Mode::Dark);

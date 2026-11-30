@@ -181,8 +181,13 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             role = lambda t, name: next(e for e in t["colour"] if e["role"] == name)
-            self.refused(root, "tokens.json", lambda t: role(t, "surface-canvas").update(dark="=canvas/0"), "glass.backdrop.canvas", "surface-canvas", "translucent in dark")
-            self.refused(root, "tokens.json", lambda t: role(t, "accent").update(light="=accent/0.8"), "colour.text-on-accent.light", "accent", "translucent")
+            canvas = tokens()["glass"]["backdrop"]["canvas"]
+            self.refused(root, "tokens.json", lambda t: role(t, canvas).update(dark="=canvas/0", derive=None), "glass.backdrop.canvas", canvas, "translucent in dark")
+
+            def floored_on_a_translucent_target(t):
+                role(t, "text-on-accent").update(dark="#ffffff", light="#ffffff", derive={"keep": "fixed", "floor": {"ratio": 4.5, "on": "accent"}})
+                role(t, "accent").update(dark="=accent", light="=accent/0.8", derive=None)
+            self.refused(root, "tokens.json", floored_on_a_translucent_target, "colour.text-on-accent.light", "accent", "translucent")
 
     def test_a_value_the_rust_side_cannot_hold_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -194,7 +199,7 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: t["diverging"].update(dark=t["diverging"]["dark"][:1], light=t["diverging"]["light"][:1]), "diverging", "two steps")
             self.refused(root, "tokens.json", lambda t: t["series"].update(dark=[], light=[]), "series", "at least one")
             self.refused(root, "tokens.json", lambda t: t["glass"]["backdrop"]["lights"].append("backdrop-glow-a"), "glass.backdrop.lights", "exactly 2")
-            self.refused(root, "tokens.json", lambda t: t["sequential"].update(dark=t["sequential"]["dark"] * 3, light=t["sequential"]["light"] * 3), "sequential", "at most 16")
+            self.refused(root, "tokens.json", lambda t: t["sequential"].update(dark=t["sequential"]["dark"][:1] * 17, light=t["sequential"]["light"][:1] * 17), "sequential", "17 steps", "at most 16")
 
     def test_an_authored_decimal_is_kept_as_written(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -271,12 +276,16 @@ class Design(unittest.TestCase):
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            self.edit(root, "family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand"], "opacity": "heldOpacity"}))
+            self.edit(root, "family-styles.json", lambda s: s["frame"].update(
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand"], "opacity": "heldOpacity"},
+                chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
+                chipSelectedBand="accent-soft",
+                heldOpacity=0.37,
+                pulseLowOpacity=0.25,
+            ))
             self.assertEqual(run(root, "generate")[0], 0)
             line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
-            self.assertIn("on: &[&[], &[(ColourRole::FillControl, 1.0), (ColourRole::AccentSoft, 1.0)]]", line)
-            held = json.loads((root / "design" / "family-styles.json").read_text(encoding="utf-8"))["frame"]["heldOpacity"]
-            self.assertIn(f"opacity: {design.real(design.decimal(held, 'held'), 'held')}", line)
+            self.assertIn("on: &[&[], &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]], opacity: 0.37 }", line)
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
@@ -323,6 +332,7 @@ class Design(unittest.TestCase):
 
 SEED = int(os.environ.get("DESIGN_PROPERTY_SEED", "20261130"))
 HANDED = "handed::every_design_handed_as_data_derives_themes_that_draw_what_the_gate_passes"
+DRAWS = 8
 SCALAR_KINDS = ("size", "size0", "ms", "count", "opacity", "opacity:series", "ratio")
 
 
@@ -390,31 +400,39 @@ class Property(unittest.TestCase):
                     keys.add((owner or family, name))
         return sorted(k for k in keys if self.gen.kind_of(*k) == "opacity")
 
+    def fresh(self, fields, now, draw):
+        start = self.rng.randrange(len(fields))
+        for field in fields[start:] + fields[:start]:
+            for _ in range(DRAWS):
+                value = draw()
+                if decimal.Decimal(str(value)) != decimal.Decimal(str(now(field))):
+                    return field, value
+        self.fail(f"no field among {fields} takes a drawn value other than its own")
+
     def ranges(self):
         for kind in SCALAR_KINDS:
-            family, key = self.rng.choice(self.drawn_opacities() if kind == "opacity" else self.scalar_keys(kind))
-            value = {
-                "size": round(self.rng.uniform(0.25, 64), 2),
-                "size0": self.rng.choice([0, round(self.rng.uniform(0, 64), 2)]),
-                "ms": self.rng.randrange(0, 2001),
-                "count": self.rng.randrange(0, 65),
-                "opacity": self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
-                "opacity:series": self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
-                "ratio": round(self.rng.uniform(0, 4), 3),
+            draw = {
+                "size": lambda: round(self.rng.uniform(0.25, 64), 2),
+                "size0": lambda: self.rng.choice([0, round(self.rng.uniform(0, 64), 2)]),
+                "ms": lambda: self.rng.randrange(0, 2001),
+                "count": lambda: self.rng.randrange(0, 65),
+                "opacity": lambda: self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
+                "opacity:series": lambda: self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
+                "ratio": lambda: round(self.rng.uniform(0, 4), 3),
             }[kind]
+            fields = self.drawn_opacities() if kind == "opacity" else self.scalar_keys(kind)
+            (family, key), value = self.fresh(fields, lambda f: self.styles[f[0]][f[1]], draw)
             written = str(value) if kind in ("ms", "count") else real(value)
             expect = f"scale.px({written})" if kind in ("size", "size0") else written
             yield f"range-{kind.replace(':', '-')}-{family}.{key}", "named" if kind.startswith("opacity") else "equal", (f"{design.pascal(family)}Style", expect), lambda t, s, family=family, key=key, value=value: s[family].update({key: value})
-        space = self.rng.randrange(len(self.tokens["space"]))
-        value = round(self.rng.uniform(0.5, 48), 2)
+        space, value = self.fresh(list(range(len(self.tokens["space"]))), lambda i: self.tokens["space"][i]["value"], lambda: round(self.rng.uniform(0.5, 48), 2))
         yield f"size-{self.tokens['space'][space]['role']}", "equal", ("Space", f"scale.px({real(value)})"), lambda t, s: t["space"][space].update(value=value)
         stroke = self.rng.randrange(len(self.tokens["stroke"]))
         entry = self.tokens["stroke"][stroke]
         device, width = not entry["device"], round(self.rng.uniform(0.5, 4), 2)
         rule = "scale.device" if device else "scale.px"
         yield f"stroke-{entry['role']}", "equal", ("Strokes", f"{rule}({real(width)})"), lambda t, s: t["stroke"][stroke].update(device=device, value=width)
-        motion = self.rng.randrange(len(self.tokens["motion"]))
-        ms = self.rng.randrange(1, 2001)
+        motion, ms = self.fresh(list(range(len(self.tokens["motion"]))), lambda i: self.tokens["motion"][i]["ms"], lambda: self.rng.randrange(1, 2001))
         yield f"motion-{self.tokens['motion'][motion]['role']}", "equal", ("MOTIONS", f"Motion {{ duration_ms: {ms}, "), lambda t, s: t["motion"][motion].update(ms=ms)
         yield "series-tail", "hold", None, lambda t, s: t["series"].update(dark=t["series"]["dark"][:-1], light=t["series"]["light"][:-1])
 
