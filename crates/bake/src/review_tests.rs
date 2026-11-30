@@ -766,3 +766,53 @@ fn a_unit_is_counted_rebuilt_when_it_has_been_rebuilt() {
     assert!(!cache.path(&key).exists(), "nothing was rebuilt");
     assert_eq!(cost.rebuilt, 0, "a stopped rebuild is not counted as one");
 }
+
+fn stored_unit(cache: &Cache, recording: &dataset::Recording, instance: &dataset::Instance, span: Span) -> std::path::PathBuf {
+    let key = dataset::cache_key(recording, instance, span);
+    let Ok(Ok(writer)) = acquire(cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    cache.path(&key)
+}
+
+#[test]
+fn a_timeline_cut_to_its_magic_is_damage() {
+    let root = dir("cut-to-magic");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let path = stored_unit(&cache, &recording, &instance, span);
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(8).unwrap();
+    let verified = crate::verify::verify_with(&recording, span, &cache, &instance, &AtomicBool::new(false), |_, _, _| Ok(false)).unwrap();
+    assert_eq!((verified.damaged, verified.not_exact), (1, 0), "a stored file that does not open as its unit is damage, not absence: {verified:?}");
+    assert!(verified.first_difference.is_some(), "and it fails the check");
+}
+
+#[test]
+fn damage_in_the_reference_cache_is_damage() {
+    let root = dir("reference-damage");
+    let (mine, theirs) = (root.0.join("mine"), root.0.join("theirs"));
+    let (cache, other) = (Cache::new(&mine, u64::MAX).unwrap(), Cache::new(&theirs, u64::MAX).unwrap());
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    stored_unit(&cache, &recording, &instance, span);
+    let path = stored_unit(&other, &recording, &instance, span);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(6).position(|window| window == b"hour 0").expect("the initial state");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let compared = crate::verify::compare_in(&recording, span, &cache, &crate::verify::other_cache_root(&theirs), &instance, &AtomicBool::new(false)).unwrap();
+    assert_eq!((compared.damaged, compared.not_exact), (1, 0), "the reference cache's damage is damage: {compared:?}");
+    assert!(compared.first_difference.as_ref().is_some_and(|(_, why)| why.contains("damaged")), "{compared:?}");
+}
+
+#[test]
+fn a_stop_ends_a_comparison_when_no_chunk_is_stored() {
+    let root = dir("compare-absent-stop");
+    let cache = Cache::new(root.0.join("mine"), u64::MAX).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let compared = crate::verify::compare_in(&recording, Span::new(0, 47).unwrap(), &cache, &crate::verify::other_cache_root(&root.0.join("theirs")), &instance, &AtomicBool::new(true)).unwrap();
+    assert!(compared.stopped, "a stop is read before an absent chunk is passed over: {compared:?}");
+}
