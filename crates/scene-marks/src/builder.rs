@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,21 +10,47 @@ use crate::text::ShapedText;
 use crate::{Color, Key, Point, Rect, Transform, Tween};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct SlotId(pub(crate) u32);
+pub struct SlotId {
+    pub(crate) id: u32,
+    epoch: u32,
+}
 
 impl SlotId {
-    pub const NONE: SlotId = SlotId(0);
+    pub const NONE: SlotId = SlotId { id: 0, epoch: 0 };
 }
 
 pub(crate) const SLOT_LIMIT: usize = u16::MAX as usize;
 pub(crate) const CLIP_LIMIT: usize = u16::MAX as usize;
 const REFUSED: u32 = 1 << 31;
+const NO_NODE: u32 = u32::MAX;
+const RAW_SLOT: u8 = 1;
+const RAW_CLIP: u8 = 2;
+const RAW_PARENT: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct ClipId(pub(crate) u32);
+pub struct ClipId {
+    pub(crate) id: u32,
+    epoch: u32,
+}
 
 impl ClipId {
-    pub const WIDGET: ClipId = ClipId(0);
+    pub const WIDGET: ClipId = ClipId { id: 0, epoch: 0 };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handle {
+    None,
+    Live(usize),
+    Refused(usize),
+    Stale,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NodeUse {
+    Absent,
+    Live(usize),
+    Alias(Key),
+    Stale,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -218,8 +243,9 @@ pub struct Build {
     pub(crate) fresh: Vec<u32>,
     pub(crate) groups: u32,
     pub(crate) kept: u32,
-    refused_slots: Vec<Key>,
+    refused_slots: Vec<(Key, FaultKind)>,
     refused_clips: Vec<[u32; 4]>,
+    aliases: Vec<Key>,
 }
 
 pub(crate) struct ItemRanges {
@@ -258,22 +284,6 @@ impl Build {
         (self.marks.len(), self.hits.len(), self.nodes.len())
     }
 
-    fn slot_key(&self, handle: u32) -> Key {
-        if handle >= REFUSED {
-            self.refused_slots.get((handle - REFUSED) as usize).copied().unwrap_or_default()
-        } else {
-            self.slots.get((handle as usize).wrapping_sub(1)).map(|s| s.0).unwrap_or_default()
-        }
-    }
-
-    fn clip_bits(&self, handle: u32) -> [u32; 4] {
-        if handle >= REFUSED {
-            self.refused_clips.get((handle - REFUSED) as usize).copied().unwrap_or_default()
-        } else {
-            self.clips.get((handle as usize).wrapping_sub(1)).map(|&c| clip_bits(c)).unwrap_or_default()
-        }
-    }
-
     fn clear(&mut self) {
         self.marks.clear();
         self.records.clear();
@@ -288,6 +298,7 @@ impl Build {
         self.kept = 0;
         self.refused_slots.clear();
         self.refused_clips.clear();
+        self.aliases.clear();
     }
 }
 
@@ -299,9 +310,10 @@ pub(crate) fn clip_bits(rect: Rect) -> [u32; 4] {
 
 #[derive(Clone, Copy, PartialEq, Default)]
 struct Pick {
-    slot: u32,
-    clip: u32,
-    parent: Option<u32>,
+    slot: SlotId,
+    clip: ClipId,
+    parent: Option<NodeId>,
+    raw: u8,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -327,84 +339,47 @@ struct Committed {
 }
 
 #[derive(Clone, Copy)]
+struct Mark {
+    marks: u32,
+    records: u32,
+    hits: u32,
+    nodes: u32,
+    clips: u32,
+    slots: u32,
+    undo: u32,
+    claimed: u32,
+}
+
+#[derive(Clone, Copy)]
 struct Open {
     key: Key,
     stamp: Stamp,
     body: u32,
     entry: Pick,
     context: Context,
-    clips: u16,
-    slots: u32,
+    at: Mark,
     declared: u32,
     uses: u32,
-    marks: u32,
-    records: u32,
-    hits: u32,
-    nodes: u32,
+    writes: u32,
     item: u32,
-    undo: u32,
     owned: u32,
     fault: bool,
-}
-
-impl Open {
-    fn owns_parent(&self, node: u32) -> bool {
-        Some(node) == self.entry.parent || node >= self.nodes
-    }
+    raw: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Join {
     key: Key,
-    slot: Option<u32>,
-    marks: u32,
-    records: u32,
-    hits: u32,
-    nodes: u32,
+    slot: Option<SlotId>,
+    at: Mark,
     fault: bool,
 }
 
 #[derive(Clone, Copy)]
 enum Parent {
     Active,
-    Index(u32),
+    Index(NodeId),
     Key(Key),
-}
-
-struct Claims<'a> {
-    committed: &'a KeyMap<Committed>,
-    pending: &'a KeyMap<Committed>,
-    claimed: &'a mut KeyMap<()>,
-    group: Option<Key>,
-    build: u64,
-}
-
-impl Claims<'_> {
-    fn claim(&mut self, owners: &mut KeyMap<(Key, u64)>, key: Key) -> bool {
-        match owners.entry(key) {
-            Entry::Occupied(mut e) => {
-                let (g, built) = *e.get();
-                if Some(g) != self.group && self.committed.get(&g).is_some_and(|c| c.built == built) {
-                    match self.pending.get(&g) {
-                        Some(c) if c.kept => return false,
-                        Some(_) => {}
-                        None => {
-                            self.claimed.insert(g, ());
-                        }
-                    }
-                }
-                if let Some(group) = self.group {
-                    *e.get_mut() = (group, self.build);
-                }
-            }
-            Entry::Vacant(e) => {
-                if let Some(group) = self.group {
-                    e.insert((group, self.build));
-                }
-            }
-        }
-        true
-    }
 }
 
 #[derive(Default)]
@@ -412,14 +387,21 @@ pub struct SceneBuilder {
     build: Build,
     slot_keys: KeyMap<u16>,
     slot_body: Vec<u32>,
+    slot_epoch: Vec<u32>,
     clip_index: ClipMap,
     clip_body: Vec<u32>,
+    clip_epoch: Vec<u32>,
+    node_epoch: Vec<u32>,
     mark_keys: KeyMap<()>,
     node_keys: KeyMap<u32>,
     mark_owner: KeyMap<(Key, u64)>,
     node_owner: KeyMap<(Key, u64)>,
+    owner_writes: Vec<(bool, Key, Key)>,
     claimed: KeyMap<()>,
+    claimed_new: Vec<Key>,
     build_no: u64,
+    epoch: u32,
+    build_epoch: u32,
     owned: usize,
     pick: Pick,
     open: Option<Open>,
@@ -451,6 +433,10 @@ impl SceneBuilder {
         self.declare(key, transform)
     }
 
+    fn contained(&self) -> bool {
+        self.open.is_some() || self.join.is_some()
+    }
+
     fn declare(&mut self, key: Key, transform: Transform) -> SlotId {
         let body = self.open.map_or(0, |o| o.body);
         if let Some(&id) = self.slot_keys.get(&key) {
@@ -460,18 +446,23 @@ impl SceneBuilder {
             }
             self.build.slots[i].1 = transform;
             self.slot_body[i] = body;
-            return SlotId(u32::from(id));
+            return SlotId { id: u32::from(id), epoch: self.slot_epoch[i] };
         }
         if self.build.slots.len() == SLOT_LIMIT {
             self.fault(FaultKind::SlotLimit, key);
-            self.build.refused_slots.push(key);
-            return SlotId(REFUSED + (self.build.refused_slots.len() - 1) as u32);
+            return self.refuse_slot(key, FaultKind::SlotLimit);
         }
         self.build.slots.push((key, transform));
         self.slot_body.push(body);
+        self.slot_epoch.push(self.epoch);
         let id = self.build.slots.len() as u16;
         self.slot_keys.insert(key, id);
-        SlotId(u32::from(id))
+        SlotId { id: u32::from(id), epoch: self.epoch }
+    }
+
+    fn refuse_slot(&mut self, key: Key, kind: FaultKind) -> SlotId {
+        self.build.refused_slots.push((key, kind));
+        SlotId { id: REFUSED + (self.build.refused_slots.len() - 1) as u32, epoch: self.epoch }
     }
 
     pub fn clip(&mut self, rect: Rect) -> ClipId {
@@ -480,40 +471,43 @@ impl SceneBuilder {
         if let Some(&id) = self.clip_index.get(&bits) {
             #[cfg(test)]
             crate::work::add(&crate::work::CLIP_COMPARES, 1);
-            self.clip_body[usize::from(id) - 1] = body;
-            return ClipId(u32::from(id));
+            let i = usize::from(id) - 1;
+            self.clip_body[i] = body;
+            return ClipId { id: u32::from(id), epoch: self.clip_epoch[i] };
         }
         if self.build.clips.len() == CLIP_LIMIT {
             self.fault(FaultKind::ClipLimit, Key::of(bits));
             self.build.refused_clips.push(bits);
-            return ClipId(REFUSED + (self.build.refused_clips.len() - 1) as u32);
+            return ClipId { id: REFUSED + (self.build.refused_clips.len() - 1) as u32, epoch: self.epoch };
         }
         self.build.clips.push(rect);
         self.clip_body.push(body);
+        self.clip_epoch.push(self.epoch);
         let id = self.build.clips.len() as u16;
         self.clip_index.insert(bits, id);
-        ClipId(u32::from(id))
+        ClipId { id: u32::from(id), epoch: self.epoch }
     }
 
     pub fn set_slot(&mut self, slot: SlotId) {
-        self.pick.slot = slot.0;
+        self.pick.slot = slot;
+        self.pick.raw |= RAW_SLOT;
     }
 
     pub fn select_slot(&mut self, key: Key) -> SlotId {
+        self.pick.raw &= !RAW_SLOT;
         let Some(&id) = self.slot_keys.get(&key) else {
-            self.fault(FaultKind::UndeclaredSlot, key);
-            self.build.refused_slots.push(key);
-            self.pick.slot = REFUSED + (self.build.refused_slots.len() - 1) as u32;
-            return SlotId(self.pick.slot);
+            self.pick.slot = self.refuse_slot(key, FaultKind::UndeclaredSlot);
+            return self.pick.slot;
         };
-        if let Some(o) = self.open {
-            self.slot_body[usize::from(id) - 1] = o.body;
-            if self.uses.last() != Some(&key) || self.uses.len() as u32 == o.uses {
-                self.uses.push(key);
-            }
+        let i = usize::from(id) - 1;
+        if let Some(o) = self.open
+            && self.slot_body[i] != o.body
+        {
+            self.slot_body[i] = o.body;
+            self.uses.push(key);
         }
-        self.pick.slot = u32::from(id);
-        SlotId(self.pick.slot)
+        self.pick.slot = SlotId { id: u32::from(id), epoch: self.slot_epoch[i] };
+        self.pick.slot
     }
 
     fn uses_hold(&self, c: &Committed) -> bool {
@@ -521,11 +515,13 @@ impl SceneBuilder {
     }
 
     pub fn set_clip(&mut self, clip: ClipId) {
-        self.pick.clip = clip.0;
+        self.pick.clip = clip;
+        self.pick.raw |= RAW_CLIP;
     }
 
     pub fn set_parent(&mut self, parent: Option<NodeId>) {
-        self.pick.parent = parent.map(|p| p.0);
+        self.pick.parent = parent;
+        self.pick.raw |= RAW_PARENT;
     }
 
     fn replay_fits(&self, c: &Committed) -> bool {
@@ -542,19 +538,84 @@ impl SceneBuilder {
         self.build.slots.len() + new.len() <= SLOT_LIMIT
     }
 
-    fn live_parent(&self, parent: Option<u32>) -> Option<u32> {
-        parent.filter(|&p| (p as usize) < self.build.nodes.len())
+    fn this_build(&self, epoch: u32) -> bool {
+        epoch.wrapping_sub(self.build_epoch) <= self.epoch.wrapping_sub(self.build_epoch)
+    }
+
+    fn slot_handle(&self, s: SlotId) -> Handle {
+        match s.id {
+            0 => Handle::None,
+            id if id >= REFUSED => {
+                let n = (id - REFUSED) as usize;
+                if self.this_build(s.epoch) && n < self.build.refused_slots.len() { Handle::Refused(n) } else { Handle::Stale }
+            }
+            id => {
+                let i = id as usize - 1;
+                if self.slot_epoch.get(i) == Some(&s.epoch) { Handle::Live(i) } else { Handle::Stale }
+            }
+        }
+    }
+
+    fn clip_handle(&self, c: ClipId) -> Handle {
+        match c.id {
+            0 => Handle::None,
+            id if id >= REFUSED => {
+                let n = (id - REFUSED) as usize;
+                if self.this_build(c.epoch) && n < self.build.refused_clips.len() { Handle::Refused(n) } else { Handle::Stale }
+            }
+            id => {
+                let i = id as usize - 1;
+                if self.clip_epoch.get(i) == Some(&c.epoch) { Handle::Live(i) } else { Handle::Stale }
+            }
+        }
+    }
+
+    fn node_handle(&self, n: NodeId) -> NodeUse {
+        match n.0 {
+            NO_NODE => NodeUse::Absent,
+            id if id >= REFUSED => match self.build.aliases.get((id - REFUSED) as usize) {
+                Some(&key) if self.this_build(n.1) => NodeUse::Alias(key),
+                _ => NodeUse::Stale,
+            },
+            id => {
+                if self.node_epoch.get(id as usize) == Some(&n.1) { NodeUse::Live(id as usize) } else { NodeUse::Stale }
+            }
+        }
+    }
+
+    fn slot_key(&self, s: SlotId) -> Key {
+        match self.slot_handle(s) {
+            Handle::Live(i) => self.build.slots[i].0,
+            Handle::Refused(n) => self.build.refused_slots[n].0,
+            Handle::None | Handle::Stale => Key::default(),
+        }
+    }
+
+    fn clip_key(&self, c: ClipId) -> [u32; 4] {
+        match self.clip_handle(c) {
+            Handle::Live(i) => clip_bits(self.build.clips[i]),
+            Handle::Refused(n) => self.build.refused_clips[n],
+            Handle::None | Handle::Stale => [0; 4],
+        }
+    }
+
+    fn node_key(&self, n: NodeId) -> Option<Key> {
+        match self.node_handle(n) {
+            NodeUse::Live(i) => Some(self.build.nodes[i].node.key),
+            NodeUse::Alias(key) => Some(key),
+            NodeUse::Absent | NodeUse::Stale => None,
+        }
     }
 
     fn context(&self) -> Context {
         let p = self.pick;
-        let parent = self.live_parent(p.parent).map(|i| self.build.nodes[i as usize].node.key);
+        let (slot, clip) = (self.slot_handle(p.slot), self.clip_handle(p.clip));
         Context {
-            slot: (p.slot != 0).then(|| self.build.slot_key(p.slot)),
-            slot_refused: p.slot >= REFUSED,
-            clip: (p.clip != 0).then(|| self.build.clip_bits(p.clip)),
-            clip_refused: p.clip >= REFUSED,
-            parent,
+            slot: (slot != Handle::None).then(|| self.slot_key(p.slot)),
+            slot_refused: matches!(slot, Handle::Refused(_) | Handle::Stale),
+            clip: (clip != Handle::None).then(|| self.clip_key(p.clip)),
+            clip_refused: matches!(clip, Handle::Refused(_) | Handle::Stale),
+            parent: p.parent.and_then(|n| self.node_key(n)),
         }
     }
 
@@ -595,78 +656,131 @@ impl SceneBuilder {
         self.open.is_some_and(|o| o.fault) || self.join.is_some_and(|j| j.fault)
     }
 
-    fn admit(&mut self, parent: Option<u32>) -> bool {
+    fn admit(&mut self, parent: Option<(NodeId, bool)>) -> Option<Option<Key>> {
         if self.dropping() {
-            return false;
+            return None;
         }
         let p = self.pick;
-        let live_slot = p.slot < REFUSED && (p.slot as usize) <= self.build.slots.len();
-        let live_clip = p.clip < REFUSED && (p.clip as usize) <= self.build.clips.len();
+        let (slot, clip) = (self.slot_handle(p.slot), self.clip_handle(p.clip));
+        let node = parent.map(|(n, explicit)| (n, explicit, self.node_handle(n)));
+        let mut raw = false;
         if let Some(o) = self.open {
-            let own_slot = p.slot == 0 || p.slot == o.entry.slot || (live_slot && self.slot_body[p.slot as usize - 1] == o.body);
-            if !own_slot {
-                self.fault(FaultKind::OutsideSelection, self.build.slot_key(p.slot));
-                return false;
+            let body_slot = matches!(slot, Handle::Live(i) if self.slot_body[i] == o.body);
+            if !(matches!(slot, Handle::None | Handle::Refused(_)) || body_slot || p.slot == o.entry.slot) {
+                self.fault(FaultKind::OutsideSelection, self.slot_key(p.slot));
+                return None;
             }
-            let own_clip = p.clip == 0 || p.clip == o.entry.clip || (live_clip && self.clip_body[p.clip as usize - 1] == o.body);
-            if !own_clip {
-                self.fault(FaultKind::OutsideSelection, Key::of(self.build.clip_bits(p.clip)));
-                return false;
+            raw |= !body_slot && slot != Handle::None && p.raw & RAW_SLOT != 0;
+            let body_clip = matches!(clip, Handle::Live(i) if self.clip_body[i] == o.body);
+            if !(matches!(clip, Handle::None | Handle::Refused(_)) || body_clip || p.clip == o.entry.clip) {
+                self.fault(FaultKind::OutsideSelection, Key::of(self.clip_key(p.clip)));
+                return None;
             }
-            if let Some(parent) = parent.filter(|&n| !o.owns_parent(n)) {
-                self.fault(FaultKind::OutsideSelection, self.build.nodes[parent as usize].node.key);
-                return false;
+            raw |= !body_clip && clip != Handle::None && p.raw & RAW_CLIP != 0;
+            if let Some((n, explicit, NodeUse::Live(_) | NodeUse::Alias(_))) = node
+                && !matches!(self.node_handle(n), NodeUse::Live(i) if i >= o.at.nodes as usize)
+            {
+                if Some(n) != o.entry.parent {
+                    self.fault(FaultKind::OutsideSelection, self.node_key(n).unwrap_or_default());
+                    return None;
+                }
+                raw |= explicit;
             }
         }
-        let contained = self.open.is_some() || self.join.is_some();
-        if p.slot >= REFUSED {
-            if contained {
-                self.fault(FaultKind::SlotLimit, self.build.slot_key(p.slot));
+        let contained = self.contained();
+        match slot {
+            Handle::Refused(n) => {
+                let (key, kind) = self.build.refused_slots[n];
+                if contained || kind == FaultKind::UndeclaredSlot {
+                    self.fault(kind, key);
+                }
+                return None;
             }
-            return false;
-        }
-        if p.clip >= REFUSED {
-            if contained {
-                self.fault(FaultKind::ClipLimit, Key::of(self.build.clip_bits(p.clip)));
+            Handle::Stale => {
+                self.fault(FaultKind::OutsideSelection, Key::default());
+                return None;
             }
-            return false;
+            Handle::None | Handle::Live(_) => {}
         }
-        if !live_slot || !live_clip {
-            self.fault(FaultKind::OutsideSelection, Key::default());
-            return false;
+        match clip {
+            Handle::Refused(n) => {
+                if contained {
+                    self.fault(FaultKind::ClipLimit, Key::of(self.build.refused_clips[n]));
+                }
+                return None;
+            }
+            Handle::Stale => {
+                self.fault(FaultKind::OutsideSelection, Key::default());
+                return None;
+            }
+            Handle::None | Handle::Live(_) => {}
+        }
+        let parent = match node {
+            None => None,
+            Some((_, _, NodeUse::Stale)) => {
+                self.fault(FaultKind::OutsideSelection, Key::default());
+                return None;
+            }
+            Some((n, _, _)) => self.node_key(n),
+        };
+        if raw && let Some(o) = &mut self.open {
+            o.raw = true;
+        }
+        Some(parent)
+    }
+
+    fn claim(&mut self, node: bool, key: Key) -> bool {
+        let log = self.contained();
+        let group = self.open.map(|o| o.key);
+        let owners = if node { &self.node_owner } else { &self.mark_owner };
+        if let Some(&(g, built)) = owners.get(&key)
+            && Some(g) != group
+            && self.committed.get(&g).is_some_and(|c| c.built == built)
+        {
+            match self.pending.get(&g) {
+                Some(c) if c.kept => return false,
+                Some(_) => {}
+                None => {
+                    if self.claimed.insert(g, ()).is_none() && log {
+                        self.claimed_new.push(g);
+                    }
+                }
+            }
+        }
+        if let Some(o) = &mut self.open {
+            o.owned += 1;
+            self.owner_writes.push((node, key, o.key));
         }
         true
     }
 
-    fn claims(&mut self) -> (Claims<'_>, &mut KeyMap<(Key, u64)>, &mut KeyMap<(Key, u64)>) {
-        let claims = Claims { committed: &self.committed, pending: &self.pending, claimed: &mut self.claimed, group: self.open.map(|o| o.key), build: self.build_no };
-        (claims, &mut self.mark_owner, &mut self.node_owner)
-    }
-
     fn claim_mark(&mut self, key: Key) -> bool {
-        if self.mark_keys.insert(key, ()).is_some() {
-            return false;
-        }
-        let (mut claims, owners, _) = self.claims();
-        let ok = claims.claim(owners, key);
-        if ok && let Some(o) = &mut self.open {
-            o.owned += 1;
-        }
-        ok
+        self.mark_keys.insert(key, ()).is_none() && self.claim(false, key)
     }
 
-    fn claim_node(&mut self, key: Key) -> Result<(), u32> {
+    fn claim_node(&mut self, key: Key) -> Result<(), NodeId> {
         if let Some(&winner) = self.node_keys.get(&key) {
-            return Err(winner);
+            return Err(NodeId(winner, self.node_epoch[winner as usize]));
         }
-        let (mut claims, _, owners) = self.claims();
-        if !claims.claim(owners, key) {
-            return Err(u32::MAX);
-        }
-        if let Some(o) = &mut self.open {
-            o.owned += 1;
+        if !self.claim(true, key) {
+            self.build.aliases.push(key);
+            return Err(NodeId(REFUSED + (self.build.aliases.len() - 1) as u32, self.epoch));
         }
         Ok(())
+    }
+
+    fn checkpoint(&self) -> Mark {
+        let b = &self.build;
+        Mark {
+            marks: b.marks.len() as u32,
+            records: b.records.len() as u32,
+            hits: b.hits.len() as u32,
+            nodes: b.nodes.len() as u32,
+            clips: b.clips.len() as u32,
+            slots: b.slots.len() as u32,
+            undo: self.undo.len() as u32,
+            claimed: self.claimed_new.len() as u32,
+        }
     }
 
     pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
@@ -702,6 +816,7 @@ impl SceneBuilder {
             for (i, rect) in self.committed_clips[clips..usize::from(c.clips.1)].iter().enumerate() {
                 b.clips.push(*rect);
                 self.clip_body.push(0);
+                self.clip_epoch.push(self.epoch);
                 self.clip_index.insert(clip_bits(*rect), (clips + i + 1) as u16);
             }
             let start = self.declared.len() as u32;
@@ -719,24 +834,22 @@ impl SceneBuilder {
             return true;
         }
         self.bodies += 1;
+        let entry = Pick { raw: 0, ..self.pick };
+        self.pick = entry;
         self.open = Some(Open {
             key,
             stamp,
             body: self.bodies,
-            entry: self.pick,
+            entry,
             context,
-            clips: clips as u16,
-            slots: b.slots.len() as u32,
+            at: self.checkpoint(),
             declared: self.declared.len() as u32,
             uses: self.uses.len() as u32,
-            marks: b.marks.len() as u32,
-            records: b.records.len() as u32,
-            hits: b.hits.len() as u32,
-            nodes: b.nodes.len() as u32,
+            writes: self.owner_writes.len() as u32,
             item,
-            undo: self.undo.len() as u32,
             owned: 0,
             fault: false,
+            raw: false,
         });
         false
     }
@@ -747,53 +860,68 @@ impl SceneBuilder {
         self.pick = open.entry;
         if open.fault {
             self.discard(&open);
+        } else {
+            self.undo.truncate(open.at.undo as usize);
+            self.claimed_new.truncate(open.at.claimed as usize);
         }
-        self.undo.truncate(open.undo as usize);
         let end = self.build.clips.len() as u16;
         let record = Committed {
             stamp: open.stamp,
             context: open.context,
-            clips: (open.clips, end),
+            clips: (open.at.clips as u16, end),
             slots: (open.declared, self.declared.len() as u32),
             uses: (open.uses, self.uses.len() as u32),
-            keepable: !open.fault,
+            keepable: !open.fault && !open.raw,
             kept: false,
             built: self.build_no,
             owned: open.owned,
         };
+        self.pending.insert(open.key, record);
         if !open.fault {
             self.owned += open.owned as usize;
         }
-        self.pending.insert(open.key, record);
     }
 
-    fn discard(&mut self, o: &Open) {
+    fn rollback(&mut self, at: Mark) {
         let b = &mut self.build;
-        for m in b.marks.drain(o.marks as usize..) {
+        for m in b.marks.drain(at.marks as usize..) {
             self.mark_keys.remove(&m.key);
         }
-        b.records.truncate(o.records as usize);
-        b.hits.truncate(o.hits as usize);
-        for n in b.nodes.drain(o.nodes as usize..) {
+        b.records.truncate(at.records as usize);
+        b.hits.truncate(at.hits as usize);
+        for n in b.nodes.drain(at.nodes as usize..) {
             self.node_keys.remove(&n.node.key);
         }
-        for r in b.clips.drain(usize::from(o.clips)..) {
+        self.node_epoch.truncate(at.nodes as usize);
+        for r in b.clips.drain(at.clips as usize..) {
             self.clip_index.remove(&clip_bits(r));
         }
-        self.clip_body.truncate(usize::from(o.clips));
-        for (k, _) in b.slots.drain(o.slots as usize..) {
+        self.clip_body.truncate(at.clips as usize);
+        self.clip_epoch.truncate(at.clips as usize);
+        for (k, _) in b.slots.drain(at.slots as usize..) {
             self.slot_keys.remove(&k);
         }
-        self.slot_body.truncate(o.slots as usize);
-        while self.undo.len() > o.undo as usize {
+        self.slot_body.truncate(at.slots as usize);
+        self.slot_epoch.truncate(at.slots as usize);
+        while self.undo.len() > at.undo as usize {
             let (id, t, body) = self.undo.pop().expect("undo entry");
             if usize::from(id) <= b.slots.len() {
                 b.slots[usize::from(id) - 1].1 = t;
                 self.slot_body[usize::from(id) - 1] = body;
             }
         }
+        for g in self.claimed_new.drain(at.claimed as usize..) {
+            self.claimed.remove(&g);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    fn discard(&mut self, o: &Open) {
+        self.rollback(o.at);
         self.declared.truncate(o.declared as usize);
         self.uses.truncate(o.uses as usize);
+        self.owner_writes.truncate(o.writes as usize);
+        let b = &mut self.build;
         b.items.truncate(o.item as usize);
         b.fresh.pop();
         b.groups -= 1;
@@ -801,8 +929,7 @@ impl SceneBuilder {
 
     pub fn join(&mut self, key: Key) {
         assert!(self.join.is_none(), "joined marks do not nest");
-        let b = &self.build;
-        self.join = Some(Join { key, slot: None, marks: b.marks.len() as u32, records: b.records.len() as u32, hits: b.hits.len() as u32, nodes: b.nodes.len() as u32, fault: false });
+        self.join = Some(Join { key, slot: None, at: self.checkpoint(), fault: false });
     }
 
     pub fn end_join(&mut self) {
@@ -811,15 +938,8 @@ impl SceneBuilder {
         if !j.fault {
             return;
         }
-        let b = &mut self.build;
-        for m in b.marks.drain(j.marks as usize..) {
-            self.mark_keys.remove(&m.key);
-        }
-        b.records.truncate(j.records as usize);
-        b.hits.truncate(j.hits as usize);
-        for n in b.nodes.drain(j.nodes as usize..) {
-            self.node_keys.remove(&n.node.key);
-        }
+        let at = Mark { clips: self.build.clips.len() as u32, slots: self.build.slots.len() as u32, undo: self.undo.len() as u32, claimed: self.claimed_new.len() as u32, ..j.at };
+        self.rollback(at);
     }
 
     pub fn forget(&mut self) {
@@ -835,11 +955,16 @@ impl SceneBuilder {
         self.build.clear();
         self.slot_keys.clear();
         self.slot_body.clear();
+        self.slot_epoch.clear();
         self.clip_index.clear();
         self.clip_body.clear();
+        self.clip_epoch.clear();
+        self.node_epoch.clear();
         self.mark_keys.clear();
         self.node_keys.clear();
+        self.owner_writes.clear();
         self.claimed.clear();
+        self.claimed_new.clear();
         self.pending.clear();
         self.declared.clear();
         self.uses.clear();
@@ -853,6 +978,8 @@ impl SceneBuilder {
         self.bodies = 0;
         self.verified = 0;
         self.broken = false;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.build_epoch = self.epoch;
     }
 
     pub(crate) fn build_mut(&mut self) -> &mut Build {
@@ -867,6 +994,10 @@ impl SceneBuilder {
         self.committed_clips.extend_from_slice(&self.build.clips);
         std::mem::swap(&mut self.committed_declared, &mut self.declared);
         std::mem::swap(&mut self.committed_uses, &mut self.uses);
+        for (node, key, group) in self.owner_writes.drain(..) {
+            let owners = if node { &mut self.node_owner } else { &mut self.mark_owner };
+            owners.insert(key, (group, self.build_no));
+        }
         if self.mark_owner.len() + self.node_owner.len() > 2 * self.owned + 1024 {
             let committed = &self.committed;
             let live = |e: &mut (Key, u64)| committed.get(&e.0).is_some_and(|c| c.built == e.1);
@@ -893,7 +1024,7 @@ impl SceneBuilder {
     fn begin_mark(&mut self, key: Key, text: bool) {
         let (key, text) = match self.join {
             Some(Join { slot: Some(slot), .. }) => {
-                self.skipping = !self.admit(None);
+                self.skipping = self.admit(None).is_none();
                 if !self.skipping && self.pick.slot != slot {
                     self.fault(FaultKind::JoinOffSlot, key);
                     self.skipping = true;
@@ -907,7 +1038,7 @@ impl SceneBuilder {
             None => (key, text),
         };
         self.item();
-        if !self.admit(None) {
+        if self.admit(None).is_none() {
             self.skipping = true;
             return;
         }
@@ -917,15 +1048,15 @@ impl SceneBuilder {
             return;
         }
         self.skipping = false;
-        self.build.marks.push(BuiltMark { key, slot: self.pick.slot as u16, text, start: self.build.records.len() as u32, len: 0 });
+        self.build.marks.push(BuiltMark { key, slot: self.pick.slot.id as u16, text, start: self.build.records.len() as u32, len: 0 });
     }
 
     fn push(&mut self, mut r: Record) {
         if self.skipping {
             return;
         }
-        r.slot = self.pick.slot as u16;
-        r.clip = self.pick.clip as u16;
+        r.slot = self.pick.slot.id as u16;
+        r.clip = self.pick.clip.id as u16;
         self.build.records.push(r);
         if let Some(m) = self.build.marks.last_mut() {
             m.len += 1;
@@ -1090,14 +1221,14 @@ impl SceneBuilder {
 
     pub fn hit(&mut self, key: Key, rect: Rect) {
         self.item();
-        if !self.admit(None) {
+        if self.admit(None).is_none() {
             return;
         }
-        self.build.hits.push(BuiltHit { key, slot: self.pick.slot as u16, clip: self.pick.clip as u16, rect });
+        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect });
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {
-        let parent = node.parent.map_or(Parent::Active, |p| Parent::Index(p.0));
+        let parent = node.parent.map_or(Parent::Active, Parent::Index);
         self.push_node(Node { parent: None, ..node }, parent)
     }
 
@@ -1107,26 +1238,25 @@ impl SceneBuilder {
 
     fn push_node(&mut self, node: Node, parent: Parent) -> NodeId {
         self.item();
-        let index = match parent {
-            Parent::Active => self.live_parent(self.pick.parent),
-            Parent::Index(p) => self.live_parent(Some(p)),
+        let handle = match parent {
+            Parent::Active => self.pick.parent.map(|p| (p, self.pick.raw & RAW_PARENT != 0)),
+            Parent::Index(p) => Some((p, true)),
             Parent::Key(_) => None,
         };
-        if !self.admit(index) {
-            return NodeId(u32::MAX);
-        }
+        let Some(resolved) = self.admit(handle) else { return NodeId(NO_NODE, self.epoch) };
         if let Err(winner) = self.claim_node(node.key) {
             self.fault(FaultKind::DuplicateNode, node.key);
-            return NodeId(winner);
+            return winner;
         }
         let parent = match parent {
             Parent::Key(k) => Some(k),
-            _ => index.map(|i| self.build.nodes[i as usize].node.key),
+            Parent::Active | Parent::Index(_) => resolved,
         };
         let at = self.build.nodes.len() as u32;
         self.node_keys.insert(node.key, at);
-        self.build.nodes.push(BuiltNode { node, slot: self.pick.slot as u16, clip: self.pick.clip as u16, parent });
-        NodeId(at)
+        self.node_epoch.push(self.epoch);
+        self.build.nodes.push(BuiltNode { node, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, parent });
+        NodeId(at, self.epoch)
     }
 
     pub fn finish(self) -> Build {

@@ -989,7 +989,7 @@ impl Scene {
                     let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
                     bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
                 }
-                Node { bounds, parent: resolved.parents[i].map(NodeId), hour: resolved.hours[i], ..n.node.clone() }
+                Node { bounds, parent: resolved.parents[i].map(NodeId::listed), hour: resolved.hours[i], ..n.node.clone() }
             })
             .collect()
     }
