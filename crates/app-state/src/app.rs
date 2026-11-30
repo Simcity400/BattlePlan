@@ -1,0 +1,516 @@
+use std::path::PathBuf;
+
+use playback_clock::Sample;
+
+use crate::document::{Persisted, SaveEffect, SaveEvent, WriteStatus};
+use crate::export::{Export, ExportEffect, ExportEvent, Target};
+use crate::frame::{Frames, FramesEffect, FramesEvent};
+use crate::input::{Input, InputEffect, InputEvent, Shortcut};
+use crate::layout::{Catalogue, Change, PagesDocument, PlacementId, Reads};
+use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, SaveTarget, Unsaved};
+use crate::library::{Library, LibraryEffect, LibraryEvent};
+use crate::machine::{Ignored, Machine, Outcome, Refusal};
+use crate::pages::{Pages, PagesEffect, PagesEvent};
+use crate::playback::{Playback, PlaybackEvent};
+use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role};
+use crate::settings::{Settings, ThemeEditor, ThemeEffect, ThemeEvent};
+use crate::update::{Update, UpdateEffect, UpdateEvent};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Folders,
+    Appearance,
+    Graphics,
+    Updates,
+    Diagnostics,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Location {
+    Map,
+    Analytics,
+    Settings(Section),
+}
+
+pub struct Start {
+    pub catalogue: Catalogue,
+    pub pages: Option<PagesDocument>,
+    pub settings: Option<Settings>,
+    pub notes: Option<CampaignNotes>,
+    pub updates_off: Option<String>,
+    pub content_ready: bool,
+    pub launch: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppEvent {
+    Go(Location),
+    Load(PathBuf),
+    Show(Role),
+    Campaign(Role, CampaignEvent),
+    Library(LibraryEvent),
+    Note(NoteEdit),
+    NotesWrite(SaveEvent<CampaignNotes>),
+    Playback(PlaybackEvent),
+    Pages(PagesEvent),
+    LayoutsWrite(SaveEvent<PagesDocument>),
+    Frames(FramesEvent),
+    ResetWidget(PlacementId),
+    ExportOf(Target),
+    Export(ExportEvent),
+    Update(UpdateEvent),
+    Leave(Leave),
+    Leaving(LeavingEvent),
+    Settings(Settings),
+    SettingsWrite(SaveEvent<Settings>),
+    Theme(ThemeEvent),
+    Input(InputEvent),
+    Visible(bool),
+    Tick(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppEffect {
+    Campaign(Role, CampaignEffect),
+    Library(LibraryEffect),
+    Notes(SaveEffect<CampaignNotes>),
+    Layouts(SaveEffect<PagesDocument>),
+    Settings(SaveEffect<Settings>),
+    Export(ExportEffect),
+    Update(UpdateEffect),
+    Input(InputEffect),
+    Exit,
+}
+
+pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct App {
+    location: Location,
+    campaigns: Campaigns,
+    library: Library,
+    notes: Persisted<CampaignNotes>,
+    playback: Playback,
+    pages: Pages,
+    layouts: Persisted<PagesDocument>,
+    frames: Frames,
+    export: Export,
+    update: Update,
+    leaving: Leaving,
+    settings: Persisted<Settings>,
+    theme: ThemeEditor,
+    input: Input,
+}
+
+type Shown = Option<(RecordingId, u64)>;
+
+impl App {
+    pub fn new(start: Start) -> (App, Vec<AppEffect>) {
+        let pages = Pages::new(start.catalogue, start.pages);
+        let mut app = App {
+            location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
+            campaigns: Campaigns::default(),
+            library: Library::default(),
+            notes: Persisted::loaded(start.notes.unwrap_or_default()),
+            playback: Playback::default(),
+            layouts: Persisted::loaded(pages.document().clone()),
+            pages,
+            frames: Frames::Resting,
+            export: Export::default(),
+            update: Update::new(start.updates_off),
+            leaving: Leaving::Staying,
+            settings: Persisted::loaded(start.settings.filter(|s| crate::document::Document::check(s).is_ok()).unwrap_or_default()),
+            theme: ThemeEditor::Closed,
+            input: Input::default(),
+        };
+        let mut effects = Vec::new();
+        if let Some(folder) = app.settings.value().folders.recordings.clone() {
+            effects.extend(app.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
+        }
+        if let Some(path) = start.launch {
+            effects.extend(app.step(AppEvent::Load(path)).effects());
+        }
+        (app, effects)
+    }
+
+    pub fn location(&self) -> Location {
+        self.location
+    }
+
+    pub fn campaigns(&self) -> &Campaigns {
+        &self.campaigns
+    }
+
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
+    pub fn notes(&self) -> &Persisted<CampaignNotes> {
+        &self.notes
+    }
+
+    pub fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    pub fn sample(&self) -> Option<Sample> {
+        self.playback.sample()
+    }
+
+    pub fn pages(&self) -> &Pages {
+        &self.pages
+    }
+
+    pub fn layouts(&self) -> &Persisted<PagesDocument> {
+        &self.layouts
+    }
+
+    pub fn frames(&self) -> &Frames {
+        &self.frames
+    }
+
+    pub fn export(&self) -> &Export {
+        &self.export
+    }
+
+    pub fn update(&self) -> &Update {
+        &self.update
+    }
+
+    pub fn leaving(&self) -> &Leaving {
+        &self.leaving
+    }
+
+    pub fn settings(&self) -> &Persisted<Settings> {
+        &self.settings
+    }
+
+    pub fn theme(&self) -> &ThemeEditor {
+        &self.theme
+    }
+
+    pub fn input(&self) -> &Input {
+        &self.input
+    }
+
+    pub fn unsaved(&self) -> Unsaved {
+        let statuses = [self.settings.status(), self.layouts.status(), self.notes.status()];
+        let writes = if statuses.contains(&WriteStatus::Saving) {
+            WriteStatus::Saving
+        } else if statuses.contains(&WriteStatus::Failed) {
+            WriteStatus::Failed
+        } else {
+            WriteStatus::Saved
+        };
+        Unsaved { pages: self.pages.unsaved(), theme: self.theme.unsaved().map(str::to_owned), writes, exporting: self.export.running() }
+    }
+
+    pub fn prompt(&self) -> Option<Prompt> {
+        match &self.leaving {
+            Leaving::Asking { kind, unsaved } => Some(unsaved.prompt(*kind)),
+            _ => None,
+        }
+    }
+
+    fn shown(&self) -> Shown {
+        self.campaigns.shown().map(|(recording, branch)| (recording.id.clone(), branch.id))
+    }
+
+    pub fn step(&mut self, event: AppEvent) -> Outcome<AppEffect> {
+        let shown = self.shown();
+        let settings = self.settings.value().clone();
+        let pages_event = matches!(event, AppEvent::Pages(_));
+        let mut effects = match self.route(event).split() {
+            Ok(effects) => effects,
+            Err(outcome) => return outcome,
+        };
+        self.follow_shown(shown, &mut effects);
+        self.follow_settings(&settings, &mut effects);
+        self.follow_frames();
+        self.follow_leaving(pages_event, &mut effects);
+        Outcome::Applied(effects)
+    }
+
+    fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
+        match event {
+            AppEvent::Go(location) => {
+                if self.location == location {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.location = location;
+                Outcome::none()
+            }
+            AppEvent::Load(path) => {
+                let (role, outcome) = self.campaigns.load(path);
+                outcome.map(|effect| AppEffect::Campaign(role, effect))
+            }
+            AppEvent::Show(role) => self.campaigns.show(role).map(|effect| AppEffect::Campaign(role, effect)),
+            AppEvent::Campaign(role, event) => self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect)),
+            AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Library(event) => {
+                let outcome = self.library.step(event).map(AppEffect::Library);
+                if outcome.applied() {
+                    let mut effects = outcome.effects();
+                    effects.extend(self.relocate());
+                    return Outcome::Applied(effects);
+                }
+                outcome
+            }
+            AppEvent::Note(edit) => {
+                let next = self.notes.value().edited(edit);
+                self.notes.step(SaveEvent::Change(next)).map(AppEffect::Notes)
+            }
+            AppEvent::NotesWrite(SaveEvent::Change(_)) | AppEvent::LayoutsWrite(SaveEvent::Change(_)) | AppEvent::SettingsWrite(SaveEvent::Change(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::NotesWrite(event) => self.notes.step(event).map(AppEffect::Notes),
+            AppEvent::LayoutsWrite(event) => self.layouts.step(event).map(AppEffect::Layouts),
+            AppEvent::SettingsWrite(event) => self.settings.step(event).map(AppEffect::Settings),
+            AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Playback(event) => self.playback.step(event).map(|never| match never {}),
+            AppEvent::Pages(PagesEvent::Change(..)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Pages(event) => self.paged(event),
+            AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Frames(FramesEvent::Set(id, change)) => {
+                if let Err(refusal) = self.assignable(id, &change) {
+                    return Outcome::Refused(refusal);
+                }
+                self.framed(FramesEvent::Set(id, change))
+            }
+            AppEvent::Frames(event) => self.framed(event),
+            AppEvent::ResetWidget(id) => {
+                let Some(current) = self.pages.placement(id).cloned() else { return Outcome::refuse(crate::pages::NO_WIDGET) };
+                let Some(default) = self.pages.catalogue().placement(&current.view, id, Some(current.cell)) else {
+                    return Outcome::Refused(Refusal(crate::layout::not_installed(&current.view.kind)));
+                };
+                let default = crate::layout::Placement { reads: current.reads, ..default };
+                self.framed(FramesEvent::Reset { current, default })
+            }
+            AppEvent::ExportOf(target) => {
+                let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
+                let event = ExportEvent::Configure { recording: recording.id.clone(), extent: branch.extent, target };
+                self.export.step(event).map(AppEffect::Export)
+            }
+            AppEvent::Export(ExportEvent::Configure { .. } | ExportEvent::Closed(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Export(event) => self.export.step(event).map(AppEffect::Export),
+            AppEvent::Update(UpdateEvent::Install | UpdateEvent::ChannelChanged) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Update(event) => {
+                let failed = matches!(event, UpdateEvent::NotInstalled { .. });
+                let outcome = self.update.step(event).map(AppEffect::Update);
+                if failed && outcome.applied() {
+                    let mut effects = outcome.effects();
+                    effects.extend(self.left(LeavingEvent::RestartFailed));
+                    return Outcome::Applied(effects);
+                }
+                outcome
+            }
+            AppEvent::Leave(Leave::Restart) if !self.update.installable() => Outcome::refuse(crate::update::NOTHING_TO_INSTALL),
+            AppEvent::Leave(kind) => {
+                let unsaved = self.unsaved();
+                self.leave(LeavingEvent::Request { kind, unsaved })
+            }
+            AppEvent::Leaving(event @ (LeavingEvent::Stay | LeavingEvent::Discard | LeavingEvent::Save)) => self.leave(event),
+            AppEvent::Leaving(_) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Settings(next) => {
+                if next.channel != self.settings.value().channel {
+                    if let Some(locked) = self.update.channel_locked() {
+                        return Outcome::refuse(locked);
+                    }
+                }
+                self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
+            }
+            AppEvent::Theme(event) => {
+                let mut trial = self.theme.clone();
+                let effects = match trial.step(event).split() {
+                    Ok(effects) => effects,
+                    Err(outcome) => return outcome,
+                };
+                let next = effects.into_iter().fold(self.settings.value().clone(), |next, ThemeEffect::Save { theme, replacing }| next.with_theme(theme, replacing.as_deref()));
+                if let Err(refusal) = crate::document::Document::check(&next) {
+                    return Outcome::Refused(refusal);
+                }
+                self.theme = trial;
+                Outcome::Applied(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect())
+            }
+            AppEvent::Input(event) => {
+                let effects = match self.input.step(event).split() {
+                    Ok(effects) => effects,
+                    Err(outcome) => return outcome,
+                };
+                let mut out = Vec::new();
+                for effect in effects {
+                    if let InputEffect::Shortcut(shortcut) = effect {
+                        out.extend(self.shortcut(shortcut));
+                    }
+                    out.push(AppEffect::Input(effect));
+                }
+                Outcome::Applied(out)
+            }
+            AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),
+            AppEvent::Visible(false) => self.playback.step(PlaybackEvent::Pause).map(|never| match never {}),
+            AppEvent::Tick(seconds) => {
+                let outcomes = [
+                    self.playback.step(PlaybackEvent::Tick(seconds)).map(|never| match never {}),
+                    self.framed(FramesEvent::Tick(seconds)),
+                    self.update.step(UpdateEvent::Tick(seconds)).map(AppEffect::Update),
+                ];
+                if !outcomes.iter().any(Outcome::applied) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                Outcome::Applied(outcomes.into_iter().flat_map(Outcome::effects).collect())
+            }
+        }
+    }
+
+    fn assignable(&self, id: PlacementId, change: &Change) -> Result<(), Refusal> {
+        self.pages.check(id, change)?;
+        match change {
+            Change::Reads(Reads::Role(role)) => self.campaigns.assignable(*role),
+            _ => Ok(()),
+        }
+    }
+
+    fn framed(&mut self, event: FramesEvent) -> Outcome<AppEffect> {
+        let effects = match self.frames.step(event).split() {
+            Ok(effects) => effects,
+            Err(outcome) => return outcome,
+        };
+        let mut out = Vec::new();
+        for FramesEffect::Change(id, change) in effects {
+            out.extend(self.paged(PagesEvent::Change(id, change)).effects());
+        }
+        Outcome::Applied(out)
+    }
+
+    fn paged(&mut self, event: PagesEvent) -> Outcome<AppEffect> {
+        let effects = match self.pages.step(event).split() {
+            Ok(effects) => effects,
+            Err(outcome) => return outcome,
+        };
+        let mut out = Vec::new();
+        for PagesEffect::Save(document) in effects {
+            out.extend(self.layouts.step(SaveEvent::Change(document)).effects().into_iter().map(AppEffect::Layouts));
+        }
+        Outcome::Applied(out)
+    }
+
+    fn relocate(&mut self) -> Vec<AppEffect> {
+        let moves: Vec<(Role, PathBuf)> = self
+            .campaigns
+            .roles()
+            .filter_map(|(role, slot)| match slot.state() {
+                Campaign::Open { recording, .. } => self.library.entries().iter().find(|entry| entry.id == recording.id && entry.path != recording.path).map(|entry| (role, entry.path.clone())),
+                _ => None,
+            })
+            .collect();
+        moves.into_iter().flat_map(|(role, path)| self.campaigns.step(role, CampaignEvent::Moved(path)).effects().into_iter().map(move |effect| AppEffect::Campaign(role, effect))).collect()
+    }
+
+    fn shortcut(&mut self, shortcut: Shortcut) -> Vec<AppEffect> {
+        let mut next = self.settings.value().clone();
+        match shortcut {
+            Shortcut::ToggleSidebar => next.sidebar.shown = !next.sidebar.shown,
+            Shortcut::ToggleDiagnostics => next.map.diagnostics = !next.map.diagnostics,
+            Shortcut::FindCampaign => return Vec::new(),
+        }
+        self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()
+    }
+
+    fn leave(&mut self, event: LeavingEvent) -> Outcome<AppEffect> {
+        match self.leaving.step(event).split() {
+            Ok(effects) => Outcome::Applied(self.carry_out(effects)),
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn left(&mut self, event: LeavingEvent) -> Vec<AppEffect> {
+        self.leave(event).effects()
+    }
+
+    fn carry_out(&mut self, effects: Vec<LeavingEffect>) -> Vec<AppEffect> {
+        let mut out = Vec::new();
+        for effect in effects {
+            match effect {
+                LeavingEffect::Exit => out.push(AppEffect::Exit),
+                LeavingEffect::CancelExport => out.extend(self.export.step(ExportEvent::Cancel).effects().into_iter().map(AppEffect::Export)),
+                LeavingEffect::Restart => match self.update.step(UpdateEvent::Install) {
+                    Outcome::Applied(effects) => out.extend(effects.into_iter().map(AppEffect::Update)),
+                    _ => out.extend(self.left(LeavingEvent::RestartFailed)),
+                },
+                LeavingEffect::Save(SaveTarget::Page(page)) => {
+                    self.location = Location::Analytics;
+                    self.pages.step(PagesEvent::Back);
+                    out.extend(self.paged(PagesEvent::Show(page)).effects());
+                    self.pages.step(PagesEvent::Done);
+                }
+                LeavingEffect::Save(SaveTarget::Theme) => self.location = Location::Settings(Section::Appearance),
+                LeavingEffect::Save(SaveTarget::RetryWrites) => {
+                    out.extend(self.settings.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Settings));
+                    out.extend(self.layouts.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Layouts));
+                    out.extend(self.notes.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Notes));
+                }
+            }
+        }
+        out
+    }
+
+    fn follow_shown(&mut self, before: Shown, effects: &mut Vec<AppEffect>) {
+        let released: Vec<RecordingId> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::Campaign(_, CampaignEffect::Release { recording }) => Some(recording.clone()),
+                _ => None,
+            })
+            .collect();
+        for recording in released {
+            self.export.step(ExportEvent::Closed(recording));
+        }
+        if self.shown() == before {
+            return;
+        }
+        let event = match self.campaigns.shown() {
+            None => PlaybackEvent::Close,
+            Some((_, branch)) => {
+                let held = self.playback.sample().map(|sample| sample.hour()).filter(|hour| (branch.extent.first..=branch.extent.last).contains(hour));
+                PlaybackEvent::Open { branch: branch.id, extent: branch.extent, at: held.unwrap_or(branch.extent.first) }
+            }
+        };
+        self.playback.step(event);
+        if let Some(recording) = before.map(|(recording, _)| recording) {
+            if self.campaigns.shown().is_none_or(|(shown, _)| shown.id != recording) {
+                self.export.step(ExportEvent::Closed(recording));
+            }
+        }
+    }
+
+    fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {
+        let now = self.settings.value().clone();
+        if now.folders.recordings != before.folders.recordings {
+            if let Some(folder) = now.folders.recordings.clone() {
+                effects.extend(self.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
+            }
+        }
+        if now.channel != before.channel {
+            effects.extend(self.update.step(UpdateEvent::ChannelChanged).effects().into_iter().map(AppEffect::Update));
+        }
+    }
+
+    fn follow_frames(&mut self) {
+        if let Some(id) = self.frames.about() {
+            if self.pages.placement(id).is_none() {
+                self.frames.step(FramesEvent::Gone(id));
+            }
+        }
+    }
+
+    fn follow_leaving(&mut self, pages_event: bool, effects: &mut Vec<AppEffect>) {
+        if matches!(self.leaving, Leaving::SavingFirst { .. }) && pages_event && self.pages.kind() != "naming" && !self.pages.unsaved().is_empty() {
+            self.leaving.step(LeavingEvent::Stay);
+            return;
+        }
+        if matches!(self.leaving, Leaving::Asking { .. } | Leaving::SavingFirst { .. }) {
+            let unsaved = self.unsaved();
+            if let Outcome::Applied(leaving) = self.leaving.step(LeavingEvent::Unsaved(unsaved)) {
+                effects.extend(self.carry_out(leaving));
+            }
+        }
+    }
+}

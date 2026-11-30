@@ -1,0 +1,20 @@
+mod document;
+mod library;
+mod session;
+mod playback;
+mod pages;
+mod frame;
+mod export;
+mod update;
+mod leaving;
+mod settings;
+mod input;
+mod app;
+
+#[test]
+fn every_exported_table_names_the_resting_states_of_its_machine() {
+    for (name, table, resting) in crate::tables() {
+        let states: std::collections::BTreeSet<_> = table.iter().flat_map(|t| [t.from, t.to]).collect();
+        assert!(!table.is_empty() && resting.iter().all(|kind| states.contains(kind)), "{name} rests in a state its table never names");
+    }
+}

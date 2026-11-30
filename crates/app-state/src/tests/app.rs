@@ -1,0 +1,268 @@
+use std::path::PathBuf;
+
+use proptest::collection::vec;
+use proptest::prelude::any;
+use proptest::test_runner::TestRunner;
+
+use crate::app::{App, AppEffect, AppEvent, Location, Start, NOTHING_TO_EXPORT};
+use crate::check::config;
+use crate::document::{SaveEffect, SaveEvent};
+use crate::export::{ExportEffect, Exporting, Target};
+use crate::frame::FramesEvent;
+use crate::input::{Field, InputEvent, Key, Mods, Surface};
+use crate::layout::{Change, Reads};
+use crate::leaving::{Leave, Leaving, LeavingEvent};
+use crate::library::{Entry, LibraryEffect, LibraryEvent};
+use crate::machine::{Ignored, Machine, Outcome, Token};
+use crate::pages::{PagesEvent, SaveAs};
+use crate::playback::PlaybackEvent;
+use crate::session::{Campaign, CampaignEffect, CampaignEvent, Role, STILL_OPENING};
+use crate::settings::Settings;
+use crate::update::{Found, Offer, UpdateEffect, UpdateEvent};
+
+use super::pages::{catalogue, view};
+use super::session::recording;
+
+fn start() -> App {
+    let mut settings = Settings::default();
+    settings.folders.recordings = Some(PathBuf::from("recordings"));
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: None, settings: Some(settings), notes: None, updates_off: None, content_ready: true, launch: None });
+    assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
+    app
+}
+
+fn path(n: u32) -> PathBuf {
+    PathBuf::from(format!("campaign-{n}.battleplan"))
+}
+
+fn opening(effects: &[AppEffect]) -> (Role, Token) {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((*role, *token)),
+            _ => None,
+        })
+        .expect("an open request")
+}
+
+fn open(app: &mut App, n: u32) -> Role {
+    let (role, token) = opening(&app.step(AppEvent::Load(path(n))).effects());
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(n), 2) })).applied());
+    role
+}
+
+fn layout_write(effects: &[AppEffect]) -> Token {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some(*token),
+            _ => None,
+        })
+        .expect("a layout write")
+}
+
+#[test]
+fn f8_the_map_the_dashboard_and_a_pop_out_follow_one_clock() {
+    let mut app = start();
+    open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app.step(AppEvent::Tick(1.0));
+    let playing = app.sample().unwrap();
+    for location in [Location::Analytics, Location::Settings(crate::app::Section::Diagnostics), Location::Map] {
+        app.step(AppEvent::Go(location));
+        assert_eq!(app.sample(), Some(playing), "changing what is on screen never moves, stops or forks the clock");
+    }
+    app.step(AppEvent::Tick(1.0));
+    assert!(app.sample().unwrap().position > playing.position && app.sample().unwrap().playing);
+    app.step(AppEvent::Visible(false));
+    assert!(!app.sample().unwrap().playing, "with no window visible the one clock pauses, for every surface alike");
+}
+
+#[test]
+fn closing_the_shown_recording_stops_playback_and_ends_its_export_configuration() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    assert_eq!(app.playback().kind(), "paused");
+    assert_eq!(app.playback().extent(), app.campaigns().shown().map(|(_, branch)| branch.extent));
+    app.step(AppEvent::ExportOf(Target::Map));
+    assert_eq!(app.export().kind(), "configuring");
+    let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
+    assert!(matches!(&closed[..], [AppEffect::Campaign(_, CampaignEffect::Release { .. })]), "{closed:?}");
+    assert_eq!((app.playback().kind(), app.export().kind()), ("closed", "idle"));
+    assert_eq!(app.step(AppEvent::ExportOf(Target::Map)), Outcome::refuse(NOTHING_TO_EXPORT));
+}
+
+#[test]
+fn choosing_another_history_reopens_the_clock_and_keeps_the_hour_when_it_can() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
+    let sample = app.sample().unwrap();
+    assert_eq!((sample.branch, sample.hour()), (0, 0), "hour 130 is outside branch 0, so the clock starts it at its first hour");
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(40)));
+    assert_eq!(app.step(AppEvent::Playback(PlaybackEvent::Seek(130))), Outcome::refuse(crate::playback::OUTSIDE_BRANCH));
+    assert_eq!(app.sample().unwrap().hour(), 40);
+}
+
+#[test]
+fn a_recording_moved_on_disk_is_repointed_from_the_library_listing() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let token = app.library().awaiting()[0];
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name.clone() }];
+    let effects = app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects();
+    assert!(matches!(&effects[..], [AppEffect::Campaign(r, CampaignEffect::Repoint { path, .. })] if *r == role && *path == PathBuf::from("moved/campaign-0.battleplan")), "{effects:?}");
+}
+
+#[test]
+fn a_restart_goes_through_the_close_guard_and_a_failed_install_leaves_the_app_usable() {
+    let mut app = start();
+    assert_eq!(app.step(AppEvent::Leave(Leave::Restart)), Outcome::refuse(crate::update::NOTHING_TO_INSTALL));
+    let [AppEffect::Update(UpdateEffect::Check { token })] = app.step(AppEvent::Update(UpdateEvent::Check)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
+    let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Picker));
+    app.step(AppEvent::Pages(PagesEvent::Add(view("table"))));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Restart)), Outcome::none());
+    assert_eq!(app.prompt().unwrap().title, "Restart to update without saving?");
+    let [AppEffect::Update(UpdateEffect::Install { token })] = app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::NotInstalled { token, why: "The installer did not start.".into() }));
+    assert_eq!(*app.leaving(), Leaving::Staying);
+    assert_eq!(app.update().kind(), "install-failed");
+}
+
+#[test]
+fn save_first_opens_the_save_choice_on_the_unsaved_page_and_closes_once_written() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Picker));
+    app.step(AppEvent::Pages(PagesEvent::Add(view("chart"))));
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Show(crate::layout::PageId("land".into())))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    app.step(AppEvent::Leave(Leave::Close));
+    assert_eq!(app.prompt().unwrap().detail, "Layout changes on Overview aren’t saved.");
+    let shown = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
+    assert_eq!((app.location(), app.pages().kind(), app.pages().shown().0.as_str()), (Location::Analytics, "naming", "overview"));
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))), Outcome::none(), "the saved layout waits behind the write already running");
+    assert_eq!(app.prompt().unwrap().detail, "A settings change is still being saved.");
+    let saved = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Written(shown))).effects());
+    assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Written(saved))).effects(), [AppEffect::Exit]);
+}
+
+#[test]
+fn leaving_the_save_choice_unsaved_cancels_the_close() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Save));
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert_eq!(*app.leaving(), Leaving::Staying, "a close never lurks behind an abandoned save");
+}
+
+#[test]
+fn shortcuts_change_settings_and_never_fire_while_typing() {
+    let mut app = start();
+    let ctrl_b = InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: Mods { ctrl: true, ..Mods::default() }, repeat: false };
+    let effects = app.step(AppEvent::Input(ctrl_b.clone())).effects();
+    assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Settings(SaveEffect::Write { document, .. }) if !document.0.sidebar.shown)), "{effects:?}");
+    app.step(AppEvent::Input(InputEvent::KeyUp { code: 48 }));
+    app.step(AppEvent::Input(InputEvent::Focus(Surface::Text(Field::Other(1)))));
+    let typed = app.step(AppEvent::Input(ctrl_b)).effects();
+    assert!(typed.iter().all(|effect| matches!(effect, AppEffect::Input(_))), "{typed:?}");
+    assert!(!app.settings().value().sidebar.shown);
+}
+
+#[test]
+fn choosing_a_recordings_folder_reads_it_and_a_channel_change_checks_again() {
+    let mut app = start();
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(PathBuf::from("elsewhere"));
+    next.channel = crate::settings::Channel::Nightly;
+    let effects = app.step(AppEvent::Settings(next)).effects();
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("elsewhere"))), "{effects:?}");
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Check { .. }))), "{effects:?}");
+}
+
+#[test]
+fn flow_18_a_widget_cannot_read_a_campaign_that_is_still_opening() {
+    let mut app = start();
+    open(&mut app, 0);
+    let (second, _) = opening(&app.step(AppEvent::Load(path(1))).effects());
+    let id = app.pages().placements()[0].id;
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Reads(Reads::Role(second))))), Outcome::refuse(STILL_OPENING));
+    assert_eq!(app.step(AppEvent::Playback(PlaybackEvent::Close)), Outcome::Ignored(Ignored::NotNow), "the shell cannot drive playback past the session");
+}
+
+#[test]
+fn closing_with_only_an_export_running_cancels_it_and_exits() {
+    let mut app = start();
+    open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    app.step(AppEvent::Leave(Leave::Close));
+    assert_eq!(app.prompt().unwrap().title, "Cancel video export and close?");
+    assert_eq!(app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects(), [AppEffect::Export(ExportEffect::Cancel { token }), AppEffect::Exit]);
+    assert!(matches!(app.export().state(), Exporting::Cancelled { .. }));
+}
+
+fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
+    let role = Role((pick % 3) as u16);
+    let awaited = |tokens: Vec<Token>| crate::check::token(&tokens, pick);
+    let slot_token = app.campaigns().slot(role).map_or(Vec::new(), Machine::awaiting);
+    let placement = app.pages().placements().get(pick as usize % 3).map_or(crate::layout::PlacementId(9), |p| p.id);
+    match choice % 20 {
+        0 | 1 => AppEvent::Load(path(pick % 3)),
+        2 => AppEvent::Show(role),
+        3 => AppEvent::Campaign(role, CampaignEvent::Opened { token: awaited(slot_token), recording: recording(&path(pick % 3), pick % 3) }),
+        4 => AppEvent::Campaign(role, [CampaignEvent::Close, CampaignEvent::Retry, CampaignEvent::ChooseBranch(u64::from(pick % 2))][pick as usize / 3 % 3].clone()),
+        5 => AppEvent::Playback([PlaybackEvent::Play, PlaybackEvent::Seek((pick % 200) as i32), PlaybackEvent::ScrubBegin(40.0)][pick as usize % 3]),
+        6 | 7 => AppEvent::Tick([0.016, 0.5, 30.0][pick as usize % 3]),
+        8 => AppEvent::Pages([PagesEvent::Edit, PagesEvent::Done, PagesEvent::Picker, PagesEvent::Add(view("bars")), PagesEvent::Back, PagesEvent::Save(SaveAs::Update), PagesEvent::Remove(placement)][pick as usize % 7].clone()),
+        9 => AppEvent::LayoutsWrite(if pick % 2 == 0 { SaveEvent::Written(awaited(app.layouts().awaiting())) } else { SaveEvent::NotWritten(awaited(app.layouts().awaiting()), "full".into()) }),
+        10 => AppEvent::Frames(FramesEvent::Set(placement, [Change::Zoom(150), Change::Reads(Reads::Role(role)), Change::Title(Some("T".into()))][pick as usize / 3 % 3].clone())),
+        11 => AppEvent::ResetWidget(placement),
+        12 => AppEvent::ExportOf(Target::Map),
+        13 => AppEvent::Export([crate::export::ExportEvent::Start, crate::export::ExportEvent::Cancel, crate::export::ExportEvent::Dismiss][pick as usize % 3].clone()),
+        14 => AppEvent::Leave(if pick % 2 == 0 { Leave::Close } else { Leave::Restart }),
+        15 => AppEvent::Leaving([LeavingEvent::Stay, LeavingEvent::Discard, LeavingEvent::Save][pick as usize % 3].clone()),
+        16 => AppEvent::SettingsWrite(SaveEvent::Written(awaited(app.settings().awaiting()))),
+        17 => AppEvent::Input(InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: Mods { ctrl: true, ..Mods::default() }, repeat: false }),
+        18 => AppEvent::Input(InputEvent::KeyUp { code: 48 }),
+        _ => AppEvent::Library(LibraryEvent::Listed { token: awaited(app.library().awaiting()), entries: Vec::new() }),
+    }
+}
+
+#[test]
+fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_sequence() {
+    let mut runner = TestRunner::new(config(256, 0xa995_7a7e));
+    runner
+        .run(&vec((any::<u8>(), any::<u32>()), 0..64), |ops| {
+            let mut app = start();
+            for (choice, pick) in ops {
+                let next = event(&app, choice, pick);
+                let before = app.clone();
+                let outcome = app.step(next.clone());
+                if !outcome.applied() {
+                    assert_eq!(app, before, "the refused or ignored {next:?} changed the app");
+                }
+                if app.leaving().kind() == "going" {
+                    break;
+                }
+                assert_eq!(app.playback().extent(), app.campaigns().shown().map(|(_, branch)| branch.extent), "after {next:?}");
+                if let Exporting::Configuring { job, .. } = app.export().state() {
+                    assert!(app.campaigns().roles().any(|(_, slot)| slot.shown().is_some_and(|(r, _)| r.id == job.recording)), "after {next:?}");
+                }
+                if let Some(id) = app.frames().about() {
+                    assert!(app.pages().placement(id).is_some(), "a frame state names a placement that is gone after {next:?}");
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
