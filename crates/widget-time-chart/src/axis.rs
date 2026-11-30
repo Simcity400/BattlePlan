@@ -83,7 +83,7 @@ fn day_ticks(start: i32, end: i32, plot_w: f32, steps: &[f32], st: &TimeChartSty
     let last = day_of(end, HOURS_PER_DAY);
     let days = (f64::from(end - start) / f64::from(HOURS_PER_DAY)).max(1.0);
     let fit = ((plot_w / st.day_label_spacing).floor() as i32).max(1 + 1);
-    let fallback = steps.last().map_or(1, |s| s.round() as i32).max(nice_step(days, fit.unsigned_abs(), true).to_f64().ceil() as i32);
+    let fallback = steps.last().map_or(1, |s| s.round() as i32).max(nice_step(days, fit.unsigned_abs(), true).map_or(days, Decimal::to_f64).ceil() as i32);
     let label_step = step_from(steps, |s| (days / f64::from(s)).ceil() <= f64::from(fit)).unwrap_or(fallback);
     let mark_step = step_from(steps, |s| s <= label_step && label_step % s == 0 && plot_w / (days / f64::from(s)).ceil() as f32 >= st.min_mark_spacing).unwrap_or(label_step);
     let mut out = Vec::new();

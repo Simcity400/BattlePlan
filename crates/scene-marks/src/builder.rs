@@ -7,11 +7,14 @@ use crate::text::ShapedText;
 use crate::{Color, Key, Point, Rect, Transform, Tween};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct SlotId(pub(crate) u16);
+pub struct SlotId(pub(crate) u32);
 
 impl SlotId {
     pub const NONE: SlotId = SlotId(0);
+    const REFUSED: SlotId = SlotId(u32::MAX);
 }
+
+pub(crate) const SLOT_LIMIT: usize = u16::MAX as usize;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ClipId(pub(crate) u16);
@@ -146,6 +149,7 @@ pub(crate) struct BuiltMark {
     pub key: Key,
     pub slot: u16,
     pub text: bool,
+    pub dropped: bool,
     pub start: u32,
     pub len: u32,
 }
@@ -184,6 +188,8 @@ pub struct Build {
     pub(crate) hits: Vec<BuiltHit>,
     pub(crate) nodes: Vec<BuiltNode>,
     pub(crate) items: Vec<BuiltItem>,
+    pub(crate) faults: usize,
+    pub(crate) spoiled: Vec<Key>,
 }
 
 pub(crate) struct ItemRanges {
@@ -214,6 +220,10 @@ impl Build {
         self.items.iter().filter(|i| i.kept).count()
     }
 
+    pub fn faults(&self) -> usize {
+        self.faults
+    }
+
     pub(crate) fn ends(&self) -> (usize, usize, usize) {
         (self.marks.len(), self.hits.len(), self.nodes.len())
     }
@@ -226,18 +236,26 @@ impl Build {
         self.hits.clear();
         self.nodes.clear();
         self.items.clear();
+        self.faults = 0;
+        self.spoiled.clear();
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static CLIP_COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+#[derive(Clone, Copy)]
+struct Join {
+    key: Key,
+    slot: Option<u16>,
+}
+
+fn clip_key(rect: Rect) -> Key {
+    Key::of(rect.to_array().map(|v| (v + 0.0).to_bits()))
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct Context {
     slot: Option<Key>,
     clip: Option<Rect>,
+    refused: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -246,6 +264,8 @@ struct Committed {
     context: Context,
     clips: (u16, u16),
     slots: (u32, u32),
+    selected: (u32, u32),
+    keepable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -253,27 +273,37 @@ struct Open {
     key: Key,
     stamp: Stamp,
     slot: u16,
+    refused: bool,
     clip: u16,
     context: Context,
     clips: u16,
     slots: u32,
+    outside: u32,
+    selected: u32,
+    faults: usize,
 }
 
 #[derive(Default)]
 pub struct SceneBuilder {
     build: Build,
     slot_keys: KeyMap<u16>,
-    mark_keys: KeyMap<u32>,
+    clip_index: KeyMap<u16>,
+    mark_keys: KeyMap<()>,
+    skipping: bool,
     slot: u16,
+    refused: bool,
     clip: u16,
     open: Option<Open>,
     loose: bool,
-    join: Option<(Key, bool)>,
+    join: Option<Join>,
+    off_slot: bool,
     committed: KeyMap<Committed>,
     pending: KeyMap<Committed>,
     committed_clips: Vec<Rect>,
     declared: Vec<(Key, Transform)>,
     committed_declared: Vec<(Key, Transform)>,
+    selected: Vec<(u16, Key)>,
+    committed_selected: Vec<(u16, Key)>,
     verified: usize,
     broken: bool,
 }
@@ -293,24 +323,54 @@ impl SceneBuilder {
     fn declare(&mut self, key: Key, transform: Transform) -> SlotId {
         if let Some(&id) = self.slot_keys.get(&key) {
             self.build.slots[usize::from(id) - 1].1 = transform;
-            return SlotId(id);
+            return SlotId(u32::from(id));
+        }
+        if self.build.slots.len() == SLOT_LIMIT {
+            self.build.faults += 1;
+            return SlotId::REFUSED;
         }
         self.build.slots.push((key, transform));
-        let id = u16::try_from(self.build.slots.len()).expect("more than 65535 slots in one widget");
+        let id = self.build.slots.len() as u16;
         self.slot_keys.insert(key, id);
-        SlotId(id)
+        SlotId(u32::from(id))
     }
 
     pub fn clip(&mut self, rect: Rect) -> ClipId {
-        if let Some(i) = self.build.clips.iter().position(|c| *c == rect) {
-            return ClipId(i as u16 + 1);
+        let key = clip_key(rect);
+        if let Some(&id) = self.clip_index.get(&key) {
+            #[cfg(test)]
+            crate::work::add(&crate::work::CLIP_COMPARES, 1);
+            if self.build.clips[usize::from(id) - 1] == rect {
+                return ClipId(id);
+            }
         }
         self.build.clips.push(rect);
-        ClipId(u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget"))
+        let id = u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget");
+        self.clip_index.insert(key, id);
+        ClipId(id)
     }
 
     pub fn set_slot(&mut self, slot: SlotId) {
-        self.slot = slot.0;
+        self.refused = slot == SlotId::REFUSED;
+        self.slot = if self.refused { 0 } else { slot.0 as u16 };
+        let Some(open) = self.open else { return };
+        if self.slot == 0 || slot.0 > open.outside {
+            return;
+        }
+        let picked = (self.slot, self.build.slots[usize::from(self.slot) - 1].0);
+        if self.selected.len() as u32 == open.selected || self.selected.last() != Some(&picked) {
+            self.selected.push(picked);
+        }
+    }
+
+    fn replay_fits(&self, c: &Committed) -> bool {
+        self.build.slots.len() + (c.slots.1 - c.slots.0) as usize <= SLOT_LIMIT
+    }
+
+    fn selections_hold(&self, c: &Committed) -> bool {
+        self.committed_selected[c.selected.0 as usize..c.selected.1 as usize]
+            .iter()
+            .all(|&(id, key)| self.build.slots.get(usize::from(id) - 1).is_some_and(|s| s.0 == key))
     }
 
     pub fn set_clip(&mut self, clip: ClipId) {
@@ -320,13 +380,13 @@ impl SceneBuilder {
     fn context(&self) -> Context {
         let slot = usize::from(self.slot).checked_sub(1).map(|i| self.build.slots[i].0);
         let clip = usize::from(self.clip).checked_sub(1).map(|i| self.build.clips[i]);
-        Context { slot, clip }
+        Context { slot, clip, refused: self.refused }
     }
 
     fn prefix_holds(&mut self, clips: usize) -> bool {
         while !self.broken && self.verified < clips {
             #[cfg(test)]
-            CLIP_COMPARES.with(|c| c.set(c.get() + 1));
+            crate::work::add(&crate::work::CLIP_COMPARES, 1);
             if self.committed_clips.get(self.verified) == Some(&self.build.clips[self.verified]) {
                 self.verified += 1;
             } else {
@@ -340,10 +400,14 @@ impl SceneBuilder {
         assert!(self.open.is_none(), "scene groups do not nest");
         assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
         self.loose = false;
+        if self.pending.contains_key(&key) {
+            self.build.faults += 1;
+            return true;
+        }
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied() {
-            Some(c) if c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.prefix_holds(clips) => Some(c),
+            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.selections_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -356,7 +420,10 @@ impl SceneBuilder {
         });
         match kept {
             Some(c) => {
-                b.clips.extend_from_slice(&self.committed_clips[clips..usize::from(c.clips.1)]);
+                for (i, rect) in self.committed_clips[clips..usize::from(c.clips.1)].iter().enumerate() {
+                    b.clips.push(*rect);
+                    self.clip_index.insert(clip_key(*rect), (clips + i + 1) as u16);
+                }
                 let start = self.declared.len() as u32;
                 for i in c.slots.0..c.slots.1 {
                     let (k, t) = self.committed_declared[i as usize];
@@ -364,13 +431,18 @@ impl SceneBuilder {
                     self.declare(k, t);
                 }
                 let slots = (start, self.declared.len() as u32);
-                let previous = self.pending.insert(key, Committed { slots, ..c });
-                debug_assert!(previous.is_none(), "duplicate scene group {key:?}");
+                let first = self.selected.len() as u32;
+                self.selected.extend_from_slice(&self.committed_selected[c.selected.0 as usize..c.selected.1 as usize]);
+                let selected = (first, self.selected.len() as u32);
+                self.pending.insert(key, Committed { slots, selected, ..c });
                 true
             }
             None => {
                 let slots = self.declared.len() as u32;
-                self.open = Some(Open { key, stamp, slot: self.slot, clip: self.clip, context, clips: clips as u16, slots });
+                let outside = self.build.slots.len() as u32;
+                let selected = self.selected.len() as u32;
+                let faults = self.build.faults;
+                self.open = Some(Open { key, stamp, slot: self.slot, refused: self.refused, clip: self.clip, context, clips: clips as u16, slots, outside, selected, faults });
                 false
             }
         }
@@ -380,39 +452,53 @@ impl SceneBuilder {
         assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
         let open = self.open.take().expect("end_group without an open group");
         self.slot = open.slot;
+        self.refused = open.refused;
         self.clip = open.clip;
         let end = u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget");
-        let record = Committed { stamp: open.stamp, context: open.context, clips: (open.clips, end), slots: (open.slots, self.declared.len() as u32) };
-        let previous = self.pending.insert(open.key, record);
-        debug_assert!(previous.is_none(), "duplicate scene group {:?}", open.key);
+        let record = Committed {
+            stamp: open.stamp,
+            context: open.context,
+            clips: (open.clips, end),
+            slots: (open.slots, self.declared.len() as u32),
+            selected: (open.selected, self.selected.len() as u32),
+            keepable: self.build.faults == open.faults,
+        };
+        self.pending.insert(open.key, record);
     }
 
     pub fn join(&mut self, key: Key) {
         assert!(self.join.is_none(), "joined marks do not nest");
-        self.join = Some((key, false));
+        self.join = Some(Join { key, slot: None });
     }
 
     pub fn end_join(&mut self) {
         self.join = None;
+        self.off_slot = false;
     }
 
     pub fn forget(&mut self) {
         self.committed.clear();
         self.committed_clips.clear();
         self.committed_declared.clear();
+        self.committed_selected.clear();
     }
 
     pub fn clear(&mut self) {
         self.build.clear();
         self.slot_keys.clear();
+        self.clip_index.clear();
         self.mark_keys.clear();
         self.pending.clear();
         self.declared.clear();
+        self.selected.clear();
         self.slot = 0;
+        self.refused = false;
         self.clip = 0;
         self.open = None;
         self.loose = false;
+        self.skipping = false;
         self.join = None;
+        self.off_slot = false;
         self.verified = 0;
         self.broken = false;
     }
@@ -424,10 +510,16 @@ impl SceneBuilder {
     }
 
     pub(crate) fn commit(&mut self) {
+        for key in &self.build.spoiled {
+            if let Some(c) = self.pending.get_mut(key) {
+                c.keepable = false;
+            }
+        }
         std::mem::swap(&mut self.committed, &mut self.pending);
         self.committed_clips.clear();
         self.committed_clips.extend_from_slice(&self.build.clips);
         std::mem::swap(&mut self.committed_declared, &mut self.declared);
+        std::mem::swap(&mut self.committed_selected, &mut self.selected);
         self.clear();
     }
 
@@ -439,29 +531,42 @@ impl SceneBuilder {
         }
     }
 
-    fn begin(&mut self, key: Key) -> Key {
-        self.begin_mark(key, false)
+    fn begin(&mut self, key: Key) {
+        self.begin_mark(key, false);
     }
 
-    fn begin_mark(&mut self, key: Key, text: bool) -> Key {
+    fn begin_mark(&mut self, key: Key, text: bool) {
         let (key, text) = match self.join {
-            Some((joined, true)) => return joined,
-            Some((joined, false)) => {
-                self.join = Some((joined, true));
+            Some(Join { slot: Some(slot), .. }) => {
+                self.off_slot = slot != self.slot;
+                if self.off_slot && !self.skipping {
+                    self.build.faults += 1;
+                }
+                return;
+            }
+            Some(Join { key: joined, slot: None }) => {
+                self.join = Some(Join { key: joined, slot: Some(self.slot) });
                 (joined, true)
             }
             None => (key, text),
         };
         self.item();
-        let n = self.mark_keys.entry(key).or_insert(0);
-        *n += 1;
-        debug_assert!(*n == 1, "duplicate mark key {key:?}");
-        let key = if *n == 1 { key } else { key.child(*n) };
-        self.build.marks.push(BuiltMark { key, slot: self.slot, text, start: self.build.records.len() as u32, len: 0 });
-        key
+        if self.refused {
+            self.skipping = true;
+            return;
+        }
+        self.skipping = self.mark_keys.insert(key, ()).is_some();
+        if self.skipping {
+            self.build.faults += 1;
+            return;
+        }
+        self.build.marks.push(BuiltMark { key, slot: self.slot, text, dropped: false, start: self.build.records.len() as u32, len: 0 });
     }
 
     fn push(&mut self, mut r: Record) {
+        if self.skipping || self.off_slot || self.refused {
+            return;
+        }
         r.slot = self.slot;
         r.clip = self.clip;
         self.build.records.push(r);
@@ -618,6 +723,9 @@ impl SceneBuilder {
 
     pub fn hit(&mut self, key: Key, rect: Rect) {
         self.item();
+        if self.refused {
+            return;
+        }
         self.build.hits.push(BuiltHit { key, slot: self.slot, clip: self.clip, rect });
     }
 
@@ -632,6 +740,9 @@ impl SceneBuilder {
 
     fn push_node(&mut self, node: Node, parent: Option<Key>) -> NodeId {
         self.item();
+        if self.refused {
+            return NodeId(u32::MAX);
+        }
         self.build.nodes.push(BuiltNode { node: Node { parent: None, ..node }, slot: self.slot, clip: self.clip, parent });
         NodeId(self.build.nodes.len() as u32 - 1)
     }

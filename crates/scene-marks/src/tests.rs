@@ -654,6 +654,78 @@ fn a_group_is_kept_only_under_the_slot_and_clip_it_was_drawn_under() {
 }
 
 #[test]
+fn a_group_selecting_an_outside_slot_is_rebuilt_when_that_handle_names_another_key() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, key: &str| {
+        let s = b.slot(Key::of(key), Transform::translate(0.0, 40.0));
+        if !b.group(Key::of("g"), stamp) {
+            b.set_slot(s);
+            rect_in(b, "r", 0x123456);
+            b.hit(Key::of("hit"), Rect::new(0.0, 0.0, 20.0, 10.0));
+            b.node(Node::new(Key::of("node"), Role::Row, Rect::new(0.0, 0.0, 20.0, 10.0)));
+            b.end_group();
+        }
+    };
+    let check = |scene: &Scene, key: &str| {
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, key);
+        let mut full = Scene::new();
+        full.reconcile(fresh.finish(), Fades::NONE);
+        assert_eq!(bytes(&resolved(scene.draw_list())), bytes(&resolved(full.draw_list())), "draw list under {key}");
+        assert_eq!(scene.hit(Point::new(5.0, 45.0)), Some(Key::of("hit")), "hit under {key}");
+        assert_eq!(scene.semantics(), full.semantics(), "semantics under {key}");
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, "a");
+    scene.reconcile_from(&mut b, Fades::NONE);
+    check(&scene, "a");
+    draw(&mut b, "b");
+    scene.reconcile_from(&mut b, Fades::NONE);
+    check(&scene, "b");
+    assert_eq!(scene.last_reconcile().groups_kept, 0);
+    draw(&mut b, "b");
+    scene.reconcile_from(&mut b, Fades::NONE);
+    check(&scene, "b");
+    assert_eq!(scene.last_reconcile().groups_kept, 1);
+}
+
+#[test]
+fn a_mark_returning_while_its_old_copy_fades_is_drawn_once() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let (one, two) = (Stamp::fresh(), Stamp::fresh());
+    let draw = |b: &mut SceneBuilder, step: u32| {
+        let stamp = if step == 0 { one } else { two };
+        if !b.group(Key::of("g"), stamp) {
+            if step == 0 {
+                let a = b.slot(Key::of("a"), Transform::translate(0.0, 10.0));
+                b.set_slot(a);
+                rect_in(b, "k", 0x111111);
+            }
+            b.end_group();
+        }
+        if step == 2 {
+            rect_in(b, "k", 0x222222);
+        }
+    };
+    let (mut kept, mut full) = (Scene::new(), Scene::new());
+    let mut b = SceneBuilder::new();
+    for step in 0..3 {
+        draw(&mut b, step);
+        kept.reconcile_from(&mut b, fades);
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, step);
+        full.reconcile(fresh.finish(), fades);
+        assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())), "step {step}");
+        kept.advance(0.1);
+        full.advance(0.1);
+    }
+    assert_eq!(kept.last_reconcile().groups_kept, 1);
+    let colours: Vec<u32> = kept.draw_list().iter().map(|(r, _)| r.color).collect();
+    assert_eq!(colours, [Color::hex(0x222222).0]);
+}
+
+#[test]
 fn a_kept_group_keeps_the_slots_it_declared_and_wrote() {
     let stamp = Stamp::fresh();
     let draw = |b: &mut SceneBuilder| {
@@ -683,39 +755,123 @@ fn a_kept_group_keeps_the_slots_it_declared_and_wrote() {
     assert_eq!(scene.transform(Key::of("earlier")), Some(Transform::translate(0.0, 9.0)));
 }
 
-#[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "duplicate mark key")]
-fn a_loose_mark_reusing_a_kept_groups_key_is_refused() {
-    let stamp = Stamp::fresh();
-    let mut scene = Scene::new();
+fn kept_and_fresh(draw: &dyn Fn(&mut SceneBuilder, usize), steps: usize) -> Vec<(Vec<u32>, usize)> {
+    let mut kept = Scene::new();
     let mut b = SceneBuilder::new();
-    assert!(!b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x111111);
-    b.end_group();
-    scene.reconcile_from(&mut b, Fades::NONE);
-    assert!(b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x222222);
-    scene.reconcile_from(&mut b, Fades::NONE);
+    let mut out = Vec::new();
+    for step in 0..steps {
+        draw(&mut b, step);
+        kept.reconcile_from(&mut b, Fades::NONE);
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, step);
+        let mut full = Scene::new();
+        full.reconcile(fresh.finish(), Fades::NONE);
+        assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())), "step {step}");
+        assert_eq!(kept.semantics(), full.semantics(), "step {step}");
+        assert_eq!(kept.faults(), full.faults(), "step {step}");
+        out.push((kept.draw_list().iter().map(|(r, _)| r.color).collect(), kept.faults()));
+    }
+    out
+}
+
+fn colours(hex: &[u32]) -> Vec<u32> {
+    hex.iter().map(|&h| Color::hex(h).0).collect()
 }
 
 #[test]
-#[cfg(not(debug_assertions))]
-fn a_loose_mark_reusing_a_kept_groups_key_never_takes_its_place() {
-    let stamp = Stamp::fresh();
+fn a_duplicate_mark_key_is_not_drawn_and_is_counted() {
+    let (red, green, blue) = (0xff0000, 0x00ff00, 0x0000ff);
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();
-    assert!(!b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x111111);
-    b.end_group();
+    rect_in(&mut b, "k", red);
+    rect_in(&mut b, "k", green);
+    b.rect(Key::of("k").child(2u32), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(Color::hex(blue)));
     scene.reconcile_from(&mut b, Fades::NONE);
-    assert!(b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x222222);
+    let drawn: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
+    assert_eq!(drawn, colours(&[red, blue]));
+    assert_eq!(scene.faults(), 1);
+    let _ = scene.patch();
+    rect_in(&mut b, "k", green);
     scene.reconcile_from(&mut b, Fades::NONE);
-    let colours: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
-    assert_eq!(colours, [Color::hex(0x111111).0, Color::hex(0x222222).0]);
+    assert_eq!(scene.faults(), 0);
+    let p = scene.patch();
+    assert_eq!(p.records.len(), 1, "the second key that now appears alone is the same mark");
+    assert!(p.order_runs.iter().all(|r| r.first == 0), "{p:?}");
     scene.reconcile_from(&mut b, Fades::NONE);
     assert!(scene.draw_list().is_empty());
+    assert_eq!(scene.faults(), 0);
+}
+
+#[test]
+fn a_loose_mark_reusing_a_kept_groups_key_is_not_drawn() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "k", 0x111111);
+            b.end_group();
+        }
+        if step == 1 || step == 2 {
+            rect_in(b, "k", 0x222222);
+        }
+    };
+    let steps = kept_and_fresh(&draw, 4);
+    assert_eq!(steps[1], (colours(&[0x111111]), 1));
+    assert_eq!(steps[2], (colours(&[0x111111]), 1));
+    assert_eq!(steps[3], (colours(&[0x111111]), 0));
+}
+
+#[test]
+fn a_loose_mark_before_a_kept_group_takes_its_key_and_the_group_is_rebuilt_next() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if step == 1 {
+            rect_in(b, "k", 0x222222);
+        }
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "k", 0x111111);
+            rect_in(b, "other", 0x333333);
+            b.end_group();
+        }
+    };
+    let steps = kept_and_fresh(&draw, 4);
+    assert_eq!(steps[1], (colours(&[0x222222, 0x333333]), 1));
+    assert_eq!(steps[2], (colours(&[0x111111, 0x333333]), 0));
+    assert_eq!(steps[3], (colours(&[0x111111, 0x333333]), 0));
+}
+
+#[test]
+fn a_group_whose_duplicate_was_dropped_draws_it_once_the_first_copy_leaves() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if step == 0 {
+            rect_in(b, "k", 0x222222);
+        }
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "k", 0x111111);
+            b.end_group();
+        }
+    };
+    let steps = kept_and_fresh(&draw, 3);
+    assert_eq!(steps[0], (colours(&[0x222222]), 1));
+    assert_eq!(steps[1], (colours(&[0x111111]), 0));
+    assert_eq!(steps[2], (colours(&[0x111111]), 0));
+}
+
+#[test]
+fn a_duplicate_group_key_is_not_drawn_and_is_counted() {
+    let (one, two) = (Stamp::fresh(), Stamp::fresh());
+    let draw = |b: &mut SceneBuilder, _: usize| {
+        if !b.group(Key::of("g"), one) {
+            rect_in(b, "a", 0x111111);
+            b.end_group();
+        }
+        if !b.group(Key::of("g"), two) {
+            rect_in(b, "b", 0x222222);
+            b.end_group();
+        }
+    };
+    let steps = kept_and_fresh(&draw, 3);
+    assert!(steps.iter().all(|s| *s == (colours(&[0x111111]), 1)), "{steps:?}");
 }
 
 #[test]
@@ -797,12 +953,249 @@ fn an_unchanged_build_checks_each_clip_once() {
     let mut b = SceneBuilder::new();
     draw(&mut b);
     scene.reconcile_from(&mut b, Fades::NONE);
-    crate::builder::CLIP_COMPARES.with(|c| c.set(0));
+    let compares = crate::work::take(&crate::work::CLIP_COMPARES);
+    assert!(compares <= 2 * stamps.len(), "{compares} clip comparisons to declare {} clips", stamps.len());
     draw(&mut b);
     scene.reconcile_from(&mut b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, stamps.len());
-    let compares = crate::builder::CLIP_COMPARES.with(std::cell::Cell::get);
+    let compares = crate::work::take(&crate::work::CLIP_COMPARES);
     assert!(compares <= 2 * stamps.len(), "{compares} clip comparisons for {} groups", stamps.len());
+}
+
+#[test]
+fn the_slot_patch_carries_a_run_of_every_slot_a_widget_can_hold() {
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    for k in 0..u32::from(u16::MAX) {
+        b.slot(Key::of(("slot", k)), Transform::translate(0.0, k as f32));
+    }
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let p = scene.patch();
+    assert_eq!(p.slot_runs, [Run { first: 0, count: 65_536 }]);
+    shown.apply(&p);
+    let last = Key::of(("slot", u32::from(u16::MAX) - 1));
+    assert!(scene.set_transform(last, Transform::translate(0.0, -1.0)));
+    let p = scene.patch();
+    assert_eq!(p.slot_runs, [Run { first: 65_535, count: 1 }]);
+    shown.apply(&p);
+    assert_eq!(shown.slots[65_535].translate, [0.0, -1.0]);
+}
+
+fn slot_rows(b: &mut SceneBuilder, space: u32, count: u32) {
+    for k in 0..count {
+        let s = b.slot(Key::of(("slot", space, k)), Transform::translate(0.0, k as f32));
+        b.set_slot(s);
+        b.rect(Key::of(("bar", k)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x123456)));
+    }
+    b.set_slot(SlotId::NONE);
+}
+
+#[test]
+fn replacing_half_the_slot_space_with_as_many_other_slots_fits() {
+    for fades in [Fades::NONE, Fades { enter: 0.0, exit: 0.5 }] {
+        let mut scene = Scene::new();
+        let mut shown = Presented::default();
+        for space in 0..3 {
+            let mut b = SceneBuilder::new();
+            slot_rows(&mut b, space, 32_768);
+            scene.reconcile_from(&mut b, fades);
+            shown.apply(&scene.patch());
+            let mut fresh = SceneBuilder::new();
+            slot_rows(&mut fresh, space, 32_768);
+            let want = expected(&fresh.finish());
+            let live: Vec<(Record, SlotRecord)> = scene.draw_list().into_iter().filter(|(_, s)| s.opacity == 1.0).collect();
+            assert_eq!(bytes(&resolved(live)), bytes(&want), "{fades:?} step {space}");
+            assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
+            assert_eq!(scene.faults(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_slot_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
+    let limit = u32::from(u16::MAX);
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    slot_rows(&mut b, 0, limit + 1);
+    let s = b.slot(Key::of("another"), Transform::translate(0.0, 1.0));
+    b.set_slot(s);
+    b.hit(Key::of("refused hit"), Rect::new(0.0, 0.0, 10.0, 10.0));
+    b.node(Node::new(Key::of("refused node"), Role::Row, Rect::new(0.0, 0.0, 10.0, 10.0)));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.faults(), 2);
+    assert_eq!(scene.draw_list().len(), limit as usize);
+    assert_eq!(scene.hit(Point::new(5.0, 5.0)), None);
+    assert!(scene.semantics().is_empty());
+}
+
+fn glyphs(n: usize) -> ShapedText {
+    ShapedText { glyphs: (0..n).map(|i| PlacedGlyph { id: GlyphId(1), x: i as i32, y: 0 }).collect(), ..ShapedText::default() }
+}
+
+#[test]
+fn a_finished_fade_gives_back_the_order_it_held() {
+    let fades = Fades { enter: 0.0, exit: 0.2 };
+    let draw = |b: &mut SceneBuilder, text: bool| {
+        if text {
+            let a = b.slot(Key::of("a"), Transform::IDENTITY);
+            b.set_slot(a);
+            b.text(Key::of("label"), Point::new(0.0, 0.0), &glyphs(1000), Color::hex(0x123456));
+            b.set_slot(SlotId::NONE);
+        }
+        rect_in(b, "rect", 0x654321);
+    };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    for text in [true, false] {
+        draw(&mut b, text);
+        scene.reconcile_from(&mut b, fades);
+        shown.apply(&scene.patch());
+    }
+    while !scene.is_settled() {
+        scene.advance(0.05);
+        shown.apply(&scene.patch());
+    }
+    assert_eq!(scene.draw_list().len(), 1);
+    assert!(scene.order_len() <= 2 + 64, "{} order entries for one rect", scene.order_len());
+    assert_eq!(shown.order.len(), scene.order_len());
+    assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
+}
+
+#[test]
+fn an_unchanged_build_sweeps_no_slots_and_a_dropped_slot_one_sweep() {
+    use crate::work::{SLOT_SCANS, take};
+    let draw = |b: &mut SceneBuilder, from: u32| {
+        for k in from..100 {
+            row(b, k, k as f32 * 20.0);
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, 0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    take(&SLOT_SCANS);
+    draw(&mut b, 0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(take(&SLOT_SCANS), 0, "an unchanged build");
+    draw(&mut b, 1);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(take(&SLOT_SCANS), 1, "a build that drops one slot");
+    assert!(scene.last_reconcile().restructured);
+}
+
+#[test]
+fn identical_builds_keep_their_order_while_a_fade_runs() {
+    use crate::work::{PLACES, take};
+    let fades = Fades { enter: 0.0, exit: 1.0 };
+    let draw = |b: &mut SceneBuilder, from: u32| {
+        for k in from..50 {
+            row(b, k, k as f32 * 20.0);
+        }
+    };
+    let (mut scene, mut full) = (Scene::new(), Scene::new());
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    for (step, from) in [0, 1, 1, 1, 1].into_iter().enumerate() {
+        take(&PLACES);
+        draw(&mut b, from);
+        scene.reconcile_from(&mut b, fades);
+        let places = take(&PLACES);
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, from);
+        full.reconcile(fresh.finish(), fades);
+        shown.apply(&scene.patch());
+        assert_eq!(bytes(&scene.draw_list()), bytes(&full.draw_list()), "step {step}");
+        assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()), "step {step}");
+        if step >= 2 {
+            assert!(!scene.last_reconcile().restructured, "step {step} restructured");
+            assert_eq!(places, 0, "step {step}");
+        }
+        assert_eq!(scene.draw_list().len(), 50, "step {step}: the exiting row is still drawn");
+        scene.advance(0.1);
+        full.advance(0.1);
+    }
+}
+
+#[test]
+fn a_re_emitted_loose_mark_writes_only_the_order_it_changed() {
+    use crate::work::{ORDER_PUTS, take};
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for (n, puts) in [(1000, None), (1000, Some(0)), (1001, Some(1)), (999, Some(2))] {
+        b.text(Key::of("label"), Point::new(0.0, 0.0), &glyphs(n), Color::hex(0x123456));
+        take(&ORDER_PUTS);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        let _ = scene.patch();
+        if let Some(puts) = puts {
+            assert_eq!(take(&ORDER_PUTS), puts, "{n} glyphs");
+        }
+    }
+}
+
+#[test]
+fn moving_marks_between_rebuilt_groups_checks_owners_without_scanning_items() {
+    use crate::work::{OWNER_VISITS, take};
+    let draw = |b: &mut SceneBuilder, step: u32, keep: Stamp| {
+        if !b.group(Key::of("still"), keep) {
+            rect_in(b, "still", 0x111111);
+            b.end_group();
+        }
+        for g in 0..200u32 {
+            if !b.group(Key::of(("g", g)), Stamp::fresh()) {
+                b.rect(Key::of(("m", (g + step) % 200)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x123456)));
+                b.end_group();
+            }
+        }
+    };
+    let still = Stamp::fresh();
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for step in 0..3 {
+        let keep = if step == 2 { Stamp::fresh() } else { still };
+        draw(&mut b, step, keep);
+        take(&OWNER_VISITS);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        let visits = take(&OWNER_VISITS);
+        let kept = scene.last_reconcile().groups_kept;
+        assert_eq!(kept, usize::from(step == 1), "step {step}");
+        assert!(visits <= if kept == 0 { 0 } else { 201 }, "step {step}: {visits} item visits");
+    }
+}
+
+#[test]
+fn semantics_resolve_each_inherited_hour_once() {
+    use crate::work::{ANCESTORS, take};
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let mut parent = b.node(Node::new(Key::of(("n", 0u32)), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).hour(3));
+    for k in 1..1500u32 {
+        parent = b.node(Node::new(Key::of(("n", k)), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).parent(parent));
+    }
+    scene.reconcile_from(&mut b, Fades::NONE);
+    take(&ANCESTORS);
+    let nodes = scene.semantics();
+    let visits = take(&ANCESTORS);
+    assert!(nodes.iter().all(|n| n.hour == Some(3)));
+    assert!(visits <= 2 * nodes.len(), "{visits} ancestor visits for {} nodes", nodes.len());
+}
+
+#[test]
+fn a_parent_cycle_is_refused_and_counted() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.node_in(Node::new(Key::of("a"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).hour(5), Key::of("b"));
+    b.node_in(Node::new(Key::of("b"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("a"));
+    b.node_in(Node::new(Key::of("c"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("b"));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.faults(), 0);
+    let nodes = scene.semantics();
+    assert_eq!(nodes[0].parent, Some(NodeId(1)));
+    assert_eq!(nodes[1].parent, None, "the later node in the cycle keeps no parent");
+    assert_eq!(nodes[2].parent, Some(NodeId(1)));
+    assert_eq!(nodes.iter().map(|n| n.hour).collect::<Vec<_>>(), [Some(5), None, None]);
+    assert_eq!(scene.faults(), 1);
 }
 
 #[test]
@@ -872,17 +1265,22 @@ fn a_joined_mark_in_a_kept_group_builds_nothing_and_one_changed_member_patches_o
     build(&mut b, &ys, stamp);
     scene.reconcile_from(&mut b, Fades::NONE);
     let _ = scene.patch();
+    let work = || [crate::work::take(&crate::work::PLACES), crate::work::take(&crate::work::ORDER_PUTS), crate::work::take(&crate::work::SLOT_SCANS)];
+    work();
     build(&mut b, &ys, stamp);
     scene.reconcile_from(&mut b, Fades::NONE);
     let r = scene.last_reconcile();
     assert_eq!((r.groups_kept, r.records_built - 1), (1, 0), "{r:?}");
-    assert!(scene.patch().records.is_empty());
+    assert!(!r.restructured);
+    assert_eq!(work(), [0, 0, 0], "an unchanged build around a kept join places, writes and sweeps nothing");
+    assert!(scene.patch().is_empty());
     let mut changed = ys;
     changed[3] = 9.0;
     build(&mut b, &changed, Stamp::fresh());
     scene.reconcile_from(&mut b, Fades::NONE);
     let p = scene.patch();
     assert!(!scene.last_reconcile().restructured);
+    assert_eq!(work(), [0, 0, 0], "a member that changes in place writes no order");
     assert_eq!(p.records.len(), 1, "only the changed member's record is sent");
     same_as_fresh(&scene, joined_scene(&changed, Stamp::fresh()));
 }
@@ -916,4 +1314,186 @@ fn a_joined_mark_does_not_cross_a_group_boundary() {
     b.join(Key::of("run"));
     rect_in(&mut b, "a", 1);
     b.group(Key::of("g"), Stamp::fresh());
+}
+
+#[test]
+fn a_join_selecting_an_outside_slot_in_a_group_is_rebuilt_when_that_handle_names_another_key() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, key: &str| {
+        let s = b.slot(Key::of(key), Transform::translate(0.0, 40.0));
+        if !b.group(Key::of("g"), stamp) {
+            b.join(Key::of("run"));
+            b.set_slot(s);
+            rect_in(b, "first", 0x111111);
+            rect_in(b, "second", 0x222222);
+            b.end_join();
+            b.end_group();
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for (key, kept) in [("a", 0), ("b", 0), ("b", 1)] {
+        draw(&mut b, key);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        assert_eq!(scene.last_reconcile().groups_kept, kept, "under {key}");
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, key);
+        same_as_fresh(&scene, fresh.finish());
+        assert!(scene.draw_list().iter().all(|(_, s)| s.translate == [0.0, 40.0]), "under {key}");
+        assert_eq!((scene.draw_list().len(), scene.faults()), (2, 0), "under {key}");
+    }
+}
+
+#[test]
+fn a_join_key_is_one_mark_key_and_its_members_keys_are_not() {
+    let run = |b: &mut SceneBuilder, key: &str, colour: u32| {
+        b.join(Key::of(key));
+        rect_in(b, "member", colour);
+        rect_in(b, "member", colour);
+        b.end_join();
+    };
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| match step {
+        0 => {
+            run(b, "k", 0x111111);
+            run(b, "k", 0x222222);
+        }
+        1 => {
+            rect_in(b, "k", 0x333333);
+            run(b, "k", 0x111111);
+        }
+        2 => {
+            run(b, "k", 0x111111);
+            rect_in(b, "k", 0x333333);
+            rect_in(b, "member", 0x444444);
+        }
+        _ => {
+            if !b.group(Key::of("g"), stamp) {
+                run(b, "k", 0x111111);
+                b.end_group();
+            }
+            rect_in(b, "k", 0x333333);
+        }
+    };
+    let steps = kept_and_fresh(&draw, 6);
+    assert_eq!(steps[0], (colours(&[0x111111, 0x111111]), 1), "two joins with one key");
+    assert_eq!(steps[1], (colours(&[0x333333]), 1), "a join whose key a loose mark took first");
+    assert_eq!(steps[2], (colours(&[0x111111, 0x111111, 0x444444]), 1), "a member's own key is free");
+    assert_eq!(steps[3], (colours(&[0x111111, 0x111111]), 1));
+    assert_eq!(steps[4], (colours(&[0x111111, 0x111111]), 1), "a loose mark reusing a kept group's join key");
+    assert_eq!(steps[5], (colours(&[0x111111, 0x111111]), 1));
+}
+
+fn compaction_run(steps: u32, draw: impl Fn(&mut SceneBuilder, u32)) -> (usize, usize, usize) {
+    use crate::work::{COMPACTIONS, take};
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    let (mut sent, mut most) = (0, 0);
+    take(&COMPACTIONS);
+    for step in 0..steps {
+        draw(&mut b, step);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        let p = scene.patch();
+        if step > 0 {
+            sent += p.bytes();
+        }
+        shown.apply(&p);
+        assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()), "step {step}");
+        most = most.max(scene.order_len());
+    }
+    (take(&COMPACTIONS), sent, most)
+}
+
+#[test]
+fn a_label_alternating_long_and_short_compacts_once_and_then_stays_in_place() {
+    let (compactions, sent, most) = compaction_run(300, |b, step| {
+        b.text(Key::of("label"), Point::new(0.0, 0.0), &glyphs(if step % 2 == 0 { 120 } else { 1 }), Color::hex(0x123456));
+        for k in 0..10u32 {
+            b.rect(Key::of(("r", k)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x654321)));
+        }
+    });
+    assert!(compactions <= 1, "{compactions} compactions in 300 steps");
+    assert!(sent <= 300 * (120 * 4 + 64), "{sent} patch bytes in 300 steps");
+    assert!(most <= 2 * (152 + 10 + 11) + 64, "the order reached {most}");
+}
+
+#[test]
+fn removing_empty_labels_from_the_front_compacts_a_few_times() {
+    let (compactions, sent, most) = compaction_run(300, |b, step| {
+        for k in step..300 {
+            b.text(Key::of(("label", k)), Point::new(0.0, 0.0), &glyphs(0), Color::hex(0x123456));
+        }
+    });
+    assert!(compactions <= 3, "{compactions} compactions in 300 steps");
+    assert!(sent <= 300 * 64 + 4 * 600, "{sent} patch bytes in 300 steps");
+    assert!(most <= 600, "the order reached {most}");
+}
+
+#[test]
+fn the_axis_ceiling_comes_from_the_step_not_the_tick_list() {
+    use crate::motion::{nice_ceiling, nice_step};
+    assert_eq!(nice_ceiling(1500.0, 1500, true), 1500.0);
+    assert_eq!(nice_ceiling(1501.0, 1500, true), 1502.0);
+    assert_eq!(nice_step(3e38, 1, false), None, "a step of 5e38 does not fit the decimal");
+    assert_eq!(nice_step(1e-300, 1, false), None, "nor does one of 1e-300");
+    assert_eq!(nice_ceiling(3e38, 1, false), 3e38);
+}
+
+proptest! {
+    #[test]
+    fn the_axis_ceiling_is_the_first_step_at_or_above_the_value(value in 1e-300f64..1e300, count in 1u32..2000, whole in any::<bool>()) {
+        let ceiling = crate::motion::nice_ceiling(value, count, whole);
+        prop_assert!(ceiling >= value, "{ceiling} below {value}");
+        if let Some(step) = crate::motion::nice_step(value, count, whole) {
+            let step = step.to_f64();
+            prop_assert!(ceiling < value + step, "{ceiling} a whole step of {step} above {value}");
+        }
+    }
+}
+
+#[test]
+fn a_join_member_under_another_slot_than_its_first_is_not_drawn_and_is_counted() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    for (first, second) in [("a", "b"), ("b", "a")] {
+        let draw = |b: &mut SceneBuilder, joined: bool| {
+            let a = b.slot(Key::of("a"), Transform::IDENTITY);
+            let s = b.slot(Key::of("b"), Transform::IDENTITY);
+            if !joined {
+                return;
+            }
+            let pick = |name: &str| if name == "a" { a } else { s };
+            b.join(Key::of("run"));
+            b.set_slot(pick(first));
+            rect_in(b, "first", 0xff0000);
+            b.set_slot(pick(second));
+            rect_in(b, "second", 0x0000ff);
+            b.end_join();
+            b.set_slot(SlotId::NONE);
+        };
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        draw(&mut b, true);
+        scene.reconcile_from(&mut b, fades);
+        let drawn: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
+        assert_eq!(drawn, colours(&[0xff0000]), "{first} then {second}");
+        assert_eq!(scene.faults(), 1, "{first} then {second}");
+        let mut b = SceneBuilder::new();
+        b.slot(Key::of(first), Transform::IDENTITY);
+        scene.reconcile_from(&mut b, fades);
+        scene.advance(0.1);
+        let fading: Vec<(u32, f32)> = scene.draw_list().iter().map(|(r, s)| (r.color, s.opacity)).collect();
+        assert!(fading.is_empty(), "{first} then {second}: the join lives and dies with its first member's slot, {fading:?}");
+        let mut b = SceneBuilder::new();
+        draw(&mut b, true);
+        scene.reconcile_from(&mut b, fades);
+        let mut b = SceneBuilder::new();
+        b.slot(Key::of(second), Transform::IDENTITY);
+        scene.reconcile_from(&mut b, fades);
+        scene.advance(0.1);
+        let fading: Vec<(u32, f32)> = scene.draw_list().iter().map(|(r, s)| (r.color, s.opacity)).collect();
+        assert_eq!(fading.len(), 1, "{first} then {second}: {fading:?}");
+        assert_eq!(fading[0].0, Color::hex(0xff0000).0);
+        assert!(fading[0].1 > 0.0 && fading[0].1 < 1.0, "{fading:?}");
+    }
 }
