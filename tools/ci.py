@@ -111,6 +111,7 @@ class Job:
     manifest: str
     package: str
     definition: str
+    platform: str = ""
 
 
 @dataclass
@@ -121,6 +122,7 @@ class Pipeline:
     groups: dict = field(default_factory=dict)
     implementation: tuple = ()
     frame: str = ""
+    platforms: dict = field(default_factory=dict)
 
 
 def load_pipeline(text):
@@ -128,6 +130,8 @@ def load_pipeline(text):
     tiers = list(data["tiers"])
     toolchains = {name: tuple(table.get("files", ())) for name, table in data["toolchain"].items()}
     groups = dict(data.get("group", {}))
+    platforms = {name: {"roots": tuple(table.get("roots", ())), "exclude": tuple(table.get("exclude", ()))}
+                 for name, table in data.get("platform", {}).items()}
     jobs = []
     for table in data["job"]:
         job = Job(
@@ -140,7 +144,9 @@ def load_pipeline(text):
             report=table.get("report", ""),
             shards=table.get("shards", 0), warm=tuple(table.get("warm", ())), dependents=table.get("dependents", True),
             manifest=table.get("manifest", ""), package=table.get("package", ""),
-            definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group"))], sort_keys=True))
+            platform=table.get("platform", ""),
+            definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group")),
+                                   platforms.get(table.get("platform", ""))], sort_keys=True))
         problems = [f"tier {job.tier!r}"] if job.tier not in tiers else []
         problems += [f"kind {job.kind!r}"] if job.kind not in KINDS else []
         problems += [f"toolchain {job.toolchain!r}"] if job.toolchain not in toolchains else []
@@ -155,11 +161,13 @@ def load_pipeline(text):
             job.kind == "files" or job.kind == "crates" and not job.shards) else []
         problems += ["manifest or package, one of them and for a command job"] if (job.manifest or job.package) and (
             job.kind != "command" or job.manifest and job.package) else []
+        problems += [f"platform {job.platform!r}, a [platform] table for a crates job"] if job.platform and (
+            job.platform not in platforms or job.kind != "crates") else []
         if problems:
             raise SystemExit(f"tools/ci.toml: job {job.name}: unknown or missing {', '.join(problems)}")
         jobs.append(job)
     frame = json.dumps({key: value for key, value in data.items() if key != "job"}, sort_keys=True)
-    return Pipeline(tiers, toolchains, jobs, groups, tuple(data.get("pipeline", {}).get("implementation", ())), frame)
+    return Pipeline(tiers, toolchains, jobs, groups, tuple(data.get("pipeline", {}).get("implementation", ())), frame, platforms)
 
 
 def glob_pattern(pattern):
@@ -274,6 +282,16 @@ def library_reach(crates, names):
 def test_reach(crates, names):
     dependencies = {dep for name in names for dep in crates[name].deps}
     return set(names) | library_reach(crates, dependencies)
+
+
+def platform_crates(crates, platform):
+    """The crates whose tests build on a platform: those the libraries of its `roots` (crate-name
+    globs) build on, less every crate whose library builds on an `exclude`d one, and less every
+    crate whose tests build on something outside what is left."""
+    named = lambda patterns: {name for name in crates if matcher(patterns)(name)}
+    excluded = dependents_closure(crates, named(platform["exclude"]))
+    built = library_reach(crates, named(platform["roots"]) - excluded) - excluded
+    return {name for name in built if test_reach(crates, {name}) <= built | {UNIFY}}
 
 
 def job_reach(root, job, crates):
@@ -473,17 +491,18 @@ def decide_crates(job, ctx):
     built = dependents_closure(crates, changed)
     dirty = frozenset(crates) if any(toolchain(path) for path in ctx.changed) else frozenset(built)
     reach = built | {crate.name for crate in crates.values() if crate.deps & built} if ctx.transitive and job.dependents else changed | dependents
-    selected = set(crates) if wide else reach
+    universe = platform_crates(crates, ctx.pipeline.platforms[job.platform]) if job.platform else set(crates)
+    selected = (universe if wide else reach) & universe
     if not selected and not ctx.everything:
         return Decision(job, "skipped", "no crate changed since the base")
     if ctx.everything:
-        selected = set(crates)
+        selected = universe
     beyond = [] if wide else sorted(selected - changed - dependents)
     wide = wide or ctx.everything
     notes = (["workspace-wide"] if wide else []) + ([f"{len(beyond)} beyond a pull request's scope"] if beyond else [])
     detail = f"{len(selected)} crates" + (f" ({'; '.join(notes)})" if notes else "")
     names = sorted(selected)
-    arguments = ["--workspace"] if wide else [arg for name in names for arg in ("-p", name)]
+    arguments = ["--workspace"] if wide and not job.platform else [arg for name in names for arg in ("-p", name)]
     return Decision(job, "run", detail, arguments, crates=names, beyond=beyond, dirty=dirty)
 
 
@@ -1023,9 +1042,12 @@ def warm(name, target, github_output=None):
     if save:
         started = time.monotonic()
         live, code = set(), 0
+        crates = crates_from_manifests(ROOT) if any("{packages}" in job.warm for job in jobs) else {}
         for job in jobs:
+            names = sorted(platform_crates(crates, pipeline.platforms[job.platform]) if job.platform else crates)
+            command = expand(job.warm, {"packages": [arg for name in names for arg in ("-p", name)]}) if "{packages}" in job.warm else job.warm
             with tempfile.TemporaryFile() as messages:
-                code = subprocess.run([*job.warm, "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
+                code = subprocess.run([*command, "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
                                       stdin=subprocess.DEVNULL).returncode
                 messages.seek(0)
                 live |= live_units(messages.read().decode("utf-8", errors="replace"))

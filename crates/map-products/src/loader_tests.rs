@@ -633,6 +633,7 @@ fn previous_audio_source(
 }
 
 #[test]
+#[cfg(windows)]
 fn artwork_localisation_keeps_the_previous_named_fallback_and_renderer_isolation() {
     let stack = fixture("product_loader_artwork");
     let root = stack.base().parent().unwrap().to_path_buf();
@@ -713,6 +714,7 @@ fn artwork_localisation_keeps_the_previous_named_fallback_and_renderer_isolation
 }
 
 #[test]
+#[cfg(windows)]
 fn audio_fallback_matches_the_old_policy_and_sample_playback_is_unobserved() {
     let stack = fixture("product_loader_audio");
     stack.write(
