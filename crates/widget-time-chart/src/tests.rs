@@ -1284,3 +1284,22 @@ fn a_linear_stacked_band_slopes_at_both_edges() {
     let tops: Vec<(f32, f32)> = presented(&d).into_iter().filter(|(r, s)| r.kind == kind::TRAPEZOID && in_data(s) && r.color == fill.0).map(|(r, _)| (r.a[2], r.a[3])).collect();
     assert!(tops.iter().any(|(a, z)| a != z), "B's band slopes between bucket centres, and its bottom (A's top) slopes with it: {tops:?}");
 }
+
+fn relaid(kit: &Kit, before: &TimeChartModel, after: &TimeChartModel, state: &ChartState, w: f32, h: f32) -> ChartLayout {
+    let cx = kit.cx();
+    let body = Rect::new(0.0, 0.0, w, h);
+    let first = TimeChart::layout(before, None, state, body, &cx);
+    TimeChart::relayout(after, None, state, body, &cx, widget_core::Previous { model: before, next: None, state, body, layout: first })
+}
+
+#[test]
+fn a_reason_changed_in_place_is_spoken_anew() {
+    let kit = Kit::new();
+    let with = |why: &str| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Integer);
+        b.line("A", who("A", 0)).readings([(H1936, known(3)), (H1936 + 10, Value::NotRecorded(reason(why)))]);
+        b.build().unwrap()
+    };
+    let l = relaid(&kit, &with("old reason"), &with("new reason"), &ChartState::default(), 600.0, 240.0);
+    assert!(l.lines[0].spoken.spoken.contains("new reason"), "{:?}", l.lines[0].spoken);
+}

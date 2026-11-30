@@ -565,7 +565,8 @@ impl History {
         if self.count < earlier.count || self.filled() < earlier.filled() || self.sealed.len() < earlier.sealed.len() {
             return false;
         }
-        if !self.sealed.iter().zip(&earlier.sealed).all(|(a, b)| Arc::ptr_eq(a, b) || a.id == b.id) {
+        let same = |a: &Arc<Block>, b: &Arc<Block>| Arc::ptr_eq(a, b) || (a.id == b.id && a.index == b.index && a.enter == b.enter && a.bytes == b.bytes);
+        if !self.sealed.iter().zip(&earlier.sealed).all(|(a, b)| same(a, b)) {
             return false;
         }
         let n = earlier.open.points.len();
@@ -579,6 +580,9 @@ impl History {
             }
             None => {
                 if self.open.enter != earlier.open.enter || self.open.points.len() < n || (n > 0 && self.open.chain[n - 1] != earlier.open.chain[n - 1]) {
+                    return false;
+                }
+                if self.open.points[..n] != earlier.open.points[..] {
                     return false;
                 }
                 self.open.points.get(n).copied()
