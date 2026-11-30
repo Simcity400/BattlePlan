@@ -181,8 +181,13 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             role = lambda t, name: next(e for e in t["colour"] if e["role"] == name)
-            self.refused(root, "tokens.json", lambda t: role(t, "surface-canvas").update(dark="=canvas/0"), "glass.backdrop.canvas", "surface-canvas", "translucent in dark")
-            self.refused(root, "tokens.json", lambda t: role(t, "accent").update(light="=accent/0.8"), "colour.text-on-accent.light", "accent", "translucent")
+            canvas = tokens()["glass"]["backdrop"]["canvas"]
+            self.refused(root, "tokens.json", lambda t: role(t, canvas).update(dark="=canvas/0", derive=None), "glass.backdrop.canvas", canvas, "translucent in dark")
+
+            def floored_on_a_translucent_target(t):
+                role(t, "text-on-accent").update(dark="#ffffff", light="#ffffff", derive={"keep": "fixed", "floor": {"ratio": 4.5, "on": "accent"}})
+                role(t, "accent").update(dark="=accent", light="=accent/0.8", derive=None)
+            self.refused(root, "tokens.json", floored_on_a_translucent_target, "colour.text-on-accent.light", "accent", "translucent")
 
     def test_a_value_the_rust_side_cannot_hold_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -194,7 +199,7 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: t["diverging"].update(dark=t["diverging"]["dark"][:1], light=t["diverging"]["light"][:1]), "diverging", "two steps")
             self.refused(root, "tokens.json", lambda t: t["series"].update(dark=[], light=[]), "series", "at least one")
             self.refused(root, "tokens.json", lambda t: t["glass"]["backdrop"]["lights"].append("backdrop-glow-a"), "glass.backdrop.lights", "exactly 2")
-            self.refused(root, "tokens.json", lambda t: t["sequential"].update(dark=t["sequential"]["dark"] * 3, light=t["sequential"]["light"] * 3), "sequential", "at most 16")
+            self.refused(root, "tokens.json", lambda t: t["sequential"].update(dark=t["sequential"]["dark"][:1] * 17, light=t["sequential"]["light"][:1] * 17), "sequential", "17 steps", "at most 16")
 
     def test_an_authored_decimal_is_kept_as_written(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -271,12 +276,16 @@ class Design(unittest.TestCase):
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            self.edit(root, "family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand"], "opacity": "heldOpacity"}))
+            self.edit(root, "family-styles.json", lambda s: s["frame"].update(
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand"], "opacity": "heldOpacity"},
+                chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
+                chipSelectedBand="accent-soft",
+                heldOpacity=0.37,
+                pulseLowOpacity=0.25,
+            ))
             self.assertEqual(run(root, "generate")[0], 0)
             line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
-            self.assertIn("on: &[&[], &[(ColourRole::FillControl, 1.0), (ColourRole::AccentSoft, 1.0)]]", line)
-            held = json.loads((root / "design" / "family-styles.json").read_text(encoding="utf-8"))["frame"]["heldOpacity"]
-            self.assertIn(f"opacity: {design.real(design.decimal(held, 'held'), 'held')}", line)
+            self.assertIn("on: &[&[], &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]], opacity: 0.37 }", line)
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
