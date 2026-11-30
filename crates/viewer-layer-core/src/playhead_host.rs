@@ -1698,6 +1698,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         drop(settles_lap);
         let _shown_lap = replay_frame::cpu::scope("side.shown", Some("other"));
         let playhead = &self.entry.playhead;
+        let decided = playhead.epoch();
         if !self.composing
             && !self.superseded
             && !swapped
@@ -1709,7 +1710,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             if self.applied.is_some_and(|applied| applied > head)
                 || (self.applied.is_none_or(|applied| applied < head) && passed())
             {
-                frame.exact = self.entry.exact(head, self.epoch);
+                frame.exact = self.entry.exact(head, decided);
             } else if self.applied == Some(head) && !self.allow_lag && self.orders_policy.may_lag()
                 && passed() && let Some(layer) = self.mirrors.as_deref().and_then(|mirrors| {
                     self.layers.iter().enumerate().find(|&(at, layer)| self.reads[at].is_ok() && self.ready[at] && !layer.rows_reach(head, mirrors))
@@ -1719,7 +1720,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if self.rebuilt_rows == Some((head, self.epoch)) {
                     return Err(io::Error::other(format!("The map's {layer} tables could not be rebuilt at hour {head}")));
                 }
-                frame.exact = self.entry.exact(head, self.epoch);
+                frame.exact = self.entry.exact(head, decided);
                 if frame.exact {
                     self.rebuilt_rows = Some((head, playhead.epoch()));
                 }
