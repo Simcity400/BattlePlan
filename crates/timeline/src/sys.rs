@@ -1,5 +1,5 @@
 use crate::Error;
-use std::{fs::File, io, path::Path, time::SystemTime};
+use std::{fs::File, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lock {
@@ -171,22 +171,6 @@ pub(crate) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::
 
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     imp::sync_directory(path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new(".")))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Stat {
-    pub identity: (u64, u128),
-    pub len: u64,
-    pub modified: SystemTime,
-}
-
-pub(crate) fn stat(file: &File) -> io::Result<Stat> {
-    let metadata = file.metadata()?;
-    Ok(Stat { identity: identity(file)?, len: metadata.len(), modified: metadata.modified()? })
-}
-
-pub(crate) fn stat_path(path: &Path) -> io::Result<Stat> {
-    stat(&imp::open_attributes(path)?)
 }
 
 #[cfg(test)]
