@@ -422,25 +422,29 @@ impl<'a> Derivation<'a> {
     }
 
     fn solve(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor) -> Result<Srgb8, ThemeError> {
+        self.solve_on(role, start, alpha, floor, |r| self.get(r))
+    }
+
+    fn solve_on(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor, get: impl Fn(ColourRole) -> Colour) -> Result<Srgb8, ThemeError> {
         let panels;
         let point;
         let (against, target) = match floor.on {
             FloorOn::Calm => {
-                point = [[gate::calm(self.design.gate, |role| self.get(role)); 2]];
+                point = [[gate::calm(self.design.gate, &get); 2]];
                 (Against::new(&point), FloorTarget::CalmPanel)
             }
             FloorOn::Panels => {
-                panels = PanelSurfaces::over(&Panel::of(self.design.gate, |role| self.get(role)))?;
+                panels = PanelSurfaces::over(&Panel::of(self.design.gate, &get))?;
                 (panels.all(), FloorTarget::EveryPanel)
             }
             FloorOn::Role(on) => {
-                opaque_target(role, on, self.get(on))?;
-                point = [[self.get(on).srgb.encoded(); 2]];
+                opaque_target(role, on, get(on))?;
+                point = [[get(on).srgb.encoded(); 2]];
                 (Against::new(&point), FloorTarget::Role(on))
             }
         };
         let lighter = match floor.on {
-            FloorOn::Role(on) => self.get(on).srgb.oklch().l < start.oklch().l,
+            FloorOn::Role(on) => get(on).srgb.oklch().l < start.oklch().l,
             _ => self.inputs.mode == Mode::Dark,
         };
         solve_lightness(start, alpha, against, floor.ratio, lighter).ok_or(ThemeError::FloorUnreachable {
@@ -472,10 +476,15 @@ impl<'a> Derivation<'a> {
         realias(colours);
         let canvas = self.inputs.canvas.oklab();
         for &role in order {
-            let Source::Literal { rule: Rule { fade: true, floor: Some(floor), .. }, .. } = self.design.sources[role as usize] else { continue };
+            let Source::Literal { rule: Rule { fade, floor: Some(floor), .. }, .. } = self.design.sources[role as usize] else { continue };
             let c = colours[role as usize];
-            let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
-            colours[role as usize] = Colour::new(self.refloor(role, mixed, c.alpha, floor, colours)?, c.alpha);
+            let solved = if fade {
+                let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
+                self.refloor(role, mixed, c.alpha, floor, colours)?
+            } else {
+                self.solve_on(role, c.srgb, c.alpha, floor, |r| colours[r as usize])?
+            };
+            colours[role as usize] = Colour::new(solved, c.alpha);
             realias(colours);
         }
         Ok(())
