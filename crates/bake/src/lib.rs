@@ -283,6 +283,19 @@ pub(crate) fn publish(cache: &Cache, manifest: &dataset::Manifest, key: &timelin
     dataset::write_manifest(cache, manifest).inspect_err(|_| published.store(false, Ordering::Release))
 }
 
+pub(crate) fn publish_job(cache: &Cache, manifest: &dataset::Manifest, outcomes: Vec<(timeline::CacheKey, Outcome)>, published: &AtomicBool, bad: &AtomicBool) -> Vec<Outcome> {
+    if outcomes.iter().any(|(_, (_, cost, done))| cost.damaged > 0 && !matches!(done, Ok(Done::Baked))) {
+        bad.store(true, Ordering::Release);
+    }
+    outcomes
+        .into_iter()
+        .map(|(key, (unit, cost, done))| {
+            let done = done.and_then(|done| if bad.load(Ordering::Acquire) { Ok(done) } else { publish(cache, manifest, &key, unit.chunk, published, done).map(|()| done) });
+            (unit, cost, done)
+        })
+        .collect()
+}
+
 pub fn outputs(cache: &Cache, recording: &Recording, span: Span, plan: &Plan) -> Vec<PathBuf> {
     let mut timelines: Vec<PathBuf> = units_of(span, plan).iter().map(|u| cache.path(&dataset::cache_key(recording, &plan.instances[u.instance], u.chunk))).collect();
     timelines.sort_unstable();
@@ -302,18 +315,13 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     }
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let published = AtomicBool::new(false);
+    let bad = AtomicBool::new(false);
     let trusted = dataset::read_manifests(cache, &opened.recording.identity).is_ok_and(|held| held.contains(&manifest));
     let jobs = jobs(&units(opened, plan));
     let run = |job: &Job, _: &mut ()| {
         let outcomes = opened.source.in_scope(|| run_job(opened, cache, plan, job, trusted, stop));
-        outcomes
-            .into_iter()
-            .map(|(unit, cost, done)| {
-                let key = dataset::cache_key(&opened.recording, &plan.instances[unit.instance], unit.chunk);
-                let done = done.and_then(|done| publish(cache, &manifest, &key, unit.chunk, &published, done).map(|()| done));
-                (unit, cost, done)
-            })
-            .collect()
+        let keyed = outcomes.into_iter().map(|outcome| (dataset::cache_key(&opened.recording, &plan.instances[outcome.0.instance], outcome.0.chunk), outcome)).collect();
+        publish_job(cache, &manifest, keyed, &published, &bad)
     };
     let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
     let (mut report, ended) = run_units(&jobs, plan.workers, stop, progress, run, through);
