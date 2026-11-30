@@ -212,3 +212,15 @@ fn a_damaged_slot_that_remembers_an_old_commit_is_corrupt_on_resume_and_rebuilt(
     let writer = cache.writer(&key, span, Keyed::default, || initial.clone()).expect("rebuild");
     assert_eq!(writer.frontier().fine_through, span.first());
 }
+
+#[test]
+fn eviction_leaves_a_recording_folder_a_writer_has_just_made() {
+    let scratch = Scratch::new("cache-sweep");
+    let cache = Cache::new(&scratch.0, 0).expect("cache");
+    let key = view_key(b"rec", "scoreboard", "JAP");
+    let path = cache.path(&key);
+    fs::create_dir_all(path.parent().expect("parent")).expect("the writer makes its folder");
+    cache.evict().expect("evict");
+    let span = Span::new(EPOCH, EPOCH + 23).expect("span");
+    timeline::Writer::create(&path, &key, span, Keyed::default(), &states(1, 1)[0]).expect("creation finds its folder");
+}

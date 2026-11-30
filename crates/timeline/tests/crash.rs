@@ -140,7 +140,7 @@ fn one_writer_per_file() {
 }
 
 #[test]
-fn resume_truncates_the_torn_tail_while_a_reader_has_the_file_mapped() {
+fn resume_truncates_the_torn_tail_while_a_following_reader_is_open() {
     let scratch = Scratch::new("mapped-resume");
     let path = scratch.file("t.bptl");
     let hours = 24 * 20;
@@ -224,4 +224,23 @@ fn a_valid_newest_commit_that_does_not_fit_or_load_is_corrupt_not_a_fall_back() 
     bytes[len as usize - 40] ^= 0x10;
     fs::write(&damaged, &bytes).expect("damage the last record");
     assert!(matches!(Writer::resume(&damaged, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn an_all_zero_slot_outside_the_initial_layout_is_corrupt() {
+    let scratch = Scratch::new("zero-slot");
+    let path = scratch.file("t.bptl");
+    let span = Span::new(EPOCH, EPOCH + 47).expect("span");
+    let states = table_states(3, Profile { rows: 4, columns: 2, change_per_mille: 900, rows_per_change: 1, churn_per_mille: 0 }, 48);
+    let mut writer = Writer::create(&path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
+    bake_fine(&mut writer, &states, span.first() + 10, &mut Rng(1), 0);
+    writer.close().expect("sequence 2");
+    let mut bytes = fs::read(&path).expect("read");
+    assert_eq!(u64::from_le_bytes(bytes[64..72].try_into().expect("seq")), 2, "sequence 2 sits in slot 0");
+    bytes[128..192].fill(0);
+    fs::write(&path, &bytes).expect("zero the slot that held sequence 1");
+    assert!(matches!(Writer::resume(&path, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
+    let fresh = scratch.file("fresh.bptl");
+    drop(Writer::create(&fresh, &key("crash"), span, Keyed::default(), &states[0]).expect("create"));
+    Writer::resume(&fresh, &key("crash"), Keyed::default()).expect("the initial layout resumes");
 }

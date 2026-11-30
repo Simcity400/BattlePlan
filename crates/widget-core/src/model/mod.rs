@@ -22,6 +22,7 @@ pub enum DeltaError {
     Position,
     Bound,
     Reading,
+    Schema,
 }
 
 impl fmt::Display for DeltaError {
@@ -34,6 +35,7 @@ impl fmt::Display for DeltaError {
             DeltaError::Position => "the delta moves a row past the end of the model, or two rows to one position",
             DeltaError::Bound => "the delta leaves the log holding more rows than its bound",
             DeltaError::Reading => "the delta gives a line a reading it cannot take",
+            DeltaError::Schema => "the delta leaves a table whose columns do not fit the model's form",
         })
     }
 }

@@ -937,7 +937,12 @@ fn another_owner_adds_its_extents_and_resume_state_to_each_revision() {
     let second = || LiveWriter::open_with(&folder.recording(), &folder.state(), SOURCE, 0, Settings::LOW, Vec::new(), recorder_derive::writers());
     let refused = second().err().expect("a second writer of a recording in use is refused").to_string();
     assert!(cfg!(windows) || refused.contains("another writer"), "{refused}");
-    drop(writer);
+    let opened = newest(&folder.recording());
+    let refused = writer::revise(&folder.recording(), &opened, &writer::Addition::default(), false, 3).expect_err("a revision of a recording in use is refused").to_string();
+    assert!(cfg!(windows) || refused.contains("another writer"), "{refused}");
+    let refused = writer::cut_back(&folder.recording(), opened.revision()).expect_err("cutting back a recording in use is refused").to_string();
+    assert!(cfg!(windows) || refused.contains("another writer"), "{refused}");
+    drop((opened, writer));
     let mut writer = open();
     assert!(second().is_err(), "a writer that took the recording up holds it too");
     let mut journal = Journal::open(&folder.journal(), 0);

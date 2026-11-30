@@ -19,7 +19,6 @@ use viewer_gpu::gpu_contract::device_requirements;
 use viewer_gpu::gpu_contract::is_software;
 use viewer_foundation::perspective::Choice;
 use viewer_runtime::presentation::Continuity;
-use viewer_runtime::presentation::Target;
 use viewer_gpu::province_pick::{motion_ground_point, pick, terrain_height};
 use viewer_gpu::ui_scale::PRESENTATION_FILTER;
 use viewer_gpu::ui_scale::Raster;
@@ -675,8 +674,8 @@ pub struct Viewer {
     pub(crate) interface_points: f32,
     harness_service: Option<Arc<dashboard::Service>>,
     changes: Vec<picker::ViewEvent>,
-    host_clock: Option<crate::embed::Clock>,
-    clock_refused: Option<String>,
+    host_clock: Option<HostClock>,
+    seek_epoch: Option<(u64, i32)>,
     revision: Option<String>,
     combat: combat::Window,
     config: Config,
@@ -758,7 +757,6 @@ pub struct Viewer {
     playhead: Option<Playhead>,
     frame_head: viewer_native_gui::frame_head::FrameHead,
     animation_seek: bool,
-    map_animation_target: Option<Target>,
     playhead_map: Option<viewer_playback::side::SideThread>,
     playhead_refused: Option<String>,
     playhead_opened: bool,
@@ -1237,7 +1235,7 @@ impl Viewer {
             harness_service: None,
             changes: Vec::new(),
             host_clock: None,
-            clock_refused: None,
+            seek_epoch: None,
             revision: None,
             combat: combat::Window::default(),
             awaiting_folders: config.resolve_options().is_err(),
@@ -1324,7 +1322,6 @@ impl Viewer {
             playhead: None,
             frame_head: Default::default(),
             animation_seek: false,
-            map_animation_target: None,
             playhead_map: None,
             playhead_opened: false,
             seek_owed: false,
@@ -1678,6 +1675,7 @@ impl Viewer {
             self.drop_later(side);
         }
         self.frame_head.forget();
+        self.seek_epoch = None;
         self.playhead_opening = None;
         self.playhead_refused = None;
         self.playhead_opened = false;
@@ -1751,6 +1749,9 @@ impl Viewer {
             self.presented.seek = side.on_screen().map(|on| on.resets);
         }
         side.anchor(hour, playing, speed, sought);
+        if sought {
+            self.seek_epoch = Some((side.entry().playhead().epoch(), hour));
+        }
     }
 
     pub(crate) fn follow_clock(&mut self, clock: &crate::embed::Clock, now: Instant) {
@@ -1759,31 +1760,95 @@ impl Viewer {
     }
 
     fn apply_clock(&mut self, clock: &crate::embed::Clock, range: Option<Option<(i32, i32)>>, now: Instant) {
-        let (sought, last) = match judge_clock(self.host_clock.as_ref(), clock, range) {
-            ClockDecision::Wait => return,
-            ClockDecision::Refused(why) => {
-                self.clock_refused = Some(why);
-                self.playing = false;
-                return;
+        if range.is_none() {
+            return;
+        }
+        let current = self.host_clock.as_ref().map(|held| held.head(now)).or(self.playhead);
+        match judge_clock(self.host_clock.as_ref(), clock, range) {
+            ClockDecision::Wait => {}
+            ClockDecision::Refused(why) => match &mut self.host_clock {
+                Some(held) if held.refused.is_some() => held.refused = Some(why),
+                _ => {
+                    let Some(stopped) = current else { return };
+                    let held = self.host_clock.take();
+                    self.host_clock = Some(HostClock {
+                        accepted: held.as_ref().and_then(|held| held.accepted),
+                        from: stopped,
+                        at: now,
+                        playing: false,
+                        speed: held.as_ref().map_or(self.speed, |held| held.speed),
+                        last: held.as_ref().map_or(stopped.hour, |held| held.last),
+                        refused: Some(why),
+                        told: false,
+                        seek: held.is_some_and(|held| held.seek),
+                    });
+                }
+            },
+            ClockDecision::Accept { sought, last } => {
+                let anchored = Playhead { branch: clock.branch, hour: clock.hour, fraction: clock.fraction };
+                let projected = placed_anchor(anchored, clock.playing, clock.hours_per_second, now.saturating_duration_since(clock.at), last);
+                let from = forward_only(current.filter(|_| !sought), projected, true);
+                self.animation_seek |= sought;
+                let seek = sought || self.host_clock.as_ref().is_some_and(|held| held.seek);
+                self.host_clock = Some(HostClock {
+                    accepted: Some(*clock),
+                    from,
+                    at: now,
+                    playing: clock.playing && from.hour < last,
+                    speed: clock.hours_per_second,
+                    last,
+                    refused: None,
+                    told: false,
+                    seek,
+                });
             }
-            ClockDecision::Accept { sought, last } => (sought, last),
-        };
-        self.clock_refused = None;
-        self.host_clock = Some(*clock);
-        self.animation_seek |= sought;
-        self.map_animation_target = Some(Target { branch: clock.branch, hour: clock.hour, seek_sequence: Some(clock.seek) });
-        let anchored = Playhead { branch: clock.branch, hour: clock.hour, fraction: clock.fraction };
-        let head = placed_anchor(anchored, clock.playing, clock.hours_per_second, now.saturating_duration_since(clock.at), last);
-        self.anchor_playback(head, clock.playing, clock.hours_per_second, sought, Duration::ZERO, now, last);
+        }
+        let Some(held) = &self.host_clock else { return };
+        let head = held.head(now);
+        self.playhead = Some(head);
+        self.playing = held.playing && head.hour < held.last;
+        self.speed = held.speed;
+        self.last_step = now;
+        self.follow_branch();
+        self.tell_reader(now);
     }
 
-    pub(crate) fn shown(&self) -> Option<(replay_data::BranchId, i32, bool)> {
+    fn tell_reader(&mut self, now: Instant) {
+        let (Some(held), Some(side)) = (self.host_clock.as_mut(), self.playhead_map.as_ref()) else { return };
+        if held.told {
+            return;
+        }
+        let head = held.head(now);
+        let playing = held.playing && head.hour < held.last;
+        let epoch = side.entry().follow(f64::from(head.hour) + head.fraction, playing, held.speed, now, held.seek);
+        held.told = true;
+        if std::mem::take(&mut held.seek) {
+            self.seek_epoch = Some((epoch, head.hour));
+            self.frame_head.forget();
+            self.scene_target.request = None;
+            self.presented.seek = side.on_screen().map(|on| on.resets);
+        }
+    }
+
+    pub(crate) fn shown(&mut self) -> Option<(replay_data::BranchId, i32, bool)> {
+        if !self.drew_frame {
+            return None;
+        }
         let (branch, hour) = self.layers_on_screen()?;
-        Some((branch, hour, self.seek_owed || self.presented.seek.is_some() || self.clock_refused.is_some()))
+        if let Some((epoch, sought)) = self.seek_epoch
+            && let Some(on) = self.playhead_map.as_ref().and_then(viewer_playback::side::SideThread::on_screen)
+            && !on.composing
+            && on.epoch >= epoch
+            && on.drawn.is_some_and(|drawn| sought <= drawn && self.playhead.is_none_or(|head| drawn <= head.hour))
+        {
+            self.seek_epoch = None;
+        }
+        let host = self.host_clock.as_ref().is_some_and(|held| held.seek || held.refused.is_some());
+        Some((branch, hour, self.seek_owed || self.seek_epoch.is_some() || host))
     }
 
     pub(crate) fn clock_refused(&self) -> Option<&str> {
-        self.clock_refused.as_deref()
+        self.host_clock.as_ref().and_then(|held| held.refused.as_deref())
     }
 
     pub(crate) fn drive_privately(&mut self) {
@@ -1792,6 +1857,10 @@ impl Viewer {
 
     pub(crate) fn head(&self) -> Option<Playhead> {
         self.playhead
+    }
+
+    pub(crate) fn playing(&self) -> bool {
+        self.playing
     }
 
     pub(crate) fn take_changes(&mut self) -> Vec<picker::ViewEvent> {
@@ -1827,7 +1896,10 @@ impl Viewer {
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
         self.playhead_map = Some(side);
-        if let Some(clock) = self.playhead {
+        if let Some(held) = &mut self.host_clock {
+            held.told = false;
+            self.tell_reader(Instant::now());
+        } else if let Some(clock) = self.playhead {
             self.give_anchor(clock.hour, self.playing, self.speed);
         }
     }
@@ -7266,6 +7338,7 @@ impl eframe::App for Viewer {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::perf_log::frame_ui();
+        self.drew_frame = false;
         let tables = self.tables();
         let pass = replay_frame::cpu::scope("frame.ui", Some("other"));
         engine_executable::executable_tables::scope(tables, || self.campaign_ui(ui, frame));
@@ -7499,8 +7572,29 @@ enum ClockDecision {
     Accept { sought: bool, last: i32 },
 }
 
-fn judge_clock(accepted: Option<&crate::embed::Clock>, clock: &crate::embed::Clock, range: Option<Option<(i32, i32)>>) -> ClockDecision {
-    if accepted.is_some_and(|accepted| clock.seek < accepted.seek || (clock.seek == accepted.seek && (clock.at < accepted.at || clock == accepted))) {
+#[derive(Clone, Debug, PartialEq)]
+struct HostClock {
+    accepted: Option<crate::embed::Clock>,
+    from: Playhead,
+    at: Instant,
+    playing: bool,
+    speed: f64,
+    last: i32,
+    refused: Option<String>,
+    told: bool,
+    seek: bool,
+}
+
+impl HostClock {
+    fn head(&self, now: Instant) -> Playhead {
+        placed_anchor(self.from, self.playing, self.speed, now.saturating_duration_since(self.at), self.last)
+    }
+}
+
+fn judge_clock(held: Option<&HostClock>, clock: &crate::embed::Clock, range: Option<Option<(i32, i32)>>) -> ClockDecision {
+    let running = held.is_some_and(|held| held.refused.is_none());
+    let accepted = held.and_then(|held| held.accepted.as_ref());
+    if accepted.is_some_and(|accepted| clock.seek < accepted.seek || (clock.seek == accepted.seek && (clock.at < accepted.at || (running && clock == accepted)))) {
         return ClockDecision::Wait;
     }
     let Some(range) = range else { return ClockDecision::Wait };
@@ -8800,7 +8894,7 @@ pub(crate) mod tests {
         let late = crate::embed::Clock { hour: 900, seek: 7, ..clock };
         viewer.apply_clock(&late, range, host + Duration::from_secs(2));
         assert_eq!(viewer.playhead.map(|head| head.hour), Some(148), "an anchor of an older seek is ignored");
-        assert_eq!(viewer.host_clock, Some(clock));
+        assert_eq!(viewer.host_clock.as_ref().and_then(|held| held.accepted), Some(clock));
         viewer.apply_clock(&crate::embed::Clock { branch: 4, seek: 9, ..clock }, Some(None), host + Duration::from_secs(2));
         assert_eq!(viewer.clock_refused(), Some("Branch 4 is not in this recording"));
         assert!(!viewer.playing, "the refused clock stops the previous one");

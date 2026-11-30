@@ -72,7 +72,14 @@ impl Config {
     }
 
     pub fn recording_library() -> io::Result<PathBuf> {
-        let library = match replay_settings::recorder_settings::RecorderSettings::load()?.save_folder {
+        Self::library_folder(replay_settings::recorder_settings::RecorderSettings::load()?.save_folder)
+    }
+
+    fn library_folder(configured: Option<PathBuf>) -> io::Result<PathBuf> {
+        let library = match configured {
+            Some(folder) if folder.is_relative() => {
+                return Err(invalid(format!("The save folder {} is not a full path; choose the folder again.", folder.display())));
+            }
             Some(folder) => folder,
             None => platform::captures_dir()?,
         };
@@ -132,6 +139,12 @@ mod tests {
         let damaged = Config::load_from(&path).unwrap_err().to_string();
         assert!(damaged.contains(&path.display().to_string()), "{damaged}");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_relative_save_folder_is_refused_by_name_not_found_where_the_process_started() {
+        let refused = Config::library_folder(Some("src".into())).expect_err("a relative save folder is refused").to_string();
+        assert!(refused.contains("src") && refused.contains("full path"), "{refused}");
     }
 
     #[test]

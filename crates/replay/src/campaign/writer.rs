@@ -42,13 +42,14 @@ pub(crate) fn revise_under(exit: &replay_settings::exit::Exit, path: &Path, reco
         Some(records) => Some(records.encode(FormatVersion::read(recording.format())?)?),
         None => None,
     };
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut file = open_for_writing(OpenOptions::new().read(true).write(true), path)?;
     check_revision(&mut file, before)?;
     if file.seek(SeekFrom::End(0))? != before.length {
         return Err(invalid(
             "The recording grew after it was opened; nothing added",
         ));
     }
+    let mut rollback = file.try_clone()?;
     let written = (|| {
         let mut container = ContainerWriter::resume(file, root.clone(), before, level, None)?;
         container.section(SectionKey::RECORDS, schema::RECORDS)?;
@@ -66,7 +67,7 @@ pub(crate) fn revise_under(exit: &replay_settings::exit::Exit, path: &Path, reco
         Ok(revision)
     })();
     if written.is_err() {
-        cut_back(path, before)?;
+        cut_back_held(&mut rollback, before)?;
     }
     written
 }
@@ -86,11 +87,8 @@ pub fn create(path: &Path, campaign: &[u8], records: &Records, level: i32) -> io
         content,
         capture_mode: session.capture_mode.byte(),
     };
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)?;
+    let file = open_for_writing(OpenOptions::new().read(true).write(true).create_new(true), path)?;
+    let held = file.try_clone()?;
     let written = (|| {
         let mut writer = FileWriter::create(file, identity, tables.len(), Settings { level }, None)?;
         let bytes = records.encode(FormatVersion::CURRENT)?;
@@ -104,6 +102,7 @@ pub fn create(path: &Path, campaign: &[u8], records: &Records, level: i32) -> io
     if written.is_err() {
         std::fs::remove_file(path)?;
     }
+    drop(held);
     written
 }
 
@@ -134,8 +133,27 @@ fn check_revision(file: &mut File, revision: Revision) -> io::Result<()> {
 }
 
 pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    check_revision(&mut file, revision)?;
+    cut_back_held(&mut open_for_writing(OpenOptions::new().read(true).write(true), path)?, revision)
+}
+
+fn cut_back_held(file: &mut File, revision: Revision) -> io::Result<()> {
+    check_revision(file, revision)?;
     file.set_len(revision.length)?;
     file.sync_all()
+}
+
+pub(crate) fn open_for_writing(options: &OpenOptions, path: &Path) -> io::Result<File> {
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!("{}: another writer has this recording open", path.display()),
+            ));
+        }
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    }
+    Ok(file)
 }

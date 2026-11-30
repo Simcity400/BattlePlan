@@ -52,6 +52,7 @@ playhead = { path = "../playhead" }
 recording-upgrade = { workspace = true }
 replay-data = { workspace = true }
 replay-frame = { workspace = true }
+shader-pipeline.workspace = true
 replay-recording = { workspace = true, optional = true }
 rfd = { workspace = true }
 rmp-serde = { workspace = true }

@@ -116,6 +116,7 @@ pub enum ThemeError {
     TextBelowGate { role: ColourRole, ratio: f32, min: f32 },
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
     MarkRoleBelowGate { role: ColourRole, ratio: f32, min: f32 },
+    FillBelowGate { ratio: f32, min: f32 },
     SeriesOutsideBand { slot: usize, lightness: f32 },
     SeriesBelowChroma { slot: usize, chroma: f32 },
     SeriesTooClose { slots: (usize, usize), vision: Vision, delta_e: f32, min: f32 },
@@ -143,6 +144,9 @@ impl fmt::Display for ThemeError {
             }
             Self::MarkRoleBelowGate { role, ratio, min } => {
                 write!(f, "{} is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark", role.name())
+            }
+            Self::FillBelowGate { ratio, min } => {
+                write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")
             }
             Self::SeriesOutsideBand { slot, lightness } => {
                 write!(f, "series slot {} has lightness {lightness:.3}, outside the band", slot + 1)
@@ -235,6 +239,10 @@ impl Theme {
 
     pub fn gate_report(&self) -> &GateReport {
         &self.report
+    }
+
+    pub fn mark_contrast(&self, fill: Colour) -> Result<f32, ThemeError> {
+        gate::fill_contrast(&self.colour, fill)
     }
 }
 
@@ -349,9 +357,9 @@ impl Derivation {
 
     fn solve(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor) -> Result<Srgb8, ThemeError> {
         let (against, target): (Vec<_>, _) = match floor.on {
-            FloorOn::Calm => (vec![gate::calm(|role| self.get(role))], FloorTarget::CalmPanel),
+            FloorOn::Calm => (vec![[gate::calm(|role| self.get(role)); 2]], FloorTarget::CalmPanel),
             FloorOn::Panels => (PanelSurfaces::of(|role| self.get(role)).all().to_vec(), FloorTarget::EveryPanel),
-            FloorOn::Role(on) => (vec![self.get(on).srgb.encoded()], FloorTarget::Role(on)),
+            FloorOn::Role(on) => (vec![[self.get(on).srgb.encoded(); 2]], FloorTarget::Role(on)),
         };
         let lighter = match floor.on {
             FloorOn::Role(on) => self.get(on).srgb.oklch().l < start.oklch().l,
@@ -392,7 +400,7 @@ impl Derivation {
     }
 }
 
-pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: &[[f64; 3]], ratio: f64, lighter: bool) -> Option<Srgb8> {
+pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: &[gate::Span], ratio: f64, lighter: bool) -> Option<Srgb8> {
     let worst = |c: Srgb8| gate::ink_worst(c, alpha, against);
     if worst(start) >= ratio {
         return Some(start);
