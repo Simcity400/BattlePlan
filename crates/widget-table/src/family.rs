@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::date::format_hour_span;
-use widget_core::list::{ListEvent, ListRules};
+use widget_core::list::{ListEvent, ListRules, clamp_scroll};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
 use widget_core::value::Direction;
@@ -40,8 +40,13 @@ impl Family for TableFamily {
         reduce(model, layout, state, input, cx)
     }
 
-    fn pointed(_: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
-        state.list.pointed(layout)
+    fn pointed(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
+        let target = state.list.pointed(layout)?;
+        let by_keys = state.list.pinned.is_none() && state.list.hover.is_none();
+        match (&target, &state.cell) {
+            (TableTarget::Row(k), Some(c)) if by_keys && layout.fit.cols.iter().any(|col| model.columns()[col.column].key == *c) => Some(TableTarget::Cell(k.clone(), c.clone())),
+            _ => Some(target),
+        }
     }
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
@@ -58,7 +63,7 @@ pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, c
     let current_key = current.and_then(|(c, d)| keyed(c).map(|k| (k, d)));
     let Some(at) = model.column(column) else { return current_key };
     let look = &model.spec().looks[at];
-    if !look.sortable || !look.kind.sortable() || look.missing.is_some() {
+    if !order::sortable(model.spec(), at) {
         return current_key;
     }
     Some(match current_key {
@@ -127,10 +132,7 @@ fn column_key(model: &TableModel, column: usize) -> Option<Arc<str>> {
 }
 
 fn navigable(l: &TableLayout, target: &Option<TableTarget>) -> bool {
-    match target {
-        Some(t @ (TableTarget::Row(_) | TableTarget::Cell(..) | TableTarget::Toggle(_))) => l.position(t).is_some(),
-        _ => true,
-    }
+    target.as_ref().is_none_or(|t| l.position(t).is_some())
 }
 
 fn reconciled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableState {
@@ -143,7 +145,50 @@ fn reconciled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableS
     if s.cell.as_ref().is_some_and(|k| !l.fit.cols.iter().any(|c| model.columns()[c.column].key == *k)) {
         s.cell = None;
     }
+    s.list.scroll = l.scroll;
+    s.scroll_x = l.scroll_x;
     s
+}
+
+fn reveal_row(l: &TableLayout, s: &mut TableState) {
+    let Some(i) = s.list.focus.as_ref().and_then(|t| l.position(t)) else { return };
+    let (top, h) = l.span(i);
+    if top < s.list.scroll {
+        s.list.scroll = top;
+    } else if top + h > s.list.scroll + l.viewport {
+        s.list.scroll = top + h - l.viewport;
+    }
+    s.list.scroll = clamp_scroll(s.list.scroll, l);
+}
+
+fn reveal_column(model: &TableModel, l: &TableLayout, s: &mut TableState) {
+    let Some(c) = s.cell.as_ref().and_then(|k| l.fit.cols.iter().find(|c| model.columns()[c.column].key == *k)) else { return };
+    if c.pinned {
+        return;
+    }
+    let view = l.panes.first().map_or(0.0, |p| p.width);
+    s.scroll_x = s.scroll_x.max(c.x + c.width - view).min(c.x - l.fit.pinned_w).clamp(0.0, l.max_scroll_x);
+}
+
+fn page(l: &TableLayout, at: usize, down: bool) -> usize {
+    let pane = l.nav[at].0;
+    let lo = l.nav.partition_point(|&(p, _)| p < pane);
+    let hi = l.nav.partition_point(|&(p, _)| p <= pane);
+    let (top, h) = l.span(at);
+    let mut i = at;
+    if down {
+        let reach = top + h + l.viewport;
+        while i + 1 < hi && l.span(i + 1).0 + l.span(i + 1).1 <= reach {
+            i += 1;
+        }
+        i.max((at + 1).min(hi - 1))
+    } else {
+        let reach = top - l.viewport;
+        while i > lo && l.span(i - 1).0 >= reach {
+            i -= 1;
+        }
+        i.min(at.saturating_sub(1).max(lo))
+    }
 }
 
 fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &TableTarget, intents: &mut Vec<Intent>) {
@@ -153,6 +198,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c);
         }
         TableTarget::Toggle(k) => toggle(model, s, k),
+        TableTarget::Group { .. } | TableTarget::Gap { .. } => {}
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
@@ -198,6 +244,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                     } else {
                         let next = cell_at(&s).map_or(0, |i| (i + 1).min(columns.len().saturating_sub(1)));
                         s.cell = columns.get(next).and_then(|&c| column_key(model, c));
+                        reveal_column(model, l, &mut s);
                     }
                     s.list.keyboard = true;
                 }
@@ -207,18 +254,30 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                 if let Some(r) = focus_row {
                     let key = model.rows.key(r).clone();
                     match cell_at(&s) {
-                        Some(i) if i > 0 => s.cell = columns.get(i - 1).and_then(|&c| column_key(model, c)),
+                        Some(i) if i > 0 => {
+                            s.cell = columns.get(i - 1).and_then(|&c| column_key(model, c));
+                            reveal_column(model, l, &mut s);
+                        }
                         Some(_) => s.cell = None,
                         None if order::is_open(&model.rows, r, &s.open) => toggle(model, &mut s, &key),
                         None => {
                             if let Some(p) = &model.rows.info(r).parent {
                                 s.list.focus = Some(TableTarget::Row(p.clone()));
+                                reveal_row(l, &mut s);
                             }
                         }
                     }
                     s.list.keyboard = true;
                 }
                 return (s, intents);
+            }
+            Nav::PageDown | Nav::PageUp => {
+                if let Some(at) = s.list.focus.as_ref().and_then(|t| l.position(t)) {
+                    s.list.focus = Some(l.target(page(l, at, *nav == Nav::PageDown)));
+                    s.list.keyboard = true;
+                    reveal_row(l, &mut s);
+                    return (s, intents);
+                }
             }
             _ => {}
         }
@@ -273,7 +332,11 @@ fn tip_row(line: &TipLine) -> TipRow {
         TipFigure::Value(v, f) => TipValue::of(&formatted(v, f)),
         TipFigure::Text(t) => TipValue::of(&text_of(t)),
     };
-    TipRow::new(line.label.to_string(), value).tone(tip_tone(line.tone))
+    let mut row = TipRow::new(line.label.to_string(), value).tone(tip_tone(line.tone));
+    row.indent = line.indent;
+    row.divider = line.divider;
+    row.strong = line.strong;
+    row
 }
 
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
@@ -288,14 +351,18 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
         return Some(Tooltip { title: label, hour: None, rows, note: look.hint.as_ref().map(ToString::to_string), anchor });
     }
-    let key = target.row()?;
-    let anchor = l.placed(key).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));
-    if let Some(gl) = l.order.lines.iter().find(|x| &x.key == key && matches!(x.kind, order::LineKind::Gap(_))) {
+    let line_anchor = |id: &order::LineId| l.placed.iter().find(|p| &p.id == id).map_or(l.body, |p| Rect::new(l.body.x0, l.rows_top + p.top - l.scroll, l.body.x1, l.rows_top + p.top - l.scroll + p.height));
+    if let TableTarget::Gap { pane, first } = target {
+        let id = order::LineId::Gap { pane: *pane, first: *first };
+        let anchor = line_anchor(&id);
+        let gl = l.order.lines.iter().find(|x| x.id == id)?;
         let order::LineKind::Gap(g) = gl.kind else { return None };
         let gap = model.spec().gaps.get(usize::from(g))?;
         let span = format_hour_span(gap.first, gap.last.min(model.hour));
         return Some(Tooltip { title: "Not recorded".to_owned(), hour: None, rows: vec![TipRow::new("Span", TipValue::Text(span))], note: Some(gap.reason.to_string()), anchor });
     }
+    let key = target.row()?;
+    let anchor = line_anchor(&order::LineId::Row(key.clone()));
     let row = model.rows.position(key)?;
     let info = model.rows.info(row);
     let name = name_of(&info.name);
