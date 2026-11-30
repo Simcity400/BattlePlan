@@ -99,9 +99,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::App(event) => app.push(event),
             Action::Press(label) => {
                 let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
-                events.extend(script::click(at));
+                events.extend(script::click(at, egui::PointerButton::Primary));
             }
-            Action::SettingsPatch(patch) => app.push(script::patched(shell.app().settings().value(), patch)?),
+            Action::HoldFiles(held) => shell.hold_files(held),
             Action::Input(more) => events.extend(more),
             Action::RetryWidget(index) => {
                 shell.retry_widget(index);

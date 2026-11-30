@@ -12,7 +12,7 @@ use app_state::files::{FilesEffect, FilesEvent};
 use app_state::input::{InputEffect, InputEvent, Shortcut, Surface};
 use app_state::library::{Entry, LibraryEffect, LibraryEvent};
 use app_state::map::{MapEffect, MapEvent, MapSurface};
-use app_state::notice::{Restored, Version};
+use app_state::notice::{About, Dismissal, NoticeEvent, Restored, Version};
 use app_state::session::{Campaign, CampaignEffect, CampaignEvent, Recording, RecordingId, Role};
 use app_state::update::{UpdateEffect, UpdateEvent};
 use app_state::{Ignored, Outcome, Token};
@@ -32,7 +32,10 @@ pub const EXPORT_NOT_BUILT: &str = "Video export isn’t built in the native app
 pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
 pub const FILES_NOT_BUILT: &str = "Theme files and stored images aren’t built in the native app yet.";
 pub const HEADER_NOT_BUILT: &str = "Choosing a header country isn’t built in the native app yet.";
-pub const JOINS_NOT_APPLIED: &str = "Saved history choices aren’t applied in the native app yet; the recording’s own joins are shown.";
+pub const DEVICE: &str = "graphics device";
+pub const DASHBOARD: &str = "dashboard";
+pub const WATCHER: &str = "recordings folder watcher";
+pub const BAKE: &str = "background bake";
 pub const PROGRESS_FRAMES: u64 = 30;
 pub const PROGRESS_SECONDS: f64 = 1.0;
 
@@ -113,7 +116,8 @@ pub enum Doc {
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<(Recording, Reader), String> },
     Listed { token: Token, result: Result<Vec<Entry>, String> },
-    Written { doc: Doc, token: Token, result: Result<(), String> },
+    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
+    Filed { token: Token, destination: PathBuf, why: String },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<Progress>, baked: bool },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<Child, String> },
@@ -181,7 +185,6 @@ pub struct Shell {
     pub(crate) readers: BTreeMap<Role, Arc<Reader>>,
     pub(crate) bakes: crate::bake::Bakes,
     folders: Folders,
-    pub(crate) notices: Vec<String>,
     pub(crate) counts: Counts,
     routing: Routing,
     central: egui::Rect,
@@ -208,6 +211,8 @@ pub struct Shell {
     pub(crate) watched: u64,
     pub(crate) lists: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
+    lane: crate::lane::Lane<Done>,
+    baking: Option<String>,
     exit: bool,
 }
 
@@ -258,6 +263,11 @@ impl Shell {
             content_ready: true,
             launch: overrides.launch.clone(),
             built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
+            paths: if cfg!(windows) { app_state::settings::PathSyntax::Windows } else { app_state::settings::PathSyntax::Unix },
+            grid: {
+                let unit = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::new(1.0).map_err(|_| "no unit scale")?);
+                app_state::layout::GridMetrics { row: unit.grid.row, gap: unit.grid.gap }
+            },
         };
         let (app, effects) = App::new(start);
         let mode = crate::style::theme_mode(app.settings().value(), true);
@@ -287,7 +297,6 @@ impl Shell {
             readers: BTreeMap::new(),
             bakes: crate::bake::Bakes::default(),
             folders,
-            notices: Vec::new(),
             counts: Counts::default(),
             routing: Routing::default(),
             central: egui::Rect::NOTHING,
@@ -314,6 +323,8 @@ impl Shell {
             watched: 0,
             lists: 0,
             wake: Arc::clone(&wake),
+            lane: crate::lane::Lane::default(),
+            baking: None,
             exit: false,
             gpu,
         };
@@ -487,7 +498,7 @@ impl Shell {
         self.last_lost = Some(why.clone());
         self.dashboard.forget();
         let stopped = self.map.lose_device();
-        self.notices.push(format!("The graphics device was lost ({why}); the window was rebuilt."));
+        self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why: crate::map::DEVICE_LOST.into() })].into());
         }
@@ -577,11 +588,9 @@ impl Shell {
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
-        let bake = self.app.campaigns().shown().and_then(|(recording, _)| self.bakes.of(&recording.id)).map(|(_, state)| state.clone());
-        let progress = self.progress.as_ref().map(|(_, _, progress)| *progress);
-        let grid_height = self.dashboard.bottom / self.pixels_per_point;
+        let grid_height = self.app.arrangement().height;
         let semantics = self.semantics();
-        let shown = crate::chrome::Shown { grid_height, semantics: &semantics, app: &self.app, notices: &self.notices, map: map.as_ref(), bake: bake.as_ref(), progress, map_refused: self.map.refused.as_deref() };
+        let shown = crate::chrome::Shown { grid_height, semantics: &semantics, app: &self.app, map: map.as_ref(), map_refused: self.map.refused.as_deref() };
         let out = self.chrome.run(&shown, events, self.size, self.pixels_per_point, dt, focused);
         self.central = out.central;
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
@@ -600,11 +609,6 @@ impl Shell {
         for act in out.acts {
             match act {
                 Act::App(event) => queue.push_back(event),
-                Act::Dismiss(at) => {
-                    if at < self.notices.len() {
-                        self.notices.remove(at);
-                    }
-                }
                 Act::RetryMap => queue.push_back(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
                 Act::PickFolder(folder) => {
                     let start = folder.get(self.app.settings().value()).cloned();
@@ -639,9 +643,6 @@ impl Shell {
         frames
     }
 
-    fn shown_recording(&self) -> Option<(RecordingId, PathBuf)> {
-        self.app.campaigns().shown().map(|(recording, _)| (recording.id.clone(), recording.path.clone()))
-    }
 
     fn map_folders(&self) -> crate::map::Folders {
         let folders = &self.app.settings().value().folders;
@@ -666,12 +667,8 @@ impl Shell {
 
     fn follow_resources(&mut self) {
         self.follow_library();
-        let shown = self.shown_recording();
-        let folders = self.map_folders();
-        if let Some((token, why)) = self.map.follow(shown.as_ref().map(|(id, path)| (id, path.as_path())), &self.gpu.map, self.gpu.format, &folders) {
-            self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
-        }
-        if shown.is_none() {
+        self.bake_fact();
+        if self.app.campaigns().shown().is_none() {
             self.dashboard.clear(&mut self.renderer);
             self.progress = None;
         }
@@ -696,14 +693,10 @@ impl Shell {
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let area = pixels(self.central, self.pixels_per_point);
         let arrangement = self.app.arrangement();
-        let placements = self.app.pages().placements().iter().map(|placement| {
-            let cell = arrangement.cells.iter().find(|(id, _)| *id == placement.id).map_or(placement.cell, |(_, cell)| *cell);
-            app_state::layout::Placement { cell, ..placement.clone() }
-        });
         let key = Key {
             page: self.app.pages().shown().clone(),
-            placements: placements.collect(),
-            columns: arrangement.columns,
+            placements: self.app.pages().placements().to_vec(),
+            arrangement,
             recording: recording.clone(),
             branch: branch.id,
             extent: branch.extent,
@@ -711,9 +704,8 @@ impl Shell {
             scale: self.pixels_per_point.to_bits(),
             revision: self.revision,
         };
-        let grid = crate::style::Metrics::of(&self.tokens, &self.styles).grid;
-        if let Err(why) = self.dashboard.show(key, area, grid, &mut self.renderer) {
-            self.notices.push(why);
+        if let Err(why) = self.dashboard.show(key, area, self.pixels_per_point, &mut self.renderer) {
+            self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
             return;
         }
         let clock = crate::dashboard::clock(sample, frame_rate(self.app.settings().value()));
@@ -746,7 +738,7 @@ impl Shell {
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
         if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, &mut self.renderer) {
-            self.notices.push(why);
+            self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
     }
 
@@ -771,7 +763,6 @@ impl Shell {
         }
         self.chrome.render(&mut encoder, &view);
         queue.submit(buffers.into_iter().chain([encoder.finish()]));
-        self.map.retired();
     }
 
     fn route(&mut self, event: egui::Event) {
@@ -895,6 +886,33 @@ impl Shell {
         self.dashboard.retry(index)
     }
 
+    fn bake_fact(&mut self) {
+        let shown = self.app.campaigns().shown().map(|(recording, _)| recording.id.clone());
+        let state = shown.as_ref().and_then(|id| self.bakes.of(id)).map(|(_, state)| state.clone());
+        let progress = self.progress.as_ref().map(|(_, _, progress)| *progress);
+        let text = match (state, progress) {
+            (Some(crate::bake::State::Refused { why }), _) => Some(why),
+            (Some(crate::bake::State::Running { .. } | crate::bake::State::Starting), Some(progress)) => Some(format!("{}: {:.0}% hourly, {:.0}% daily", crate::chrome::PREPARING, progress.hourly() * 100.0, progress.daily() * 100.0)),
+            (Some(crate::bake::State::Running { .. } | crate::bake::State::Starting), None) => Some(crate::chrome::PREPARING.to_owned()),
+            (Some(crate::bake::State::Ended { code: Some(code), .. }), _) if code != 0 => Some(format!("The background bake stopped with status {code}; the widgets show what was prepared.")),
+            _ => None,
+        };
+        if text == self.baking {
+            return;
+        }
+        self.baking = text.clone();
+        let about = About::Fact(BAKE.into());
+        let event = match text {
+            Some(text) => NoticeEvent::Post { about, text, dismissal: Dismissal::BySender },
+            None => NoticeEvent::End(about),
+        };
+        self.drain([AppEvent::Notice(event)].into());
+    }
+
+    fn post(&mut self, about: About, text: String, dismissal: Dismissal) {
+        self.drain([AppEvent::Notice(NoticeEvent::Post { about, text, dismissal })].into());
+    }
+
     fn drain(&mut self, mut queue: VecDeque<AppEvent>) {
         while let Some(event) = queue.pop_front() {
             self.step(event, &mut queue);
@@ -909,31 +927,53 @@ impl Shell {
                 }
                 None
             }
-            Outcome::Refused(refusal) => {
-                self.notices.push(refusal.0);
-                None
-            }
+            Outcome::Refused(_) => None,
             Outcome::Ignored(ignored) => Some(ignored),
         }
     }
 
     fn write<T: Document + Send + 'static>(&mut self, doc: Doc, token: Token, document: Stored<T>) {
-        let path = match doc {
-            Doc::Settings => self.folders.documents.settings.clone(),
-            Doc::Layouts => self.folders.documents.layouts.clone(),
-            Doc::Notes => self.folders.documents.notes.clone(),
+        let (path, request) = match doc {
+            Doc::Settings => (self.folders.documents.settings.clone(), app_state::snapshot::Request::Settings),
+            Doc::Layouts => (self.folders.documents.layouts.clone(), app_state::snapshot::Request::Layouts),
+            Doc::Notes => (self.folders.documents.notes.clone(), app_state::snapshot::Request::Notes),
         };
-        self.pool.run(move || Done::Written { doc, token, result: io::write(&path, &document) });
+        let destination = path.clone();
+        let label = format!("{} {token:?}", T::NAME);
+        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&path, &document) }) });
+        self.pump();
+    }
+
+    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str) {
+        let label = format!("{what} {} {token:?}", destination.display());
+        let done = destination.clone();
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { token, destination: done, why: FILES_NOT_BUILT.into() }) });
+        self.pump();
+    }
+
+    fn pump(&mut self) {
+        let awaiting = self.app.snapshot().awaiting;
+        for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
+            self.pool.run(job.run);
+        }
+    }
+
+    pub fn hold_files(&mut self, held: bool) {
+        self.lane.hold(held);
+        if !held {
+            self.pump();
+        }
+    }
+
+    pub fn lane(&self) -> crate::lane::View {
+        self.lane.view()
     }
 
     fn execute(&mut self, effect: AppEffect, queue: &mut VecDeque<AppEvent>) {
         match effect {
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins }) => {
-                if !joins.is_empty() {
-                    self.notices.push(JOINS_NOT_APPLIED.into());
-                }
                 let cache = self.folders.data.clone();
-                self.pool.run(move || Done::Opened { role, token, result: io::open(&path, &cache) });
+                self.pool.run(move || Done::Opened { role, token, result: io::open(&path, &cache, &joins) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {
@@ -949,23 +989,22 @@ impl Shell {
             AppEffect::Campaign(_, CampaignEffect::Repoint { .. }) => {}
             AppEffect::Header(role, HeaderEffect::Resolve { .. }) => {
                 let _ = role;
-                self.notices.push(HEADER_NOT_BUILT.into());
+                self.post(About::NotBuilt("header country".into()), HEADER_NOT_BUILT.into(), Dismissal::ByUser);
             }
-            AppEffect::Map(surface, MapEffect::Create { token, camera }) => {
-                let shown = self.shown_recording();
+            AppEffect::Map(surface, MapEffect::Create { token, camera, showing }) => {
                 let folders = self.map_folders();
-                let made = self.map.create(surface, token, camera, shown.as_ref().map(|(id, path)| (id, path.as_path())), &self.gpu.map, self.gpu.format, &folders);
+                let made = self.map.create(surface, token, camera, (&showing.recording, &showing.path), &self.gpu.map, self.gpu.format, &folders);
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
                 }));
             }
             AppEffect::Map(_, MapEffect::Configure { token, camera }) => self.map.configure(token, camera),
-            AppEffect::Map(_, MapEffect::NextMonitor { .. }) => self.notices.push(crate::map::NOT_BUILT.into()),
+            AppEffect::Map(_, MapEffect::NextMonitor { .. }) => self.post(About::NotBuilt("pop-out map".into()), crate::map::NOT_BUILT.into(), Dismissal::ByUser),
             AppEffect::Map(_, MapEffect::Destroy { token }) => self.map.destroy(token),
-            AppEffect::Files(FilesEffect::Import { token, .. } | FilesEffect::Export { token, .. } | FilesEffect::Store { token, .. }) => {
-                queue.push_back(AppEvent::Files(FilesEvent::NotDone { token, why: FILES_NOT_BUILT.into() }));
-            }
+            AppEffect::Files(FilesEffect::Import { token, from }) => self.file_job(token, from, "import"),
+            AppEffect::Files(FilesEffect::Export { token, to, .. }) => self.file_job(token, to, "export"),
+            AppEffect::Files(FilesEffect::Store { token, from }) => self.file_job(token, from, "store"),
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, document),
@@ -1029,13 +1068,20 @@ impl Shell {
                 };
                 self.step(AppEvent::Library(event), &mut queue);
             }
-            Done::Written { doc, token, result } => {
+            Done::Filed { token, destination, why } => {
+                self.lane.done(&destination);
+                self.step(AppEvent::Files(FilesEvent::NotDone { token, why }), &mut queue);
+                self.pump();
+            }
+            Done::Written { doc, token, destination, result } => {
+                self.lane.done(&destination);
                 let event = match doc {
                     Doc::Settings => AppEvent::SettingsWrite(saved(token, result)),
                     Doc::Layouts => AppEvent::LayoutsWrite(saved(token, result)),
                     Doc::Notes => AppEvent::NotesWrite(saved(token, result)),
                 };
                 self.step(event, &mut queue);
+                self.pump();
             }
             Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
             Done::Progressed { generation, recording, branch, progress, baked } => {
@@ -1058,7 +1104,7 @@ impl Shell {
             Done::Watching { folder, result } => match result {
                 Ok(watcher) if self.watching.as_ref() == Some(&folder) => self.watcher = Some(watcher),
                 Ok(_) => {}
-                Err(why) => self.notices.push(why),
+                Err(why) => self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser),
             },
             Done::BakeStarted { recording, branch, child } => {
                 let wanted = self.readers.values().any(|reader| reader.id == recording);

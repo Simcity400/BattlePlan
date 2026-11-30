@@ -43,14 +43,21 @@ impl Reader {
     }
 }
 
-pub fn open(path: &Path, cache: &Path) -> Result<(Recording, Reader), String> {
+pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision: id.0.clone() };
-    let source = dashboard_base::Source::open(key, path.to_owned(), &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
+    let mut choices = std::collections::BTreeMap::new();
+    for (segment, parent) in joins {
+        let (Ok(segment), Ok(parent)) = (segment.parse::<u64>(), parent.parse::<u64>()) else {
+            return Err(format!("The saved history choice {segment} → {parent} names a history this recording cannot hold."));
+        };
+        choices.insert(segment, parent);
+    }
+    let source = dashboard_base::Source::open_choosing(key, path.to_owned(), &choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
     let metadata = source.metadata().map_err(|error| format!("Couldn’t read the recording’s histories: {error}"))?;
     drop(source);
     let mut branches = Vec::with_capacity(metadata.branches.len());
@@ -70,7 +77,7 @@ pub fn open(path: &Path, cache: &Path) -> Result<(Recording, Reader), String> {
             choices: join.choices.iter().map(|choice| JoinChoice { segment: choice.segment_id.clone(), extent: Extent { first: choice.first_hour, last: choice.last_hour } }).collect(),
         });
         let fork = branch.fork.as_ref().map(|fork| fork.hour);
-        branches.push(Branch { id, extent: Extent { first: branch.first_hour, last: branch.last_hour }, gaps, fork, joins: joins.collect() });
+        branches.push(Branch { id, extent: Extent { first: branch.first_hour, last: branch.last_hour }, gaps, fork, joins: joins.collect(), main: branch.main });
     }
     let mut notices = Vec::new();
     if let Some(partial) = &metadata.partial {

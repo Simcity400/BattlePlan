@@ -1,4 +1,4 @@
-use app_state::layout::{Cell, PageId, Placement, PlacementId};
+use app_state::layout::{PageId, Placement, PlacementId};
 use app_state::session::RecordingId;
 use dashboard_engine::{Clock, Delivery, FrameStats, Page, Progress, Request};
 use dataset::Instance;
@@ -11,27 +11,11 @@ use widget_core::{Body, Ctx, FrameContent, Panel};
 
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Grid {
-    pub row: f32,
-    pub gap: f32,
-}
-
-pub fn cell_rect(cell: Cell, columns: u16, area: Rect, grid: Grid) -> Rect {
-    let columns = f32::from(columns.max(1));
-    let column = (area.width() - grid.gap * (columns + 1.0)) / columns;
-    let x0 = area.x0 + grid.gap + f32::from(cell.x) * (column + grid.gap);
-    let y0 = area.y0 + grid.gap + f32::from(cell.y) * (grid.row + grid.gap);
-    let w = f32::from(cell.w) * column + f32::from(cell.w.saturating_sub(1)) * grid.gap;
-    let h = f32::from(cell.h) * grid.row + f32::from(cell.h.saturating_sub(1)) * grid.gap;
-    Rect::new(x0.round(), y0.round(), (x0 + w).round(), (y0 + h).round())
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Key {
     pub page: PageId,
     pub placements: Vec<Placement>,
-    pub columns: u16,
+    pub arrangement: app_state::layout::Arrangement,
     pub recording: RecordingId,
     pub branch: u64,
     pub extent: Extent,
@@ -125,7 +109,7 @@ impl Dashboard {
         }
     }
 
-    pub fn show(&mut self, key: Key, area: Rect, grid: Grid, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn show(&mut self, key: Key, area: Rect, pixels_per_point: f32, renderer: &mut Renderer) -> Result<(), String> {
         if self.key.as_ref() == Some(&key) {
             return Ok(());
         }
@@ -135,7 +119,9 @@ impl Dashboard {
         let mut engine = Vec::new();
         let mut widgets = Vec::new();
         for placement in &key.placements {
-            let rect = cell_rect(placement.cell, key.columns, area, grid);
+            let Some(arranged) = key.arrangement.widgets.iter().find(|arranged| arranged.id == placement.id) else { continue };
+            let r = arranged.rect;
+            let rect = Rect::new((area.x0 + r.x * pixels_per_point).round(), (area.y0 + r.y * pixels_per_point).round(), (area.x0 + (r.x + r.w) * pixels_per_point).round(), (area.y0 + (r.y + r.h) * pixels_per_point).round());
             let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &placement.options)));
             let (title, drawn) = match built {
                 Some((view, Ok(options))) => {
@@ -154,7 +140,7 @@ impl Dashboard {
             widgets.push(Widget { placement: placement.id, title, rect, drawn, id, faults: None });
         }
         self.page = Some(Page::new(engine, span).map_err(|error| error.to_string())?);
-        self.bottom = widgets.iter().map(|widget| widget.rect.y1 - area.y0).fold(0.0, f32::max) + grid.gap;
+        self.bottom = key.arrangement.height * pixels_per_point;
         self.widgets = widgets;
         self.key = Some(key);
         Ok(())

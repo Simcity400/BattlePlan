@@ -33,9 +33,9 @@ impl Driver {
                 Action::App(event) => app.push(event),
                 Action::Press(label) => {
                     let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
-                    events.extend(crate::script::click(at));
+                    events.extend(crate::script::click(at, egui::PointerButton::Primary));
                 }
-                Action::SettingsPatch(patch) => app.push(crate::script::patched(shell.app().settings().value(), patch)?),
+                Action::HoldFiles(held) => shell.hold_files(held),
                 Action::Input(more) => events.extend(more),
                 Action::RetryWidget(index) => {
                     shell.retry_widget(index);
