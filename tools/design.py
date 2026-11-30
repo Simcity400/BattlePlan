@@ -14,7 +14,8 @@ Colour values are `#rrggbb`, `rgba(r,g,b,a)`, or a reference: `=canvas`, `=accen
 (theme inputs), `=<role>` (another colour role), `=sequential.<step>` (a ramp step, from 1), each
 optionally followed by `/<alpha>`. A literal role carries a `derive` rule, or one per mode.
 Family-style numbers are logical pixels unless the key ends in Opacity, Ratio, Ratios,
-Curvature (unitless), Count (a count) or Ms (milliseconds); a `{compact, normal, comfortable}`
+Curvature (unitless), Count (a count) or Ms (milliseconds), and those words appear nowhere
+else in a key; pixel sizes and space are above 0; a `{compact, normal, comfortable}`
 object is a per-density size; a string names a token role of the kind its namespace says, or is
 a keyword that becomes a variant of an enum named for its family and key.
 """
@@ -33,6 +34,7 @@ INPUTS = ("canvas", "accent", "glow")
 DENSITIES = ("compact", "normal", "comfortable")
 ROLE_PREFIXES = ("type-", "space-", "radius-", "stroke-", "blur-", "elevation-", "motion-", "glass-", "text-", "fill-")
 UNITLESS = ("Opacity", "Ratio", "Ratios", "Curvature")
+UNIT_WORDS = (*UNITLESS, "Count", "Ms")
 HEX = re.compile(r"#([0-9a-fA-F]{6})")
 RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)")
 REF = re.compile(r"=([a-z][a-z0-9-]*)(?:\.(\d+))?(?:/([0-9.]+))?")
@@ -106,7 +108,18 @@ def srgb8(channels):
 
 
 def alpha_opt(text, where):
-    return "None" if text is None else f"Some({real(float(text), where)})"
+    if text is None:
+        return "None"
+    if not 0 <= float(text) <= 1:
+        fail(f"{where}: alpha {text} is outside 0 to 1")
+    return f"Some({real(float(text), where)})"
+
+
+def size(value, where):
+    text = real(value, where)
+    if value <= 0:
+        fail(f"{where}: {value!r} takes up no space; a size is above 0")
+    return text
 
 
 class Gen:
@@ -180,7 +193,7 @@ class Gen:
         self.palettes()
         self.gate()
         self.type_scale()
-        self.simple("SpaceRole", "Space", "space", "space-")
+        self.simple("SpaceRole", "Space", "space", "space-", size)
         self.simple("RadiusRole", "Radii", "radius", "radius-")
         self.strokes()
         self.simple("BlurRole", "Blurs", "blur", "blur-")
@@ -229,7 +242,11 @@ class Gen:
             i = inputs[mode]
             if i.get("mode") != mode:
                 fail(f"themeInputs.{mode}: mode should be {mode}")
-            channels = {k: rgb(i[k], f"themeInputs.{mode}.{k}")[0] for k in INPUTS}
+            channels = {}
+            for k in INPUTS:
+                channels[k], alpha = rgb(i[k], f"themeInputs.{mode}.{k}")
+                if alpha != 1.0:
+                    fail(f"themeInputs.{mode}.{k}: a theme input is opaque")
             self.w(f"pub(crate) const {mode.upper()}_INPUTS: ThemeInputs = ThemeInputs {{")
             self.w(f"    mode: Mode::{pascal(mode)},")
             for k in INPUTS:
@@ -384,10 +401,12 @@ class Gen:
     def gate(self):
         g = self.t["gate"]
         roles = [self.role("ColourRole", r, "gate.textRoles") for r in g["textRoles"]]
+        marks = [self.role("ColourRole", r, "gate.markRoles") for r in g["markRoles"]]
         self.w("pub(crate) struct GateLimits {")
         self.w("    pub text: f64,")
         self.w(f"    pub text_roles: [ColourRole; {len(roles)}],")
         self.w("    pub marks: f64,")
+        self.w(f"    pub mark_roles: [ColourRole; {len(marks)}],")
         self.w("    pub cvd_target: f64,")
         self.w("    pub normal_floor: f64,")
         self.w("    pub chroma_floor: f64,")
@@ -399,6 +418,7 @@ class Gen:
         self.w(f"    text: {real(g['text'], 'gate.text')},")
         self.w(f"    text_roles: [{', '.join(roles)}],")
         self.w(f"    marks: {real(g['marks'], 'gate.marks')},")
+        self.w(f"    mark_roles: [{', '.join(marks)}],")
         self.w(f"    cvd_target: {real(g['cvdTarget'], 'gate.cvdTarget')},")
         self.w(f"    normal_floor: {real(g['normalFloor'], 'gate.normalFloor')},")
         self.w(f"    chroma_floor: {real(g['chromaFloor'], 'gate.chromaFloor')},")
@@ -412,7 +432,7 @@ class Gen:
         names = [strip_prefix(r, "type-", "type") for r in roles]
         self.role_enum("TypeRole", roles, names)
         floor = self.t["typeMinSize"]
-        self.w(f"pub(crate) const TYPE_MIN_SIZE: f32 = {real(floor, 'typeMinSize')};")
+        self.w(f"pub(crate) const TYPE_MIN_SIZE: f32 = {size(floor, 'typeMinSize')};")
         self.w()
         fields = self.table_struct("TypeScale", "TypeRole", roles, names, "TypeStyle")
         self.w()
@@ -425,13 +445,13 @@ class Gen:
             tracking = e["tracking"]
             em = 0.0 if tracking == "0" else float(strip_suffix(tracking, "em", where))
             tabular = "true" if e["tabular"] is True else "false"
-            self.w(f"            {n}: TypeStyle::new({real(e['size'], where)}, {real(e['line'], where)}, {whole(e['weight'], where)}, {real(em, where)}, {tabular}, scale),")
+            self.w(f"            {n}: TypeStyle::new({size(e['size'], where)}, {size(e['line'], where)}, {whole(e['weight'], where)}, {real(em, where)}, {tabular}, scale),")
         self.w("        }")
         self.w("    }")
         self.w("}")
         self.w()
 
-    def simple(self, enum, struct, key, prefix):
+    def simple(self, enum, struct, key, prefix, number=real):
         entries = self.t[key]
         roles = [e["role"] for e in entries]
         names = [strip_prefix(r, prefix, key) for r in roles]
@@ -441,7 +461,7 @@ class Gen:
         self.w("    pub(crate) fn at(scale: Scale) -> Self {")
         self.w("        Self {")
         for e, n in zip(entries, fields):
-            self.w(f"            {n}: scale.px({real(e['value'], key + '.' + e['role'])}),")
+            self.w(f"            {n}: scale.px({number(e['value'], key + '.' + e['role'])}),")
         self.w("        }")
         self.w("    }")
         self.w("}")
@@ -630,6 +650,9 @@ class Gen:
     def kind(self, key, value, where):
         if isinstance(value, bool):
             fail(f"{where}: booleans are not style values")
+        words = re.findall(r"[A-Z][a-z0-9]*", key)
+        if misplaced := [w for w in words[:-1] if w in UNIT_WORDS]:
+            fail(f"{where}: the unit word {misplaced[0]} must end the key")
         if isinstance(value, (int, float)):
             if key.endswith("Ms"):
                 return "ms"
@@ -671,11 +694,13 @@ class Gen:
         if kind == "unitless":
             return real(value, where)
         if kind == "px":
-            return real(value, where)
-        if kind in ("list-unitless", "list-px"):
+            return size(value, where)
+        if kind == "list-unitless":
             return "[" + ", ".join(real(v, where) for v in value) + "]"
+        if kind == "list-px":
+            return "[" + ", ".join(size(v, where) for v in value) + "]"
         if kind == "density":
-            return "ByDensity { " + ", ".join(f"{d}: {real(value[d], where)}" for d in DENSITIES) + " }"
+            return "ByDensity { " + ", ".join(f"{d}: {size(value[d], f'{where}.{d}')}" for d in DENSITIES) + " }"
         if kind == "RampKind":
             return f"RampKind::{pascal(value)}"
         if kind == "keyword":

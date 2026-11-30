@@ -114,7 +114,7 @@ fn a_need_draws_a_target_tick_and_the_shortfall_in_the_negative_ink() {
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 560.0, 140.0));
     let p = &d.layout.visible[0];
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Tick { .. })), "the need is a tick");
-    let neg = kit.cx().ink(ColourRole::Negative);
+    let neg = kit.cx().ink(ColourRole::TextNegative);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Text { text, ink, .. } if glyph_string(text) == "\u{2212}11" && *ink == neg)));
 }
 

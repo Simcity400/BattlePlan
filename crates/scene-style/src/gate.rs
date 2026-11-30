@@ -6,37 +6,55 @@ use crate::glass::Blend;
 use crate::palette::{Palette, Vision};
 use crate::theme::{Mode, ThemeError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct PanelSurfaces {
     pub calm: Rgb,
     pub lit: Rgb,
-    pub calm_saturated: Rgb,
     pub lit_saturated: Rgb,
     pub flat: Rgb,
+    every: Vec<Rgb>,
+    unsaturated: Vec<Rgb>,
+}
+
+fn layer(c: Colour, bottom: Rgb) -> Rgb {
+    compose(c.srgb.encoded(), f64::from(c.alpha), bottom)
+}
+
+pub(crate) fn calm(get: impl Fn(ColourRole) -> Colour) -> Rgb {
+    layer(get(GLASS_PANEL.spec().tint), get(BACKDROP_CANVAS).srgb.encoded())
 }
 
 impl PanelSurfaces {
     pub fn of(get: impl Fn(ColourRole) -> Colour) -> Self {
         let spec = GLASS_PANEL.spec();
-        let layer = |c: Colour, bottom: Rgb| compose(c.srgb.encoded(), f64::from(c.alpha), bottom);
         let canvas = get(BACKDROP_CANVAS).srgb.encoded();
-        let lit = BACKDROP_LIGHTS.iter().fold(canvas, |acc, &role| layer(get(role), acc));
-        let tint = get(spec.tint);
+        let lights = BACKDROP_LIGHTS.map(&get);
+        let (tint, flat_tint) = (get(spec.tint), get(spec.flat_tint));
+        let mut every = Vec::with_capacity(3 << lights.len());
+        let mut unsaturated = Vec::with_capacity(2 << lights.len());
+        for lit in 0..1usize << lights.len() {
+            let backdrop = lights.iter().enumerate().filter(|(i, _)| lit >> i & 1 == 1).fold(canvas, |acc, (_, &c)| layer(c, acc));
+            let (plain, flat) = (layer(tint, backdrop), layer(flat_tint, backdrop));
+            every.extend([plain, layer(tint, saturated(backdrop)), flat]);
+            unsaturated.extend([plain, flat]);
+        }
+        let lit = lights.iter().fold(canvas, |acc, &c| layer(c, acc));
         Self {
             calm: layer(tint, canvas),
             lit: layer(tint, lit),
-            calm_saturated: layer(tint, saturated(canvas)),
             lit_saturated: layer(tint, saturated(lit)),
-            flat: layer(get(spec.flat_tint), canvas),
+            flat: layer(flat_tint, canvas),
+            every,
+            unsaturated,
         }
     }
 
-    pub fn all(&self) -> [Rgb; 5] {
-        [self.calm, self.lit, self.calm_saturated, self.lit_saturated, self.flat]
+    pub fn all(&self) -> &[Rgb] {
+        &self.every
     }
 
-    fn unsaturated(&self) -> [Rgb; 3] {
-        [self.calm, self.lit, self.flat]
+    fn unsaturated(&self) -> &[Rgb] {
+        &self.unsaturated
     }
 }
 
@@ -55,8 +73,12 @@ fn saturated(rgb: Rgb) -> Rgb {
     }
 }
 
-fn worst(ink: Srgb8, surfaces: &[Rgb]) -> f32 {
-    surfaces.iter().map(|s| ratio_encoded(ink.encoded(), *s)).fold(f64::MAX, f64::min) as f32
+pub(crate) fn ink_worst(ink: Srgb8, alpha: f32, surfaces: &[Rgb]) -> f64 {
+    surfaces.iter().map(|s| ratio_encoded(compose(ink.encoded(), f64::from(alpha), *s), *s)).fold(f64::MAX, f64::min)
+}
+
+fn worst(ink: Colour, surfaces: &[Rgb]) -> f32 {
+    ink_worst(ink.srgb, ink.alpha, surfaces) as f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -106,11 +128,11 @@ pub(crate) fn check(colours: &ColourRoles, series: &Palette, mode: Mode) -> Resu
     let plain = surfaces.unsaturated();
     let mut text = Vec::with_capacity(GATE.text_roles.len());
     for role in GATE.text_roles {
-        let ink = colours.get(role).srgb;
+        let ink = colours.get(role);
         let measured = InkContrast {
             role,
-            worst: worst(ink, &all),
-            worst_unsaturated: worst(ink, &plain),
+            worst: worst(ink, all),
+            worst_unsaturated: worst(ink, plain),
             calm: worst(ink, &[surfaces.calm]),
         };
         if f64::from(measured.worst) < GATE.text {
@@ -120,7 +142,7 @@ pub(crate) fn check(colours: &ColourRoles, series: &Palette, mode: Mode) -> Resu
     }
     let mut marks = MarkContrast { worst: f32::MAX, worst_unsaturated: f32::MAX, calm: f32::MAX, worst_slot: 0 };
     for (slot, c) in series.colours().iter().enumerate() {
-        let w = worst(c.srgb, &all);
+        let w = worst(*c, all);
         if f64::from(w) < GATE.marks {
             return Err(ThemeError::MarkBelowGate { slot, ratio: w, min: GATE.marks as f32 });
         }
@@ -128,8 +150,14 @@ pub(crate) fn check(colours: &ColourRoles, series: &Palette, mode: Mode) -> Resu
             marks.worst = w;
             marks.worst_slot = slot;
         }
-        marks.worst_unsaturated = marks.worst_unsaturated.min(worst(c.srgb, &plain));
-        marks.calm = marks.calm.min(worst(c.srgb, &[surfaces.calm]));
+        marks.worst_unsaturated = marks.worst_unsaturated.min(worst(*c, plain));
+        marks.calm = marks.calm.min(worst(*c, &[surfaces.calm]));
+    }
+    for role in GATE.mark_roles {
+        let w = worst(colours.get(role), all);
+        if f64::from(w) < GATE.marks {
+            return Err(ThemeError::MarkRoleBelowGate { role, ratio: w, min: GATE.marks as f32 });
+        }
     }
     let palette = check_palette(series, mode)?;
     let round = |rgb: Rgb| quantise(rgb.map(decode));
