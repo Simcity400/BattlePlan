@@ -128,6 +128,7 @@ impl AppEvent {
 }
 
 pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
+pub const WAIT_FOR_IMPORT: &str = "A theme is being imported. Wait for it to open, or cancel it, before editing another.";
 pub const FINISH_THEME: &str = "Finish the theme you are editing first.";
 pub const OPEN_TO_CHOOSE_A_PLAY: &str = "Open that recording first: a play is chosen from the ones it lists.";
 pub const NOTHING_TO_POP_OUT: &str = "Open a campaign to pop out its map.";
@@ -568,6 +569,7 @@ impl App {
                 }
                 self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
             }
+            AppEvent::Theme(ThemeEvent::Begin { .. }) if matches!(self.files.state(), crate::files::Files::Busy { job: Job::ImportTheme { .. }, .. }) => Outcome::refuse(WAIT_FOR_IMPORT),
             AppEvent::Theme(event) => {
                 let mut trial = self.theme.clone();
                 let effects = match trial.step(event).split() {

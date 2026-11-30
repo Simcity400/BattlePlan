@@ -705,3 +705,15 @@ fn scripted_edits_obey_the_same_checks() {
     next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), dark: Default::default(), light: Default::default() });
     assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::settings::built_in("battleplan")), "a settings document is checked like the theme editor's save");
 }
+
+#[test]
+fn an_import_cannot_succeed_without_delivering_its_theme() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })), Outcome::refuse(crate::app::WAIT_FOR_IMPORT), "the editor waits for the import it would hide");
+    assert!(app.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
+    assert!(matches!(app.theme(), crate::settings::ThemeEditor::Editing { draft, .. } if draft.id == "b"), "the imported theme is delivered: {:?}", app.theme());
+}
