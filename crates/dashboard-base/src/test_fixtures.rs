@@ -102,6 +102,16 @@ fn write_with_facts_tables(
     input: Vec<Record>,
     tables: engine_executable::executable_tables::Tables,
 ) {
+    write_segments_with_facts(path, options, identity, &[input], tables);
+}
+
+fn write_segments_with_facts(
+    path: &std::path::Path,
+    options: &crate::products::ContentOptions,
+    identity: &replay_data::identity::Identity,
+    segments: &[Vec<Record>],
+    tables: engine_executable::executable_tables::Tables,
+) {
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
         game_dir: options.options.game_dir.clone(),
         user_dir: options.options.user_dir.clone(),
@@ -121,7 +131,7 @@ fn write_with_facts_tables(
         content_reader_key_names::equipment_facts::gather,
     )
     .unwrap();
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[input]).unwrap();
+    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), segments).unwrap();
     std::fs::write(path, replay.bytes()).unwrap();
     replay::campaign::writer::revise(
         path,
@@ -163,8 +173,97 @@ pub fn recording_with_facts(
     root: &std::path::Path,
     files: &[(&str, &str)],
 ) -> (std::path::PathBuf, crate::products::ContentOptions) {
-    let (options, identity) = game_folder(root, files);
-    let mut input = records(1, vec![source(1, 100, Some(1))]);
+    recording_with_facts_frames(root, files, vec![source(1, 100, Some(1))], false)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NamedCountry {
+    pub slot: u32,
+    pub id: u32,
+    pub tag: &'static str,
+    pub name_tag: &'static str,
+    pub colour: [f32; 3],
+    pub group: &'static str,
+    pub military: i64,
+}
+
+pub fn named_frame(hour: i32, countries: &[NamedCountry]) -> DecodedFrame {
+    use replay_data::rows::{
+        AutonomyRow, CountryAppearanceRow, CountryFactoriesRow, PoliticalPartyRow, PoliticsRow, Recorded,
+        ReservedCountryNamingRow, TableId,
+    };
+    use replay_frame::frame::TableView;
+    let mut frame = source(1, hour, None);
+    let mut put = |table: TableId, rows: replay_data::rows::TableRows| frame.tables[table.index()] = TableView::Complete(rows).into();
+    put(
+        TableId::Countries,
+        replay_data::rows::TableRows::Countries(
+            countries
+                .iter()
+                .map(|country| replay_data::rows::CountryRow {
+                    border_land_doctrine_level: Recorded::Value(None),
+                    id: country.id,
+                    canonical_slot: country.slot,
+                    tag: country.tag.as_bytes().to_vec(),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+    );
+    put(
+        TableId::CountryLinks,
+        replay_data::rows::TableRows::CountryLinks(countries.iter().map(|country| replay_data::rows::CountryLinkRow { id: country.id, canonical_slot: country.slot }).collect()),
+    );
+    put(
+        TableId::CountryAppearance,
+        replay_data::rows::TableRows::CountryAppearance(
+            countries
+                .iter()
+                .map(|country| CountryAppearanceRow {
+                    country: country.id,
+                    red: country.colour[0].to_bits(),
+                    green: country.colour[1].to_bits(),
+                    blue: country.colour[2].to_bits(),
+                    name_tag: country.name_tag.as_bytes().to_vec(),
+                    original_tag: Recorded::Value(None),
+                    original_tag_reference: Recorded::Value(Some(0)),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+    );
+    put(
+        TableId::Politics,
+        replay_data::rows::TableRows::Politics(countries.iter().map(|country| PoliticsRow { country: country.id, ruling_party: Some(1), ..Default::default() }).collect()),
+    );
+    put(
+        TableId::PoliticalParties,
+        replay_data::rows::TableRows::PoliticalParties(
+            countries.iter().map(|country| PoliticalPartyRow { country: country.id, id: 1, is_ruling: 1, token: country.group.as_bytes().to_vec(), ..Default::default() }).collect(),
+        ),
+    );
+    put(TableId::Autonomy, replay_data::rows::TableRows::Autonomy(Vec::<AutonomyRow>::new()));
+    put(TableId::ReservedCountryNaming, replay_data::rows::TableRows::ReservedCountryNaming(vec![ReservedCountryNamingRow::default()]));
+    put(
+        TableId::CountryFactories,
+        replay_data::rows::TableRows::CountryFactories(
+            countries.iter().map(|country| CountryFactoriesRow { country: country.id, military_total_raw: country.military * 100_000, ..Default::default() }).collect(),
+        ),
+    );
+    frame
+}
+
+pub fn recording_with_facts_frames(
+    root: &std::path::Path,
+    files: &[(&str, &str)],
+    frames: Vec<DecodedFrame>,
+    verified: bool,
+) -> (std::path::PathBuf, crate::products::ContentOptions) {
+    let (options, mut identity) = game_folder(root, files);
+    if verified {
+        identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
+    }
+    let mut input = records(1, frames);
     let Record::SessionStart(session) = &mut input[0] else {
         unreachable!("a recording starts with its session")
     };
@@ -172,6 +271,32 @@ pub fn recording_with_facts(
     let path = root.join("campaign.battleplan");
     write_with_facts(&path, &options, &identity, input);
     (path, options)
+}
+
+pub fn recording_with_facts_sessions(
+    root: &std::path::Path,
+    files: &[(&str, &str)],
+    sessions: Vec<(u64, Vec<DecodedFrame>)>,
+) -> std::path::PathBuf {
+    let (options, mut identity) = game_folder(root, files);
+    identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
+    let segments: Vec<Vec<Record>> = sessions
+        .into_iter()
+        .map(|(id, frames)| {
+            let frames = frames.into_iter().map(|frame| DecodedFrame { branch: id, ..frame }).collect();
+            let mut input = records(id, frames);
+            let Record::SessionStart(session) = &mut input[0] else {
+                unreachable!("a recording starts with its session")
+            };
+            session.identity = identity.clone();
+            session.process_id = u32::try_from(id).unwrap();
+            session.process_start_time = id;
+            input
+        })
+        .collect();
+    let path = root.join("campaign.battleplan");
+    write_segments_with_facts(&path, &options, &identity, &segments, recorded_tables());
+    path
 }
 
 pub fn with_facts(
