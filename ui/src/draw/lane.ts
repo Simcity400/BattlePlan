@@ -1,5 +1,5 @@
 import { positionAt, type MotionClock, type MotionDiagnostics, type MotionSampleDiagnostic, type MotionSkip } from '../families/motion.ts';
-import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type PanelRecord, type Picture, type Window } from '../dashboard/follow/facts.ts';
+import { Facts, changeWindow, followsChannel, joinComponents, samePicture, type Channel, type HeldReading, type PanelRecord, type Picture, type ReadingEvidence, type Window } from '../dashboard/follow/facts.ts';
 import { MAX_EARLY, SAME, type Ack, type Bitmap, type Entry, type FailureOrigin, type FrameRequest, type Refusal } from '../dashboard/follow/page.ts';
 import { parseAnswer, parseDatedPanelRecord, parseFollowedFrame, type FollowedAnswer } from '../dashboard/follow/message.ts';
 import { patchAnswer } from '../dashboard/follow/tables.ts';
@@ -139,7 +139,7 @@ export interface AnswerValue { kind: 'answer'; body?: Uint8Array; answer: Follow
 export interface SeedValue { kind: 'seed'; values: readonly (number | string)[] }
 export type Value = PanelValue | AnswerValue | SeedValue;
 
-export interface Sub { id: number; channel: Channel; product?: string; route: number | null }
+export interface Sub { id: number; channel: Channel; product?: string; route: number | null; held?: readonly HeldReading[] }
 
 export interface Surface { width: number; height: number; dpr: number }
 export interface Dated { h: number; c: number }
@@ -387,6 +387,14 @@ const stopOf = (picture: Picture<Value>): string | null => {
   return value.kind === 'panel' ? value.stopped ?? null : null;
 };
 
+export function readingEvidence(value: Value, product: string | undefined): ReadingEvidence | undefined {
+  if (value.kind === 'answer') return value.body && { bytes: value.body };
+  if (value.kind !== 'panel' || value.refused !== null || value.stopped !== undefined) return undefined;
+  if (product !== 'series-rank') return value.bytes ? { bytes: value.bytes } : undefined;
+  const span = value.data as { readonly from?: unknown; readonly until?: unknown } | null | undefined;
+  return typeof span?.from === 'number' && typeof span.until === 'number' && span.from <= span.until ? { from: span.from, until: span.until } : undefined;
+}
+
 const isRecordedReading = (picture: Picture<Value>) => stopOf(picture) === null && refusalOf(picture) === null;
 const isPlaybackReading = (picture: Picture<Value>) => !picture.carried && isRecordedReading(picture);
 
@@ -532,7 +540,7 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
     if (frame.measure) this.host.scrubbed?.(frame, samples);
   }
-  readonly facts = new Facts<Value>();
+  readonly facts = new Facts<Value>((value, id) => readingEvidence(value, this.subs.get(id)?.product));
   readonly stats = { frames: 0, entries: 0, motion: 0, crops: 0, refused: {} as Record<string, number>, visited: 0, pruned: 0, restoreFailures: 0 };
   private readonly subs = new Map<number, Sub>();
   private readonly widgets = new Map<number, Widget>();
@@ -817,8 +825,8 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     }
   }
 
-  follow(sub: number, channel: Channel, product?: string) {
-    this.subs.set(sub, { id: sub, channel, product, route: null });
+  follow(sub: number, channel: Channel, product?: string, held?: readonly HeldReading[]) {
+    this.subs.set(sub, { id: sub, channel, product, route: null, ...held?.length && channel !== 'pinned' ? { held } : {} });
     if (channel === 'pinned') this.facts.follow(sub, -1, 'pinned');
   }
 
@@ -848,11 +856,13 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     if (!held || held.route !== null) return;
     const prevRoute = this.routes.get(native);
     held.route = route;
+    const handed = held.held;
+    delete held.held;
     this.routes.set(native, route);
     this.natives.set(route, native);
     this.offsets.set(route, offset);
     if (prevRoute !== undefined && prevRoute !== route && !this.routeHasSubs(prevRoute)) this.retireRoute(prevRoute);
-    this.facts.follow(sub, route, held.channel);
+    this.facts.follow(sub, route, held.channel, handed);
     this.facts.stamp(route, seek);
     const currentSeek = this.facts.generation(route).seek;
     const newestUnbound = this.newestUnboundSeek.get(native);
@@ -1504,6 +1514,15 @@ export class Lane<B extends { readonly width: number; close(): void }> {
     const sameTarget = key !== null && hover.key !== null && sameHit?.(hover.key, key) === true;
     hover.key = key;
     this.host.playbackHover?.(widget.id, sameTarget);
+  }
+
+  handover(): { sub: number; readings: HeldReading[] }[] {
+    const out: { sub: number; readings: HeldReading[] }[] = [];
+    for (const sub of this.subs.values()) {
+      const readings = sub.route === null ? [...sub.held ?? []] : this.facts.held(sub.id);
+      if (readings.length) out.push({ sub: sub.id, readings });
+    }
+    return out;
   }
 
   exact(sub: number, hour: number, data: unknown, refused: string | null) {

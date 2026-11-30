@@ -6,9 +6,10 @@ import { datedPanel, datedRecord, message } from './messages.fixture.ts';
 import { cellValue, parseAnswer } from './message.ts';
 import type { PageSurface } from './page.ts';
 import type { LaneView } from '../../draw/lane';
-import type { FromLane } from '../../draw/laneMessages';
+import type { FromLane, ToLane } from '../../draw/laneMessages';
+import type { HeldReading } from './facts.ts';
 import { classifyFailure, ShownError } from '../queryError.ts';
-import { pipelineFor, prepareLanes, restartPipeline, type LaneWorker } from './pipeline.ts';
+import { pipelineFor, prepareLanes, restartPipeline, type LaneWorker, type Pipeline } from './pipeline.ts';
 import { PlaybackController } from '../playback.ts';
 import { FrameEngine } from '../../engine/frame.ts';
 import type { MotionClock } from '../../families/motion.ts';
@@ -256,6 +257,125 @@ test('a restarted pipeline tells its new lanes the preserved playback start, and
   clock.setPlaying(true);
   assert.equal(clocks.at(-1)!.clock.startPosition, 300, 'a seek after the retry starts a new slide');
   next.close();
+});
+
+interface HandingLane extends LaneWorker {
+  readonly posted: ToLane[];
+  terminated: boolean;
+  answer(readings: readonly { sub: number; readings: readonly HeldReading[] }[]): void;
+  bound(sub: number): void;
+}
+
+function retryRig(t: { mock: { timers: { enable(options: { apis: 'setTimeout'[] }): void } }; after(run: () => void): void }, opens: (() => Promise<string>)[] = []) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const clock = new PlaybackController(new FrameEngine({ request() {} }));
+  clock.setBounds({ firstHour: 0, lastHour: 1000 });
+  t.after(() => clock.stop());
+  const made: HandingLane[] = [];
+  const asked: string[] = [];
+  const lane = (): HandingLane => {
+    const held: HandingLane = {
+      posted: [], terminated: false, onmessage: null,
+      postMessage(message) { if (message.type === 'init') message.port.close(); else held.posted.push(message); },
+      terminate() { held.terminated = true; },
+      answer(readings) { held.onmessage?.({ data: { type: 'handover', lane: 0, readings } } as MessageEvent<FromLane>); },
+      bound(sub) {
+        const follow = held.posted.find(message => message.type === 'follow' && message.sub === sub) as Extract<ToLane, { type: 'follow' }>;
+        held.onmessage?.({ data: { type: 'route-bound', sub, route: follow.route!.id, seek: follow.route!.seek } } as MessageEvent<FromLane>);
+      },
+    };
+    made.push(held);
+    return held;
+  };
+  let hosts = 0;
+  const host = () => {
+    const open = opens[hosts++] ?? (() => new Promise<string>(() => {}));
+    return { lanes: [lane(), lane()], open, channel: () => new MessageChannel(), frameRate: () => 60, rate: () => 1 };
+  };
+  const client = {
+    available: true, openFollow: () => new Promise(() => {}),
+    product: (request: { product: string; params: { route?: number } }) => {
+      asked.push(request.product);
+      return Promise.resolve({ data: request.product === 'follow' ? { available: true, route: request.params.route } : { available: true } });
+    },
+  } as never;
+  const source = { id: 's', revision: 'r', path: 'p', metadata: {} } as never;
+  const follow = (pipeline: Pipeline, key: string, lane: number) =>
+    pipeline.subscribe(pipeline.acquire(key, { offset: 0, pin: null, preferredLane: lane }), {}, source, '1', 0, { product: 'series-state' }, 'panel')!;
+  const follows = (from: number) => made.slice(from).flatMap((held, at) => held.posted.flatMap(message =>
+    message.type === 'follow' ? [[from + at, message.sub, (message.held ?? []).map(reading => reading.h)]] : []));
+  const proof = (h: number): HeldReading => ({ seek: clock.getSnapshot().seekSequence, h, c: 123, refused: null, evidence: { bytes: new Uint8Array([h]) } });
+  const settle = async () => { for (let turn = 0; turn < 24; turn++) await Promise.resolve(); };
+  return { clock, made, asked, first: pipelineFor(clock, client, host as never), follow, follows, proof, settle };
+}
+
+test('#1771: a retried pipeline puts each widget’s handed proof in that widget’s own follow message, whenever it subscribes and wherever it is placed', async t => {
+  const { made, asked, first, follow, follows, proof, settle } = retryRig(t, [() => new Promise(() => {}), () => Promise.resolve('session')]);
+  const a = follow(first, 'a|0', 0), b = follow(first, 'b|0', 1);
+  await settle();
+  const next = restartPipeline(first)!;
+  made[0]!.answer([{ sub: a, readings: [proof(100)] }]);
+  await settle();
+  assert.deepEqual([made[0]!.terminated, made[1]!.terminated], [true, false], 'each old lane is retired as soon as it hands over');
+  const a2 = follow(next, 'a|0', 1);
+  await settle();
+  assert.deepEqual(follows(2), [], 'a subscription registers in its lane only after every old lane has handed over');
+  made[1]!.answer([{ sub: b, readings: [proof(90)] }]);
+  await settle();
+  const b2 = follow(next, 'b|0', 0);
+  await settle();
+  assert.deepEqual([a2, b2], [b, a], 'the swapped placements reuse each other’s subscription numbers');
+  assert.deepEqual(follows(2), [[2, b2, [90]], [3, a2, [100]]],
+    'each widget’s proof is carried by its own follow message, matched by widget, including one that subscribes after the handover');
+  assert.ok(!asked.includes('follow'), 'the stream is not asked for a subscription the lane has not acknowledged with its proof installed');
+  made[3]!.bound(a2);
+  await settle();
+  assert.deepEqual(asked.filter(product => product === 'follow').length, 1, 'the stream is asked only after the lane acknowledges');
+  next.close();
+});
+
+test('#1771: unclaimed proof survives a retry during a pending handover and a stream that fails to open, and is dropped once followed, after a seek, or from a lane that never answers', async t => {
+  const { clock, made, first, follow, follows, proof, settle } = retryRig(t, [
+    () => new Promise(() => {}), () => new Promise(() => {}), () => Promise.reject(new Error('IPC pipe disconnected')), () => Promise.resolve('session'),
+  ]);
+  const a = follow(first, 'a|0', 0);
+  await settle();
+  const second = restartPipeline(first)!;
+  const third = restartPipeline(second)!;
+  made[2]!.answer([]); made[3]!.answer([]);
+  made[0]!.answer([{ sub: a, readings: [proof(100)] }]); made[1]!.answer([]);
+  await settle();
+  const a3 = follow(third, 'a|0', 0);
+  await settle();
+  assert.deepEqual(follows(4), [[4, a3, [100]]], 'a retry while the handover is pending forwards it');
+  assert.equal(third.status(a3).status, 'failed');
+  const fourth = restartPipeline(third)!;
+  made[4]!.answer([]); made[5]!.answer([]);
+  await settle();
+  const a4 = follow(fourth, 'a|0', 0);
+  await settle();
+  assert.deepEqual(follows(6), [[6, a4, [100]]], 'a stream that failed to open forwards the proof it was given');
+  made[6]!.bound(a4);
+  await settle();
+  assert.equal(fourth.status(a4).status, 'followed');
+  const fifth = restartPipeline(fourth)!;
+  made[6]!.answer([]); made[7]!.answer([]);
+  await settle();
+  const a5 = follow(fifth, 'a|0', 0);
+  await settle();
+  assert.deepEqual(follows(8), [[8, a5, []]], 'once followed the pipeline holds no proof; the lane holds it');
+  const sixth = restartPipeline(fifth)!;
+  made[8]!.answer([{ sub: a5, readings: [proof(100)] }]);
+  await settle();
+  assert.deepEqual([made[8]!.terminated, made[9]!.terminated], [true, false]);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(made[9]!.terminated, true, 'a lane that never answers is retired after a bounded wait');
+  clock.seek(300);
+  const a6 = follow(sixth, 'a|0', 0);
+  await settle();
+  assert.deepEqual(follows(10), [[10, a6, []]], 'a seek during the retry drops the proof');
+  sixth.close();
 });
 
 test('an in-flight clock command keeps only the newest pending anchor, including its seek', async () => {

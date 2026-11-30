@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Lane, type Bitmapped, type LaneHost, type LaneView, type Presented } from '../draw/lane.ts';
+import { Lane, readingEvidence, type Bitmapped, type LaneHost, type LaneView, type Presented } from '../draw/lane.ts';
+import type { HeldReading } from '../dashboard/follow/facts.ts';
 import { contextWidgetKey, resolveKitTokens } from '../draw/kit.ts';
 import { engineHour } from '../dashboard/calendar.ts';
 import { datedPanel, datedRecord, message } from '../dashboard/follow/messages.fixture.ts';
@@ -2848,6 +2849,93 @@ describe('Ordered bar playback', () => {
       assert.ok(f.operations().some(op => op.op === 'fillText' && op.args[0] === '100'));
     }
   }));
+
+  it('continues a rank slide across a stream retry from the proof its subscription carries, and starts at the reopened hour otherwise', async () => {
+    const before = { value: 100, france: 50 }, after = { value: 80, france: 120 };
+    const rowY = (f: ReturnType<typeof fixture>) => f.operations().flatMap(op => op.op === 'fillText' && ['Germany', 'France'].includes(String(op.args[0])) ? [Number(op.args[2])] : []);
+    const at113 = async (f: ReturnType<typeof fixture>, opened: number) => {
+      f.clock(opened, 1, 1, false, undefined, 100);
+      await f.request(opened, 1);
+      f.canvas.clearOps();
+      f.clock(113, 1, 1, true, undefined, 100);
+      f.tick(0);
+      return rowY(f);
+    };
+    const spans = (handed: readonly { sub: number; readings: readonly HeldReading[] }[]) =>
+      handed.map(({ sub, readings }) => [sub, readings.map(reading => [reading.seek, reading.h, reading.c])]);
+    let uninterrupted: number[] = [];
+    let readings: readonly HeldReading[] = [];
+    await withLane(async f => {
+      f.record(100, before);
+      f.record(123);
+      f.record(124, after);
+      uninterrupted = await at113(f, 100);
+      f.lane.receive('panels', datedRecord(1, 125, 5));
+      const handed = f.lane.handover();
+      assert.deepEqual(spans(handed), [[1, [[1, 100, 123], [1, 124, 124]]]], 'every proven reading is handed over, even after the stream waits');
+      readings = handed[0]!.readings;
+    });
+    const resubscribe = (f: ReturnType<typeof fixture>, held: readonly HeldReading[] | undefined) => {
+      f.lane.follow(1, 'panel', 'p', held);
+      f.lane.bindRoute(1, 1, 9, 1, 0);
+    };
+    const retried = (held: readonly HeldReading[] | undefined, first = before) => {
+      let rows: number[] = [];
+      return withLane(async f => {
+        f.lane.unfollow(1);
+        resubscribe(f, held);
+        f.record(112, first);
+        f.record(123);
+        f.record(124, after);
+        rows = await at113(f, 112);
+      }).then(() => rows);
+    };
+    const restarted = await retried(undefined);
+    assert.notDeepEqual(restarted, uninterrupted, 'without the proof the slide restarts at the reopened hour');
+    assert.deepEqual(await retried(readings), uninterrupted, 'the reopened stream continues the slide from the reading’s proven start');
+    assert.deepEqual(await retried(readings, { value: 101, france: 50 }), restarted, 'a changed reading starts at its own hour');
+    assert.deepEqual(await retried(readings.map(reading => ({ ...reading, seek: 2 }))), restarted, 'proof from another seek is never used');
+    assert.deepEqual(await retried([{ ...readings[0]!, c: 110 }]), restarted, 'an unproven hour between the proof and the reopened reading cuts');
+
+    await withLane(async f => {
+      f.lane.unfollow(1);
+      f.lane.follow(1, 'panel', 'p', readings);
+      assert.deepEqual(spans(f.lane.handover()), spans([{ sub: 1, readings }]), 'a subscription not yet bound hands its proof on');
+      f.lane.bindRoute(1, 1, 9, 1, 0);
+      assert.deepEqual(spans(f.lane.handover()), spans([{ sub: 1, readings }]), 'a bound subscription whose stream never answered hands its proof on');
+      f.record(112, before);
+      f.record(123);
+      assert.deepEqual(spans(f.lane.handover()), [[1, [[1, 100, 123]]]], 'after its first reading it hands over that reading alone and holds no other proof');
+    });
+
+    const rank = (hour: number, from: number, until: number) => ({
+      branchId: '1', hour, measures: [{ name: 'army', decimals: 0 }], refused: null, from, until,
+      rows: [{ country: { tag: 'GER', slot: 1 }, slot: 1, readings: [{ country: { tag: 'GER', slot: 1 }, hour, run: null, drop: null, missing: null }] }],
+    });
+    const rankStart = async (old: ReturnType<typeof rank>, reopened: ReturnType<typeof rank>) => {
+      let held: readonly HeldReading[] = [];
+      let start: number | undefined;
+      await withLane(async f => {
+        f.lane.follow(2, 'panel', 'series-rank');
+        f.lane.bindRoute(2, 1, 9, 1, 0);
+        f.lane.receive('panels', datedPanel(2, 100, old));
+        f.lane.receive('panels', datedPanel(2, 111));
+        held = f.lane.handover().find(({ sub }) => sub === 2)!.readings;
+      });
+      await withLane(async f => {
+        f.lane.follow(2, 'panel', 'series-rank', held);
+        f.lane.bindRoute(2, 1, 9, 1, 0);
+        f.lane.receive('panels', datedPanel(2, 112, reopened));
+        f.lane.receive('panels', datedPanel(2, 123));
+        start = f.lane.facts.select(2, 113)?.h;
+      });
+      return start;
+    };
+    assert.equal(await rankStart(rank(100, 52, 123), rank(112, 64, 123)), 100,
+      'ranking replies asked at different hours, whose producer proofs overlap, are the same reading');
+    assert.equal(await rankStart(rank(100, 52, 111), rank(112, 112, 160)), 112, 'a ranking proven to change at the reopened hour starts there');
+    assert.equal(readingEvidence({ kind: 'panel', bytes: new Uint8Array([1]), refused: 'Not recorded', data: rank(112, 100, 123) }, 'series-rank'), undefined);
+  });
 
   it('rotates three rows by recorded key and cuts on simultaneous entry and exit', () => {
     const model = (keys: string[], hour: number): BarsModel => ({

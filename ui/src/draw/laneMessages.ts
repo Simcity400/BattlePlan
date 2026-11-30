@@ -1,5 +1,5 @@
 import type { MotionClock, MotionDiagnostics } from '../families/motion.ts';
-import type { Channel } from '../dashboard/follow/facts';
+import type { Channel, HeldReading } from '../dashboard/follow/facts';
 import type { FrameRequest } from '../dashboard/follow/page';
 import type { PayloadsMessage } from '../dashboard/follow/payloads';
 import type { Binding, Presented, ScrubSample, Supply } from './lane';
@@ -39,9 +39,10 @@ export type ToLane =
   | { type: 'init'; lane: number; lanes: number; port: MessagePort; rate: number }
   | { type: 'options'; rate: number }
   | { type: 'prepare'; ask: number; families: readonly string[]; projections: readonly ProjectionKey[] }
-  | { type: 'follow'; sub: number; channel: Channel; product?: string; route?: { id: number; seek: number; offset: number } }
+  | { type: 'follow'; sub: number; channel: Channel; product?: string; route?: { id: number; seek: number; offset: number }; held?: readonly HeldReading[] }
   | { type: 'route'; sub: number; route: number; native: number; seek: number; offset: number }
   | { type: 'unfollow'; sub: number }
+  | { type: 'handover' }
   | { type: 'mount'; widget: number; subs: number[]; view: string; model?: unknown }
   | { type: 'unmount'; widget: number }
   | { type: 'strip'; widget: number; build: number; receipt: number; update: StripUpdate }
@@ -68,6 +69,7 @@ export type FromLane =
   | { type: 'lane-surface-failed'; lane: number }
   | { type: 'prepared'; lane: number; ask: number }
   | { type: 'route-bound'; sub: number; route: number; seek: number }
+  | { type: 'handover'; lane: number; readings: readonly { sub: number; readings: readonly HeldReading[] }[] }
   | { type: 'strip'; receipt: number; held: StripReceipt } | { type: 'strip'; receipt: number; error: string }
   | { type: 'scrubbed'; frame: StripFrame; samples: readonly ScrubSample[] }
   | { type: 'sub-failed'; lane: number; sub: number; reason: string }
