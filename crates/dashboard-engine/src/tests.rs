@@ -250,8 +250,8 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
     let cx = Ctx::new(&tokens, &styles, &text, 0);
-    let race = views::find("army-size", "race").unwrap();
-    let mix = views::find("army-size", "mix").unwrap();
+    let race = ::catalogue::view("army-size", "race").unwrap();
+    let mix = ::catalogue::view("army-size", "mix").unwrap();
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
     let placements = vec![
         Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect },
@@ -313,7 +313,7 @@ fn key(view: &views::View, options: &views::Options) -> u64 {
 }
 
 fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
-    let view = views::find(kind, view).unwrap();
+    let view = ::catalogue::view(kind, view).unwrap();
     let options = view.options(Vec::new()).unwrap();
     Placement { key: key(view, &options), view, options, rect }
 }
@@ -338,7 +338,7 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
 }
 
 fn hosted(rect: Rect) -> Placement {
-    let view = views::find("army-size", "race").unwrap();
+    let view = ::catalogue::view("army-size", "race").unwrap();
     let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap();
     Placement { key: key(view, &options), view, options, rect }
 }
@@ -727,7 +727,7 @@ fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their
     use widget_core::{Button, Target};
     use widget_table::{TableFamily, TableTarget};
     let kit = Kit::new();
-    let table = views::find("army-size", "table").unwrap();
+    let table = ::catalogue::view("army-size", "table").unwrap();
     let at = |key: u64, x: f32| Placement { key, view: table, options: table.options(Vec::new()).unwrap(), rect: Rect::new(x, 0.0, x + 640.0, 360.0) };
     let mut page = Page::new(vec![at(1, 0.0), at(2, 700.0), at(3, 1_400.0)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
@@ -990,7 +990,7 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
     let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
     let chosen = || vec![("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("AAA"), Arc::from("BBB")]))];
     let at = |key: u64, view: &str| {
-        let view = views::find("army-size", view).unwrap();
+        let view = ::catalogue::view("army-size", view).unwrap();
         Placement { key, view, options: view.options(chosen()).unwrap(), rect }
     };
     let mut page = Page::new(vec![at(1, "race"), at(2, "table")], timeline::Span::new(0, 5_000).unwrap()).unwrap();
@@ -1031,7 +1031,7 @@ static COUNTED: views::View = views::View {
     group: "Test",
     label: "Counted",
     family: views::Family::Table,
-    reads: &[views::Read { dataset: "land.army", params: &[("count", views::Param::Fixed("owner"))] }],
+    reads: &[views::Read { dataset: &dataset::catalogue::ARMY, params: &[("count", views::Param::Fixed("owner"))] }],
     options: &[views::common::TOP],
     program: views::Program::Table(counted),
     choose: None,

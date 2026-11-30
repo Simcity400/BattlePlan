@@ -93,6 +93,7 @@ scene-render = { path = "crates/scene-render" }
 timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
 views = { path = "crates/views" }
+catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 bake = { path = "crates/bake" }
 app-harness = { path = "crates/app-harness" }

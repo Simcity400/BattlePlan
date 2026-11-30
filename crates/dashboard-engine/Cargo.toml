@@ -20,6 +20,7 @@ widget-core.workspace = true
 widget-table.workspace = true
 
 [dev-dependencies]
+catalogue.workspace = true
 proptest.workspace = true
 recorder-derive-framework.workspace = true
 replay-data.workspace = true

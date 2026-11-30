@@ -80,7 +80,7 @@ static TABLE: View = View {
     group: "Test",
     label: "Table",
     family: Families::Table,
-    reads: &[Reads { dataset: "land.army", params: &[("count", Param::Fixed("owner"))] }],
+    reads: &[Reads { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Fixed("owner"))] }],
     options: &[],
     program: Program::Table(table),
     choose: None,
@@ -363,8 +363,8 @@ fn placements(views: &[(&'static View, Options)], present: &[bool; WIDGETS]) -> 
 
 impl Run {
     fn new(case: &Case) -> Self {
-        let race = views::find("factories", "race").unwrap();
-        let country = views::find("factories", "country").unwrap();
+        let race = ::catalogue::view("factories", "race").unwrap();
+        let country = ::catalogue::view("factories", "country").unwrap();
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap())];
         let present = [true; WIDGETS];
         let mut page = Page::new(placements(&views, &present), Span::new(FIRST, LAST).unwrap()).unwrap();
@@ -1238,7 +1238,7 @@ proptest! {
 fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_draws_the_picture() {
     let kit = Kit::new();
     let cx = Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
-    let race = views::find("factories", "race").unwrap();
+    let race = ::catalogue::view("factories", "race").unwrap();
     let mut page = Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
     let mut world = World::new(Frontiers { fine: LAST, coarse: LAST });
     let chunk = Span::new(FIRST, FIRST + 167).unwrap();

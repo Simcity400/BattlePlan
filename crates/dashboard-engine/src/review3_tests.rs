@@ -73,7 +73,7 @@ fn page_of(view: &'static View, options: views::Options) -> Page {
 }
 
 fn race_page() -> Page {
-    let race = views::find("army-size", "race").unwrap();
+    let race = ::catalogue::view("army-size", "race").unwrap();
     page_of(race, race.options(Vec::new()).unwrap())
 }
 
@@ -212,7 +212,7 @@ fn factories(tags: &[&str]) -> Arc<State> {
 fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_says_so() {
     for drawn in [false, true] {
         let kit = Kit::new();
-        let view = views::find("factories", "country").unwrap();
+        let view = ::catalogue::view("factories", "country").unwrap();
         let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap();
         let mut page = page_of(view, options);
         let before = clock(23.0, 0.0, false, 0);
@@ -238,7 +238,7 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
 #[test]
 fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded() {
     let kit = Kit::new();
-    let view = views::find("factories", "country").unwrap();
+    let view = ::catalogue::view("factories", "country").unwrap();
     let mut page = page_of(view, view.options(Vec::new()).unwrap());
     let c = clock(48.0, 0.0, false, 0);
     for r in page.requests(&c) {
@@ -262,7 +262,7 @@ static BY_HOUR: View = View {
     group: "Probe",
     label: "By hour",
     family: Family::Bars,
-    reads: &[Read { dataset: "land.army", params: &[] }],
+    reads: &[Read { dataset: &dataset::catalogue::ARMY, params: &[] }],
     options: &[],
     choose: None,
     program: Program::BarsAt(by_hour),

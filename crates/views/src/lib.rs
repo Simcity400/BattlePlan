@@ -5,12 +5,11 @@ mod options;
 
 use std::fmt;
 
-use dataset::{Instance, ParamError, State};
+use dataset::{Descriptor, Instance, ParamError, State};
 use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
 
 pub use dataset;
-pub use linkme;
 pub use options::{OptionError, OptionKind, OptionSpec, OptionValue, Options};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +26,7 @@ pub enum Param {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Read {
-    pub dataset: &'static str,
+    pub dataset: &'static Descriptor,
     pub params: &'static [(&'static str, Param)],
 }
 
@@ -110,7 +109,7 @@ impl View {
         self.reads
             .iter()
             .map(|read| {
-                let descriptor = dataset::find(read.dataset).ok_or(ViewError::Dataset(read.dataset))?;
+                let descriptor = read.dataset;
                 let given = read.params.iter().map(|(name, param)| {
                     let value = match param {
                         Param::Fixed(v) => *v,
@@ -124,29 +123,7 @@ impl View {
     }
 }
 
-#[linkme::distributed_slice]
-pub static VIEWS: [&'static View];
-
-#[macro_export]
-macro_rules! register {
-    ($view:path) => {
-        const _: () = {
-            #[$crate::linkme::distributed_slice($crate::VIEWS)]
-            #[linkme(crate = $crate::linkme)]
-            static REGISTERED: &'static $crate::View = &$view;
-        };
-    };
-}
-
-pub fn all() -> impl Iterator<Item = &'static View> {
-    let mut all: Vec<&'static View> = VIEWS.iter().copied().collect();
-    all.sort_by_key(|v| (v.kind, v.view));
-    all.into_iter()
-}
-
-pub fn find(kind: &str, view: &str) -> Option<&'static View> {
-    VIEWS.iter().copied().find(|v| v.kind == kind && v.view == view)
-}
+pub static VIEWS: &[&View] = &[&army_size::RACE, &army_size::MIX, &army_size::TABLE, &factories::RACE, &factories::MIX, &factories::COUNTRY_VIEW];
 
 #[cfg(test)]
 mod tests;

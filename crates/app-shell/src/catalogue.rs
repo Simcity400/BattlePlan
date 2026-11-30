@@ -23,7 +23,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 pub fn build() -> Catalogue {
-    let views: Vec<ViewEntry> = views::all()
+    let views: Vec<ViewEntry> = catalogue::views()
         .map(|view| ViewEntry {
             view: view_ref(view),
             title: view.title.to_owned(),
@@ -45,7 +45,7 @@ pub fn build() -> Catalogue {
 }
 
 pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
-    views::all()
+    catalogue::views()
         .filter_map(|view| {
             let why = match options(view, &std::collections::BTreeMap::new()) {
                 Err(why) => Some(why),
@@ -63,7 +63,7 @@ pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
 pub const NO_SOURCE: &str = "This view reads no recorded table, so the dashboard can’t host it.";
 
 pub fn find(view: &ViewRef) -> Option<&'static views::View> {
-    views::find(&view.kind, &view.view)
+    catalogue::view(&view.kind, &view.view)
 }
 
 pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {

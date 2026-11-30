@@ -36,6 +36,7 @@ replay-data.workspace = true
 replay-recording.workspace = true
 serde_json.workspace = true
 timeline.workspace = true
+catalogue.workspace = true
 views.workspace = true
 widget-bars.workspace = true
 widget-core.workspace = true
