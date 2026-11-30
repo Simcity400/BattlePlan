@@ -176,6 +176,10 @@ impl Page {
         (0..self.engine.sources()).filter(|&source| self.engine.is_live(source)).map(|source| (source, self.engine.instance(source)))
     }
 
+    pub fn set_late(&mut self, frames: u64) {
+        self.engine.set_late(frames);
+    }
+
     pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
         self.engine.set_progress(source, progress);
     }

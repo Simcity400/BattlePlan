@@ -239,6 +239,7 @@ pub struct Engine {
     extent: Option<timeline::Span>,
     pace: Option<(f64, f64, u64)>,
     step: f64,
+    floor: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -265,11 +266,12 @@ impl Engine {
             self.sources[at].live = true;
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: 0, live: true, reported: Vec::new() });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true, reported: Vec::new() });
         self.sources.len() - 1
     }
 
     pub fn release(&mut self, source: SourceId) {
+        let floor = self.floor;
         let source = &mut self.sources[source];
         source.live = false;
         source.asked.clear();
@@ -277,7 +279,7 @@ impl Engine {
         source.ahead.clear();
         source.picture = None;
         source.verdict = None;
-        source.late = 0;
+        source.late = floor;
         source.reported.clear();
     }
 
@@ -309,6 +311,13 @@ impl Engine {
         self.shown += 1;
     }
 
+    pub fn set_late(&mut self, frames: u64) {
+        self.floor = frames;
+        for source in &mut self.sources {
+            source.late = source.late.max(frames);
+        }
+    }
+
     pub fn set_extent(&mut self, extent: timeline::Span) {
         self.extent = Some(extent);
     }
@@ -328,7 +337,7 @@ impl Engine {
                 source.asked.clear();
                 source.answers.clear();
                 source.ahead.clear();
-                source.late = 0;
+                source.late = self.floor;
                 source.reported.clear();
             }
         }

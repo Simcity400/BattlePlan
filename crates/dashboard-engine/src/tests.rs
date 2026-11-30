@@ -556,3 +556,31 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours() {
     std::fs::remove_dir_all(&root).unwrap();
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
 }
+
+fn late_by_one(floor: Option<u64>) -> Vec<Body> {
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    if let Some(floor) = floor {
+        page.set_late(floor);
+    }
+    let mut late: Vec<Request> = Vec::new();
+    let mut shown = Vec::new();
+    for hour in [100, 101, 102, 103] {
+        let at = clock(f64::from(hour), 60.0, true, 0);
+        for request in late.drain(..) {
+            page.deliver(exact(&request));
+        }
+        for request in page.requests(&at) {
+            if request.hour == 103 { late.push(request) } else { page.deliver(exact(&request)); }
+        }
+        page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        shown.push(page.panel(0).body().clone());
+    }
+    shown
+}
+
+#[test]
+fn a_lateness_the_host_states_is_planned_for_before_any_answer_is_late() {
+    assert_eq!(late_by_one(None)[3], Body::Held { since: 102 }, "a lateness never seen is learnt by being late once");
+    assert_eq!(late_by_one(Some(1)), [Body::Picture, Body::Picture, Body::Picture, Body::Picture], "a host that states one frame is answered ahead from the start");
+}
