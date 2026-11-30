@@ -943,6 +943,18 @@ fn another_owner_adds_its_extents_and_resume_state_to_each_revision() {
     let refused = writer::cut_back(&folder.recording(), opened.revision()).expect_err("cutting back a recording in use is refused").to_string();
     assert!(cfg!(windows) || refused.contains("another writer"), "{refused}");
     drop((opened, writer));
+    let ordinary = || writer::open_for_writing(fs::OpenOptions::new().read(true).write(true), &folder.recording());
+    let first = ordinary().unwrap();
+    let opened = newest(&folder.recording());
+    for (what, refused) in [
+        ("a second ordinary writer", ordinary().map(drop)),
+        ("a cut-back beside an ordinary writer", writer::cut_back(&folder.recording(), opened.revision())),
+        ("a revision beside an ordinary writer", writer::revise(&folder.recording(), &opened, &writer::Addition::default(), false, 3).map(drop)),
+    ] {
+        let refused = refused.expect_err(what).to_string();
+        assert!(refused.contains("another writer has this recording open"), "{what}: {refused}");
+    }
+    drop((opened, first));
     let mut writer = open();
     assert!(second().is_err(), "a writer that took the recording up holds it too");
     let mut journal = Journal::open(&folder.journal(), 0);
