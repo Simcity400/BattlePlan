@@ -147,7 +147,6 @@ fn run() -> io::Result<i32> {
         coarse: !args.iter().any(|a| a == "--hourly-only"),
         fine: !args.iter().any(|a| a == "--daily-only"),
     };
-    bake::refuse_overwriting(&recording, &cache, &opened.recording, opened.span, &plan)?;
     let report = if args.iter().any(|a| a == "--verify-only") {
         None
     } else {

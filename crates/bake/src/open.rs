@@ -16,6 +16,7 @@ pub struct Content {
 }
 
 pub struct Opened {
+    pub path: PathBuf,
     pub source: Arc<Source>,
     pub load: LoadContext,
     pub branch: u64,
@@ -75,7 +76,7 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     let facts = Facts { identities: Arc::new(dashboard_world::datasets::identities(&source, &load, branch)), groups: Arc::new(dashboard_land::products::army::groups(&source, &load)) };
     let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;
     let recording = recording(identity, branch, &stretches, content);
-    Ok(Opened { source, load, branch, span, recording, facts })
+    Ok(Opened { path: path.to_path_buf(), source, load, branch, span, recording, facts })
 }
 
 pub fn extent(first_hour: i32, last_hour: i32, stretches: &[(u32, i32, i32)]) -> Option<(Span, Vec<Span>)> {

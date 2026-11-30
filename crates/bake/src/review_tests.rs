@@ -349,7 +349,9 @@ fn item_e34_a_unit_a_reader_found_damaged_reads_again_after_it_is_rebaked() {
         dataset::Failure::of(&error, &instance, span)
     };
     assert_eq!(failure, dataset::Failure::Damaged { instance: instance.clone(), chunk: span }, "the reader's failure names the damaged unit, apart from every other failure");
-    let done = crate::rebake_with(&cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).unwrap();
+    let input = root.0.join("campaign.battleplan");
+    std::fs::write(&input, b"the user's recording").unwrap();
+    let done = crate::rebake_with(&input, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).unwrap();
     assert_eq!(done, Done::Baked);
     reads_every_hour(&cache, &key, span);
 }
@@ -508,4 +510,18 @@ fn item_r4_5_sampling_a_full_range_span_reaches_its_upper_half() {
     assert!(hours.iter().filter(|&&h| h == i32::MIN).count() < 4, "offsets above i32::MAX were folded onto the first hour");
     let short = crate::verify::sample_hours(i32::MAX - 2, i32::MAX, 64, 7);
     assert!(short.iter().all(|&h| h >= i32::MAX - 2) && short.contains(&i32::MAX));
+}
+
+#[test]
+fn rebake_preserves_input_recording() {
+    let root = dir("rebake-input");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rebake-input"), 1);
+    let recording = cache.path(&key);
+    std::fs::create_dir_all(recording.parent().unwrap()).unwrap();
+    std::fs::write(&recording, b"the user's recording").unwrap();
+    let refused = crate::rebake_with(&recording, &cache, &key, span, &AtomicBool::new(false), || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>)));
+    assert!(refused.as_ref().is_err_and(|why| why.to_string().contains("input recording")), "a rebake over its own input must be refused: {refused:?}");
+    assert_eq!(std::fs::read(&recording).unwrap(), b"the user's recording", "the recording was discarded");
 }
