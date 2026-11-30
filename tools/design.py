@@ -15,8 +15,8 @@ Colour values are `#rrggbb`, `rgba(r,g,b,a)`, or a reference: `=canvas`, `=accen
 optionally followed by `/<alpha>`. A literal role carries a `derive` rule, or one per mode.
 Family-style numbers are logical pixels unless the key ends in Opacity, Ratio, Ratios,
 Curvature (unitless), Count (a count) or Ms (milliseconds), and those words appear nowhere
-else in a key; a pixel key ending in Radius or Stroke is 0 or above, every other pixel size
-and space is above 0; a `{compact, normal, comfortable}`
+else in a key; a radius or stroke token, and a pixel key ending in Radius or Stroke, is 0 or
+above, every other pixel size and space is above 0; a `{compact, normal, comfortable}`
 object is a per-density size; a string names a token role of the kind its namespace says, or is
 a keyword that becomes a variant of an enum named for its family and key.
 """
@@ -208,7 +208,7 @@ class Gen:
         self.gate()
         self.type_scale()
         self.simple("SpaceRole", "Space", "space", "space-", size)
-        self.simple("RadiusRole", "Radii", "radius", "radius-")
+        self.simple("RadiusRole", "Radii", "radius", "radius-", lambda v, where: size(v, where, zero=True))
         self.strokes()
         self.simple("BlurRole", "Blurs", "blur", "blur-")
         self.focus_ring()
@@ -497,11 +497,11 @@ class Gen:
         self.w("    pub(crate) fn at(scale: Scale) -> Self {")
         self.w("        Self {")
         for e, n in zip(entries, fields):
-            where = "stroke." + e["role"]
+            value = size(e["value"], "stroke." + e["role"], zero=True)
             if e["device"] is True:
-                self.w(f"            {n}: scale.device({real(e['value'], where)}),")
+                self.w(f"            {n}: scale.device({value}),")
             else:
-                self.w(f"            {n}: scale.px({real(e['value'], where)}),")
+                self.w(f"            {n}: scale.px({value}),")
         self.w("        }")
         self.w("    }")
         self.w("}")

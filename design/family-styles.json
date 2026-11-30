@@ -334,6 +334,7 @@
   "pairedMinPlot": 60,
   "pairedReadoutGap": 8,
   "leftTintRatio": 0.42,
+  "pairedOutline": 1,
   "splitNarrowBelow": 520,
   "splitNameNarrow": 72,
   "splitNameMin": 96,

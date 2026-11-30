@@ -972,11 +972,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("hoi4-campaign-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let redirected = platform::redirect(&root, &root);
-        let previous: Vec<_> = redirected.iter().map(|(name, _)| (*name, std::env::var_os(name))).collect();
-        for (name, path) in &redirected {
-            unsafe { std::env::set_var(name, path) };
-        }
+        platform::redirect_process(&root, &root).unwrap();
         let mut host = Store::open();
         let service = dashboard::Service::new(Arc::new(|_| true)).unwrap();
         let replay = crate::playback::tests::fixture();
@@ -1032,17 +1028,9 @@ mod tests {
         assert!(!viewer.playing);
         service.shutdown();
         let folder = platform::data_dir().unwrap();
-        for (name, value) in previous {
-            match value {
-                Some(value) => unsafe { std::env::set_var(name, value) },
-                None => unsafe { std::env::remove_var(name) },
-            }
-        }
         assert_eq!(folder.parent(), Some(root.as_path()));
-        std::fs::remove_file(folder.join("map-settings.json")).unwrap();
-        std::fs::remove_file(folder.join("map-settings.lock")).unwrap();
-        std::fs::remove_dir(folder).unwrap();
-        std::fs::remove_dir(root).unwrap();
+        assert!(folder.join("map-settings.json").is_file());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

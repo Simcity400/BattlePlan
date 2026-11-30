@@ -1075,5 +1075,8 @@ archive="C:\Steam\steamapps\workshop\content\394360\123\pack.zip"
     assert_eq!(candidate.item.problem, None);
     let packed = fs::canonicalize(folder.join("pack.zip")).unwrap();
     assert!(matches!(&candidate.source, Some(LayerSource::Archive(path)) if *path == packed), "{:?}", candidate.source);
+    fs::write(folder.join("descriptor.mod"), "name=\"Packed\"\narchive=\"D:pack.zip\"\n").unwrap();
+    let problem = workshop(folder.clone(), "123".into()).item.problem.expect("a drive-relative archive is refused");
+    assert!(problem.contains("D:pack.zip") && (!cfg!(windows) || problem.contains("has no file name")), "{problem}");
     fs::remove_dir_all(folder).unwrap();
 }

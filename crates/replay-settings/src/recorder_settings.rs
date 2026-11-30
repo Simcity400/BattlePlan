@@ -173,7 +173,10 @@ impl RecorderSettings {
         directory().join("settings.json")
     }
     pub fn load() -> io::Result<Self> {
-        platform::data_dir()?;
+        Self::load_located(|name| std::env::var_os(name))
+    }
+    fn load_located(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<Self> {
+        platform::Layout::CURRENT.locate(platform::Folder::Data, env)?;
         Self::load_from(&Self::path())
     }
     pub fn load_from(path: &Path) -> io::Result<Self> {
@@ -347,19 +350,7 @@ mod tests {
 
     #[test]
     fn an_unplaced_data_folder_is_an_error_not_a_temporary_one() {
-        let redirected = platform::redirect(Path::new("relative"), Path::new("relative"));
-        let names: Vec<&str> = redirected.iter().map(|(name, _)| *name).chain(["HOME"]).collect();
-        let previous: Vec<_> = names.iter().map(|name| (*name, std::env::var_os(name))).collect();
-        for name in &names {
-            unsafe { std::env::set_var(name, "relative") };
-        }
-        let loaded = RecorderSettings::load();
-        for (name, value) in previous {
-            match value {
-                Some(value) => unsafe { std::env::set_var(name, value) },
-                None => unsafe { std::env::remove_var(name) },
-            }
-        }
+        let loaded = RecorderSettings::load_located(|_| Some("relative".into()));
         assert!(loaded.is_err(), "{loaded:?}");
     }
 

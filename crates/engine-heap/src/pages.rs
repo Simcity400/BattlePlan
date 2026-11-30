@@ -269,8 +269,9 @@ unsafe fn alloc_at(size: usize, zeroed: bool, now: Instant) -> *mut u8 {
         let base = base as *mut u8;
         if held > bytes {
             // SAFETY: a kept block of `held` bytes whose part past `bytes` nobody uses.
-            unsafe { os::trim(base, held, bytes) };
-            COMMITTED.fetch_sub(held - bytes, Relaxed);
+            if unsafe { os::trim(base, held, bytes) } {
+                COMMITTED.fetch_sub(held - bytes, Relaxed);
+            }
         }
         if zeroed {
             unsafe { base.write_bytes(0, size) };
@@ -322,8 +323,9 @@ pub(crate) unsafe fn resize(pointer: *mut u8, old: usize, new: usize) -> bool {
     if wanted <= held {
         if wanted < held {
             // SAFETY: the live block of `held` bytes, whose part past `wanted` the caller gave up.
-            unsafe { os::trim(pointer, held, wanted) };
-            COMMITTED.fetch_sub(held - wanted, Relaxed);
+            if unsafe { os::trim(pointer, held, wanted) } {
+                COMMITTED.fetch_sub(held - wanted, Relaxed);
+            }
         }
         return true;
     }

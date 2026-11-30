@@ -13,9 +13,9 @@ pub(super) fn map(bytes: usize) -> *mut u8 {
 /// # Safety
 /// `base` is a block [`map`] returned and mapped for its first `held` bytes, and nothing uses the
 /// bytes past `keep`.
-pub(super) unsafe fn trim(base: *mut u8, held: usize, keep: usize) {
+pub(super) unsafe fn trim(base: *mut u8, held: usize, keep: usize) -> bool {
     // SAFETY: page-aligned mapped pages past the kept part of the block's own mapping.
-    unsafe { libc::munmap(base.add(keep).cast::<c_void>(), held - keep) };
+    unsafe { libc::munmap(base.add(keep).cast::<c_void>(), held - keep) == 0 }
 }
 
 /// # Safety

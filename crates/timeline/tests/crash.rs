@@ -26,11 +26,6 @@ fn verify(path: &std::path::Path, span: Span, states: &[Table]) -> Result<(), Te
     Ok(())
 }
 
-fn finish(writer: &mut Writer<Keyed>, states: &[Table], rng: &mut Rng) {
-    bake_coarse(writer, states, writer.span().day_count(), rng, 100);
-    bake_fine(writer, states, writer.span().last(), rng, 100);
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
@@ -64,6 +59,9 @@ proptest! {
                 for hour in span.first()..=span.last() {
                     if let Ok(position) = cursor.seek(hour) {
                         prop_assert_eq!(cursor.state(), Some(&states[(position.shows - span.first()) as usize]), "cut {} hour {}", cut, hour);
+                        if position.quality == Quality::Exact {
+                            prop_assert_eq!(position.shows, hour, "cut {} labelled another hour exact", cut);
+                        }
                     }
                 }
             }
@@ -80,7 +78,7 @@ proptest! {
     }
 
     #[test]
-    fn a_crash_keeps_the_last_commit_and_ignores_torn_bytes(
+    fn a_torn_slot_makes_resume_corrupt_while_readers_keep_the_valid_commit(
         seed in any::<u64>(),
         hours in 30usize..600,
         tear_current in any::<bool>(),
@@ -112,12 +110,11 @@ proptest! {
             *byte ^= 0x5a ^ index as u8;
         }
         fs::write(&path, &bytes).expect("write torn");
-        let mut resumed = Writer::resume(&path, &key("crash"), Keyed::default()).expect("resume");
+        prop_assert!(matches!(Writer::resume(&path, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
         let expected = if tear_current { before } else { committed };
-        prop_assert_eq!(resumed.frontier(), expected);
-        verify(&path, span, &states)?;
-        finish(&mut resumed, &states, &mut rng);
-        resumed.close().expect("close");
+        let cursor = Cursor::open(&path, &key("crash"), span, Keyed::default()).expect("open");
+        prop_assert_eq!(cursor.frontier(), expected);
+        drop(cursor);
         verify(&path, span, &states)?;
     }
 }
@@ -143,7 +140,7 @@ fn one_writer_per_file() {
 }
 
 #[test]
-fn resume_truncates_the_torn_tail_while_a_reader_has_the_file_mapped() {
+fn resume_truncates_the_torn_tail_while_a_following_reader_is_open() {
     let scratch = Scratch::new("mapped-resume");
     let path = scratch.file("t.bptl");
     let hours = 24 * 20;
@@ -227,4 +224,23 @@ fn a_valid_newest_commit_that_does_not_fit_or_load_is_corrupt_not_a_fall_back() 
     bytes[len as usize - 40] ^= 0x10;
     fs::write(&damaged, &bytes).expect("damage the last record");
     assert!(matches!(Writer::resume(&damaged, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn an_all_zero_slot_outside_the_initial_layout_is_corrupt() {
+    let scratch = Scratch::new("zero-slot");
+    let path = scratch.file("t.bptl");
+    let span = Span::new(EPOCH, EPOCH + 47).expect("span");
+    let states = table_states(3, Profile { rows: 4, columns: 2, change_per_mille: 900, rows_per_change: 1, churn_per_mille: 0 }, 48);
+    let mut writer = Writer::create(&path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
+    bake_fine(&mut writer, &states, span.first() + 10, &mut Rng(1), 0);
+    writer.close().expect("sequence 2");
+    let mut bytes = fs::read(&path).expect("read");
+    assert_eq!(u64::from_le_bytes(bytes[64..72].try_into().expect("seq")), 2, "sequence 2 sits in slot 0");
+    bytes[128..192].fill(0);
+    fs::write(&path, &bytes).expect("zero the slot that held sequence 1");
+    assert!(matches!(Writer::resume(&path, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
+    let fresh = scratch.file("fresh.bptl");
+    drop(Writer::create(&fresh, &key("crash"), span, Keyed::default(), &states[0]).expect("create"));
+    Writer::resume(&fresh, &key("crash"), Keyed::default()).expect("the initial layout resumes");
 }
