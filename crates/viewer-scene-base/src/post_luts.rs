@@ -1,7 +1,7 @@
 
 use std::io;
 
-use eframe::wgpu;
+use wgpu;
 
 use super::{LutProgram, LutSource, PostAssets, invalid};
 

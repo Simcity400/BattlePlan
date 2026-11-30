@@ -2,7 +2,7 @@ use super::{Bound, ColorSpace, check_upload, dds, format_of, invalid, upload_unp
 use content_reader_gui::gui::native::resources;
 use content_reader_image::native::Decode;
 use content_reader_layers::ResolvedLayers;
-use eframe::wgpu;
+use wgpu;
 use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

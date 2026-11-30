@@ -20,7 +20,7 @@ use viewer_gpu::gpu_contract::{
 
 use std::{fs::File, io, path::Path, sync::Arc};
 
-use eframe::wgpu;
+use wgpu;
 
 use map_display_data::buildings::Buildings as PreparedBuildings;
 use viewer_gpu::{
@@ -82,13 +82,13 @@ pub struct MapLayers<'a> {
     pub tree_field: &'a TreeField,
 }
 
-pub fn configuration() -> eframe::egui_wgpu::WgpuConfiguration {
-    let mut configuration = eframe::egui_wgpu::WgpuConfiguration::default();
-    configuration.surface = eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY;
+pub fn configuration() -> egui_wgpu::WgpuConfiguration {
+    let mut configuration = egui_wgpu::WgpuConfiguration::default();
+    configuration.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
     if std::env::var_os("BATTLEPLAN_VIEWER_NO_VSYNC").or_else(|| std::env::var_os("HOI4_VIEWER_NO_VSYNC")).is_some() {
         configuration.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
         setup.device_descriptor = Arc::new(map_device_descriptor);
         setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
             select_adapter(adapters, surface).map_err(|error| error.to_string())
@@ -113,7 +113,7 @@ pub fn render_banner(
     queue: &wgpu::Queue,
     text: &str,
 ) -> io::Result<()> {
-    use eframe::{egui, egui_wgpu};
+    
 
     let targets = scene
         .targets()

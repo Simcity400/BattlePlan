@@ -36,7 +36,7 @@ dashboard-query.workspace = true
 product-codec.workspace = true
 engine-projects.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }
-engine-dlc.workspace = true
+engine-dlc-features.workspace = true
 engine-events.workspace = true
 engine-executable.workspace = true
 engine-production.workspace = true

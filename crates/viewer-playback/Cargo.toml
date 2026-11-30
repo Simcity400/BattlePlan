@@ -90,7 +90,9 @@ content-reader-states = { workspace = true }
 dashboard-base = { workspace = true }
 dashboard-core = { workspace = true }
 dashboard-text = { workspace = true }
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
 engine-executable = { workspace = true }
 job-priority = { workspace = true }
 map-content = { workspace = true }

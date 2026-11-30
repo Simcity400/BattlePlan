@@ -15,10 +15,14 @@ test-support = []
 [dependencies]
 blake3.workspace = true
 job-priority.workspace = true
+platform.workspace = true
 rayon.workspace = true
 replay-data.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }

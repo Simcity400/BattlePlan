@@ -47,7 +47,7 @@ pub use input::SceneInput;
 #[cfg(any(test, feature = "test-support"))]
 use super::scene_faults as failure_tests;
 
-use eframe::wgpu;
+use wgpu;
 
 use viewer_borders::{
     border_pass::{BorderAssets, BorderFrame, BorderPass, BorderStage},

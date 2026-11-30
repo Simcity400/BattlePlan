@@ -1,5 +1,5 @@
 
-use eframe::wgpu;
+use wgpu;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicU8, Ordering},

@@ -28,7 +28,7 @@ content-reader-localisation.workspace = true
 content-reader-regions.workspace = true
 content-reader-state-categories.workspace = true
 dashboard-text.workspace = true
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+wgpu.workspace = true
 map-display-data.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true

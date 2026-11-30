@@ -1,7 +1,7 @@
 
 use viewer_layer_core::layers::{Carried, Settling, Changed, Dirty, Gpu, Inputs, Layer, Num, Number, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
-use eframe::wgpu;
+use wgpu;
 use playhead::{Step, changes::Changes};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;

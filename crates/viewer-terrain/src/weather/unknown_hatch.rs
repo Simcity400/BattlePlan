@@ -1,6 +1,6 @@
 use crate::terrain_shader::{SIDE, Stand};
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 use std::io;
 use viewer_gpu::gpu_contract::{DEPTH_FORMAT, SCENE_FORMAT, Targets, scoped};
 use viewer_gpu::province_map::{HEIGHT_SCALE, WATER_HEIGHT};
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn the_hatch_stands_on_the_coast_capped_heights_the_terrain_draws() {
-        use eframe::wgpu::util::DeviceExt;
+        use wgpu::util::DeviceExt;
         let (_serial, device, queue) = viewer_gpu::test_support::gpu::device();
         let map = [256u32, 128];
         let bytes: Vec<u8> = (0..map[1])

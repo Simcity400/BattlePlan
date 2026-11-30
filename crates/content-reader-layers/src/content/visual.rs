@@ -109,7 +109,7 @@ fn describe(
     candidate.document = Some(document);
 }
 
-fn local(user_dir: &Path, path: PathBuf) -> Candidate {
+fn local(user_dir: &Path, workshop: Option<&Path>, path: PathBuf) -> Candidate {
     let file = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -135,13 +135,13 @@ fn local(user_dir: &Path, path: PathBuf) -> Candidate {
             let declared = |key: &[u8]| scalar(document, key);
             match (declared(b"path")?, declared(b"archive")?) {
                 (Some(folder), None) => {
-                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true)
+                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true, workshop)
                         .map(LayerSource::Folder)
                         .map_err(|error| {
                             invalid(format!("its folder {folder} cannot be read: {error}"))
                         })
                 }
-                (None, Some(archive)) => source_path(user_dir, &archive, true)
+                (None, Some(archive)) => source_path(user_dir, &archive, true, workshop)
                     .map(LayerSource::Archive)
                     .map_err(|error| {
                         invalid(format!("its archive {archive} cannot be read: {error}"))
@@ -259,6 +259,7 @@ pub(super) fn discover_installed(
 ) -> io::Result<Vec<Candidate>> {
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut problems = Vec::new();
+    let root = game_dir.and_then(workshop_root);
     if let Some(user_dir) = user_dir {
         for entry in entries(&user_dir.join("mod"), &mut problems) {
             cancelled(cancel)?;
@@ -267,7 +268,7 @@ pub(super) fn discover_installed(
                 continue;
             }
             match entry.file_type() {
-                Ok(kind) if kind.is_file() => candidates.push(local(user_dir, path)),
+                Ok(kind) if kind.is_file() => candidates.push(local(user_dir, root.as_deref(), path)),
                 Ok(_) => {}
                 Err(error) => {
                     let file = entry.file_name().to_string_lossy().into_owned();
@@ -280,7 +281,6 @@ pub(super) fn discover_installed(
             }
         }
     }
-    let root = game_dir.and_then(workshop_root);
     if let Some(root) = &root {
         for candidate in &mut candidates {
             let folder = match &candidate.source {

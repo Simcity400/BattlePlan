@@ -20,7 +20,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 
 use map_display_data::landscape::{Draw, ModeLayer, Source, Style};
 use super::map_mode::POLITICAL;

@@ -29,8 +29,6 @@ struct Owned {
 
 impl Output {
     pub fn prepare(root: &Path) -> io::Result<Arc<Self>> {
-        use std::os::windows::fs::OpenOptionsExt;
-        const SHARE_READ: u32 = 0x1;
         fs::create_dir_all(root)?;
         unlinked(root)?;
         let path = root.join(OWNED);
@@ -43,17 +41,10 @@ impl Output {
                 format!("{} is from an earlier run that this drive cannot confirm; remove it or choose another --out", report.display()),
             ));
         }
-        let mut manifest = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(SHARE_READ)
-            .open(&path)
-            .map_err(|error| match error.raw_os_error() {
-                Some(32) => io::Error::new(error.kind(), format!("another mod-corpus run is writing {}", root.display())),
-                _ => error,
-            })?;
+        let mut manifest = sole_writer(&path).map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock => io::Error::new(error.kind(), format!("another mod-corpus run is writing {}", root.display())),
+            _ => error,
+        })?;
         let mut text = String::new();
         manifest.read_to_string(&mut text)?;
         if text.lines().next() == Some(NONE_COLLECTED)
@@ -64,7 +55,7 @@ impl Output {
                 format!("{} is from an earlier run that this drive cannot confirm; remove it or choose another --out", report.display()),
             ));
         }
-        let mut owned = Vec::new();
+        let mut owned: Vec<(PathBuf, fs::File)> = Vec::new();
         for (relative, identity) in owned_files(&path, &text)? {
             if let Some(stack) = relative.parent().filter(|stack| !stack.as_os_str().is_empty())
                 && !unlinked(&root.join(stack))?
@@ -83,8 +74,8 @@ impl Output {
                 }
             }
         }
-        for (_, file) in owned {
-            delete_held(&file)?;
+        for (relative, file) in owned {
+            delete_held(&file, &root.join(relative))?;
         }
         manifest.set_len(0)?;
         manifest.seek(io::SeekFrom::Start(0))?;
@@ -163,11 +154,47 @@ impl Output {
     }
 }
 
+#[cfg(windows)]
+fn sole_writer(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ: u32 = 0x1;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(SHARE_READ)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            Some(32) => io::Error::new(io::ErrorKind::WouldBlock, error),
+            _ => error,
+        })
+}
+
+#[cfg(unix)]
+fn sole_writer(path: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
 fn unlinked(path: &Path) -> io::Result<bool> {
-    use std::os::windows::fs::MetadataExt;
-    const REPARSE_POINT: u32 = 0x400;
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_attributes() & REPARSE_POINT != 0 => Err(io::Error::other(format!(
+        Ok(metadata) if is_link(&metadata) => Err(io::Error::other(format!(
             "{} is a link; mod-corpus does not follow links out of its output",
             path.display()
         ))),
@@ -177,6 +204,42 @@ fn unlinked(path: &Path) -> io::Result<bool> {
     }
 }
 
+#[cfg(unix)]
+fn file_identity(file: &fs::File) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok(format!("{:016x}{:032x}", metadata.dev(), u128::from(metadata.ino())))
+}
+
+#[cfg(unix)]
+fn stable_identity(file: &fs::File) -> io::Result<Option<String>> {
+    file_identity(file).map(Some)
+}
+
+#[cfg(unix)]
+fn open_owned(path: &Path) -> io::Result<Option<fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn delete_held(file: &fs::File, path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let (held, named) = (file.metadata()?, fs::symlink_metadata(path)?);
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} changed while mod-corpus was confirming it; remove it or choose another --out", path.display()),
+        ));
+    }
+    fs::remove_file(path)
+}
+
+#[cfg(windows)]
 fn file_identity(file: &fs::File) -> io::Result<String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
@@ -196,6 +259,7 @@ fn identity_text(text: &str) -> Option<String> {
     (text.len() == 48 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| text.to_ascii_lowercase())
 }
 
+#[cfg(windows)]
 fn stable_identity(file: &fs::File) -> io::Result<Option<String>> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
@@ -219,6 +283,7 @@ fn stable_identity(file: &fs::File) -> io::Result<Option<String>> {
     file_identity(file).map(Some)
 }
 
+#[cfg(windows)]
 fn open_owned(path: &Path) -> io::Result<Option<fs::File>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
@@ -234,7 +299,8 @@ fn open_owned(path: &Path) -> io::Result<Option<fs::File>> {
     }
 }
 
-fn delete_held(file: &fs::File) -> io::Result<()> {
+#[cfg(windows)]
+fn delete_held(file: &fs::File, _path: &Path) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle,

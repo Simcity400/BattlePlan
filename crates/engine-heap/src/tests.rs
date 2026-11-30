@@ -4,6 +4,7 @@ use std::ptr::with_exposed_provenance_mut;
 
 #[test]
 fn reallocates_from_the_private_heap_to_pages_and_back() {
+    let _alone = pages::EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let small = Layout::from_size_align(23, 16).unwrap();
     let large = Layout::from_size_align(pages::LARGE + 1, small.align()).unwrap();
     let expected = [0xf3; 23];
@@ -29,6 +30,7 @@ fn reallocates_from_the_private_heap_to_pages_and_back() {
 
 #[test]
 fn zeroes_and_aligns_allocations_in_each_backend() {
+    let _alone = pages::EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for (size, alignment) in [(19, 8), (33, 16), (33, 64), (2 << 20, 4096)] {
         let layout = Layout::from_size_align(size, alignment).unwrap();
         // SAFETY: allocation uses a nonzero layout. Its initialized bytes are read before it is freed.

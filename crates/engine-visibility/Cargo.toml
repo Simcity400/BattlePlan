@@ -17,7 +17,7 @@ engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-native-air.workspace = true
 engine-sites.workspace = true
-engine-dlc.workspace = true
+engine-dlc-features.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
 

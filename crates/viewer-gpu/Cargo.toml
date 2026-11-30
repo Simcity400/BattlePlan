@@ -25,7 +25,7 @@ content-reader-image.workspace = true
 content-reader-raids.workspace = true
 content-reader-settings.workspace = true
 dashboard-core.workspace = true
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+wgpu.workspace = true
 job-priority.workspace = true
 map-display-data.workspace = true
 map-snow.workspace = true

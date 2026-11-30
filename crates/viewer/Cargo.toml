@@ -145,6 +145,9 @@ viewer-raids = { path = "../viewer-raids", features = ["test-support"] }
 viewer-combat = { path = "../viewer-combat", features = ["test-support"] }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true
 

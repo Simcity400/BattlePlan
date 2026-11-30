@@ -19,6 +19,7 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-script.workspace = true
 job-priority.workspace = true
+platform.workspace = true
 wgpu = "30.0.0"
 naga = { version = "=30.0.1", features = ["spv-in", "wgsl-in", "wgsl-out"] }
 bytemuck.workspace = true
@@ -27,7 +28,13 @@ uuid = { workspace = true, features = ["v4"] }
 sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader"] }
+libloading.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Com"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 content-reader-image = { workspace = true, features = ["test-support"] }

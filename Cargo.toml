@@ -290,6 +290,7 @@ engine-fuel = { path = "crates/engine-fuel" }
 engine-fixed-layout = { path = "crates/engine-fixed-layout" }
 engine-equipment = { path = "crates/engine-equipment" }
 engine-dlc = { path = "crates/engine-dlc" }
+engine-dlc-features = { path = "crates/engine-dlc-features" }
 engine-deployment = { path = "crates/engine-deployment" }
 engine-decisions = { path = "crates/engine-decisions" }
 engine-characters = { path = "crates/engine-characters" }
@@ -347,6 +348,7 @@ libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
 pollster = "1"
 job-priority = { path = "crates/job-priority" }
+platform = { path = "crates/platform" }
 replay = { path = "crates/replay", default-features = false }
 replay-settings = { path = "crates/replay-settings" }
 replay-recording = { path = "crates/replay-recording" }
@@ -394,7 +396,12 @@ replay-rows-derived = { path = "crates/replay-rows-derived" }
 core-events = { path = "crates/core-events" }
 core-shared-owners = { path = "crates/core-shared-owners" }
 replay-identity = { path = "crates/replay-identity" }
+libc = "0.2.189"
+libloading = "0.8.9"
+egui = { version = "0.36.2", default-features = false, features = ["bytemuck", "default_fonts"] }
+egui-wgpu = { version = "0.36.2", features = ["capture"] }
 rfd = "0.17"
+wgpu = "30.0.1"
 rmp-serde = "1"
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_json = "1"

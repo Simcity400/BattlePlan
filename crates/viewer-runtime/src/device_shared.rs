@@ -1,5 +1,5 @@
 
-use eframe::wgpu;
+use wgpu;
 use std::any::Any;
 use std::sync::{Arc, Mutex, Weak};
 

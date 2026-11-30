@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io,
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -346,15 +345,15 @@ pub struct NamesLock {
 
 impl NamesLock {
     fn open(folder: &Path) -> io::Result<File> {
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
         fs::create_dir_all(folder)?;
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .attributes(FILE_ATTRIBUTE_HIDDEN)
-            .open(folder.join(LOCK))
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.attributes(windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN);
+        }
+        options.open(folder.join(LOCK))
     }
 
     pub fn wait(folder: &Path) -> io::Result<Self> {
@@ -532,6 +531,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_held_recording_keeps_its_name() {
         let folder = scratch("held");
         let from = folder.join("a.battleplan");
@@ -587,6 +587,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_recording_that_cannot_be_read_is_an_error_not_an_absence() {
         let folder = scratch("unreadable");
         let campaign = b"00000000-0000-4000-8000-000000000000";
@@ -653,6 +654,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_naming_lock_is_one_holder_at_a_time_and_hidden() {
         use std::os::windows::fs::MetadataExt;
         let folder = scratch("lock");

@@ -15,7 +15,7 @@ pub enum Setting {
     Manual(f32),
 }
 
-pub const PRESENTATION_FILTER: eframe::wgpu::FilterMode = eframe::wgpu::FilterMode::Linear;
+pub const PRESENTATION_FILTER: wgpu::FilterMode = wgpu::FilterMode::Linear;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Raster {

@@ -72,7 +72,7 @@ impl PointLightMaps {
     }
 }
 
-use eframe::wgpu;
+use wgpu;
 use std::io;
 use viewer_gpu::camera::Camera;
 #[cfg(test)]

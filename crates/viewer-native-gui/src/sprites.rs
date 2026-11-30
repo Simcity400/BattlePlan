@@ -12,7 +12,7 @@ use std::{collections::HashMap, io, sync::Arc};
 #[cfg(test)]
 pub(super) mod oracle;
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::gui::native::resources;
 use content_reader_gfx::gfx;

@@ -12,7 +12,12 @@ doctest = false
 [dependencies]
 engine-allocation.workspace = true
 libmimalloc-sys.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader", "Win32_System_Memory"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true
