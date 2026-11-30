@@ -11,6 +11,8 @@ mod collections;
 pub mod description;
 mod eval;
 mod flags;
+#[cfg(test)]
+pub(crate) mod footprint_property;
 pub mod event_scopes;
 pub mod inputs;
 pub use event_scopes::EventGraphGuard;
