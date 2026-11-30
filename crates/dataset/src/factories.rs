@@ -65,38 +65,63 @@ pub static DATASET: Dataset = Dataset {
 const NOT_WHOLE: &str = "A factory count does not fit a whole number the game shows";
 const UNPLACED_WHY: &str = "Some factory readings could not be placed on a country because who holds a tag is not known at this hour";
 
-type Reading = [i64; 17];
-type Counts = [Option<i64>; 15];
+const NOT_READ: &str = "A count this figure is made from was not recorded at this hour";
 
-fn shown(raw: i64) -> Option<i64> {
-    i32::try_from(raw / 100_000).ok().map(i64::from)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Missing {
+    NotRecorded,
+    NotWhole,
 }
 
-fn group_count(reading: &Reading, group: usize, mode: usize) -> Option<i64> {
+impl Missing {
+    fn reason(self) -> &'static str {
+        match self {
+            Missing::NotRecorded => NOT_READ,
+            Missing::NotWhole => NOT_WHOLE,
+        }
+    }
+}
+
+pub(crate) type Reading = [Option<i64>; 17];
+pub(crate) type Counts = [Result<i64, Missing>; 15];
+
+fn read(value: Option<i64>) -> Result<i64, Missing> {
+    value.ok_or(Missing::NotRecorded)
+}
+
+fn shown(raw: Option<i64>) -> Result<i64, Missing> {
+    i32::try_from(read(raw)? / 100_000).map(i64::from).map_err(|_| Missing::NotWhole)
+}
+
+fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Missing> {
+    values.into_iter().try_fold(0i64, |sum, value| sum.checked_add(value?).ok_or(Missing::NotWhole))
+}
+
+fn group_count(reading: &Reading, group: usize, mode: usize) -> Result<i64, Missing> {
     let [total_raw, damaged_raw, to_overlord, to_others] = [0, 1, 2, 3].map(|i| reading[group * 4 + i]);
     if mode == 3 {
         return shown(damaged_raw);
     }
     let total = shown(total_raw)?;
     if mode == 0 {
-        return Some(total);
+        return Ok(total);
     }
-    let left = total - shown(damaged_raw)? - (to_overlord + to_others);
+    let left = total - shown(damaged_raw)? - sum([read(to_overlord), read(to_others)])?;
     if mode == 2 || group != 2 {
-        return Some(left);
+        return Ok(left);
     }
-    Some(left - reading[12..].iter().sum::<i64>())
+    Ok(left - sum(reading[12..].iter().map(|&value| read(value)))?)
 }
 
-fn counts(reading: &Reading) -> Counts {
-    let mut out = [None; 15];
+pub(crate) fn counts(reading: &Reading) -> Counts {
+    let mut out = [Err(Missing::NotRecorded); 15];
     for group in 0..3 {
         for mode in 0..4 {
             out[group * 4 + mode] = group_count(reading, group, mode);
         }
     }
     for mode in 0..3 {
-        out[12 + mode] = (0..3).try_fold(0i64, |sum, group| sum.checked_add(group_count(reading, group, mode)?));
+        out[12 + mode] = sum((0..3).map(|group| group_count(reading, group, mode)));
     }
     out
 }
@@ -169,13 +194,16 @@ impl Factories {
         };
         let mut cells: Vec<Cell> = Vec::with_capacity(20);
         cells.extend(country.cells.iter().cloned());
-        cells.extend(reading.iter().map(|&value| count(value, Some(NOT_WHOLE), None)));
+        cells.extend(reading.iter().map(|value| match value {
+            Ok(value) => count(Some(*value), None, None),
+            Err(missing) => count(None, Some(missing.reason()), None),
+        }));
         cells.push(unplaced.clone());
         self.shown.set(slot, country.key.clone(), cells);
     }
 
     fn read(&self, at: &fold::In<'_>, slot: u32) -> Counts {
-        counts(&self.fields.map(|f| at.number(f, slot).unwrap_or(0)))
+        counts(&self.fields.map(|f| at.number(f, slot)))
     }
 }
 

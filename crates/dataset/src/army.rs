@@ -90,16 +90,20 @@ impl Groups {
 
 const NOT_SPLIT: &str = "Part breakdown was not recorded at this hour";
 const NOT_RECONCILED: &str = "Part breakdown does not reconcile with the recorded total at this hour";
+const NOT_COUNTED: &str = "The battalions of a unit group were not recorded at this hour";
 const NO_TOTAL: &str = "battalions was not recorded at this hour";
 const UNPLACED_WHY: &str = "Some army totals could not be placed on a country because who holds a tag is not known at this hour";
 
-fn split(total: Option<i64>, held: &[(usize, i64)], groups: usize) -> (Vec<Option<i64>>, Option<&'static str>) {
+pub(crate) fn split(total: Option<i64>, held: &[(usize, Option<i64>)], groups: usize) -> (Vec<Option<i64>>, Option<&'static str>) {
     if held.is_empty() && total != Some(0) {
         return (vec![None; groups], Some(NOT_SPLIT));
     }
     let mut out = vec![Some(0i64); groups];
     for &(group, value) in held {
-        out[group] = out[group].and_then(|sum| sum.checked_add(value));
+        out[group] = out[group].zip(value).and_then(|(sum, value)| sum.checked_add(value));
+    }
+    if held.iter().any(|(_, value)| value.is_none()) {
+        return (out, Some(NOT_COUNTED));
     }
     let known: Option<i128> = out.iter().map(|value| value.map(i128::from)).sum();
     (out, total.is_some_and(|total| known != Some(i128::from(total))).then_some(NOT_RECONCILED))
@@ -113,7 +117,7 @@ pub struct Army {
     shown: Shown<u32>,
     countries: Countries,
     totals: HashMap<u32, Option<i64>>,
-    mix: HashMap<u32, BTreeMap<u32, i64>>,
+    mix: HashMap<u32, BTreeMap<u32, Option<i64>>>,
     named: HashMap<Arc<str>, Arc<Part>>,
     unresolved: bool,
     parts: Vec<Arc<Part>>,
@@ -204,9 +208,9 @@ impl Army {
         let (values, parts_missing): (Vec<Option<i64>>, Option<&str>) = match &self.mix_refused {
             Some(why) => (Vec::new(), total.map(|_| why.as_str())),
             None => {
-                let mix: Vec<(u32, i64)> = self.mix.get(&slot).into_iter().flatten().map(|(&token, &value)| (token, value)).collect();
-                let parts: Vec<(Arc<Part>, i64)> = mix.into_iter().map(|(token, value)| (self.part(token, tokens), value)).collect();
-                let held: Vec<(usize, i64)> = parts.iter().filter_map(|(part, value)| Some((*self.index.get(&part.key)?, *value))).collect();
+                let mix: Vec<(u32, Option<i64>)> = self.mix.get(&slot).into_iter().flatten().map(|(&token, &value)| (token, value)).collect();
+                let parts: Vec<(Arc<Part>, Option<i64>)> = mix.into_iter().map(|(token, value)| (self.part(token, tokens), value)).collect();
+                let held: Vec<(usize, Option<i64>)> = parts.iter().filter_map(|(part, value)| Some((*self.index.get(&part.key)?, *value))).collect();
                 split(total, &held, groups)
             }
         };
@@ -256,7 +260,7 @@ impl Fold for Army {
         if mix.whole {
             self.mix.clear();
             for (slot, key) in mix.rows().into_iter().filter(|&(_, key)| ours(key)) {
-                let value = mix.number(self.battalions, slot).unwrap_or(0);
+                let value = mix.number(self.battalions, slot);
                 self.mix.entry((key >> 40) as u32).or_default().insert(key as u32, value);
             }
         } else {
@@ -270,7 +274,7 @@ impl Fold for Army {
             }
             for (slot, key) in mix.touched().into_iter().filter(|&(_, key)| ours(key)) {
                 let owner = (key >> 40) as u32;
-                let value = mix.number(self.battalions, slot).unwrap_or(0);
+                let value = mix.number(self.battalions, slot);
                 match self.mix.entry(owner).or_default().insert(key as u32, value) {
                     Some(old) if old == value => continue,
                     None => shape = true,
