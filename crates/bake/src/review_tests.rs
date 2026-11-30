@@ -368,3 +368,20 @@ fn item_r3_6_the_picture_check_sees_a_wrong_time_chip_or_progress_label() {
         assert!(crate::pictures::difference(&shown, &direct).is_some(), "case {case}: a wrong frame on the page went unseen");
     }
 }
+
+#[test]
+fn item_r3_8_configured_content_that_cannot_be_keyed_is_refused_by_name() {
+    let configured = |game: &str| dashboard_base::products::LoadContext {
+        content: Some(dashboard_base::products::ContentOptions {
+            options: content_reader_layers::ResolveOptions { game_dir: game.into(), user_dir: "user".into(), cache_dir: "cache".into() },
+            allow_unverified: false,
+            presentation: Default::default(),
+        }),
+    };
+    let none = dashboard_base::products::LoadContext { content: None };
+    assert_eq!(crate::open::content_key(&none, |_| panic!("nothing is configured, nothing is resolved")).unwrap(), None);
+    let refused = crate::open::content_key(&configured("the-game"), |_| Err(std::io::Error::other("the game folder holds no executable"))).expect_err("configured content that fails to resolve must not be keyed as no content");
+    assert!(refused.to_string().contains("the game folder holds no executable") && refused.to_string().contains("the-game"), "the refusal names what failed: {refused}");
+    let digest = ([4; 32], "english".to_owned());
+    assert_eq!(crate::open::content_key(&configured("the-game"), |_| Ok(digest.clone())).unwrap(), Some(digest));
+}

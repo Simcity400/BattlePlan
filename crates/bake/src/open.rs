@@ -38,11 +38,15 @@ fn load(content: Option<&Content>) -> LoadContext {
     }
 }
 
-fn content_key(source: &Source, load: &LoadContext) -> Option<([u8; 32], String)> {
-    let options = load.content.as_ref()?;
-    let resolved = source.content(&options.options).ok()?;
+pub(crate) fn content_key(load: &LoadContext, resolve: impl FnOnce(&content_reader_layers::ResolveOptions) -> io::Result<([u8; 32], String)>) -> io::Result<Option<([u8; 32], String)>> {
+    let Some(options) = load.content.as_ref() else { return Ok(None) };
+    resolve(&options.options).map(Some).map_err(|why| io::Error::other(format!("the configured game content ({}) cannot be resolved, so the bake cannot be keyed for it: {why}", options.options.game_dir.display())))
+}
+
+fn resolved_key(source: &Source, options: &content_reader_layers::ResolveOptions) -> io::Result<([u8; 32], String)> {
+    let resolved = source.content(options)?;
     let language = resolved.layers.recorded_language().unwrap_or("unknown").to_owned();
-    Some((resolved.layers.context_digest(), language))
+    Ok((resolved.layers.context_digest(), language))
 }
 
 pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::Result<Opened> {
@@ -69,7 +73,8 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     let (span, _coverage) = extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     drop(query);
     let identity = snapshot_identity(&source)?;
-    let recording = recording(identity, branch, &stretches, content_key(&source, &load));
+    let content = content_key(&load, |options| resolved_key(&source, options))?;
+    let recording = recording(identity, branch, &stretches, content);
     let identities = Arc::new(dashboard_world::datasets::identities(&source, &load, branch));
     Ok(Opened { source, load, branch, span, pieces, pages, recording, identities })
 }
