@@ -418,6 +418,7 @@ pub struct SceneBuilder {
     pick: Pick,
     open: Option<Open>,
     join: Option<Join>,
+    crossed: bool,
     loose: bool,
     skipping: bool,
     bodies: u32,
@@ -666,7 +667,7 @@ impl SceneBuilder {
     }
 
     fn dropping(&self) -> bool {
-        self.open.is_some_and(|o| o.fault) || self.join.is_some_and(|j| j.fault)
+        self.open.is_some_and(|o| o.fault) || self.join.is_some_and(|j| j.fault) || (self.crossed && self.open.is_none())
     }
 
     fn admit(&mut self, parent: Option<(NodeId, bool)>) -> Option<Option<Key>> {
@@ -802,6 +803,7 @@ impl SceneBuilder {
         if self.join.is_some() {
             self.fault(FaultKind::JoinAcrossGroup, key);
             self.end_join();
+            self.crossed = true;
         }
         self.loose = false;
         let duplicate = self.pending.contains_key(&key);
@@ -876,6 +878,7 @@ impl SceneBuilder {
         if let Some(j) = self.join.take() {
             self.skipping = false;
             self.fault(FaultKind::JoinAcrossGroup, j.key);
+            self.crossed = true;
         }
         let open = self.open.take().expect("end_group without an open group");
         self.pick = open.entry;
@@ -973,6 +976,7 @@ impl SceneBuilder {
 
     pub fn end_join(&mut self) {
         self.skipping = false;
+        self.crossed = false;
         let Some(j) = self.join.take() else { return };
         if j.fault {
             self.rollback(j.at);
@@ -1030,6 +1034,7 @@ impl SceneBuilder {
         self.pick = Pick::default();
         self.open = None;
         self.join = None;
+        self.crossed = false;
         self.loose = false;
         self.skipping = false;
         self.bodies = 0;
