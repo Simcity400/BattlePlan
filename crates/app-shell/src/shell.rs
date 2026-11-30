@@ -705,11 +705,13 @@ impl Shell {
         let set = crate::flags::Set { recording: reader.path().to_owned(), game: folders.game.clone(), user: folders.user.clone() };
         if let Some(set) = self.flags.show(Some(set)) {
             let (token, choices, cache) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone());
+            let refused = self.guard().check(&cache).err();
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
-                let result = match (&set.game, &set.user) {
-                    (Some(game), Some(user)) => crate::flags::read(&set.recording, &choices, game, user, &cache),
-                    _ => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
+                let result = match (&set.game, &set.user, refused) {
+                    (_, _, Some(why)) => Err(why),
+                    (Some(game), Some(user), None) => crate::flags::read(&set.recording, &choices, game, user, &cache),
+                    (_, _, None) => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
                 };
                 Done::Flags(crate::flags::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
             });
@@ -1150,13 +1152,18 @@ impl Shell {
         self.chrome.find(label)
     }
 
+    pub fn guard(&self) -> io::Guard {
+        let folders = &self.app.settings().value().folders;
+        io::Guard { open: self.readers.values().map(|reader| reader.path().to_owned()).collect(), recordings: folders.recordings.clone(), game: folders.game.clone(), user: folders.user.clone() }
+    }
+
     pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
         let catalogue = self.app.pages().catalogue();
         let first = catalogue.pages.first().and_then(|page| page.views.first()).ok_or("The catalogue has no default widget.")?;
         let view = crate::catalogue::find(&first.0).ok_or("The first default widget has no view.")?;
         let options = crate::catalogue::options(view, &BTreeMap::new())?;
         let instance = view.sources(&options).map_err(|error| error.to_string())?.into_iter().next().ok_or("The first default widget reads nothing.")?;
-        io::damage(&self.folders.data, recording, &instance)
+        io::damage(&self.guard(), &self.folders.data, recording, &instance)
     }
 
     pub fn retry_widget(&mut self, index: usize) -> bool {
@@ -1217,7 +1224,8 @@ impl Shell {
         };
         let destination = path.clone();
         let label = format!("{} {token:?}", T::NAME);
-        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&path, &document) }) });
+        let guard = self.guard();
+        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&guard, &path, &document) }) });
         self.pump();
     }
 
@@ -1416,6 +1424,11 @@ impl Shell {
             return;
         };
         let joins = self.readers.values().find(|reader| reader.id == recording).map(|reader| reader.choices.clone()).unwrap_or_default();
+        let guard = self.guard();
+        if let Err(why) = guard.check(&self.folders.data).and_then(|()| guard.check(&self.folders.content_cache)) {
+            self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser);
+            return;
+        }
         let order = crate::bake::order(&self.folders.baker, &path, branch, &self.folders.data, &self.folders.content_cache, &joins);
         self.bakes.starting(recording.clone(), branch);
         self.pool.run(move || Done::BakeStarted { recording, branch, child: crate::bake::start(&order) });

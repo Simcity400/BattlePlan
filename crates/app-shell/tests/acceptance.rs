@@ -42,18 +42,21 @@ impl Run {
         true
     }
 
-    fn play(&self, steps: Value, extra: &[&str]) -> Value {
+    fn attempt(&self, steps: Value, end: &Path, extra: &[&str]) -> std::process::Output {
         let script = self.dir.join("script.json");
         std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
-        let end = self.dir.join("end.json");
         let elsewhere = self.dir.join("elsewhere");
         let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
-        command.arg("--headless").arg("--data").arg(self.data()).arg("--script").arg(&script).arg("--snapshot").arg(&end).arg("--size").arg("1280x800");
+        command.arg("--headless").arg("--data").arg(self.data()).arg("--script").arg(&script).arg("--snapshot").arg(end).arg("--size").arg("1280x800");
         command.args(extra);
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
         }
-        let out = command.output().unwrap();
+        command.output().unwrap()
+    }
+
+    fn play(&self, steps: Value, extra: &[&str]) -> Value {
+        let out = self.attempt(steps, &self.dir.join("end.json"), extra);
         assert!(out.status.success(), "the headless run failed: {}", String::from_utf8_lossy(&out.stderr));
         self.snapshot("end.json")
     }
@@ -879,4 +882,28 @@ fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() 
     assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| reason == app_shell::flags::NO_GAME_FOLDER), "{flags:#}");
     assert!(!notices(&end).iter().any(|text| text.contains("Art")), "the renderer refused no art: {:?}", notices(&end));
     assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].is_null()));
+}
+
+#[test]
+fn snapshot_output_preserves_the_input_recording() {
+    let run = Run::new("preserve");
+    let recording = run.recording("campaign");
+    let before = std::fs::read(&recording).unwrap();
+    let cases: Vec<(Value, PathBuf)> = vec![
+        (script([opened(&recording)]), PathBuf::from(&recording)),
+        (script([opened(&recording), vec![json!({ "snapshot": recording })]]), run.dir.join("end.json")),
+        (script([opened(&recording), vec![json!({ "shot": recording })]]), run.dir.join("end.json")),
+    ];
+    for (steps, end) in cases {
+        let out = run.attempt(steps, &end, &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "writing over the open recording is refused");
+        assert!(said.contains(app_shell::io::RECORDING_DESTINATION), "and the refusal is named: {said}");
+        assert_eq!(std::fs::read(&recording).unwrap(), before, "the recording is untouched");
+    }
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let other = library.join("other.battleplan");
+    let out = run.attempt(script([vec![frames(1)]]), &other, &["--library", library.to_str().unwrap()]);
+    assert!(!out.status.success() && !other.exists(), "nothing named .battleplan is written in the recordings folder");
 }
