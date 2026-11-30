@@ -608,7 +608,7 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Option
         let x0 = a as f32 - o;
         let x1 = z.min(l.covered) as f32 - o;
         let shown = column_shown(col, share);
-        if matches!(shown, Some(Shown::Partial | Shown::Missing)) {
+        if matches!(shown, Some(Shown::Partial | Shown::Missing | Shown::Withheld)) {
             match unknown.last_mut() {
                 Some(u) if u.1 == x0 => u.1 = x1,
                 _ => unknown.push((x0, x1)),
