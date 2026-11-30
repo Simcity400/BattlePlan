@@ -4,6 +4,7 @@ mod descriptor;
 pub mod factories;
 pub mod fold;
 mod identity;
+pub mod level;
 pub mod rows;
 mod state;
 mod store;
@@ -39,6 +40,8 @@ pub fn find(name: &str) -> Option<&'static Descriptor> {
 
 #[cfg(test)]
 mod fold_tests;
+#[cfg(test)]
+mod level_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
