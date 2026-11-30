@@ -1,6 +1,6 @@
 use crate::Error;
 
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 pub const KEYFRAME_EVERY: u32 = 16;
 pub const SUB_BASE_MIN_BYTES: usize = 512;
 pub const SUB_BASE_RATIO: usize = 4;
@@ -251,7 +251,7 @@ impl Commit {
     }
 
     pub(crate) fn decode(bytes: &[u8; SLOT_LEN]) -> Option<Self> {
-        if bytes[SLOT_BODY..] != slot_digest(&bytes[..SLOT_BODY]) || u64_at(bytes, 0) == 0 {
+        if bytes[SLOT_BODY..] != slot_digest(&bytes[..SLOT_BODY]) {
             return None;
         }
         let (offset, len) = (u64_at(bytes, 24), u32_at(bytes, 32));
@@ -287,19 +287,23 @@ pub(crate) struct DirSlot {
 }
 
 impl DirSlot {
-    pub(crate) fn encode(&self) -> [u8; DIR_SLOT] {
+    fn sum(bytes: &[u8], pass: Pass, day: u32) -> u32 {
+        crc(&[&[pass.code()], &day.to_le_bytes(), &bytes[..20]])
+    }
+
+    pub(crate) fn encode(&self, pass: Pass, day: u32) -> [u8; DIR_SLOT] {
         let mut out = [0; DIR_SLOT];
         let (offset, len) = self.record.unwrap_or((0, 0));
         put(&mut out, 0, &offset.to_le_bytes());
         put(&mut out, 8, &len.to_le_bytes());
         put(&mut out, 12, &self.last_change.to_le_bytes());
-        let sum = crc(&[&out[..20]]);
+        let sum = Self::sum(&out, pass, day);
         put(&mut out, 20, &sum.to_le_bytes());
         out
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != DIR_SLOT || crc(&[&bytes[..20]]) != u32_at(bytes, 20) {
+    pub(crate) fn decode(bytes: &[u8], pass: Pass, day: u32) -> Option<Self> {
+        if bytes.len() != DIR_SLOT || Self::sum(bytes, pass, day) != u32_at(bytes, 20) {
             return None;
         }
         let (offset, len) = (u64_at(bytes, 0), u32_at(bytes, 8));
@@ -402,7 +406,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn commit() -> impl Strategy<Value = Commit> {
-        (1u64.., any::<i32>(), any::<u32>(), any::<u64>(), proptest::option::of((any::<u64>(), 1u32..))).prop_map(
+        (any::<u64>(), any::<i32>(), any::<u32>(), any::<u64>(), proptest::option::of((any::<u64>(), 1u32..))).prop_map(
             |(seq, fine_frontier, coarse_days, data_end, open)| Commit { seq, fine_frontier, coarse_days, data_end, open },
         )
     }
@@ -414,16 +418,15 @@ mod tests {
         fn a_slot_write_torn_at_any_set_of_bytes_decodes_only_as_the_old_or_the_new_commit(
             old in commit(),
             new in commit(),
-            pristine in any::<bool>(),
             landed in any::<u64>(),
         ) {
-            let before = if pristine { [0; SLOT_LEN] } else { old.encode() };
+            let before = old.encode();
             let after = new.encode();
             let hybrid: [u8; SLOT_LEN] = std::array::from_fn(|at| if landed >> at & 1 == 1 { after[at] } else { before[at] });
             match Commit::decode(&hybrid) {
                 None => {}
                 Some(decoded) if decoded == new => prop_assert_eq!(hybrid, after),
-                Some(decoded) if !pristine && decoded == old => prop_assert_eq!(hybrid, before),
+                Some(decoded) if decoded == old => prop_assert_eq!(hybrid, before),
                 Some(decoded) => prop_assert!(false, "a torn write validated as a third commit {:?}", decoded),
             }
         }

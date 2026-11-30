@@ -85,10 +85,21 @@ pub(crate) fn latest_commit(file: &File, header: &Header, current: Option<Commit
 
 impl Timeline {
     pub(crate) fn open(path: &Path, key: &CacheKey, span: Span) -> Result<Self, Error> {
-        let file = File::open(path)?;
-        if !sys::try_lock(&file, Lock::Presence, false)? {
-            return Err(Error::InUse);
+        for _ in 0..4 {
+            let file = File::open(path)?;
+            #[cfg(test)]
+            sys::pause(path);
+            if !sys::try_lock(&file, Lock::Presence, false)? {
+                return Err(Error::InUse);
+            }
+            if sys::named(path, &file)? {
+                return Self::open_held(file, key, span);
+            }
         }
+        Err(Error::InUse)
+    }
+
+    fn open_held(file: File, key: &CacheKey, span: Span) -> Result<Self, Error> {
         let header = read_header(&file)?;
         if header.key != key.canonical() {
             return Err(Error::ForeignKey);
@@ -639,5 +650,41 @@ mod tests {
         let committed = cursor.timeline.commit.data_end - cursor.timeline.header.directory;
         let Source::Settled(image) = &cursor.timeline.source else { panic!("a complete timeline settles") };
         assert_eq!(image.len(), committed as usize, "the mapping is the committed range, not the file");
+    }
+
+    #[test]
+    fn a_directory_slot_copied_to_another_day_is_corrupt() {
+        let dir = Dir::new("dir-slot-copy");
+        let path = dir.file("t.bptl");
+        let span = Span::new(0, 71).expect("span");
+        let mut writer = Writer::create(&path, &key(), span, Raw, &salted(0, 0)).expect("create");
+        for hour in 1..=71 {
+            let changed = hour < 24 || hour == 50;
+            writer.append_hour(hour, changed.then(|| salted(hour, 0)).as_ref()).expect("append");
+        }
+        writer.close().expect("close");
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).expect("open");
+        let header = read_header(&file).expect("header");
+        let mut quiet = [0u8; crate::format::DIR_SLOT];
+        sys::read_exact_at(&file, &mut quiet, header.dir_offset(Pass::Fine, 1)).expect("day 1's slot");
+        sys::write_all_at(&file, &quiet, header.dir_offset(Pass::Fine, 2)).expect("copy it over day 2's");
+        drop(file);
+        let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        let result = cursor.seek(71).map(|_| cursor.state().cloned());
+        assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+    }
+
+    #[test]
+    fn a_reader_never_follows_a_file_that_was_replaced_before_it_took_presence() {
+        let dir = Dir::new("reader-race");
+        let path = dir.file("t.bptl");
+        bake(&path, 1, 10);
+        let replace = path.clone();
+        sys::PAUSE.set(Some(Box::new(move |_| {
+            std::fs::remove_file(&replace).expect("evict the old file");
+            bake(&replace, 2, 3);
+        })));
+        let cursor = Cursor::open(&path, &key(), Span::new(0, 99).expect("span"), Raw).expect("open");
+        assert_eq!(cursor.frontier().fine_through, 3, "the replacement, not the unlinked file");
     }
 }
