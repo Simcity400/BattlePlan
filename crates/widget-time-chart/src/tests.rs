@@ -433,7 +433,7 @@ impl G {
 }
 
 fn arb_chart() -> impl Strategy<Value = (TimeChartModel, Vec<Vec<(i32, G)>>)> {
-    (1i32..20_000, prop::collection::vec(prop::collection::vec((1i32..400, arb_g()), 0..40), 1..5), 0u8..3, any::<bool>(), prop::option::of(1u32..400)).prop_map(|(span, lines, form, step, days)| {
+    (1i32..20_000, prop::collection::vec(prop::collection::vec((1i32..400, arb_g()), 0..40), 1..5), 0u8..3, any::<bool>(), prop::option::of(1u32..400), prop::option::of((0i64..50, 1i64..200))).prop_map(|(span, lines, form, step, days, bounds)| {
         let end = H1936 + span;
         let mut b = match form {
             0 => TimeChartBuilder::lines(H1936, end, "Value", Format::Integer),
@@ -445,6 +445,9 @@ fn arb_chart() -> impl Strategy<Value = (TimeChartModel, Vec<Vec<(i32, G)>>)> {
         }
         if let Some(d) = days {
             b.trailing_days(d);
+        }
+        if let Some((lo, span)) = bounds {
+            b.min(Fixed::integer(i128::from(lo))).max(Fixed::integer(i128::from(lo + span)));
         }
         let mut kept = Vec::new();
         for (i, steps) in lines.into_iter().enumerate() {
@@ -1454,4 +1457,251 @@ fn history_heads_and_hover_convert_a_value_the_same_way() {
     let hover = d.layout.hover.as_ref().unwrap().dots[0].value;
     let head = d.layout.lines[0].head.unwrap().now.y;
     assert_eq!((hover.to_bits(), head.to_bits()), (drawn.to_bits(), drawn.to_bits()), "{drawn:e} {hover:e} {head:e}");
+}
+
+fn arb_next() -> impl Strategy<Value = (i32, Vec<Option<G>>, u8)> {
+    (1i32..48, prop::collection::vec(prop::option::of(arb_g()), 5), 0u8..3)
+}
+
+fn stepped_by(m: &TimeChartModel, (k, values, gap): &(i32, Vec<Option<G>>, u8)) -> TimeChartModel {
+    let to = m.hour() + k;
+    let mut st = m.step(to).unwrap();
+    match gap {
+        1 => {
+            st.gap_begins(m.hour() + 1, "Game not running");
+        }
+        2 if *k >= 3 => {
+            st.gap_begins(m.hour() + 1, "Game not running").gap_ends(to - 1);
+        }
+        _ => {}
+    }
+    if *gap != 1 {
+        for (line, v) in m.series.lines().iter().zip(values) {
+            if let Some(g) = v {
+                st.reading_at(line.key.as_str(), to, &g.value());
+            }
+        }
+    }
+    let mut n = m.clone();
+    n.apply(&st.finish().unwrap()).unwrap();
+    n
+}
+
+fn draw_posed(kit: &Kit, m: &TimeChartModel, next: Option<&TimeChartModel>, w: f32, h: f32, fraction: f32) -> (ChartLayout, Drawn2) {
+    let cx = kit.cx();
+    let layout = TimeChart::layout(m, next, &ChartState::default(), Rect::new(0.0, 0.0, w, h), &cx);
+    let mut out = Out::new();
+    TimeChart::marks(m, &layout, &ChartState::default(), &cx, &mut out);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let mut pose = Pose::new();
+    pose.apply(&picture, &Clock::still(fraction), &kit.tokens, &mut scene);
+    let mut p = scene_marks::Presented::default();
+    p.apply(&scene.patch());
+    (layout, p.draw_list())
+}
+
+fn posed(r: &scene_marks::record::Record, i: usize, fraction: f32) -> f32 {
+    if r.flags & scene_marks::record::flag::TWO_STATE != 0 { r.f[i] + (r.a[i] - r.f[i]) * fraction } else { r.a[i] }
+}
+
+fn posed_hour(l: &ChartLayout, fraction: f32, px: f32) -> f64 {
+    let lerp = |a: f32, b: f32| f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(fraction);
+    let (w0, w1) = (lerp(l.window.0, l.window_next.0), lerp(l.window.1, l.window_next.1));
+    w0 + f64::from(px - l.plot.x0) * (w1 - w0) / f64::from(l.plot.width())
+}
+
+fn posed_crossings(l: &ChartLayout, list: &Drawn2, truth: &TimeChartModel, fraction: f32) -> Vec<String> {
+    let mut bad = Vec::new();
+    let rgb = |c: u32| scene_marks::Color(c).with_alpha(1.0).0;
+    let lines = truth.series.lines();
+    for (r, slot) in list {
+        if !in_data(slot) {
+            continue;
+        }
+        let hour = |x: f32| posed_hour(l, fraction, x * slot.scale[0] + slot.translate[0]);
+        let (a, z, who): (f64, f64, Vec<usize>) = match r.kind {
+            kind::CAPSULE => {
+                let Some(i) = l.lines.iter().position(|p| rgb(p.colour.0) == rgb(r.color)) else { continue };
+                (hour(posed(r, 0, fraction)), hour(posed(r, 2, fraction)), vec![i])
+            }
+            kind::TRAPEZOID => (hour(posed(r, 0, fraction)), hour(posed(r, 1, fraction)), (0..lines.len()).collect()),
+            _ => continue,
+        };
+        let (a, z) = (a.min(z), a.max(z));
+        let areas = l.form != crate::Form::Lines;
+        let (mut h, end) = if areas { ((a + 1e-2).floor(), (z - 1e-2).ceil() - 1.0) } else { ((a + 1e-2).ceil(), (z - 1e-2).ceil() - 1.0) };
+        while h <= end {
+            for &i in &who {
+                let b = lines[i].history.bucket(0, h as u64);
+                let fine = if !areas { b.has_value() } else { !b.is_missing() && !b.is_partial() };
+                if h >= 0.0 && !fine {
+                    bad.push(format!("at fraction {fraction} a {} from {a} to {z} crosses hour {h} of line {i}", if r.kind == kind::CAPSULE { "segment" } else { "band" }));
+                }
+            }
+            h += 1.0;
+        }
+    }
+    bad
+}
+
+fn posed_outside(l: &ChartLayout, list: &Drawn2, fraction: f32) -> Vec<String> {
+    let plot = l.plot;
+    let eps = 0.5;
+    let mut bad = Vec::new();
+    for (r, slot) in list {
+        if !in_data(slot) || !matches!(r.kind, kind::CAPSULE | kind::TRAPEZOID) {
+            continue;
+        }
+        let px = |x: f32| x * slot.scale[0] + slot.translate[0];
+        let py = |y: f32| y * slot.scale[1] + slot.translate[1];
+        let ends: Vec<(f32, f32)> = match r.kind {
+            kind::CAPSULE => vec![(posed(r, 0, fraction), posed(r, 1, fraction)), (posed(r, 2, fraction), posed(r, 3, fraction))],
+            _ => vec![(posed(r, 0, fraction), posed(r, 2, fraction)), (posed(r, 1, fraction), posed(r, 3, fraction))],
+        };
+        let ((x0, y0), (x1, y1)) = ((px(ends[0].0), py(ends[0].1)), (px(ends[1].0), py(ends[1].1)));
+        let (lo, hi) = (x0.min(x1).max(plot.x0), x0.max(x1).min(plot.x1));
+        if lo > hi {
+            continue;
+        }
+        let at = |x: f32| if (x1 - x0).abs() < 1e-6 { y0.min(y1).min(y0.max(y1)) } else { y0 + (y1 - y0) * (x - x0) / (x1 - x0) };
+        let ys: Vec<f32> = if (x1 - x0).abs() < 1e-6 { vec![y0, y1] } else { vec![at(lo), at(hi)] };
+        for y in ys {
+            if y < plot.y0 - eps || y > plot.y1 + eps {
+                bad.push(format!("at fraction {fraction} a drawn value lands at {y}, outside {:?}", (plot.y0, plot.y1)));
+            }
+        }
+    }
+    bad
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+
+    #[test]
+    fn no_line_or_band_is_drawn_across_a_missing_hour_at_any_point_of_a_glide((m, _) in arb_chart(), next in arb_next(), w in 200.0f32..1200.0) {
+        let kit = Kit::new();
+        let n = stepped_by(&m, &next);
+        for fraction in [0.0, 0.5, 1.0] {
+            let (l, list) = draw_posed(&kit, &m, Some(&n), w, 400.0, fraction);
+            let bad = posed_crossings(&l, &list, &n, fraction);
+            prop_assert!(bad.is_empty(), "{:?}", bad);
+        }
+    }
+
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_axis_never_clips_a_drawn_value_at_any_point_of_a_glide((m, _) in arb_chart(), next in arb_next(), w in 200.0f32..1200.0, h in 120.0f32..700.0) {
+        let kit = Kit::new();
+        let n = stepped_by(&m, &next);
+        for fraction in [0.0, 0.5, 1.0] {
+            let (l, list) = draw_posed(&kit, &m, Some(&n), w, h, fraction);
+            let bad = posed_outside(&l, &list, fraction);
+            prop_assert!(bad.is_empty(), "{:?}", bad);
+        }
+    }
+}
+
+#[test]
+fn the_lead_never_glides_through_hours_the_next_reading_skips() {
+    let kit = Kit::new();
+    for step in [false, true] {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
+        if step {
+            b.step();
+        }
+        b.line("A", who("A", 0)).reading(H1936 + 10, known(10));
+        let m = b.build().unwrap();
+        let mut st = m.step(H1936 + 13).unwrap();
+        st.gap_begins(H1936 + 11, "Game not running").gap_ends(H1936 + 12);
+        st.reading("A", &known(20));
+        let mut n = m.clone();
+        n.apply(&st.finish().unwrap()).unwrap();
+        let (l, list) = draw_posed(&kit, &m, Some(&n), 600.0, 240.0, 1.0);
+        let bad = posed_crossings(&l, &list, &n, 1.0);
+        assert!(bad.is_empty(), "step {step}: {bad:?}");
+        let mut st = m.step(H1936 + 13).unwrap();
+        st.reading_at("A", H1936 + 11, &known(15)).reading("A", &known(20));
+        let mut n = m.clone();
+        n.apply(&st.finish().unwrap()).unwrap();
+        let l = TimeChart::layout(&m, Some(&n), &ChartState::default(), Rect::new(0.0, 0.0, 600.0, 240.0), &kit.cx());
+        let h = l.lines[0].head.unwrap();
+        assert_eq!(h.next, h.now, "step {step}: an exact change in between holds the head");
+    }
+}
+
+#[test]
+fn the_axis_holds_a_spike_until_the_glide_has_left_it() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.min(Fixed::integer(0)).max(Fixed::integer(10));
+    b.window(crate::Span::Trailing { hours: 100 });
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 80, known(1000)), (H1936 + 81, known(5))]);
+    let m = b.build().unwrap();
+    let mut n = m.clone();
+    n.apply(&step_to(&m, H1936 + 200, 1000)).unwrap();
+    let (l, list) = draw_posed(&kit, &m, Some(&n), 600.0, 240.0, 0.5);
+    let bad = posed_outside(&l, &list, 0.5);
+    assert!(bad.is_empty(), "{bad:?}");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.step();
+    b.line("A", who("A", 0)).readings([(H1936, known(1000)), (H1936 + 32, known(10))]);
+    let m = b.build().unwrap();
+    let state = ChartState { zoom: Some(crate::Zoom::Window(H1936 + 32, H1936 + 56)), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 600.0, 240.0);
+    assert!(d.layout.domain.shown_at_rest().1 >= 1000.0, "the step at the window's first hour is drawn from 1000: {:?}", d.layout.domain);
+}
+
+#[test]
+fn a_head_dot_far_from_the_first_hour_keeps_to_its_lead() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 437_999, "V", Format::Integer);
+    b.trailing_days(1);
+    b.line("A", who("A", 0)).readings((437_990..=437_999).map(|h| (H1936 + h, known(i64::from(h % 5)))));
+    let m = b.build().unwrap();
+    let mut n = m.clone();
+    let mut st = m.step(m.hour() + 1).unwrap();
+    st.reading("A", &known(9));
+    n.apply(&st.finish().unwrap()).unwrap();
+    let fraction = 1.0 / 64.0;
+    let cx = kit.cx();
+    let layout = TimeChart::layout(&m, Some(&n), &ChartState::default(), Rect::new(0.0, 0.0, 600.0, 240.0), &cx);
+    let mut out = Out::new();
+    TimeChart::marks(&m, &layout, &ChartState::default(), &cx, &mut out);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let mut pose = Pose::new();
+    pose.apply(&picture, &Clock::still(fraction), &kit.tokens, &mut scene);
+    let dot = scene.transform(scene_marks::Key::of(("tc", "dot", "A"))).unwrap().translate.x;
+    let mut p = scene_marks::Presented::default();
+    p.apply(&scene.patch());
+    let lead = p.draw_list().into_iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s) && r.flags & scene_marks::record::flag::TWO_STATE != 0).map(|(r, s)| posed(&r, 2, fraction) * s.scale[0] + s.translate[0]).next().unwrap();
+    assert!((dot - lead).abs() < 0.01, "the dot is {} px from its lead", dot - lead);
+}
+
+#[test]
+fn a_marker_gliding_out_of_the_plot_stays_in_its_lane() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 30, "V", Format::Integer);
+    b.trailing_days(14);
+    b.line("A", who("A", 0)).readings((0..=30).map(|d| (H1936 + 24 * d, known(i64::from(d)))));
+    b.marker("m", H1936 + 24 * 30 - 24 * 14 + 2, "War declared");
+    let m = b.build().unwrap();
+    let mut n = m.clone();
+    n.apply(&m.step(m.hour() + 24).unwrap().finish().unwrap()).unwrap();
+    let (l, list) = draw_posed(&kit, &m, Some(&n), 600.0, 240.0, 1.0);
+    let colour = l.markers[0].colour.0;
+    let lane_clips: Vec<u32> = list.iter().filter(|(r, s)| r.kind == kind::CAPSULE && r.color == colour && s.scale[0] != 1.0 && s.scale[1] == 1.0).map(|(r, _)| u32::from(r.clip)).collect();
+    assert!(!lane_clips.is_empty());
+    let d = draw(&kit, &m, Some(&n), &ChartState::default(), 600.0, 240.0);
+    let mut shown = scene_marks::Presented::default();
+    shown.apply(&d.first);
+    let clips = shown.clips.clone();
+    assert!(lane_clips.iter().all(|&c| c > 0 && clips.get(c as usize - 1) == Some(&l.marker_lane)), "marker ticks clip to their lane: {lane_clips:?} of {clips:?}");
 }

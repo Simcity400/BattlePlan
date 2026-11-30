@@ -57,7 +57,7 @@ struct Slots {
     lines: Vec<Origins>,
     stack: Origins,
     tlabels: Vec<SlotId>,
-    lane: Option<SlotId>,
+    lane: Option<(SlotId, ClipId)>,
     icons: Vec<SlotId>,
     labels: Vec<SlotId>,
     dots: Vec<SlotId>,
@@ -99,7 +99,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
             Some(out.project(Projection { x: Some(window(l, l.x_origin)), point: Some(Tween::from(Point::new(at, 0.0))), fade: Some(fade), ..plain(tlabel_key(t.hour)) }))
         })
         .collect();
-    let lane = (!l.markers.is_empty()).then(|| out.project(Projection { x: Some(window(l, l.x_origin)), ..plain(Key::of(("tc", "marker-lane"))) }));
+    let lane = (!l.markers.is_empty()).then(|| (out.project(Projection { x: Some(window(l, l.x_origin)), ..plain(Key::of(("tc", "marker-lane"))) }), out.b.clip(l.marker_lane)));
     let icons = l
         .markers
         .iter()
@@ -170,8 +170,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
     }
     out.b.set_clip(ClipId::WIDGET);
     out.group(Key::of(("tc", "g", "tlabels")), stamps.tlabels, |out| tlabels(l, &slots, cx, out));
-    if let Some(lane) = slots.lane {
+    if let Some((lane, clip)) = slots.lane {
+        out.b.set_clip(clip);
         out.group(Key::of(("tc", "g", "markers")), stamps.markers, |out| markers(l, lane, &slots.icons, cx, out));
+        out.b.set_clip(ClipId::WIDGET);
     }
     for (e, slot) in l.labels.iter().zip(&slots.labels) {
         out.group(Key::of(("tc", "g", "who", e.key.as_str())), e.who, |out| who(e, *slot, cx, out));
