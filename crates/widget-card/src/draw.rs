@@ -440,8 +440,12 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&widget_meter::Facts<'_>>,
     let presence = Presence { media: m.picture.is_some() || m.pair_picture.is_some(), pair: m.pair.is_some(), sub: false, note: m.note.is_some() };
     let own = Columns::fit(presence, 0.0, x1 - x0, meter_spec, cx);
     let fits = if own.media.1 > height { height / own.media.1 } else { 1.0 };
-    let name = st.meter_name.min(((x1 - x0) * st.meter_name_ratio).round()).min(own.name).max(0.0);
-    let columns = Columns { media: (own.media.0 * fits, own.media.1 * fits), pair: own.pair, note: own.note, ..columns(name, geo.meter_figure, height) };
+    let media = (own.media.0 * fits, own.media.1 * fits);
+    let ms = &cx.styles.meter;
+    let beside = |w: f32, gap: f32| if w > 0.0 { w + gap } else { 0.0 };
+    let room = (x1 - x0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - geo.meter_figure - ms.track_min;
+    let name = st.meter_name.min(((x1 - x0) * st.meter_name_ratio).round()).min(room).max(0.0);
+    let columns = Columns { media, pair: own.pair, note: own.note, ..columns(name, geo.meter_figure, height) };
     let row = place(&mut r.meter, later, (x0, x1), &columns, meter_spec, cx);
     let printed = row.spoken.printed.clone();
     let unshown = row.unshown.iter().map(|a| (crate::facts::picture_label(), a.clone())).collect();
