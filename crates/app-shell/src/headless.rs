@@ -156,6 +156,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     if !app.is_empty() || !events.is_empty() {
         turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
     }
+    shell.finish()?;
     if let Some(path) = run.shot {
         shell.guard().check(path)?;
         target.shot(shell.gpu())?.write_png(path).map_err(|error| format!("{}: {error}", path.display()))?;

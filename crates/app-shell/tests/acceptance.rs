@@ -907,3 +907,18 @@ fn snapshot_output_preserves_the_input_recording() {
     let out = run.attempt(script([vec![frames(1)]]), &other, &["--library", library.to_str().unwrap()]);
     assert!(!out.status.success() && !other.exists(), "nothing named .battleplan is written in the recordings folder");
 }
+
+#[test]
+fn script_end_persists_the_last_settings_change() {
+    let run = Run::new("persist");
+    let mut first = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    first["appearance"]["scheme"] = json!("Light");
+    let mut last = first.clone();
+    last["appearance"]["contrast"] = json!(80.0);
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": first })), app(json!({ "Settings": last }))]]), &[]);
+    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert_eq!(written["document"]["appearance"]["contrast"], 80.0, "the last change reached the disk");
+    assert_eq!(written["document"]["appearance"]["scheme"], end["app"]["settings"]["appearance"]["scheme"], "the file equals the app's settings");
+    assert_eq!(end["app"]["settings"]["appearance"]["contrast"], 80.0);
+    assert_eq!(end["app"]["awaiting"], json!([]), "nothing is awaited at the end");
+}
