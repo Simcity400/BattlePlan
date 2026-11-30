@@ -79,6 +79,8 @@ pub fn snapshot(shell: &Shell) -> Value {
                     widget_core::Body::NotRecorded { reason, .. } => reason.clone(),
                     _ => None,
                 }),
+                "drawn": shell.dashboard.drawn(at).iter().map(|drawn| json!({ "subject": &*drawn.subject, "fact": drawn.fact, "shown": format!("{:?}", drawn.shown).to_lowercase() })).collect::<Vec<_>>(),
+                "faults": widget.faults,
                 "semantics": shell.dashboard.semantics(at).iter().map(|node| json!({ "role": format!("{:?}", node.role), "name": node.name, "hour": node.hour })).collect::<Vec<_>>(),
             })
         })

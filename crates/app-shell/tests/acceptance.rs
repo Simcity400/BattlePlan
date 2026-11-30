@@ -34,6 +34,14 @@ impl Run {
         path.to_string_lossy().into_owned()
     }
 
+    fn baked(&self, recording: &str) -> bool {
+        let Some(baker) = std::env::var_os("BATTLEPLAN_SHELL_BAKE") else { return false };
+        let cache = self.data().join(platform::Layout::CURRENT.app_folder());
+        let status = Command::new(baker).arg(recording).arg("--cache").arg(&cache).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
+        assert!(status.success(), "the bake of {recording} failed: {status}");
+        true
+    }
+
     fn play(&self, steps: Value, extra: &[&str]) -> Value {
         let script = self.dir.join("script.json");
         std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
@@ -93,6 +101,7 @@ fn labels(snapshot: &Value) -> Vec<String> {
 fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_state() {
     let run = Run::new("open");
     let recording = run.recording("campaign");
+    let baked = run.baked(&recording);
     let shot = run.path("dashboard.png");
     let end = run.play(script([opened(&recording), vec![json!({ "shot": shot })]]), &[]);
     assert_eq!(end["location"], "analytics");
@@ -104,6 +113,13 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
     assert!(!widgets.is_empty());
     for widget in widgets {
         assert!(widget["body"].is_string(), "every widget names its body: {widget:#}");
+        assert!(widget["faults"].is_null(), "no widget has scene faults: {widget:#}");
+        if baked {
+            assert!(["picture", "choose"].contains(&widget["body"].as_str().unwrap()), "baked data gives a picture or names its choice: {widget:#}");
+        }
+        if widget["body"] == "picture" {
+            assert!(!widget["drawn"].as_array().unwrap().is_empty(), "a picture reports what it drew: {widget:#}");
+        }
     }
     let labels = labels(&end);
     for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", app_shell::catalogue::OVERVIEW_LABEL] {

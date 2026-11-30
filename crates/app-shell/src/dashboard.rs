@@ -51,6 +51,7 @@ pub struct Widget {
     pub rect: Rect,
     drawn: Drawn,
     id: WidgetId,
+    pub faults: Option<String>,
 }
 
 pub struct Asks {
@@ -146,7 +147,7 @@ impl Dashboard {
                 }
             };
             let id = renderer.add_widget(scene_render::Placement { rect, layer: Layer::Page }).map_err(|error| error.to_string())?;
-            widgets.push(Widget { placement: placement.id, title, rect, drawn, id });
+            widgets.push(Widget { placement: placement.id, title, rect, drawn, id, faults: None });
         }
         self.page = Some(Page::new(engine, span).map_err(|error| error.to_string())?);
         self.widgets = widgets;
@@ -219,15 +220,40 @@ impl Dashboard {
                 }
             }
         }
+        for at in 0..self.widgets.len() {
+            let faults = self.faults(at);
+            if faults != self.widgets[at].faults {
+                if let Some(faults) = &faults {
+                    eprintln!("battleplan: widget “{}” has scene faults {faults}", self.widgets[at].title);
+                }
+                self.widgets[at].faults = faults;
+            }
+        }
         failed.map_or(Ok(()), Err)
     }
 
     pub fn body(&self, at: usize) -> Option<&Body> {
         let widget = self.widgets.get(at)?;
         match &widget.drawn {
-            Drawn::Engine(index) => self.page.as_ref().map(|page| &page.panel(*index).body),
-            Drawn::Alone(panel) => Some(&panel.body),
+            Drawn::Engine(index) => self.page.as_ref().map(|page| page.panel(*index).body()),
+            Drawn::Alone(panel) => Some(panel.body()),
         }
+    }
+
+    fn panel(&self, at: usize) -> Option<&Panel<Bars>> {
+        match &self.widgets.get(at)?.drawn {
+            Drawn::Engine(index) => self.page.as_ref().map(|page| page.panel(*index)),
+            Drawn::Alone(panel) => Some(panel),
+        }
+    }
+
+    pub fn drawn(&self, at: usize) -> Vec<widget_core::fact::Drawn> {
+        self.panel(at).map(Panel::drawn).unwrap_or_default()
+    }
+
+    pub fn faults(&self, at: usize) -> Option<String> {
+        let faults = self.panel(at)?.scene().faults();
+        (!faults.is_empty()).then(|| faults.to_string())
     }
 
     pub fn semantics(&self, at: usize) -> Vec<scene_marks::Node> {
