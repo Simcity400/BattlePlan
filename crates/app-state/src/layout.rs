@@ -173,7 +173,7 @@ pub struct Catalogue {
     pub pages: Vec<DefaultPage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     View(ViewRef),
     Option(String, OptionValue),

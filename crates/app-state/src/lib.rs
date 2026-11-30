@@ -15,6 +15,7 @@ pub mod pages;
 pub mod playback;
 pub mod session;
 pub mod settings;
+pub mod snapshot;
 pub mod update;
 
 #[cfg(test)]

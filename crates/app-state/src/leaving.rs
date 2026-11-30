@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use crate::document::WriteStatus;
 use crate::layout::PageId;
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Token, Transition};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Leave {
     Close,
     Restart,
@@ -108,13 +110,16 @@ pub enum Leaving {
     Going { kind: Leave },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeavingEvent {
+    #[serde(skip)]
     Request { kind: Leave, unsaved: Unsaved },
     Stay,
     Discard,
     Save,
+    #[serde(skip)]
     Unsaved(Unsaved),
+    #[serde(skip)]
     RestartFailed,
 }
 

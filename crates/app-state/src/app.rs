@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use playback_clock::Sample;
 
+use serde::{Deserialize, Serialize};
+
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Target};
@@ -21,7 +23,7 @@ use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Cam
 use crate::settings::{PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Section {
     Folders,
     Appearance,
@@ -30,7 +32,7 @@ pub enum Section {
     Diagnostics,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Location {
     Map,
     Analytics,
@@ -50,7 +52,7 @@ pub struct Start {
     pub grid: GridMetrics,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AppEvent {
     Go(Location),
     Load(PathBuf),
@@ -285,6 +287,14 @@ impl App {
 
     pub fn map(&self, surface: MapSurface) -> Option<&Map> {
         self.maps.get(&surface)
+    }
+
+    pub fn maps(&self) -> impl Iterator<Item = (MapSurface, &Map)> {
+        self.maps.iter().map(|(surface, map)| (*surface, map))
+    }
+
+    pub fn headers(&self) -> impl Iterator<Item = (Role, &Header)> {
+        self.headers.iter().map(|(role, (_, header))| (*role, header))
     }
 
     pub fn map_toggles(&self, surface: MapSurface) -> crate::map::Shown {

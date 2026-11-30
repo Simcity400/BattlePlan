@@ -7,21 +7,21 @@ use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token,
 use crate::session::RecordingId;
 use crate::settings::MapSettings;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MapSurface {
     Page,
     Widget(PlacementId),
     PopOut,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameraMode {
     Map,
     Fly,
     Walk,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Camera {
     pub mode: CameraMode,
     pub overlays: bool,
@@ -74,13 +74,14 @@ pub struct Map {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MapEvent {
     Open,
     Close,
     Retry,
     Camera(Camera),
     NextMonitor,
+    #[serde(skip)]
     Shows(Option<Showing>),
     Created { token: Token },
     NotCreated { token: Token, why: String },
