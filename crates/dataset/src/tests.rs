@@ -252,3 +252,18 @@ fn item_r3_12_identity_is_never_carried_across_hours_where_it_was_unknown() {
     assert_eq!(late.at("BBB", 5), identity_named("Bravo the Second"), "an earlier insertion equal to the last stored identity was dropped");
     assert_eq!(late.at("BBB", 15), identity_named("Bravo"));
 }
+
+#[test]
+fn item_r3_13_every_holder_of_a_shared_tag_is_keyed_by_its_slot() {
+    let identities = crate::Identities::unavailable("not loaded here");
+    let keys = |holders: &[(&str, Option<u32>)]| {
+        let mut rows = crate::rows::CountryRows::new(&catalogue::FACTORIES, &identities, 0);
+        for &(tag, slot) in holders {
+            rows.row(tag, slot);
+        }
+        rows.finish().rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&[("AAA", Some(7)), ("BBB", Some(1)), ("AAA", Some(3))]), ["AAA#3", "AAA#7", "BBB"], "both holders are qualified, not only the second");
+    assert_eq!(keys(&[("AAA", Some(7))]), ["AAA"]);
+    assert_eq!(keys(&[("AAA", None), ("AAA", None)]).len(), 2, "two holders without a slot stay two rows");
+}
