@@ -250,7 +250,8 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let value_x = bar_x + bar_w + gap;
     let share_x = if narrow { value_x + value_w } else { value_x + value_w + gap };
     let cols = Columns { name_x, name_w, bar_x, bar_w, value_x, value_w, share_x, share_w };
-    let max = c.tree.parts.iter().filter_map(|&p| positive(&c.value(p))).fold(0.0f64, f64::max);
+    let max = scale_of(&c.tree.parts, |p| c.value(p).into_owned(), c.whole.rest.as_ref());
+    let next_max = c.next.filter(|n| n.spec.0.form == Form::Parts).map(parts_max);
 
     let mut lines = Vec::with_capacity(t.len() + 1);
     let mut expandable = Vec::new();
@@ -279,7 +280,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     if c.whole.rest.is_some() {
         lines.push(Line { piece: Piece::Rest, row: None, depth: 0, height: st.parts_row_height, open: None, last: false });
     }
-    let (list, mut entries) = area(c, rect, &lines, prior, |pm| parts_max(pm, &facts::Cols::of(&pm.rows)) == max, |line| part_row(c, line, &cols, max, narrow));
+    let (list, mut entries) = area(c, rect, &lines, prior, |pm| parts_max(pm) == max, |line| part_row(c, line, &cols, (max, next_max), narrow));
     entries.insert(0, Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) });
     if c.whole.unsplit.is_some() {
         let mut m = Vec::new();
@@ -290,8 +291,15 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, ring: None, open: opened, expandable, composition: Default::default() }
 }
 
-pub fn parts_max(m: &crate::model::BreakdownModel, cols: &facts::Cols) -> f64 {
-    (0..m.rows.len()).filter(|&i| m.rows.cell(i, cols.parent).key().is_none()).filter_map(|i| m.rows.cell(i, cols.value).value().and_then(positive)).fold(0.0f64, f64::max)
+fn scale_of(parts: &[usize], value: impl Fn(usize) -> Value, rest: Option<&Value>) -> f64 {
+    parts.iter().filter_map(|&p| positive(&value(p))).chain(rest.and_then(positive)).fold(0.0f64, f64::max)
+}
+
+pub fn parts_max(m: &BreakdownModel) -> f64 {
+    let cols = facts::Cols::of(&m.rows);
+    let tree = facts::Tree::of(&m.rows, &cols);
+    let whole = facts::whole(&m.rows, &cols, &tree, &m.spec.0);
+    scale_of(&tree.parts, |p| facts::cell_value(&m.rows, p, cols.value).into_owned(), whole.rest.as_ref())
 }
 
 fn bar_fill(v: Option<f64>, max: f64, width: f32, min: f32) -> f32 {
@@ -301,7 +309,7 @@ fn bar_fill(v: Option<f64>, max: f64, width: f32, min: f32) -> f32 {
     }
 }
 
-fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, max: f64, narrow: bool) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken) {
+fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, Option<f64>), narrow: bool) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -388,7 +396,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, max: f64, narrow: bool) 
             let v = n.rows.cell(j, ncols.value).value()?;
             let look = printed(v, &n.spec.0.format).look;
             (qualified(look) == qualified(f.look) && look.is_missing() == f.look.is_missing()).then_some(())?;
-            Some(bar_fill(positive(v), parts_max(n, &ncols), g.bar_w, st.min_bar)).filter(|w| *w > 0.0)
+            Some(bar_fill(positive(v), next_max?, g.bar_w, st.min_bar)).filter(|w| *w > 0.0)
         });
         let tween = |x0: f32, x1: f32, t0: f32, t1: f32| Tween::new(track.with_x(x0, x1), track.with_x(t0, t1));
         let opacity = match line.depth {

@@ -1050,3 +1050,27 @@ fn sibling_edit_invalidates_spoken_share() {
     let tip = crate::tooltip(&after, &fresh, &a).unwrap();
     assert!(!tip.rows.iter().any(|r| r.label.contains("of Plans")), "{:?}", tip.rows);
 }
+
+#[test]
+fn remainder_fits_parts_scale() {
+    let kit = Kit::new();
+    let mut b = BreakdownBuilder::parts(10, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("p", who("Ports", 0), known(10));
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let mark = |piece: &Piece, name: &str| {
+        let (group, _) = crate::list::group_key(piece);
+        d.layout.list_row(piece).expect("a listed row").marks.iter().find_map(|mk| match mk {
+            Mark::Fill { key, rect, .. } | Mark::Hatch { key, rect, .. } if *key == group.child(name) => Some(rect.from),
+            _ => None,
+        })
+    };
+    let part = Piece::Row(RowKey::from("p"));
+    let track = mark(&part, "track").expect("the part's track");
+    let part_bar = mark(&part, "bar").expect("the part's bar");
+    let rest_bar = mark(&Piece::Rest, "bar").expect("the rest's bar");
+    assert!(rest_bar.x1 <= track.x1 + 0.5, "the rest's bar ends at {} beyond the track's end at {}", rest_bar.x1, track.x1);
+    let ratio = rest_bar.width() / part_bar.width();
+    assert!((ratio - 9.0).abs() < 0.2, "90 is drawn {ratio} times as long as 10");
+}
