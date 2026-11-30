@@ -202,6 +202,10 @@ impl Page {
         }
     }
 
+    pub fn repaired(&mut self, damage: &Damage) {
+        self.engine.repaired(damage);
+    }
+
     pub fn retry(&mut self, widget: usize) -> bool {
         self.engine.retry(self.widgets[widget].source())
     }

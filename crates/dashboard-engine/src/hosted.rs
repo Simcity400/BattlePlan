@@ -8,7 +8,7 @@ use views::{Options, Program, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
-use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip};
+use widget_core::{Body, Ctx, Family, FrameContent, Panel, TimeChip, Tooltip};
 
 use crate::core::{Decision, Progress, Reading, SourceId};
 use crate::page::{Handled, Input, Placement};

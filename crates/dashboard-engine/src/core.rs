@@ -51,9 +51,18 @@ pub enum Found {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Damage {
-    pub source: SourceId,
     pub instance: Instance,
     pub chunk: timeline::Span,
+}
+
+impl Damage {
+    fn covers(&self, instance: &Instance, hour: i32) -> bool {
+        self.instance == *instance && (self.chunk.first()..=self.chunk.last()).contains(&hour)
+    }
+
+    fn named(&self) -> String {
+        dataset::Failure::Damaged { instance: self.instance.clone(), chunk: self.chunk }.to_string()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -176,6 +185,7 @@ impl Source {
         Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, live: true, quiet: false, read: None }
     }
 
+    #[cfg(test)]
     pub(crate) fn ahead(&self) -> &[Reading] {
         &self.ahead
     }
@@ -210,14 +220,14 @@ impl Source {
         self.verdict_for(hour, generation).is_some() || self.picture.as_ref().is_some_and(|r| r.generation == generation)
     }
 
-    fn settle(&mut self, hour: i32, clock: i32, generation: u64) -> Vec<Reading> {
+    fn settle(&mut self, hour: i32, clock: i32, generation: u64, broken: bool) -> Vec<Reading> {
         let answer = self.answers.iter().find(|a| a.hour == hour);
         match answer.filter(|a| a.is_final()).map(|a| &a.answer) {
             Some(Answer::Reading(r)) if !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
             Some(Answer::Outside) => self.verdict = Some(Final { hour, generation, verdict: Verdict::Outside }),
             _ => {}
         }
-        let failed = answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_)));
+        let failed = broken || answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_)));
         if failed || self.verdict_for(hour, generation).is_some() {
             self.picture.take_if(|r| r.generation != generation);
         }
@@ -235,6 +245,13 @@ impl Source {
     }
 }
 
+fn settled(source: &mut Source, damaged: &[Damage], cadence: Option<Cadence>, generation: u64) -> Vec<Reading> {
+    let Some(c) = cadence else { return Vec::new() };
+    let at = source.at(c.slot, c.hour);
+    let broken = damaged.iter().any(|d| d.covers(&source.instance, at));
+    source.settle(at, c.hour, generation, broken)
+}
+
 #[derive(Default)]
 pub struct Engine {
     pub(crate) sources: Vec<Source>,
@@ -242,8 +259,8 @@ pub struct Engine {
     cadence: Option<Cadence>,
     dropped: u64,
     shown: u64,
+    reports: Vec<Damage>,
     damaged: Vec<Damage>,
-    reported: Vec<(Instance, timeline::Span)>,
     extent: Option<timeline::Span>,
     pace: Option<(f64, f64, u64)>,
     step: f64,
@@ -364,7 +381,6 @@ impl Engine {
                 source.ahead.clear();
                 source.late = self.floor;
             }
-            self.reported.clear();
         }
         let moved = match self.pace {
             Some((position, speed, generation)) if speed == clock.speed && generation == clock.generation => clock.position - position,
@@ -394,10 +410,13 @@ impl Engine {
         let last = self.extent.map_or(i32::MAX, |e| e.last());
         let kept = cadence.slot.min(last);
         let shown = self.shown;
-        let mut out = Frame { damaged: std::mem::take(&mut self.damaged), ..Frame::default() };
+        let mut out = Frame { damaged: std::mem::take(&mut self.reports), ..Frame::default() };
+        let damaged = &self.damaged;
         for (id, source) in self.sources.iter_mut().enumerate().filter(|(_, s)| s.live) {
+            let broken = |hour: i32| damaged.iter().any(|d| d.covers(&source.instance, hour));
             let at = source.at(cadence.slot, cadence.hour);
-            out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
+            let failed = broken(at);
+            out.due.extend(source.settle(at, cadence.hour, generation, failed).into_iter().map(|r| (id, r)));
             let unanswered = source.asked.iter().filter(|a| a.hour < kept).map(|a| shown - a.shown + 1).max();
             source.late = source.late.max(unanswered.unwrap_or(0));
             let slot = Some((grid, cadence.stride, generation));
@@ -417,7 +436,7 @@ impl Engine {
             }
             source.read = slot;
             for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
-                if source.needs(hour, wanted) {
+                if !damaged.iter().any(|d| d.covers(&source.instance, hour)) && source.needs(hour, wanted) {
                     self.serials += 1;
                     source.asked.push(Asked { hour, serial: self.serials, issued: source.revision, shown });
                     out.requests.push(Request { source: id, hour, generation, serial: self.serials });
@@ -440,6 +459,14 @@ impl Engine {
         cleared
     }
 
+    pub fn repaired(&mut self, damage: &Damage) {
+        self.damaged.retain(|d| d != damage);
+        for source in self.sources.iter_mut().filter(|s| s.live && s.instance == damage.instance) {
+            source.asked.clear();
+            source.read = None;
+        }
+    }
+
     pub fn deliver(&mut self, delivery: Delivery) -> Delivered {
         let Delivery { request, found } = delivery;
         let generation = self.generation;
@@ -460,12 +487,12 @@ impl Engine {
             Found::Outside => Answer::Outside,
             Found::Failed(why) => Answer::Failed(why),
             Found::Damaged(chunk) => {
-                let unit = (source.instance.clone(), chunk);
-                if !self.reported.contains(&unit) {
-                    self.reported.push(unit);
-                    self.damaged.push(Damage { source: request.source, instance: source.instance.clone(), chunk });
+                let damage = Damage { instance: source.instance.clone(), chunk };
+                if !self.damaged.contains(&damage) {
+                    self.damaged.push(damage.clone());
+                    self.reports.push(damage);
                 }
-                Answer::Failed(dataset::Failure::Damaged { instance: source.instance.clone(), chunk }.to_string())
+                return Delivered::Taken(settled(source, &self.damaged, cadence, generation));
             }
         };
         if let Answer::Reading(r) = &answer
@@ -475,13 +502,14 @@ impl Engine {
         }
         source.answers.retain(|a| a.hour != request.hour);
         source.answers.push(Answered { hour: request.hour, answer, issued: asked.issued });
-        Delivered::Taken(cadence.map(|c| source.settle(source.at(c.slot, c.hour), c.hour, generation)).unwrap_or_default())
+        Delivered::Taken(settled(source, &self.damaged, cadence, generation))
     }
 
     pub fn decide(&self, source: SourceId, playing: bool) -> Decision {
         let source = &self.sources[source];
         let cadence = self.cadence.unwrap_or(Cadence { stride: 1, hour: 0, slot: 0, next: None, fraction: 0.0 });
         let (hour, generation) = (source.at(cadence.slot, cadence.hour), self.generation);
+        let failed = |why: String| widget_core::body::Failure { reason: Some(why.clone()), detail: why };
         let waiting = Decision {
             body: Body::Waiting,
             chip: TimeChip::Reading { hour, spinner: true },
@@ -494,6 +522,9 @@ impl Engine {
             progress: Some(source.progress),
             generation: None,
         };
+        if let Some(damage) = self.damaged.iter().find(|d| d.covers(&source.instance, hour)) {
+            return Decision { body: Body::Failed { failure: failed(damage.named()), retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
+        }
         match source.verdict_for(hour, generation) {
             Some(Verdict::Outside) => {
                 return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
@@ -525,8 +556,7 @@ impl Engine {
             _ => {}
         }
         if let Some(Answered { answer: Answer::Failed(why), .. }) = source.answer(hour) {
-            let failure = widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() };
-            return Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
+            return Decision { body: Body::Failed { failure: failed(why.clone()), retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
         }
         if let Some(r) = &source.picture {
             return Decision {
