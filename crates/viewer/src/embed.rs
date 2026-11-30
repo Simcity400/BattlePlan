@@ -79,11 +79,7 @@ impl Setup {
         if options.compare.is_some() || options.headless_dump || options.window_dump || options.replay.is_none() {
             return Err(io::Error::other("A map view opens one recording, without dump or compare options"));
         }
-        let (config, error) = match Config::load() {
-            Ok(config) => (config, None),
-            Err(error) => (Config::default(), Some(error.to_string())),
-        };
-        Ok(Self::from_parts(config, options, error))
+        Ok(Self::from_parts(Config::default(), options, None))
     }
 
     pub(crate) fn from_parts(mut config: Config, options: Options, error: Option<String>) -> Self {
@@ -434,6 +430,37 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(ctx.zoom_factor(), 1.0);
+    }
+
+    #[test]
+    fn a_map_setup_holds_the_folders_it_is_given_and_reads_no_preferences() {
+        const CHILD: &str = "BATTLEPLAN_EMBED_SETUP_CHILD";
+        let name = "embed::tests::a_map_setup_holds_the_folders_it_is_given_and_reads_no_preferences";
+        let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
+            let root = std::env::temp_dir().join(format!("battleplan-embed-setup-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture", "--test-threads=1"])
+                .env(CHILD, &root)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        };
+        let folders = platform::enter(platform::Folders::under(&root.join("roaming"), &root.join("local"))).unwrap();
+        let saved = Config::path_in(folders).unwrap();
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, serde_json::json!({ "game_dir": root.join("saved game"), "user_dir": root.join("saved user") }).to_string()).unwrap();
+        let recording = root.join("campaign.battleplan");
+        let bare = Setup::open(&recording).unwrap();
+        assert_eq!((bare.config, bare.error), (Config::default(), None));
+        let (game, user) = (root.join("given game"), root.join("given user"));
+        let given = Setup::open(&recording).unwrap().folders(&game, &user);
+        assert_eq!((given.config.game_dir, given.config.user_dir, given.error), (game, user, None));
+        let parsed = Setup::parse([recording.into_os_string(), "--game-dir".into(), root.join("argued").into_os_string()].into_iter()).unwrap();
+        assert_eq!((parsed.config.game_dir, parsed.config.user_dir, parsed.error), (root.join("argued"), std::path::PathBuf::new(), None));
     }
 
     #[test]
