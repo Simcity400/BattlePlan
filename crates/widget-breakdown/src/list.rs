@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use scene_marks::{Color, Corners, Key, Point, Rect, Stamp, Tween};
-use widget_core::stamp::row_stamp;
+use widget_core::stamp::{row_stamp, unchanged};
 use widget_core::value::Text;
 use widget_core::{Look, Shown, TextValue, Value};
 
 use crate::facts::{self, Split};
 use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, ListArea, ListRow, Mark, Piece, Prior, Spoken, item_spoken, missing_marks, positive, printed, qualified, rest_spoken, row_colour, shown, shown_as, tab, text_mark, total_line, whole_spoken};
-use crate::model::Form;
+use crate::model::{BreakdownModel, Form};
+use widget_core::model::RowKey;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -38,7 +39,39 @@ pub fn group_key(piece: &Piece) -> (Key, Key) {
     (id.child("group"), id.child("slot"))
 }
 
-pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&Prior<'_>>, mut place: impl FnMut(&Line) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken)) -> (ListArea, Vec<Entry>) {
+fn same_row(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
+    let key = &c.model.rows.rows()[i].key;
+    pm.rows.position(key).is_some_and(|j| unchanged(Some((&c.model.rows, i)), Some((&pm.rows, j)), None))
+}
+
+fn descendants(t: &widget_core::Table, parent: usize, at: usize) -> usize {
+    let mut held: Vec<&RowKey> = vec![&t.rows()[at].key];
+    let mut k = at + 1;
+    while k < t.len() {
+        match t.cell(k, parent).key() {
+            Some(p) if held.contains(&p) => held.push(&t.rows()[k].key),
+            _ => break,
+        }
+        k += 1;
+    }
+    k - at - 1
+}
+
+pub fn steady(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
+    let mut up = c.tree.parent[i];
+    while let Some(p) = up {
+        if !same_row(c, pm, p) {
+            return false;
+        }
+        up = c.tree.parent[p];
+    }
+    let t = &c.model.rows;
+    let Some(j) = pm.rows.position(&t.rows()[i].key) else { return false };
+    let n = descendants(t, c.cols.parent, i);
+    n == descendants(&pm.rows, c.cols.parent, j) && (1..=n).all(|m| unchanged(Some((t, i + m)), Some((&pm.rows, j + m)), None))
+}
+
+pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken)) -> (ListArea, Vec<Entry>) {
     let mut tops = Vec::with_capacity(lines.len());
     let mut y = 0.0;
     for l in lines {
@@ -48,25 +81,45 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&Prior<'
     let extent = y;
     let viewport = rect.height().max(0.0);
     let scroll = c.state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
-    let previous = prior.filter(|p| p.same).and_then(|p| p.layout.list.as_ref().map(|l| (p, l)));
+    let (pm, mut old, settled) = match prior {
+        Some(p) if p.same => (Some(p.model), p.layout.list.as_mut().map(|l| std::mem::take(&mut l.rows)).unwrap_or_default(), p.layout.composition == c.composition()),
+        _ => (None, Vec::new(), false),
+    };
+    let context = settled && pm.is_some_and(&steady_too);
     let first = tops.partition_point(|(top, h)| top + h <= scroll);
     let mut rows = Vec::new();
     let mut i = first;
     while i < lines.len() && tops[i].0 < scroll + viewport {
         let line = &lines[i];
-        let (marks, hits, spoken) = place(line);
+        let before = old.iter().position(|r| r.piece == line.piece).map(|j| old.swap_remove(j));
         let (group, slot) = group_key(&line.piece);
-        let mut row = ListRow { piece: line.piece.clone(), row: line.row, top: tops[i].0, height: line.height, marks, hits, spoken, stamp: Stamp::fresh(), group, slot };
-        if let Some((p, l)) = previous
-            && let Some(before) = l.rows.iter().find(|r| r.piece == row.piece)
-        {
-            let drawn_same = before.marks == row.marks && before.hits == row.hits && before.spoken == row.spoken && before.height == row.height;
-            row.stamp = match (line.row, before.row) {
-                (Some(now), Some(then)) => row_stamp((&c.model.rows, now), Some(((&p.model.rows, then), before.stamp)), None, drawn_same),
-                (None, None) if drawn_same => before.stamp,
-                _ => Stamp::fresh(),
-            };
-        }
+        let row = match (pm, before) {
+            (Some(pm), Some(mut b)) if context && b.line == *line && line.row.is_some_and(|r| steady(c, pm, r)) => {
+                let (now, then) = (line.row.expect("a placed row"), b.row.expect("a placed row"));
+                if unchanged(Some((&c.model.rows, now)), Some((&pm.rows, then)), None) {
+                    b.stamp = row_stamp((&c.model.rows, now), Some(((&pm.rows, then), b.stamp)), None, true);
+                    b.top = tops[i].0;
+                    b.row = Some(now);
+                    b
+                } else {
+                    let (marks, hits, spoken) = place(line);
+                    ListRow { piece: line.piece.clone(), line: line.clone(), row: line.row, top: tops[i].0, height: line.height, marks, hits, spoken, stamp: Stamp::fresh(), group, slot }
+                }
+            }
+            (pm, before) => {
+                let (marks, hits, spoken) = place(line);
+                let mut row = ListRow { piece: line.piece.clone(), line: line.clone(), row: line.row, top: tops[i].0, height: line.height, marks, hits, spoken, stamp: Stamp::fresh(), group, slot };
+                if let (Some(pm), Some(b)) = (pm, before) {
+                    let drawn_same = b.marks == row.marks && b.hits == row.hits && b.spoken == row.spoken && b.height == row.height;
+                    row.stamp = match (line.row, b.row) {
+                        (Some(now), Some(then)) => row_stamp((&c.model.rows, now), Some(((&pm.rows, then), b.stamp)), None, drawn_same),
+                        (None, None) if drawn_same => b.stamp,
+                        _ => Stamp::fresh(),
+                    };
+                }
+                row
+            }
+        };
         rows.push(row);
         i += 1;
     }
@@ -180,7 +233,7 @@ pub fn share_shown(c: &Ctx2<'_, '_>, it: &facts::Item<'_>, drawn: Option<Look>, 
     }
 }
 
-pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> BreakdownLayout {
+pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> BreakdownLayout {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let t = &c.model.rows;
@@ -233,7 +286,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> Breakd
     if c.whole.rest.is_some() {
         lines.push(Line { piece: Piece::Rest, row: None, depth: 0, height: st.parts_row_height, open: None, last: false });
     }
-    let (list, mut entries) = area(c, rect, &lines, prior, |line| part_row(c, line, &cols, max, narrow));
+    let (list, mut entries) = area(c, rect, &lines, prior, |pm| parts_max(pm, &facts::Cols::of(&pm.rows)) == max, |line| part_row(c, line, &cols, max, narrow));
     entries.insert(0, Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) });
     if c.whole.unsplit.is_some() {
         let mut m = Vec::new();
@@ -241,7 +294,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&Prior<'_>>) -> Breakd
         missing_marks(Key::of(("breakdown", "unsplit")), Rect::new(bar_x, rect.y0, bar_x + bar_w, rect.y0 + st.parts_row_height), &f, false, cx, &mut m);
         picture.extend(m);
     }
-    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, ring: None, open: opened, expandable }
+    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, ring: None, open: opened, expandable, composition: Default::default() }
 }
 
 pub fn parts_max(m: &crate::model::BreakdownModel, cols: &facts::Cols) -> f64 {

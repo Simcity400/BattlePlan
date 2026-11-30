@@ -63,6 +63,7 @@ pub struct Entry {
 #[derive(Clone, Debug)]
 pub struct ListRow {
     pub piece: Piece,
+    pub line: crate::list::Line,
     pub row: Option<usize>,
     pub top: f32,
     pub height: f32,
@@ -142,7 +143,10 @@ pub struct BreakdownLayout {
     pub ring: Option<RingGeo>,
     pub open: Vec<RowKey>,
     pub expandable: Vec<RowKey>,
+    pub composition: Composition,
 }
+
+pub type Composition = (Option<widget_core::value::Reason>, Option<widget_core::value::Reason>, Option<Value>);
 
 impl BreakdownLayout {
     pub fn rows<'a>(&'a self) -> EntryRows<'a> {
@@ -359,6 +363,10 @@ impl<'a> Ctx2<'a, '_> {
         printed(v, &self.model.spec.0.format).look
     }
 
+    pub fn composition(&self) -> Composition {
+        (self.whole.withheld.clone(), self.whole.unsplit.clone(), self.whole.rest.clone())
+    }
+
     pub fn whole_look(&self) -> Look {
         self.whole.value.text().look
     }
@@ -373,7 +381,17 @@ pub fn relayout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &B
 }
 
 fn layout_from(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Breakdown>>) -> BreakdownLayout {
-    let prior = previous.map(|p| {
+    if let Some(p) = &previous
+        && p.body == body
+        && p.state == state
+        && p.model.hour == model.hour
+        && p.model.spec == model.spec
+        && same_table(&p.model.rows, &model.rows)
+        && same_next(p.next, next)
+    {
+        return previous.expect("checked").layout;
+    }
+    let mut prior = previous.map(|p| {
         let same = p.body == body && p.state == state && p.model.spec == model.spec && p.model.rows.columns() == model.rows.columns() && same_next(p.next, next);
         Prior { model: p.model, layout: p.layout, same }
     });
@@ -382,10 +400,11 @@ fn layout_from(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &Br
     let whole = facts::whole(&model.rows, &cols, &tree, &model.spec.0);
     let c = Ctx2 { model, next, state, cx, cols, tree, whole };
     let mut l = match model.spec.0.form {
-        Form::Ring => crate::ring::layout(&c, body, prior.as_ref()),
+        Form::Ring => crate::ring::layout(&c, body, prior.as_mut()),
         Form::Mosaic => crate::mosaic::layout(&c, body),
-        Form::Parts => crate::list::layout(&c, body, prior.as_ref()),
+        Form::Parts => crate::list::layout(&c, body, prior.as_mut()),
     };
+    l.composition = c.composition();
     l.picture_stamp = match &prior {
         Some(p) if p.layout.picture == l.picture && p.layout.picture_hits == l.picture_hits && p.layout.entries == l.entries => p.layout.picture_stamp,
         _ => Stamp::fresh(),
