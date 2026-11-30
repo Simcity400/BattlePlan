@@ -191,9 +191,9 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
     static INTEGER: Format = Format::Integer;
     let value = fact_at(t, i, cols.value, &INTEGER);
     let max = fact_at(t, i, cols.max, &INTEGER);
-    let fill = match (value.value.measured(), max.value.as_ref()) {
+    let fill = match (value.value().measured(), max.value()) {
         (Some(_), Value::NotRecorded(_) | Value::Pending(_)) => Value::NotRecorded(fixed(NO_TRACK)),
-        _ => place_on(&value.value, &max.value),
+        _ => place_on(value.value(), max.value()),
     };
     let ticks = cols
         .ticks
@@ -201,8 +201,8 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
         .filter(|(at, _)| t.cell(i, *at).value().is_some())
         .map(|&(at, label)| {
             let at = fact_at(t, i, Some(at), &INTEGER);
-            let place = place_on(&at.value, &max.value);
-            let reached = reached(&value.value, &at.value);
+            let place = place_on(at.value(), max.value());
+            let reached = reached(value.value(), at.value());
             Tick { at, label: text_at(t, i, Some(label)), place, reached }
         })
         .collect();
@@ -246,7 +246,7 @@ impl Facts<'_> {
 
     pub fn fill_reason(&self) -> Option<&Reason> {
         match &self.fill {
-            Value::NotRecorded(r) | Value::NotApplicable(r) | Value::Pending(r) if self.value.value.measured().is_some() => Some(r),
+            Value::NotRecorded(r) | Value::NotApplicable(r) | Value::Pending(r) if self.value.value().measured().is_some() => Some(r),
             _ => None,
         }
     }

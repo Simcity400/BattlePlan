@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_core::value::{Reason, Text};
 use widget_core::{Art, Format, TextValue, Value};
 
@@ -224,11 +224,11 @@ impl Model for MeterModel {
     }
 
     fn change(&mut self, d: &MeterDelta) -> Result<(), DeltaError> {
-        self.rows.apply(&d.rows)?;
+        self.rows.change(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.apply(&d.spec)
+        self.spec.change(&d.spec)
     }
 
     fn check(&self) -> Result<(), Refusal> {
@@ -417,7 +417,7 @@ impl MeterBuilder {
         MeterMut { entry: self.entries.last_mut().expect("just pushed") }
     }
 
-    pub fn build(self) -> Result<MeterModel, BuildError> {
+    pub fn build(self) -> Result<Valid<MeterModel>, Refusal> {
         let ticks = self.entries.iter().map(|e| if let Entry::Meter(m) = e { m.ticks.len() } else { 0 }).max().unwrap_or(0);
         let format = self.value.1.clone();
         let mut columns: Vec<Column> = BASE.iter().map(|k| Column::new(*k, *k)).collect();
@@ -464,11 +464,10 @@ impl MeterBuilder {
                 }
             };
             if table.push(key.clone(), cells).is_err() {
-                return Err(BuildError::DuplicateKey(key));
+                return Err(BuildError::DuplicateKey(key).into());
             }
         }
-        check(&table)?;
-        Ok(MeterModel { hour: self.hour, spec: Spec(self.spec), rows: table })
+        Valid::new(MeterModel { hour: self.hour, spec: Spec(self.spec), rows: table })
     }
 }
 
