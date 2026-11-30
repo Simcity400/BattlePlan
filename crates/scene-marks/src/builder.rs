@@ -331,6 +331,7 @@ struct Context {
     clip: Option<[u32; 4]>,
     clip_refused: bool,
     parent: Option<Key>,
+    parent_refused: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -626,6 +627,7 @@ impl SceneBuilder {
             clip: (clip != Handle::None).then(|| self.clip_key(p.clip)),
             clip_refused: matches!(clip, Handle::Refused(_) | Handle::Stale),
             parent: p.parent.and_then(|n| self.node_key(n)),
+            parent_refused: p.parent.is_some_and(|n| n.0 == NO_NODE || self.node_handle(n) == NodeUse::Stale),
         }
     }
 
@@ -805,7 +807,7 @@ impl SceneBuilder {
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied().filter(|_| !duplicate) {
-            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
+            Some(c) if c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
