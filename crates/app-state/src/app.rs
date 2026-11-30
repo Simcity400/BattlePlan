@@ -335,20 +335,37 @@ impl App {
     }
 
     pub fn step(&mut self, event: AppEvent) -> Outcome<AppEffect> {
+        let area = event.area();
+        let outcome = if self.leaving.kind() == "going" {
+            let before = self.unsaved();
+            let mut trial = self.clone();
+            match trial.apply(event) {
+                Outcome::Applied(_) if trial.unsaved().adds_to(&before) => Outcome::refuse(crate::leaving::LEAVING_NOW),
+                outcome => {
+                    *self = trial;
+                    outcome
+                }
+            }
+        } else {
+            self.apply(event)
+        };
+        if let Outcome::Refused(refusal) = &outcome {
+            self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
+        } else if outcome.applied() {
+            self.notices.step(NoticeEvent::Applied(area.into()));
+        }
+        outcome
+    }
+
+    fn apply(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         let shown = self.shown();
         let at = self.sample().map(|sample| (sample.branch, sample.hour()));
         let settings = self.settings.value().clone();
         let pages_event = matches!(event, AppEvent::Pages(_));
-        let area = event.area();
         let mut effects = match self.route(event).split() {
             Ok(effects) => effects,
-            Err(Outcome::Refused(refusal)) => {
-                self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
-                return Outcome::Refused(refusal);
-            }
             Err(outcome) => return outcome,
         };
-        self.notices.step(NoticeEvent::Applied(area.into()));
         self.follow_shown(shown, &mut effects);
         self.follow_header(at, &mut effects);
         self.follow_maps(&mut effects);

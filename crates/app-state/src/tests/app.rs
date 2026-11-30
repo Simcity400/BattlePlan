@@ -621,3 +621,21 @@ fn closing_a_campaign_invalidates_its_header_request() {
     assert_eq!(again, role, "the role is reused for the next recording");
     assert_eq!(app.followed(role), Followed::Player, "and starts from its player's country");
 }
+
+#[test]
+fn restart_cannot_discard_edits_made_after_confirmation() {
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let [AppEffect::Update(UpdateEffect::Check { token })] = app.step(AppEvent::Update(UpdateEvent::Check)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
+    let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
+    assert!(matches!(app.step(AppEvent::Leave(Leave::Restart)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
+    let draft = Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() };
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })), Outcome::refuse(crate::leaving::LEAVING_NOW), "new work while the restart is pending is refused by name, not lost");
+    assert_eq!(app.theme().kind(), "closed");
+    let mut next = app.settings().value().clone();
+    next.sidebar.shown = false;
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::leaving::LEAVING_NOW));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Close)).effects(), [AppEffect::Exit], "nothing is unsaved now, so closing exits");
+}
