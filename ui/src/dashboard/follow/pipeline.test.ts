@@ -300,8 +300,8 @@ function retryRig(t: { mock: { timers: { enable(options: { apis: 'setTimeout'[] 
     },
   } as never;
   const source = { id: 's', revision: 'r', path: 'p', metadata: {} } as never;
-  const follow = (pipeline: Pipeline, key: string, lane: number) =>
-    pipeline.subscribe(pipeline.acquire(key, { offset: 0, pin: null, preferredLane: lane }), {}, source, '1', 0, { product: 'series-state' }, 'panel')!;
+  const follow = (pipeline: Pipeline, key: string, lane: number, identity?: string) =>
+    pipeline.subscribe(pipeline.acquire(key, { offset: 0, pin: null, preferredLane: lane, ...identity !== undefined ? { identity } : {} }), {}, source, '1', 0, { product: 'series-state' }, 'panel')!;
   const follows = (from: number) => made.slice(from).flatMap((held, at) => held.posted.flatMap(message =>
     message.type === 'follow' ? [[from + at, message.sub, (message.held ?? []).map(reading => reading.h)]] : []));
   const proof = (h: number): HeldReading => ({ seek: clock.getSnapshot().seekSequence, h, c: 123, refused: null, evidence: { bytes: new Uint8Array([h]) } });
@@ -311,13 +311,13 @@ function retryRig(t: { mock: { timers: { enable(options: { apis: 'setTimeout'[] 
 
 test('#1771: a retried pipeline puts each widget’s handed proof in that widget’s own follow message, whenever it subscribes and wherever it is placed', async t => {
   const { made, asked, first, follow, follows, proof, settle } = retryRig(t, [() => new Promise(() => {}), () => Promise.resolve('session')]);
-  const a = follow(first, 'a|0', 0), b = follow(first, 'b|0', 1);
+  const a = follow(first, 'a|0|1', 0, 'a|0'), b = follow(first, 'b|0', 1);
   await settle();
   const next = restartPipeline(first)!;
   made[0]!.answer([{ sub: a, readings: [proof(100)] }]);
   await settle();
   assert.deepEqual([made[0]!.terminated, made[1]!.terminated], [true, false], 'each old lane is retired as soon as it hands over');
-  const a2 = follow(next, 'a|0', 1);
+  const a2 = follow(next, 'a|0|2', 1, 'a|0');
   await settle();
   assert.deepEqual(follows(2), [], 'a subscription registers in its lane only after every old lane has handed over');
   made[1]!.answer([{ sub: b, readings: [proof(90)] }]);
@@ -331,7 +331,15 @@ test('#1771: a retried pipeline puts each widget’s handed proof in that widget
   made[3]!.bound(a2);
   await settle();
   assert.deepEqual(asked.filter(product => product === 'follow').length, 1, 'the stream is asked only after the lane acknowledges');
-  next.close();
+  const third = restartPipeline(next)!;
+  made[3]!.answer([{ sub: a2, readings: [proof(100)] }]);
+  made[2]!.answer([]);
+  await settle();
+  const a3 = follow(third, 'a|0|3', 0, 'a|0'), b3 = follow(third, 'b|0', 1);
+  await settle();
+  assert.deepEqual(follows(4), [[4, a3, [100]], [5, b3, [90]]],
+    'a remounted widget keeps its identity, a lane’s answer is the one copy of its proof, and a lane that lost a pending subscription leaves the pipeline’s copy');
+  third.close();
 });
 
 test('#1771: unclaimed proof survives a retry during a pending handover and a stream that fails to open, and is dropped once followed, after a seek, or from a lane that never answers', async t => {

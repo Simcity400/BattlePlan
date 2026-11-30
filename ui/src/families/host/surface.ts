@@ -157,6 +157,7 @@ export function useFamilyPlacement(options: FamilyPlacementOptions): FamilyPlace
     widget: widgetKey,
     kind: `${widgetKind}:${declarationKind}`,
     key: `${widgetId}|${declarationKind}|${instanceId}`,
+    identity: `${widgetKey}|${offset}|${declarationKind}`,
     ...(preferredLane !== undefined ? { preferredLane } : {}),
   });
 

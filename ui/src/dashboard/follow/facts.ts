@@ -41,7 +41,7 @@ export type ReadingEvidence = { readonly bytes: Uint8Array } | { readonly from: 
 export interface HeldReading { readonly seek: number; readonly h: number; readonly c: number; readonly refused: string | null; readonly evidence: ReadingEvidence }
 
 interface Owner<V> { id: number; route: number; channel: Channel; facts: Fact<V>[]; open: boolean }
-interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number>; resume: readonly HeldReading[] }
+interface Sub<V> extends Owner<V> { stepped: boolean; openSeq: number; carried: Picture<V> | null; uses: Set<number>; nativeCells: Set<number>; resume: readonly HeldReading[]; proven: { fact: Fact<V>; c: number } | null }
 interface Group<V> extends Owner<V> { users: Set<number> }
 interface Route { seek: number; reset: number; completedPanel: number; completedSeq: number; openStepped: Set<number>; pendingConfirm: Set<number>; early: [number, () => void][] }
 
@@ -110,7 +110,7 @@ export class Facts<V> {
     sub.open = false;
     sub.stepped = false;
     sub.carried = null;
-    sub.resume = NONE;
+    sub.resume = NONE; sub.proven = null;
     sub.nativeCells.clear();
     const at = this.routes.get(sub.route);
     at?.openStepped.delete(id);
@@ -160,7 +160,7 @@ export class Facts<V> {
   follow(id: number, route: number, channel: Channel, resume: readonly HeldReading[] = NONE) {
     const seq = channel !== 'pinned' ? this.route(route).completedSeq : 0;
     this.subs.set(id, { id, route, channel, facts: [], open: false, stepped: false, openSeq: seq, carried: null, uses: new Set(), nativeCells: new Set(),
-      resume: channel === 'pinned' ? NONE : resume });
+      resume: channel === 'pinned' ? NONE : resume, proven: null });
   }
 
   held(id: number): HeldReading[] {
@@ -168,10 +168,11 @@ export class Facts<V> {
     if (!sub || sub.channel === 'pinned') return [];
     this.materializePanel(sub);
     const seek = this.route(sub.route).seek, out = [...sub.resume];
-    for (const fact of sub.facts) {
+    sub.facts.forEach((fact, at) => {
       const evidence = fact.cells.length ? undefined : this.evidence(fact.value, sub.id);
-      if (evidence) out.push({ seek, h: fact.h, c: fact.c, refused: fact.refused, evidence });
-    }
+      const next = sub.facts[at + 1], proven = sub.proven?.fact === fact ? Math.min(sub.proven.c, next ? next.h - 1 : Infinity) : fact.c;
+      if (evidence) out.push({ seek, h: fact.h, c: Math.max(fact.c, proven), refused: fact.refused, evidence });
+    });
     return out;
   }
 
@@ -252,7 +253,7 @@ export class Facts<V> {
       const shown = this.select(sub.id, target);
       sub.carried = shown && shown.h <= target && target <= shown.c ? Object.freeze({ ...shown, carried: true as const }) : null;
       this.removed.push(...sub.facts);
-      sub.facts = []; sub.open = false; sub.stepped = false; sub.resume = NONE;
+      sub.facts = []; sub.open = false; sub.stepped = false; sub.resume = NONE; sub.proven = null;
     }
     for (const group of this.groups.values()) if (group.route === route) {
       this.removed.push(...group.facts);
@@ -275,11 +276,14 @@ export class Facts<V> {
     const evidence = fact.cells.length ? undefined : this.evidence(fact.value, sub.id);
     if (!evidence) return fact;
     const seek = this.route(sub.route).seek;
-    let start = fact.h;
+    let start = fact.h, through = fact.c;
     for (const held of resume) {
-      if (held.seek === seek && held.refused === fact.refused && held.h < start && fact.h <= held.c + 1 && sameReading(evidence, held.evidence)) start = held.h;
+      if (held.seek === seek && held.refused === fact.refused && held.h < start && fact.h <= held.c + 1 && sameReading(evidence, held.evidence)) { start = held.h; through = held.c; }
     }
-    return start === fact.h ? fact : this.fact(start, fact.c, fact.value, fact.refused, fact.channel, fact.bytes, fact.cells, fact.seeds);
+    if (start === fact.h) return fact;
+    const kept = this.fact(start, fact.c, fact.value, fact.refused, fact.channel, fact.bytes, fact.cells, fact.seeds);
+    if (through > fact.c) sub.proven = { fact: kept, c: through };
+    return kept;
   }
 
   private add(owner: Owner<V>, made: Fact<V>) {

@@ -73,7 +73,7 @@ interface RouteAnchor {
 }
 
 interface WidgetState {
-  id: number; key?: string; lane: number; kind?: string; cost: number; subs: Map<object, number>; view: string; model?: unknown; mounted: boolean; route: RouteState | null;
+  id: number; identity?: string; lane: number; kind?: string; cost: number; subs: Map<object, number>; view: string; model?: unknown; mounted: boolean; route: RouteState | null;
   stripReset?: () => void;
   installListeners: Set<() => void>; dateListeners: Set<() => void>; playbackHoverListeners?: Set<(sameTarget: boolean) => void>;
   binding: Binding; surfaces: readonly PageSurface<ImageBitmap>[];
@@ -89,7 +89,7 @@ export interface SupplyChange {
   readonly dated?: Dated | null;
 }
 
-export interface MountOptions { offset: number; pin: number | null; owner?: string; bounds?: readonly [number, number] | null; view?: string; model?: unknown; key?: string; widget?: string; kind?: string; preferredLane?: number }
+export interface MountOptions { offset: number; pin: number | null; identity?: string; owner?: string; bounds?: readonly [number, number] | null; view?: string; model?: unknown; key?: string; widget?: string; kind?: string; preferredLane?: number }
 
 export interface PointerHitMeta {
   readonly installedId?: number;
@@ -195,7 +195,7 @@ export class Pipeline {
   private readonly laneErrors: (Failure | undefined)[];
   private motionClock: MotionClock | null = null;
   private readonly preparedWaiters = new Set<() => void>();
-  private readonly inherited: Promise<Handed>;
+  private inherited: Promise<Handed>;
   private handed: Map<string, readonly HeldReading[]> | null = null;
   private handing: Promise<void> | null = null;
   private retiring = false;
@@ -206,7 +206,7 @@ export class Pipeline {
     this.motionClock = motionClock;
     this.inherited = inherited ?? Promise.resolve(new Map());
     if (inherited) {
-      this.handing = inherited.then(held => { if (!this.closed) this.handed = new Map(held); })
+      this.handing = inherited.then(held => { if (!this.closed) { this.handed = new Map(held); this.inherited = Promise.resolve(new Map()); } })
         .then(() => { this.handing = null; });
     } else this.handed = new Map();
     const count = host.laneCapacity ?? host.lanes.length;
@@ -360,18 +360,18 @@ export class Pipeline {
 
   retire(): Promise<Handed> {
     if (this.closed) return Promise.resolve(new Map());
-    const identities = new Map<number, string[]>(), forwarded = new Map<string, HeldReading[]>();
+    const identities = new Map<number, string[]>(), fallback = new Map<number, readonly HeldReading[]>(), forwarded = new Map<string, HeldReading[]>();
     const keep = (identity: string, readings: readonly HeldReading[]) => {
       if (readings.length) forwarded.set(identity, [...forwarded.get(identity) ?? [], ...readings]);
     };
     for (const sub of this.byId.values()) {
       if (sub.channel === 'pinned') continue;
       const named = [...sub.widgets.keys()].flatMap(id => {
-        const key = this.widgets.get(id)?.key;
-        return key === undefined ? [] : [JSON.stringify([key, sub.shared])];
+        const identity = this.widgets.get(id)?.identity;
+        return identity === undefined ? [] : [JSON.stringify([identity, sub.shared])];
       });
       identities.set(sub.id, named);
-      for (const identity of named) keep(identity, sub.held ?? []);
+      if (sub.held) fallback.set(sub.id, sub.held);
     }
     const unclaimed = this.handed ? Promise.resolve(new Map(this.handed)) : this.inherited;
     const workers = this.workers.map((worker, lane) => this.laneErrors[lane] ? null : worker);
@@ -392,14 +392,16 @@ export class Pipeline {
     void answered.then(() => this.host.close?.());
     return Promise.all([unclaimed, answered]).then(([held, answers]) => {
       for (const [identity, readings] of held) keep(identity, readings);
-      for (const answer of answers) for (const { sub, readings } of answer) for (const identity of identities.get(sub) ?? []) keep(identity, readings);
+      const answered = new Map<number, readonly HeldReading[]>();
+      for (const answer of answers) for (const { sub, readings } of answer) answered.set(sub, readings);
+      for (const [sub, named] of identities) for (const identity of named) keep(identity, answered.get(sub) ?? fallback.get(sub) ?? []);
       return forwarded;
     });
   }
 
   private claim(sub: SubState, widget: WidgetState | undefined): readonly HeldReading[] | undefined {
-    if (widget?.key === undefined || !this.handed) return undefined;
-    const identity = JSON.stringify([widget.key, sub.shared]);
+    if (widget?.identity === undefined || !this.handed) return undefined;
+    const identity = JSON.stringify([widget.identity, sub.shared]);
     const held = this.handed.get(identity)?.filter(reading => reading.seek === this.page.seek);
     this.handed.delete(identity);
     if (!held?.length) return undefined;
@@ -811,7 +813,8 @@ export class Pipeline {
     this.loads[lane]!++;
     this.costLoads[lane]! += cost;
     const laneFailure = this.laneErrors[lane];
-    const widget: WidgetState = { id, ...options.key !== undefined ? { key: options.key } : {}, lane, kind, cost, subs: new Map(), view: options.view ?? 'fields', model: options.model, mounted: false, route: null,
+    const identity = options.identity ?? options.key;
+    const widget: WidgetState = { id, ...identity !== undefined ? { identity } : {}, lane, kind, cost, subs: new Map(), view: options.view ?? 'fields', model: options.model, mounted: false, route: null,
       installListeners: new Set(), dateListeners: new Set(), binding: { generation: 1, ...(options.owner !== undefined ? { owner: options.owner } : {}), surfaces: [], offset: options.offset, pin: options.pin }, surfaces: [], held: new Map(), ...(laneFailure ? { error: laneFailure } : {}), stamp: undefined,
       payloads: { own: NO_PAYLOADS, statics: NO_PAYLOADS, identity: NO_PAYLOADS } };
     if (options.model !== undefined && !laneFailure) this.own(widget, options.model);

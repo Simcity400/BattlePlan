@@ -2907,6 +2907,16 @@ describe('Ordered bar playback', () => {
       f.record(123);
       assert.deepEqual(spans(f.lane.handover()), [[1, [[1, 100, 123]]]], 'after its first reading it hands over that reading alone and holds no other proof');
     });
+    for (const [later, through, why] of [[undefined, 123, 'a reading confirmed only at its reopened hour keeps the old proof’s reach'],
+      [115, 114, 'a change ends the kept reach at the hour before it']] as const) {
+      await withLane(async f => {
+        f.lane.unfollow(1);
+        resubscribe(f, readings);
+        f.record(112, before);
+        if (later !== undefined) f.record(later, after);
+        assert.deepEqual(f.lane.handover()[0]!.readings.map(reading => [reading.h, reading.c])[0], [100, through], why);
+      });
+    }
 
     const rank = (hour: number, from: number, until: number) => ({
       branchId: '1', hour, measures: [{ name: 'army', decimals: 0 }], refused: null, from, until,
