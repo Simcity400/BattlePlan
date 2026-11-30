@@ -9,3 +9,4 @@ mod update;
 mod leaving;
 mod settings;
 mod input;
+mod app;

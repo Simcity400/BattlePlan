@@ -73,6 +73,14 @@ impl<E> Outcome<E> {
         }
     }
 
+    pub fn split<F>(self) -> Result<Vec<E>, Outcome<F>> {
+        match self {
+            Outcome::Applied(effects) => Ok(effects),
+            Outcome::Refused(refusal) => Err(Outcome::Refused(refusal)),
+            Outcome::Ignored(ignored) => Err(Outcome::Ignored(ignored)),
+        }
+    }
+
     pub fn map<F>(self, wrap: impl FnMut(E) -> F) -> Outcome<F> {
         match self {
             Outcome::Applied(effects) => Outcome::Applied(effects.into_iter().map(wrap).collect()),
