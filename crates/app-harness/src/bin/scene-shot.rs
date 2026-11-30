@@ -190,6 +190,10 @@ fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma:
     let placement = Placement { rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), layer: Layer::Page };
     let shot = app_harness::render_scenes(gpu, text, size, &look, &[], vec![(placement, b.finish())]);
     shot.write_png(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    platform::refuse_overwriting(out, &json).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => format!("the layout {} is the picture {} under another spelling", json.display(), out.display()),
+        _ => format!("{}: {e}", json.display()),
+    })?;
     std::fs::write(&json, format!("{{\"w\":{},\"h\":{},\"bg\":\"{}\",\"zebra\":\"{}\",\"row\":{},\"items\":{}}}", size.0, size.1, hex(bg), hex(zebra), row, layout))
         .map_err(|e| format!("{}: {e}", json.display()))?;
     said(&format!("wrote {}", out.display()))
