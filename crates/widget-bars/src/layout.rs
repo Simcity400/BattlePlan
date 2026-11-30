@@ -401,6 +401,7 @@ fn row_at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<&'a TableRow> {
 struct Reuse<'a> {
     model: &'a BarsModel,
     next: Option<&'a BarsModel>,
+    next_columns: bool,
     rows: Vec<Placed>,
 }
 
@@ -429,7 +430,7 @@ impl Reuse<'_> {
         if !head {
             return Taken::Nothing;
         }
-        let whole = same_row(Some(before), Some(now)) && same_row(next.and_then(|n| row_at(&n.rows, i, key)), self.next.and_then(|n| row_at(&n.rows, p.index, key)));
+        let whole = self.next_columns && same_row(Some(before), Some(now)) && same_row(next.and_then(|n| row_at(&n.rows, i, key)), self.next.and_then(|n| row_at(&n.rows, p.index, key)));
         let mut p = if j + 1 == self.rows.len() { self.rows.pop().expect("reused row") } else { self.rows.remove(j) };
         if !whole {
             return Taken::Head(p);
@@ -483,7 +484,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             old.reverse();
             let same = pb == body && ps == state && pm.spec == model.spec && pm.rows.columns() == model.rows.columns();
             let prior = same.then_some(Prior {
-                rows: Reuse { model: pm, next: pn, rows: old },
+                rows: Reuse { model: pm, next: pn, next_columns: next.map(|n| n.rows.columns()) == pn.map(|n| n.rows.columns()), rows: old },
                 cols,
                 geo,
                 axes,
