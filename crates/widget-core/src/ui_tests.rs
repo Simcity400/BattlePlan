@@ -335,6 +335,53 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
     assert_eq!(click(&mut panel, menu, Button::Primary, Button::Primary), vec![Intent::Control(FrameControl::Menu)]);
 }
 
+struct Lit;
+
+impl Family for Lit {
+    type Model = ();
+    type State = bool;
+    type Layout = ();
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
+        if *on {
+            out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+        }
+    }
+
+    fn reduce(_: &(), _: &(), on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        let clicked = matches!(input, Input::Release { over: Some(0), button: Button::Primary, .. });
+        (*on != clicked, Vec::new())
+    }
+
+    fn pointed(_: &(), _: &bool, _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+        None
+    }
+}
+
+#[test]
+fn the_kit_clicks_both_panels_and_reports_what_each_kept_step_built() {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), grid: (4, 4), fractions: &[0.0], layout: &view };
+    let step = |pokes: Vec<Poke>| Step { model: Some(((), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let stats = kept_matches_full(&check, &[step(Vec::new()), step(Vec::new()), step(vec![Poke::Click(Point::new(300.0, 300.0))])]).expect("kept matches full");
+    assert_eq!(stats.len(), 3, "one figure per step");
+    assert_eq!(stats[1].records_built, 0, "an unchanged step builds nothing");
+    assert_eq!(stats[2].records_built, 1, "the click reached the family on the kept panel and lit its mark");
+}
+
 #[test]
 fn a_picture_body_before_its_model_arrives_shows_loading() {
     let k = kit();
@@ -429,4 +476,31 @@ fn a_kept_group_brings_back_everything_declared_inside_it() {
         assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
     }
     assert_eq!(scene.draw_list(), full.draw_list());
+}
+
+#[test]
+fn a_held_chip_names_the_hour_it_is_held_from_in_full_and_compact_forms() {
+    let morning = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1940, month: 10, day: 5, hour: 3 }).expect("a calendar hour");
+    let evening = morning + 14;
+    let (a, b) = (TimeChip::Held { hour: morning }, TimeChip::Held { hour: evening });
+    assert_ne!(a.label(), b.label(), "two held readings on one day must not look or sound the same");
+    assert!(a.label().ends_with("03:00") && b.label().ends_with("17:00"), "{} / {}", a.label(), b.label());
+    assert_ne!(a.short(), b.short(), "the compact chip says which hour it holds");
+}
+
+#[test]
+fn a_window_projects_relative_to_its_origin_and_keeps_whole_pixels_far_from_the_first_hour() {
+    let window = |origin| crate::Window { px: (100.0, 700.0), data: Tween::from((437_976.0, 438_000.0)), origin };
+    let at = |origin, point: Option<Point>| crate::Projection { key: scene_marks::Key::of("p"), x: Some(window(origin)), y: None, point: point.map(Tween::from), fade: None, opacity: 1.0 }.transform(0.0, None);
+    let t = at(436_224.0, None);
+    assert!(((438_000.0 - 436_224.0) * t.scale.x + t.translate.x - 700.0).abs() < 1e-3, "{t:?}");
+    assert!((at(436_224.0, Some(Point::new(437_999.0, 0.0))).translate.x - 675.0).abs() < 1e-3);
+    assert!((at(0.0, Some(Point::new(437_999.0, 0.0))).translate.x - at(436_224.0, Some(Point::new(437_999.0, 0.0))).translate.x).abs() < 1.0, "the origin only moves arithmetic, not the picture");
+}
+
+#[test]
+fn a_lane_holds_as_many_items_as_fit_with_their_gaps() {
+    assert_eq!(crate::capacity((0.0, 100.0), 17.0, 3.0), 5);
+    assert_eq!(crate::capacity((0.0, 16.0), 17.0, 3.0), 0);
+    assert_eq!(crate::capacity((10.0, 27.0), 17.0, 3.0), 1);
 }

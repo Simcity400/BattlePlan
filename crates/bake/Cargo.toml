@@ -1,0 +1,42 @@
+[package]
+name = "bake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "battleplan-bake"
+path = "src/bin/battleplan-bake.rs"
+
+[dependencies]
+content-reader-layers.workspace = true
+dashboard-base.workspace = true
+dashboard-core.workspace = true
+dashboard-engine.workspace = true
+dashboard-follow = { path = "../dashboard-follow" }
+dashboard-land.workspace = true
+dashboard-world.workspace = true
+dataset.workspace = true
+engine-executable.workspace = true
+engine-heap.workspace = true
+platform.workspace = true
+scene-marks.workspace = true
+scene-style.workspace = true
+playhead = { path = "../playhead" }
+replay-columnar.workspace = true
+serde_json.workspace = true
+timeline.workspace = true
+views.workspace = true
+widget-bars.workspace = true
+widget-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

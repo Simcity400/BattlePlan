@@ -1,4 +1,5 @@
 
+mod factories_at;
 mod factory_groups;
 mod factory_mix;
 mod factory_parts;
@@ -7,6 +8,7 @@ pub mod nuclear_arsenal;
 pub mod world_tension;
 pub mod world_tension_stack;
 
+pub use factories_at::{FactoriesAt, FactoriesAtParams, FactoriesAtReply, FactoriesByCountry};
 pub use factory_groups::{FactoryGroups, FactoryGroupsParams, FactoryGroupsReply};
 pub use factory_mix::{FactoryMix, FactoryMixParams, FactoryMixPart, FactoryMixReply, FactoryMixRow, factory_channel_value};
 pub use factory_parts::{FactoryParts, FactoryPartsParams, FactoryPartsReply};

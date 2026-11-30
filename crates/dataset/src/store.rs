@@ -1,0 +1,189 @@
+use std::fs::File;
+use std::io::{self, Read};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+
+use timeline::{CacheKey, Span, ViewKey};
+
+use crate::Instance;
+
+pub const CHUNK_HOURS: i32 = 4320;
+
+pub fn chunks(branch: Span) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut start = branch.first();
+    while start <= branch.last() {
+        let end = (start.div_euclid(CHUNK_HOURS) + 1) * CHUNK_HOURS - 1;
+        let last = end.min(branch.last());
+        out.extend(Span::new(start, last));
+        start = last + 1;
+    }
+    out
+}
+
+pub fn chunk_of(chunks: &[Span], hour: i32) -> Option<usize> {
+    let at = chunks.partition_point(|span| span.last() < hour);
+    chunks.get(at).filter(|span| span.contains(hour)).map(|_| at)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recording {
+    pub identity: Vec<u8>,
+    pub branch: u64,
+    pub segments: Vec<(u32, i32, i32)>,
+    pub content: Option<([u8; 32], String)>,
+}
+
+impl Recording {
+    pub fn coverage(&self) -> Vec<Span> {
+        self.segments.iter().filter_map(|&(_, first, last)| Span::new(first, last)).collect()
+    }
+
+    fn key_bytes(&self) -> Vec<u8> {
+        let mut out = self.identity.clone();
+        out.extend_from_slice(&self.branch.to_le_bytes());
+        out.extend_from_slice(&u64::try_from(self.segments.len()).unwrap_or(u64::MAX).to_le_bytes());
+        for &(run, first, last) in &self.segments {
+            out.extend_from_slice(&run.to_le_bytes());
+            out.extend_from_slice(&first.to_le_bytes());
+            out.extend_from_slice(&last.to_le_bytes());
+        }
+        out
+    }
+}
+
+const BLOCK: usize = 1 << 20;
+
+pub fn recording_identity(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    recording_identity_with(length, |_, out| file.read_exact(out))
+}
+
+pub fn recording_identity_with(length: u64, mut read: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"battleplan-recording-identity/v2");
+    hash.update(&length.to_le_bytes());
+    let mut buffer = vec![0u8; BLOCK];
+    let mut left = length;
+    while left > 0 {
+        let take = usize::try_from(left.min(BLOCK as u64)).unwrap_or(BLOCK);
+        read(length - left, &mut buffer[..take])?;
+        hash.update(&buffer[..take]);
+        left -= take as u64;
+    }
+    Ok(hash.finalize().as_bytes().to_vec())
+}
+
+pub fn cache_key(recording: &Recording, instance: &Instance, chunk: Span) -> CacheKey {
+    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string());
+    for (name, value) in instance.params.iter() {
+        view = view.param(name, value);
+    }
+    let key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
+    match (&recording.content, instance.descriptor.content) {
+        (Some((content, language)), true) => key.with_content(content.to_vec(), language.clone()),
+        _ => key,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manifest {
+    pub recording: Recording,
+    pub span: Span,
+}
+
+fn manifest_dir(cache: &timeline::Cache, identity: &[u8]) -> std::path::PathBuf {
+    let probe = CacheKey::new(identity.to_vec(), 0, ViewKey::new("manifest"), 0);
+    let path = cache.path(&probe);
+    path.parent().map_or(path.clone(), Path::to_path_buf)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    (0..text.len()).step_by(2).map(|i| text.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect()
+}
+
+pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = manifest_dir(cache, &manifest.recording.identity);
+    std::fs::create_dir_all(&dir)?;
+    let mut text = format!("identity={}
+branch={}
+first={}
+last={}
+", hex(&manifest.recording.identity), manifest.recording.branch, manifest.span.first(), manifest.span.last());
+    for (run, first, last) in &manifest.recording.segments {
+        text.push_str(&format!("segment={run},{first},{last}
+"));
+    }
+    if let Some((content, language)) = &manifest.recording.content {
+        text.push_str(&format!("content={}
+language={language}
+", hex(content)));
+    }
+    let path = dir.join(format!("branch-{}.manifest", manifest.recording.branch));
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let temp = dir.join(format!("branch-{}.{}-{stamp:x}-{}.manifest-tmp", manifest.recording.branch, std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&temp, text)?;
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&temp, &path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && tries < 64 => {
+                tries += 1;
+                std::thread::yield_now();
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(error);
+            }
+        }
+    }
+}
+
+fn parse_manifest(text: &str) -> Option<Manifest> {
+    let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix('=')));
+    let identity = unhex(field("identity")?)?;
+    let branch = field("branch")?.parse().ok()?;
+    let span = Span::new(field("first")?.parse().ok()?, field("last")?.parse().ok()?)?;
+    let mut segments = Vec::new();
+    for line in text.lines().filter_map(|l| l.strip_prefix("segment=")) {
+        let mut parts = line.split(',');
+        let segment: (u32, i32, i32) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        if parts.next().is_some() || segment.1 > segment.2 || !span.contains(segment.1) || !span.contains(segment.2) {
+            return None;
+        }
+        segments.push(segment);
+    }
+    let content = match (field("content"), field("language")) {
+        (Some(content), Some(language)) if !language.is_empty() => Some((<[u8; 32]>::try_from(unhex(content)?).ok()?, language.to_owned())),
+        (None, None) => None,
+        _ => return None,
+    };
+    Some(Manifest { recording: Recording { identity, branch, segments, content }, span })
+}
+
+pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<Manifest>> {
+    let dir = manifest_dir(cache, identity);
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("manifest") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let parsed = parse_manifest(&text);
+        out.extend(parsed.filter(|m| m.recording.identity == identity));
+    }
+    out.sort_by_key(|m| std::cmp::Reverse(m.span.last() - m.span.first()));
+    Ok(out)
+}

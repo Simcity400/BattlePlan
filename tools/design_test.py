@@ -78,12 +78,9 @@ class Design(unittest.TestCase):
 
             def cycle(t):
                 roles = {c["role"]: c for c in t["colour"]}
-                roles["hairline"]["dark"] = "=grid"
-                roles["hairline"].pop("derive")
-                roles["grid"]["dark"] = "=hairline"
-                roles["grid"].pop("derive")
-                roles["hairline"]["light"] = "=grid"
-                roles["grid"]["light"] = "=hairline"
+                for role, other in (("hairline", "grid"), ("grid", "hairline")):
+                    roles[role].update(dark=f"={other}", light=f"={other}")
+                    roles[role].pop("derive", None)
 
             self.edit(root, "tokens.json", cycle)
             code, out = run(root, "check")
@@ -134,6 +131,58 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: hatch(t).update(dark="rgba(10,20,30,0..5)"), "colour.missing-hatch.dark", "0..5")
             self.refused(root, "tokens.json", lambda t: t["themeInputs"]["dark"].update(accent="rgba(10,20,30,0.5)"), "themeInputs.dark.accent", "opaque")
 
+
+    def test_a_role_a_family_binds_as_text_or_a_fill_is_gated_as_one(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            unseen = {"group": "Text", "role": "unseen", "use": "test", "dark": "rgba(0,0,0,0)", "light": "rgba(0,0,0,0)", "derive": {"keep": "fixed"}}
+            self.edit(root, "tokens.json", lambda t: t["colour"].append(unseen))
+            self.edit(root, "family-styles.json", lambda s: (s["legend"].update(ink="unseen"), s["meter"].update(fill="unseen")))
+            self.assertEqual(run(root, "generate")[0], 0)
+            lines = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
+            gated = {l.split(":")[0].strip(): l for l in lines if l.strip().startswith(("text_roles:", "mark_roles:"))}
+            self.assertIn("ColourRole::Unseen", gated["text_roles"])
+            self.assertIn("ColourRole::Unseen", gated["mark_roles"])
+
+    def test_a_translucent_canvas_or_floor_target_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            role = lambda t, name: next(e for e in t["colour"] if e["role"] == name)
+            self.refused(root, "tokens.json", lambda t: role(t, "surface-canvas").update(dark="=canvas/0"), "glass.backdrop.canvas", "surface-canvas", "translucent in dark")
+            self.refused(root, "tokens.json", lambda t: role(t, "accent").update(light="=accent/0.8"), "colour.text-on-accent.light", "accent", "translucent")
+
+    def test_a_value_the_rust_side_cannot_hold_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.refused(root, "family-styles.json", lambda s: s["legend"].update(ink="invisible-typo"), "legend.ink", "invisible-typo", "ColourRole")
+            self.refused(root, "family-styles.json", lambda s: s["frame"].update(heldOpacity=1.5), "frame.heldOpacity", "0 to 1")
+            self.refused(root, "tokens.json", lambda t: t["blur"][0].update(value=-1), "blur.blur-panel")
+            self.refused(root, "tokens.json", lambda t: t["type"][0].update(weight=65536), "type.type-figure-hero", "u16")
+            self.refused(root, "tokens.json", lambda t: t["diverging"].update(dark=t["diverging"]["dark"][:1], light=t["diverging"]["light"][:1]), "diverging", "two steps")
+            self.refused(root, "tokens.json", lambda t: t["series"].update(dark=[], light=[]), "series", "at least one")
+            self.refused(root, "tokens.json", lambda t: t["glass"]["backdrop"].update(lights=["backdrop-glow-a"] * 9), "glass.backdrop.lights", "at most 8")
+
+    def test_an_authored_decimal_is_kept_as_written(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            glow = lambda t: next(e for e in t["colour"] if e["role"] == "backdrop-glow-a")
+            self.edit(root, "tokens.json", lambda t: glow(t).update(dark="=accent/0.00001"))
+            path = root / "design" / "tokens.json"
+            path.write_text(re.sub(r"\"contrastRange\": \[\s*50,", "\"contrastRange\": [50.00000001,", path.read_text(encoding="utf-8")), encoding="utf-8")
+            code, out = run(root, "generate")
+            self.assertEqual(code, 0, out)
+            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
+            self.assertIn("alpha: Some(0.00001)", generated)
+            self.assertIn("CONTRAST_RANGE: (f64, f64) = (50.00000001, 100.0)", generated)
+
+    def test_references_that_cross_between_modes_are_refused_with_the_rule(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+
+            fixed = {"keep": "fixed"}
+            first = {"group": "Test", "role": "cross-a", "use": "test", "dark": "=cross-b", "light": "#808080", "derive": {"light": fixed}}
+            second = {"group": "Test", "role": "cross-b", "use": "test", "dark": "#808080", "light": "=cross-a", "derive": {"dark": fixed}}
+            self.refused(root, "tokens.json", lambda t: t["colour"].extend([first, second]), "cross-a depends on cross-b in dark", "cross-b depends on cross-a in light", "One resolve order serves both modes")
 
 if __name__ == "__main__":
     unittest.main()

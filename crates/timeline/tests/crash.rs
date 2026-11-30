@@ -227,7 +227,7 @@ fn a_valid_newest_commit_that_does_not_fit_or_load_is_corrupt_not_a_fall_back() 
 }
 
 #[test]
-fn an_all_zero_slot_outside_the_initial_layout_is_corrupt() {
+fn an_all_zero_slot_that_held_sequence_one_is_corrupt() {
     let scratch = Scratch::new("zero-slot");
     let path = scratch.file("t.bptl");
     let span = Span::new(EPOCH, EPOCH + 47).expect("span");
@@ -242,5 +242,42 @@ fn an_all_zero_slot_outside_the_initial_layout_is_corrupt() {
     assert!(matches!(Writer::resume(&path, &key("crash"), Keyed::default()), Err(Error::Corrupt(_))));
     let fresh = scratch.file("fresh.bptl");
     drop(Writer::create(&fresh, &key("crash"), span, Keyed::default(), &states[0]).expect("create"));
-    Writer::resume(&fresh, &key("crash"), Keyed::default()).expect("the initial layout resumes");
+    Writer::resume(&fresh, &key("crash"), Keyed::default()).expect("a fresh file resumes");
+}
+
+#[test]
+fn a_zeroed_sequence_two_slot_is_corrupt_not_a_fresh_file() {
+    let scratch = Scratch::new("zeroed-two");
+    let path = scratch.file("t.bptl");
+    let span = Span::new(EPOCH, EPOCH + 47).expect("span");
+    let states = table_states(5, Profile { rows: 4, columns: 2, change_per_mille: 900, rows_per_change: 1, churn_per_mille: 0 }, 48);
+    let mut writer = Writer::create(&path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
+    bake_fine(&mut writer, &states, span.first() + 10, &mut Rng(1), 0);
+    writer.close().expect("sequence 2");
+    let mut bytes = fs::read(&path).expect("read");
+    let (slot, other) = if u64::from_le_bytes(bytes[64..72].try_into().expect("seq")) == 2 { (64, 128) } else { (128, 64) };
+    assert_eq!(u64::from_le_bytes(bytes[other..other + 8].try_into().expect("seq")), 1, "sequence 1 in the other slot");
+    bytes[slot..slot + 64].fill(0);
+    fs::write(&path, &bytes).expect("zero the sequence-2 slot");
+    let result = Writer::resume(&path, &key("crash"), Keyed::default()).map(|resumed| resumed.frontier());
+    assert!(matches!(result, Err(Error::Corrupt(_))), "{result:?}");
+}
+
+#[test]
+fn a_slot_copied_over_the_other_is_corrupt() {
+    let scratch = Scratch::new("copied-slot");
+    let span = Span::new(EPOCH, EPOCH + 47).expect("span");
+    let states = table_states(5, Profile { rows: 4, columns: 2, change_per_mille: 900, rows_per_change: 1, churn_per_mille: 0 }, 48);
+    for (from, to) in [(128, 64), (64, 128)] {
+        let path = scratch.file(&format!("t{from}.bptl"));
+        let mut writer = Writer::create(&path, &key("crash"), span, Keyed::default(), &states[0]).expect("create");
+        bake_fine(&mut writer, &states, span.first() + 10, &mut Rng(1), 0);
+        writer.close().expect("sequence 2");
+        let mut bytes = fs::read(&path).expect("read");
+        let slot = bytes[from..from + 64].to_vec();
+        bytes[to..to + 64].copy_from_slice(&slot);
+        fs::write(&path, &bytes).expect("copy one slot over the other");
+        let result = Writer::resume(&path, &key("crash"), Keyed::default()).map(|resumed| resumed.frontier());
+        assert!(matches!(result, Err(Error::Corrupt(_))), "slot {from} over {to}: {result:?}");
+    }
 }
