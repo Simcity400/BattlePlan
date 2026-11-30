@@ -215,13 +215,13 @@ fn data_extent(model: &TimeChartModel, window: (f32, f32)) -> Option<(f64, f64)>
     let valued = || ranges.iter().filter(|r| r.has_value());
     match model.spec().form {
         Form::Lines => {
-            let lo = valued().map(|r| f64::from(r.min)).reduce(f64::min)?;
-            let hi = valued().map(|r| f64::from(r.max)).reduce(f64::max)?;
+            let lo = valued().map(|r| f64::from(r.drawn_min())).reduce(f64::min)?;
+            let hi = valued().map(|r| f64::from(r.drawn_max())).reduce(f64::max)?;
             Some((lo, hi))
         }
         Form::Stacked => {
-            let up: f64 = valued().map(|r| f64::from(r.max.max(0.0))).sum();
-            let down: f64 = valued().map(|r| f64::from(r.min.min(0.0))).sum();
+            let up: f64 = valued().map(|r| f64::from(r.drawn_max().max(0.0))).sum();
+            let down: f64 = valued().map(|r| f64::from(r.drawn_min().min(0.0))).sum();
             valued().next().map(|_| (down, up))
         }
         Form::Share => valued().next().map(|_| (0.0, 1.0)),
