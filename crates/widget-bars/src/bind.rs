@@ -317,10 +317,22 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 _ => Vec::new(),
             };
             let declared = declared_parts(table, &columns);
-            let mut b = if columns.is_empty() { BarsBuilder::race(hour, &label, format) } else { BarsBuilder::race_with_parts(hour, &label, format, &declared) };
+            let split = matches!(bind.measure, Measure::RaceParts { .. });
+            let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
+            if split && columns.is_empty() {
+                b.unsplit(NO_PARTS);
+            }
             let missing = unread(table, v, &chosen.picks);
             if unranked.is_none() && missing > 0 {
                 unranked = Some(crate::model::incomplete(missing, "not recorded"));
+            }
+            let picked = chosen.picks.iter().filter_map(|p| match p {
+                Pick::Row(i) => table.cell(*i, v).value(),
+                Pick::Missing { .. } => None,
+            });
+            let open = crate::model::lower_bounds(picked);
+            if unranked.is_none() && open > 0 {
+                unranked = Some(crate::model::incomplete(open, crate::model::LOWER_BOUND));
             }
             let (picks, beyond) = order(bind, table, v, name, chosen);
             followed_rank = beyond.filter(|_| bind.ranks);
@@ -387,7 +399,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             b
         }
     };
-    if let (true, Some(why)) = (bind.ranks, &unranked) {
+    if let Some(why) = &unranked {
         builder.unranked(why);
         followed_rank = None;
     }

@@ -10,12 +10,12 @@ use widget_core::paint::{LegendEntry, legend_height, missing_stub, tick_label};
 use widget_core::value::Reason;
 use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value};
 
-use crate::facts::{Facts, Part, Said, Shape, compose};
+use crate::facts::{Facts, Part, Said, Shape, compose, text_of, tween_to, tweens};
 use widget_core::stamp::{At, row_stamp, unchanged};
 use widget_core::{Fact, Share, Shown};
 use crate::family::Bars;
 
-use crate::model::{AxisChoice, BarsModel, Form, col};
+use crate::model::{AxisChoice, BarsModel, BarsSpec, Form, col};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -28,13 +28,13 @@ pub enum BarTarget {
     Row(RowKey),
     Side(RowKey, Side),
     Part(RowKey, Arc<str>),
-    Opponent(RowKey),
+    Opponent(RowKey, Option<RowKey>),
 }
 
 impl BarTarget {
     pub fn row(&self) -> &RowKey {
         match self {
-            BarTarget::Row(k) | BarTarget::Side(k, _) | BarTarget::Part(k, _) | BarTarget::Opponent(k) => k,
+            BarTarget::Row(k) | BarTarget::Side(k, _) | BarTarget::Part(k, _) | BarTarget::Opponent(k, _) => k,
         }
     }
 }
@@ -197,6 +197,7 @@ pub enum Field {
     Outflow,
     Caption,
     Readout,
+    OpponentArt,
 }
 
 impl Field {
@@ -220,6 +221,7 @@ impl Field {
             Field::Outflow => "out".into(),
             Field::Caption => "caption".into(),
             Field::Readout => "readout".into(),
+            Field::OpponentArt => "opponent art".into(),
         }
     }
 }
@@ -266,6 +268,7 @@ pub struct Placed {
     pub head: usize,
     pub name_missing: bool,
     pub art: Option<Arc<str>>,
+    pub opp_art: Option<Arc<str>>,
     pub ids: Ids,
     pub head_stamp: Stamp,
     pub stamp: Stamp,
@@ -273,8 +276,8 @@ pub struct Placed {
 
 impl PartialEq for Placed {
     fn eq(&self, o: &Self) -> bool {
-        (self.index, &self.key, self.top, self.height, self.section, self.axes, self.head, self.name_missing, &self.art)
-            == (o.index, &o.key, o.top, o.height, o.section, o.axes, o.head, o.name_missing, &o.art)
+        (self.index, &self.key, self.top, self.height, self.section, self.axes, self.head, self.name_missing, &self.art, &self.opp_art)
+            == (o.index, &o.key, o.top, o.height, o.section, o.axes, o.head, o.name_missing, &o.art, &o.opp_art)
             && self.marks == o.marks
             && self.labels == o.labels
             && self.hits == o.hits
@@ -394,7 +397,7 @@ impl Rows<BarTarget> for RowsOf<'_> {
         let key = t.rows()[index].key.clone();
         let left = !matches!(cell(t, index, c.value), Cell::Empty);
         if self.layout.form == Form::Split && !left && !matches!(cell(t, index, c.opp_value), Cell::Empty) {
-            BarTarget::Opponent(key)
+            BarTarget::Opponent(key, cell(t, index, c.opp).key().cloned())
         } else {
             BarTarget::Row(key)
         }
@@ -409,7 +412,7 @@ impl Rows<BarTarget> for RowsOf<'_> {
                 BarTarget::Row(_) => form != Form::Split || held(c.value),
                 BarTarget::Part(_, part) => matches!(form, Form::Shares | Form::Stacked) && c.parts.iter().any(|&p| *t.columns()[p].key == **part),
                 BarTarget::Side(..) => form == Form::Paired,
-                BarTarget::Opponent(_) => form == Form::Split && held(c.opp_value),
+                BarTarget::Opponent(_, opp) => form == Form::Split && held(c.opp_value) && cell(t, i, c.opp).key() == opp.as_ref(),
             };
         valid.then_some(i)
     }
@@ -461,7 +464,7 @@ fn at<'a>(t: &'a Table, hint: usize, key: &RowKey) -> Option<At<'a, Cell>> {
 struct Reuse<'a> {
     model: &'a BarsModel,
     next: Option<&'a BarsModel>,
-    next_columns: bool,
+    next_frame: bool,
     rows: Vec<Placed>,
 }
 
@@ -489,7 +492,7 @@ impl Reuse<'_> {
             return Taken::Nothing;
         }
         let next_same = unchanged(next.and_then(|n| at(&n.rows, i, key)), self.next.and_then(|n| at(&n.rows, p.index, key)), None);
-        let whole = row_stamp(now, Some((before, p.stamp)), None, self.next_columns && next_same) == p.stamp;
+        let whole = row_stamp(now, Some((before, p.stamp)), None, self.next_frame && next_same) == p.stamp;
         let mut p = if j + 1 == self.rows.len() { self.rows.pop().expect("reused row") } else { self.rows.remove(j) };
         if !whole {
             return Taken::Head(p);
@@ -535,6 +538,8 @@ fn scale_of(a: &AxisPlace) -> (f32, f32, f32, f32) {
 }
 
 fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Bars>>) -> BarsLayout {
+    let next = tween_to(model, next);
+    let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
             let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, chrome, row_height, bar_height, cols, rows_top, viewport, shown, name_widths, .. } = pl;
@@ -543,7 +548,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             old.reverse();
             let same = pb == body && ps == state && pm.spec == model.spec && pm.rows.columns() == model.rows.columns();
             let prior = same.then_some(Prior {
-                rows: Reuse { model: pm, next: pn, next_columns: next.map(|n| n.rows.columns()) == pn.map(|n| n.rows.columns()), rows: old },
+                rows: Reuse { model: pm, next: tween_to(pm, pn), next_frame: frame(next) == frame(tween_to(pm, pn)), rows: old },
                 cols,
                 geo,
                 axes,
@@ -592,7 +597,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let data_count = (0..shown).filter(|&i| !is_section(t, &cols, i)).count();
 
-    let has_caption = spec.caption.is_some() || (spec.ranks && spec.unranked.is_some()) || (form == Form::Paired && (spec.left_header.is_some() || spec.right_header.is_some())) || form == Form::StackedPair;
+    let has_caption = spec.caption.is_some() || spec.unranked.is_some() || (form == Form::Paired && (spec.left_header.is_some() || spec.right_header.is_some())) || form == Form::StackedPair;
     let caption_h = if has_caption { st.caption_height } else { 0.0 };
     let legend_entries: Vec<LegendEntry> = if matches!(form, Form::Shares | Form::Stacked) {
         cols.parts
@@ -662,9 +667,9 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         }
     };
 
-    let next_rows = next.filter(|n| n.spec.0.form == form).map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
+    let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }, &n.spec.0));
     let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
-        let (nt, nc) = next_rows.as_ref()?;
+        let (nt, nc, _) = next_rows.as_ref()?;
         let j = match nt.rows().get(i) {
             Some(r) if r.key == *key => i,
             _ => nt.position(key)?,
@@ -674,7 +679,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
 
     let mut axes = Vec::new();
     let span_max = |pick: fn(&Cols) -> Option<usize>, abs: bool| -> Tween<f32> {
-        if pick(&cols).is_none() && next_rows.as_ref().is_none_or(|(_, nc)| pick(nc).is_none()) {
+        if pick(&cols).is_none() && next_rows.as_ref().is_none_or(|(_, nc, _)| pick(nc).is_none()) {
             return Tween::new(0.0, 0.0);
         }
         let mut from: f32 = 0.0;
@@ -830,7 +835,7 @@ fn readout_width(t: &Table, cols: &Cols, shown: usize, cx: &Ctx<'_>) -> f32 {
     let style = cx.ty(TypeRole::Data);
     let mut widest: f32 = 0.0;
     for i in 0..shown {
-        let text = |c: Option<usize>| cell(t, i, c).text().and_then(TextValue::text).map(|x| x.as_str().to_owned());
+        let text = |c: Option<usize>| cell(t, i, c).text().map(|x| text_of(x).drawn);
         let Some(primary) = text(cols.readout) else { continue };
         let mut wd = cx.text.width(&primary, &style) + st.readout_pad;
         if let Some(n) = text(cols.note) {
@@ -1047,23 +1052,66 @@ impl Row<'_, '_> {
     fn readout(&mut self, said: &Said<'_>, g: &Geo) {
         let cx = self.cx;
         let st = &cx.styles.bars;
+        let tab = &cx.styles.table;
         let mut x = g.readout_x + g.readout_w;
-        if let Some(s) = said.shortfall {
-            let shaped = cx.shape(s, TypeRole::BodyStrong, None);
+        let ink = |f: &Formatted, own: Color| if f.look.is_missing() { cx.ink(st.missing_ink) } else { own };
+        let qualified = |f: &Formatted| matches!(f.look, Look::Partial | Look::AtLeast);
+        if let Some(s) = said.shortfall.map(text_of) {
+            let shaped = cx.shape(&s.drawn, TypeRole::BodyStrong, None);
             x -= shaped.width;
-            self.plain(x, shaped, cx.ink(st.negative_ink));
+            self.plain(x, shaped, ink(&s, cx.ink(st.negative_ink)));
+            if qualified(&s) {
+                x -= st.partial_tab_gap + tab.partial_tab_w;
+                self.tab_px(x);
+            }
             x -= st.readout_shortfall_gap;
         }
-        if let Some(n) = said.note {
-            let shaped = cx.shape(n, TypeRole::Body, None);
+        if let Some(n) = said.note.map(text_of) {
+            let shaped = cx.shape(&n.drawn, TypeRole::Body, None);
             x -= shaped.width;
-            self.plain(x, shaped, cx.ink(st.secondary_ink));
+            self.plain(x, shaped, ink(&n, cx.ink(st.secondary_ink)));
+            if qualified(&n) {
+                x -= st.partial_tab_gap + tab.partial_tab_w;
+                self.tab_px(x);
+            }
             x -= st.readout_part_gap;
         }
-        if let Some(p) = said.primary {
-            let shaped = cx.shape(p, TypeRole::Data, Some((x - g.readout_x).max(0.0)));
+        if let Some(p) = said.primary.map(text_of) {
+            let room = if qualified(&p) { st.partial_tab_gap + tab.partial_tab_w } else { 0.0 };
+            let shaped = cx.shape(&p.drawn, TypeRole::Data, Some((x - g.readout_x - room).max(0.0)));
             let w = shaped.width;
-            self.text(None, Tween::from((x - w).round()), shaped, cx.ink(st.primary_ink), (x - w, x));
+            self.text(None, Tween::from((x - w).round()), shaped, ink(&p, cx.ink(st.primary_ink)), (x - w, x));
+            if qualified(&p) {
+                self.tab_px(x - w - st.partial_tab_gap - tab.partial_tab_w);
+            }
+        }
+    }
+
+    fn side_readout(&mut self, said: &Said<'_>, g: &Geo, role: TypeRole, own: Color) {
+        let Some(p) = said.primary.map(text_of) else { return };
+        let cx = self.cx;
+        let st = &cx.styles.bars;
+        let tab = &cx.styles.table;
+        let qualified = matches!(p.look, Look::Partial | Look::AtLeast);
+        let room = if qualified { st.partial_tab_gap + tab.partial_tab_w } else { 0.0 };
+        let shaped = cx.shape(&p.drawn, role, Some((g.readout_w - room).max(0.0)));
+        let x = g.readout_x + g.readout_w - shaped.width;
+        let w = shaped.width;
+        let ink = if p.look.is_missing() { cx.ink(st.missing_ink) } else { own };
+        self.text(None, Tween::from(x.round()), shaped, ink, (x, x + w));
+        if qualified {
+            self.tab_px(x - st.partial_tab_gap - tab.partial_tab_w);
+        }
+        self.shows_as(Field::Readout, said.shown());
+    }
+
+    fn partial_on(&mut self, a: &AxisPlace, rect: Tween<Rect>) {
+        let tab = &self.cx.styles.table;
+        if a.px(rect.from.x1) - a.px(rect.from.x0) >= tab.partial_tab_w {
+            self.marks.push(Mark::Hatch { axis: Some(0), rect });
+        } else {
+            let t = self.cx.styles.bars.partial_tab_gap;
+            self.tab_on(0, a, Tween::new(rect.from.x0 + a.data(t), rect.to.x0 + a.data(t)));
         }
     }
 
@@ -1082,7 +1130,7 @@ impl Row<'_, '_> {
 fn place(
     model: &BarsModel,
     cols: &Cols,
-    next_rows: &Option<(&Table, Cols)>,
+    next_rows: &Option<(&Table, Cols, &BarsSpec)>,
     i: usize,
     (top, height): (f32, f32),
     g: &Geo,
@@ -1106,7 +1154,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
+        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -1170,16 +1218,18 @@ fn place(
     let bar_colour = if name_missing { cx.ink(st.missing_mark) } else { colour };
     let mut spoken = Spoken { name: spoken_name, printed: String::new(), spoken: String::new() };
 
-    let later = next_rows.as_ref().and_then(|(nt, nc)| {
+    let later = next_rows.as_ref().and_then(|(nt, nc, ns)| {
         let j = match nt.rows().get(i) {
             Some(r) if r.key == key => i,
             _ => nt.position(&key)?,
         };
-        Some(compose(nt, nc, spec, j))
+        Some(compose(nt, nc, ns, j))
     });
     let mut facts = compose(t, cols, spec, i);
     facts.art = art_unshown.clone();
-    let next_table = next_rows.as_ref().map_or(t, |(nt, _)| *nt);
+    facts.opp_art = cell(t, i, cols.opp_art).art().and_then(|a| widget_core::art::unshown(a, cx));
+    let split_next = later.as_ref().is_some_and(|n| tweens(&facts, n));
+    let next_table = next_rows.as_ref().map_or(t, |(nt, _, _)| *nt);
     let radius = cx.radius(st.bar_radius).min(bar_h * st.bar_radius_cap_ratio);
     let value_style = st.value_font;
     let tab = &cx.styles.table;
@@ -1188,8 +1238,8 @@ fn place(
     match &facts.shape {
         Shape::Race { value, target, shortfall, parts } => {
             let a = axes[0];
-            let next = later.as_ref().and_then(|n| match &n.shape {
-                Shape::Race { value, target, parts, .. } => Some((value, target, parts, n.withheld.is_none())),
+            let next = later.as_ref().filter(|_| parts.is_empty() || split_next).and_then(|n| match &n.shape {
+                Shape::Race { value, target, parts, .. } => Some((value, target, parts)),
                 _ => None,
             });
             let f = value.text();
@@ -1205,7 +1255,7 @@ fn place(
                 if !parts.is_empty() && facts.withheld.is_none() {
                     let of = |total: f64| move |p: &Part<'_>| p.count.amount().map(|m| if total > 0.0 { (m.max(0.0) / total).clamp(0.0, 1.0) } else { 0.0 });
                     let pieces: Vec<Piece> = parts.iter().map(|p| piece(t, p, of(now)(p))).collect();
-                    let ends: Option<Vec<Piece>> = next.filter(|n| n.3 && n.0.amount().is_some()).map(|n| n.2.iter().map(|p| piece(next_table, p, of(then)(p))).collect());
+                    let ends: Option<Vec<Piece>> = next.filter(|n| n.0.amount().is_some()).map(|n| n.2.iter().map(|p| piece(next_table, p, of(then)(p))).collect());
                     let (spans, end, unread) = spans(&pieces, len(now), ends.as_deref().map(|e| (e, len(then))));
                     let ends_at = (len(now), if ends.is_some() { len(then) } else { len(now) });
                     let rest = (unread || value.value().reason().is_some()) && (end.0 < ends_at.0 || end.1 < ends_at.1);
@@ -1219,7 +1269,7 @@ fn place(
                         if let Some(p) = s.index.map(|k| &parts[k]) {
                             let look = p.count.text().look;
                             if matches!(look, Look::Partial | Look::AtLeast) {
-                                r.marks.push(Mark::Hatch { axis: Some(0), rect });
+                                r.partial_on(&a, rect);
                             }
                             r.shows(Field::Part(p.key.clone()), look);
                         }
@@ -1237,6 +1287,10 @@ fn place(
                     if facts.withheld.is_some() {
                         r.shows_as(Field::Composition, Shown::Withheld);
                     }
+                    if facts.unsplit.is_some() {
+                        r.marks.push(Mark::Hatch { axis: Some(0), rect });
+                        r.shows_as(Field::Composition, Shown::Missing);
+                    }
                 }
                 let mut end = Tween::new(len(now) as f32, len(then) as f32);
                 if let Some((need, n)) = target.as_ref().and_then(|t| t.amount().filter(|n| *n > 0.0).map(|n| (t, n))) {
@@ -1246,18 +1300,30 @@ fn place(
                         let opening = Tween::new(Rect::new(l0 as f32, by, n.max(l0) as f32, by + bar_h), Rect::new(l1 as f32, by, n_then.max(l1) as f32, by + bar_h));
                         r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(st.need_mark).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
                         if let Some(s) = shortfall {
-                            r.shows(Field::Shortfall, s.text().look);
+                            let look = s.text().look;
+                            if matches!(look, Look::Partial | Look::AtLeast) {
+                                r.marks.push(Mark::Hatch { axis: Some(0), rect: opening });
+                            }
+                            r.shows(Field::Shortfall, look);
                         }
                     }
                     let x = Tween::new(n as f32, n_then as f32);
                     r.marks.push(Mark::Tick { axis: 0, x, y0: by - st.target_overhang, y1: by + bar_h + st.target_overhang, width: st.target_tick, colour: ink });
-                    r.shows(Field::Target, need.text().look);
+                    let look = need.text().look;
+                    if matches!(look, Look::Partial | Look::AtLeast) {
+                        let past = a.data(st.target_tick + st.partial_tab_gap);
+                        let t = &cx.styles.table;
+                        let y0 = by - st.target_overhang - t.partial_tab_h;
+                        let at = |x: f32| Rect::new(x + past, y0, x + past + a.data(t.partial_tab_w), y0 + t.partial_tab_h);
+                        r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::new(at(x.from), at(x.to)) });
+                    }
+                    r.shows(Field::Target, look);
                     end = Tween::new(end.from.max(x.from), end.to.max(x.to));
                 }
                 let qualified = matches!(f.look, Look::Partial | Look::AtLeast);
                 if g.show_readout && facts.readout.joined().is_some() {
                     r.readout(&facts.readout, g);
-                    r.shows_as(Field::Readout, Shown::Exact);
+                    r.shows_as(Field::Readout, facts.readout.shown());
                     if qualified {
                         let past = a.data(st.partial_tab_gap);
                         r.tab_on(0, &a, end.map(|e| e + past));
@@ -1330,8 +1396,8 @@ fn place(
             } else {
                 let a = axes[0];
                 let pieces: Vec<Piece> = parts.iter().map(|p| piece(t, p, p.share.as_ref().and_then(Share::fraction))).collect();
-                let ends: Option<Vec<Piece>> = later.as_ref().and_then(|n| match &n.shape {
-                    Shape::Shares { whole, parts } if n.withheld.is_none() && whole.amount().is_some_and(|w| w > 0.0) => Some(parts.iter().map(|p| piece(next_table, p, p.share.as_ref().and_then(Share::fraction))).collect()),
+                let ends: Option<Vec<Piece>> = later.as_ref().filter(|_| split_next).and_then(|n| match &n.shape {
+                    Shape::Shares { parts, .. } => Some(parts.iter().map(|p| piece(next_table, p, p.share.as_ref().and_then(Share::fraction))).collect()),
                     _ => None,
                 });
                 let (spans, end, unread) = spans(&pieces, 1.0, ends.as_deref().map(|e| (e, 1.0)));
@@ -1355,7 +1421,7 @@ fn place(
                         let px = a.px(x1) - a.px(x0);
                         let st_ = share.text();
                         if matches!(st_.look, Look::Partial | Look::AtLeast) {
-                            r.marks.push(Mark::Hatch { axis: Some(0), rect });
+                            r.partial_on(&a, rect);
                         }
                         if px >= st.segment_label_min {
                             let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), ink);
@@ -1385,12 +1451,8 @@ fn place(
                 }
                 r.shows(Field::Whole, wf.look);
             }
-            if g.show_readout
-                && let Some(text) = facts.readout.primary
-            {
-                let shaped = cx.shape(text, TypeRole::Label, Some(g.readout_w));
-                r.plain(g.readout_x + g.readout_w - shaped.width, shaped, muted);
-                r.shows_as(Field::Readout, Shown::Exact);
+            if g.show_readout {
+                r.side_readout(&facts.readout, g, TypeRole::Label, muted);
             }
         }
         Shape::Sides { left, right } => {
@@ -1482,19 +1544,14 @@ fn place(
                 }
                 r.hits.push((BarTarget::Row(key.clone()), None, band));
             }
-            if g.show_readout
-                && let Some(text) = facts.readout.primary
-            {
-                let shaped = cx.shape(text, TypeRole::Data, Some(g.readout_w));
-                let x = g.readout_x + g.readout_w - shaped.width;
-                let w = shaped.width;
-                r.text(None, Tween::from(x.round()), shaped, ink, (x, x + w));
-                r.shows_as(Field::Readout, Shown::Exact);
+            if g.show_readout {
+                r.side_readout(&facts.readout, g, TypeRole::Data, ink);
             }
         }
-        Shape::Split { ours, theirs } => {
+        Shape::Split { ours, theirs, opponent } => {
+            let same = later.as_ref().is_some_and(|n| facts.same_opponent(n));
             let next = later.as_ref().and_then(|n| match &n.shape {
-                Shape::Split { ours, theirs } => Some((ours.as_ref(), theirs.as_ref().map(|t| &t.1))),
+                Shape::Split { ours, theirs, .. } => Some((ours.as_ref(), theirs.as_ref().filter(|_| same).map(|t| &t.1))),
                 _ => None,
             });
             if let Some(v) = ours {
@@ -1546,8 +1603,11 @@ fn place(
                 if let Some(a) = cell(t, i, cols.opp_art).art() {
                     let fr = Rect::from_size(g.right - g.media_w, (mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
                     r.marks.push(Mark::Art { rect: fr, art: a.clone() });
+                    if facts.opp_art.is_some() {
+                        r.shows_as(Field::OpponentArt, Shown::Missing);
+                    }
                 }
-                r.hits.push((BarTarget::Opponent(key.clone()), None, Rect::new(g.centre, 0.0, g.right, height)));
+                r.hits.push((BarTarget::Opponent(key.clone(), opponent.cloned()), None, Rect::new(g.centre, 0.0, g.right, height)));
             }
         }
         Shape::Net { value, inflow, outflow, caption } => {
@@ -1594,11 +1654,15 @@ fn place(
                 }
                 r.shows(Field::Value, f.look);
                 if g.show_pair
-                    && let Some(caption) = caption
+                    && let Some(caption) = caption.map(text_of)
                 {
-                    let c = cx.shape(caption, TypeRole::Label, Some(g.readout_w));
-                    r.at(right_edge - c.width, st.net_line_offset, c, muted);
-                    r.shows_as(Field::Caption, Shown::Exact);
+                    let c = cx.shape(&caption.drawn, TypeRole::Label, Some(g.readout_w));
+                    let x = right_edge - c.width;
+                    r.at(x, st.net_line_offset, c, if caption.look.is_missing() { cx.ink(st.missing_ink) } else { muted });
+                    if matches!(caption.look, Look::Partial | Look::AtLeast) {
+                        r.tab_px_at(x - st.partial_tab_gap - tab.partial_tab_w, st.net_line_offset);
+                    }
+                    r.shows(Field::Caption, caption.look);
                 }
             }
             if g.show_pair {
@@ -1635,7 +1699,8 @@ fn place(
     }
     let ids = Ids::of(&key);
     let axes = axes_of(&r.marks, &r.hits);
-    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, spoken, section: false, axes, head, name_missing, art: art_unshown, ids, head_stamp, stamp: Stamp::fresh() }
+    let opp_art = facts.opp_art.clone();
+    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh() }
 }
 
 #[derive(Clone, Debug)]
@@ -1670,9 +1735,11 @@ fn spans(now: &[Piece], len_now: f64, next: Option<(&[Piece], f64)>) -> (Vec<Spa
     let mut out = Vec::with_capacity(order.len());
     for (a, b) in order {
         let w_now = a.and_then(|k| now[k].fraction).unwrap_or(0.0);
-        let w_next = match next {
-            Some((n, _)) => b.and_then(|k| n[k].fraction).unwrap_or(0.0),
-            None => w_now,
+        let known_now = a.is_none_or(|k| now[k].fraction.is_some());
+        let w_next = match (next, b) {
+            (None, _) => w_now,
+            (Some((n, _)), Some(k)) => n[k].fraction.filter(|_| known_now).unwrap_or(w_now),
+            (Some(_), None) => 0.0,
         };
         let (e_now, e_next) = ((at_now + w_now).min(1.0), (at_next + w_next).min(1.0));
         if w_now > 0.0 || w_next > 0.0 {
@@ -1687,7 +1754,7 @@ fn spans(now: &[Piece], len_now: f64, next: Option<(&[Piece], f64)>) -> (Vec<Spa
 
 fn printed(f: &Facts<'_>, readout_shown: bool) -> String {
     match &f.shape {
-        Shape::Race { value, .. } => match f.readout.joined().filter(|_| readout_shown) {
+        Shape::Race { value, .. } => match f.readout.printed().filter(|_| readout_shown) {
             Some(r) => r,
             None => value.text().drawn.clone(),
         },
@@ -1706,7 +1773,7 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> String {
             drawn.join(", ")
         }
         Shape::Sides { left, right } => format!("{} {}, {} {}", left.label, left.text().drawn, right.label, right.text().drawn),
-        Shape::Split { ours, theirs } => {
+        Shape::Split { ours, theirs, .. } => {
             let mut said: Vec<String> = ours.iter().map(|f| f.text().drawn.clone()).collect();
             if let Some((name, f)) = theirs {
                 said.push(format!("{}: {}", name.map(|n| name_of(n).drawn).unwrap_or_default(), f.text().drawn));

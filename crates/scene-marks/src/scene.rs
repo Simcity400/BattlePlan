@@ -384,7 +384,7 @@ impl Scene {
             }
         }
 
-        let same = in_place && !revived && self.same_items(build);
+        let same = in_place && !revived && build.dropped.is_empty() && self.same_items(build);
         if same {
             let ends = build.ends();
             let Build { hits, nodes, items, fresh, .. } = build;

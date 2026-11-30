@@ -13,7 +13,6 @@ pub enum FaultKind {
     ClipLimit,
     OutsideSelection,
     JoinOffSlot,
-    JoinAcrossGroup,
     MovingBaseline,
     ParentCycle,
 }
@@ -29,7 +28,6 @@ impl FaultKind {
             FaultKind::ClipLimit => "clip beyond the widget limit",
             FaultKind::OutsideSelection => "a group body used a handle from outside it",
             FaultKind::JoinOffSlot => "a join member off its join's slot",
-            FaultKind::JoinAcrossGroup => "a joined mark across a group boundary",
             FaultKind::MovingBaseline => "an area tween whose baseline moves",
             FaultKind::ParentCycle => "a parent cycle, cut at the named node, which keeps everything but its parent",
         }
