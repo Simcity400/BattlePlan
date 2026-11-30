@@ -535,3 +535,103 @@ fn a_delta_with_a_reading_a_line_cannot_take_is_refused_and_leaves_the_series_un
     c.change(&SeriesDelta { removed: vec![key(0)], ..step(vec![(key(1), to(&[11])), (key(0), to(&[2, 12]))]) }).unwrap();
     assert_eq!((c.hour(), c.value_at(&key(0), ORIGIN + 2).map(|(h, _)| h)), (ORIGIN + 12, Some(ORIGIN + 2)), "a removed line may come back with any history");
 }
+
+fn windowed_from(full: &History, covered: u64, shift: u32, first: u64, edge: u64) -> History {
+    let count = usize::try_from(edge.saturating_sub(first << shift) >> shift).unwrap_or(0);
+    let mut sums = Vec::new();
+    full.buckets(shift, first, count, &mut sums);
+    let enter = edge.checked_sub(1).and_then(|e| full.at(e)).filter(|_| edge > 0);
+    let mut h = History::windowed(shift, first, sums, enter, edge);
+    for p in full.points().into_iter().filter(|p| u64::from(p.at) >= edge) {
+        h.push(p).unwrap();
+    }
+    h.fill(covered);
+    h
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn a_window_held_at_its_shift_answers_as_the_readings_do(s in spec(9_000), shift in 1u32..10, first_pick in any::<u32>(), edge_pick in any::<u32>()) {
+        let series = built(&s);
+        let covered = series.covered();
+        for line in series.lines() {
+            let full = &line.history;
+            let buckets = covered >> shift;
+            let first = u64::from(first_pick) % (buckets + 1);
+            let edge_bucket = first + u64::from(edge_pick) % (buckets + 1 - first);
+            let edge = edge_bucket << shift;
+            let held = windowed_from(full, covered, shift, first, edge);
+            for s2 in shift..shift + 4 {
+                let from = (first << shift) >> s2;
+                for b in from..=(covered.saturating_sub(1) >> s2) {
+                    if (b << s2) < (first << shift) {
+                        continue;
+                    }
+                    prop_assert_eq!(held.bucket(s2, b), full.bucket(s2, b), "bucket {} at shift {} (window from {} at shift {}, edge {})", b, s2, first, shift, edge);
+                }
+            }
+            let lo = first << shift;
+            prop_assert_eq!(held.range(lo, covered, shift), full.range(lo, covered, shift), "the window's range");
+            prop_assert_eq!(held.last(), full.last(), "the open edge's last reading");
+            for hour in [edge, covered.saturating_sub(1)] {
+                if hour >= edge && hour < covered {
+                    prop_assert_eq!(held.at(hour), full.at(hour), "the reading at an edge hour");
+                }
+            }
+        }
+    }
+}
+
+fn windowed_series(full: &Series, shift: u32, edge: u64) -> Series {
+    let mut out = Series::new(full.origin(), full.hour()).unwrap();
+    out.reasons = full.reasons().to_vec();
+    for line in full.lines() {
+        let count = usize::try_from(edge >> shift).unwrap_or(0);
+        let mut sums = Vec::new();
+        line.history.buckets(shift, 0, count, &mut sums);
+        let enter = edge.checked_sub(1).and_then(|e| line.history.at(e)).map(|p| (full.hour_of(u64::from(p.at)), full.value(&p.reading)));
+        let i = out.add_window(line.key.clone(), shift, full.origin(), sums, enter.as_ref().map(|(h, v)| (*h, v))).unwrap();
+        for p in line.history.points().into_iter().filter(|p| u64::from(p.at) >= edge) {
+            let v = full.value(&p.reading);
+            out.record(i, full.hour_of(u64::from(p.at)), &v).unwrap();
+        }
+    }
+    out.finish();
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    #[test]
+    fn a_windowed_series_round_trips_and_steps_by_what_its_edge_appended(s in spec(6_000), shift in 1u32..9, step in 1u32..300) {
+        let full = built(&s);
+        let edge = ((full.covered() >> shift) << shift).saturating_sub(1 << shift);
+        let a = windowed_series(&full, shift, edge);
+        prop_assert_eq!(a.shift(), shift);
+        prop_assert_eq!(&Series::from_bytes(&a.to_bytes()).unwrap(), &a, "the series codec keeps the window");
+        let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
+        let mut w = Writer::default();
+        a.encode_keyframe(&mut w, &mut |b| {
+            store.insert(b.id(), Arc::clone(b));
+        });
+        let back = Series::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).unwrap();
+        prop_assert_eq!(&back, &a, "the keyframe codec keeps the window");
+        let mut next = a.clone();
+        let hour = a.hour() + i32::try_from(step).unwrap();
+        let delta = {
+            let mut st = next.step(hour).unwrap();
+            st.reading(&a.lines()[0].key, hour, &Value::known(Fixed::integer(7))).unwrap();
+            st.finish()
+        };
+        prop_assert!(delta.reset.is_none(), "a step past the edge appends; it does not send the window again");
+        next.change(&delta).unwrap();
+        let diffed = a.diff(&next);
+        prop_assert!(diffed.reset.is_none() && !diffed.appended.is_empty(), "the diff of a step is what the edge appended");
+        let mut replayed = a.clone();
+        replayed.change(&diffed).unwrap();
+        prop_assert_eq!(&replayed, &next);
+        let moved = windowed_series(&full, shift + 1, ((full.covered() >> (shift + 1)) << (shift + 1)).saturating_sub(2 << shift));
+        prop_assert!(a.diff(&moved).reset.is_some(), "a new window is sent whole");
+    }
+}
