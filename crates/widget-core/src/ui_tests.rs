@@ -2,12 +2,14 @@ use scene_marks::{Fades, Point, Rect, Role, Scene, Tween};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 
 use crate::body::{Action, Body, Failure, Refusal, Retry, Span, Subject};
-use crate::family::{Button, Input, Mods, Nav, Skeleton};
+use crate::family::{Button, Family, Input, Intent, Mods, Nav, Skeleton};
 use crate::frame::{self, CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
 use crate::list::{ListEvent, ListRules, ListState, Rows};
 use crate::out::{Axis, AxisKey, Moving, Out, Target};
+use crate::panel::Panel;
 use crate::pose::{Clock, Pose};
 use crate::testing::MonoMeasure;
+use crate::tooltip::Tooltip;
 use crate::{Art, Ctx, states};
 
 struct Kit {
@@ -224,6 +226,130 @@ fn the_list_reducer_moves_focus_scrolls_it_into_view_and_activates_on_click() {
     assert!(e.is_empty(), "a drag is not a click");
     let (s, _) = s.reduce(&Input::Wheel { at, delta: Point::new(0.0, 1000.0) }, &Five, &rules);
     assert_eq!(s.scroll, 60.0, "the wheel stops at the end");
+}
+
+struct NoRows;
+
+impl Rows<u8> for NoRows {
+    fn len(&self) -> usize {
+        0
+    }
+    fn target(&self, _: usize) -> u8 {
+        unreachable!("an empty list has no rows")
+    }
+    fn position(&self, _: &u8) -> Option<usize> {
+        None
+    }
+    fn span(&self, _: usize) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+    fn name(&self, _: usize) -> &str {
+        ""
+    }
+    fn viewport(&self) -> f32 {
+        40.0
+    }
+    fn extent(&self) -> f32 {
+        0.0
+    }
+}
+
+#[test]
+fn a_row_that_left_the_model_is_no_longer_focused_hovered_or_pinned() {
+    let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
+    let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
+    let at = Point::new(10.0, 90.0);
+    let (focused, _) = ListState::<u8>::default().reduce(&key(Nav::End), &Five, &rules);
+    let (pinned, _) = focused.reduce(&key(Nav::Pin), &Five, &rules);
+    let (hovered, _) = pinned.reduce(&Input::Move { at, over: Some(4) }, &Five, &rules);
+    let (_, e) = focused.reduce(&key(Nav::Menu), &NoRows, &rules);
+    assert_eq!(e, vec![ListEvent::Menu { target: None, at: None }], "no menu for a removed row");
+    let (_, e) = focused.reduce(&key(Nav::Activate), &NoRows, &rules);
+    assert!(e.is_empty(), "no activation of a removed row");
+    let (s, _) = focused.reduce(&key(Nav::Pin), &NoRows, &rules);
+    assert_eq!(s.pinned, None, "a removed row cannot be pinned");
+    let (s, _) = hovered.reduce(&Input::Wheel { at, delta: Point::new(0.0, 0.0) }, &NoRows, &rules);
+    assert_eq!((s.hover, s.focus, s.pinned, s.pointed(&NoRows)), (None, None, None, None));
+    assert_eq!((hovered.pointed(&NoRows), hovered.pointed(&Five)), (None, Some(4)), "a tooltip resolves only a row the list still holds");
+}
+
+struct Dot;
+
+impl Family for Dot {
+    type Model = ();
+    type State = ();
+    type Layout = ();
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &(), _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &(), _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+        None
+    }
+}
+
+fn point_on(panel: &Panel<Dot>, want: &Target<u8>) -> Point {
+    (0..50)
+        .flat_map(|y| (0..75).map(move |x| Point::new(x as f32 * 8.0 + 4.0, y as f32 * 8.0 + 4.0)))
+        .find(|&p| panel.over(p).as_ref() == Some(want))
+        .unwrap_or_else(|| panic!("{want:?} is not drawn"))
+}
+
+#[test]
+fn frame_controls_and_state_actions_answer_only_a_primary_click() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
+    panel.rebuild(&cx, Fades::NONE);
+    let retry = point_on(&panel, &Target::Action(Action::Retry(Retry::Stream)));
+    let menu = point_on(&panel, &Target::Frame(FrameControl::Menu));
+    let click = |panel: &mut Panel<Dot>, at: Point, press: Button, release: Button| {
+        panel.press(&cx, at, press);
+        panel.release(&cx, at, release)
+    };
+    for at in [retry, menu] {
+        assert!(click(&mut panel, at, Button::Secondary, Button::Secondary).is_empty(), "a right-click at {at:?} does nothing");
+        assert!(click(&mut panel, at, Button::Primary, Button::Secondary).is_empty());
+        assert!(click(&mut panel, at, Button::Secondary, Button::Primary).is_empty());
+        panel.press(&cx, at, Button::Primary);
+        panel.pointer_leave(&cx);
+        assert!(panel.release(&cx, at, Button::Primary).is_empty(), "leaving cancels the press");
+        panel.press(&cx, at, Button::Primary);
+        panel.focus(&cx, false);
+        assert!(panel.release(&cx, at, Button::Primary).is_empty(), "losing focus cancels the press");
+    }
+    assert_eq!(click(&mut panel, retry, Button::Primary, Button::Primary), vec![Intent::State(Action::Retry(Retry::Stream))]);
+    assert_eq!(click(&mut panel, menu, Button::Primary, Button::Primary), vec![Intent::Control(FrameControl::Menu)]);
+}
+
+#[test]
+fn a_picture_body_before_its_model_arrives_shows_loading() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let mut loading: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    loading.rebuild(&cx, Fades::NONE);
+    for body in [Body::Picture, Body::Waiting, Body::Held { since: 5 }] {
+        let mut early: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+        early.set_body(body.clone());
+        early.rebuild(&cx, Fades::NONE);
+        assert_eq!(early.scene().draw_list(), loading.scene().draw_list(), "{body:?} without a model");
+        early.set_model((), None);
+        early.rebuild(&cx, Fades::NONE);
+        assert_ne!(early.scene().draw_list(), loading.scene().draw_list(), "{body:?} with its model");
+    }
 }
 
 #[test]

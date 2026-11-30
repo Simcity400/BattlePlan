@@ -1,4 +1,4 @@
-use crate::model::Model;
+use crate::model::{DeltaError, Model};
 use crate::model::cell::RowKey;
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
 use crate::value::Value;
@@ -49,7 +49,7 @@ impl Model for Series {
         d
     }
 
-    fn apply(&mut self, d: &SeriesDelta) {
+    fn apply(&mut self, d: &SeriesDelta) -> Result<(), DeltaError> {
         for l in &d.replaced {
             match self.lines.iter_mut().find(|x| x.key == l.key) {
                 Some(x) => *x = l.clone(),
@@ -69,6 +69,7 @@ impl Model for Series {
                 }
             }
         }
+        Ok(())
     }
 }
 

@@ -19,11 +19,12 @@ fn unknown_hour(hour: i32) -> String {
     format!("Hour {}", grouped(hour))
 }
 
+fn named_month(month: u8) -> Option<&'static str> {
+    MONTH_NAMES.get(usize::from(month.checked_sub(1)?)).copied()
+}
+
 pub fn month_name(month: u8) -> &'static str {
-    MONTH_NAMES
-        .get(usize::from(month.saturating_sub(1)))
-        .copied()
-        .unwrap_or_default()
+    named_month(month).unwrap_or_default()
 }
 
 pub fn short_month(month: u8) -> &'static str {
@@ -148,11 +149,12 @@ pub fn year_tick(year: i32) -> String {
     year.to_string()
 }
 
-pub fn month_tick(month: u8, year: Option<i32>) -> String {
-    match year {
+pub fn month_tick(month: u8, year: Option<i32>) -> Option<String> {
+    named_month(month)?;
+    Some(match year {
         Some(year) => format!("{} {year}", short_month(month)),
         None => short_month(month).to_owned(),
-    }
+    })
 }
 
 pub fn day_tick(date: GameDate, with_year: bool) -> String {
