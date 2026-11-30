@@ -248,7 +248,7 @@ fn evaluate(document: &Document, today: &DecodedFrame, frame: &DecodedFrame, row
 fn timed(read: impl FnOnce() -> String) -> ((String, Vec<TableId>), u64, u64) {
     let (started, cycles) = (std::time::Instant::now(), replay_frame::cpu::thread_cycles());
     let read = discovering(read);
-    (read, started.elapsed().as_nanos() as u64, replay_frame::cpu::thread_cycles().saturating_sub(cycles))
+    (read, started.elapsed().as_nanos() as u64, replay_frame::cpu::cycles_since(cycles))
 }
 
 fn cycle_rate() -> f64 {
@@ -256,5 +256,5 @@ fn cycle_rate() -> f64 {
     while started.elapsed() < std::time::Duration::from_millis(50) {
         std::hint::spin_loop();
     }
-    replay_frame::cpu::thread_cycles().saturating_sub(cycles) as f64 / started.elapsed().as_secs_f64()
+    replay_frame::cpu::cycles_since(cycles) as f64 / started.elapsed().as_secs_f64()
 }

@@ -228,6 +228,11 @@ try {
     foreach ($other in @('1.9.0.5403 (0d3ee6b55-dirty)', '1.9.7.1 (0d3ee6b55-other)', '1.9.0.5402 (0d3ee6b55)')) {
         if (Test-PinnedShaderCompiler $other $dxcPin) { throw "Another DXC build was taken for the pinned one: $other" }
     }
+    foreach ($pin in @('1.9 0d3', '1.9 0d3ee6b', '1.9 0d3ee6b55', '1 0d3ee6b5', '1.90 0d3ee6b5', '1.9.0 0d3ee6b5')) {
+        $threw = $false
+        try { $null = Test-PinnedShaderCompiler '1.9.0.5402 (0d3ee6b55-dirty)' $pin } catch { $threw = $true }
+        if (-not $threw) { throw "The driver's pinned build was taken as DXC_VERSION $pin." }
+    }
     $script:Passed++; Write-Host 'PASS only the complete pinned shader compiler version is taken'
     . (Join-Path (Split-Path -Parent $Driver) 'game-clock.ps1')
     $withheld = '{"paused":"command_inputs::IDLER_RVA withheld: unresolved"}' | ConvertFrom-Json

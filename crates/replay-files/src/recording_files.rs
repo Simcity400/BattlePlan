@@ -272,7 +272,7 @@ pub fn unique_path(folder: &Path, stem: &str, own: Option<&Path>) -> io::Result<
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(path),
             Err(error) => return Err(at(&path, error)),
-            Ok(_) if own.is_some() && own == Some(fs::canonicalize(&path)?) => return Ok(path),
+            Ok(entry) if !entry.file_type().is_symlink() && own.is_some() && own == Some(fs::canonicalize(&path)?) => return Ok(path),
             Ok(_) => {}
         }
     }
@@ -476,6 +476,19 @@ mod tests {
         let emoji = if cfg!(windows) { 2 } else { 4 };
         assert_eq!(truncate("a😀b", emoji), "a");
         assert_eq!(truncate("a😀b", emoji + 1), "a😀");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_at_the_wanted_name_is_a_taken_name_even_when_it_leads_to_the_recording() {
+        let folder = scratch("linked-name");
+        let from = folder.join(format!("A.{EXTENSION}"));
+        fs::write(&from, b"recording").unwrap();
+        std::os::unix::fs::symlink(&from, folder.join(format!("B.{EXTENSION}"))).unwrap();
+        let renamed = rename(&from, "B").unwrap();
+        assert_eq!(renamed, folder.join(format!("B (2).{EXTENSION}")));
+        assert_eq!(fs::read(&renamed).unwrap(), b"recording");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

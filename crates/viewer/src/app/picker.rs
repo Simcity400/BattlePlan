@@ -972,9 +972,9 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("hoi4-campaign-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        platform::redirect_process(&root, &root).unwrap();
-        let mut host = Store::open();
-        let service = dashboard::Service::new(Arc::new(|_| true)).unwrap();
+        let folders = platform::Folders::under(&root, &root);
+        let mut host = Store::open_in(&folders);
+        let service = dashboard::Service::with_parts(Arc::new(|_| true), None, Store::open_in(&folders)).unwrap();
         let replay = crate::playback::tests::fixture();
         let campaign = dashboard_core::map_settings::campaign_key(&replay);
         let widget = dashboard_core::map_settings::widget_key(&campaign, "another-map");
@@ -1027,9 +1027,7 @@ mod tests {
         assert_eq!(viewer.frame_day_night(hour, &speeds).strength, 1.0);
         assert!(!viewer.playing);
         service.shutdown();
-        let folder = platform::data_dir().unwrap();
-        assert_eq!(folder.parent(), Some(root.as_path()));
-        assert!(folder.join("map-settings.json").is_file());
+        assert!(folders.data().unwrap().join("map-settings.json").is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
 

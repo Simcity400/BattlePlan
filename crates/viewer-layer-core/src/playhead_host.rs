@@ -563,7 +563,7 @@ impl Default for Doing {
 
 struct Watch<'a> {
     at: Instant,
-    cycles: u64,
+    cycles: Option<u64>,
     doing: &'a Doing,
 }
 
@@ -576,7 +576,7 @@ impl<'a> Watch<'a> {
     fn lap(&mut self, stages: &mut Stages, stage: usize) {
         let (at, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
         stages.ns[stage] = at.saturating_duration_since(self.at).as_nanos() as u64;
-        stages.cycles[stage] = cycles.saturating_sub(self.cycles);
+        stages.cycles[stage] = replay_frame::cpu::cycles_between(self.cycles, cycles);
         (self.at, self.cycles) = (at, cycles);
         self.doing.set(stage as u8 + 2);
     }
@@ -1416,7 +1416,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             let (started, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
             self.consumer.take(head, &mut self.taken);
             frame.take_ns += started.elapsed().as_nanos() as u64;
-            frame.take_cycles += replay_frame::cpu::thread_cycles().saturating_sub(cycles);
+            frame.take_cycles += replay_frame::cpu::cycles_since(cycles);
         }
         let mut steps: VecDeque<Arc<Step>> = VecDeque::new();
         if !swapped {
@@ -1553,7 +1553,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 part.apply_ns += started.elapsed().as_nanos() as u64;
                 if !applied.is_empty() {
                     let now = replay_frame::cpu::thread_cycles();
-                    part.apply_cycles += now.saturating_sub(std::mem::replace(&mut mark, now));
+                    part.apply_cycles += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 }
                 let fed = layer.wants_ahead();
                 if fed && self.applied.is_some() {
@@ -1591,7 +1591,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     dated[at] = applied_now.is_some();
                     part.settle_ns += started.elapsed().as_nanos() as u64;
                     let now = replay_frame::cpu::thread_cycles();
-                    part.settle_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                    part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 } else if !composing && !held {
                     joins[at] = layer.ask(mirrors, &upstream)? || self.upstream[at].iter().any(|&upper| joins[upper]);
                     if !joins[at] {
@@ -1600,7 +1600,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         layer.settle_with(mirrors, &upstream, settling)?;
                         part.settle_ns = started.elapsed().as_nanos() as u64;
                         let now = replay_frame::cpu::thread_cycles();
-                        part.settle_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                        part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                     }
                 }
                 if self.names[at] == "vision" {
@@ -1640,7 +1640,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 layer.join(mirrors, &upstream, settling)?;
                 part.settle_ns = started.elapsed().as_nanos() as u64;
                 let now = replay_frame::cpu::thread_cycles();
-                part.settle_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 counted.push((at, layer.carried().entities));
                 if layer.wants_ahead() && !applied.is_empty() {
                     part.ready_at_hour = Some(layer.published() == crate::layers::Published::Current);
@@ -1675,7 +1675,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     self.layers[at].stage()?;
                     frame.layers[at].stage_ns = started.elapsed().as_nanos() as u64;
                     let now = replay_frame::cpu::thread_cycles();
-                    frame.layers[at].stage_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                    frame.layers[at].stage_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 }
             }
             watch.lap(&mut frame.stages, 6);
@@ -2181,7 +2181,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             each(&mut **layer)?;
             let spent = started.elapsed();
             let now = replay_frame::cpu::thread_cycles();
-            let cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+            let cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
             let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);
             if let Some(part) = self.last.layers.get_mut(at) {
                 part.upload_ns = spent.as_nanos() as u64;
@@ -2292,7 +2292,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
             }
         }
-        frame.mirror_cycles += replay_frame::cpu::thread_cycles().saturating_sub(cycles);
+        frame.mirror_cycles += replay_frame::cpu::cycles_since(cycles);
         frame.steps += 1;
         frame.step_ns += step.built().ns;
         frame.step_most_ns = frame.step_most_ns.max(step.built().ns);

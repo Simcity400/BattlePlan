@@ -69,7 +69,8 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
     let _locks = lock(&output)?;
-    let mut config = dashboard_core::config::Config::load()?;
+    let user = platform::Folders::from_env();
+    let mut config = dashboard_core::config::Config::load_in(&user)?;
     if let Some(path) = &options.game_dir {
         config.game_dir = path.clone();
     }
@@ -84,10 +85,8 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         Some(seed) => Some(copy_tree(Path::new(&seed), &output.join("cache"))?),
         None => None,
     };
-    unsafe {
-        std::env::set_var("LOCALAPPDATA", local);
-        std::env::set_var("APPDATA", roaming);
-    }
+    platform::enter(platform::Folders::under(&roaming, &local))?;
+    shader_pipeline::cache::persist_in(platform::process());
     replay_frame::cpu::enable();
     let before = fs::metadata(&recording)?;
     let mut report = crate::app::playback_cost::viewpoint::measure(config, options, recording.clone(), &run)?;

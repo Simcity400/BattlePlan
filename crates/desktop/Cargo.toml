@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 serde_json.workspace = true
 
 [dependencies]
+platform.workspace = true
 replay-files.workspace = true
 replay-settings.workspace = true
 viewer-runtime.workspace = true

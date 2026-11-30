@@ -915,30 +915,32 @@ fn case_variants_mount_as_the_game_mounts_them() {
 #[test]
 fn one_mod_of_a_display_name_is_shown() {
     let machine = Machine::new("names");
-    for (file, name) in [("a.mod", "Twin"), ("b.mod", "Twin"), ("c.mod", "Played")] {
+    for (file, name) in [("a.mod", "Twin"), ("b.mod", "Twin"), ("c.mod", "Played"), ("d.mod", "Numbered")] {
         let folder = file.trim_end_matches(".mod");
-        machine.local(file, &format!("name=\"{name}\""), folder);
+        let id = if name == "Numbered" { "\nremote_file_id=\"99\"" } else { "" };
+        machine.local(file, &format!("name=\"{name}\"{id}"), folder);
         machine.write(
             &format!("{folder}/map/terrain/atlas0.dds"),
             folder.as_bytes(),
         );
     }
-    let recorded = [RecordedMod {
-        id: "999".into(),
-        name: "Played".into(),
-    }];
+    let recorded = [
+        RecordedMod { id: "999".into(), name: "Played".into() },
+        RecordedMod { id: "0099".into(), name: "Numbered".into() },
+    ];
     let planned = plan(
         &machine.options,
         &[
             pick("mod/b.mod", "Twin"),
             pick("mod/a.mod", "Twin"),
             pick("mod/c.mod", "Played"),
+            pick("mod/d.mod", "Numbered"),
         ],
         &recorded,
         &never(),
     )
     .unwrap();
-    assert_eq!(planned.order, [pick("mod/a.mod", "Twin")]);
+    assert_eq!(planned.order, [pick("mod/a.mod", "Twin"), pick("mod/d.mod", "Numbered")], "{:?}", planned.warnings);
     assert_eq!(planned.warnings.len(), 2, "{:?}", planned.warnings);
     assert!(planned.warnings[0].contains("recording's mod of that name"));
     assert!(planned.warnings[1].contains("(mod/b.mod)"));
@@ -1077,6 +1079,6 @@ archive="C:\Steam\steamapps\workshop\content\394360\123\pack.zip"
     assert!(matches!(&candidate.source, Some(LayerSource::Archive(path)) if *path == packed), "{:?}", candidate.source);
     fs::write(folder.join("descriptor.mod"), "name=\"Packed\"\narchive=\"D:pack.zip\"\n").unwrap();
     let problem = workshop(folder.clone(), "123".into()).item.problem.expect("a drive-relative archive is refused");
-    assert!(problem.contains("D:pack.zip") && (!cfg!(windows) || problem.contains("has no file name")), "{problem}");
+    assert!(problem.contains("D:pack.zip") && problem.contains("has no file name"), "{problem}");
     fs::remove_dir_all(folder).unwrap();
 }
