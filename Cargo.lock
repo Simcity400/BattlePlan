@@ -171,6 +171,7 @@ dependencies = [
  "wgpu",
  "widget-bars",
  "widget-core",
+ "widget-meter",
  "widget-table",
  "widget-time-chart",
  "windows 0.62.2",
@@ -18032,6 +18033,16 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "test-unify",
+]
+
+[[package]]
+name = "widget-meter"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
 ]
 
 [[package]]
