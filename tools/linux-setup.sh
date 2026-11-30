@@ -3,19 +3,24 @@ set -euo pipefail
 
 usage="usage: tools/linux-setup.sh [--packages]
 Prepares a fresh Ubuntu 24.04 to build, link and test the Linux side of BattlePlan.
-With no option: the packages, the pinned toolchain and cargo-nextest. --packages: the packages only."
+--packages: only what the build and its tests need (CI's rust-linux job), lavapipe included.
+With no option: those, the libraries and fonts the windowed apps load, Vulkan tools, the pinned
+toolchain and cargo-nextest."
 
-PACKAGES=(
-  build-essential pkg-config curl ca-certificates git python3
-  libasound2-dev libudev-dev
-  libx11-dev libxcursor-dev libxrandr-dev libxi-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-0
-  libwayland-dev wayland-protocols
-  libvulkan1 vulkan-tools mesa-vulkan-drivers
-  libfontconfig-dev fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+BUILD_AND_TEST=(
+  build-essential pkg-config libasound2-dev
+  libvulkan1 mesa-vulkan-drivers
+)
+DESKTOP=(
+  curl ca-certificates git python3 vulkan-tools
+  libwayland-client0 libwayland-cursor0 libxkbcommon0 libxkbcommon-x11-0
+  libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
+  fonts-dejavu-core fonts-noto-core fonts-noto-cjk
 )
 
 case "${1:-}" in
-  ""|--packages) ;;
+  --packages) PACKAGES=("${BUILD_AND_TEST[@]}") ;;
+  "") PACKAGES=("${BUILD_AND_TEST[@]}" "${DESKTOP[@]}") ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 
