@@ -17,7 +17,7 @@ use dataset::{Instance, Recording, StateCodec};
 use timeline::{Cache, Span};
 
 pub use meter::{Cost, Report};
-pub use open::{Content, Opened, facts_key, open};
+pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
 pub use pictures::{Pictures, verify_pictures};
 pub use plan::{Pass, Plan, Unit, units, units_of};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
@@ -35,6 +35,9 @@ mod resume_tests;
 
 #[cfg(test)]
 mod fold_property;
+
+#[cfg(test)]
+mod facts_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {

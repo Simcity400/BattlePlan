@@ -25,10 +25,34 @@ pub struct Opened {
     pub facts: Facts,
 }
 
-fn load(content: Option<&Content>) -> LoadContext {
+#[derive(Clone, Debug, Default)]
+pub struct Inputs {
+    pub branch: Option<u64>,
+    pub joins: std::collections::BTreeMap<u64, u64>,
+    pub content_cache: PathBuf,
+}
+
+pub fn cli_inputs(args: &[String], recording: &Path, cache: &Path) -> io::Result<Inputs> {
+    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    if value("--game").is_some() || value("--user").is_some() {
+        eprintln!("battleplan-bake: --game and --user are not needed: the bake reads the game's facts from the recording, and flags are drawn later from the installation");
+    }
+    let content_cache = value("--content-cache").map_or_else(|| cache.join("content"), PathBuf::from);
+    platform::refuse_overwriting(recording, &content_cache)?;
+    let branch = value("--branch").map(|id| id.parse::<u64>().map_err(|_| io::Error::other("--branch takes a number"))).transpose()?;
+    let mut joins = std::collections::BTreeMap::new();
+    for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--join") {
+        let pair = args.get(i + 1).and_then(|pair| pair.split_once(':')).ok_or_else(|| io::Error::other("--join takes SEGMENT:PARENT"))?;
+        let (Ok(segment), Ok(parent)) = (pair.0.parse::<u64>(), pair.1.parse::<u64>()) else { return Err(io::Error::other("--join takes two history ids, SEGMENT:PARENT")) };
+        joins.insert(segment, parent);
+    }
+    Ok(Inputs { branch, joins, content_cache })
+}
+
+fn recorded(cache: &Path) -> LoadContext {
     LoadContext {
-        content: content.map(|c| ContentOptions {
-            options: content_reader_layers::ResolveOptions { game_dir: c.game.clone(), user_dir: c.user.clone(), cache_dir: c.cache.clone() },
+        content: Some(ContentOptions {
+            options: content_reader_layers::ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: cache.to_path_buf() },
             allow_unverified: false,
             presentation: Default::default(),
         }),
@@ -37,7 +61,7 @@ fn load(content: Option<&Content>) -> LoadContext {
 
 pub(crate) fn content_key(load: &LoadContext, resolve: impl FnOnce(&content_reader_layers::ResolveOptions) -> io::Result<([u8; 32], String)>) -> io::Result<Option<([u8; 32], String)>> {
     let Some(options) = load.content.as_ref() else { return Ok(None) };
-    resolve(&options.options).map(Some).map_err(|why| io::Error::other(format!("the configured game content ({}) cannot be resolved, so the bake cannot be keyed for it: {why}", options.options.game_dir.display())))
+    resolve(&options.options).map(Some).map_err(|why| io::Error::other(format!("the recording's game facts cannot be read, so the bake cannot be keyed for them: {why}")))
 }
 
 pub fn facts_key(facts: &Facts, language: &str) -> [u8; 32] {
@@ -56,11 +80,27 @@ fn resolved_key(source: &Source, options: &content_reader_layers::ResolveOptions
     Ok((facts_key(facts, &language), language))
 }
 
+pub fn open_with(path: &Path, inputs: &Inputs) -> io::Result<Opened> {
+    let key = SourceKey { source_id: "battleplan-bake".into(), revision: dashboard_core::protocol::replay_revision(path)? };
+    let source = Arc::new(Source::open_choosing(key, path.into(), &inputs.joins, &AtomicBool::new(false))?);
+    opened(path, source, recorded(&inputs.content_cache), inputs.branch)
+}
+
 pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::Result<Opened> {
+    if let Some(content) = content {
+        return open_with(path, &Inputs { branch, joins: Default::default(), content_cache: content.cache.clone() });
+    }
     let key = SourceKey { source_id: "battleplan-bake".into(), revision: dashboard_core::protocol::replay_revision(path)? };
     let source = Arc::new(Source::open(key, path.into(), &AtomicBool::new(false))?);
-    engine_executable::executable_tables::enter(source.tables());
-    let load = load(content);
+    opened(path, source, LoadContext { content: None }, branch)
+}
+
+fn opened(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>) -> io::Result<Opened> {
+    let held = Arc::clone(&source);
+    held.in_scope(|| read(path, source, load, branch))
+}
+
+fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>) -> io::Result<Opened> {
     let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
     let chosen = chosen(&metadata.branches, branch).ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
     let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;
