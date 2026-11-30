@@ -407,7 +407,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             source: GlassSource::Backdrop,
         },
     );
-    let root = out.b.node(Node::new(Key::of(("frame", "region")), Role::Region, panel).name(content.title.clone()));
+    let root = Key::of(("frame", "region"));
+    out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
     let header = (0.0, f.header_height);
     if let Some(g) = l.grip {

@@ -18,7 +18,7 @@ impl Key {
 }
 
 #[derive(Default)]
-pub(crate) struct StableHasher {
+pub struct StableHasher {
     state: u64,
 }
 
@@ -55,6 +55,4 @@ impl Hasher for StableHasher {
     }
 }
 
-pub(crate) type KeyMap<V> = std::collections::HashMap<Key, V, BuildHasherDefault<StableHasher>>;
-
-pub(crate) type KeySet = std::collections::HashSet<Key, BuildHasherDefault<StableHasher>>;
+pub type KeyMap<V> = std::collections::HashMap<Key, V, BuildHasherDefault<StableHasher>>;

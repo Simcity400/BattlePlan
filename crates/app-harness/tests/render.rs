@@ -224,13 +224,14 @@ fn glyph_references_stay_exact_when_a_patch_writes_one_order_position_twice() {
     let mut scene = Scene::new();
     scene.reconcile(word(&text, "ABC"), Fades::NONE);
     let mut first = scene.patch();
-    assert_eq!(first.records.len(), 3);
+    assert_eq!(first.records.len(), 4, "the blank record and three glyphs");
+    assert_ne!(first.records[0].kind, scene_marks::record::kind::GLYPH, "record 0 is the blank");
     first.order_len = Some(2);
     first.order_runs = vec![Run { first: 0, count: 2 }];
-    first.order = vec![0, 0];
+    first.order = vec![1, 1];
     off.renderer.apply(id, &first, &text);
     assert_eq!(off.renderer.atlas_stats().referenced, 1);
-    let twice = Patch { order_runs: vec![Run { first: 0, count: 1 }, Run { first: 0, count: 1 }], order: vec![1, 2], ..Patch::default() };
+    let twice = Patch { order_runs: vec![Run { first: 0, count: 1 }, Run { first: 0, count: 1 }], order: vec![2, 3], ..Patch::default() };
     off.renderer.apply(id, &twice, &text);
     assert_eq!(off.renderer.atlas_stats().referenced, 2);
     off.renderer.apply(id, &Patch { order_len: Some(0), ..Patch::default() }, &text);
@@ -243,9 +244,9 @@ fn glyph_references_stay_exact_when_a_patch_writes_one_order_position_twice() {
     let mut unwritten = scene.patch();
     unwritten.order_len = Some(2);
     unwritten.order_runs = vec![Run { first: 1, count: 1 }];
-    unwritten.order = vec![2];
+    unwritten.order = vec![3];
     grown.renderer.apply(id, &unwritten, &text);
-    assert_eq!(grown.renderer.atlas_stats().referenced, 2, "a grown order position nobody wrote draws record 0");
+    assert_eq!(grown.renderer.atlas_stats().referenced, 1, "a grown order position nobody wrote draws record 0, the blank, which holds no glyph");
 }
 
 fn paint(c: u32) -> Build {

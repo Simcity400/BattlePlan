@@ -352,10 +352,6 @@ fn the_delta_from_one_hour_to_the_next_rebuilds_the_next_model_and_stays_small()
     assert_eq!(a.diff(&b).series.appended.len(), 20);
 }
 
-fn presented(scene: &mut Scene, p: &mut scene_marks::Presented) {
-    p.apply(&scene.patch());
-}
-
 fn run(kit: &Kit, models: &[TimeChartModel], w: f32, h: f32, mut each: impl FnMut(usize, &scene_marks::Patch, &ChartLayout)) -> Scene {
     let cx = kit.cx();
     let mut scene = Scene::new();
@@ -364,7 +360,7 @@ fn run(kit: &Kit, models: &[TimeChartModel], w: f32, h: f32, mut each: impl FnMu
     let body = Rect::new(0.0, 0.0, w, h);
     for (i, m) in models.iter().enumerate() {
         let layout = TimeChart::layout(m, models.get(i + 1), &state, body, &cx);
-        let mut out = Out::new().holding(scene.held());
+        let mut out = Out::new();
         TimeChart::marks(m, &layout, &state, &cx, &mut out);
         let (build, picture) = out.finish();
         scene.reconcile(build, Fades::NONE);
@@ -530,34 +526,5 @@ proptest! {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_kept_history_presents_what_a_fresh_build_would((m, _) in arb_chart(), w in 200.0f32..1200.0, more in 1i32..300) {
-        let kit = Kit::new();
-        let mut later = m.clone();
-        let st = m.step(m.hour() + more).unwrap();
-        later.apply(&st.finish().unwrap()).unwrap();
-        let mut kept = scene_marks::Presented::default();
-        let mut scene = run(&kit, &[m.clone(), later.clone()], w, 300.0, |_, _, _| {});
-        presented(&mut scene, &mut kept);
-        let cx = kit.cx();
-        let state = ChartState::default();
-        let body = Rect::new(0.0, 0.0, w, 300.0);
-        let l = TimeChart::layout(&later, None, &state, body, &cx);
-        let mut out = Out::new();
-        TimeChart::marks(&later, &l, &state, &cx, &mut out);
-        let (build, picture) = out.finish();
-        let mut fresh = Scene::new();
-        fresh.reconcile(build, Fades::NONE);
-        Pose::new().apply(&picture, &Clock::still(0.0), &kit.tokens, &mut fresh);
-        let mut pf = scene_marks::Presented::default();
-        presented(&mut fresh, &mut pf);
-        let key = |v: Vec<(scene_marks::record::Record, scene_marks::record::SlotRecord)>| {
-            let mut v: Vec<_> = v.into_iter().map(|(r, _)| (r.kind, r.a.map(f32::to_bits), r.color)).collect();
-            v.sort_unstable();
-            v
-        };
-        prop_assert_eq!(key(scene.draw_list()), key(fresh.draw_list()));
     }
 }

@@ -296,7 +296,6 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
 }
 
 fn legend_hits(entries: &[LegendEntry], keys: &[RowKey], rect: Rect, cx: &Ctx<'_>) -> Vec<(RowKey, Rect)> {
-    let b = &cx.styles.bars;
     let rows = legend_rows(entries, rect.width(), None, cx);
     let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
     let label = cx.ty(TypeRole::Label);
@@ -305,9 +304,9 @@ fn legend_hits(entries: &[LegendEntry], keys: &[RowKey], rect: Rect, cx: &Ctx<'_
         let top = rect.y0 + row_h * r as f32;
         let mut x = rect.x0;
         for i in range.clone() {
-            let w = b.legend_swatch + b.legend_swatch_gap + cx.text.width(&entries[i].label, &label);
+            let w = cx.styles.legend.swatch + cx.styles.legend.swatch_gap + cx.text.width(&entries[i].label, &label);
             out.push((keys[i].clone(), Rect::new(x, top, x + w, top + row_h)));
-            x += w + b.legend_entry_gap;
+            x += w + cx.styles.legend.entry_gap;
         }
     }
     out
