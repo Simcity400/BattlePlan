@@ -11,6 +11,8 @@ use widget_core::{Art, Button, Clock, Ctx, Family, Fixed, Format, Input, Intent,
 
 use crate::*;
 
+mod facts;
+
 struct Kit {
     tokens: Tokens,
     styles: FamilyStyles,
@@ -119,8 +121,11 @@ fn sorting_puts_missing_last_breaks_ties_by_name_and_shares_ranks() {
     let state = TableState::default();
     assert_eq!(sorted_names(&m, &state), ["USA", "FRA", "GER", "LUX", "TIB"]);
     let d = draw(&kit, &m, None, &state, body(700.0, 400.0));
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "Tibet's unread factories withhold every rank");
+    let read = scoreboard(10, &[("GER", "German Reich", known(293), known(120)), ("USA", "United States", Value::partial(Fixed::integer(300), reason("1 state unread"), Bound::Partial), known(80)), ("LUX", "Luxembourg", Value::Zero, known(1)), ("TIB", "Tibet", Value::NotApplicable(reason("No industry")), known(4)), ("FRA", "France", known(293), Value::NotApplicable(reason("No army")))]);
+    let d = draw(&kit, &read, None, &state, body(700.0, 400.0));
     let ranks: Vec<(String, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str().to_owned(), p.rank)).collect();
-    assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)]);
+    assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)], "with every contender read, ties share a rank");
     let up = TableState { sort: Some(("factories".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["LUX", "FRA", "GER", "USA", "TIB"], "ascending keeps missing last too");
 }
@@ -405,8 +410,10 @@ fn the_mirror_is_a_real_table_with_headers_rows_and_cells_that_speak_their_hour(
     assert_eq!(heads, ["Country", "Factories", "Divisions"]);
     let sorted = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name == "Factories").unwrap();
     assert_eq!(sorted.value.as_ref().unwrap().spoken, "sorted descending");
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert!(table.value.as_ref().is_some_and(|v| v.spoken.contains("ranking is incomplete")), "Tibet's unread factories withhold the ranks, and the table says why");
     let ger = nodes.iter().find(|n| n.role == Role::Row && n.name == "German Reich").unwrap();
-    assert_eq!(ger.value.as_ref().unwrap().spoken, "rank 2");
+    assert_eq!(ger.value.as_ref().unwrap().spoken, "");
     let cells: Vec<_> = nodes.iter().filter(|n| n.role == Role::Cell && n.bounds.y0 >= ger.bounds.y0 - 1e-3 && n.bounds.y1 <= ger.bounds.y1 + 1e-3).collect();
     assert_eq!(cells.len(), 3);
     assert!(cells.iter().all(|c| c.hour == Some(10)));
@@ -772,11 +779,12 @@ proptest! {
             prop_assert_eq!(rows.len(), 1, "row {:?}", p.key);
             let row = m.rows.position(&p.key).unwrap();
             for c in [2usize, 3] {
-                let v = m.rows.cell(row, c).value().unwrap();
-                let f = formatted(v, &m.columns()[c].format);
+                let f = compose(&m, row, c, None);
                 let cell = p.cells().find(|x| x.column == c).unwrap();
-                prop_assert_eq!(&cell.printed, &f.drawn);
-                prop_assert_eq!(&cell.spoken, &f.spoken);
+                let value = f.item(Field::Value).unwrap().text();
+                let drawn = if value.look == widget_core::Look::AtLeast { format!("\u{2265} {}", value.exact) } else { value.drawn.clone() };
+                prop_assert_eq!(&cell.printed, &drawn);
+                prop_assert_eq!(&cell.spoken, &f.speech());
             }
         }
     }
@@ -899,8 +907,18 @@ fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_re
     let m = t.build().unwrap();
     assert_eq!(sorted_names(&m, &TableState::default()), ["once", "busy", "idle", "open", "part"]);
     let d = draw(&Kit::new(), &m, None, &TableState::default(), body(700.0, 400.0));
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "a rate with unrecorded or partial results is an unread contender, so no row is ranked");
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Commander").id();
+    let rate = t.win_rate("rate", "Win rate").id();
+    t.sort(rate, Direction::Descending).ranked();
+    t.row("busy").who(name, Who::named("Busy")).win_rate(rate, known(9), known(9));
+    t.row("once").who(name, Who::named("Once")).win_rate(rate, known(1), Value::Zero);
+    t.row("idle").who(name, Who::named("Idle")).win_rate(rate, Value::Zero, Value::Zero);
+    let read = t.build().unwrap();
+    let d = draw(&Kit::new(), &read, None, &TableState::default(), body(700.0, 400.0));
     let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
-    assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0), ("open", 0), ("part", 0)], "a rate with unrecorded or partial results earns no rank");
+    assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0)], "a rate with no decided battles does not apply and earns no rank");
     let up = TableState { sort: Some(("rate".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["busy", "once", "idle", "open", "part"], "missing rates stay last ascending too");
 }

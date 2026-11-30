@@ -30,6 +30,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
         }
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
+        Mark::Shown { .. } => {}
     }
 }
 
@@ -65,6 +66,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Art { .. } => "art",
         Mark::Line { .. } => "line",
         Mark::Text { .. } => "text",
+        Mark::Shown { .. } => "shown",
     }
 }
 
@@ -73,7 +75,11 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     let rows_bottom = l.rows_top + l.viewport;
     let table_rect = Rect::new(l.body.x0, l.head.map_or(l.rows_top, |h| h.y0), l.body.x1, rows_bottom);
     let title = spec.title.as_deref().unwrap_or("Table");
-    out.node(Node::new(table_key(), Role::Table, table_rect).name(title).hour(l.hour));
+    let mut table = Node::new(table_key(), Role::Table, table_rect).name(title).hour(l.hour);
+    if let Some(why) = l.order.unranked.as_deref().filter(|_| l.fit.rank_w > 0.0) {
+        table = table.value(String::new(), why);
+    }
+    out.node(table);
     let head_clips: Vec<(Rect, Rect)> = match l.head {
         Some(h) => l.panes.iter().map(|p| (Rect::new(p.x, h.y0, p.x + p.width, h.y1), Rect::new(p.x + l.fit.pinned_w, h.y0, p.x + p.width, h.y1))).collect(),
         None => Vec::new(),
@@ -174,16 +180,38 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(ColourRole::TextTertiary));
             }
             out.hit(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
+            let look = model.look(head.column);
             let label = model.columns()[head.column].label.to_string();
+            let label = match &look.unit {
+                Some(u) => format!("{label} {u}"),
+                None => label,
+            };
             let sort = match head.sorted {
                 Some(widget_core::value::Direction::Ascending) => "sorted ascending",
                 Some(widget_core::value::Direction::Descending) => "sorted descending",
                 None if head.sortable => "sortable",
                 None => "",
             };
-            let mut node = Node::new(key, Role::ColumnHeader, head.rect).name(label);
+            let mut said: Vec<String> = Vec::new();
+            if let Some(r) = &look.missing {
+                said.push(format!("not recorded: {r}"));
+            } else if let Some(r) = &look.partial {
+                said.push(format!("partial: {r}"));
+            }
+            if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
+                for part in parts.iter() {
+                    match &part.missing {
+                        Some(r) => said.push(format!("{} not recorded: {r}", part.label)),
+                        None => said.push(part.label.to_string()),
+                    }
+                }
+            }
             if !sort.is_empty() {
-                node = node.value(String::new(), sort);
+                said.push(sort.to_owned());
+            }
+            let mut node = Node::new(key, Role::ColumnHeader, head.rect).name(label);
+            if !said.is_empty() {
+                node = node.value(String::new(), said.join("; "));
             }
             out.b.node_in(node, table_key());
         }
@@ -192,7 +220,9 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
     }
 
     if let Some((r, t)) = &l.end_note {
-        out.b.text(Key::of(("table", "end-note")), Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(ColourRole::TextSecondary));
+        let key = Key::of(("table", "end-note"));
+        out.b.text(key, Point::new(r.x0, baseline(r.y0, r.height(), t)), t, cx.ink(ColourRole::TextSecondary));
+        out.b.node_in(Node::new(key, Role::Label, *r).name(spec.end_note.as_deref().unwrap_or_default()), table_key());
     }
 }
 
@@ -203,13 +233,13 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
         for pinned in [true, false] {
             out.b.set_clip(if pinned { clip } else { scrolled });
             let own = if pinned { &p.marks } else { &p.scrolled };
-            for (tag, m) in own.iter().filter(|(_, m)| m.is_text() == text) {
+            for (tag, m) in own.iter().filter(|(_, m)| !m.is_shown() && m.is_text() == text) {
                 let k = keys.next(*tag, kind_of(m));
                 emit(out, k, m, cx);
             }
             for c in p.outs.iter().filter(|c| c.pinned == pinned) {
                 let tag = u16::try_from(c.column).unwrap_or(CELL);
-                for m in c.marks.iter().filter(|m| m.is_text() == text) {
+                for m in c.marks.iter().filter(|m| !m.is_shown() && m.is_text() == text) {
                     let k = keys.next(tag, kind_of(m));
                     emit(out, k, m, cx);
                 }
@@ -243,6 +273,10 @@ fn nodes(l: &TableLayout, p: &Placed, base: Key, out: &mut Out<TableTarget>) {
             let mut parts = Vec::new();
             if p.rank > 0 && l.fit.rank_w > 0.0 {
                 parts.push(format!("rank {}", p.rank));
+                if let Some(next) = p.cx.as_ref().and_then(|c| c.next_rank).filter(|&n| n > 0 && n != p.rank) {
+                    let by = p.rank.abs_diff(next);
+                    parts.push(format!("{} {by} by the next reading", if next < p.rank { "up" } else { "down" }));
+                }
             }
             if p.level > 1 {
                 parts.push(format!("level {}", p.level));

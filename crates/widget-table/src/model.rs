@@ -521,7 +521,7 @@ impl Figure {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FlagList {
-    Listed(Arc<[Who]>),
+    Listed(Arc<[Who]>, Option<Reason>),
     Absent(Value),
 }
 
@@ -580,8 +580,8 @@ pub struct Icon {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Icons {
-    Listed(Arc<[Icon]>),
-    Missing(Reason),
+    Listed(Arc<[Icon]>, Option<Reason>),
+    Absent(Value),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -661,20 +661,6 @@ pub enum SortKey<'a> {
 }
 
 impl TableCell {
-    pub fn sort_key(&self) -> SortKey<'_> {
-        match self {
-            TableCell::Figure(f) => SortKey::Value(f.sort.as_ref().unwrap_or(&f.value)),
-            TableCell::Text(t, _) => SortKey::Text(t),
-            TableCell::Who(w) => SortKey::Text(&w.name),
-            TableCell::Hour(v) => SortKey::Value(v),
-            TableCell::WinRate(w) => SortKey::Rate(&w.rate),
-            TableCell::Stock(s) => SortKey::Value(&s.balance),
-            TableCell::Status(s) => SortKey::Text(&s.word),
-            TableCell::Pair(p) => SortKey::Value(&p.a),
-            _ => SortKey::None,
-        }
-    }
-
     pub fn figure(&self) -> Option<&Figure> {
         match self {
             TableCell::Figure(f) => Some(f),
@@ -1412,7 +1398,7 @@ enum CellTag {
     Who,
     Flags,
     Icons,
-    IconsMissing,
+    IconsAbsent,
     Hour,
     WinRate,
     Stock,
@@ -1433,7 +1419,7 @@ const CELL_TAGS: &[CellTag] = &[
     CellTag::Who,
     CellTag::Flags,
     CellTag::Icons,
-    CellTag::IconsMissing,
+    CellTag::IconsAbsent,
     CellTag::Hour,
     CellTag::WinRate,
     CellTag::Stock,
@@ -1454,10 +1440,10 @@ impl Codec for TableCell {
             TableCell::Figure(_) => CellTag::Figure,
             TableCell::Text(..) => CellTag::Text,
             TableCell::Who(_) => CellTag::Who,
-            TableCell::Flags(FlagList::Listed(_)) => CellTag::Flags,
+            TableCell::Flags(FlagList::Listed(..)) => CellTag::Flags,
             TableCell::Flags(FlagList::Absent(_)) => CellTag::FlagsAbsent,
-            TableCell::Icons(Icons::Listed(_)) => CellTag::Icons,
-            TableCell::Icons(Icons::Missing(_)) => CellTag::IconsMissing,
+            TableCell::Icons(Icons::Listed(..)) => CellTag::Icons,
+            TableCell::Icons(Icons::Absent(_)) => CellTag::IconsAbsent,
             TableCell::Hour(_) => CellTag::Hour,
             TableCell::WinRate(_) => CellTag::WinRate,
             TableCell::Stock(_) => CellTag::Stock,
@@ -1478,10 +1464,15 @@ impl Codec for TableCell {
                 opt_text(w, n);
             }
             TableCell::Who(who) => who.encode(w),
-            TableCell::Flags(FlagList::Listed(f)) => list(w, f),
-            TableCell::Flags(FlagList::Absent(v)) => v.encode(w),
-            TableCell::Icons(Icons::Listed(i)) => list(w, i),
-            TableCell::Icons(Icons::Missing(r)) => r.encode(w),
+            TableCell::Flags(FlagList::Listed(f, partial)) => {
+                list(w, f);
+                w.opt(partial, |w, r| r.encode(w));
+            }
+            TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => v.encode(w),
+            TableCell::Icons(Icons::Listed(i, partial)) => {
+                list(w, i);
+                w.opt(partial, |w, r| r.encode(w));
+            }
             TableCell::Hour(v) => v.encode(w),
             TableCell::WinRate(r) => {
                 r.won.encode(w);
@@ -1511,10 +1502,10 @@ impl Codec for TableCell {
             CellTag::Figure => TableCell::Figure(Box::new(Figure::decode(r)?)),
             CellTag::Text => TableCell::Text(TextValue::decode(r)?, read_opt_text(r)?),
             CellTag::Who => TableCell::Who(Box::new(Who::decode(r)?)),
-            CellTag::Flags => TableCell::Flags(FlagList::Listed(arc_list(r)?)),
+            CellTag::Flags => TableCell::Flags(FlagList::Listed(arc_list(r)?, r.opt(Reason::decode)?)),
             CellTag::FlagsAbsent => TableCell::Flags(FlagList::Absent(Value::decode(r)?)),
-            CellTag::Icons => TableCell::Icons(Icons::Listed(arc_list(r)?)),
-            CellTag::IconsMissing => TableCell::Icons(Icons::Missing(Reason::decode(r)?)),
+            CellTag::Icons => TableCell::Icons(Icons::Listed(arc_list(r)?, r.opt(Reason::decode)?)),
+            CellTag::IconsAbsent => TableCell::Icons(Icons::Absent(Value::decode(r)?)),
             CellTag::Hour => TableCell::Hour(Value::decode(r)?),
             CellTag::WinRate => TableCell::WinRate(Box::new(WinRate::new(Value::decode(r)?, Value::decode(r)?))),
             CellTag::Stock => TableCell::Stock(Box::new(Stock::decode(r)?)),

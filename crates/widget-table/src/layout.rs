@@ -7,9 +7,10 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
 use widget_core::model::{Paint, RowKey};
 use widget_core::value::Direction;
-use widget_core::{Art, ListState, Previous, Rows, Text};
+use widget_core::{Art, ListState, Previous, Rows, Shown, Text};
 
 use crate::cells::{self, CellCx};
+use crate::facts::Field;
 use crate::family::TableFamily;
 use crate::fit::{self, Col, Fit};
 use crate::model::{INFO, Kind, TableCell, TableModel};
@@ -70,11 +71,16 @@ pub enum Mark {
     Art { rect: Rect, art: Art, radius: f32 },
     Line { from: Point, to: Point, width: f32, colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
+    Shown { field: Field, shown: Shown },
 }
 
 impl Mark {
     pub fn is_text(&self) -> bool {
         matches!(self, Mark::Text { .. })
+    }
+
+    pub fn is_shown(&self) -> bool {
+        matches!(self, Mark::Shown { .. })
     }
 }
 
@@ -94,6 +100,7 @@ pub struct CellOut {
     pub marks: Vec<Mark>,
     pub hits: Vec<(TableTarget, Rect)>,
     pub spoken: Option<Spoken>,
+    pub art: Vec<(Field, Arc<str>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +141,7 @@ pub struct RowCx {
     pub height: f32,
     pub ghost: bool,
     pub rank: u32,
+    pub unranked: bool,
     pub digits: usize,
     pub next_rank: Option<u32>,
     pub level: u32,
@@ -241,6 +249,7 @@ pub struct TableLayout {
     pub next_order: Option<Ordered>,
     pub scales: Vec<Option<Scale>>,
     pub next_scales: Vec<Option<Scale>>,
+    pub next_shown: Option<Vec<bool>>,
     pub fit: Fit,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
@@ -427,6 +436,7 @@ struct Was<'a> {
     next: Option<&'a TableModel>,
     scales: Vec<Option<Scale>>,
     next_scales: Vec<Option<Scale>>,
+    next_shown: Option<Vec<bool>>,
     pool: Pool,
 }
 
@@ -583,6 +593,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => false,
     };
     let same_inputs = fit_kept && before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model) && unchanged(b.next, next));
+    let next_shown = next.and_then(|n| order::shown_rows(&n.rows, n.hour));
     let (scales, next_scales) = match old.as_ref() {
         Some(o) if same_inputs => (o.scales.clone(), o.next_scales.clone()),
         _ => {
@@ -595,8 +606,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             if let Some(n) = next {
                 let mapped: Vec<(usize, usize)> = wanted.iter().filter_map(|&c| next_column(model, n, c).map(|nc| (c, nc))).collect();
                 let columns: Vec<usize> = mapped.iter().map(|&(_, nc)| nc).collect();
-                let shown = order::shown_rows(&n.rows, n.hour);
-                for (&(c, _), s) in mapped.iter().zip(order::scales(n, &columns, shown.as_deref())) {
+                for (&(c, _), s) in mapped.iter().zip(order::scales(n, &columns, next_shown.as_deref())) {
                     next_scales[c] = Some(s);
                 }
             }
@@ -605,7 +615,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
 
     let mut was = match (before, old) {
-        (Some(b), Some(o)) if carry => Some(Was { model: b.model, next: b.next, scales: o.scales, next_scales: o.next_scales, pool: Pool::new(o.placed) }),
+        (Some(b), Some(o)) if carry => Some(Was { model: b.model, next: b.next, scales: o.scales, next_scales: o.next_scales, next_shown: o.next_shown, pool: Pool::new(o.placed) }),
         _ => None,
     };
     let l = &state.list;
@@ -622,6 +632,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         scroll_x,
         scales: &scales,
         next_scales: &next_scales,
+        next_shown: next_shown.as_deref(),
         digits: order.lines.len().max(1).to_string().len(),
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
         cx,
@@ -658,6 +669,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_order,
         scales,
         next_scales,
+        next_shown,
         fit,
         panes,
         head,
@@ -748,6 +760,7 @@ struct Step<'a, 'b> {
     scroll_x: f32,
     scales: &'a [Option<Scale>],
     next_scales: &'a [Option<Scale>],
+    next_shown: Option<&'a [bool]>,
     digits: usize,
     tree: Option<usize>,
     cx: &'a Ctx<'b>,
@@ -838,6 +851,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
                 && (g.scales[column].is_none()
                     || (g.scales[column] == w.scales[column]
                         && g.next_scales[column] == w.next_scales[column]
+                        && revealed(g.next_shown, next_row) == revealed(w.next_shown.as_deref(), was_next_row)
                         && next_cell(model, g.next, next_row, column) == next_cell(w.model, w.next, was_next_row, column)));
             if !same {
                 whole = false;
@@ -852,6 +866,10 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     q.top = top;
     q.row = Some(row);
     q
+}
+
+fn revealed(shown: Option<&[bool]>, row: Option<usize>) -> Option<bool> {
+    row.map(|r| shown.is_none_or(|s| s.get(r).copied().unwrap_or(true)))
 }
 
 fn next_cell<'a>(model: &TableModel, next: Option<&'a TableModel>, next_row: Option<usize>, column: usize) -> Option<&'a TableCell> {
@@ -940,6 +958,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         height,
         ghost,
         rank: l.rank,
+        unranked: g.fit.rank_w > 0.0 && g.order.unranked.is_some() && l.level == 1 && !info.total,
         digits: g.digits,
         next_rank,
         level: l.level,
@@ -987,7 +1006,14 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
     p.hits.push((TableTarget::Row(l.key.clone()), band));
+    if r.unranked {
+        let text = cx.shape(widget_core::format::NOT_APPLICABLE_LABEL, st.rank_font, None);
+        let x = x0 + st.rank_width - f32::midpoint(st.cell_pad_x, 0.0) - text.width;
+        p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
+        p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Withheld }));
+    }
     if g.fit.rank_w > 0.0 && l.rank > 0 {
+        p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Exact }));
         let digits = r.digits;
         let text = cx.shape(&format!("{:\u{2007}>digits$}", l.rank), st.rank_font, None);
         let x = x0 + st.rank_width - f32::midpoint(st.cell_pad_x, 0.0) - text.width;
@@ -1036,7 +1062,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let (x0c, x1c, cx0, cx1) = (x0 + a - shift, x0 + b - shift, x0 + c.x - shift, x0 + c.x + c.width - shift);
     let cell_rect = Rect::new(cx0, 0.0, cx1, height);
     let next_row = g.next.and_then(|n| n.rows.position(&l.key));
-    let next = g.next.zip(next_row).and_then(|(n, nr)| next_column(model, n, c.column).map(|nc| (n, nr, nc, g.next_scales[c.column])));
+    let next = g.next.zip(next_row).filter(|&(_, nr)| revealed(g.next_shown, Some(nr)) == Some(true)).and_then(|(n, nr)| next_column(model, n, c.column).map(|nc| (n, nr, nc, g.next_scales[c.column])));
     let mut cc = CellCx {
         model,
         row,
@@ -1081,9 +1107,9 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         }
         cc.indent = indent + lane;
     }
-    let spoken = cells::place(&mut cc);
+    let placed = cells::place(&mut cc);
     let CellCx { marks, mut hits, .. } = cc;
     hits.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
-    let spoken = spoken.map(|s| Spoken { rect: cell_rect, ..s });
-    CellOut { column: c.column, pinned: c.pinned, marks, hits, spoken }
+    let spoken = placed.spoken.map(|s| Spoken { rect: cell_rect, ..s });
+    CellOut { column: c.column, pinned: c.pinned, marks, hits, spoken, art: placed.art }
 }
