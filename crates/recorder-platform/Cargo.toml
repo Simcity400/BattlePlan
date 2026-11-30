@@ -27,3 +27,4 @@ engine-native-memory = { workspace = true, features = ["batch-fallback-test-coun
 replay-data = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }

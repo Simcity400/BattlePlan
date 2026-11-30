@@ -39,13 +39,13 @@ digest = { version = "0.10.7", default-features = false, features = ["alloc", "b
 dirs = { version = "6.0.0", default-features = false, features = [] }
 dirs-sys = { version = "0.5.0", default-features = false, features = [] }
 dunce = { version = "1.0.5", default-features = false, features = [] }
-either = { version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
 equivalent = { version = "1.0.2", default-features = false, features = [] }
 erased-serde = { version = "0.4.10", default-features = false, features = ["alloc"] }
 fnv = { version = "1.0.7", default-features = false, features = ["default", "std"] }
 foldhash = { version = "0.2.0", default-features = false, features = ["default", "std"] }
 form_urlencoded = { version = "1.2.2", default-features = false, features = ["alloc", "std"] }
 generic-array = { version = "0.14.7", default-features = false, features = ["more_lengths"] }
+getrandom = { version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
 glob = { version = "0.3.4", default-features = false, features = [] }
 hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
 heck = { version = "0.5.0", default-features = false, features = [] }
