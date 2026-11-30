@@ -34,9 +34,9 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
 }
 
 pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
-    if let Some((rect, entries, stamp)) = &l.fixed.legend {
+    if let Some((rect, entries, note, stamp)) = &l.fixed.legend {
         let key = Key::of(("flow", "legend"));
-        out.group(key, *stamp, |out| legend(out, key.child("entries"), *rect, entries, None, cx));
+        out.group(key, *stamp, |out| legend(out, key.child("entries"), *rect, entries, note.as_deref(), cx));
     }
     if let Some((marks, stamp)) = &l.fixed.headers {
         let key = Key::of(("flow", "headers"));

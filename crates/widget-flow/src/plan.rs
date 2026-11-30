@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use widget_core::model::RowKey;
-use widget_core::value::Bound;
+use widget_core::value::{Bound, Reason};
 use widget_core::{Ctx, Fixed, Value};
 
 use crate::facts::{Cols, Index, Unaccounted, amount_of, compose_node, summed};
@@ -41,6 +41,7 @@ pub struct Link {
 pub struct Plan {
     pub entries: Vec<Entry>,
     pub links: Vec<Link>,
+    pub unsure: Vec<(Side, Reason)>,
 }
 
 impl Plan {
@@ -59,44 +60,60 @@ pub fn slots(viewport: f32, cx: &Ctx<'_>) -> usize {
     if fit.is_finite() && fit > 1.0 { fit as usize - 1 } else { 1 }
 }
 
-fn lane(m: &FlowModel, cols: &Cols, ix: &Index, side: Side, limit: usize) -> Vec<Entry> {
+fn lane(m: &FlowModel, cols: &Cols, ix: &Index, side: Side, limit: usize) -> (Vec<Entry>, Option<Reason>) {
     let t = &m.nodes;
-    let mut ranked: Vec<(usize, Fixed)> = Vec::new();
+    let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
-    let mut unread = false;
+    let mut unread: Option<(&RowKey, Reason)> = None;
     for i in (0..t.len()).filter(|&i| crate::facts::side_of(t, cols, i) == side) {
         let figure = figure_of(m, cols, ix, i);
         let pinned = t.cell(i, cols.held).int().is_some_and(|h| h != 0);
+        let bound = match &figure {
+            Value::Partial { reason, bound: Bound::AtLeast, .. } => Some(reason.clone()),
+            _ => None,
+        };
         match figure.measured() {
-            Some(v) if !pinned => ranked.push((i, v)),
+            Some(v) if !pinned => ranked.push((i, v, bound)),
             _ => {
-                unread |= figure.measured().is_none();
+                if figure.measured().is_none()
+                    && let Some(r) = figure.reason()
+                    && unread.as_ref().is_none_or(|(k, _)| t.rows()[i].key.as_str() < k.as_str())
+                {
+                    unread = Some((&t.rows()[i].key, r.clone()));
+                }
                 held.push(i);
             }
         }
     }
+    let unread = unread.map(|(_, r)| r);
     let key = |i: usize| &t.rows()[i].key;
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| key(a.0).as_str().cmp(key(b.0).as_str())));
     held.sort_by(|a, b| key(*a).as_str().cmp(key(*b).as_str()));
+    let limit = limit.saturating_sub(held.len()).max(1);
     let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
-    let keep = match (m.spec.0.top, unread) {
-        (Some(top), false) => (top as usize).min(ranked.len()),
+    let keep = match (m.spec.0.top, &unread) {
+        (Some(top), None) => (top as usize).min(ranked.len()),
         _ => shown,
     };
-    let mut entries: Vec<Entry> = ranked[..keep].iter().map(|&(i, _)| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] }).collect();
+    let unsure = (keep < ranked.len()).then(|| unread.clone().or_else(|| ranked[keep..].iter().find_map(|(_, _, b)| b.clone()))).flatten();
+    let mut entries: Vec<Entry> = ranked[..keep].iter().map(|(i, _, _)| Entry { end: End::Node(key(*i).clone()), side, members: vec![key(*i).clone()] }).collect();
     if keep < ranked.len() {
-        entries.push(Entry { end: End::Others(side), side, members: ranked[keep..].iter().map(|&(i, _)| key(i).clone()).collect() });
+        entries.push(Entry { end: End::Others(side), side, members: ranked[keep..].iter().map(|(i, _, _)| key(*i).clone()).collect() });
     }
     entries.extend(held.into_iter().map(|i| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] }));
-    entries
+    (entries, unsure)
 }
 
 pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, limit: usize) -> Plan {
-    let mut entries = lane(m, cols, ix, Side::Left, limit);
+    let mut unsure = Vec::new();
+    let (mut entries, why) = lane(m, cols, ix, Side::Left, limit);
+    unsure.extend(why.map(|r| (Side::Left, r)));
     if m.spec.0.form == Form::Centred {
-        entries.extend(lane(m, cols, ix, Side::Centre, usize::MAX));
+        entries.extend(lane(m, cols, ix, Side::Centre, usize::MAX).0);
     }
-    entries.extend(lane(m, cols, ix, Side::Right, limit));
+    let (right, why) = lane(m, cols, ix, Side::Right, limit);
+    entries.extend(right);
+    unsure.extend(why.map(|r| (Side::Right, r)));
     let mut of: HashMap<&RowKey, usize> = HashMap::new();
     for (p, e) in entries.iter().enumerate() {
         for k in &e.members {
@@ -116,7 +133,7 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, limit: usize) -> Plan {
         Some(c) => (x.at.1 != c).cmp(&(y.at.1 != c)).then_with(|| if x.at.1 == c { x.at.0.cmp(&y.at.0) } else { x.at.1.cmp(&y.at.1) }),
         None => x.at.1.cmp(&y.at.1).then_with(|| x.at.0.cmp(&y.at.0)),
     });
-    Plan { entries, links }
+    Plan { entries, links, unsure }
 }
 
 #[derive(Clone, Debug, PartialEq)]

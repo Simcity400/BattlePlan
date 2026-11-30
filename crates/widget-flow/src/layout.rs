@@ -10,7 +10,7 @@ use widget_core::paint::LegendEntry;
 use widget_core::stamp::row_stamp;
 use widget_core::{Art, Ctx, Drawn, Formatted, ListState, Look, Previous, Rows, Shown, Value};
 
-use crate::facts::{Cols, Index, Unaccounted, compose_edge, compose_node, ends_named, name_of, others_label, shown_of, title};
+use crate::facts::{Cols, Index, Unaccounted, compose_edge, compose_node, ends_named, glides, name_of, others_label, shown_of, title};
 use crate::family::Flow;
 use crate::model::{FlowModel, Form, Side};
 use crate::plan::{End, Entry, Geo, LinkGeo, NodeGeo, Plan, Reading, Sizes, fold, geometry, read, slots};
@@ -20,6 +20,7 @@ const AT_LEAST: &str = "\u{2265}";
 const NOT_RECORDED: &str = "Not recorded";
 const PARTLY: &str = "Partly recorded";
 const UNACCOUNTED: &str = "Unaccounted";
+pub const MEMBERSHIP: &str = "Which partners are folded is not known";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FlowTarget {
@@ -91,7 +92,7 @@ pub struct Stop {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fixed {
-    pub legend: Option<(Rect, Vec<LegendEntry>, Stamp)>,
+    pub legend: Option<(Rect, Vec<LegendEntry>, Option<String>, Stamp)>,
     pub headers: Option<(Vec<Mark>, Stamp)>,
     pub none: Option<(Vec<Mark>, Stamp)>,
 }
@@ -330,7 +331,7 @@ struct Ctxs<'a, 'b> {
     plan: &'a Plan,
     now: &'a Reading,
     geo: &'a Geo,
-    then: Option<&'a Geo>,
+    then: Option<(&'a Geo, &'a Reading)>,
     columns: &'a Columns,
     cx: &'a Ctx<'b>,
     state: &'a FlowState,
@@ -356,7 +357,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         (_, Side::Centre) => (cx.ink(st.centre_mark), false),
         _ => (cx.ink(st.node_mark), false),
     };
-    let then = c.then.map(|t| t.nodes[i]);
+    let then = c.then.filter(|(_, r)| glides(&read.figure, &r.entries[i].figure)).map(|(t, _)| t.nodes[i]);
     let bar_state = shown_of(&read.figure);
     if read.figure.measured().is_some() {
         if g.solid > 0.0 {
@@ -395,7 +396,15 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             let label_text = others_label(m, e.members.len());
             let figure = widget_core::fact::printed(&read.figure, &crate::facts::format_of(m, c.cols));
             let names: Vec<String> = e.members.iter().filter_map(|k| m.nodes.position(k)).map(|j| name_of(m.nodes.cell(j, c.cols.name).text().expect("a checked name")).spoken).collect();
-            let spoken = format!("{label_text}: {}, {}", figure.spoken, names.join(", "));
+            let side = e.side;
+            let unsure = c.plan.unsure.iter().find(|(s, _)| *s == side).map(|(_, r)| r);
+            let spoken = match unsure {
+                Some(r) => format!("{label_text}: {}, {}. {MEMBERSHIP}: {r}", figure.spoken, names.join(", ")),
+                None => format!("{label_text}: {}, {}", figure.spoken, names.join(", ")),
+            };
+            if unsure.is_some() {
+                pen.shows("membership", Shown::Withheld);
+            }
             let name = Formatted { look: Look::Figure, drawn: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
             (name, None, spoken, figure)
         }
@@ -489,7 +498,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 };
     let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
     let now = Ends { a: g.a, b: g.b, width: g.band };
-    let then = c.then.map(|t| t.links[l]).filter(|t| !t.stub && !g.stub).map(|t| Ends { a: t.a, b: t.b, width: t.band });
+    let then = c.then.filter(|(_, r)| glides(value, &r.links[l])).map(|(t, _)| t.links[l]).map(|t| Ends { a: t.a, b: t.b, width: t.band });
     let single = (link.edges.len() == 1 && !others).then(|| c.model.edges.position(&link.edges[0])).flatten();
     let facts = single.map(|e| compose_edge(c.model, c.cols, e));
     let split = facts.as_ref().filter(|f| f.split_drawn());
@@ -693,19 +702,20 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             let nc = Cols::of(n);
             let nix = Index::of(n, &nc);
             let r = read(&plan, n, &nc, &nix);
-            (geometry(&plan, &r, viewport, &sizes), nc)
+            (geometry(&plan, &r, viewport, &sizes), nc, r)
         });
-        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| &g.0), columns: &columns, cx, state };
+        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state };
         let next_pair = next.zip(next_geo.as_ref().map(|g| &g.1));
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
         let entries = legend(model, &cols, &nodes, &links, cx);
-        let height = if entries.is_empty() { 0.0 } else { widget_core::paint::legend_height(&entries, body.width(), body.height(), None, cx) };
-        (plan, geo, links, nodes, entries, height)
+        let note = (!plan.unsure.is_empty()).then(|| MEMBERSHIP.to_owned());
+        let height = if entries.is_empty() && note.is_none() { 0.0 } else { widget_core::paint::legend_height(&entries, body.width(), body.height(), note.as_deref(), cx) };
+        (plan, geo, links, nodes, (entries, note), height)
     };
     let guess = if parts || unsure(&model.nodes) || unsure(&model.edges) { cx.styles.legend.row_height } else { 0.0 };
     let first = pass(guess);
-    let (plan, geo, mut all_links, mut all_nodes, entries, legend_h) = if first.5 == guess { first } else { pass(first.5) };
+    let (plan, geo, mut all_links, mut all_nodes, (entries, note), legend_h) = if first.5 == guess { first } else { pass(first.5) };
     let header_top = body.y0 + legend_h;
     let content_top = header_top + header_h + st.body_gap;
     let viewport = (body.y1 - content_top).max(0.0);
@@ -730,12 +740,12 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     }
     let legend_rect = Rect::new(body.x0, body.y0, body.x1, body.y0 + legend_h);
     let fixed_prev = prev_layout.map(|l| &l.fixed);
-    let legend = (!entries.is_empty()).then(|| {
+    let legend = (!entries.is_empty() || note.is_some()).then(|| {
         let stamp = match fixed_prev.and_then(|f| f.legend.as_ref()) {
-            Some((r, e, s)) if *r == legend_rect && *e == entries => *s,
+            Some((r, e, n, s)) if *r == legend_rect && *e == entries && *n == note => *s,
             _ => Stamp::fresh(),
         };
-        (legend_rect, entries, stamp)
+        (legend_rect, entries, note, stamp)
     });
     let header_marks = headers(model, body, header_top, &columns, cx);
     let headers = header_marks.map(|marks| {

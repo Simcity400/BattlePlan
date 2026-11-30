@@ -105,6 +105,9 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                 .collect();
             let total = crate::facts::summed(e.members.iter().filter_map(|k| model.nodes.position(k)).map(|i| compose_node(model, &cols, &ix, i).figure().value().clone()).collect::<Vec<_>>().iter());
             let mut rows = vec![tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed(&total, &format))];
+            if let Some((_, r)) = plan.unsure.iter().find(|(s, _)| *s == e.side) {
+                rows.push(TipRow::new(layout::MEMBERSHIP, TipValue::NotRecorded(r.as_str().to_owned())));
+            }
             rows.extend(reads.iter().map(|(n, f)| TipRow { indent: true, ..tip(n, f) }));
             (others_label(model, e.members.len()), rows)
         }
