@@ -151,6 +151,18 @@ impl<'a> In<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn visit(rows: usize) {
+    #[cfg(test)]
+    VISITS.with(|visits| visits.set(visits.get() + rows as u64));
+    #[cfg(not(test))]
+    let _ = rows;
+}
+
 const UNKNOWN: u32 = u32::MAX;
 const NONE: u32 = u32::MAX;
 const UNKNOWN_REASONS: [&str; 3] = ["Countries was not complete at these hours", "CountryLinks was not complete at these hours", "Countries and CountryLinks were not complete at these hours"];
@@ -162,17 +174,49 @@ struct Held {
     id: u32,
 }
 
-fn bump<K: Ord>(map: &mut BTreeMap<K, u32>, key: K, up: bool) {
-    let count = map.entry(key).or_default();
+fn bump<K: Ord>(map: &mut BTreeMap<K, u32>, key: K, up: bool) -> bool {
     if up {
-        *count += 1;
-    } else {
-        *count = count.saturating_sub(1);
+        *map.entry(key).or_default() += 1;
+        return false;
+    }
+    if let Some(count) = map.get_mut(&key) {
+        *count -= 1;
+        if *count == 0 {
+            map.remove(&key);
+        }
+    }
+    map.is_empty()
+}
+
+fn bump_in<O: Ord + std::hash::Hash + Copy, K: Ord>(outer: &mut impl Nested<O, K>, at: O, key: K, up: bool) {
+    if bump(outer.inner(at), key, up) {
+        outer.drop_inner(at);
     }
 }
 
-fn prune<K: Ord + Copy>(map: &mut BTreeMap<K, u32>) {
-    map.retain(|_, count| *count > 0);
+trait Nested<O, K> {
+    fn inner(&mut self, at: O) -> &mut BTreeMap<K, u32>;
+    fn drop_inner(&mut self, at: O);
+}
+
+impl<O: Ord, K> Nested<O, K> for BTreeMap<O, BTreeMap<K, u32>> {
+    fn inner(&mut self, at: O) -> &mut BTreeMap<K, u32> {
+        self.entry(at).or_default()
+    }
+
+    fn drop_inner(&mut self, at: O) {
+        self.remove(&at);
+    }
+}
+
+impl<O: Eq + std::hash::Hash, K> Nested<O, K> for HashMap<O, BTreeMap<K, u32>> {
+    fn inner(&mut self, at: O) -> &mut BTreeMap<K, u32> {
+        self.entry(at).or_default()
+    }
+
+    fn drop_inner(&mut self, at: O) {
+        self.remove(&at);
+    }
 }
 
 pub enum Holder<'a> {
@@ -184,6 +228,8 @@ pub enum Holder<'a> {
 pub struct Holding {
     rows: HashMap<u128, Held>,
     tags: HashMap<u32, Arc<str>>,
+    literals: HashMap<u32, Arc<str>>,
+    refused: Option<String>,
     slot_tags: BTreeMap<u32, BTreeMap<u32, u32>>,
     tag_slots: HashMap<u32, BTreeMap<u32, u32>>,
     id_slots: HashMap<u32, BTreeMap<u32, u32>>,
@@ -209,12 +255,11 @@ impl Holding {
             bump(&mut self.unresolved, held.number, up);
             return;
         }
-        bump(self.slot_tags.entry(held.slot).or_default(), held.number, up);
-        let slots = self.tag_slots.entry(held.number).or_default();
-        bump(slots, held.slot, up);
-        changed.extend(slots.keys().copied());
-        bump(self.id_slots.entry(held.id).or_default(), held.slot, up);
-        bump(self.slot_ids.entry(held.slot).or_default(), held.id, up);
+        bump_in(&mut self.slot_tags, held.slot, held.number, up);
+        bump_in(&mut self.tag_slots, held.number, held.slot, up);
+        changed.extend(self.tag_slots.get(&held.number).into_iter().flat_map(|slots| slots.keys().copied()));
+        bump_in(&mut self.id_slots, held.id, held.slot, up);
+        bump_in(&mut self.slot_ids, held.slot, held.id, up);
         changed.insert(held.slot);
     }
 
@@ -231,13 +276,14 @@ impl Holding {
         let tag = column(TableId::TagHolders, "tag");
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
+        self.refused = (!holders.complete()).then(|| format!("Who holds each tag is not known at this hour: {}", holders.refusal(TableId::TagHolders)));
         if holders.quiet() {
             return changed;
         }
         let decode = |key: u128| Held { number: (key >> 96) as u32, slot: (key >> 32) as u32, id: key as u32 };
         if holders.whole {
             changed.extend(self.slot_tags.keys().copied());
-            let mut fresh = Holding { tags: std::mem::take(&mut self.tags), version: self.version + 1, ..Holding::default() };
+            let mut fresh = Holding { version: self.version + 1, refused: self.refused.take(), ..Holding::default() };
             for (slot, key) in holders.rows() {
                 let held = decode(key);
                 fresh.name(held.number, holders.text(tag, slot), names, name);
@@ -261,18 +307,6 @@ impl Holding {
                 self.count(held, true, &mut changed);
             }
         }
-        for tags in self.slot_tags.values_mut() {
-            prune(tags);
-        }
-        self.slot_tags.retain(|_, tags| !tags.is_empty());
-        for slots in self.tag_slots.values_mut().chain(self.id_slots.values_mut()).chain(self.slot_ids.values_mut()) {
-            prune(slots);
-        }
-        self.tag_slots.retain(|_, slots| !slots.is_empty());
-        self.id_slots.retain(|_, slots| !slots.is_empty());
-        self.slot_ids.retain(|_, ids| !ids.is_empty());
-        prune(&mut self.unknown);
-        prune(&mut self.unresolved);
         changed
     }
 
@@ -292,6 +326,19 @@ impl Holding {
 
     pub fn ids_of_slot(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
         self.slot_ids.get(&slot).into_iter().flat_map(|ids| ids.keys().copied())
+    }
+
+    pub fn literal(&mut self, token: u32, tokens: &In<'_>, column: usize) -> Option<Arc<str>> {
+        if let Some(literal) = self.literals.get(&token) {
+            return Some(Arc::clone(literal));
+        }
+        let literal: Arc<str> = Arc::from(std::str::from_utf8(tokens.text(column, tokens.find(u128::from(token))?)?).ok()?);
+        self.literals.insert(token, Arc::clone(&literal));
+        Some(literal)
+    }
+
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
     }
 
     pub fn version(&self) -> u64 {
