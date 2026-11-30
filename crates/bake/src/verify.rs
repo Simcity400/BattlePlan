@@ -31,7 +31,7 @@ pub fn sample_hours(first: i32, last: i32, count: u32, seed: u64) -> Vec<i32> {
         .collect()
 }
 
-fn describe(baked: &State, fresh: &State) -> String {
+pub(crate) fn describe(baked: &State, fresh: &State) -> String {
     if baked.missing != fresh.missing {
         return format!("missing: baked {:?}, fresh {:?}", baked.missing, fresh.missing);
     }

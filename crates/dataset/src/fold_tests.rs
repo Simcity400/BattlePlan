@@ -1,28 +1,14 @@
 use std::sync::Arc;
 
 use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, Recorded, TableId, TagHolderRow};
-use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::cells::TableReader;
 use replay_recording::columnar_frames::Recording;
 use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Bound, Fixed, Reason, TextValue, Value};
 
 use crate::fold::{self, Facts};
+use crate::testing::{holder, recording, snapshot};
 use crate::{Dataset, Identities, Identity, State, StateCodec};
-
-fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R]) {
-    synthetic.table(table, Input::Snapshot { rows, partial: None, read: true, sample: Sample::FromReadBit }).unwrap();
-}
-
-fn holder(tag: &str, number: u32, slot: u32, id: u32) -> TagHolderRow {
-    TagHolderRow { number, epoch: 0, slot, id, tag: tag.as_bytes().to_vec() }
-}
-
-fn recording(hours: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Recording {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let (bytes, _) = replay_journal::fixtures::written(writers, b"fold tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
-    Recording::open(bytes).unwrap()
-}
 
 fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32) -> Vec<State> {
     let instance = dataset.descriptor.instance(dataset.descriptor.params(params.iter().copied()).unwrap());
