@@ -210,10 +210,10 @@ impl CellCx<'_, '_> {
             Tone::Plain => self.primary(),
             Tone::Secondary => self.ink(ColourRole::TextSecondary),
             Tone::Muted | Tone::Grey => self.ink(ColourRole::TextTertiary),
-            Tone::Accent => self.ink(ColourRole::Accent),
-            Tone::Positive => self.ink(ColourRole::Positive),
-            Tone::Negative => self.ink(ColourRole::Negative),
-            Tone::Warning => self.ink(ColourRole::Warning),
+            Tone::Accent => self.ink(ColourRole::AccentInk),
+            Tone::Positive => self.ink(ColourRole::TextPositive),
+            Tone::Negative => self.ink(ColourRole::TextNegative),
+            Tone::Warning => self.ink(ColourRole::TextWarning),
         }
     }
 
@@ -544,7 +544,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                     let parts = [
                         (&p, cc.primary()),
                         (&n, cc.primary()),
-                        (&b, if short { cc.ink(ColourRole::Negative) } else { cc.primary() }),
+                        (&b, if short { cc.ink(ColourRole::TextNegative) } else { cc.primary() }),
                     ];
                     let slot = ((right - left) / parts.len() as f32).floor();
                     for (k, (f, ink)) in parts.into_iter().enumerate() {
@@ -581,7 +581,7 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Option<Spoken> {
                     } else {
                         format!("{} a day", b.drawn)
                     };
-                    let ink = if short { cc.ink(ColourRole::Negative) } else { cc.primary() };
+                    let ink = if short { cc.ink(ColourRole::TextNegative) } else { cc.primary() };
                     cc.right_text(right, &text, TypeRole::BodyStrong, ink, right - left);
                 }
             }

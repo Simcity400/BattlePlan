@@ -15,7 +15,8 @@ Colour values are `#rrggbb`, `rgba(r,g,b,a)`, or a reference: `=canvas`, `=accen
 optionally followed by `/<alpha>`. A literal role carries a `derive` rule, or one per mode.
 Family-style numbers are logical pixels unless the key ends in Opacity, Ratio, Ratios,
 Curvature (unitless), Count (a count) or Ms (milliseconds), and those words appear nowhere
-else in a key; pixel sizes and space are above 0; a `{compact, normal, comfortable}`
+else in a key; a pixel key ending in Radius or Stroke is 0 or above, every other pixel size
+and space is above 0; a `{compact, normal, comfortable}`
 object is a per-density size; a string names a token role of the kind its namespace says, or is
 a keyword that becomes a variant of an enum named for its family and key.
 """
@@ -35,6 +36,7 @@ DENSITIES = ("compact", "normal", "comfortable")
 ROLE_PREFIXES = ("type-", "space-", "radius-", "stroke-", "blur-", "elevation-", "motion-", "glass-", "text-", "fill-")
 UNITLESS = ("Opacity", "Ratio", "Ratios", "Curvature")
 UNIT_WORDS = (*UNITLESS, "Count", "Ms")
+MAY_BE_ZERO = ("Radius", "Stroke")
 HEX = re.compile(r"#([0-9a-fA-F]{6})")
 RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)")
 REF = re.compile(r"=([a-z][a-z0-9-]*)(?:\.(\d+))?(?:/([0-9.]+))?")
@@ -96,7 +98,7 @@ def rgb(text, where):
         return (n >> 16, (n >> 8) & 255, n & 255), 1.0
     if m := RGBA.fullmatch(text):
         channels = tuple(int(m[i]) for i in (1, 2, 3))
-        alpha = float(m[4])
+        alpha = number(m[4], where)
         if any(c > 255 for c in channels) or not 0 <= alpha <= 1:
             fail(f"{where}: {text!r} is out of range")
         return channels, alpha
@@ -107,19 +109,31 @@ def srgb8(channels):
     return "Srgb8::new(%d, %d, %d)" % channels
 
 
+def number(text, where):
+    try:
+        return float(text)
+    except ValueError:
+        fail(f"{where}: alpha {text} is not a number")
+
+
 def alpha_opt(text, where):
     if text is None:
         return "None"
-    if not 0 <= float(text) <= 1:
+    alpha = number(text, where)
+    if not 0 <= alpha <= 1:
         fail(f"{where}: alpha {text} is outside 0 to 1")
-    return f"Some({real(float(text), where)})"
+    return f"Some({real(alpha, where)})"
 
 
-def size(value, where):
+def size(value, where, zero=False):
     text = real(value, where)
-    if value <= 0:
-        fail(f"{where}: {value!r} takes up no space; a size is above 0")
+    if value < 0 or (value == 0 and not zero):
+        fail(f"{where}: {value!r} is below the floor; a radius or stroke is 0 or above, any other size is above 0")
     return text
+
+
+def key_words(key):
+    return [w[:1].upper() + w[1:] for w in re.findall(r"^[a-z0-9]+|[A-Z][a-z0-9]*", key)]
 
 
 class Gen:
@@ -344,28 +358,34 @@ class Gen:
         self.w("];")
         self.w()
 
-        order, state = [], {}
+        def resolve_order(listed):
+            order, state = [], {}
 
-        def visit(r, path):
-            if state.get(r) == "done":
-                return
-            if state.get(r) == "open":
-                fail("colour: roles depend on each other in a cycle: " + " -> ".join(path + [r]))
-            state[r] = "open"
-            for d in sorted(deps[r]):
-                if d == r:
-                    fail(f"colour.{r}: a role cannot derive from itself")
-                visit(d, path + [r])
-            state[r] = "done"
-            order.append(r)
+            def visit(r, path):
+                if state.get(r) == "done":
+                    return
+                if state.get(r) == "open":
+                    fail("colour: roles depend on each other in a cycle: " + " -> ".join(path + [r]))
+                state[r] = "open"
+                for d in sorted(deps[r]):
+                    if d == r:
+                        fail(f"colour.{r}: a role cannot derive from itself")
+                    visit(d, path + [r])
+                state[r] = "done"
+                order.append(r)
 
-        for r in roles:
-            visit(r, [])
-        self.w(f"pub(crate) const RESOLVE_ORDER: [ColourRole; {len(roles)}] = [")
-        for r in order:
-            self.w(f"    ColourRole::{pascal(r)},")
-        self.w("];")
-        self.w()
+            for r in listed:
+                visit(r, [])
+            return order
+
+        for name, listed, test_only in (("RESOLVE_ORDER", roles, False), ("RESOLVE_ORDER_REVERSED", roles[::-1], True)):
+            if test_only:
+                self.w("#[cfg(test)]")
+            self.w(f"pub(crate) const {name}: [ColourRole; {len(roles)}] = [")
+            for r in resolve_order(listed):
+                self.w(f"    ColourRole::{pascal(r)},")
+            self.w("];")
+            self.w()
 
     def palettes(self):
         t = self.t
@@ -650,21 +670,22 @@ class Gen:
     def kind(self, key, value, where):
         if isinstance(value, bool):
             fail(f"{where}: booleans are not style values")
-        words = re.findall(r"[A-Z][a-z0-9]*", key)
+        words = key_words(key)
         if misplaced := [w for w in words[:-1] if w in UNIT_WORDS]:
             fail(f"{where}: the unit word {misplaced[0]} must end the key")
+        last = words[-1] if words else ""
         if isinstance(value, (int, float)):
-            if key.endswith("Ms"):
+            if last == "Ms":
                 return "ms"
-            if key.endswith("Count"):
+            if last == "Count":
                 return "count"
-            if key.endswith(UNITLESS):
+            if last in UNITLESS:
                 return "unitless"
             return "px"
         if isinstance(value, list):
             if not value or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
                 fail(f"{where}: a list holds numbers")
-            return "list-unitless" if key.endswith(UNITLESS) else "list-px"
+            return "list-unitless" if last in UNITLESS else "list-px"
         if isinstance(value, dict):
             if set(value) != set(DENSITIES):
                 fail(f"{where}: an object is a per-density size with keys {', '.join(DENSITIES)}")
@@ -689,18 +710,19 @@ class Gen:
 
     def style_value(self, value, key, where, scaled=True):
         kind = self.kind(key, value, where)
+        zero = key_words(key)[-1] in MAY_BE_ZERO
         if kind in ("ms", "count"):
             return whole(value, where)
         if kind == "unitless":
             return real(value, where)
         if kind == "px":
-            return size(value, where)
+            return size(value, where, zero)
         if kind == "list-unitless":
             return "[" + ", ".join(real(v, where) for v in value) + "]"
         if kind == "list-px":
-            return "[" + ", ".join(size(v, where) for v in value) + "]"
+            return "[" + ", ".join(size(v, where, zero) for v in value) + "]"
         if kind == "density":
-            return "ByDensity { " + ", ".join(f"{d}: {size(value[d], f'{where}.{d}')}" for d in DENSITIES) + " }"
+            return "ByDensity { " + ", ".join(f"{d}: {size(value[d], f'{where}.{d}', zero)}" for d in DENSITIES) + " }"
         if kind == "RampKind":
             return f"RampKind::{pascal(value)}"
         if kind == "keyword":
