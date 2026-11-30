@@ -2,3 +2,4 @@ mod document;
 mod library;
 mod session;
 mod playback;
+mod pages;
