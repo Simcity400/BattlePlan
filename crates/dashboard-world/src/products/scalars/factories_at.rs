@@ -116,7 +116,7 @@ impl Dataset for FactoriesByCountry {
     fn state(reply: &FactoriesAtReply, identities: &Identities, hour: i32) -> State {
         let mut rows = CountryRows::new(&FACTORIES, identities, hour);
         if let Some(missing) = &reply.missing {
-            return State { table: rows.finish(), missing: Some(missing.as_str().into()) };
+            return State::with_missing(rows.finish(), missing.as_str());
         }
         let at = |rows: &CountryRows<'_>, group: &str, mode: &str| rows.at(&format!("{group}.{mode}"));
         let columns: Vec<[usize; 4]> = FACTORY_GROUPS.iter().map(|g| [at(&rows, g, "built"), at(&rows, g, "available"), at(&rows, g, "top-bar"), at(&rows, g, "damaged")]).collect();

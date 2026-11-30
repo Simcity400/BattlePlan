@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use dataset::testing::{Campaign, Coverage, HourPlan, Op, Plan, RunPlan, plans};
+use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, plans};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::Value;
@@ -231,7 +231,7 @@ const ARMY: &str = "land.army?count=owner";
 #[test]
 fn gap_clears_pending_daily_rows() {
     let hours = day(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Hold { slot: 0, number: 0 }, Op::Factories { slot: 0, military: Some(7) }]), HourPlan::gap(), HourPlan::recorded(vec![Op::Release { slot: 0, number: 0 }])]);
-    check(&Plan { empty: true, ..Plan::new(vec![RunPlan::new(hours)]) }, &[], (false, 0, 0)).unwrap();
+    check(&Plan { begin: Begin::Empty, ..Plan::new(vec![RunPlan::new(hours)]) }, &[], (false, 0, 0)).unwrap();
 }
 
 #[test]
@@ -282,4 +282,17 @@ fn unplaced_survives_recovery() {
 fn refused_hour_has_no_part_columns() {
     let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::TagHolders, Coverage::Truncated), HourPlan::recorded(Vec::new()).covered(TableId::TagHolders, Coverage::Truncated)];
     check(&Plan::new(vec![RunPlan::new(hours)]), &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn unplaced_survives_empty_population() {
+    let plan = Plan { begin: Begin::Unheld, ..Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Unknown(true)])])]) };
+    for name in [ARMY, FACTORIES] {
+        let states = states_of(&plan, name);
+        assert!(states[0].table.is_empty(), "{name}: no reading has a holder");
+        let (placed, unknown) = (dataset::rows::population(&states[0]), dataset::rows::population(&states[1]));
+        assert_eq!((placed.unplaced, placed.refused.is_some()), (2, false), "{name}: an empty table still says two readings were not placed");
+        assert_eq!((unknown.unplaced, unknown.refused.is_some()), (2, true), "{name}: and that the count is a floor while a holder is unknown");
+    }
+    check(&plan, &[], (false, 0, 0)).unwrap();
 }
