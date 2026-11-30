@@ -107,6 +107,7 @@ pub struct Placement {
     pub countries: Countries,
     pub time: TimeMode,
     pub reads: Reads,
+    pub map: crate::map::MapToggles,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +145,7 @@ pub struct OptionEntry {
     pub name: String,
     pub label: String,
     pub kind: OptionKind,
+    pub single_country: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +157,7 @@ pub struct ViewEntry {
     pub size: Size,
     pub options: Vec<OptionEntry>,
     pub times: Vec<TimeKind>,
+    pub map: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +182,7 @@ pub enum Change {
     Title(Option<String>),
     Zoom(u16),
     Reads(Reads),
+    Map(crate::map::MapToggles),
     Settings(Placement),
 }
 
@@ -240,6 +244,7 @@ impl Catalogue {
                 _ => TimeMode::Follow,
             },
             reads: Reads::Shown,
+            map: crate::map::MapToggles::default(),
         })
     }
 
@@ -264,6 +269,15 @@ impl Catalogue {
             return Some(UNSUPPORTED_TIME.into());
         }
         entry.options.iter().find(|option| placement.options.get(&option.name).is_some_and(|value| !option.kind.holds(value))).map(|option| retired(&option.label))
+    }
+
+    pub fn single_choice(&self, placement: &Placement, change: &Change) -> bool {
+        let Some(entry) = self.view(&placement.view) else { return false };
+        match change {
+            Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
+            Change::Countries(Countries::Tags(tags)) => tags.len() == 1 && entry.options.iter().any(|option| option.single_country),
+            _ => false,
+        }
     }
 
     pub fn minimum(&self, view: &ViewRef) -> Size {
@@ -326,6 +340,7 @@ impl Catalogue {
                 next.zoom = zoom;
             }
             Change::Reads(reads) => next.reads = reads,
+            Change::Map(toggles) => next.map = toggles,
             Change::Settings(settings) => next = Placement { id: placement.id, cell: placement.cell, ..settings },
         }
         Ok(next)
@@ -416,6 +431,42 @@ impl Document for PagesDocument {
     }
 }
 
+pub const BREAKPOINTS: [(u32, u16); 4] = [(1280, 12), (850, 12), (520, 6), (0, 2)];
+pub const WIDEN_TO_EDIT: &str = "Widen the window to edit this layout. A narrow window shows it stacked.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arrangement {
+    pub columns: u16,
+    pub cells: Vec<(PlacementId, Cell)>,
+}
+
+pub fn columns_at(width: u32) -> u16 {
+    BREAKPOINTS.iter().find(|(from, _)| width >= *from).map_or(2, |(_, columns)| *columns)
+}
+
+pub fn narrow(width: u32) -> bool {
+    columns_at(width) < COLUMNS
+}
+
+pub fn arranged(placements: &[Placement], width: u32) -> Arrangement {
+    let columns = columns_at(width);
+    if columns == COLUMNS {
+        return Arrangement { columns, cells: placements.iter().map(|placement| (placement.id, placement.cell)).collect() };
+    }
+    let mut order: Vec<&Placement> = placements.iter().collect();
+    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+    let mut y = 0;
+    let cells = order
+        .into_iter()
+        .map(|placement| {
+            let cell = Cell { x: 0, y, w: columns, h: placement.cell.h };
+            y += placement.cell.h;
+            (placement.id, cell)
+        })
+        .collect();
+    Arrangement { columns, cells }
+}
+
 pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
     PlacementId(placements.iter().map(|placement| placement.id.0).max().unwrap_or(0) + 1)
 }
@@ -459,6 +510,24 @@ pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Plac
     placement.cell.y = placements.iter().map(|placed| bottom(placed.cell)).max().unwrap_or(0);
     placements.push(placement);
     compact(placements)
+}
+
+pub fn add_below(placements: Vec<Placement>, source: PlacementId, mut placement: Placement) -> Option<Vec<Placement>> {
+    let above = placements.iter().find(|placed| placed.id == source)?.cell;
+    let y = bottom(above);
+    placement.cell = Cell { x: above.x, y, w: above.w, h: placement.cell.h };
+    let (shift, id) = (placement.cell.h, placement.id);
+    let mut placements: Vec<Placement> = placements
+        .into_iter()
+        .map(|mut placed| {
+            if placed.cell.y >= y {
+                placed.cell.y += shift;
+            }
+            placed
+        })
+        .collect();
+    placements.push(placement);
+    Some(settle(placements, id))
 }
 
 pub fn arrange(placements: Vec<Placement>, id: PlacementId, cell: Cell, min: Size) -> Option<Vec<Placement>> {
