@@ -1,3 +1,4 @@
+pub mod family_page;
 pub mod page;
 
 use scene_marks::{Build, Fades, Scene};
@@ -191,4 +192,69 @@ pub fn render_scenes(gpu: &Gpu, text: &TextSystem, size: (u32, u32), look: &Look
         held.push((id, scene));
     }
     off.shot(gpu)
+}
+
+pub fn golden(name: &str, shot: &Shot) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("goldens").join(format!("{name}.png"));
+    if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
+        shot.write_png(&path).expect("write golden");
+        return;
+    }
+    let want = Shot::read_png(&path).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", path.display()));
+    let d = shot.compare(&want, 8).expect("golden has the same size");
+    if d.over > 0.005 || d.mean > 0.6 {
+        let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
+        shot.write_png(&failed).expect("write actual");
+        panic!("{name} differs from its golden: {d:?}; actual written to {}", failed.display());
+    }
+}
+
+pub trait Page {
+    fn look(&self) -> Look;
+    fn ramps(&self) -> Vec<(scene_marks::RampId, &scene_style::Ramp)>;
+    fn flags(&self) -> Vec<(scene_marks::ArtId, u32, u32, Vec<u8>)>;
+    fn placements(&self) -> Vec<Placement>;
+    fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats;
+}
+
+impl Page for page::DemoPage {
+    fn look(&self) -> Look {
+        page::DemoPage::look(self)
+    }
+    fn ramps(&self) -> Vec<(scene_marks::RampId, &scene_style::Ramp)> {
+        page::DemoPage::ramps(self).to_vec()
+    }
+    fn flags(&self) -> Vec<(scene_marks::ArtId, u32, u32, Vec<u8>)> {
+        let mut all = page::DemoPage::flags(self);
+        all.extend(family_page::flags(&self.styles, &self.tokens));
+        all
+    }
+    fn placements(&self) -> Vec<Placement> {
+        self.widgets.iter().map(|w| w.placement).collect()
+    }
+    fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats {
+        page::DemoPage::step(self, dt, text, out)
+    }
+}
+
+impl Page for family_page::FamilyPage {
+    fn look(&self) -> Look {
+        family_page::FamilyPage::look(self)
+    }
+    fn ramps(&self) -> Vec<(scene_marks::RampId, &scene_style::Ramp)> {
+        family_page::FamilyPage::ramps(self).to_vec()
+    }
+    fn flags(&self) -> Vec<(scene_marks::ArtId, u32, u32, Vec<u8>)> {
+        family_page::FamilyPage::flags(self)
+    }
+    fn placements(&self) -> Vec<Placement> {
+        self.widgets.iter().map(|(p, _)| *p).collect()
+    }
+    fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats {
+        family_page::FamilyPage::step(self, dt, text, out)
+    }
+}
+
+pub fn open_page(cfg: page::PageConfig) -> Box<dyn Page> {
+    if cfg.family { Box::new(family_page::FamilyPage::new(cfg)) } else { Box::new(page::DemoPage::new(cfg)) }
 }

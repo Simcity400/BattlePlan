@@ -1,0 +1,98 @@
+use std::fmt::Debug;
+use std::hash::Hash;
+use std::sync::Arc;
+
+use scene_marks::{Point, Rect};
+
+use crate::body::Action;
+use crate::ctx::Ctx;
+use crate::frame::FrameControl;
+use crate::out::Out;
+use crate::tooltip::Tooltip;
+
+pub trait Family {
+    type Model;
+    type State: Clone + Default + PartialEq + Debug;
+    type Layout;
+    type Target: Clone + Eq + Hash + Debug;
+
+    const SKELETON: Skeleton;
+
+    fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
+
+    fn marks(model: &Self::Model, layout: &Self::Layout, state: &Self::State, cx: &Ctx<'_>, out: &mut Out<Self::Target>);
+
+    fn reduce(
+        model: &Self::Model,
+        layout: &Self::Layout,
+        state: &Self::State,
+        input: &Input<Self::Target>,
+        cx: &Ctx<'_>,
+    ) -> (Self::State, Vec<Intent>);
+
+    fn pointed(state: &Self::State) -> Option<Self::Target>;
+
+    fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target) -> Option<Tooltip>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Skeleton {
+    Rows,
+    Ring,
+    Lines,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Button {
+    Primary,
+    Secondary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Activate,
+    Menu,
+    Pin,
+    Escape,
+    Char(char),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input<T> {
+    Move { at: Point, over: Option<T> },
+    Leave,
+    Press { at: Point, over: Option<T>, button: Button },
+    Release { at: Point, over: Option<T>, button: Button },
+    Wheel { at: Point, delta: Point },
+    Key { nav: Nav, mods: Mods, time_ms: u64 },
+    Focus { on: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Intent {
+    Control(FrameControl),
+    SetView(u16),
+    State(Action),
+    OpenDetail { detail: Arc<str>, subject: Arc<str> },
+    Seek { hour: i32 },
+    ShowCountry { tag: Arc<str> },
+    Rows { first: u32, count: u32 },
+    Copy { text: String },
+    Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>> },
+    Announce(String),
+}

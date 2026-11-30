@@ -624,6 +624,23 @@ pub enum Action {
     ChooseHolder,
 }
 
+impl Action {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Action::ChangeTime => "Change time",
+            Action::Details { .. } => "Details",
+            Action::Retry(_) => "Retry",
+            Action::ChooseCountry => "Choose country",
+            Action::ChooseCountries => "Choose countries",
+            Action::ChooseHolder => "Choose country",
+        }
+    }
+
+    pub fn primary(&self) -> bool {
+        matches!(self, Action::Retry(_))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct StateText {
     pub title: Option<String>,

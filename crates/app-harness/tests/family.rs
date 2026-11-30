@@ -1,0 +1,71 @@
+use app_harness::family_page::{GAP, JAN_1936, Kind, STATES, flags, look, single};
+use app_harness::{Gpu, Offscreen, Shot, golden};
+use scene_marks::Rect;
+use scene_render::{Layer, Placement, RendererOptions};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use scene_text::TextSystem;
+use std::sync::{Mutex, OnceLock};
+
+const SIZE: (f32, f32) = (300.0, 200.0);
+
+const FORMS: [(Kind, &str); 8] = [
+    (Kind::Race, "race"),
+    (Kind::Need, "need"),
+    (Kind::Shares, "shares"),
+    (Kind::Stacked, "stacked"),
+    (Kind::Butterfly, "butterfly"),
+    (Kind::Opponents, "opponents"),
+    (Kind::Net, "net"),
+    (Kind::Pair, "pair"),
+];
+
+fn gpu() -> std::sync::MutexGuard<'static, Gpu> {
+    static GPU: OnceLock<Mutex<Gpu>> = OnceLock::new();
+    GPU.get_or_init(|| Mutex::new(Gpu::new().expect("a GPU adapter for offscreen rendering")))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn shot(gpu: &Gpu, text: &TextSystem, kind: Kind, hour: i32, mode: Mode, scale: f32) -> Shot {
+    let s = Scale::new(scale).expect("scale");
+    let tokens = Tokens::resolve(Theme::built_in(mode), s);
+    let styles = FamilyStyles::at(s);
+    let size = ((SIZE.0 * scale).round(), (SIZE.1 * scale).round());
+    let mut off = Offscreen::new(gpu, (size.0 as u32, size.1 as u32), RendererOptions::default());
+    let l = look(&tokens);
+    off.renderer.set_backdrop(l.backdrop);
+    off.renderer.set_tier(l.tier);
+    off.renderer.set_text_gamma(l.text_gamma.0, l.text_gamma.1);
+    for (id, w, h, px) in flags(&styles, &tokens) {
+        off.renderer.set_art(&gpu.queue, id, w, h, &px);
+    }
+    let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page });
+    let patch = single(kind, hour, size, mode, scale, text);
+    off.renderer.apply(id, &patch, text);
+    off.shot(gpu)
+}
+
+#[test]
+fn every_bars_form_matches_its_goldens_in_both_themes_and_both_scales() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    for (kind, name) in FORMS {
+        for (mode, m) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+            for (scale, s) in [(1.0, "1"), (1.5, "1.5")] {
+                golden(&format!("bars_{name}_{m}_{s}"), &shot(&gpu, &text, kind, JAN_1936 + 2000, mode, scale));
+            }
+        }
+    }
+}
+
+#[test]
+fn every_body_state_matches_its_golden() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let mut kinds: Vec<(Kind, String, i32)> = STATES.iter().map(|&s| (Kind::State(s), format!("{s:?}").to_lowercase(), JAN_1936 + 2000)).collect();
+    kinds.push((Kind::Waiting, "waiting".into(), JAN_1936 + 2000));
+    kinds.push((Kind::Gap, "held".into(), GAP.0 + 10));
+    for (kind, name, hour) in kinds {
+        golden(&format!("state_{name}"), &shot(&gpu, &text, kind, hour, Mode::Dark, 1.0));
+    }
+}

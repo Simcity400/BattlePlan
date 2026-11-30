@@ -1,4 +1,4 @@
-use app_harness::{Gpu, Look, Offscreen, Shot};
+use app_harness::{Gpu, Look, Offscreen, Shot, golden};
 use scene_marks::{
     Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, Hatch, Key, Paint, Point, RampId, Rect,
     RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
@@ -6,7 +6,6 @@ use scene_marks::{
 use scene_render::{BackdropSpec, GlassTier, Layer, Placement, RendererOptions};
 use scene_style::{ColourRole, GlassSurface, Mode, RampKind, Scale, Theme, Tokens, TypeRole};
 use scene_text::TextSystem;
-use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 const SIZE: (u32, u32) = (224, 136);
@@ -90,21 +89,6 @@ fn offscreen(gpu: &Gpu, t: &Tokens, tier: GlassTier) -> Offscreen {
     off.renderer.set_ramp(RampId(0), t.ramp(RampKind::Sequential));
     off.renderer.set_art(&gpu.queue, ArtId(0), 40, 26, &flag());
     off
-}
-
-fn golden(name: &str, shot: &Shot) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("goldens").join(format!("{name}.png"));
-    if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
-        shot.write_png(&path).expect("write golden");
-        return;
-    }
-    let want = Shot::read_png(&path).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", path.display()));
-    let d = shot.compare(&want, 8).expect("golden has the same size");
-    if d.over > 0.005 || d.mean > 0.6 {
-        let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
-        shot.write_png(&failed).expect("write actual");
-        panic!("{name} differs from its golden: {d:?}; actual written to {}", failed.display());
-    }
 }
 
 #[test]

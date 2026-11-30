@@ -47,6 +47,39 @@ impl Rect {
         Self { x0: self.x0 + dx, y0: self.y0 + dy, x1: self.x1 + dx, y1: self.y1 + dy }
     }
 
+    pub fn centre(&self) -> Point {
+        Point::new((self.x0 + self.x1) * 0.5, (self.y0 + self.y1) * 0.5)
+    }
+
+    pub fn centred(&self, w: f32, h: f32) -> Rect {
+        let c = self.centre();
+        Rect::from_size(c.x - w * 0.5, c.y - h * 0.5, w, h)
+    }
+
+    pub fn round(&self) -> Rect {
+        Rect::new(self.x0.round(), self.y0.round(), self.x1.round(), self.y1.round())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !(self.x1 > self.x0 && self.y1 > self.y0)
+    }
+
+    pub fn intersects(&self, o: &Rect) -> bool {
+        self.x0 < o.x1 && o.x0 < self.x1 && self.y0 < o.y1 && o.y0 < self.y1
+    }
+
+    pub fn union(&self, o: &Rect) -> Rect {
+        Rect::new(self.x0.min(o.x0), self.y0.min(o.y0), self.x1.max(o.x1), self.y1.max(o.y1))
+    }
+
+    pub fn with_x(&self, x0: f32, x1: f32) -> Rect {
+        Rect::new(x0, self.y0, x1, self.y1)
+    }
+
+    pub fn with_y(&self, y0: f32, y1: f32) -> Rect {
+        Rect::new(self.x0, y0, self.x1, y1)
+    }
+
     pub(crate) fn to_array(self) -> [f32; 4] {
         [self.x0, self.y0, self.x1, self.y1]
     }
@@ -143,6 +176,16 @@ pub struct Tween<T> {
 impl<T: Copy> Tween<T> {
     pub fn new(from: T, to: T) -> Self {
         Self { from, to }
+    }
+
+    pub fn map<U: Copy>(self, f: impl Fn(T) -> U) -> Tween<U> {
+        Tween { from: f(self.from), to: f(self.to) }
+    }
+}
+
+impl Tween<f32> {
+    pub fn at(self, fraction: f32) -> f32 {
+        self.from + (self.to - self.from) * fraction
     }
 }
 

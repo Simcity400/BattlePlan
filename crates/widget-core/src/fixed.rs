@@ -187,6 +187,10 @@ impl Fixed {
         self.to_string().parse().unwrap_or(f64::NAN)
     }
 
+    pub fn approx_f64(self) -> f64 {
+        self.units as f64 / pow10(self.scale) as f64
+    }
+
     fn aligned(self, other: Fixed) -> Result<(i128, i128, u8), Overflow> {
         let scale = self.scale.max(other.scale);
         let lift = |value: Fixed| {
