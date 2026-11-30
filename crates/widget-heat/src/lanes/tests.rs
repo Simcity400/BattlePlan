@@ -219,6 +219,34 @@ fn a_tile_shorter_than_a_pixel_still_draws_and_nothing_past_the_hour_is_hit() {
     assert!(!matches!(d.scene.hit(past).and_then(|k| d.picture.target(k)), Some(Target::Body(LaneTarget::Run(..) | LaneTarget::Hole(..)))), "nothing after the displayed hour is hit");
 }
 
+#[test]
+fn gap_hours_have_no_run_target() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let paused = "The collector was paused.";
+    let at = |hour: i32| {
+        let mut b = LanesBuilder::new(s + hour, (s, s + 9), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        b.gap(s + 4, s + 5, reason(paused));
+        b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(70)));
+        b.build().unwrap()
+    };
+    let m = at(9);
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let g = d.layout.geo;
+    let y = g.rows_top - d.layout.scroll + d.layout.visible[0].track.centre().y;
+    let x = f32::midpoint(g.x(s + 4), g.x(s + 5));
+    let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
+    assert_eq!(got, Some(Target::Body(LaneTarget::Hole(RowKey::from("a"), s + 4))), "an hour inside a gap is the gap's, not the run's");
+    let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
+    assert_eq!(tip.rows[0].value, TipValue::NotRecorded(paused.into()));
+    assert_eq!(shown_in(&m, &d.layout, "a", &format!("hole {}", s + 4)), Some(Shown::Missing));
+    let inside = at(5);
+    let d = draw::<HeatLanes>(&kit, &inside, None, &LanesState::default(), body(640.0, 300.0));
+    let ro = crate::lanes::family::tooltip(&inside, &d.layout, &LaneTarget::Readout(RowKey::from("a"))).unwrap();
+    assert_eq!(ro.rows[0].value, TipValue::NotRecorded(paused.into()), "the displayed hour inside a gap reads as the gap");
+    assert_eq!(d.layout.visible[0].spoken.1, paused);
+}
+
 #[derive(Clone, Debug)]
 struct Spec {
     lanes: Vec<Vec<(i32, i32, usize, Value)>>,
@@ -470,8 +498,8 @@ proptest! {
             prop_assert!(n.is_some());
             let v = n.and_then(|n| n.value.clone()).unwrap();
             let runs: Vec<&crate::Run> = d.layout.index.runs(&m, &p.key).collect();
-            let now = crate::lanes::facts::at_hour(&runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
-            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::UNCOVERED.to_owned(), |t| t.printed()));
+            let now = crate::lanes::facts::at_hour(&m, &runs, m.hour).map(|r| crate::lanes::facts::tile(&m, &r.tile));
+            prop_assert_eq!(v.printed, now.as_ref().map_or_else(|| crate::lanes::facts::missing_at(&m, m.hour).to_owned(), |t| t.printed()));
         }
     }
 
@@ -493,6 +521,40 @@ proptest! {
                 }
                 let got = d.scene.hit(at).and_then(|k| d.picture.target(k));
                 prop_assert!(matches!(&got, Some(Target::Body(x)) if *x == t.target), "{got:?} for {:?}", t.target);
+            }
+        }
+    }
+
+    #[test]
+    fn no_hit_tooltip_or_node_of_a_run_covers_a_gap_hour(spec in arb_spec(), hour in 100i32..140) {
+        let kit = Kit::new();
+        let spec = Spec { gap: true, hour: spec.hour.min(hour), ..spec };
+        let m = model_of(&spec);
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(800.0, 1200.0));
+        let g = d.layout.geo;
+        let nodes = d.scene.semantics();
+        for gap in m.spec.0.gaps.iter().filter(|gap| gap.first <= m.hour) {
+            let (gx0, gx1) = (g.x(gap.first), g.x(gap.last.min(m.hour) + 1));
+            let mid = f32::midpoint(gx0, gx1);
+            let inside = gap.first <= m.hour && m.hour <= gap.last;
+            for p in d.layout.visible.iter().filter(|p| p.section.is_none()) {
+                for t in p.done.iter().chain(&p.live).filter(|t| matches!(t.target, LaneTarget::Run(..))) {
+                    let r = t.rect.from;
+                    prop_assert!(gx1 - gx0 < 3.0 || r.x1 <= mid || r.x0 >= mid, "{:?} covers the gap {:?}", t.target, gap);
+                }
+                let y = g.rows_top - d.layout.scroll + p.track.centre().y;
+                if gx1 - gx0 >= 3.0 && y < g.rows_top + g.viewport {
+                    let got = d.scene.hit(Point::new(mid, y)).and_then(|k| d.picture.target(k));
+                    prop_assert!(matches!(&got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} inside the gap {:?}", gap);
+                    if let Some(Target::Body(t)) = got {
+                        let tip = crate::lanes::family::tooltip(&m, &d.layout, &t).unwrap();
+                        prop_assert_eq!(&tip.rows[0].value, &TipValue::NotRecorded(gap.reason.as_str().to_owned()));
+                    }
+                }
+                if inside {
+                    let n = nodes.iter().find(|n| n.role == Role::ListItem && n.name == p.spoken.0).and_then(|n| n.value.clone()).unwrap();
+                    prop_assert_eq!(n.printed.as_str(), gap.reason.as_str(), "the lane's node at an hour inside a gap says the gap");
+                }
             }
         }
     }

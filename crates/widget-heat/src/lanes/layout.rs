@@ -50,6 +50,7 @@ pub enum TileLook {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedTile {
     pub target: LaneTarget,
+    pub part: usize,
     pub rect: Tween<Rect>,
     pub look: TileLook,
     pub shown: Shown,
@@ -332,7 +333,7 @@ fn readout(f: &Frame<'_>, runs: &[&Run], rect: Rect, cx: &Ctx<'_>) -> PlacedRead
     let middle = f32::midpoint(rect.y0, rect.y1);
     let sw = Rect::from_size(rect.x0, (middle - f32::midpoint(st.swatch, 0.0)).round(), st.swatch, st.swatch);
     let text_x = sw.x1 + st.swatch_gap;
-    match facts::at_hour(runs, m.hour) {
+    match facts::at_hour(m, runs, m.hour) {
         Some(run) => {
             let t = facts::tile(m, &run.tile);
             let (look, shown) = look_of(&t, sw, f.census, cx);
@@ -351,7 +352,7 @@ fn readout(f: &Frame<'_>, runs: &[&Run], rect: Rect, cx: &Ctx<'_>) -> PlacedRead
             PlacedReadout { rect, swatch, text: Some((text_x, text, cx.ink(st.name_ink))), missing: None, tab, shown }
         }
         None => {
-            let fact = Fact::new("", std::borrow::Cow::Owned(facts::unread()), &m.spec.0.scale.format);
+            let fact = Fact::new("", std::borrow::Cow::Owned(facts::unread_at(m, m.hour)), &m.spec.0.scale.format);
             PlacedReadout { rect, swatch: None, text: None, missing: Some(missing_stub(rect, fact.text(), false, cx)), tab: None, shown: Shown::Missing }
         }
     }
@@ -411,20 +412,26 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             continue;
         }
         let t = facts::tile(m, &r.tile);
-        let rect = tile_rect(g, track, r.start, r.last(m.hour), cx);
         let (look, shown) = look_of(&t, track, f.census, cx);
         let target = LaneTarget::Run(key.clone(), r.start);
+        let parts = facts::pieces(m, r);
         if r.end.is_some() {
-            done.push(PlacedTile { target, rect: rect.into(), look, shown });
+            for (part, (a, b)) in parts.into_iter().enumerate() {
+                done.push(PlacedTile { target: target.clone(), part, rect: tile_rect(g, track, a, b, cx).into(), look: look.clone(), shown });
+            }
         } else {
-            let to = f.next.zip(next_runs.iter().find(|n| n.start == r.start && n.tile == r.tile)).map(|(n, nr)| tile_rect(g, track, nr.start, nr.last(n.hour), cx)).unwrap_or(rect);
-            live.push(PlacedTile { target, rect: Tween::new(rect, to), look, shown });
+            let then = f.next.zip(next_runs.iter().find(|n| n.start == r.start && n.tile == r.tile)).map(|(n, nr)| facts::pieces(n, nr)).filter(|p| p.len() == parts.len());
+            for (part, (a, b)) in parts.iter().copied().enumerate() {
+                let rect = tile_rect(g, track, a, b, cx);
+                let to = then.as_ref().map_or(rect, |p| tile_rect(g, track, p[part].0, p[part].1, cx));
+                live.push(PlacedTile { target: target.clone(), part, rect: Tween::new(rect, to), look: look.clone(), shown });
+            }
         }
     }
     let settled = runs.iter().filter(|r| r.end.is_some()).map(|r| r.last(m.hour)).max();
     for (a, b, why) in facts::uncovered(m, &runs) {
         let rect = tile_rect(g, track, a, b, cx);
-        let tile = PlacedTile { target: LaneTarget::Hole(key.clone(), a), rect: rect.into(), look: TileLook::Hatch, shown: Shown::Missing };
+        let tile = PlacedTile { target: LaneTarget::Hole(key.clone(), a), part: 0, rect: rect.into(), look: TileLook::Hatch, shown: Shown::Missing };
         let _ = why;
         match settled {
             Some(s) if b < s => {
@@ -436,9 +443,9 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         }
     }
     let ro = g.readout.map(|r| readout(f, &runs, Rect::new(r.x0, top, r.x1, top + height), cx));
-    let current = facts::at_hour(&runs, m.hour).map(|r| facts::tile(m, &r.tile));
-    let printed = current.as_ref().map_or_else(|| facts::UNCOVERED.to_owned(), TileFacts::printed);
-    let spoken_now = current.as_ref().map_or_else(|| format!("Not recorded: {}", facts::UNCOVERED), TileFacts::spoken);
+    let current = facts::at_hour(m, &runs, m.hour).map(|r| facts::tile(m, &r.tile));
+    let printed = current.as_ref().map_or_else(|| facts::missing_at(m, m.hour).to_owned(), TileFacts::printed);
+    let spoken_now = current.as_ref().map_or_else(|| format!("Not recorded: {}", facts::missing_at(m, m.hour)), TileFacts::spoken);
     let mut said = vec![spoken_now];
     said.extend(art_unshown.as_ref().map(|a| format!("{a} {}", widget_core::art::ART_UNSHOWN)));
     let closed = runs.iter().filter(|r| r.end.is_some()).count();

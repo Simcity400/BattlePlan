@@ -313,6 +313,35 @@ fn a_click_on_a_run_seeks_to_its_start_and_does_not_change_state() {
 }
 
 #[test]
+fn gap_hours_have_no_run_target() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let paused = "The collector was paused.";
+    let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
+    b.gap(FIRST + 4, Some(FIRST + 5), reason(paused));
+    b.lane("l", text("Lane"));
+    b.run("l", "r", FIRST, None);
+    let mut p = panel((640.0, 300.0));
+    p.set_model(v(b.build().unwrap().into_model()), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let y = l.hit_rects().into_iter().find(|(t, _)| matches!(t, TimelineTarget::Run(..))).unwrap().1.centre().y;
+    let x = f32::midpoint(l.x(FIRST + 4), l.x(FIRST + 6));
+    let at = Point::new(x, y);
+    let _ = p.pointer_move(&cx, at);
+    let mut intents = p.press(&cx, at, widget_core::Button::Primary);
+    intents.extend(p.release(&cx, at, widget_core::Button::Primary));
+    assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click inside a gap seeks to no run: {intents:?}");
+    let tip = p.tooltip().unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap is the target, with its reason: {:?}", tip.rows);
+    let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
+    let _ = p.pointer_move(&cx, before);
+    let mut intents = p.press(&cx, before, widget_core::Button::Primary);
+    intents.extend(p.release(&cx, before, widget_core::Button::Primary));
+    assert!(intents.contains(&Intent::Seek { hour: FIRST }), "outside the gap the run is still the target: {intents:?}");
+}
+
+#[test]
 fn a_wheel_over_the_axis_zooms_around_the_pointer_and_horizontal_wheel_pans() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -918,6 +947,43 @@ proptest! {
                 prop_assert!(got.is_none(), "a heading is no target: {:?}", got);
             } else {
                 prop_assert!(matches!(got, Some(Target::Body(ref t)) if t.lane() == &p.key), "lane {:?} gave {:?}", p.key, got);
+            }
+        }
+    }
+
+    #[test]
+    fn no_hit_tooltip_or_node_of_a_run_covers_a_gap_hour(g in arb_gen()) {
+        let kit = Kit::new();
+        let m = model_of(&g);
+        let d = draw(&kit, &m, 800.0, 4000.0);
+        let l = &d.layout;
+        let hits = l.hit_rects();
+        for gap in crate::facts::gaps_over(&m.spec.0, m.hour, l.window.start, l.window.end) {
+            let (gx0, gx1) = (l.x(gap.first.max(l.window.start)), l.x(gap.last.saturating_add(1).min(l.window.end)));
+            if gx1 - gx0 < 3.0 {
+                continue;
+            }
+            let mid = f32::midpoint(gx0, gx1);
+            for (t, r) in &hits {
+                prop_assert!(!(matches!(t, TimelineTarget::Run(..)) && r.x0 < mid && r.x1 > mid), "{:?} covers the gap {:?}", t, gap);
+            }
+            for p in &l.placed {
+                for mk in p.runs.iter().chain(&p.live) {
+                    if let Mark::Node { rect, .. } = mk {
+                        let r = l.to_panel(p, *rect, true);
+                        prop_assert!(!(r.x0 < mid && r.x1 > mid), "a run node covers the gap {:?}", gap);
+                    }
+                }
+                let y = l.geo.rows_top + p.top - l.scroll + p.height * 0.5;
+                if p.kind == crate::Kind::Heading || y >= l.geo.rows_top + l.geo.viewport {
+                    continue;
+                }
+                let got = d.scene.hit(Point::new(mid, y)).and_then(|k| d.picture.target(k));
+                prop_assert!(!matches!(got, Some(Target::Body(TimelineTarget::Run(..)))), "{:?} inside the gap {:?}", got, gap);
+                if let Some(Target::Body(t @ TimelineTarget::Gap(..))) = got {
+                    let tip = crate::tooltip(&m, l, &t).unwrap();
+                    prop_assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(gap.reason.as_str().to_owned())), "{:?}", tip.rows);
+                }
             }
         }
     }
