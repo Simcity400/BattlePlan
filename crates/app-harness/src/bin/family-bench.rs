@@ -76,7 +76,7 @@ fn bench_table(label: &'static str, n: usize, body: Rect, iterations: usize, cx:
         if k == 0 {
             held = models[0].clone();
         }
-        held.apply(&TableModelDelta::from_bytes(&encoded[k]).expect("delta"));
+        held.apply(&TableModelDelta::from_bytes(&encoded[k]).expect("delta")).expect("delta applies");
     });
     let mut cur = models[0].clone();
     let mut scene = Scene::new();
@@ -86,7 +86,7 @@ fn bench_table(label: &'static str, n: usize, body: Rect, iterations: usize, cx:
         if k == 0 {
             cur = models[0].clone();
         }
-        cur.apply(&deltas[k]);
+        cur.apply(&deltas[k]).expect("delta applies");
         let layout = TableFamily::layout(&cur, None, &state, body, cx);
         let mut out = Out::new();
         TableFamily::marks(&cur, &layout, &state, cx, &mut out);
@@ -104,7 +104,7 @@ fn bench_table(label: &'static str, n: usize, body: Rect, iterations: usize, cx:
         if k == 0 {
             cur2 = models[0].clone();
         }
-        cur2.apply(&deltas[k]);
+        cur2.apply(&deltas[k]).expect("delta applies");
         std::hint::black_box(widget_table::sorted_keys(&cur2, &state).len());
     });
     let mut cur3 = models[0].clone();
@@ -113,7 +113,7 @@ fn bench_table(label: &'static str, n: usize, body: Rect, iterations: usize, cx:
         if k == 0 {
             cur3 = models[0].clone();
         }
-        cur3.apply(&deltas[k]);
+        cur3.apply(&deltas[k]).expect("delta applies");
     });
     let warm = &models[1];
     let layout = measure("table: layout only (warm order)", iterations, |_| {
@@ -204,7 +204,7 @@ fn main() {
             held = models[0].clone();
         }
         let d = widget_bars::BarsDelta::from_bytes(&encoded[k]).expect("delta");
-        held.apply(&d);
+        held.apply(&d).expect("delta");
         delta_bytes += encoded[k].len();
     });
     let mut scene = Scene::new();
@@ -306,7 +306,7 @@ fn chart_deltas(base: &TimeChartModel, n: usize, stride: i32) -> Vec<Vec<u8>> {
             }
         }
         let d = st.finish().expect("delta");
-        m.apply(&d);
+        m.apply(&d).expect("delta applies");
         out.push(d.to_bytes());
     }
     out
@@ -335,7 +335,7 @@ fn chart_bench(cx: &Ctx<'_>, tokens: &Tokens, iterations: usize) {
                 model = base.clone();
                 k = 0;
             }
-            model.apply(&TimeChartDelta::from_bytes(&deltas[k]).expect("delta"));
+            model.apply(&TimeChartDelta::from_bytes(&deltas[k]).expect("delta")).expect("delta applies");
             k += 1;
         });
         let mut model = base.clone();
@@ -349,7 +349,7 @@ fn chart_bench(cx: &Ctx<'_>, tokens: &Tokens, iterations: usize) {
                 model = base.clone();
                 k = 0;
             }
-            model.apply(&TimeChartDelta::from_bytes(&deltas[k]).expect("delta"));
+            model.apply(&TimeChartDelta::from_bytes(&deltas[k]).expect("delta")).expect("delta applies");
             k += 1;
             let layout = TimeChart::layout(&model, None, &state, body, cx);
             let mut out = Out::new().holding(scene.held());

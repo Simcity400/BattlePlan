@@ -118,7 +118,7 @@ fn stepped(s: &Spec, stride: u32) -> Series {
         let bytes = delta.to_bytes();
         let back = SeriesDelta::from_bytes(&bytes).unwrap();
         assert_eq!(back, delta);
-        series.apply(&back);
+        series.apply(&back).unwrap();
         hour = next;
     }
     series
@@ -258,12 +258,12 @@ proptest! {
         if drop && b.lines().len() > 1 {
             let mut step = b.step(b.hour()).unwrap();
             step.remove(&key(0));
-            b.apply(&step.finish());
+            b.apply(&step.finish()).unwrap();
         }
         let d = a.diff(&b);
         prop_assert!(d.reset.is_none() && d.replaced.is_empty(), "an append is never a rewrite: {:?}", d.replaced.len());
         let back = SeriesDelta::from_bytes(&d.to_bytes()).unwrap();
-        a.apply(&back);
+        a.apply(&back).unwrap();
         prop_assert_eq!(&a, &b);
         prop_assert!(a.diff(&a).is_empty());
     }
@@ -276,7 +276,7 @@ proptest! {
         let b = built(&other);
         let d = a.diff(&b);
         let mut c = a;
-        c.apply(&SeriesDelta::from_bytes(&d.to_bytes()).unwrap());
+        c.apply(&SeriesDelta::from_bytes(&d.to_bytes()).unwrap()).unwrap();
         prop_assert_eq!(&c, &b);
     }
 
@@ -367,4 +367,34 @@ fn ten_years_of_hourly_readings_stay_compact() {
     }
     let d = step.finish();
     assert!(d.to_bytes().len() < 300, "an hour's delta for 20 series is {} bytes", d.to_bytes().len());
+}
+
+#[test]
+fn a_delta_with_a_reading_a_line_cannot_take_is_refused_and_leaves_the_series_unchanged() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 10).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN, &Value::Zero).unwrap();
+    s.record(l, ORIGIN + 3, &Value::Zero).unwrap();
+    s.finish();
+    let r = Reading::Value { units: 1, scale: 0, bound: None, reason: 0 };
+    let to = |hours: &[i32]| hours.iter().map(|h| (ORIGIN + h, r)).collect::<Stamped>();
+    let step = |appended: Vec<(RowKey, Stamped)>| SeriesDelta { hour: Some(ORIGIN + 12), appended, ..SeriesDelta::default() };
+    let bad = [
+        step(vec![(key(0), to(&[5]))]),
+        step(vec![(key(0), to(&[13]))]),
+        step(vec![(key(0), to(&[12, 11]))]),
+        step(vec![(key(1), to(&[-1]))]),
+        step(vec![(key(1), to(&[11])), (key(0), to(&[10]))]),
+        step(vec![(key(0), to(&[11])), (key(0), to(&[11]))]),
+        SeriesDelta { replaced: vec![(key(0), 7, to(&[2, 11]))], ..SeriesDelta::default() },
+    ];
+    for d in bad {
+        let mut c = s.clone();
+        assert_eq!(c.apply(&d), Err(DeltaError::Reading), "{d:?}");
+        assert_eq!(c, s, "{d:?}");
+        assert_eq!((c.position(&key(0)), c.position(&key(1))), (Some(0), None), "{d:?}");
+    }
+    let mut c = s.clone();
+    c.apply(&SeriesDelta { removed: vec![key(0)], ..step(vec![(key(1), to(&[11])), (key(0), to(&[2, 12]))]) }).unwrap();
+    assert_eq!((c.hour(), c.value_at(&key(0), ORIGIN + 2).map(|(h, _)| h)), (ORIGIN + 12, Some(ORIGIN + 2)), "a removed line may come back with any history");
 }

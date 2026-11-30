@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::format::Format;
-use crate::model::Model;
+use crate::model::{DeltaError, Model};
 use crate::model::cell::{Cell, Paint, RowKey};
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
 
@@ -124,6 +124,48 @@ impl<C> Table<C> {
         self.index.clear();
         self.index.extend(self.rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)));
     }
+
+    pub fn check(&self, d: &TableDelta<C>) -> Result<(), DeltaError> {
+        let base = d.reset.as_ref().unwrap_or(self);
+        let width = base.columns.len();
+        let mut gone: HashSet<&RowKey> = HashSet::with_capacity(d.removed.len());
+        for k in &d.removed {
+            if !base.index.contains_key(k) {
+                return Err(DeltaError::UnknownKey);
+            }
+            if !gone.insert(k) {
+                return Err(DeltaError::DuplicateKey);
+            }
+        }
+        let mut added: HashSet<&RowKey> = HashSet::with_capacity(d.inserted.len());
+        for r in &d.inserted {
+            if r.cells.len() != width {
+                return Err(DeltaError::Width);
+            }
+            if (base.index.contains_key(&r.key) && !gone.contains(&r.key)) || !added.insert(&r.key) {
+                return Err(DeltaError::DuplicateKey);
+            }
+        }
+        let held = |k: &RowKey| (base.index.contains_key(k) && !gone.contains(k)) || added.contains(k);
+        for (k, column, _) in &d.cells {
+            if !held(k) {
+                return Err(DeltaError::UnknownKey);
+            }
+            if *column as usize >= width {
+                return Err(DeltaError::Column);
+            }
+        }
+        let len = base.rows.len() - gone.len() + added.len();
+        for (k, at) in &d.moves {
+            if !held(k) {
+                return Err(DeltaError::UnknownKey);
+            }
+            if *at as usize >= len {
+                return Err(DeltaError::Position);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Table<Cell> {
@@ -221,7 +263,8 @@ impl<C: Clone + PartialEq + Codec> Model for Table<C> {
         d
     }
 
-    fn apply(&mut self, d: &TableDelta<C>) {
+    fn apply(&mut self, d: &TableDelta<C>) -> Result<(), DeltaError> {
+        self.check(d)?;
         if let Some(t) = &d.reset {
             *self = t.clone();
         }
@@ -260,6 +303,7 @@ impl<C: Clone + PartialEq + Codec> Model for Table<C> {
             self.rows = stay;
             self.reindex();
         }
+        Ok(())
     }
 }
 

@@ -4,6 +4,7 @@ pub mod log;
 pub mod series;
 pub mod table;
 
+use std::fmt;
 use std::sync::Arc;
 
 pub use cell::{Cell, Paint, RowKey};
@@ -12,12 +13,39 @@ pub use log::{Log, LogDelta};
 pub use series::{Line, Reading, Series, SeriesDelta, SeriesError, SeriesStep, Summary};
 pub use table::{Column, Row, Table, TableDelta, TableError};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeltaError {
+    DuplicateKey,
+    Width,
+    UnknownKey,
+    Column,
+    Position,
+    Bound,
+    Reading,
+}
+
+impl fmt::Display for DeltaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DeltaError::DuplicateKey => "the delta adds a row key the model already holds",
+            DeltaError::Width => "the delta adds a row with the wrong number of cells",
+            DeltaError::UnknownKey => "the delta names a row the model does not hold",
+            DeltaError::Column => "the delta names a column the model does not have",
+            DeltaError::Position => "the delta moves a row past the end of the model",
+            DeltaError::Bound => "the delta leaves the log holding more rows than its bound",
+            DeltaError::Reading => "the delta gives a line a reading it cannot take",
+        })
+    }
+}
+
+impl std::error::Error for DeltaError {}
+
 pub trait Model: Sized {
     type Delta: Codec + PartialEq;
 
     fn diff(&self, next: &Self) -> Self::Delta;
 
-    fn apply(&mut self, delta: &Self::Delta);
+    fn apply(&mut self, delta: &Self::Delta) -> Result<(), DeltaError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -30,10 +58,11 @@ impl<S: Clone + PartialEq + Codec> Model for Spec<S> {
         (self.0 != next.0).then(|| next.0.clone())
     }
 
-    fn apply(&mut self, delta: &Option<S>) {
+    fn apply(&mut self, delta: &Option<S>) -> Result<(), DeltaError> {
         if let Some(s) = delta {
             self.0 = s.clone();
         }
+        Ok(())
     }
 }
 
@@ -74,9 +103,9 @@ impl Scalars {
 
     pub fn set(&mut self, key: impl Into<Arc<str>>, cell: Cell) {
         let key = key.into();
-        match self.0.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, c)) => *c = cell,
-            None => self.0.push((key, cell)),
+        match self.0.binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(i) => self.0[i].1 = cell,
+            Err(i) => self.0.insert(i, (key, cell)),
         }
     }
 }
@@ -90,11 +119,12 @@ impl Model for Scalars {
         ScalarsDelta { set, removed }
     }
 
-    fn apply(&mut self, d: &ScalarsDelta) {
+    fn apply(&mut self, d: &ScalarsDelta) -> Result<(), DeltaError> {
         self.0.retain(|(k, _)| !d.removed.contains(k));
         for (k, c) in &d.set {
             self.set(k.clone(), c.clone());
         }
+        Ok(())
     }
 }
 
@@ -107,7 +137,11 @@ impl Codec for Scalars {
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Scalars(r.list(|r| Ok((r.str()?, Cell::decode(r)?)))?))
+        let s = r.list(|r| Ok((r.str()?, Cell::decode(r)?)))?;
+        if !s.is_sorted_by(|a, b| a.0 < b.0) {
+            return Err(CodecError::BadNumber);
+        }
+        Ok(Scalars(s))
     }
 }
 

@@ -338,7 +338,7 @@ fn the_delta_from_one_hour_to_the_next_rebuilds_the_next_model_and_stays_small()
     let d = step_to(&a, a.hour() + 1, 1);
     let bytes = d.to_bytes();
     let mut b = a.clone();
-    b.apply(&TimeChartDelta::from_bytes(&bytes).unwrap());
+    b.apply(&TimeChartDelta::from_bytes(&bytes).unwrap()).unwrap();
     assert_eq!(b, chart(20, H1936, H1936 + 24 * 300 + 1, 1, None));
     assert!(bytes.len() < 400, "an hour of 20 series is {} bytes", bytes.len());
     assert_eq!(TimeChartModel::from_bytes(&b.to_bytes()).unwrap(), b);
@@ -383,7 +383,7 @@ fn a_top_speed_step_patches_new_history_and_slots_only() {
     for _ in 0..40 {
         let last = models.last().unwrap();
         let mut next = last.clone();
-        next.apply(&step_to(last, last.hour() + 24, 24));
+        next.apply(&step_to(last, last.hour() + 24, 24)).unwrap();
         models.push(next);
     }
     let mut max = 0usize;
@@ -537,7 +537,7 @@ proptest! {
         let kit = Kit::new();
         let mut later = m.clone();
         let st = m.step(m.hour() + more).unwrap();
-        later.apply(&st.finish().unwrap());
+        later.apply(&st.finish().unwrap()).unwrap();
         let mut kept = scene_marks::Presented::default();
         let mut scene = run(&kit, &[m.clone(), later.clone()], w, 300.0, |_, _, _| {});
         presented(&mut scene, &mut kept);

@@ -49,8 +49,8 @@ impl Family for Bars {
         (BarsState { list }, intents)
     }
 
-    fn pointed(state: &BarsState) -> Option<BarTarget> {
-        state.list.pointed()
+    fn pointed(state: &BarsState, layout: &BarsLayout) -> Option<BarTarget> {
+        state.list.pointed(layout)
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {

@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use scene_style::Density;
-use widget_core::model::{Codec, CodecError, Column, Log, LogDelta, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, Writer};
+use widget_core::model::{Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, RowKey, Spec, Table, TableDelta, Writer};
 use widget_core::value::{Direction, Reason};
 use widget_core::{Art, Fixed, Format, Text, TextValue, Value};
 
@@ -746,12 +746,15 @@ impl Model for Store {
         }
     }
 
-    fn apply(&mut self, d: &StoreDelta) {
+    fn apply(&mut self, d: &StoreDelta) -> Result<(), DeltaError> {
         match (self, d) {
             (Store::Keyed(a), StoreDelta::Keyed(d)) => a.apply(d),
             (Store::Tail(a), StoreDelta::Tail(d)) => a.apply(d),
-            (me, StoreDelta::Reset(s)) => *me = s.clone(),
-            _ => {}
+            (me, StoreDelta::Reset(s)) => {
+                *me = s.clone();
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -879,23 +882,19 @@ impl Model for TableModel {
         TableModelDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: (!rows.is_empty()).then_some(rows) }
     }
 
-    fn apply(&mut self, d: &TableModelDelta) {
-        if let Some(h) = d.hour {
-            self.hour = h;
-        }
+    fn apply(&mut self, d: &TableModelDelta) -> Result<(), DeltaError> {
         let spec_changed = d.spec.is_some();
-        self.spec.apply(&d.spec);
         let Some(rows) = &d.rows else {
             if spec_changed {
                 self.memo().invalidate();
             }
-            return;
+            return self.commit(d);
         };
         let memo = self.memo.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
         if spec_changed || rows.reorders() {
+            self.rows.apply(rows)?;
             memo.invalidate();
-            self.rows.apply(rows);
-            return;
+            return self.commit(d);
         }
         let looks = &self.spec.0.looks;
         let touched: Vec<(usize, usize, Option<f64>)> = rows
@@ -908,12 +907,22 @@ impl Model for TableModel {
                 Some((i, c, if total { None } else { crate::order::magnitude(kind, self.rows.cell(i, c)) }))
             })
             .collect();
-        self.rows.apply(rows);
+        self.rows.apply(rows)?;
         for (i, c, old) in touched {
             memo.touch(i, c, looks.get(c).is_some_and(|l| l.kind == Kind::Who));
             let new = looks.get(c).filter(|_| !self.rows.info(i).total).and_then(|l| crate::order::magnitude(l.kind, self.rows.cell(i, c)));
             memo.touch_max(c, old, new);
         }
+        self.commit(d)
+    }
+}
+
+impl TableModel {
+    fn commit(&mut self, d: &TableModelDelta) -> Result<(), DeltaError> {
+        if let Some(h) = d.hour {
+            self.hour = h;
+        }
+        self.spec.apply(&d.spec)
     }
 }
 

@@ -325,7 +325,7 @@ fn a_model_delta_round_trips_through_bytes_and_rebuilds_the_next_model() {
     let d = a.diff(&b);
     let bytes = d.to_bytes();
     let mut c = a.clone();
-    c.apply(&crate::BarsDelta::from_bytes(&bytes).unwrap());
+    c.apply(&crate::BarsDelta::from_bytes(&bytes).unwrap()).unwrap();
     assert_eq!(c, b);
     assert!(bytes.len() < 200, "a one-value change with a rank move is {} bytes", bytes.len());
     assert!(a.diff(&a).to_bytes().len() <= 8);
