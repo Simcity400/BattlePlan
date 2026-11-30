@@ -955,3 +955,25 @@ fn tick_inherits_extent_state() {
     let hatches = |d: &Drawn| placed(&d.layout, "r").row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Hatch { .. })).count();
     assert!(hatches(&dp) > hatches(&de) + 1, "the tick is qualified as well as the figure");
 }
+
+#[test]
+fn reached_tick_tracks_fill() {
+    let kit = Kit::new();
+    let with = |max: i64| {
+        let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+        b.meter("r", Who::named("Rail lines"), known(50), known(max)).threshold(known(50), Some(text("Half")));
+        b.build().unwrap().into_model()
+    };
+    let (now, next) = (with(100), with(200));
+    let d = draw_with(&kit, &kit.cx(), &now, Some(&next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let row = &placed(&d.layout, "r").row;
+    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    let track = row.marks.iter().find_map(|m| if let crate::row::Mark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    let tick = row.marks.iter().find_map(|m| if let crate::row::Mark::Line { ends, .. } = m { Some(*ends) } else { None }).unwrap();
+    let half = |a: f32, b: f32| f32::midpoint(a, b);
+    let fill_end = (half(fill.from.x1, fill.to.x1) - track.x0) / track.width();
+    let tick_at = (half(tick.from.0.x, tick.to.0.x) - track.x0) / track.width();
+    assert!((fill_end - 0.375).abs() < 0.01, "the fill ends at {fill_end} halfway");
+    assert!(row.spoken.spoken.contains("Half at 50, reached"), "{}", row.spoken.spoken);
+    assert!((tick_at - fill_end).abs() * track.width() <= 1.0, "a reached tick halfway is at {tick_at}, the fill ends at {fill_end}");
+}
