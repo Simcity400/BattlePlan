@@ -22,6 +22,7 @@ pub(crate) struct StreamLane {
     pub trusted: bool,
     wrote: bool,
     since: i32,
+    pub commit: i32,
     bytes: Vec<u8>,
     scratch: Vec<u8>,
 }
@@ -38,7 +39,7 @@ fn skip_of(error: &Error) -> Option<Skip> {
 impl StreamLane {
     pub(crate) fn new(fold: usize, keys: Vec<(Level, CacheKey)>, chunk: Span) -> Self {
         let writers = keys.iter().map(|_| None).collect();
-        Self { fold, keys, writers, builder: LevelBuilder::new(chunk), done: None, cost: Cost::default(), trusted: false, wrote: false, since: 0, bytes: Vec::new(), scratch: Vec::new() }
+        Self { fold, keys, writers, builder: LevelBuilder::new(chunk), done: None, cost: Cost::default(), trusted: false, wrote: false, since: 0, commit: COMMIT_HOURS, bytes: Vec::new(), scratch: Vec::new() }
     }
 
     pub(crate) fn complete(&self) -> bool {
@@ -109,7 +110,7 @@ impl StreamLane {
         }
         self.since += 1;
         let pending: u64 = self.writers.iter().flatten().map(StreamWriter::pending_bytes).sum();
-        if self.since >= COMMIT_HOURS && (pending >= COMMIT_BYTES || self.since >= COMMIT_HOURS * 4) {
+        if self.since >= self.commit && (pending >= COMMIT_BYTES || self.since >= self.commit * 4) {
             self.since = 0;
             for writer in self.writers.iter_mut().flatten() {
                 writer.commit()?;
