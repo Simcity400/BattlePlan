@@ -27,14 +27,14 @@ fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
         fs::canonicalize(workshop.join("99/pack.zip")).unwrap()
     );
     assert_eq!(
-        here("C:/Users/someone/Documents/Paradox Interactive/Game/mod/local mod").unwrap(),
+        here("D:/Profiles/player/Paradox Interactive/Game/mod/local mod").unwrap(),
         fs::canonicalize(user.join("mod/local mod")).unwrap()
     );
     for refused in [
         "C:/Steam/steamapps/workshop/content/1234/100",
         "C:/Steam/steamapps/workshop/content/4321/99",
-        "C:/Users/someone/Documents/Paradox Interactive/Game/mod/missing",
-        "C:/Users/someone/mod/local mod/../../user",
+        "D:/Profiles/player/Paradox Interactive/Game/mod/missing",
+        "D:/Profiles/player/mod/local mod/../../user",
         "C:/Games/elsewhere",
     ] {
         let error = here(refused).unwrap_err().to_string();
