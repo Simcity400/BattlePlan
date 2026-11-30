@@ -85,6 +85,7 @@ struct SlotState {
     fade: f32,
     rate: f32,
     exiting: bool,
+    queued: bool,
     seen: u64,
 }
 
@@ -146,6 +147,7 @@ pub struct Scene {
     slot_free: Vec<u16>,
     slot_map: Vec<u16>,
     clips: Vec<Rect>,
+    live_clips: usize,
     fraction: f32,
     opacity: f32,
     generation: u64,
@@ -178,6 +180,18 @@ fn put(order: &mut Vec<u32>, dirty: &mut Vec<u32>, at: u32, value: u32) {
     } else if order[i] != value {
         order[i] = value;
         dirty.push(at);
+    }
+}
+
+fn same_transform(a: &Transform, b: &Transform) -> bool {
+    let bits = |t: &Transform| [t.translate.x, t.translate.y, t.scale.x, t.scale.y, t.opacity].map(f32::to_bits);
+    bits(a) == bits(b)
+}
+
+fn queue(moving: &mut Vec<u16>, st: &mut SlotState, idx: u16) {
+    if !st.queued {
+        st.queued = true;
+        moving.push(idx);
     }
 }
 
@@ -225,6 +239,7 @@ impl Scene {
             slot_free: Vec::new(),
             slot_map: Vec::new(),
             clips: Vec::new(),
+            live_clips: 0,
             fraction: 1.0,
             opacity: 1.0,
             generation: 0,
@@ -385,6 +400,7 @@ impl Scene {
         }
 
         self.compact_if_bloated();
+        self.live_clips = build.clips.len();
         let fading = self.seq.len() != self.present;
         let clips_hold = same && fading && self.clips.starts_with(&build.clips);
         if !clips_hold && (build.clips != self.clips || fading) {
@@ -392,46 +408,62 @@ impl Scene {
             if fading {
                 let mut index: Option<crate::builder::ClipMap> = None;
                 let mut moved = vec![0u16; self.clips.len() + 1];
-                let mut retire = Vec::new();
+                let mut added = Vec::new();
+                let mut retire: KeyMap<()> = KeyMap::default();
                 for key in &self.seq {
                     let st = &self.marks[key];
                     if !st.exiting {
                         continue;
                     }
+                    let base = clips.len();
+                    added.clear();
+                    let mut fits = true;
                     for &i in &st.pool {
-                        let r = &mut self.pool[i as usize];
-                        let old = usize::from(r.clip);
-                        if old == 0 {
+                        let old = usize::from(self.pool[i as usize].clip);
+                        if old == 0 || moved[old] != 0 {
                             continue;
                         }
-                        if moved[old] == 0 {
-                            #[cfg(test)]
-                            crate::work::add(&crate::work::CLIP_REMAP, 1);
-                            let rect = self.clips[old - 1];
-                            let map = index.get_or_insert_with(|| clips.iter().enumerate().map(|(at, c)| (clip_bits(*c), (at + 1) as u16)).collect());
-                            moved[old] = match map.get(&clip_bits(rect)) {
-                                Some(&id) => id,
-                                None if clips.len() < CLIP_LIMIT => {
-                                    clips.push(rect);
-                                    let id = clips.len() as u16;
-                                    map.insert(clip_bits(rect), id);
-                                    id
-                                }
-                                None => u16::MAX,
-                            };
+                        #[cfg(test)]
+                        crate::work::add(&crate::work::CLIP_REMAP, 1);
+                        let rect = self.clips[old - 1];
+                        let map = index.get_or_insert_with(|| clips.iter().enumerate().map(|(at, c)| (clip_bits(*c), (at + 1) as u16)).collect());
+                        moved[old] = match map.get(&clip_bits(rect)) {
+                            Some(&id) => id,
+                            None if clips.len() < CLIP_LIMIT => {
+                                clips.push(rect);
+                                let id = clips.len() as u16;
+                                map.insert(clip_bits(rect), id);
+                                added.push(old);
+                                id
+                            }
+                            None => {
+                                fits = false;
+                                break;
+                            }
+                        };
+                    }
+                    if !fits {
+                        let map = index.as_mut().expect("a clip was looked up");
+                        for rect in clips.drain(base..) {
+                            map.remove(&clip_bits(rect));
                         }
-                        if moved[old] == u16::MAX {
-                            retire.push(*key);
-                            break;
+                        for &old in &added {
+                            moved[old] = 0;
                         }
-                        if r.clip != moved[old] {
-                            r.clip = moved[old];
+                        retire.insert(*key, ());
+                        continue;
+                    }
+                    for &i in &st.pool {
+                        let r = &mut self.pool[i as usize];
+                        let to = moved[usize::from(r.clip)];
+                        if r.clip != 0 && r.clip != to {
+                            r.clip = to;
                             self.dirty_records.push(i);
                         }
                     }
                 }
-                for key in retire {
-                    self.retire(key);
+                if !retire.is_empty() {
+                    self.retire(&retire);
                 }
             }
             if clips != self.clips {
@@ -654,6 +686,7 @@ impl Scene {
         let mut missing = 0usize;
         let mut seen = 0usize;
         let mut revived = false;
+        let mut cancelled = false;
         for (key, t) in &build.slots {
             let Some(&idx) = self.slot_index.get(key) else {
                 missing += 1;
@@ -661,7 +694,7 @@ impl Scene {
                 continue;
             };
             let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
-            if st.base != *t {
+            if !same_transform(&st.base, t) {
                 st.base = *t;
                 self.dirty_slots.push(u32::from(idx));
             }
@@ -669,10 +702,11 @@ impl Scene {
                 st.exiting = false;
                 if fades.enter > 0.0 {
                     st.rate = 1.0 / fades.enter;
-                    self.moving.push(idx);
+                    queue(&mut self.moving, st, idx);
                 } else {
                     st.fade = 1.0;
                     st.rate = 0.0;
+                    cancelled = true;
                 }
                 self.dirty_slots.push(u32::from(idx));
                 self.active_slots += 1;
@@ -701,7 +735,7 @@ impl Scene {
             self.dirty_slots.push(i as u32);
             if fades.exit > 0.0 {
                 st.rate = -1.0 / fades.exit;
-                self.moving.push(i as u16);
+                queue(&mut self.moving, st, i as u16);
             } else {
                 st.rate = 0.0;
                 st.fade = 0.0;
@@ -709,25 +743,40 @@ impl Scene {
                 self.slots[i] = None;
                 self.slot_index.remove(&key);
                 self.slot_free.push(i as u16);
+                cancelled = true;
             }
+        }
+        if missing > 0 {
+            self.active_slots += missing;
+            if self.slot_free.len() + (SLOT_LIMIT + 1 - self.slots.len()) < missing {
+                for st in self.slots.iter_mut().flatten().filter(|s| s.exiting) {
+                    st.fade = 0.0;
+                    st.rate = 0.0;
+                }
+                self.release_dead_slots();
+                cancelled = true;
+            }
+        }
+        if cancelled {
+            let slots = &mut self.slots;
+            self.moving.retain(|&i| match slots[usize::from(i)].as_mut() {
+                Some(st) if st.rate != 0.0 => true,
+                Some(st) => {
+                    st.queued = false;
+                    false
+                }
+                None => false,
+            });
         }
         if missing == 0 {
             return revived;
-        }
-        self.active_slots += missing;
-        if self.slot_free.len() + (SLOT_LIMIT + 1 - self.slots.len()) < missing {
-            for st in self.slots.iter_mut().flatten().filter(|s| s.exiting) {
-                st.fade = 0.0;
-                st.rate = 0.0;
-            }
-            self.release_dead_slots();
         }
         let (fade, rate) = if fades.enter > 0.0 { (0.0, 1.0 / fades.enter) } else { (1.0, 0.0) };
         for (at, (key, t)) in build.slots.iter().enumerate() {
             if self.slot_map[at + 1] != 0 {
                 continue;
             }
-            let st = SlotState { key: *key, base: *t, fade, rate, exiting: false, seen: generation };
+            let st = SlotState { key: *key, base: *t, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
             let idx = match self.slot_free.pop() {
                 Some(i) => {
                     self.slots[usize::from(i)] = Some(st);
@@ -802,28 +851,30 @@ impl Scene {
         self.free.extend(st.pool);
     }
 
-    fn retire(&mut self, key: Key) {
-        if let Some(st) = self.marks.remove(&key) {
-            self.seq.retain(|k| *k != key);
-            self.give_back(st);
+    fn retire(&mut self, keys: &KeyMap<()>) {
+        self.seq.retain(|k| !keys.contains_key(k));
+        for key in keys.keys() {
+            if let Some(st) = self.marks.remove(key) {
+                self.give_back(st);
+            }
         }
     }
 
     pub fn advance(&mut self, dt: f32) {
         let mut any_dead = false;
         let mut moving = std::mem::take(&mut self.moving);
-        moving.sort_unstable();
-        moving.dedup();
         moving.retain(|&i| {
             #[cfg(test)]
             crate::work::add(&crate::work::MOTION_VISITS, 1);
             let Some(st) = self.slots[usize::from(i)].as_mut() else { return false };
             if st.rate == 0.0 {
+                st.queued = false;
                 return false;
             }
             st.fade = (st.fade + st.rate * dt).clamp(0.0, 1.0);
             if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
                 st.rate = 0.0;
+                st.queued = false;
             }
             any_dead |= st.exiting && st.fade <= 0.0;
             self.dirty_slots.push(u32::from(i));
@@ -834,6 +885,10 @@ impl Scene {
             self.release_dead_slots();
             let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
             self.order.truncate(end as usize);
+            if self.seq.len() == self.present && self.clips.len() > self.live_clips {
+                self.clips.truncate(self.live_clips);
+                self.clips_dirty = true;
+            }
             self.compact_if_bloated();
         }
     }
@@ -847,7 +902,7 @@ impl Scene {
     pub fn set_transform(&mut self, key: Key, transform: Transform) -> bool {
         let Some(&idx) = self.slot_index.get(&key) else { return false };
         let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
-        if st.base != transform {
+        if !same_transform(&st.base, &transform) {
             st.base = transform;
             self.dirty_slots.push(u32::from(idx));
         }
