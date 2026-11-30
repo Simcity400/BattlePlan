@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Build, Key, KeyMap, Node, NodeId, Point, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -126,6 +126,51 @@ impl<T> Picture<T> {
             Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
         }
     }
+
+    fn mark(&self) -> Mark {
+        Mark { moving: self.moving.len(), pulses: self.pulses.len(), projections: self.projections.len(), stacks: self.stacks.len(), art: self.wants.art.len(), wake_ms: self.wants.wake_ms }
+    }
+
+    fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced>) {
+        self.moving.truncate(mark.moving);
+        self.pulses.truncate(mark.pulses);
+        self.projections.truncate(mark.projections);
+        self.stacks.truncate(mark.stacks);
+        self.wants.art.truncate(mark.art);
+        self.wants.wake_ms = mark.wake_ms;
+        for r in replaced {
+            match r {
+                Replaced::Axis(key, before) => {
+                    self.axes.retain(|a| a.key != key);
+                    if let Some((i, a)) = before {
+                        self.axes.insert(i.min(self.axes.len()), a);
+                    }
+                }
+                Replaced::Domain(key, before) => {
+                    self.domains.retain(|d| d.key != key);
+                    if let Some((i, d)) = before {
+                        self.domains.insert(i.min(self.domains.len()), d);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Mark {
+    moving: usize,
+    pulses: usize,
+    projections: usize,
+    stacks: usize,
+    art: usize,
+    wake_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+enum Replaced {
+    Axis(AxisKey, Option<(usize, Axis)>),
+    Domain(AxisKey, Option<(usize, Domain)>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -142,6 +187,8 @@ pub struct Out<T> {
     dim: f32,
     groups: KeyMap<Replay>,
     capture: Option<Replay>,
+    mark: Mark,
+    replaced: Vec<Replaced>,
     step: u32,
     touched: usize,
 }
@@ -162,6 +209,8 @@ impl<T: Hash + Clone> Out<T> {
             dim: 1.0,
             groups: KeyMap::default(),
             capture: None,
+            mark: Mark::default(),
+            replaced: Vec::new(),
             step: 0,
             touched: 0,
         }
@@ -206,14 +255,25 @@ impl<T: Hash + Clone> Out<T> {
             self.groups.insert(key, replay);
             return;
         }
-        let mut replay = self.groups.remove(&key).unwrap_or_default();
+        let again = self.groups.get(&key).is_some_and(|r| r.seen == self.step);
+        let mut replay = if again { Replay::default() } else { self.groups.remove(&key).unwrap_or_default() };
         replay.declared.clear();
         self.capture = Some(replay);
+        self.mark = self.picture.mark();
+        self.replaced.clear();
         draw(self);
-        self.b.end_group();
+        let end = self.b.end_group();
         let mut replay = self.capture.take().expect("group capture");
-        replay.seen = self.step;
-        self.groups.insert(key, replay);
+        match end {
+            GroupEnd::Built => {
+                replay.seen = self.step;
+                self.groups.insert(key, replay);
+            }
+            GroupEnd::Dropped => {
+                let mark = self.mark;
+                self.picture.undo(&mark, self.replaced.drain(..).rev());
+            }
+        }
     }
 
     pub fn picture(&self) -> &Picture<T> {
@@ -265,6 +325,12 @@ impl<T: Hash + Clone> Out<T> {
     fn record(&mut self, d: Declaration) {
         if let Some(c) = &mut self.capture {
             c.declared.push(d.clone());
+            let p = &self.picture;
+            match &d {
+                Declaration::Axis(a) => self.replaced.push(Replaced::Axis(a.key, p.axes.iter().position(|x| x.key == a.key).map(|i| (i, p.axes[i])))),
+                Declaration::Domain(n) => self.replaced.push(Replaced::Domain(n.key, p.domains.iter().position(|x| x.key == n.key).map(|i| (i, p.domains[i].clone())))),
+                _ => {}
+            }
         }
         self.picture.land(self.dim, d);
     }
