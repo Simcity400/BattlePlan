@@ -2675,3 +2675,18 @@ fn crossed_band_is_empty() {
         assert_eq!(valid.draw_list().iter().filter(|(r, _)| r.kind == record::kind::BAND).count(), 1);
     }
 }
+
+#[test]
+fn scaled_narrow_band_hits_its_midpoint() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let slot = b.slot(Key::of("narrow"), Transform { scale: Point::new(2f32.powi(27), 1.0), ..Transform::IDENTITY });
+    b.set_slot(slot);
+    b.hit_band(Key::of("band hit"), (0.0, 2f32.powi(-21)), BandEdges { a0: 10.0, a1: 20.0, b0: 70.0, b1: 80.0 }, 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let key = Some(Key::of("band hit"));
+    assert_eq!(scene.hit(Point::new(32.0, 45.0)), key, "64 px wide on screen, the band covers 40 to 50 at x = 32");
+    assert_eq!(scene.hit(Point::new(32.0, 15.0)), None, "15 is under the band's left end, not under its middle");
+    assert_eq!(scene.hit(Point::new(1.0, 15.0)), key);
+    assert_eq!(scene.hit(Point::new(63.0, 75.0)), key);
+}
