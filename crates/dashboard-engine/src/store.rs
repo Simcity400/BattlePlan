@@ -4,7 +4,9 @@ use std::sync::Arc;
 use dataset::{Instance, Recording, StateCodec};
 use timeline::{Cache, Cursor, Quality, Span};
 
-use crate::core::{Delivery, Found, Progress, Request, Which};
+use crate::core::{Delivery, Found, Progress, Request};
+
+const CURSORS: usize = 2;
 
 pub trait Read {
     fn read(&mut self, instance: &Instance, request: &Request) -> Delivery;
@@ -16,7 +18,7 @@ pub struct Store {
     cache: Cache,
     recording: Recording,
     chunks: Vec<Span>,
-    cursors: HashMap<(Instance, Which, usize), Cursor<StateCodec>>,
+    cursors: HashMap<(Instance, usize), Vec<Cursor<StateCodec>>>,
     complete: HashMap<(Instance, usize), (u64, u64)>,
     refreshes: u64,
 }
@@ -34,23 +36,28 @@ impl Store {
         self.refreshes
     }
 
-    fn cursor(&mut self, instance: &Instance, which: Which, chunk: usize) -> Result<Option<&mut Cursor<StateCodec>>, timeline::Error> {
-        let key = (instance.clone(), which, chunk);
-        if !self.cursors.contains_key(&key) {
-            let cache_key = dataset::cache_key(&self.recording, instance, self.chunks[chunk]);
-            match self.cache.open(&cache_key, self.chunks[chunk], StateCodec)? {
-                Some(cursor) => {
-                    self.cursors.insert(key.clone(), cursor);
-                }
-                None => return Ok(None),
+    fn cursor(&mut self, instance: &Instance, chunk: usize, hour: i32) -> Result<Option<&mut Cursor<StateCodec>>, timeline::Error> {
+        let key = (instance.clone(), chunk);
+        let pool = self.cursors.get(&key).map_or(&[][..], Vec::as_slice);
+        let behind = pool.iter().enumerate().filter_map(|(i, c)| c.position().filter(|p| p.hour <= hour).map(|p| (p.hour, i))).max().map(|(_, i)| i);
+        let nearest = pool.iter().enumerate().min_by_key(|(_, c)| c.position().map_or(i32::MAX, |p| p.hour)).map(|(i, _)| i);
+        let at = match (behind, nearest) {
+            (Some(i), _) => i,
+            (None, Some(i)) if pool.len() >= CURSORS => i,
+            _ => {
+                let cache_key = dataset::cache_key(&self.recording, instance, self.chunks[chunk]);
+                let Some(cursor) = self.cache.open(&cache_key, self.chunks[chunk], StateCodec)? else { return Ok(None) };
+                let pool = self.cursors.entry(key.clone()).or_default();
+                pool.push(cursor);
+                pool.len() - 1
             }
-        }
-        Ok(self.cursors.get_mut(&key))
+        };
+        Ok(self.cursors.get_mut(&key).and_then(|pool| pool.get_mut(at)))
     }
 
-    fn at(&mut self, instance: &Instance, which: Which, chunk: usize, hour: i32) -> Result<Option<Found>, timeline::Error> {
+    fn at(&mut self, instance: &Instance, chunk: usize, hour: i32) -> Result<Option<Found>, timeline::Error> {
         self.refreshes += 1;
-        let Some(cursor) = self.cursor(instance, which, chunk)? else { return Ok(None) };
+        let Some(cursor) = self.cursor(instance, chunk, hour)? else { return Ok(None) };
         let position = match cursor.position() {
             Some(held) if held.hour <= hour => cursor.step_to(hour)?,
             _ => cursor.seek(hour)?,
@@ -68,7 +75,7 @@ impl Read for Store {
         let mut found = Found::Nothing;
         for at in (0..=chunk).rev() {
             let hour = if at == chunk { request.hour } else { self.chunks[at].last() };
-            match self.at(instance, request.which, at, hour) {
+            match self.at(instance, at, hour) {
                 Ok(Some(Found::Reading { shows, quality, state })) => {
                     let quality = if at == chunk { quality } else { Quality::Beyond };
                     found = Found::Reading { shows, quality, state };
@@ -96,7 +103,7 @@ impl Read for Store {
                 continue;
             }
             self.refreshes += 1;
-            let Ok(Some(cursor)) = self.cursor(instance, Which::Now, chunk) else { continue };
+            let Ok(Some(cursor)) = self.cursor(instance, chunk, i32::MAX) else { continue };
             let Ok(frontier) = cursor.refresh() else { continue };
             let h = u64::try_from(frontier.fine_through - span.first() + 1).unwrap_or(0);
             let d = frontier.coarse_through.map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
@@ -106,7 +113,6 @@ impl Read for Store {
             hourly += h;
             daily += d;
         }
-        let share = |a: u64, b: u64| if b == 0 { 0.0 } else { (a as f64 / b as f64) as f32 };
-        Progress { hourly: share(hourly, hours), daily: share(daily, days) }
+        Progress { hours_baked: hourly, hours, days_baked: daily, days }
     }
 }

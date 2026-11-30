@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use dataset::State;
 use scene_marks::{Fades, Patch, Rect};
-use views::{Options, Program, View, ViewError};
+use views::{OptionKind, Options, Program, View, ViewError};
 use widget_bars::{Bars, BarsModel, Bind};
-use widget_core::body::Subject;
-use widget_core::{Body, Ctx, FrameContent, Panel};
+use widget_core::body::{Choice, Subject};
+use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
 use crate::cadence::Clock;
 use crate::core::{Decision, Delivery, Engine, Progress, Request, SourceId};
@@ -27,6 +27,8 @@ struct Widget {
     spare: Option<BarsModel>,
     restamped: bool,
     decision: Option<Decision>,
+    presented: Option<u64>,
+    cut: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -44,15 +46,14 @@ pub struct FrameStats {
 pub struct Page {
     engine: Engine,
     widgets: Vec<Widget>,
-    seen_generation: Option<u64>,
 }
 
 fn subject(view: &View) -> Subject {
     Subject { subject: view.title.to_lowercase(), things: "rows".into(), loading_label: None, pinned: false }
 }
 
-fn frame(view: &View, decision: Option<&Decision>) -> FrameContent {
-    let summary = decision.and_then(|d| d.progress).map(|p: Progress| format!("Baked {:.0}% hourly, {:.0}% daily", p.hourly * 100.0, p.daily * 100.0));
+fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>) -> FrameContent {
+    let summary = decision.and_then(|d| d.progress).map(|p: Progress| format!("Baked {:.0}% hourly, {:.0}% daily", p.hourly() * 100.0, p.daily() * 100.0));
     FrameContent {
         title: view.title.to_owned(),
         icon: None,
@@ -60,7 +61,7 @@ fn frame(view: &View, decision: Option<&Decision>) -> FrameContent {
         summary,
         country: None,
         views: None,
-        time: decision.map(|d| d.chip),
+        time: chip,
         editing: false,
     }
 }
@@ -91,20 +92,36 @@ impl BuiltProgram {
 }
 
 impl Widget {
+    fn unbound(&self) -> Option<Body> {
+        let per_hour = matches!(self.built, BuiltProgram::PerHour(_));
+        let selection = views::common::COUNTRY.name;
+        let declared = self.placement.view.options.iter().any(|o| o.name == selection && matches!(o.kind, OptionKind::Country));
+        (per_hour && declared && self.placement.options.country(selection).is_none()).then_some(Body::Choose { choice: Choice::Country { prompt: None } })
+    }
+
+    fn clear(&mut self) {
+        self.panel.clear_model();
+        self.shown = None;
+        self.spare = None;
+        self.failed = None;
+    }
+
     fn apply(&mut self, decision: Decision) -> bool {
         if self.decision.as_ref() == Some(&decision) {
             return false;
         }
         let mut built = false;
         let mut body = decision.body.clone();
-        match &decision.now {
-            None => {
-                self.panel.clear_model();
-                self.shown = None;
-                self.spare = None;
-                self.failed = None;
+        let mut chip = decision.chip;
+        let per_hour = matches!(self.built, BuiltProgram::PerHour(_));
+        let next_hour = decision.next_hour.unwrap_or(decision.hour);
+        match (&decision.now, self.unbound()) {
+            (_, Some(choose)) => {
+                self.clear();
+                body = choose;
             }
-            Some(now) => {
+            (None, None) => self.clear(),
+            (Some(now), None) => {
                 let same_states = self.shown.as_ref().is_some_and(|(held, next, _)| {
                     Arc::ptr_eq(held, now)
                         && match (next, &decision.next) {
@@ -114,18 +131,18 @@ impl Widget {
                         }
                 });
                 let same_hour = self.shown.as_ref().is_some_and(|(_, _, hour)| *hour == decision.hour);
-                if same_states && !same_hour && self.failed.is_none() {
+                if same_states && !same_hour && !per_hour && self.failed.is_none() {
                     if let Some(mut model) = self.spare.take().or_else(|| self.panel.model().cloned()) {
                         model.hour = decision.hour;
-                        let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, decision.hour).ok());
+                        let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, next_hour).ok());
                         self.panel.set_model(model, next);
                         self.restamped = true;
                     }
-                } else if !same_states {
+                } else if !same_states || per_hour && !same_hour {
                     self.spare = None;
                     match model(&self.built, &self.placement.options, now, decision.hour) {
                         Ok(model) => {
-                            let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, decision.hour).ok());
+                            let next = decision.next.as_ref().and_then(|n| model_of(&self.built, &self.placement.options, n, next_hour).ok());
                             self.panel.set_model(model, next);
                             self.failed = None;
                             built = true;
@@ -138,12 +155,23 @@ impl Widget {
                 }
                 self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
                 if let Some(reason) = &self.failed {
-                    body = if matches!(decision.body, Body::Picture) { Body::NotRecorded { reason: Some(reason.clone()), span: None } } else { Body::Waiting };
+                    if matches!(decision.body, Body::Picture) {
+                        body = Body::NotRecorded { reason: Some(reason.clone()), span: None };
+                    } else {
+                        body = Body::Waiting;
+                        chip = TimeChip::Reading { hour: decision.at, spinner: true };
+                    }
                 }
             }
         }
+        if let Some(generation) = decision.generation
+            && self.presented != Some(generation)
+        {
+            self.presented = Some(generation);
+            self.cut = true;
+        }
         self.panel.set_body(body);
-        self.panel.set_frame(frame(self.placement.view, Some(&decision)));
+        self.panel.set_frame(frame(self.placement.view, Some(&decision), Some(chip)));
         self.decision = Some(decision);
         built
     }
@@ -163,10 +191,10 @@ impl Page {
             let source = engine.source(source);
             let built = BuiltProgram::of(placement.view, &placement.options);
             let size = (placement.rect.width(), placement.rect.height());
-            let panel = Panel::new(frame(placement.view, None), subject(placement.view), size);
-            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, spare: None, restamped: false, decision: None });
+            let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
+            widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, spare: None, restamped: false, decision: None, presented: None, cut: false });
         }
-        Ok(Self { engine, widgets, seen_generation: None })
+        Ok(Self { engine, widgets })
     }
 
     pub fn engine(&self) -> &Engine {
@@ -216,8 +244,6 @@ impl Page {
 
     pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, mut out: impl FnMut(usize, Patch)) -> FrameStats {
         let mut stats = FrameStats::default();
-        let reset = self.seen_generation != Some(clock.generation);
-        self.seen_generation = Some(clock.generation);
         let cadence = self.engine.cadence();
         let interval = match cadence {
             Some(c) if clock.playing && clock.speed > 0.0 => (f64::from(c.stride) / clock.speed) as f32,
@@ -229,7 +255,8 @@ impl Page {
             let t0 = now();
             stats.models += usize::from(widget.apply(decision));
             let t1 = now();
-            stats.rebuilt += usize::from(widget.panel.rebuild(cx, if reset { Fades::NONE } else { fades }));
+            let cut = std::mem::take(&mut widget.cut);
+            stats.rebuilt += usize::from(widget.panel.rebuild(cx, if cut { Fades::NONE } else { fades }));
             stats.model_ns += t1.saturating_sub(t0);
             stats.build_ns += now().saturating_sub(t1);
             let displaced = widget.panel.recycle();
@@ -238,7 +265,7 @@ impl Page {
                 widget.spare = displaced;
             }
             let held = !matches!(widget.panel.body, Body::Picture);
-            let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset };
+            let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset: cut };
             widget.panel.pose(cx, &pose);
             let patch = widget.panel.patch();
             stats.patch_bytes += patch.bytes();

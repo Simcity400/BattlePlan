@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use dashboard_engine::{Clock, FrameStats, Page, Placement, Read, Store, Which};
+use dashboard_engine::{Clock, FrameStats, Page, Placement, Read, Store};
 use dataset::Manifest;
 use scene_marks::{Patch, Rect};
 use scene_render::{Layer, Placement as Slot};
@@ -39,7 +39,7 @@ fn options(view: &'static View, given: Vec<(&str, OptionValue)>) -> io::Result<v
 
 fn leader(store: &mut Store, at: i32) -> Option<String> {
     let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let request = dashboard_engine::Request { source: 0, which: Which::Now, hour: at, generation: 0 };
+    let request = dashboard_engine::Request { source: 0, hour: at, generation: 0 };
     let dashboard_engine::Found::Reading { state, .. } = store.read(&factories, &request).found else { return None };
     let column = state.table.column("all.available")?;
     state.table.rows().iter().enumerate().filter_map(|(i, row)| Some((state.table.cell(i, column).value()?.measured()?, row.key.clone()))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, key): (_, RowKey)| key.as_str().to_owned())
@@ -149,12 +149,12 @@ impl Demo {
         let (first, last) = (self.span.first(), self.span.last());
         for descriptor in dataset::all() {
             let instance = descriptor.instance(descriptor.defaults());
-            let timed = |store: &mut Store, hours: &[i32], which: Which| {
+            let timed = |store: &mut Store, hours: &[i32]| {
                 let start = platform::meter::precise_thread_ns();
                 let mut changed = 0u32;
                 let mut held: Option<Arc<dataset::State>> = None;
                 for (i, &hour) in hours.iter().enumerate() {
-                    let request = dashboard_engine::Request { source: 0, which, hour, generation: i as u64 };
+                    let request = dashboard_engine::Request { source: 0, hour, generation: i as u64 };
                     if let dashboard_engine::Found::Reading { state, .. } = store.read(&instance, &request).found {
                         changed += u32::from(held.as_ref().is_none_or(|h| !Arc::ptr_eq(h, &state)));
                         held = Some(state);
@@ -166,9 +166,9 @@ impl Demo {
             let hourly: Vec<i32> = (0..steps as i32).map(|i| (start + i).min(last)).collect();
             let daily: Vec<i32> = (0..steps as i32).map(|i| dashboard_engine::on_grid((start + 24 * i).min(last), 24)).filter(|h| *h >= first).collect();
             let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(i64::from(last - first))).collect();
-            let (hour_us, hour_changes) = timed(&mut self.store, &hourly, Which::Now);
-            let (day_us, day_changes) = timed(&mut self.store, &daily, Which::Next);
-            let (seek_us, _) = timed(&mut self.store, &seeks, Which::Now);
+            let (hour_us, hour_changes) = timed(&mut self.store, &hourly);
+            let (day_us, day_changes) = timed(&mut self.store, &daily);
+            let (seek_us, _) = timed(&mut self.store, &seeks);
             out.push(ReadCost { dataset: instance.to_string(), hour_us, hour_changes, day_us, day_changes, seek_us, steps });
         }
         out
