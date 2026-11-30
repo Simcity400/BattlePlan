@@ -17992,6 +17992,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-heat"
+version = "0.1.0"
+dependencies = [
+ "game-model",
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
 name = "widget-table"
 version = "0.1.0"
 dependencies = [
