@@ -134,6 +134,7 @@ pub(crate) struct Source {
     pub(crate) picture: Option<Reading>,
     pub(crate) verdict: Option<Final>,
     ahead: Vec<Reading>,
+    due: Vec<Reading>,
 }
 
 impl Source {
@@ -178,7 +179,8 @@ impl Source {
         }
         let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.shows <= hour);
         self.ahead = ahead;
-        let Some(best) = due.into_iter().max_by_key(Reading::rank) else { return };
+        let Some(best) = due.iter().max_by_key(|r| r.rank()).cloned() else { return };
+        self.due.extend(due);
         let better = match &self.picture {
             Some(r) if r.generation == generation => best.rank() > r.rank(),
             _ => true,
@@ -222,7 +224,7 @@ impl Engine {
         if let Some(at) = self.sources.iter().position(|s| s.instance == instance) {
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new() });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), due: Vec::new() });
         self.sources.len() - 1
     }
 
@@ -294,6 +296,10 @@ impl Engine {
             }
         }
         out
+    }
+
+    pub fn take_due(&mut self, source: SourceId) -> Vec<Reading> {
+        std::mem::take(&mut self.sources[source].due)
     }
 
     pub fn retry(&mut self, source: SourceId) -> bool {
