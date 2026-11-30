@@ -257,6 +257,10 @@ impl Page for family_page::FamilyPage {
     }
 }
 
+pub fn ctx_revision(mode: scene_style::Mode, scale: f32) -> u64 {
+    scene_marks::Key::of(("widget-ctx", mode, scale.to_bits())).0
+}
+
 pub fn open_page(cfg: page::PageConfig) -> Box<dyn Page> {
     if cfg.family { Box::new(family_page::FamilyPage::new(cfg)) } else { Box::new(page::DemoPage::new(cfg)) }
 }

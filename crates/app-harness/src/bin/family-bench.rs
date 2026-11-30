@@ -185,7 +185,7 @@ fn main() {
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let text = TextSystem::bundled_only();
-    let cx = Ctx::new(&tokens, &styles, &text).with_art(&Flags);
+    let cx = Ctx::new(&tokens, &styles, &text, app_harness::ctx_revision(Mode::Dark, 1.0)).with_art(&Flags);
     let hours: Vec<i32> = (0..64).map(|k| JAN_1936 + 2000 + k).collect();
     let models: Vec<BarsModel> = hours.iter().map(|&h| race(h, 20)).collect();
     let body = Rect::new(12.0, 38.0, 468.0, 590.0);

@@ -42,7 +42,7 @@ fn subject() -> Subject {
 #[test]
 fn the_header_collapses_in_its_five_stages_as_it_narrows() {
     let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let c = content();
     let mut stages = Vec::new();
     for w in (120..=900).rev().step_by(20) {
@@ -83,7 +83,7 @@ fn time_chip_labels_name_the_hour_the_figures_belong_to() {
 #[test]
 fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let c = content();
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
@@ -109,7 +109,7 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
 
 fn state(body: &Body) -> (Vec<String>, Vec<Target<()>>, bool) {
     let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut out: Out<()> = Out::new();
     let text = body.text(&subject());
     let rect = Rect::new(12.0, 38.0, 588.0, 390.0);
@@ -310,7 +310,7 @@ fn point_on(panel: &Panel<Dot>, want: &Target<u8>) -> Point {
 #[test]
 fn frame_controls_and_state_actions_answer_only_a_primary_click() {
     let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
     panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
     panel.rebuild(&cx, Fades::NONE);
@@ -338,7 +338,7 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
 #[test]
 fn a_picture_body_before_its_model_arrives_shows_loading() {
     let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text);
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut loading: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
     loading.rebuild(&cx, Fades::NONE);
     for body in [Body::Picture, Body::Waiting, Body::Held { since: 5 }] {
