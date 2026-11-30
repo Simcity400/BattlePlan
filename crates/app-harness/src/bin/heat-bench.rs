@@ -198,6 +198,34 @@ where
     })
 }
 
+fn panel_recycled<F: Family>(bench: &Bench<'_>, label: &'static str, cx: &Ctx<'_>, kind: HeatKind, size: (f32, f32), models: &[Valid<F::Model>]) -> Report
+where
+    F::Model: Clone + Codec,
+{
+    let n = models.len();
+    let deltas: Vec<<F::Model as Model>::Delta> = (0..n).map(|j| models[(j + n - 2) % n].diff(&models[j])).collect();
+    let subject = Subject { subject: "heat".into(), things: "cells".into(), loading_label: None, pinned: false };
+    let mut panel: Panel<F> = Panel::new(frame(kind, true), subject, size);
+    panel.set_body(Body::Picture);
+    let mut patch = scene_marks::Patch::default();
+    let mut spare: Option<Valid<F::Model>> = None;
+    bench.measure(label, |i, c| {
+        let j = i as usize % n;
+        let m = match spare.take() {
+            Some(mut held) => {
+                held.apply(&deltas[j]).expect("the two-step delta applies to the recycled model");
+                held
+            }
+            None => models[j].clone(),
+        };
+        panel.set_model(m, None);
+        panel.rebuild(cx, Fades::NONE);
+        panel.patch_into(&mut patch);
+        note(c, panel.scene(), &patch);
+        spare = panel.recycle();
+    })
+}
+
 fn applies<M: Model + Clone + Codec>(bench: &Bench<'_>, label: &'static str, models: &[Valid<M>]) -> Report {
     let encoded: Vec<Vec<u8>> = models.windows(2).map(|w| w[0].diff(&w[1]).to_bytes()).collect();
     let mut held = models[0].clone();
@@ -233,8 +261,11 @@ fn main() {
         panel_steps::<HeatMatrix>(&bench, "matrix 10×10: hourly step (panel)", &cx, HeatKind::TradeFlows, (560.0, 340.0), &trade),
         panel_steps::<HeatMatrix>(&bench, "matrix 10×10: nothing changed (panel)", &cx, HeatKind::TradeFlows, (560.0, 340.0), &still),
         panel_steps::<HeatMatrix>(&bench, "matrix 1,500×1,500 sparse: one cell changes per hour (panel)", &cx, HeatKind::TradeFlows, (900.0, 700.0), &big),
+        panel_recycled::<HeatMatrix>(&bench, "matrix 1,500×1,500 sparse: one cell per hour, recycled model + delta (panel)", &cx, HeatKind::TradeFlows, (900.0, 700.0), &big),
+        panel_recycled::<HeatMatrix>(&bench, "matrix 10×10: hourly step, recycled model + delta (panel)", &cx, HeatKind::TradeFlows, (560.0, 340.0), &trade),
         applies::<MatrixModel>(&bench, "matrix 10×10: decode + apply one hour's delta", &trade),
         panel_steps::<HeatLanes>(&bench, "lanes 4 × 40 days: hourly step (panel)", &cx, HeatKind::Convoys, (560.0, 240.0), &convoys),
+        panel_recycled::<HeatLanes>(&bench, "lanes 4 × 40 days: hourly step, recycled model + delta (panel)", &cx, HeatKind::Convoys, (560.0, 240.0), &convoys),
         panel_steps::<HeatLanes>(&bench, "lanes 4 × 40 days: nothing changed (panel)", &cx, HeatKind::Convoys, (560.0, 240.0), &lanes_still),
         panel_steps::<HeatLanes>(&bench, "lanes 5 categorical × 40 days: hourly step (panel)", &cx, HeatKind::Weather, (560.0, 240.0), &weather),
         applies::<LanesModel>(&bench, "lanes 4 × 40 days: decode + apply one hour's delta", &convoys),

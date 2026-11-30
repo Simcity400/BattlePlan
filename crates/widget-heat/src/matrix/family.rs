@@ -119,7 +119,7 @@ impl Family for HeatMatrix {
                 out.push(Drawn { subject: Arc::from(format!("{}/{}", p.key.as_str(), c.column)), fact: "cell".into(), shown: c.shown });
             }
         }
-        if !layout.legend_marks.is_empty() {
+        if layout.legend_marks.ramp {
             out.extend(layout.legend.drawn().into_iter().map(|(fact, shown)| Drawn { subject: Arc::from(LEGEND), fact: fact.into(), shown }));
         }
         out

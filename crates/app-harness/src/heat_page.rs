@@ -379,33 +379,45 @@ impl HeatLive {
         match &mut self.panel {
             HeatPanel::Matrix(p, held) => {
                 if fresh {
-                    let next = matrix(self.kind, k).expect("a matrix view");
-                    let now = held.take().map_or_else(|| next.clone(), |mut h| {
-                        h.apply(&h.diff(&next)).expect("a diff applies to the model it was taken from");
-                        h
-                    });
-                    *held = Some(now.clone());
+                    let next = matrix(self.kind, k).expect("a view");
+                    let now = match held.take() {
+                        Some(mut h) => {
+                            let d = h.diff(&next);
+                            h.apply(&d).expect("a diff applies to the model it was taken from");
+                            h
+                        }
+                        None => next,
+                    };
                     p.set_body(Body::Picture);
                     p.set_model(now, ahead.then(|| matrix(self.kind, k + 1)).flatten());
                     p.set_frame(frame(self.kind, playing));
                 }
                 let rebuilt = p.rebuild(cx, fades);
+                if let Some(r) = p.recycle() {
+                    *held = Some(r);
+                }
                 p.pose(cx, clock);
                 (p.patch(), rebuilt)
             }
             HeatPanel::Lanes(p, held) => {
                 if fresh {
-                    let next = lanes(self.kind, k).expect("a lanes view");
-                    let now = held.take().map_or_else(|| next.clone(), |mut h| {
-                        h.apply(&h.diff(&next)).expect("a diff applies to the model it was taken from");
-                        h
-                    });
-                    *held = Some(now.clone());
+                    let next = lanes(self.kind, k).expect("a view");
+                    let now = match held.take() {
+                        Some(mut h) => {
+                            let d = h.diff(&next);
+                            h.apply(&d).expect("a diff applies to the model it was taken from");
+                            h
+                        }
+                        None => next,
+                    };
                     p.set_body(Body::Picture);
                     p.set_model(now, ahead.then(|| lanes(self.kind, k + 1)).flatten());
                     p.set_frame(frame(self.kind, playing));
                 }
                 let rebuilt = p.rebuild(cx, fades);
+                if let Some(r) = p.recycle() {
+                    *held = Some(r);
+                }
                 p.pose(cx, clock);
                 (p.patch(), rebuilt)
             }

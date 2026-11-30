@@ -88,7 +88,7 @@ fn chrome(l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
         out.b.rect(Key::of(("heat-matrix", "head-rule")), Rect::new(g.body.x0, g.grid.y0 - cx.hairline(), g.body.x1, g.grid.y0), &RectStyle::fill(rule));
         out.b.rect(Key::of(("heat-matrix", "gutter-rule")), Rect::new(g.grid.x0 - cx.hairline(), g.top, g.grid.x0, g.grid.y1), &RectStyle::fill(rule));
     }
-    legend::draw(out, Key::of(("heat-matrix", "legend")), &l.legend_marks, cx);
+    legend::draw(out, Key::of(("heat-matrix", "legend")), &l.legend_marks.marks, cx);
 }
 
 fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {

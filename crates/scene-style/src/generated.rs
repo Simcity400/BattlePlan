@@ -2058,10 +2058,6 @@ pub struct HeatMatrixStyle {
     pub name_width: f32,
     pub column_head_height: f32,
     pub legend_height: f32,
-    pub ramp: RampKind,
-    pub missing: HeatMatrixMissing,
-    pub partial: HeatMatrixPartial,
-    pub column_motion: MotionRole,
     pub pad: f32,
     pub wide_cell_min: f32,
     pub wide_cell_max: f32,
@@ -2098,16 +2094,6 @@ pub struct HeatMatrixStyle {
     pub head_rule: ColourRole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum HeatMatrixMissing {
-    Hatch,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum HeatMatrixPartial {
-    HatchOverColour,
-}
-
 impl HeatMatrixStyle {
     pub(crate) fn at(scale: Scale) -> Self {
         Self {
@@ -2119,10 +2105,6 @@ impl HeatMatrixStyle {
             name_width: scale.px(120.0),
             column_head_height: scale.px(18.0),
             legend_height: scale.px(24.0),
-            ramp: RampKind::Sequential,
-            missing: HeatMatrixMissing::Hatch,
-            partial: HeatMatrixPartial::HatchOverColour,
-            column_motion: MotionRole::Enter,
             pad: scale.px(8.0),
             wide_cell_min: scale.px(34.0),
             wide_cell_max: scale.px(64.0),
@@ -2167,11 +2149,9 @@ pub struct HeatLanesStyle {
     pub readout_width: f32,
     pub row_height: f32,
     pub row_gap: f32,
-    pub tile_gap: f32,
     pub tile_radius: f32,
     pub axis_height: f32,
     pub legend_height: f32,
-    pub ramp: RampKind,
     pub pad: f32,
     pub row_min: f32,
     pub row_max: f32,
@@ -2208,11 +2188,9 @@ impl HeatLanesStyle {
             readout_width: scale.px(96.0),
             row_height: scale.px(26.0),
             row_gap: scale.px(4.0),
-            tile_gap: scale.px(1.0),
             tile_radius: scale.px(2.0),
             axis_height: scale.px(20.0),
             legend_height: scale.px(24.0),
-            ramp: RampKind::Diverging,
             pad: scale.px(8.0),
             row_min: scale.px(18.0),
             row_max: scale.px(28.0),

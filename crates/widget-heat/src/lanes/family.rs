@@ -78,7 +78,7 @@ impl Family for HeatLanes {
                 out.push(Drawn { subject: subject.clone(), fact: "readout".into(), shown: r.shown });
             }
         }
-        if !layout.legend_marks.is_empty() {
+        if layout.legend_marks.ramp {
             out.extend(layout.legend.drawn().into_iter().map(|(fact, shown)| Drawn { subject: Arc::from(LEGEND), fact: fact.into(), shown }));
         }
         out
