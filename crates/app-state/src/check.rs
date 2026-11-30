@@ -1,15 +1,41 @@
 use std::cell::RefCell;
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::BuildHasher;
 use std::fmt::Debug;
 
 use proptest::collection::vec;
 use proptest::prelude::any;
-use proptest::test_runner::{Config, RngSeed, TestRunner};
+use proptest::strategy::Strategy;
+use proptest::test_runner::{Config, RngSeed, TestCaseError, TestRunner};
 
 use crate::machine::{Event, Ignored, Kind, Machine, Outcome, Token, Transition};
 
-pub fn config(cases: u32, seed: u64) -> Config {
-    Config { cases, rng_seed: RngSeed::Fixed(seed), failure_persistence: None, ..Config::default() }
+pub const SEED_VARIABLE: &str = "APP_STATE_SEED";
+
+fn seed(fixed: u64) -> u64 {
+    match std::env::var(SEED_VARIABLE) {
+        Err(_) => fixed,
+        Ok(given) if given.trim().is_empty() => fixed,
+        Ok(given) if given == "fresh" => RandomState::new().hash_one(fixed),
+        Ok(given) => {
+            let parsed = match given.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16),
+                None => given.parse(),
+            };
+            parsed.unwrap_or_else(|_| panic!("{SEED_VARIABLE} is \"fresh\" or a seed, not {given:?}"))
+        }
+    }
+}
+
+pub fn run<S: Strategy>(cases: u32, fixed: u64, strategy: S, test: impl Fn(S::Value) -> Result<(), TestCaseError>) -> u64 {
+    let seed = seed(fixed);
+    let config = Config { cases, rng_seed: RngSeed::Fixed(seed), failure_persistence: None, ..Config::default() };
+    if let Err(failure) = TestRunner::new(config).run(&strategy, test) {
+        panic!("{failure}
+seed {seed:#x}; run again with {SEED_VARIABLE}={seed:#x}");
+    }
+    seed
 }
 
 pub fn token(awaiting: &[Token], pick: u32) -> Token {
@@ -58,11 +84,14 @@ impl Audit {
         outcome
     }
 
-    pub fn covered(&self, table: &[Transition]) {
+    pub fn covered(&self, table: &[Transition], seed: u64, gate: bool) {
         let strays: Vec<String> = self.strays.iter().map(|((from, event, to, effects), shown)| format!("{from:?}, {event:?} => {to:?} {effects:?}; by {shown}")).collect();
-        assert!(strays.is_empty(), "runs took transitions the table does not hold:
+        assert!(strays.is_empty(), "runs took transitions the table does not hold (seed {seed:#x}):
 {}", strays.join("
 "));
+        if !gate {
+            return;
+        }
         let missing: Vec<_> = table.iter().filter(|t| !self.seen.contains(&(t.from, t.event, t.to, t.effects.to_vec()))).collect();
         assert!(missing.is_empty(), "the table holds transitions no run took: {missing:#?}");
     }
@@ -85,22 +114,18 @@ where
 {
     pub fn run(&self) {
         let audit = RefCell::new(Audit::default());
-        let mut runner = TestRunner::new(config(self.cases, self.seed));
-        let ops = vec((any::<u8>(), any::<u32>()), 0..48);
-        runner
-            .run(&ops, |ops| {
-                let mut machine = (self.start)();
-                let mut audit = audit.borrow_mut();
-                for (choice, pick) in ops {
-                    let event = (self.decode)(&machine, choice, pick);
-                    audit.step(&mut machine, event);
-                    (self.holds)(&machine);
-                    settles(&machine, &(self.users)(&machine), 4);
-                }
-                Ok(())
-            })
-            .unwrap();
-        audit.borrow().covered(M::TABLE);
+        let seed = run(self.cases, self.seed, vec((any::<u8>(), any::<u32>()), 0..48), |ops| {
+            let mut machine = (self.start)();
+            let mut audit = audit.borrow_mut();
+            for (choice, pick) in ops {
+                let event = (self.decode)(&machine, choice, pick);
+                audit.step(&mut machine, event);
+                (self.holds)(&machine);
+                settles(&machine, &(self.users)(&machine), 4);
+            }
+            Ok(())
+        });
+        audit.borrow().covered(M::TABLE, seed, seed == self.seed);
     }
 }
 
