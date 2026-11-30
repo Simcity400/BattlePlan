@@ -43,12 +43,21 @@ pub enum Found {
     Nothing,
     Outside,
     Failed(String),
+    Damaged(timeline::Span),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Damage {
+    pub source: SourceId,
+    pub instance: Instance,
+    pub chunk: timeline::Span,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
     pub requests: Vec<Request>,
     pub due: Vec<(SourceId, Reading)>,
+    pub damaged: Vec<Damage>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +164,7 @@ pub(crate) struct Source {
     ahead: Vec<Reading>,
     late: u64,
     live: bool,
+    reported: Vec<timeline::Span>,
 }
 
 impl Source {
@@ -225,6 +235,7 @@ pub struct Engine {
     read_slot: Option<(i32, i32, u64)>,
     dropped: u64,
     shown: u64,
+    damaged: Vec<Damage>,
     extent: Option<timeline::Span>,
 }
 
@@ -252,7 +263,7 @@ impl Engine {
             self.sources[at].live = true;
             return at;
         }
-        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: 0, live: true });
+        self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: 0, live: true, reported: Vec::new() });
         self.sources.len() - 1
     }
 
@@ -265,6 +276,7 @@ impl Engine {
         source.picture = None;
         source.verdict = None;
         source.late = 0;
+        source.reported.clear();
     }
 
     pub fn is_live(&self, source: SourceId) -> bool {
@@ -315,6 +327,7 @@ impl Engine {
                 source.answers.clear();
                 source.ahead.clear();
                 source.late = 0;
+                source.reported.clear();
             }
         }
         let mut cadence = cadence(clock);
@@ -336,7 +349,7 @@ impl Engine {
         let last = self.extent.map_or(i32::MAX, |e| e.last());
         let kept = cadence.slot.min(last);
         let shown = self.shown;
-        let mut out = Frame::default();
+        let mut out = Frame { damaged: std::mem::take(&mut self.damaged), ..Frame::default() };
         for (id, source) in self.sources.iter_mut().enumerate().filter(|(_, s)| s.live) {
             let at = source.at(cadence.slot, cadence.hour);
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
@@ -389,6 +402,13 @@ impl Engine {
             Found::Nothing => Answer::Nothing,
             Found::Outside => Answer::Outside,
             Found::Failed(why) => Answer::Failed(why),
+            Found::Damaged(chunk) => {
+                if !source.reported.contains(&chunk) {
+                    source.reported.push(chunk);
+                    self.damaged.push(Damage { source: request.source, instance: source.instance.clone(), chunk });
+                }
+                Answer::Failed(dataset::Failure::Damaged { instance: source.instance.clone(), chunk }.to_string())
+            }
         };
         if let Answer::Reading(r) = &answer
             && r.picture()
