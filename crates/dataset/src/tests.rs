@@ -157,3 +157,16 @@ fn item_12_a_manifest_with_content_but_no_language_is_skipped_alone() {
     }
     assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "a half-written content key must not read as content-free");
 }
+
+#[test]
+fn item_r2_10_a_manifest_with_a_bad_segment_is_skipped_alone() {
+    let dir = scratch("manifest-segments");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    crate::write_manifest(&cache, &manifest(1)).unwrap();
+    for (branch, segment) in [(2, (1, 90, 50)), (3, (1, 5, 50)), (4, (1, 50, 120))] {
+        let mut bad = manifest(branch);
+        bad.recording.segments = vec![segment];
+        crate::write_manifest(&cache, &bad).unwrap();
+    }
+    assert_eq!(crate::read_manifests(&cache, &[7; 16]).unwrap(), [manifest(1)], "reversed or out-of-span segments must not select a key");
+}

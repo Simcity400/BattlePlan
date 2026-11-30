@@ -65,10 +65,14 @@ struct Slot {
     nothing: bool,
     outside: bool,
     failed: Option<String>,
+    moved: bool,
 }
 
 impl Slot {
     fn is_final(&self) -> bool {
+        if self.delivered && self.outside {
+            return true;
+        }
         match (self.asked, &self.reading) {
             (Some((hour, generation)), Some(reading)) => self.delivered && self.failed.is_none() && reading.is_for(hour, generation),
             _ => self.delivered && self.outside,
@@ -99,6 +103,7 @@ pub struct Engine {
     cadence: Option<Cadence>,
     read_slot: Option<(i32, i32, u64)>,
     dropped: u64,
+    extent: Option<timeline::Span>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -145,6 +150,10 @@ impl Engine {
         self.cadence
     }
 
+    pub fn set_extent(&mut self, extent: timeline::Span) {
+        self.extent = Some(extent);
+    }
+
     pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
         let source = &mut self.sources[source];
         if source.progress != progress {
@@ -152,6 +161,8 @@ impl Engine {
             for slot in [&mut source.now, &mut source.next] {
                 if slot.delivered && !slot.is_final() {
                     slot.asked = None;
+                } else if slot.asked.is_some() && !slot.delivered {
+                    slot.moved = true;
                 }
             }
         }
@@ -165,7 +176,14 @@ impl Engine {
                 source.next = Slot::default();
             }
         }
-        let cadence = cadence(clock);
+        let mut cadence = cadence(clock);
+        if let Some(extent) = self.extent
+            && clock.playing
+            && cadence.hour >= extent.last()
+        {
+            let hour = extent.last();
+            cadence = Cadence { stride: 1, hour, slot: hour, next: None, fraction: 0.0 };
+        }
         self.cadence = Some(cadence);
         let generation = self.generation;
         let reading_frame = self.read_slot != Some((cadence.slot, cadence.stride, generation));
@@ -173,7 +191,7 @@ impl Engine {
         let mut out = Vec::new();
         for (id, source) in self.sources.iter_mut().enumerate() {
             let want = (cadence.hour, generation);
-            let promoted = source.next.asked == Some(want) && source.next.delivered && source.next.is_final();
+            let promoted = source.next.asked == Some(want) && source.next.delivered && source.next.failed.is_none();
             if source.now.asked != Some(want) && (reading_frame || source.now.asked.is_none()) {
                 if promoted {
                     source.now = std::mem::take(&mut source.next);
@@ -188,8 +206,7 @@ impl Engine {
                     source.next = Slot { asked: Some((hour, generation)), ..Slot::default() };
                     out.push(Request { source: id, which: Which::Next, hour, generation });
                 }
-                Some(_) => {}
-                None => source.next = Slot::default(),
+                Some(_) | None => {}
             }
         }
         out
@@ -215,6 +232,9 @@ impl Engine {
             Found::Nothing => slot.nothing = true,
             Found::Outside => slot.outside = true,
             Found::Failed(why) => slot.failed = Some(why),
+        }
+        if std::mem::take(&mut slot.moved) && !slot.is_final() {
+            slot.asked = None;
         }
         true
     }

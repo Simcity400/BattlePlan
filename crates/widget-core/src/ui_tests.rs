@@ -430,3 +430,13 @@ fn a_kept_group_brings_back_everything_declared_inside_it() {
     }
     assert_eq!(scene.draw_list(), full.draw_list());
 }
+
+#[test]
+fn a_held_chip_names_the_hour_it_is_held_from_in_full_and_compact_forms() {
+    let morning = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1940, month: 10, day: 5, hour: 3 }).expect("a calendar hour");
+    let evening = morning + 14;
+    let (a, b) = (TimeChip::Held { hour: morning }, TimeChip::Held { hour: evening });
+    assert_ne!(a.label(), b.label(), "two held readings on one day must not look or sound the same");
+    assert!(a.label().ends_with("03:00") && b.label().ends_with("17:00"), "{} / {}", a.label(), b.label());
+    assert_ne!(a.short(), b.short(), "the compact chip says which hour it holds");
+}

@@ -55,12 +55,12 @@ impl Recording {
 const BLOCK: usize = 1 << 20;
 
 pub fn recording_identity(path: &Path) -> io::Result<Vec<u8>> {
-    let length = std::fs::metadata(path)?.len();
-    recording_identity_of(path, length)
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    recording_identity_with(length, |_, out| file.read_exact(out))
 }
 
-pub fn recording_identity_of(path: &Path, length: u64) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
+pub fn recording_identity_with(length: u64, mut read: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<Vec<u8>> {
     let mut hash = blake3::Hasher::new();
     hash.update(b"battleplan-recording-identity/v2");
     hash.update(&length.to_le_bytes());
@@ -68,7 +68,7 @@ pub fn recording_identity_of(path: &Path, length: u64) -> io::Result<Vec<u8>> {
     let mut left = length;
     while left > 0 {
         let take = usize::try_from(left.min(BLOCK as u64)).unwrap_or(BLOCK);
-        file.read_exact(&mut buffer[..take])?;
+        read(length - left, &mut buffer[..take])?;
         hash.update(&buffer[..take]);
         left -= take as u64;
     }
@@ -153,10 +153,11 @@ fn parse_manifest(text: &str) -> Option<Manifest> {
     let mut segments = Vec::new();
     for line in text.lines().filter_map(|l| l.strip_prefix("segment=")) {
         let mut parts = line.split(',');
-        segments.push((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?));
-        if parts.next().is_some() {
+        let segment: (u32, i32, i32) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        if parts.next().is_some() || segment.1 > segment.2 || !span.contains(segment.1) || !span.contains(segment.2) {
             return None;
         }
+        segments.push(segment);
     }
     let content = match (field("content"), field("language")) {
         (Some(content), Some(language)) if !language.is_empty() => Some((<[u8; 32]>::try_from(unhex(content)?).ok()?, language.to_owned())),
