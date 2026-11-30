@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dataset::{Instance, Recording, State, StateCodec};
-use timeline::{Cache, Quality, Span};
+use timeline::{Cache, Cursor, Quality, Span};
 
 use crate::drive::{Feed, Readers};
 use crate::{Cost, Opened, fold_of};
@@ -16,6 +16,7 @@ pub struct Verified {
     pub not_exact: u32,
     pub first_difference: Option<(i32, String)>,
     pub stopped: bool,
+    pub damaged: u32,
 }
 
 pub fn sample_hours(first: i32, last: i32, count: u32, seed: u64) -> Vec<i32> {
@@ -31,7 +32,7 @@ pub fn sample_hours(first: i32, last: i32, count: u32, seed: u64) -> Vec<i32> {
         .collect()
 }
 
-fn describe(baked: &State, fresh: &State) -> String {
+pub(crate) fn describe(baked: &State, fresh: &State) -> String {
     if baked.missing != fresh.missing {
         return format!("missing: baked {:?}, fresh {:?}", baked.missing, fresh.missing);
     }
@@ -49,6 +50,38 @@ fn describe(baked: &State, fresh: &State) -> String {
         }
     }
     format!("rows: baked {}, fresh {} (order or extra rows)", baked.table.len(), fresh.table.len())
+}
+
+enum Stored {
+    Absent,
+    Damaged(String),
+    Held(Cursor<StateCodec>),
+}
+
+fn stored(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<Stored> {
+    match Cursor::open(&cache.path(key), key, chunk, StateCodec) {
+        Ok(cursor) => Ok(Stored::Held(cursor)),
+        Err(timeline::Error::Corrupt(why)) => Ok(Stored::Damaged(why.to_owned())),
+        Err(timeline::Error::Codec(why)) => Ok(Stored::Damaged(why.to_string())),
+        Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(Stored::Absent),
+        Err(timeline::Error::InUse | timeline::Error::ForeignKey | timeline::Error::Mismatch(_)) => Ok(Stored::Absent),
+        Err(other) => Err(error(other)),
+    }
+}
+
+fn held(cache: &Cache, key: &timeline::CacheKey, chunk: Span, out: &mut Verified) -> io::Result<Option<Cursor<StateCodec>>> {
+    Ok(match stored(cache, key, chunk)? {
+        Stored::Held(cursor) => Some(cursor),
+        Stored::Absent => {
+            out.not_exact += 1;
+            None
+        }
+        Stored::Damaged(why) => {
+            out.damaged += 1;
+            out.first_difference.get_or_insert((chunk.first(), format!("the stored file is damaged: {why}")));
+            None
+        }
+    })
 }
 
 fn error(error: timeline::Error) -> io::Error {
@@ -84,52 +117,62 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
 
 pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
     let dataset = fold_of(instance)?;
+    opened.source.in_scope(|| verify_with(&opened.recording, opened.span, cache, instance, stop, |chunk, cursor, out| against_fresh(opened, dataset, instance, chunk, cursor, stop, out)))
+}
+
+pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, stop: &AtomicBool, mut fresh: impl FnMut(Span, &mut Cursor<StateCodec>, &mut Verified) -> io::Result<bool>) -> io::Result<Verified> {
     let mut out = Verified::default();
-    opened.source.in_scope(|| {
-        for chunk in dataset::chunks(opened.span) {
-            let key = dataset::cache_key(&opened.recording, instance, chunk);
-            let Some(mut cursor) = cache.open(&key, chunk, StateCodec).map_err(error)? else {
-                out.not_exact += 1;
-                continue;
-            };
-            if let Err(why) = cursor.verify_chain() {
-                out.first_difference.get_or_insert((chunk.first(), format!("the stored chain does not check: {why}")));
-                continue;
-            }
-            let mut folds = vec![(dataset.open)(instance, &opened.facts)];
-            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
-            let mut costs = [Cost::default()];
-            let mut scratch = Vec::new();
-            let frontier = cursor.frontier();
-            let through = frontier.fine_through.max(frontier.coarse_through.unwrap_or(chunk.first()));
-            for hour in chunk.first()..=through {
-                if stop.load(Ordering::Relaxed) {
-                    out.stopped = true;
-                    return Ok(out);
-                }
-                feed.hour(hour, &mut folds, &mut costs)?;
-                scratch.clear();
-                let changed = folds[0].take(&mut scratch);
-                let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
-                let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
-                if !(changed || position.shows == hour || day_end || hour == chunk.first()) {
-                    continue;
-                }
-                if position.quality != Quality::Exact && !(day_end && position.shows == hour) {
-                    out.not_exact += 1;
-                    continue;
-                }
-                let Some(baked) = cursor.state() else { continue };
-                out.compared += 1;
-                if **baked == *folds[0].shown() {
-                    out.equal += 1;
-                } else if out.first_difference.is_none() {
-                    out.first_difference = Some((hour, describe(baked, folds[0].shown())));
-                }
-            }
+    for chunk in dataset::chunks(span) {
+        if stop.load(Ordering::Relaxed) {
+            out.stopped = true;
+            return Ok(out);
         }
-        Ok(out)
-    })
+        let key = dataset::cache_key(recording, instance, chunk);
+        let Some(mut cursor) = held(cache, &key, chunk, &mut out)? else { continue };
+        if let Err(why) = cursor.verify_chain() {
+            out.first_difference.get_or_insert((chunk.first(), format!("the stored chain does not check: {why}")));
+            continue;
+        }
+        if fresh(chunk, &mut cursor, &mut out)? {
+            out.stopped = true;
+            return Ok(out);
+        }
+    }
+    Ok(out)
+}
+
+fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
+    let mut folds = vec![(dataset.open)(instance, &opened.facts)];
+    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
+    let mut costs = [Cost::default()];
+    let mut scratch = Vec::new();
+    let frontier = cursor.frontier();
+    let through = frontier.fine_through.max(frontier.coarse_through.unwrap_or(chunk.first()));
+    for hour in chunk.first()..=through {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        feed.hour(hour, &mut folds, &mut costs)?;
+        scratch.clear();
+        let changed = folds[0].take(&mut scratch);
+        let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
+        let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
+        if !(changed || position.shows == hour || day_end || hour == chunk.first()) {
+            continue;
+        }
+        if position.quality != Quality::Exact && !(day_end && position.shows == hour) {
+            out.not_exact += 1;
+            continue;
+        }
+        let Some(baked) = cursor.state() else { continue };
+        out.compared += 1;
+        if **baked == *folds[0].shown() {
+            out.equal += 1;
+        } else if out.first_difference.is_none() {
+            out.first_difference = Some((hour, describe(baked, folds[0].shown())));
+        }
+    }
+    Ok(false)
 }
 
 pub fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, mut hours: Vec<i32>, cold: impl Fn(i32) -> Arc<State>, stop: &AtomicBool) -> io::Result<Verified> {
@@ -143,10 +186,7 @@ pub fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Inst
         }
         let Some(at) = dataset::chunk_of(&chunks, hour) else { continue };
         let key = dataset::cache_key(recording, instance, chunks[at]);
-        let Some(mut cursor) = cache.open(&key, chunks[at], StateCodec).map_err(|e| io::Error::other(e.to_string()))? else {
-            out.not_exact += 1;
-            continue;
-        };
+        let Some(mut cursor) = held(cache, &key, chunks[at], &mut out)? else { continue };
         let position = cursor.seek(hour).map_err(|e| io::Error::other(e.to_string()))?;
         if position.quality != Quality::Exact {
             out.not_exact += 1;
@@ -172,8 +212,8 @@ pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, other
     let mut out = Verified::default();
     for chunk in dataset::chunks(span) {
         let key = dataset::cache_key(recording, instance, chunk);
-        let mine = cache.open(&key, chunk, StateCodec).map_err(|e| io::Error::other(e.to_string()))?;
-        let (Some(mut a), Some(mut b)) = (mine, read_only(other, &key, chunk)?) else {
+        let Some(mut a) = held(cache, &key, chunk, &mut out)? else { continue };
+        let Some(mut b) = read_only(other, &key, chunk)? else {
             out.not_exact += 1;
             continue;
         };

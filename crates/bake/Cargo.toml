@@ -47,6 +47,7 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [dev-dependencies]
+dataset = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 
 [lints]

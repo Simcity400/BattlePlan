@@ -1,0 +1,137 @@
+use std::sync::Arc;
+
+use scene_marks::Rect;
+use widget_core::list::{ListEvent, ListRules};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton};
+
+use crate::draw::reading;
+use crate::facts::{Meters, RowFacts, compose, detail_of, hero, shown_text, text_of};
+use crate::layout::{self, CardLayout, CardState, CardTarget};
+use crate::marks;
+use crate::model::CardModel;
+
+pub struct Card;
+
+pub const HEAD: &str = "head";
+
+pub fn hero_subject(key: &str) -> Arc<str> {
+    Arc::from(format!("{HEAD}:{key}"))
+}
+
+impl Family for Card {
+    type Model = CardModel;
+    type State = CardState;
+    type Layout = CardLayout;
+    type Target = CardTarget;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>) -> CardLayout {
+        layout::layout(model, next, state, body, cx)
+    }
+
+    fn relayout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Card>) -> CardLayout {
+        layout::relayout(model, next, state, body, cx, previous)
+    }
+
+    fn marks(model: &CardModel, layout: &CardLayout, state: &CardState, cx: &Ctx<'_>, out: &mut Out<CardTarget>) {
+        marks::marks(model, layout, state, cx, out);
+    }
+
+    fn reduce(model: &CardModel, layout: &CardLayout, state: &CardState, input: &Input<CardTarget>, cx: &Ctx<'_>) -> (CardState, Vec<Intent>) {
+        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut intents = Vec::new();
+        for e in events {
+            match e {
+                ListEvent::Activate(CardTarget::Row(key)) => {
+                    let Some(i) = model.rows.position(&key) else { continue };
+                    let meters = Meters { model: &model.meters, cols: &layout.meter_cols };
+                    let facts = compose(&model.rows, &layout.cols, i, &meters);
+                    if let Some(detail) = detail_of(&facts) {
+                        intents.push(Intent::OpenDetail { detail: Arc::from(detail.as_str()), subject: key.0.clone() });
+                    } else if let RowFacts::Item(item) = &facts
+                        && let Some(hour) = item.date.and_then(|d| d.hour())
+                    {
+                        intents.push(Intent::Seek { hour });
+                    }
+                }
+                ListEvent::Activate(CardTarget::Hero(_)) => {}
+                ListEvent::Menu { target, at } => {
+                    let subject = target.map(|t| match t {
+                        CardTarget::Row(k) => k.0,
+                        CardTarget::Hero(k) => hero_subject(&k),
+                    });
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject });
+                }
+            }
+        }
+        (CardState { list }, intents)
+    }
+
+    fn pointed(model: &CardModel, state: &CardState, layout: &CardLayout) -> Option<CardTarget> {
+        state.list.pointed(&layout.rows(model))
+    }
+
+    fn settle(model: &CardModel, layout: &CardLayout, state: &CardState) -> CardState {
+        CardState { list: state.list.settled(&layout.rows(model)) }
+    }
+
+    fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {
+        let mut all = Vec::new();
+        if layout.head.flag.is_some() {
+            all.extend(reading(&Arc::from(HEAD), &layout.head.flag_marks));
+        }
+        for h in &layout.head.heroes {
+            all.extend(reading(&hero_subject(&h.key), &h.drawn.marks));
+        }
+        for p in &layout.visible {
+            all.extend(reading(&p.key.0, &p.marks));
+        }
+        all
+    }
+
+    fn tooltip(model: &CardModel, layout: &CardLayout, target: &CardTarget) -> Option<Tooltip> {
+        tooltip(model, layout, target)
+    }
+}
+
+pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option<Tooltip> {
+    match target {
+        CardTarget::Hero(key) => {
+            let spec = &model.spec.0;
+            let h = spec.heroes.iter().find(|h| &h.key == key)?;
+            let facts = hero(spec, &model.head, h);
+            Some(Tooltip { title: h.label.to_string(), hour: Some(model.hour), rows: facts.tip_rows(), note: None, anchor: l.hero_rect(key)? })
+        }
+        CardTarget::Row(key) => {
+            let i = model.rows.position(key)?;
+            let meters = Meters { model: &model.meters, cols: &l.meter_cols };
+            let unshown = l.placed(key).map(|p| p.unshown.clone()).unwrap_or_default();
+            let anchor = l.row_rect(i);
+            let (title, rows, note) = match compose(&model.rows, &l.cols, i, &meters) {
+                RowFacts::Section(_) => return None,
+                RowFacts::Item(mut item) => {
+                    item.unshown = unshown;
+                    let note = item.sub.map(|s| text_of(s, "Detail").spoken);
+                    (text_of(item.title, "Name").drawn, item.tip_rows(), note)
+                }
+                RowFacts::List(list) => (list.label(), list.tip_rows(), None),
+                RowFacts::Meter(mut m) => {
+                    m.meter.unshown = unshown.iter().map(|(_, a)| a.clone()).collect();
+                    let mut rows = m.meter.tip_rows();
+                    if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing()) {
+                        rows.insert(0, TipRow::new("Name", TipValue::of(&f)));
+                    }
+                    let title = m.meter.name.map(|n| text_of(n, "Name").drawn).or_else(|| m.gutter.map(|g| text_of(g, "Label").drawn)).unwrap_or_default();
+                    let note = m.meter.sub.map(|s| text_of(s, "Detail").spoken);
+                    if let Some(g) = m.gutter {
+                        rows.insert(0, TipRow::new("Label", shown_text(g, "Label")));
+                    }
+                    (title, rows, note)
+                }
+            };
+            Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor })
+        }
+    }
+}

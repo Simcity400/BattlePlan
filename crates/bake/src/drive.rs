@@ -114,7 +114,7 @@ impl Feed for Readers<'_> {
                 held
             }
             _ => {
-                let start = if self.from_start { first } else { first.max(hour - 1) };
+                let start = seed_hour(first, hour, self.from_start);
                 let ordinal = |hour: i32| u32::try_from(i64::from(hour) - i64::from(self.recording.run(run).map_or(first, |r| r.first_hour))).map_err(io::Error::other);
                 let (opened, spent) = timed(|| self.open(run, ordinal(start)?));
                 costs.iter_mut().for_each(|c| c.read_ns += spent / share);
@@ -142,6 +142,10 @@ impl Feed for Readers<'_> {
     }
 }
 
+pub(crate) fn seed_hour(first: i32, hour: i32, from_start: bool) -> i32 {
+    if from_start { first } else { first.max(hour.saturating_sub(1)) }
+}
+
 pub(crate) struct Lane {
     pub key: CacheKey,
     pub writer: Option<Writer<StateCodec>>,
@@ -149,12 +153,13 @@ pub(crate) struct Lane {
     pub done: Option<io::Result<Done>>,
     since: i32,
     wrote: bool,
+    pub trusted: bool,
     bytes: Vec<u8>,
 }
 
 impl Lane {
     pub(crate) fn new(key: CacheKey) -> Self {
-        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, wrote: false, bytes: Vec::new() }
+        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, wrote: false, trusted: false, bytes: Vec::new() }
     }
 
     fn complete(&self, pass: Pass) -> bool {
@@ -242,7 +247,13 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, pass: Pass, lanes: &mut [Lane]
                 }
                 fold.take(&mut lane.bytes);
                 match acquire(cache, &lane.key, chunk, || fold.state())? {
-                    Ok(writer) => lane.writer = Some(writer),
+                    Ok(mut writer) => {
+                        if pass == Pass::Coarse && chunk.day_end(0) == hour && writer.next_day() == Some(0) {
+                            writer.append_day_delta(0, None, || fold.state())?;
+                            lane.wrote = true;
+                        }
+                        lane.writer = Some(writer);
+                    }
                     Err(skip) => lane.done = Some(Ok(Done::Skipped(skip))),
                 }
                 Ok(())
@@ -281,7 +292,7 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
     };
     lane.cost.readings(&writer.stats());
     let corrupt = matches!(done, Ok(Done::Skipped(Skip::Corrupt)));
-    if !corrupt && (!matches!(done, Ok(Done::Baked)) || !lane.wrote) {
+    if !corrupt && (!matches!(done, Ok(Done::Baked)) || (!lane.wrote && lane.trusted)) {
         let (closed, spent) = timed(|| writer.close());
         lane.cost.store_ns += spent;
         return Finished::Done(closed.map_err(io).and(done));
@@ -299,7 +310,10 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
         Ok(()) => Finished::Done(writer.close().map_err(io).map(|_| Done::Baked)),
         Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => match writer.remove_file() {
             Ok(()) => Finished::Rebuild,
-            Err(Error::ReadersPresent) => Finished::Done(Ok(Done::Skipped(Skip::ReadersPresent))),
+            Err(Error::ReadersPresent) => {
+                lane.cost.damaged += 1;
+                Finished::Done(Ok(Done::Skipped(Skip::ReadersPresent)))
+            }
             Err(error) => Finished::Done(Err(io(error))),
         },
         Err(error) => Finished::Done(Err(io(error))),
@@ -350,4 +364,5 @@ pub(crate) fn add(into: &mut Cost, from: &Cost) {
     into.keyframes += from.keyframes;
     into.payload_bytes += from.payload_bytes;
     into.rebuilt += from.rebuilt;
+    into.damaged += from.damaged;
 }
