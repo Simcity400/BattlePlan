@@ -2711,3 +2711,19 @@ fn apart_drive_stops_when_a_read_fails() {
     );
 }
 
+
+#[test]
+fn an_exact_rebuild_decided_before_a_newer_seek_leaves_that_seek_in_place() {
+    use crate::{playhead_host::views::tests::hourly_steps, test_support::recorded::record};
+
+    let units = record("an exact rebuild after a newer seek", 12, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let entry = open(units, hourly_steps()).unwrap();
+    entry.follow(4.75, false, 1.0, Instant::now(), true);
+    let decided = entry.playhead().epoch();
+    entry.follow(8.0, true, 1.0, Instant::now(), true);
+    let sought = entry.playhead().epoch();
+    assert!(!entry.exact(4, decided));
+    assert_eq!((entry.playhead().epoch(), entry.playhead().head(Instant::now())), (sought, 8), "the rebuild decided at hour 4 came after the seek to 8");
+}
