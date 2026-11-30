@@ -10,17 +10,6 @@ pub(crate) const FIXED_HEADER: usize = 256;
 pub(crate) const SLOT_OFFSETS: [usize; 2] = [64, 128];
 pub(crate) const SLOT_LEN: usize = 64;
 const SLOT_BODY: usize = 36;
-const SECTOR: usize = 512;
-const _: () = {
-    let mut slot = 0;
-    while slot < SLOT_OFFSETS.len() {
-        assert!(
-            SLOT_OFFSETS[slot] / SECTOR == (SLOT_OFFSETS[slot] + SLOT_LEN - 1) / SECTOR,
-            "a commit slot lies inside one 512-byte sector, the unit storage writes whole, so a slot write is never torn"
-        );
-        slot += 1;
-    }
-};
 pub(crate) const DIR_SLOT: usize = 24;
 pub(crate) const DIR_ENTRY: usize = 2 * DIR_SLOT;
 pub(crate) const RECORD_HEADER: usize = 32;

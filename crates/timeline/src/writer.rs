@@ -1,12 +1,11 @@
 use crate::{
     CacheKey, Codec, Error, Frontier, Span,
-    cursor::{Engine, Mode, Target, frontier, read_header},
+    cursor::{Engine, Target, frontier, read_header},
     format::{
         Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, Entry, Header, KEY, KEYFRAME_EVERY, MAX_ENTRIES, NONE, Pass,
         MAX_KEY_BYTES, READING, RecordHeader, Ref, SLOT_LEN, SLOT_OFFSETS, SUB, SUB_BASE_MIN_BYTES, SUB_BASE_RATIO, crc, decode_record,
         encode_record,
     },
-    image::Image,
     sys::{self, Lock},
     view::View,
 };
@@ -212,15 +211,13 @@ impl<C: Codec> Writer<C> {
             }
         }
         let newest = valid.into_iter().max_by_key(|commit| commit.seq).ok_or(Error::Corrupt("no valid commit"))?;
-        let image = Image::map(&file)?;
-        if !newest.fits(&header, image.len()) {
+        if !newest.fits(&header, file.metadata()?.len()) {
             return Err(Error::Corrupt("the newest commit does not fit the file"));
         }
-        let (commit, fine, coarse) = match load(&file, &image, &header, &mut codec, newest) {
+        let (commit, fine, coarse) = match load(&file, &header, &mut codec, newest) {
             Err(Error::Codec(_)) => return Err(Error::Corrupt("the newest commit does not load")),
             loaded => loaded?,
         };
-        drop(image);
         if file.metadata()?.len() > commit.data_end {
             let _ = file.set_len(commit.data_end);
         }
@@ -635,8 +632,8 @@ impl<C: Codec> Writer<C> {
 
 type Loaded<S> = (Commit, Fine<S>, Coarse<S>);
 
-fn load<C: Codec>(file: &File, image: &Image, header: &Header, codec: &mut C, commit: Commit) -> Result<Loaded<C::State>, Error> {
-    let view = View { file, image, header, commit: &commit, mode: Mode::Following };
+fn load<C: Codec>(file: &File, header: &Header, codec: &mut C, commit: Commit) -> Result<Loaded<C::State>, Error> {
+    let view = View { file, image: None, header, commit: &commit };
     view.initial()?;
     let span = header.span;
     let frontier = commit.fine_frontier;
