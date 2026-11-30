@@ -124,8 +124,8 @@ impl Geo {
             let px = title_x + title_w + st.gap;
             (px, (right - px).max(0.0))
         });
-        let gutter = (x0, (x0 + st.gutter_width).min(x1));
-        let span = ((x0 + st.gutter_width + st.gutter_gap).min(x1), x1);
+        let gutter = (x0, if spec.gutter { (x0 + st.gutter_width).min(x1) } else { x0 });
+        let span = (if spec.gutter { (x0 + st.gutter_width + st.gutter_gap).min(x1) } else { x0 }, x1);
         Geo { compact, item_height, date, flag, art, title: (title_x, title_w), place, meter, figure, state, gutter, span, meter_figure: figures.0, item_meter_figure: figures.1 }
     }
 }

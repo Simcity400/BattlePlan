@@ -434,7 +434,7 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&widget_meter::Facts<'_>>,
     gutter(&mut pen, r.gutter, geo, f32::midpoint(height, 0.0));
     let (x0, x1) = geo.span;
     let name = st.meter_name.min(((x1 - x0) * st.meter_name_ratio).round()).max(0.0);
-    let row = place(&mut r.meter, later, geo.span, &columns(name, geo.meter_figure, height), meter_spec, cx);
+    let row = place(&mut r.meter, later, (x0, x1), &columns(name, geo.meter_figure, height), meter_spec, cx);
     let printed = row.spoken.printed.clone();
     let unshown = row.unshown.iter().map(|a| (crate::facts::picture_label(), a.clone())).collect();
     pen.marks.push(Mark::Meter(row));
