@@ -50,7 +50,7 @@ pub enum Reading {
 impl Reading {
     pub fn drawn(&self) -> Option<f32> {
         match *self {
-            Reading::Value { units, scale, .. } => Some((units as f64 / ten_to(scale)) as f32),
+            Reading::Value { units, scale, .. } => crate::fixed::Fixed::new(i128::from(units), scale).ok().map(crate::fixed::Fixed::plotted),
             Reading::Gap { .. } => None,
         }
     }
@@ -60,14 +60,6 @@ impl Reading {
     }
 }
 
-fn ten_to(scale: u8) -> f64 {
-    let ten = f64::from(u8::BITS + 1 + 1);
-    let mut v = 1.0;
-    for _ in 0..scale {
-        v *= ten;
-    }
-    v
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Point {
