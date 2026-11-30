@@ -1,0 +1,128 @@
+use std::path::PathBuf;
+
+use playback_clock::Extent;
+
+use crate::check::{token, Explore};
+use crate::machine::{Ignored, Machine, Outcome};
+use crate::session::{Branch, Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, Recording, RecordingId, Role, Slot, NO_HOURS, STILL_OPENING};
+
+fn path(n: u32) -> PathBuf {
+    PathBuf::from(format!("campaign-{}.battleplan", n % 3))
+}
+
+pub fn recording(at: &PathBuf, branches: u32) -> Recording {
+    Recording {
+        id: RecordingId(format!("id-{}", at.display())),
+        path: at.clone(),
+        name: format!("Campaign {}", at.display()),
+        branches: (0..u64::from(branches)).map(|id| Branch { id, extent: Extent { first: id as i32 * 100, last: id as i32 * 100 + 50 }, gaps: Vec::new() }).collect(),
+        notices: Vec::new(),
+    }
+}
+
+fn opened(slot: &mut Slot, at: &PathBuf) {
+    let Campaign::Opening { token, .. } = slot.state().clone() else { panic!("not opening") };
+    assert!(slot.step(CampaignEvent::Opened { token, recording: recording(at, 2) }).applied());
+}
+
+#[test]
+fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
+    Explore::<Slot> {
+        seed: 0x5e55_1011,
+        cases: 384,
+        start: Slot::default,
+        decode: |slot, choice, pick| {
+            let opening = match slot.state() {
+                Campaign::Opening { path, .. } => path.clone(),
+                _ => path(pick),
+            };
+            match choice % 8 {
+                0 => CampaignEvent::Open(path(pick)),
+                1 => CampaignEvent::Retry,
+                2 => CampaignEvent::Close,
+                3 => CampaignEvent::ChooseBranch(u64::from(pick % 4)),
+                4 => CampaignEvent::Moved(path(pick / 7)),
+                5 | 6 => CampaignEvent::Opened { token: token(&slot.awaiting(), pick), recording: recording(&opening, pick % 3) },
+                _ => CampaignEvent::NotOpened { token: token(&slot.awaiting(), pick), why: "The file is not a recording.".into() },
+            }
+        },
+        users: |_| vec![CampaignEvent::Close, CampaignEvent::Retry, CampaignEvent::Open(path(0))],
+        holds: |slot| {
+            if let Campaign::Open { recording, branch } = slot.state() {
+                assert!(recording.branch(*branch).is_some(), "an open campaign shows a branch it holds");
+            }
+            assert_eq!(slot.awaiting().is_empty(), !matches!(slot.state(), Campaign::Opening { .. }));
+        },
+    }
+    .run();
+}
+
+#[test]
+fn switching_recordings_while_one_opens_drops_the_first_reply() {
+    let mut slot = Slot::default();
+    let first = slot.step(CampaignEvent::Open(path(0))).effects();
+    let [CampaignEffect::Open { token: old, .. }] = first[..] else { panic!("{first:?}") };
+    slot.step(CampaignEvent::Open(path(1)));
+    let late = slot.step(CampaignEvent::Opened { token: old, recording: recording(&path(0), 1) });
+    assert_eq!(late, Outcome::Ignored(Ignored::Stale));
+    assert!(matches!(slot.state(), Campaign::Opening { path: p, .. } if *p == path(1)));
+}
+
+#[test]
+fn a_recording_without_hours_fails_by_name_and_opens_on_the_latest_branch_otherwise() {
+    let mut slot = Slot::default();
+    slot.step(CampaignEvent::Open(path(0)));
+    let Campaign::Opening { token, .. } = slot.state().clone() else { panic!() };
+    slot.step(CampaignEvent::Opened { token, recording: recording(&path(0), 0) });
+    assert!(matches!(slot.state(), Campaign::Failed { why, .. } if why == NO_HOURS));
+    slot.step(CampaignEvent::Retry);
+    opened(&mut slot, &path(0));
+    assert!(matches!(slot.state(), Campaign::Open { branch: 1, .. }));
+}
+
+#[test]
+fn a_moved_recording_is_repointed_and_a_failed_one_retries_at_its_new_place() {
+    let mut slot = Slot::default();
+    slot.step(CampaignEvent::Open(path(0)));
+    opened(&mut slot, &path(0));
+    let moved = slot.step(CampaignEvent::Moved(path(1))).effects();
+    assert!(matches!(&moved[..], [CampaignEffect::Repoint { path: p, .. }] if *p == path(1)));
+    let mut failed = Slot::default();
+    failed.step(CampaignEvent::Open(path(0)));
+    let Campaign::Opening { token, .. } = failed.state().clone() else { panic!() };
+    failed.step(CampaignEvent::NotOpened { token, why: "gone".into() });
+    failed.step(CampaignEvent::Moved(path(2)));
+    let retried = failed.step(CampaignEvent::Retry).effects();
+    assert!(matches!(&retried[..], [CampaignEffect::Open { path: p, .. }] if *p == path(2)));
+}
+
+#[test]
+fn loading_shows_the_first_campaign_reuses_free_slots_and_refuses_an_unready_assignment() {
+    let mut campaigns = Campaigns::default();
+    let (first, _) = campaigns.load(path(0));
+    let (second, _) = campaigns.load(path(1));
+    assert_eq!((first, second, campaigns.shown_role()), (Role(0), Role(1), Some(Role(0))));
+    assert_eq!(campaigns.assignable(second).unwrap_err().0, STILL_OPENING);
+    assert_eq!(campaigns.load(path(1)).0, second);
+    assert_eq!(campaigns.shown_role(), Some(second));
+    campaigns.step(second, CampaignEvent::Close);
+    assert_eq!(campaigns.shown_role(), Some(first));
+    let (again, _) = campaigns.load(path(2));
+    assert_eq!(again, Role(1));
+    let Some(Campaign::Opening { token, .. }) = campaigns.slot(again).map(|slot| slot.state().clone()) else { panic!() };
+    assert_eq!(campaigns.step(again, CampaignEvent::Opened { token: crate::Token::raw(1), recording: recording(&path(2), 1) }), Outcome::Ignored(Ignored::Stale));
+    assert!(campaigns.step(again, CampaignEvent::Opened { token, recording: recording(&path(2), 1) }).applied());
+    assert!(campaigns.assignable(again).is_ok());
+}
+
+#[test]
+fn campaign_notes_keep_names_flags_and_faction_styles_and_forget_empty_entries() {
+    let id = RecordingId("a".into());
+    let notes = CampaignNotes::default().edited(NoteEdit::Rename(id.clone(), "  Iron Road ".into()));
+    let recording = Recording { id: id.clone(), ..recording(&path(0), 1) };
+    assert_eq!(notes.name(&recording), "Iron Road");
+    let notes = notes.edited(NoteEdit::Flag(id.clone(), Some("GER".into())));
+    let notes = notes.edited(NoteEdit::Rename(id.clone(), " ".into())).edited(NoteEdit::Flag(id, None));
+    assert_eq!(notes, CampaignNotes::default());
+    assert_eq!(notes.name(&recording), recording.name);
+}
