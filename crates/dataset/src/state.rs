@@ -115,7 +115,7 @@ fn take_full(r: &mut Reader<'_>) -> Result<State, CodecError> {
     let mut table = Table::new(columns);
     for _ in 0..r.usize()? {
         let row = take_row(r, width)?;
-        table.push(row.key, row.cells).map_err(|_| CodecError::Schema)?;
+        table.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
     }
     Ok(State { table, missing: r.opt(Reader::str)? })
 }
@@ -231,7 +231,7 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     if !r.is_done() {
         return Err(CodecError::BadNumber);
     }
-    state.table.apply(&TableDelta { reset: None, removed, inserted, cells, moves: Vec::new() }).map_err(|_| CodecError::Schema)
+    state.table.apply(&TableDelta { reset: None, removed, inserted, cells, moves: Vec::new() }).map_err(|_| CodecError::BadNumber)
 }
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -145,6 +145,7 @@ fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
     assert!(state.table.columns().iter().all(|c| !c.key.starts_with(crate::army::PART)), "no part column exists");
     assert_eq!(cell(state, "AAA#7", "battalions"), &known(12), "the total stays known");
     assert!(matches!(cell(state, "AAA#7", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not recorded")), "{:?}", cell(state, "AAA#7", "composition"));
+    assert!(crate::rows::population(state).breakdown.is_some_and(|why| why.as_str().contains("not recorded")), "the view is handed why the breakdown is missing");
 }
 
 #[test]
@@ -162,6 +163,9 @@ fn readings_that_could_not_be_placed_on_a_country_reach_the_view() {
     assert_eq!(keys(&states[0]), ["AAA#7"]);
     assert_eq!(cell(&states[0], "AAA#7", "unplaced"), &known(2), "two totals belong to no country");
     assert!(matches!(cell(&states[1], "AAA#7", "unplaced"), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })), "while a holder is unknown the count is a floor: {:?}", cell(&states[1], "AAA#7", "unplaced"));
+    let (placed, unknown) = (crate::rows::population(&states[0]), crate::rows::population(&states[1]));
+    assert_eq!((placed.unplaced, placed.refused.is_some()), (2, false), "the view is handed the unplaced count");
+    assert_eq!((unknown.unplaced, unknown.refused.is_some()), (2, true), "and the population's refusal while a holder is unknown");
 }
 
 fn table(rows: &[(u32, i64)]) -> State {
