@@ -35,6 +35,7 @@ widget-core.workspace = true
 widget-bars.workspace = true
 widget-breakdown.workspace = true
 widget-heat.workspace = true
+widget-flow.workspace = true
 widget-table.workspace = true
 engine-heap.workspace = true
 widget-time-chart.workspace = true

@@ -172,6 +172,7 @@ dependencies = [
  "widget-bars",
  "widget-breakdown",
  "widget-core",
+ "widget-flow",
  "widget-heat",
  "widget-meter",
  "widget-table",
