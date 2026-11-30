@@ -242,11 +242,7 @@ impl Theme {
     }
 
     pub fn mark_contrast(&self, fill: Colour) -> Result<f32, ThemeError> {
-        let ratio = gate::ink_worst(fill.srgb, fill.alpha, PanelSurfaces::of(|role| self.colour.get(role)).all()) as f32;
-        if f64::from(ratio) < GATE.marks {
-            return Err(ThemeError::FillBelowGate { ratio, min: GATE.marks as f32 });
-        }
-        Ok(ratio)
+        gate::fill_contrast(&self.colour, fill)
     }
 }
 
