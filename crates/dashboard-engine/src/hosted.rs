@@ -1,0 +1,387 @@
+use std::any::Any;
+use std::sync::Arc;
+
+use dataset::State;
+use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
+use views::{Options, Program, View};
+use widget_bars::{Bars, BarsModel, Bind};
+use widget_core::body::{Choice, Subject};
+use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip};
+
+use crate::core::{Decision, Progress, Reading, SourceId};
+use crate::page::{Input, Placement};
+
+pub type Model<P> = <<P as Projection>::Family as Family>::Model;
+
+pub trait Projection: 'static {
+    type Family: Family<Model: Clone> + 'static;
+
+    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<Model<Self>, String>;
+
+    fn restamps(&self) -> bool {
+        false
+    }
+
+    fn stamp(&self, model: &mut Model<Self>, hour: i32) {
+        let _ = (model, hour);
+    }
+}
+
+pub struct At<F: Family>(pub fn(&Options, &State, i32) -> Result<F::Model, String>);
+
+impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
+    type Family = F;
+
+    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<F::Model, String> {
+        (self.0)(options, state, hour)
+    }
+}
+
+pub enum BuiltProgram {
+    Bind(Bind),
+    PerHour(views::PerHour),
+}
+
+impl BuiltProgram {
+    pub fn of(view: &View, options: &Options) -> Self {
+        match view.program {
+            Program::Bars(bind) => BuiltProgram::Bind(bind(options)),
+            Program::BarsAt(program) => BuiltProgram::PerHour(program),
+            Program::Table(_) => BuiltProgram::PerHour(|_, _, _| Err(NOT_BARS.to_owned())),
+        }
+    }
+}
+
+const NOT_BARS: &str = "This view is not a bars view";
+
+pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
+    match built {
+        BuiltProgram::Bind(bind) => widget_bars::project(bind, &state.table, hour).map_err(|e| e.to_string()),
+        BuiltProgram::PerHour(program) => program(options, state, hour),
+    }
+}
+
+impl Projection for BuiltProgram {
+    type Family = Bars;
+
+    fn project(&self, options: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
+        model(self, options, state, hour)
+    }
+
+    fn restamps(&self) -> bool {
+        matches!(self, BuiltProgram::Bind(_))
+    }
+
+    fn stamp(&self, model: &mut BarsModel, hour: i32) {
+        model.hour = hour;
+    }
+}
+
+pub trait Hosted {
+    fn placement(&self) -> &Placement;
+
+    fn source(&self) -> SourceId;
+
+    fn place(&mut self, rect: Rect);
+
+    fn offer(&mut self, reading: &Reading);
+
+    fn apply(&mut self, decision: Decision) -> bool;
+
+    fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool;
+
+    fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool;
+
+    fn patch(&mut self) -> Patch;
+
+    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Vec<Intent>;
+
+    fn body(&self) -> &Body;
+
+    fn frame(&self) -> &FrameContent;
+
+    fn scene(&self) -> &Scene;
+
+    fn semantics(&self) -> Vec<Node>;
+
+    fn drawn(&self) -> Vec<widget_core::Drawn>;
+
+    fn lookahead(&self) -> Option<i32>;
+
+    fn fraction(&self) -> f32;
+
+    fn panel(&self) -> &dyn Any;
+}
+
+struct Kept<M> {
+    state: Arc<State>,
+    shows: i32,
+    rank: (i32, u8),
+    generation: u64,
+    model: Option<M>,
+}
+
+pub(crate) struct Widget<P: Projection> {
+    placement: Placement,
+    source: SourceId,
+    projection: P,
+    panel: Panel<P::Family>,
+    kept: Option<Kept<Model<P>>>,
+    offered: bool,
+    drawn: Option<(Arc<State>, i32, Option<Arc<State>>)>,
+    spare: Option<Model<P>>,
+    restamped: bool,
+    decision: Option<Decision>,
+    presented: Option<u64>,
+    cut: bool,
+    lookahead: Option<i32>,
+    posed: f32,
+}
+
+pub(crate) fn subject(view: &View) -> Subject {
+    Subject { subject: view.title.to_lowercase(), things: "rows".into(), loading_label: None, pinned: false }
+}
+
+pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>) -> FrameContent {
+    let summary = decision.and_then(|d| d.progress).map(|p: Progress| format!("Baked {:.0}% hourly, {:.0}% daily", p.hourly() * 100.0, p.daily() * 100.0));
+    FrameContent {
+        title: view.title.to_owned(),
+        icon: None,
+        subtitle: Some(view.label.to_owned()),
+        summary,
+        country: None,
+        views: None,
+        time: chip,
+        editing: false,
+    }
+}
+
+impl<P: Projection> Widget<P> {
+    pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
+        let size = (placement.rect.width(), placement.rect.height());
+        let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
+        Box::new(Widget { placement, source, projection, panel, kept: None, offered: false, drawn: None, spare: None, restamped: false, decision: None, presented: None, cut: false, lookahead: None, posed: 0.0 })
+    }
+
+    fn unbound(&self) -> Option<Body> {
+        let choose = self.placement.view.unbound(&self.placement.options)?;
+        Some(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } })
+    }
+
+    fn project(&self, state: &State, hour: i32) -> Result<Model<P>, String> {
+        self.projection.project(&self.placement.options, state, hour)
+    }
+
+    fn clear(&mut self) {
+        self.panel.clear_model();
+        self.drawn = None;
+        self.spare = None;
+        self.lookahead = None;
+    }
+
+    fn set_model(&mut self, model: Model<P>, next: Option<(Model<P>, i32)>) {
+        self.lookahead = next.as_ref().map(|(_, hour)| *hour);
+        self.panel.set_model(model, next.map(|(m, _)| m));
+    }
+
+    fn draw(&mut self, state: &Arc<State>, hour: i32, next: Option<(&Arc<State>, i32)>) -> Result<bool, String> {
+        let next_state = next.map(|(n, _)| n);
+        let restamp = match &self.drawn {
+            Some((s, h, n)) if Arc::ptr_eq(s, state) => {
+                let same_next = match (n, next_state) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if *h == hour && same_next {
+                    return Ok(false);
+                }
+                (*h == hour || self.projection.restamps()) && self.panel.model().is_some()
+            }
+            _ => false,
+        };
+        let next_model = next.and_then(|(n, h)| self.project(n, h).ok().map(|m| (m, h)));
+        let reused = if restamp { self.spare.take().or_else(|| self.panel.model().cloned()) } else { None };
+        let built = match reused {
+            Some(mut current) => {
+                self.projection.stamp(&mut current, hour);
+                self.restamped = true;
+                self.set_model(current, next_model);
+                false
+            }
+            None => {
+                self.spare = None;
+                let fresh = self.kept.as_mut().filter(|k| Arc::ptr_eq(&k.state, state) && k.shows == hour).and_then(|k| k.model.take());
+                let main = match fresh {
+                    Some(main) => main,
+                    None => self.project(state, hour)?,
+                };
+                self.set_model(main, next_model);
+                true
+            }
+        };
+        self.drawn = Some((Arc::clone(state), hour, next_state.cloned()));
+        Ok(built)
+    }
+}
+
+impl<P: Projection> Hosted for Widget<P> {
+    fn placement(&self) -> &Placement {
+        &self.placement
+    }
+
+    fn source(&self) -> SourceId {
+        self.source
+    }
+
+    fn place(&mut self, rect: Rect) {
+        self.placement.rect = rect;
+        self.panel.resize((rect.width(), rect.height()));
+    }
+
+    fn offer(&mut self, reading: &Reading) {
+        let better = self.kept.as_ref().is_none_or(|k| reading.generation > k.generation || reading.generation == k.generation && reading.rank() > k.rank);
+        if !better || self.placement.view.unbound(&self.placement.options).is_some() {
+            return;
+        }
+        let restamp = self.projection.restamps() && self.kept.as_ref().is_some_and(|k| Arc::ptr_eq(&k.state, &reading.state));
+        let model = if restamp {
+            None
+        } else {
+            match self.project(&reading.state, reading.shows) {
+                Ok(model) => Some(model),
+                Err(_) => return,
+            }
+        };
+        self.kept = Some(Kept { state: Arc::clone(&reading.state), shows: reading.shows, rank: reading.rank(), generation: reading.generation, model });
+        self.offered = true;
+    }
+
+    fn apply(&mut self, decision: Decision) -> bool {
+        if !std::mem::take(&mut self.offered) && self.decision.as_ref() == Some(&decision) {
+            return false;
+        }
+        let mut built = false;
+        let next = decision.next.clone().map(|n| (n, decision.next_hour.unwrap_or(decision.hour)));
+        let (body, chip, generation) = if let Some(choose) = self.unbound() {
+            self.clear();
+            (choose, decision.chip, None)
+        } else {
+            match (&decision.body, &decision.now) {
+                (Body::Picture, Some(now)) => match self.draw(&Arc::clone(now), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
+                    Ok(b) => {
+                        built = b;
+                        (Body::Picture, decision.chip, decision.generation)
+                    }
+                    Err(reason) => {
+                        self.clear();
+                        (Body::NotRecorded { reason: Some(reason), span: None }, decision.chip, decision.generation)
+                    }
+                },
+                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. }, _) => {
+                    self.clear();
+                    (decision.body.clone(), decision.chip, decision.generation)
+                }
+                _ => match self.kept.as_ref().map(|k| (Arc::clone(&k.state), k.shows, k.generation)) {
+                    Some((state, shows, generation)) => match self.draw(&state, shows, None) {
+                        Ok(b) => {
+                            built = b;
+                            (Body::Held { since: shows }, TimeChip::Held { hour: shows }, Some(generation))
+                        }
+                        Err(_) => {
+                            self.kept = None;
+                            self.clear();
+                            (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None)
+                        }
+                    },
+                    None => {
+                        self.clear();
+                        match decision.body {
+                            Body::Held { .. } => (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None),
+                            _ => (decision.body.clone(), decision.chip, None),
+                        }
+                    }
+                },
+            }
+        };
+        if let Some(generation) = generation {
+            self.kept.take_if(|k| k.generation < generation);
+            if self.presented != Some(generation) {
+                self.presented = Some(generation);
+                self.cut = true;
+            }
+        }
+        self.panel.set_body(body);
+        self.panel.set_frame(frame(self.placement.view, Some(&decision), Some(chip)));
+        self.decision = Some(decision);
+        built
+    }
+
+    fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
+        self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades })
+    }
+
+    fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool {
+        let cut = std::mem::take(&mut self.cut);
+        let displaced = self.panel.recycle();
+        let restamped = std::mem::take(&mut self.restamped);
+        if restamped {
+            self.spare = displaced;
+        }
+        let settle = if cut { fades.enter.max(fades.exit) } else { 0.0 };
+        let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut, ..clock };
+        self.posed = pose.fraction;
+        self.panel.pose(cx, &pose);
+        restamped
+    }
+
+    fn patch(&mut self) -> Patch {
+        self.panel.patch()
+    }
+
+    fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
+        let rect = self.placement.rect;
+        let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
+        match input {
+            Input::Move(at) => self.panel.pointer_move(cx, local(at)),
+            Input::Leave => self.panel.pointer_leave(cx),
+            Input::Press(at, button) => self.panel.press(cx, local(at), button),
+            Input::Release(at, button) => self.panel.release(cx, local(at), button),
+            Input::Wheel { at, delta } => self.panel.wheel(cx, local(at), delta),
+            Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
+            Input::Focus(on) => self.panel.focus(cx, on),
+        }
+    }
+
+    fn body(&self) -> &Body {
+        self.panel.body()
+    }
+
+    fn frame(&self) -> &FrameContent {
+        self.panel.frame()
+    }
+
+    fn scene(&self) -> &Scene {
+        self.panel.scene()
+    }
+
+    fn semantics(&self) -> Vec<Node> {
+        self.panel.semantics()
+    }
+
+    fn drawn(&self) -> Vec<widget_core::Drawn> {
+        self.panel.drawn()
+    }
+
+    fn lookahead(&self) -> Option<i32> {
+        self.lookahead
+    }
+
+    fn fraction(&self) -> f32 {
+        self.posed
+    }
+
+    fn panel(&self) -> &dyn Any {
+        &self.panel
+    }
+}

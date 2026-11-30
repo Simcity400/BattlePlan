@@ -17,6 +17,7 @@ timeline.workspace = true
 views.workspace = true
 widget-bars.workspace = true
 widget-core.workspace = true
+widget-table.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
