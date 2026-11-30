@@ -49,8 +49,8 @@ type CreateInstance =
 struct UnknownVtbl {
     query_interface:
         unsafe extern "system" fn(this: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> HResult,
-    _add_ref: unsafe extern "system" fn(this: *mut c_void) -> u32,
-    release: unsafe extern "system" fn(this: *mut c_void) -> u32,
+    _add_ref: unsafe extern "system" fn(this: *mut c_void) -> std::ffi::c_ulong,
+    release: unsafe extern "system" fn(this: *mut c_void) -> std::ffi::c_ulong,
 }
 
 #[repr(C)]
