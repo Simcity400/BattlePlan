@@ -273,3 +273,40 @@ fn a_bucket_that_is_partly_missing_is_never_an_exact_segment() {
     assert!(light.sum.flags & flag::MISSING != 0 && light.reason.as_deref() == Some(WHY[0]), "the recorded key marks the dark hour with its reason, for the chart's gap: {light:?}");
     check(0, &hours, &[7]).unwrap();
 }
+
+#[test]
+fn a_share_is_a_scaled_integer_set_at_the_hour_so_every_level_holds_its_exact_range() {
+    const ZERO: &str = "the world total was zero at this hour";
+    let mut out = SeriesOut::new(ABSENT);
+    let mut stream = Vec::new();
+    for hour in 0..16 {
+        let whole = match hour {
+            5 => 0,
+            0..8 => 4,
+            _ => 3,
+        };
+        out.begin(hour);
+        out.lit();
+        out.set(1, Reading::share(1, whole, ZERO));
+        out.set(2, Reading::share(whole - 1, whole, ZERO));
+        let mut bytes = Vec::new();
+        if hour == 0 {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        stream.push((hour, bytes));
+    }
+    let built = level::build(Span::new(0, 15).unwrap(), &stream).unwrap();
+    let got = read(std::slice::from_ref(&built)).unwrap();
+    let one = &got[&(0, 0)][&1];
+    assert_eq!((one.sum.first, one.sum.last, one.sum.min, one.sum.max), (250_000, 333_333, 250_000, 333_333), "the bucket's range is the hours' own shares, not a ratio of summaries");
+    assert!(one.sum.flags & flag::MISSING != 0 && one.reason.as_deref() == Some(ZERO), "a zero total is a missing share with its reason, never zero: {one:?}");
+    let two = &got[&(0, 0)][&2];
+    assert_eq!((two.sum.min, two.sum.max), (666_667, 750_000), "shares round to the nearest millionth");
+    let summary = one.sum.summary_scaled(level::SHARE_DECIMALS);
+    assert!((summary.max - 1.0 / 3.0).abs() < 1e-6 && (summary.min - 0.25).abs() < 1e-6, "the chart reads the share as a fraction: {summary:?}");
+    assert_eq!(Reading::share(-1, 3, ZERO), Reading::Value(-333_333));
+    assert_eq!(Reading::share(i64::MAX, 1, ZERO), Reading::Missing(Arc::from(level::SHARE_OVERFLOW)), "a share past what an integer holds is missing, not clamped");
+}
