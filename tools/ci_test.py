@@ -824,6 +824,27 @@ class Pipeline(unittest.TestCase):
             for name in ci.SHADER_COMPILER:
                 self.assertEqual((deps / name).read_bytes(), name.encode("ascii"))
 
+    def test_the_linux_compiler_is_the_pinned_archives_library_or_nothing(self):
+        import hashlib
+        import tarfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = root / "dxc.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                body = b"shared object"
+                info = tarfile.TarInfo("dxc/lib/libdxcompiler.so")
+                info.size = len(body)
+                tar.addfile(info, io.BytesIO(body))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            url = archive.as_uri()
+            out = io.BytesIO()
+            self.assertEqual(ci.install_linux_shader_compiler(root / "bad", out, (url, "0" * 64, "dxc/lib/libdxcompiler.so")), 1)
+            self.assertIn(b"SHA256 mismatch", out.getvalue())
+            self.assertFalse((root / "bad" / "libdxcompiler.so").exists())
+            self.assertEqual(ci.install_linux_shader_compiler(root / "missing", out, (url, digest, "dxc/lib/other.so")), 1)
+            self.assertEqual(ci.install_linux_shader_compiler(root / "cache", out, (url, digest, "dxc/lib/libdxcompiler.so")), 0)
+            self.assertEqual((root / "cache" / "libdxcompiler.so").read_bytes(), b"shared object")
+
     def test_windows_stages_dxc_for_the_shards_test_dependencies(self):
         workspace = crates(**{"shader-pipeline": [], "renderer": ["shader-pipeline"], "consumer": ["fixture"], "other": []})
         workspace["fixture"] = ci.Crate("fixture", "crates/fixture", frozenset({"renderer"}), frozenset())

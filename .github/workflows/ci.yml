@@ -113,7 +113,7 @@ jobs:
       - if: matrix.needs_node
         run: npm ci --no-audit --no-fund
       - if: matrix.needs_apt
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libasound2-dev pkg-config
+        run: tools/linux-setup.sh --packages
       - if: matrix.needs_rust || matrix.needs_toolchain
         run: rustup toolchain install
       - if: matrix.needs_rust
