@@ -277,12 +277,13 @@ impl App {
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::NotWritten(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
-            AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
                 if let Err(refusal) = self.assignable(id, &change) {
                     return Outcome::Refused(refusal);
                 }
-                self.framed(FramesEvent::Set(id, change))
+                let single = self.pages.placement(id).is_some_and(|placement| self.pages.catalogue().single_choice(placement, &change));
+                self.framed(if single { FramesEvent::Chosen(id, change) } else { FramesEvent::Set(id, change) })
             }
             AppEvent::Frames(event) => self.framed(event),
             AppEvent::ResetWidget(id) => {
