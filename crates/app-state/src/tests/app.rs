@@ -654,3 +654,17 @@ fn clearing_the_folder_invalidates_its_listing() {
     assert_eq!(app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })), Outcome::Ignored(Ignored::Stale), "the cleared folder's listing is stale");
     assert!(app.library().entries().is_empty());
 }
+
+#[test]
+fn an_export_identifies_its_branch() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
+    assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
+    app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
+    assert_eq!(app.export().kind(), "configuring");
+    assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
+    let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
+}

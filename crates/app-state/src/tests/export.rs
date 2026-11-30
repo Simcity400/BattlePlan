@@ -10,7 +10,7 @@ use crate::session::RecordingId;
 const EXTENT: Extent = Extent { first: 0, last: 500 };
 
 fn configure(n: u32) -> ExportEvent {
-    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), extent: EXTENT, target: Target::Map }
+    ExportEvent::Configure { recording: RecordingId(format!("r{}", n % 2)), branch: 0, extent: EXTENT, target: Target::Map }
 }
 
 #[test]
@@ -34,6 +34,7 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 10 => ExportEvent::Cancel,
                 11 => ExportEvent::Retry,
                 12 => ExportEvent::Dismiss,
+                13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
             }
         },

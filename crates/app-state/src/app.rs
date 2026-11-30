@@ -512,10 +512,10 @@ impl App {
             }
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
-                let event = ExportEvent::Configure { recording: recording.id.clone(), extent: branch.extent, target };
+                let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target };
                 self.export.step(event).map(AppEffect::Export)
             }
-            AppEvent::Export(ExportEvent::Configure { .. } | ExportEvent::Closed(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Export(ExportEvent::Configure { .. } | ExportEvent::Moved { .. } | ExportEvent::Closed(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Export(event) => self.export.step(event).map(AppEffect::Export),
             AppEvent::Update(UpdateEvent::Install | UpdateEvent::ChannelChanged) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Update(event) => {
@@ -721,10 +721,14 @@ impl App {
             }
         };
         self.playback.step(event);
-        if let Some(recording) = before.map(|(recording, _)| recording) {
-            if self.campaigns.shown().is_none_or(|(shown, _)| shown.id != recording) {
+        match (before.map(|(recording, _)| recording), self.campaigns.shown()) {
+            (_, Some((recording, branch))) => {
+                self.export.step(ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent });
+            }
+            (Some(recording), None) => {
                 self.export.step(ExportEvent::Closed(recording));
             }
+            (None, None) => {}
         }
     }
 
