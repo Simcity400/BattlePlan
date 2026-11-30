@@ -11,6 +11,10 @@ use crate::testing::{holder, recording, snapshot};
 use crate::{Dataset, Identities, Identity, State, StateCodec};
 
 fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32) -> Vec<State> {
+    drive_counted(recording, dataset, facts, params, hours).0
+}
+
+fn drive_counted(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32) -> (Vec<State>, Vec<u64>) {
     let instance = dataset.descriptor.instance(dataset.descriptor.params(params.iter().copied()).unwrap());
     let mut fold = (dataset.open)(&instance, facts);
     let mut readers: Vec<TableReader> = dataset
@@ -29,6 +33,7 @@ fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params
     let map: Vec<usize> = (0..readers.len()).collect();
     let mut before = vec![None; readers.len()];
     let mut out = Vec::new();
+    let mut visits = Vec::new();
     let mut held = fold.state();
     let mut bytes = Vec::new();
     for hour in 0..hours {
@@ -37,9 +42,12 @@ fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params
                 assert!(reader.step(recording).unwrap());
             }
         }
+        let start = fold::VISITS.with(std::cell::Cell::get);
         fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
         bytes.clear();
-        if fold.take(&mut bytes) {
+        let changed = fold.take(&mut bytes);
+        visits.push(fold::VISITS.with(std::cell::Cell::get) - start);
+        if changed {
             timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
         }
         assert_eq!(*held, *fold.shown(), "hour {hour}: the fold's own deltas rebuild what it shows");
@@ -48,7 +56,7 @@ fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params
             *b = Some(r.status());
         }
     }
-    out
+    (out, visits)
 }
 
 fn keys(state: &State) -> Vec<&str> {
@@ -244,4 +252,31 @@ fn missing_operands_stay_missing() {
     let (parts, why) = crate::army::split(Some(6), &[(0, None), (1, Some(2))], 2);
     assert_eq!(parts, [None, Some(2)], "a part whose battalions were not recorded is not recorded; the others stay known");
     assert!(why.is_some(), "and the row's composition says why");
+}
+
+#[test]
+fn single_change_visits_single_row() {
+    use replay_journal::synthetic::{Input, Sample};
+    const COUNTRIES: u32 = 1_500;
+    let same = |synthetic: &mut replay_journal::synthetic::Synthetic, table| synthetic.table::<TagHolderRow>(table, Input::Same { read: true, sample: Sample::FromReadBit }).unwrap();
+    let held = recording(1, |synthetic, hour| {
+        let tables = [TableId::TagHolders, TableId::CountryFactories, TableId::ArmyTotals, TableId::ArmyMix];
+        if hour != 0 && hour != 3 {
+            tables.into_iter().for_each(|table| same(synthetic, table));
+            return;
+        }
+        let changed = |slot: u32| i64::from(hour == 3 && slot == 700);
+        let holders: Vec<TagHolderRow> = (0..COUNTRIES).map(|slot| holder(&format!("T{slot:04}"), slot, slot, 10_000 + slot)).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::CountryFactories, &(0..COUNTRIES).map(|slot| factories(10_000 + slot, 5 + changed(slot))).collect::<Vec<_>>());
+        snapshot(synthetic, TableId::ArmyTotals, &(0..COUNTRIES).map(|slot| ArmyTotalRow { slot, owner_battalions: Recorded::Value(9 + changed(slot)), ..Default::default() }).collect::<Vec<_>>());
+        snapshot(synthetic, TableId::ArmyMix, &(0..COUNTRIES).map(|slot| ArmyMixRow { slot, attribution: 0, token: 0, battalions: 9 + changed(slot) }).collect::<Vec<_>>());
+    });
+    for dataset in [&crate::factories::DATASET, &crate::army::DATASET] {
+        let (states, visits) = drive_counted(&held, dataset, &Facts::default(), &[], 5);
+        let name = dataset.descriptor.name;
+        assert_eq!(states[3].table.len(), COUNTRIES as usize, "{name}");
+        assert_eq!(visits[2], 0, "{name}: a quiet hour visits no row");
+        assert!(visits[3] <= 2, "{name}: one changed reading visited {} rows", visits[3]);
+    }
 }
