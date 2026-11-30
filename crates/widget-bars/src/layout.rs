@@ -1210,7 +1210,11 @@ fn place(
                         let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
                         r.marks.push(Mark::Bar { axis: 0, rect, colour, corners: if last { Corners::ROUND_RIGHT } else { Corners::SQUARE }, radius, sign: Sign::Any });
                         if let Some(p) = s.index.map(|k| &parts[k]) {
-                            r.shows(Field::Part(p.key.clone()), p.count.text().look);
+                            let look = p.count.text().look;
+                            if matches!(look, Look::Partial | Look::AtLeast) {
+                                r.marks.push(Mark::Hatch { axis: Some(0), rect });
+                            }
+                            r.shows(Field::Part(p.key.clone()), look);
                         }
                     }
                     if rest {
@@ -1330,35 +1334,30 @@ fn place(
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any });
                     let Some(p) = s.index.map(|k| &parts[k]) else { continue };
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
-                    let mut labelled = None;
                     if let Some(share) = &p.share {
                         let px = a.px(x1) - a.px(x0);
                         let st_ = share.text();
-                        let qualified = matches!(st_.look, Look::Partial | Look::AtLeast);
-                        let tab_room = if qualified { st.partial_tab_gap + tab.partial_tab_w } else { 0.0 };
+                        if matches!(st_.look, Look::Partial | Look::AtLeast) {
+                            r.marks.push(Mark::Hatch { axis: Some(0), rect });
+                        }
                         if px >= st.segment_label_min {
                             let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), ink);
                             let full = format!("{} {}", p.count.label, st_.drawn);
                             for candidate in [&full, &st_.drawn] {
                                 let shaped = cx.shape(candidate, TypeRole::Label, None);
-                                if shaped.width + tab_room + tab_room <= px - st.segment_label_pad - st.segment_label_pad {
+                                if shaped.width <= px - st.segment_label_pad - st.segment_label_pad {
                                     let w = shaped.width;
                                     let centre = Tween::new(f32::midpoint(s.from.0 as f32, s.from.1 as f32), f32::midpoint(s.to.0 as f32, s.to.1 as f32));
                                     let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
                                     let cpx = a.px(centre.from);
                                     let half = f32::midpoint(w, 0.0);
                                     r.text(Some(0), centre, shifted, label_ink, (cpx - half, cpx + half));
-                                    if qualified {
-                                        let past = a.data(half + st.partial_tab_gap);
-                                        r.tab_on(0, &a, centre.map(|c| c + past));
-                                    }
-                                    labelled = Some(st_.look);
                                     break;
                                 }
                             }
                         }
+                        r.shows(Field::Share(p.key.clone()), st_.look);
                     }
-                    r.shows(Field::Share(p.key.clone()), labelled.unwrap_or(Look::Figure));
                     r.hits.push((BarTarget::Part(key.clone(), p.key.clone()), Some(0), Rect::new(x0, 0.0, x1, height)));
                 }
                 if rest {
@@ -1367,8 +1366,7 @@ fn place(
                         r.shows(Field::Part(p.key.clone()), p.count.text().look);
                     }
                 }
-                let partial_whole = matches!(wf.look, Look::Partial | Look::AtLeast);
-                r.shows(Field::Whole, if rest || !partial_whole { wf.look } else { Look::Figure });
+                r.shows(Field::Whole, wf.look);
             }
             if g.show_readout
                 && let Some(text) = facts.readout.primary
