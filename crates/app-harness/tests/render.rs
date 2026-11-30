@@ -1041,3 +1041,44 @@ fn glass_outside_the_target_asks_for_no_capture() {
     let _ = off.shot(&gpu);
     assert_eq!(off.renderer.blur_stats().live.passes - a, 0, "glass wholly outside the target was captured and blurred");
 }
+
+#[test]
+fn a_missing_sprite_drawn_4_by_4_or_2_by_2_shows_both_mark_colours() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let colours = |side: f32| {
+        let mut off = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text.clone());
+        let _ = off.renderer.set_art(&gpu.queue, ArtId(3), "flag:KES", 1, 1, &[1; 3]);
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        let mut b = SceneBuilder::new();
+        b.art(Key::of("flag"), Rect::new(20.0, 20.0, 20.0 + side, 20.0 + side), ArtId(3), 0.0, Color::hex(0xffffff));
+        let mut s = Scene::new();
+        s.reconcile(b.finish(), Fades::NONE);
+        off.renderer.apply(id, &s.patch()).expect("the patch applies");
+        let inside = off.shot(&gpu).crop(20, 20, side as u32, side as u32).expect("inside the picture");
+        inside.rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()
+    };
+    let solid: Vec<f32> = [4.0, 2.0].into_iter().filter(|&side| colours(side) < 2).collect();
+    assert!(solid.is_empty(), "a missing sprite of side {solid:?} drew one flat colour");
+}
+
+#[test]
+fn live_glass_whose_quad_begins_at_x_223_75_on_a_224_pixel_target_asks_for_no_capture() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let pop = off.renderer.add_widget(Placement { rect: Rect::new(200.0, 30.0, 400.0, 90.0), layer: Layer::Overlay }).expect("a widget handle");
+    let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
+    let f = t.glass(GlassTier::Flat, GlassSurface::Overlay);
+    let g = Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live };
+    let mut b = SceneBuilder::new();
+    b.glass(Key::of("pop"), Rect::new(24.75, 0.0, 60.0, 60.0), o.radius, &g);
+    let mut s = Scene::new();
+    s.reconcile(b.finish(), Fades::NONE);
+    off.renderer.apply(pop, &s.patch()).expect("the patch applies");
+    let _ = off.shot(&gpu);
+    let a = off.renderer.blur_stats().live.passes;
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.blur_stats().live.passes - a, 0, "glass covering no pixel centre was captured and blurred");
+}

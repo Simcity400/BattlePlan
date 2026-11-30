@@ -1140,7 +1140,8 @@ fn draws_live_glass(w: &Widget, target: Rect) -> bool {
             }
         }
         quad = Rect::new(quad.x0.max(clip.x0), quad.y0.max(clip.y0), quad.x1.min(clip.x1), quad.y1.min(clip.y1));
-        quad.x1 > quad.x0 && quad.y1 > quad.y0
+        let covers_a_centre = |from: f32, to: f32| (from - 0.5).ceil() + 0.5 < to;
+        covers_a_centre(quad.x0, quad.x1) && covers_a_centre(quad.y0, quad.y1)
     })
 }
 
