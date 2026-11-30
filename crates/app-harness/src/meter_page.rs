@@ -5,7 +5,8 @@ use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::value::{Bound, Reason};
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Percent, Text, TextValue, TimeChip, Value};
-use widget_meter::{BuildError, Figure, MeterBuilder, MeterModel, Meters, Who};
+use widget_core::model::{Refusal, Valid};
+use widget_meter::{Figure, MeterBuilder, MeterModel, Meters, Who};
 
 use crate::Look;
 use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, look, wave};
@@ -58,7 +59,7 @@ pub struct ResearchSlot {
     pub unread: Option<String>,
 }
 
-pub fn active_research(hour: i32, slots: &[ResearchSlot]) -> Result<MeterModel, BuildError> {
+pub fn active_research(hour: i32, slots: &[ResearchSlot]) -> Result<Valid<MeterModel>, Refusal> {
     let mut b = MeterBuilder::new(hour, "Progress", Format::Number(NumberFormat::new(2).percent(Percent::Fraction)));
     b.pictures().note_label("Time");
     let researching = slots.iter().filter(|s| s.technology.is_some()).count();
@@ -92,7 +93,7 @@ pub struct DoctrineTrack {
     pub rewards: Vec<(String, i64)>,
 }
 
-pub fn doctrine_mastery(hour: i32, folders: &[(String, String, Vec<DoctrineTrack>)]) -> Result<MeterModel, BuildError> {
+pub fn doctrine_mastery(hour: i32, folders: &[(String, String, Vec<DoctrineTrack>)]) -> Result<Valid<MeterModel>, Refusal> {
     let mut b = MeterBuilder::new(hour, "Mastery", Format::Integer);
     b.figure(Figure::OfMax).note_label("A day").max_label("Needed for the last step");
     for (key, title, tracks) in folders {
@@ -123,7 +124,7 @@ pub struct Subjects {
     pub autonomy_thousandths: Option<i64>,
 }
 
-pub fn autonomy(hour: i32, rows: &[Subjects]) -> Result<MeterModel, BuildError> {
+pub fn autonomy(hour: i32, rows: &[Subjects]) -> Result<Valid<MeterModel>, Refusal> {
     let mut b = MeterBuilder::new(hour, "Within level", percent());
     b.ends().max_label("Next level");
     for r in rows {
@@ -140,7 +141,7 @@ pub struct Cipher {
     pub broken: Option<String>,
 }
 
-pub fn decryption(hour: i32, pairs: &[Cipher]) -> Result<MeterModel, BuildError> {
+pub fn decryption(hour: i32, pairs: &[Cipher]) -> Result<Valid<MeterModel>, Refusal> {
     let mut b = MeterBuilder::new(hour, "Progress", percent());
     b.compact().note_label("Broken");
     let groups: [(&str, &str, fn(&Cipher) -> bool); 3] = [
@@ -207,7 +208,7 @@ fn ciphers(hour: i32) -> Vec<Cipher> {
     ]
 }
 
-fn lower_bounds(hour: i32) -> Result<MeterModel, BuildError> {
+fn lower_bounds(hour: i32) -> Result<Valid<MeterModel>, Refusal> {
     let mut b = MeterBuilder::new(hour, "Within level", percent());
     for (i, e) in [0usize, 2, 6].into_iter().enumerate() {
         let v = (wave(e, hour, 400.0) % 900) + 50;
@@ -219,7 +220,7 @@ fn lower_bounds(hour: i32) -> Result<MeterModel, BuildError> {
     b.build()
 }
 
-fn missing(hour: i32) -> Result<MeterModel, BuildError> {
+fn missing(hour: i32) -> Result<Valid<MeterModel>, Refusal> {
     let mut b = MeterBuilder::new(hour, "Within level", percent());
     b.meter(TAGS[1], flag(1), fraction(wave(1, hour, 300.0) % 900), whole());
     b.meter(TAGS[4], flag(4), Value::NotRecorded(reason("The subject's autonomy is not recorded at this hour")), whole());
@@ -228,7 +229,7 @@ fn missing(hour: i32) -> Result<MeterModel, BuildError> {
     b.build()
 }
 
-pub fn model(kind: MeterKind, hour: i32) -> MeterModel {
+pub fn model(kind: MeterKind, hour: i32) -> Valid<MeterModel> {
     let built = match kind {
         MeterKind::Plain => autonomy(hour, &subjects(hour)),
         MeterKind::Thresholds => doctrine_mastery(hour, &folders(hour)),

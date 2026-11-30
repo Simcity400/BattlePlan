@@ -3,8 +3,8 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use scene_marks::{Fades, Patch, Point, Rect, Role, Scene};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
-use widget_core::model::{Cell, Codec, Column, Model, RowKey, Table};
-use widget_core::testing::{Expected, KeptKit, MonoMeasure, Poke, Step, expected_facts_hold, kept_matches_full};
+use widget_core::model::{Cell, Codec, Column, Model, RowKey, Table, Valid};
+use widget_core::testing::{Expected, KeptKit, MonoMeasure, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
 use widget_core::tooltip::TipValue;
 use widget_core::value::{Bound, Reason, Text};
 use widget_core::{Art, ArtAtlas, Body, Clock, Ctx, Family, Fixed, Format, FrameContent, NumberFormat, Out, Panel, Picture, Pose, Shown, Target, TextValue, Value};
@@ -31,6 +31,10 @@ impl Kit {
     fn cx(&self) -> Ctx<'_> {
         Ctx::new(&self.tokens, &self.styles, &self.text, 0)
     }
+}
+
+fn v(m: MeterModel) -> Valid<MeterModel> {
+    Valid::new(m).unwrap()
 }
 
 fn known(v: i64) -> Value {
@@ -60,7 +64,7 @@ fn unread() -> Value {
 fn one(value: Value, max: Value) -> MeterModel {
     let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
     b.meter("r", Who::named("Rail lines"), value, max);
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 struct Drawn {
@@ -105,11 +109,11 @@ fn the_builder_refuses_what_it_cannot_draw_by_name() {
     let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
     b.meter("a", Who::named("A"), known(1), known(2));
     b.meter("a", Who::named("B"), known(1), known(2));
-    assert_eq!(b.build().unwrap_err(), BuildError::DuplicateKey(RowKey::from("a")));
+    assert_eq!(b.build().unwrap_err(), BuildError::DuplicateKey(RowKey::from("a")).into());
     let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
     b.section("a", text("Heading"));
     b.meter("a", Who::named("A"), known(1), known(2));
-    let refused = widget_core::model::Refusal::from(b.build().unwrap_err());
+    let refused = b.build().unwrap_err();
     assert_eq!(refused.row, Some(RowKey::from("a")), "{refused}");
 }
 
@@ -124,53 +128,72 @@ fn table_of(m: &MeterModel, edit: impl FnOnce(&mut Vec<Column>, &mut Vec<(RowKey
     MeterModel { hour: m.hour, spec: m.spec.clone(), rows: t }
 }
 
-pub fn refused_models() -> Vec<(&'static str, MeterModel, Option<&'static str>, Option<&'static str>)> {
+fn refused_models() -> Vec<(&'static str, MeterModel, Option<&'static str>, Option<&'static str>, &'static str)> {
     let mut b = MeterBuilder::new(1, "Mastery", Format::Integer);
     b.section("land", text("Land"));
     b.meter("armour", Who::named("Armour"), known(124), known(200)).threshold(known(50), Some(text("Breakthrough")));
-    let base = b.build().unwrap();
+    let base = b.build().unwrap().into_model();
     let at = |m: &MeterModel, k: &str| m.rows.column(k).unwrap();
     let value = at(&base, col::VALUE);
     let art = at(&base, col::ART);
     let note = at(&base, col::NOTE);
     let tick = at(&base, &col::tick_label(0));
     vec![
-        ("a meter row without its reading", table_of(&base, |_, rows| rows[1].1[value] = Cell::Empty), Some("armour"), None),
-        ("a heading that carries a reading", table_of(&base, |_, rows| rows[0].1[value] = Cell::Value(known(3))), Some("land"), Some(col::VALUE)),
-        ("a value where a picture belongs", table_of(&base, |_, rows| rows[1].1[art] = Cell::Value(known(3))), Some("armour"), Some(col::ART)),
+        ("a meter row without its reading", table_of(&base, |_, rows| rows[1].1[value] = Cell::Empty), Some("armour"), None, "holds no reading"),
+        ("a heading that carries a reading", table_of(&base, |_, rows| rows[0].1[value] = Cell::Value(known(3))), Some("land"), Some(col::VALUE), "a heading carries no meter"),
+        ("a value where a picture belongs", table_of(&base, |_, rows| rows[1].1[art] = Cell::Value(known(3))), Some("armour"), Some(col::ART), "cell of the wrong kind"),
         ("no note column", table_of(&base, |cols, rows| {
             cols.remove(note);
             for r in rows.iter_mut() {
                 r.1.remove(note);
             }
-        }), None, Some(col::NOTE)),
+        }), None, Some(col::NOTE), "meters need the column"),
         ("a threshold label without its position", table_of(&base, |cols, rows| {
             cols.remove(tick - 1);
             for r in rows.iter_mut() {
                 r.1.remove(tick - 1);
             }
-        }), None, Some("tick:0:label")),
+        }), None, Some("tick:0:label"), "has no partner"),
     ]
 }
 
-#[test]
-fn refused_models_are_refused_by_name_on_every_public_path() {
-    for (what, m, row, column) in refused_models() {
-        let r = m.check().expect_err(what);
-        assert_eq!(r.row.as_ref().map(RowKey::as_str), row, "{what}: {r}");
-        assert_eq!(r.column.as_deref(), column, "{what}: {r}");
-        assert!(matches!(MeterModel::read(&m.to_bytes()), Err(widget_core::model::CodecError::Refused(_))), "{what}: decoding refuses it");
+fn base() -> Valid<MeterModel> {
+    let mut b = MeterBuilder::new(1, "Mastery", Format::Integer);
+    b.section("land", text("Land"));
+    b.meter("armour", Who::named("Armour"), known(124), known(200)).threshold(known(50), Some(text("Breakthrough")));
+    b.build().unwrap()
+}
+
+pub fn refused() -> Vec<Refused<MeterModel>> {
+    let from = base();
+    let mut all = Vec::new();
+    for (_, m, row, column, rule) in refused_models() {
+        let names = Names { row, column, rule };
+        all.push(Refused::Bytes { bytes: m.to_bytes(), names: Names { row, column, rule } });
+        all.push(Refused::Delta { from: from.clone(), delta: from.diff(&m), names });
     }
-    let good = one(known(3), known(10));
-    let mut held = good.clone();
-    let mut d = good.diff(&good);
-    d.rows.cells.push((RowKey::from("r"), u32::try_from(good.rows.column(col::VALUE).unwrap()).unwrap(), Cell::Empty));
-    let refused = held.apply(&d).expect_err("a delta that empties a reading");
-    assert!(matches!(&refused, widget_core::model::DeltaError::Refused(r) if r.row == Some(RowKey::from("r"))), "{refused:?}");
-    assert_eq!(held, good, "a refused delta changes nothing");
-    let mut d = good.diff(&good);
-    d.rows.cells.push((RowKey::from("r"), u32::try_from(good.rows.column(col::NAME).unwrap()).unwrap(), Cell::Value(known(1))));
-    assert!(held.apply(&d).is_err(), "a delta that puts a value where a name belongs");
+    all
+}
+
+#[test]
+fn every_rule_refuses_its_bytes_and_its_delta_by_name_and_leaves_the_model_unchanged() {
+    for (what, m, row, column, rule) in refused_models() {
+        let r = m.check().expect_err(what);
+        assert_eq!((r.row.as_ref().map(RowKey::as_str), r.column.as_deref()), (row, column), "{what}: {r}");
+        assert!(r.rule.contains(rule), "{what}: {r}");
+        assert!(matches!(Valid::<MeterModel>::read(&m.to_bytes()), Err(widget_core::model::CodecError::Refused(_))), "{what}: decoding refuses it");
+        let start = base();
+        let mut held = start.clone();
+        let d = start.diff(&m);
+        match held.apply(&d) {
+            Err(widget_core::model::DeltaError::Refused(r)) => {
+                assert_eq!((r.row.as_ref().map(RowKey::as_str), r.column.as_deref()), (row, column), "{what}: the delta is refused as {r}");
+                assert!(r.rule.contains(rule), "{what}: {r}");
+            }
+            other => panic!("{what}: the delta is not refused by name: {other:?}"),
+        }
+        assert_eq!(held, start, "{what}: a refused delta changes nothing");
+    }
 }
 
 #[test]
@@ -185,7 +208,11 @@ fn a_lower_bound_fills_its_recorded_part_and_marks_the_rest() {
     let d = draw(&kit, &m, 480.0, 120.0);
     assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::AtLeast));
     assert_eq!(shown_as(&m, &d.layout, "r", "value"), Some(Shown::AtLeast));
-    assert!(placed(&d.layout, "r").row.spoken.printed.starts_with('\u{2265}'), "the printed figure carries the at-least sign");
+    let r = &placed(&d.layout, "r").row.spoken;
+    assert_eq!(r.printed, "30", "the node prints what the shared fact prints");
+    assert!(r.spoken.contains("at least 30: 3 days unread"), "and speaks the bound as the shared fact does: {}", r.spoken);
+    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::AtLeast { exact, .. } if exact == "30")), "{:?}", tip.rows);
 }
 
 #[test]
@@ -210,7 +237,7 @@ fn progress_past_its_maximum_fills_the_track_and_says_the_exact_figure() {
     let percent = Format::Number(NumberFormat::new(2).percent(widget_core::Percent::Fraction));
     let mut b = MeterBuilder::new(1, "Progress", percent);
     b.meter("r", Who::named("Basic machine tools"), Value::known(Fixed::new(10003, 4).unwrap()), Value::known(Fixed::integer(1)));
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
     assert_eq!(f.printed().drawn, "100.03%");
     assert_eq!(crate::facts::fraction(&f.fill), Some(1.0), "only geometry clamps");
@@ -248,7 +275,7 @@ fn a_threshold_is_reached_only_when_the_reading_proves_it() {
     for (value, at, want) in cases {
         let mut b = MeterBuilder::new(1, "Mastery", Format::Integer);
         b.meter("r", Who::named("Armour"), value.clone(), known(100)).threshold(at.clone(), Some(text("Blitz")));
-        let m = b.build().unwrap();
+        let m = b.build().unwrap().into_model();
         let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
         assert_eq!(f.ticks[0].reached, want, "{value:?} against {at:?}");
     }
@@ -260,7 +287,7 @@ fn a_figure_of_its_maximum_names_both_and_marks_an_unknown_maximum() {
     b.figure(Figure::OfMax);
     b.meter("a", Who::named("Armoured spearhead"), known(124), known(200));
     b.meter("b", Who::named("Drop assault"), known(12), unread());
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let cols = Cols::of(&m.rows);
     let a = compose(&m.rows, &cols, &m.spec.0, 0).printed();
     assert_eq!((a.drawn.as_str(), a.shown), ("124 / 200", Shown::Exact));
@@ -283,7 +310,7 @@ fn doctrine() -> MeterModel {
     b.meter("land|1", Who::named("No subdoctrine chosen"), Value::NotApplicable(reason("No subdoctrine is chosen on this track.")), Value::NotApplicable(reason("No subdoctrine is chosen on this track."))).note(text("20 banked"));
     b.section("orbital", text("Orbital Warfare"));
     b.meter("orbital|0", Who::named("Drop Assault"), Value::NotRecorded(reason("Doctrine mastery not recorded")), known(100)).threshold(known(100), Some(text("Shock Drop")));
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -315,7 +342,7 @@ fn headings_are_not_navigable_and_activation_opens_the_detail() {
     let cx = kit.cx();
     let m = doctrine();
     let mut p = panel((640.0, 320.0));
-    p.set_model(m, None);
+    p.set_model(v(m), None);
     p.rebuild(&cx, Fades::NONE);
     let _ = p.key(&cx, widget_core::Nav::Home, widget_core::Mods::default(), 1);
     assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("land|0"))));
@@ -332,7 +359,7 @@ fn autonomy(rows: &[(&str, &str, Value)]) -> MeterModel {
     for (tag, name, v) in rows {
         b.meter(tag, Who::named(name).art(Art::new(format!("flag:{tag}"), *tag)), v.clone(), Value::known(Fixed::integer(1))).sub(text("Dominion"));
     }
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -356,7 +383,7 @@ fn ciphers() -> MeterModel {
     b.pair("2:3", flag("GER", "German Reich"), flag("SOV", "Soviet Union"), Value::known(Fixed::new(62, 2).unwrap()), Value::known(Fixed::integer(1)));
     b.section("unknown", text("Not known if broken")).count(text("1"));
     b.pair("1:3", flag("ENG", "United Kingdom"), flag("SOV", "Soviet Union"), Value::NotRecorded(reason("Progress is not known: Target strength not recorded")), Value::known(Fixed::integer(1)));
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 #[test]
@@ -399,7 +426,7 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     let exact = |value: Value, max: Value, name: TextValue, at: Value, note: TextValue| {
         let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
         b.meter("r", Who::new(name).art(Art::new("flag:0", "AAA")), value, max).threshold(at, None).note(note).sub(text("Detail"));
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let base = || (known(40), known(100), text("Rail lines"), known(50), text("+2 a day"));
     let patch = |m: &MeterModel| draw(&kit, m, 640.0, 120.0).patch;
@@ -427,7 +454,7 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     let tiny = |v: Value| {
         let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
         b.meter("r", Who::named("Rail lines"), v, known(1_000_000));
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     assert_ne!(patch(&tiny(partial(1))), patch(&tiny(known(1))), "a partial fill too thin to see is still marked");
     let full = one(at_least(120), known(100));
@@ -450,7 +477,7 @@ fn the_fill_moves_between_readings_only_when_both_ends_support_it() {
     let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
     b.figure(Figure::OfMax);
     b.meter("r", Who::named("Rail lines"), known(60), known(100));
-    let other_spec = b.build().unwrap();
+    let other_spec = b.build().unwrap().into_model();
     let respec = fill(&one(known(20), known(100)), &other_spec);
     assert!(respec.to.x1 > respec.from.x1, "the next reading is composed with its own spec");
 }
@@ -462,7 +489,7 @@ fn fifteen_hundred_meters_place_only_the_visible_window() {
     for i in 0..1500 {
         b.meter(&format!("m{i}"), Who::named(&format!("Meter {i}")), known(i % 100), known(100));
     }
-    let m = b.build().unwrap();
+    let m = b.build().unwrap().into_model();
     let mut state = MeterState::default();
     state.list.scroll = 1.0e9;
     let d = draw_with(&kit, &kit.cx(), &m, None, &state, Rect::new(0.0, 0.0, 480.0, 400.0));
@@ -596,7 +623,7 @@ fn model_of(s: &MeterSpecGen) -> MeterModel {
             let _ = r.detail("open");
         }
     }
-    b.build().unwrap()
+    b.build().unwrap().into_model()
 }
 
 fn arb_model() -> impl Strategy<Value = MeterModel> {
@@ -693,7 +720,7 @@ fn steps_of(spec: MeterSpecGen, changes: &[(Change, Vec<u8>)], with_next: bool, 
                     _ => Poke::Key(widget_core::Nav::Pin),
                 })
                 .collect();
-            Step { model: gives.then(|| (model_of(s), next)), revision: *revision, size: *size, pokes }
+            Step { model: gives.then(|| (v(model_of(s)), next.map(v))), revision: *revision, size: *size, pokes }
         })
         .collect()
 }
@@ -706,8 +733,8 @@ fn no_targets(_: &MeterLayout) -> Vec<Rect> {
     Vec::new()
 }
 
-fn meter_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&MeterLayout) -> String, seed: u64) -> KeptKit<'a, Meters> {
-    KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &no_targets, acted: &widget_core::testing::acts_through_intents, seed }
+fn meter_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&MeterLayout) -> String, refused: &'a [Refused<MeterModel>], seed: u64) -> KeptKit<'a, Meters> {
+    KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &no_targets, acted: &widget_core::testing::acts_through_intents, refused, seed }
 }
 
 proptest! {
@@ -716,7 +743,8 @@ proptest! {
     #[test]
     fn kept_rows_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..600.0, seed in any::<u64>()) {
         let kit = Kit::new();
-        let check = meter_kit(&kit, &summary, seed);
+        let refused = refused();
+        let check = meter_kit(&kit, &summary, &refused, seed);
         let steps = steps_of(spec, &changes, with_next, (w, h));
         let result = kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -759,10 +787,9 @@ proptest! {
         for p in d.layout.visible.iter().filter(|p| !p.heading) {
             let f = compose(&m.rows, cols, &m.spec.0, p.index);
             let printed = f.printed();
-            let drawn = if printed.bound { format!("\u{2265} {}", printed.drawn) } else { printed.drawn.clone() };
-            prop_assert_eq!(&p.row.spoken.printed, &drawn);
+            prop_assert_eq!(&p.row.spoken.printed, &printed.drawn);
             prop_assert!(p.row.spoken.spoken.contains(&printed.spoken), "{} lacks {}", p.row.spoken.spoken, printed.spoken);
-            if let Some(r) = f.value.value.reason() {
+            if let Some(r) = f.value.value().reason() {
                 prop_assert!(p.row.spoken.spoken.contains(r.as_str()), "the reason is spoken: {}", p.row.spoken.spoken);
             }
             prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == p.row.spoken.name && n.value.as_ref().is_some_and(|v| v.printed == p.row.spoken.printed)));
@@ -798,10 +825,10 @@ proptest! {
         let d = a.diff(&b);
         let back = crate::MeterDelta::from_bytes(&d.to_bytes()).unwrap();
         prop_assert_eq!(&back, &d);
-        let mut held = a;
+        let mut held = v(a);
         held.apply(&back).unwrap();
-        prop_assert_eq!(&held, &b);
-        prop_assert_eq!(MeterModel::read(&b.to_bytes()).unwrap(), b);
+        prop_assert_eq!(&*held, &b);
+        prop_assert_eq!(Valid::<MeterModel>::read(&b.to_bytes()).unwrap().into_model(), b);
     }
 }
 
@@ -814,17 +841,17 @@ fn an_unchanged_step_patches_nothing_and_one_changed_value_patches_little() {
         for i in 0..12 {
             b.meter(&format!("m{i}"), Who::named(&format!("Meter {i}")), known(if i == 5 { changed.unwrap_or(40) } else { 40 + i }), known(100));
         }
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let mut p = panel((480.0, 500.0));
-    p.set_model(rows(None), None);
+    p.set_model(v(rows(None)), None);
     p.rebuild(&cx, Fades::NONE);
     let _ = p.patch();
-    p.set_model(rows(None), None);
+    p.set_model(v(rows(None)), None);
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.patch().bytes(), 0, "an unchanged step patches nothing");
     assert_eq!(p.scene().last_reconcile().records_built, 0);
-    p.set_model(rows(Some(41)), None);
+    p.set_model(v(rows(Some(41))), None);
     p.rebuild(&cx, Fades::NONE);
     let bytes = p.patch().bytes();
     assert!(bytes <= 1024, "one changed value patched {bytes} bytes");
@@ -834,19 +861,20 @@ fn an_unchanged_step_patches_nothing_and_one_changed_value_patches_little() {
 #[test]
 fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let kit = Kit::new();
-    let check = meter_kit(&kit, &summary, 0);
+    let refused = refused();
+    let check = meter_kit(&kit, &summary, &refused, 0);
     let size = (600.0, 260.0);
-    let step = |m: MeterModel, next: Option<MeterModel>, pokes: Vec<Poke>| Step { model: Some((m, next)), revision: 0, size, pokes };
+    let step = |m: MeterModel, next: Option<MeterModel>, pokes: Vec<Poke>| Step { model: Some((v(m), next.map(v))), revision: 0, size, pokes };
     let two = |order: [(&str, &str); 2]| {
         let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
         for (k, n) in order {
             b.meter(k, Who::named(n), known(30), known(100));
         }
-        b.build().unwrap()
+        b.build().unwrap().into_model()
     };
     let first = two([("a", "Alpha"), ("b", "Beta")]);
     let mut probe = panel(size);
-    probe.set_model(first.clone(), None);
+    probe.set_model(v(first.clone()), None);
     probe.rebuild(&kit.cx(), Fades::NONE);
     let beta = probe.layout().unwrap().row_rect(1).centre();
     let shown_in = |p: &Panel<Meters>, key: &str, fact: &str| p.drawn().into_iter().find(|d| &*d.subject == key && d.fact == fact).map(|d| d.shown);
@@ -881,7 +909,7 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
     for (live, figure, exact) in [("0.9999999996", "99.99%", "99.99999996%"), ("1.0003", "100.03%", "100.03%"), ("-0.01", "\u{2212}1%", "\u{2212}1%"), ("0.68", "68%", "68%"), ("0.0000000004", "<0.01%", "0.00000004%")] {
         let mut b = MeterBuilder::new(1, "Progress", percent.clone());
         b.meter("r", Who::named("Basic Machine Tools"), Value::known(Fixed::parse(live).unwrap()), Value::known(Fixed::integer(1)));
-        let m = b.build().unwrap();
+        let m = b.build().unwrap().into_model();
         let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
         assert_eq!(f.printed().drawn, figure, "a live reading of {live} is drawn");
         assert_eq!(f.value.text().exact, exact, "a live reading of {live} is exact in the tooltip");

@@ -306,7 +306,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
                     }
                     let tx = along(p).round();
                     pen.marks.push(Mark::Line { x: tx, y0: t0, y1: t1, width: st.threshold_tick_width, ink: cx.ink(st.threshold_tick) });
-                    let at = shown_of(&tick.at.value);
+                    let at = shown_of(tick.at.value());
                     if at != Shown::Exact {
                         pen.tab(tx - f32::midpoint(tab.partial_tab_w, 0.0), 0.0);
                     }
@@ -340,8 +340,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     }
     facts.unshown = unshown_names.clone();
     let speech = facts.speech();
-    let shown_figure = if printed.bound { format!("{AT_LEAST} {}", printed.drawn) } else { printed.drawn };
-    let spoken = Spoken { name: facts.identity(), printed: shown_figure, spoken: speech };
+    let spoken = Spoken { name: facts.identity(), printed: printed.drawn, spoken: speech };
     Row { marks: pen.marks, spoken, unshown: unshown_names }
 }
 

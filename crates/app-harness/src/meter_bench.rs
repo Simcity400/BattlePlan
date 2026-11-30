@@ -1,12 +1,12 @@
 use app_harness::family_page::{JAN_1936, NAMES, TAGS};
 use scene_marks::{Fades, Rect, Scene};
-use widget_core::model::{Codec, Model};
+use widget_core::model::{Codec, Model, Valid};
 use widget_core::{Art, Body, Ctx, Family, Fixed, Format, NumberFormat, Out, Panel, Percent, Value};
 use widget_meter::{MeterBuilder, MeterDelta, MeterModel, MeterState, Meters, Who};
 
 use super::{Bench, note};
 
-fn meters(hour: i32, n: usize, set: Option<(usize, i64)>) -> MeterModel {
+fn meters(hour: i32, n: usize, set: Option<(usize, i64)>) -> Valid<MeterModel> {
     let mut b = MeterBuilder::new(hour, "Within level", Format::Number(NumberFormat::new(0).percent(Percent::Fraction)));
     b.ends();
     for i in 0..n {
@@ -26,7 +26,7 @@ pub fn run(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>) {
     let size = (480.0, 600.0);
     let subject = widget_core::body::Subject { subject: "subjects".into(), things: "meters".into(), loading_label: None, pinned: false };
     let content = widget_core::FrameContent { title: "Autonomy".into(), ..widget_core::FrameContent::default() };
-    let recycling = |label: &'static str, pair: [MeterModel; 2]| {
+    let recycling = |label: &'static str, pair: [Valid<MeterModel>; 2]| {
         let mut panel: Panel<Meters> = Panel::new(content.clone(), subject.clone(), size);
         panel.set_body(Body::Picture);
         let mut patch = scene_marks::Patch::default();
@@ -43,7 +43,7 @@ pub fn run(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>) {
             }
         })
     };
-    let models: Vec<MeterModel> = (0..64).map(|k| meters(h0 + k, 12, None)).collect();
+    let models: Vec<Valid<MeterModel>> = (0..64).map(|k| meters(h0 + k, 12, None)).collect();
     let body = Rect::new(12.0, 38.0, 468.0, 590.0);
     let state = MeterState::default();
     let mut reports = vec![bench.measure("meters: build a 12-row model", seconds, |i, _| {
@@ -62,7 +62,7 @@ pub fn run(bench: &Bench<'_>, seconds: f64, cx: &Ctx<'_>) {
     let mut scene = Scene::new();
     reports.push(bench.measure("meters: 12 rows, full rebuild", seconds, |i, c| {
         let k = i as usize % models.len();
-        let layout = Meters::layout(&models[k], models.get(k + 1), &state, body, cx);
+        let layout = Meters::layout(&models[k], models.get(k + 1).map(|m| &**m), &state, body, cx);
         let mut out = Out::new();
         Meters::marks(&models[k], &layout, &state, cx, &mut out);
         scene.reconcile(out.finish().0, Fades::NONE);
