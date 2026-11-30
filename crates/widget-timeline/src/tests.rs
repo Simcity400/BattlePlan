@@ -392,6 +392,34 @@ fn reset_reindexes_lane_even_when_run_key_matches() {
 }
 
 #[test]
+fn tiny_run_retains_partial_start() {
+    let kit = Kit::new();
+    let at = |since: Since, until: Until, event: bool| {
+        let mut b = TimelineBuilder::new(FIRST + 50 * YEAR, FIRST);
+        b.lane("l", text("Lane"));
+        let run = if event { b.event("l", "r", FIRST + 10 * YEAR) } else { b.run("l", "r", FIRST + 10 * YEAR, Some(FIRST + 10 * YEAR)) };
+        let _ = run.since(since).until(until);
+        b.build().unwrap().into_model()
+    };
+    let visible = |m: &TimelineModel| {
+        let d = draw(&kit, m, 640.0, 300.0);
+        let p = d.layout.placed(&RowKey::from("l")).unwrap();
+        let marks: Vec<Mark> = p.runs.iter().filter(|mk| !matches!(mk, Mark::Shown { .. } | Mark::Node { .. } | Mark::Hit { .. })).cloned().collect();
+        (shown_as(&d.layout, "l", "run r"), marks)
+    };
+    for event in [false, true] {
+        let (exact_shown, exact) = visible(&at(Since::Seen, Until::Seen, event));
+        assert_eq!(exact_shown, Some(Shown::Exact));
+        for (since, until) in [(Since::HeldBefore, Until::Seen), (Since::By, Until::Seen), (Since::Seen, Until::Unseen)] {
+            let (shown, marks) = visible(&at(since, until, event));
+            assert_eq!(shown, Some(Shown::Partial), "{since:?} {until:?} event {event}");
+            assert_ne!(marks, exact, "{since:?} {until:?} event {event}: the reading says partial, so the tiny mark must differ from the exact one");
+            assert!(marks.iter().any(|mk| matches!(mk, Mark::Hatch { rect, .. } if rect.from.width() > 0.0 && rect.from.height() > 0.0)), "the uncertainty mark has area");
+        }
+    }
+}
+
+#[test]
 fn gap_hours_have_no_run_target() {
     let kit = Kit::new();
     let cx = kit.cx();
