@@ -1199,3 +1199,29 @@ fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     assert!(stamps(&panel).iter().all(|s| !after.contains(s)), "a replaced history keeps no history chunk");
 }
 
+
+#[test]
+fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
+    let kit = Kit::new();
+    let build = |order: &[&str], gaps: &[(i32, &str)]| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+        for &(first, reason) in gaps {
+            b.gap(H1936 + first, Some(H1936 + first + 2), reason);
+        }
+        for (i, k) in order.iter().enumerate() {
+            b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10 + i as i64)), (H1936 + 90, known(20 + i as i64))]);
+        }
+        b.build().unwrap()
+    };
+    let before = build(&["A", "B", "C"], &[(40, "Game not running")]);
+    let gap = before.gap_spans()[0].key.clone();
+    let state = ChartState { focus: Some(RowKey::from("B")), line: Some(RowKey::from("B")), pinned: Some(H1936 + 95), over: Some(ChartTarget::Gap(gap)), ..ChartState::default() };
+    let after = build(&["C", "B"], &[(20, "Country unread"), (40, "Game not running")]);
+    let d = draw(&kit, &after, None, &state, 600.0, 240.0);
+    let l = &d.layout;
+    assert!(l.line(&RowKey::from("B")).unwrap().opacity == 1.0 && l.line(&RowKey::from("C")).unwrap().opacity < 1.0, "focus still names B");
+    assert_eq!(l.hover.as_ref().and_then(|h| h.nearest.clone()), Some(RowKey::from("B")), "the selected line is still B");
+    let hovering = ChartState { pinned: None, ..state };
+    let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap()).unwrap();
+    assert_eq!(tip.note.as_deref(), Some("Game not running"), "a hovered gap still names the same gap: {tip:?}");
+}
