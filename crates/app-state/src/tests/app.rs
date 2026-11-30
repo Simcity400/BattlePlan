@@ -639,3 +639,18 @@ fn restart_cannot_discard_edits_made_after_confirmation() {
     assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::leaving::LEAVING_NOW));
     assert_eq!(app.step(AppEvent::Leave(Leave::Close)).effects(), [AppEffect::Exit], "nothing is unsaved now, so closing exits");
 }
+
+#[test]
+fn clearing_the_folder_invalidates_its_listing() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let token = app.library().awaiting()[0];
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = None;
+    app.step(AppEvent::Settings(next));
+    assert_eq!(app.library().kind(), "no-folder");
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("/moved/campaign-0.battleplan"), name: recording.name }];
+    assert_eq!(app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })), Outcome::Ignored(Ignored::Stale), "the cleared folder's listing is stale");
+    assert!(app.library().entries().is_empty());
+}

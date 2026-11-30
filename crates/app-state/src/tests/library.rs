@@ -20,6 +20,7 @@ fn the_library_keeps_its_invariants_and_never_sticks() {
         cases: 384,
         start: Library::default,
         decode: |library, choice, pick| match choice % 6 {
+            0 if pick % 5 == 0 => LibraryEvent::Clear,
             0 => LibraryEvent::SetFolder(folder(pick)),
             1 => LibraryEvent::Refresh,
             2 => LibraryEvent::Retry,
