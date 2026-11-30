@@ -79,6 +79,12 @@ impl Scale {
     }
 }
 
+pub fn origin(span: Span) -> i32 {
+    let quantum = u32::try_from(span.hours().max(1)).map_or(1, u32::next_power_of_two);
+    let quantum = i64::from(quantum);
+    i32::try_from(i64::from(span.start) - i64::from(span.start).rem_euclid(quantum)).unwrap_or(span.start)
+}
+
 pub fn hours_px(span: Span, plot: (f32, f32)) -> f64 {
     f64::from(plot.1 - plot.0) / f64::from(span.hours().max(1))
 }

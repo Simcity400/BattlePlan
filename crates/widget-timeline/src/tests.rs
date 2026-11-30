@@ -136,6 +136,10 @@ fn refused_models() -> Vec<(&'static str, TimelineModel, Option<&'static str>, O
         ("runs out of start order", rebuilt(&base, |m| set_run(m, &s, R::Start, Cell::Int(i64::from(FIRST + 10 * DAY)))), Some("summer\u{1f}s"), Some(col::START), "start order"),
         ("a run starting before the recording", rebuilt(&base, |m| set_run(m, &w, R::Start, Cell::Int(i64::from(FIRST - 1)))), Some("winter\u{1f}w"), Some(col::START), "before the recording"),
         ("a lane whose name is a picture", rebuilt(&base, |m| m.lanes.set(0, crate::L::Name.at(), Cell::Art(Art::new("x", "x")))), Some("winter"), Some(col::NAME), "wrong kind"),
+        ("a lane key holding the run-key separator", rebuilt(&base, |m| {
+            let cells = m.lanes.rows()[1].cells.clone();
+            m.lanes.push(RowKey::from("autumn\u{1f}x"), cells).unwrap();
+        }), Some("autumn\u{1f}x"), None, "separator"),
     ]
 }
 
@@ -178,14 +182,14 @@ fn an_open_run_ends_at_the_displayed_hour_and_nothing_after_the_playhead_is_draw
     assert_eq!(d.layout.window.end, h + 1, "the campaign window ends at the end of the displayed hour");
     let live = &d.layout.placed(&RowKey::from("summer")).unwrap().live;
     let bar = live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(*rect) } else { None }).unwrap();
-    assert_eq!(bar.from.x1, (h + 1 - FIRST) as f32, "the ongoing run reaches the playhead and no further");
+    assert_eq!(bar.from.x1, (h + 1 - d.layout.origin) as f32, "the ongoing run reaches the playhead and no further");
     let p = d.layout.placed(&RowKey::from("summer")).unwrap();
     assert!(p.edge_at.is_some() && !p.edges.is_empty(), "an ongoing run has its leading edge at the playhead");
     let later = wars(h + 50 * DAY);
     let d = draw_with(&kit, &kit.cx(), &m, Some(&later), &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
     let live = &d.layout.placed(&RowKey::from("summer")).unwrap().live;
     let bar = live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(*rect) } else { None }).unwrap();
-    assert_eq!((bar.from.x1, bar.to.x1), ((h + 1 - FIRST) as f32, (h + 50 * DAY + 1 - FIRST) as f32), "between readings it grows to the next reading's playhead");
+    assert_eq!((bar.from.x1, bar.to.x1), ((h + 1 - d.layout.origin) as f32, (h + 50 * DAY + 1 - d.layout.origin) as f32), "between readings it grows to the next reading's playhead");
     let mut other = later;
     other.spec.0.height = crate::Height::Compact;
     let d = draw_with(&kit, &kit.cx(), &m, Some(&other), &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
@@ -310,6 +314,173 @@ fn a_click_on_a_run_seeks_to_its_start_and_does_not_change_state() {
     intents.extend(p.release(&cx, at, widget_core::Button::Primary));
     assert!(intents.contains(&Intent::Seek { hour: FIRST + 100 * DAY }), "{intents:?}");
     assert_eq!(p.state().flipped, before);
+}
+
+#[test]
+fn live_run_rebases_when_first_hour_changes() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let at = |first: i32| {
+        let mut b = TimelineBuilder::new(FIRST + 99, FIRST + first);
+        b.trailing(24);
+        b.lane("l", text("Lane"));
+        b.run("l", "r", FIRST + 80, None);
+        b.build().unwrap().into_model()
+    };
+    let mut p = panel((640.0, 300.0));
+    p.set_model(v(at(0)), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(v(at(10)), None);
+    p.rebuild(&cx, Fades::NONE);
+    let kept = p.layout().unwrap();
+    let mut q = panel((640.0, 300.0));
+    q.set_model(v(at(10)), None);
+    q.rebuild(&cx, Fades::NONE);
+    let fresh = q.layout().unwrap();
+    assert_eq!(kept.window, fresh.window);
+    assert_eq!(kept.window, crate::Span { start: FIRST + 76, end: FIRST + 100 });
+    let bar = |l: &TimelineLayout| {
+        let p = l.placed(&RowKey::from("l")).unwrap();
+        let r = p.live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(rect.from) } else { None }).unwrap();
+        l.to_panel(p, r, true).x0
+    };
+    assert_eq!(bar(kept), bar(fresh), "the kept run starts where a fresh build starts it");
+    assert_eq!(summary(kept), summary(fresh));
+}
+
+#[test]
+fn reset_reindexes_lane_even_when_run_key_matches() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
+    b.lane("A", text("A"));
+    b.lane("A\u{1f}B", text("AB"));
+    let r = b.build().unwrap_err();
+    assert_eq!(r.row.as_ref().map(RowKey::as_str), Some("A\u{1f}B"), "a lane key holding the run-key separator is refused by name: {r}");
+    assert!(r.rule.contains("separator"), "{r}");
+    let unchecked = |lane: &str, id: &str| {
+        let mut lanes = widget_core::model::Table::new(crate::LANES.iter().map(|k| widget_core::model::Column::new(*k, *k)).collect());
+        for (key, name) in [("A", "A"), ("A\u{1f}B", "AB")] {
+            let mut cells = vec![Cell::Empty; crate::LANES.len()];
+            cells[crate::L::Name.at()] = Cell::Text(text(name));
+            cells[crate::L::Kind.at()] = Cell::Int(0);
+            lanes.push(RowKey::from(key), cells).unwrap();
+        }
+        let mut runs = widget_core::model::Log::new(crate::RUNS.iter().map(|k| widget_core::model::Column::new(*k, *k)).collect());
+        let mut cells = vec![Cell::Int(0); crate::RUNS.len()];
+        cells[R::Lane.at()] = Cell::Key(RowKey::from(lane));
+        cells[R::Start.at()] = Cell::Int(i64::from(FIRST + 3));
+        cells[R::End.at()] = Cell::Empty;
+        cells[R::Label.at()] = Cell::Empty;
+        cells[R::Paint.at()] = Cell::Empty;
+        runs.append(run_key(lane, id), cells).unwrap();
+        let mut m = TimelineBuilder::new(FIRST + 9, FIRST).build().unwrap().into_model();
+        m.lanes = lanes;
+        m.runs = runs;
+        m
+    };
+    let (before, after) = (unchecked("A", "B\u{1f}r"), unchecked("A\u{1f}B", "r"));
+    assert_eq!(before.runs.rows().next().unwrap().key, after.runs.rows().next().unwrap().key, "the two runs share one key");
+    assert!(before.diff(&after).runs.reset.is_some(), "moving a run's lane is a reset");
+    let body = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let state = TimelineState::default();
+    let first = Timeline::layout(&before, None, &state, body, &cx);
+    let kept = Timeline::relayout(&after, None, &state, body, &cx, widget_core::Previous { model: &before, next: None, state: &state, body, layout: first });
+    let fresh = Timeline::layout(&after, None, &state, body, &cx);
+    assert_eq!(reading(&kept, "A\u{1f}B"), reading(&fresh, "A\u{1f}B"), "a reset rebuilds the lane index");
+    assert_eq!(summary(&kept), summary(&fresh));
+}
+
+#[test]
+fn tiny_run_retains_partial_start() {
+    let kit = Kit::new();
+    let at = |since: Since, until: Until, event: bool| {
+        let mut b = TimelineBuilder::new(FIRST + 50 * YEAR, FIRST);
+        b.lane("l", text("Lane"));
+        let run = if event { b.event("l", "r", FIRST + 10 * YEAR) } else { b.run("l", "r", FIRST + 10 * YEAR, Some(FIRST + 10 * YEAR)) };
+        let _ = run.since(since).until(until);
+        b.build().unwrap().into_model()
+    };
+    let visible = |m: &TimelineModel| {
+        let d = draw(&kit, m, 640.0, 300.0);
+        let p = d.layout.placed(&RowKey::from("l")).unwrap();
+        let marks: Vec<Mark> = p.runs.iter().filter(|mk| !matches!(mk, Mark::Shown { .. } | Mark::Node { .. } | Mark::Hit { .. })).cloned().collect();
+        (shown_as(&d.layout, "l", "run r"), marks)
+    };
+    for event in [false, true] {
+        let (exact_shown, exact) = visible(&at(Since::Seen, Until::Seen, event));
+        assert_eq!(exact_shown, Some(Shown::Exact));
+        for (since, until) in [(Since::HeldBefore, Until::Seen), (Since::By, Until::Seen), (Since::Seen, Until::Unseen)] {
+            let (shown, marks) = visible(&at(since, until, event));
+            assert_eq!(shown, Some(Shown::Partial), "{since:?} {until:?} event {event}");
+            assert_ne!(marks, exact, "{since:?} {until:?} event {event}: the reading says partial, so the tiny mark must differ from the exact one");
+            assert!(marks.iter().any(|mk| matches!(mk, Mark::Hatch { rect, .. } if rect.from.width() > 0.0 && rect.from.height() > 0.0)), "the uncertainty mark has area");
+        }
+    }
+}
+
+#[test]
+fn off_window_run_has_no_drawn_reading() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 99, FIRST);
+    b.trailing(24);
+    b.lane("l", text("Lane"));
+    b.run("l", "old", FIRST + 3, Some(FIRST + 5));
+    b.run("l", "now", FIRST + 90, None);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    assert_eq!(d.layout.window, crate::Span { start: FIRST + 76, end: FIRST + 100 });
+    assert_eq!(shown_as(&d.layout, "l", "run old"), None, "a run wholly outside the window is not in the reading");
+    assert_eq!(shown_as(&d.layout, "l", "run now"), Some(Shown::Exact));
+    let p = d.layout.placed(&RowKey::from("l")).unwrap();
+    let nodes = p.runs.iter().chain(&p.live).filter(|mk| matches!(mk, Mark::Node { .. })).count();
+    assert_eq!(nodes, 1, "only the run in the window has a node");
+    assert!(!d.layout.hit_rects().iter().any(|(t, _)| matches!(t, TimelineTarget::Run(_, k) if *k == run_key("l", "old"))), "nor a hit");
+}
+
+#[test]
+fn late_campaign_event_has_positive_hit_width() {
+    let kit = Kit::new();
+    let h = FIRST + 438_000;
+    let mut b = TimelineBuilder::new(h, FIRST);
+    b.trailing(1);
+    b.lane("l", text("Lane"));
+    b.event("l", "e", h);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 1024.0, 300.0);
+    let (_, r) = d.layout.hit_rects().into_iter().find(|(t, _)| matches!(t, TimelineTarget::Run(..))).expect("the event has a hit");
+    assert!(r.width() > 0.0, "the event's hit has width: {r:?}");
+    let got = d.scene.hit(r.centre()).and_then(|k| d.picture.target(k));
+    assert_eq!(got, Some(Target::Body(TimelineTarget::Run(RowKey::from("l"), run_key("l", "e")))), "a click on the event's centre finds it");
+}
+
+#[test]
+fn gap_hours_have_no_run_target() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let paused = "The collector was paused.";
+    let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
+    b.gap(FIRST + 4, Some(FIRST + 5), reason(paused));
+    b.lane("l", text("Lane"));
+    b.run("l", "r", FIRST, None);
+    let mut p = panel((640.0, 300.0));
+    p.set_model(v(b.build().unwrap().into_model()), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let y = l.hit_rects().into_iter().find(|(t, _)| matches!(t, TimelineTarget::Run(..))).unwrap().1.centre().y;
+    let x = f32::midpoint(l.x(FIRST + 4), l.x(FIRST + 6));
+    let at = Point::new(x, y);
+    let _ = p.pointer_move(&cx, at);
+    let mut intents = p.press(&cx, at, widget_core::Button::Primary);
+    intents.extend(p.release(&cx, at, widget_core::Button::Primary));
+    assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click inside a gap seeks to no run: {intents:?}");
+    let tip = p.tooltip().unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap is the target, with its reason: {:?}", tip.rows);
+    let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
+    let _ = p.pointer_move(&cx, before);
+    let mut intents = p.press(&cx, before, widget_core::Button::Primary);
+    intents.extend(p.release(&cx, before, widget_core::Button::Primary));
+    assert!(intents.contains(&Intent::Seek { hour: FIRST }), "outside the gap the run is still the target: {intents:?}");
 }
 
 #[test]
@@ -867,17 +1038,26 @@ proptest! {
         let kit = Kit::new();
         let m = model_of(&g);
         let d = draw(&kit, &m, w, 4000.0);
-        let end = (m.hour + 1 - FIRST) as f32;
+        let end = (m.hour + 1 - d.layout.origin) as f32;
         for p in &d.layout.placed {
             for mk in p.runs.iter().chain(&p.live) {
                 if let Mark::Rect { rect, .. } = mk {
                     prop_assert!(rect.from.x1 <= end && rect.to.x1 <= end, "{:?} past the playhead {}", rect, end);
                 }
             }
-            let runs = d.layout.index.runs(&p.key).len();
-            let said = reading(&d.layout, p.key.as_str()).iter().filter(|(f, _)| f.starts_with("run ")).count();
-            if d.layout.scale.is_some() {
-                prop_assert_eq!(said, runs, "every run of lane {:?} is in the reading", p.key);
+            let w = d.layout.window;
+            let st = &kit.styles.timeline;
+            let per_px = f64::from(w.hours()) / f64::from(d.layout.geo.plot.1 - d.layout.geo.plot.0);
+            let slack = (f64::from(st.event_size + st.min_run) * 4.0 * per_px).ceil() as i32 + 1;
+            let said: Vec<String> = reading(&d.layout, p.key.as_str()).into_iter().filter(|(f, _)| f.starts_with("run ")).map(|(f, _)| f).collect();
+            for k in d.layout.index.runs(&p.key) {
+                let f = crate::facts::run(&m, m.runs.row(k).unwrap()).unwrap();
+                let end = f.end.map_or(m.hour + 1, |e| e + 1);
+                let is_said = said.contains(&format!("run {}", f.id));
+                if d.layout.scale.is_some() && f.start < w.end && end > w.start {
+                    prop_assert!(is_said, "run {:?} of lane {:?} lies in the window {:?} and is not in the reading", f.id, p.key, w);
+                }
+                prop_assert!(!is_said || (f.start < w.end + slack && end > w.start - slack), "run {:?} of lane {:?} lies outside the window {:?} and is in the reading", f.id, p.key, w);
             }
         }
     }
@@ -918,6 +1098,43 @@ proptest! {
                 prop_assert!(got.is_none(), "a heading is no target: {:?}", got);
             } else {
                 prop_assert!(matches!(got, Some(Target::Body(ref t)) if t.lane() == &p.key), "lane {:?} gave {:?}", p.key, got);
+            }
+        }
+    }
+
+    #[test]
+    fn no_hit_tooltip_or_node_of_a_run_covers_a_gap_hour(g in arb_gen()) {
+        let kit = Kit::new();
+        let m = model_of(&g);
+        let d = draw(&kit, &m, 800.0, 4000.0);
+        let l = &d.layout;
+        let hits = l.hit_rects();
+        for gap in crate::facts::gaps_over(&m.spec.0, m.hour, l.window.start, l.window.end) {
+            let (gx0, gx1) = (l.x(gap.first.max(l.window.start)), l.x(gap.last.saturating_add(1).min(l.window.end)));
+            if gx1 - gx0 < 3.0 {
+                continue;
+            }
+            let mid = f32::midpoint(gx0, gx1);
+            for (t, r) in &hits {
+                prop_assert!(!(matches!(t, TimelineTarget::Run(..)) && r.x0 < mid && r.x1 > mid), "{:?} covers the gap {:?}", t, gap);
+            }
+            for p in &l.placed {
+                for mk in p.runs.iter().chain(&p.live) {
+                    if let Mark::Node { rect, .. } = mk {
+                        let r = l.to_panel(p, *rect, true);
+                        prop_assert!(!(r.x0 < mid && r.x1 > mid), "a run node covers the gap {:?}", gap);
+                    }
+                }
+                let y = l.geo.rows_top + p.top - l.scroll + p.height * 0.5;
+                if p.kind == crate::Kind::Heading || y >= l.geo.rows_top + l.geo.viewport {
+                    continue;
+                }
+                let got = d.scene.hit(Point::new(mid, y)).and_then(|k| d.picture.target(k));
+                prop_assert!(!matches!(got, Some(Target::Body(TimelineTarget::Run(..)))), "{:?} inside the gap {:?}", got, gap);
+                if let Some(Target::Body(t @ TimelineTarget::Gap(..))) = got {
+                    let tip = crate::tooltip(&m, l, &t).unwrap();
+                    prop_assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(gap.reason.as_str().to_owned())), "{:?}", tip.rows);
+                }
             }
         }
     }
@@ -964,7 +1181,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         let l = p.layout().ok_or("no layout")?;
         let live = &l.placed(&RowKey::from("summer")).ok_or("no lane")?.live;
         let x1 = live.iter().find_map(|mk| if let Mark::Rect { rect, .. } = mk { Some(rect.from.x1) } else { None }).ok_or("no bar")?;
-        if x1 == (h + 1 - FIRST) as f32 { Ok(()) } else { Err(format!("ends at {x1}")) }
+        if x1 == (h + 1 - l.origin) as f32 { Ok(()) } else { Err(format!("ends at {x1}")) }
     };
     let gap_partial = |p: &Panel<Timeline>| match p.drawn().into_iter().find(|d| &*d.subject == "slot" && d.fact == "run a").map(|d| d.shown) {
         Some(Shown::Partial) => Ok(()),
