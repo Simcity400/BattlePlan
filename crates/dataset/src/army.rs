@@ -15,7 +15,7 @@ pub const PART: &str = "part:";
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 5,
+    version: 6,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour",
@@ -198,7 +198,11 @@ impl Army {
 
     fn population(&self) -> Population {
         let (unplaced, refused) = self.unplaced.clone().unwrap_or_default();
-        let breakdown = if self.parts.is_empty() { self.incomplete.values().next().map(|why| reason(why)) } else { None };
+        let breakdown = match (&self.mix_refused, self.parts.is_empty()) {
+            (Some(why), _) => Some(reason(why)),
+            (None, true) => self.incomplete.values().next().map(|why| reason(why)),
+            (None, false) => None,
+        };
         Population { refused, unplaced, breakdown }
     }
 
