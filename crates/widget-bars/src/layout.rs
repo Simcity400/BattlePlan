@@ -1298,9 +1298,9 @@ fn place(
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
             r.hits.push((BarTarget::Row(key.clone()), None, band));
             let wn = whole.amount().filter(|w| *w > 0.0);
-            if wf.look.is_missing() || facts.withheld.is_some() {
+            if wf.look.is_missing() || facts.withheld.is_some() || facts.unsplit.is_some() {
                 let signed = !wf.look.is_missing();
-                let words = match &facts.withheld {
+                let words = match facts.withheld.as_ref().or(facts.unsplit.as_ref()) {
                     Some(reason) if !signed => formatted(&Value::NotApplicable(reason.clone()), &Format::Integer),
                     _ => wf.clone(),
                 };
@@ -1314,7 +1314,10 @@ fn place(
                 if facts.withheld.is_some() {
                     r.shows_as(Field::Composition, Shown::Withheld);
                 }
-                if signed || facts.withheld.is_none() {
+                if facts.unsplit.is_some() {
+                    r.shows_as(Field::Composition, Shown::Missing);
+                }
+                if signed || (facts.withheld.is_none() && facts.unsplit.is_none()) {
                     r.shows(Field::Whole, wf.look);
                 }
             } else if wn.is_none() {
@@ -1692,7 +1695,7 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> String {
             if whole.text().look.is_missing() {
                 return whole.text().drawn.clone();
             }
-            if f.withheld.is_some() {
+            if f.withheld.is_some() || f.unsplit.is_some() {
                 return whole.text().drawn.clone();
             }
             let drawn: Vec<String> = parts

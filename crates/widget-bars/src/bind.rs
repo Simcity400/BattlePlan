@@ -276,7 +276,10 @@ fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>, chosen
 pub struct Population {
     pub refused: Option<Reason>,
     pub unplaced: u32,
+    pub breakdown: Option<Reason>,
 }
+
+const NO_PARTS: &str = "The breakdown is not recorded: the dataset holds no part columns for it.";
 
 pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindError> {
     project_population(bind, table, &Population::default(), hour)
@@ -352,6 +355,15 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             } else {
                 BarsBuilder::stacked(hour, &label, format, &declared)
             };
+            match (&population.breakdown, columns.is_empty()) {
+                (Some(why), _) => {
+                    b.unsplit(why.as_str());
+                }
+                (None, true) => {
+                    b.unsplit(NO_PARTS);
+                }
+                (None, false) => {}
+            }
             for pick in order(bind, table, w, name, chosen).0 {
                 let i = match pick {
                     Pick::Row(i) => i,

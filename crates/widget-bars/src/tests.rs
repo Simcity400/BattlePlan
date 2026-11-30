@@ -1859,3 +1859,19 @@ fn a_withheld_rank_is_shown_as_withheld_and_the_list_says_why() {
     let l = layout_of(&kit, &m, None, 600.0, 300.0);
     assert_eq!((m.spec.0.unranked.clone(), shown_as(&m, &l, "a", "rank")), (None, Some(Shown::Exact)));
 }
+
+#[test]
+fn a_missing_breakdown_draws_the_missing_mark_beside_its_known_whole() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::shares(1, "Battalions", Format::Integer, &[]);
+    b.share_row("GER", who("German Reich", 1), known(12), []);
+    b.unsplit("The composition table is unavailable at this hour.");
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert_eq!(shown_as(&m, &l, "GER", "whole"), Some(Shown::Exact));
+    assert_eq!(shown_as(&m, &l, "GER", "composition"), Some(Shown::Missing));
+    let p = &l.visible[0];
+    assert!(p.spoken.spoken.contains("composition table is unavailable"), "{}", p.spoken.spoken);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotRecorded(x) if x.contains("unavailable"))), "{:?}", tip.rows);
+}
