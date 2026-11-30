@@ -11,7 +11,7 @@ use timeline::{Cache, CacheKey, Error, Span, Writer};
 use crate::meter::timed;
 use crate::{COMMIT_HOURS, Cost, Done, Skip};
 
-pub(crate) const COMMIT_BYTES: u64 = 64 * 1024;
+pub(crate) const COMMIT_BYTES: u64 = 1 << 20;
 pub(crate) const GAP: &str = "No session of this branch was recorded at this hour";
 
 pub(crate) trait Feed {

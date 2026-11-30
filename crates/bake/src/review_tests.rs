@@ -864,7 +864,7 @@ fn an_unchanged_stretch_commits_rarely() {
     let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(Scripted::new(&["name"], still))];
     drive::produce(&cache, span, &mut lanes, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
     let commits = lanes[0].writer.as_ref().expect("the lane holds its writer").stats().commits;
-    assert!(commits <= 4, "twelve weeks in which nothing changed paid {commits} commits");
+    assert_eq!(commits, 1, "twelve weeks in which nothing changed paid commits beyond the one that created the unit");
     assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Done(Ok(Done::Baked))));
 }
 
