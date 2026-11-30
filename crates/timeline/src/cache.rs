@@ -353,21 +353,17 @@ mod tests {
     }
 
     #[test]
-    fn a_writer_that_finds_its_file_corrupt_removes_it_and_the_cache_rebuilds() {
-        let dir = Dir::new("late-corrupt");
+    fn a_writer_that_was_refused_removes_its_file_and_the_cache_rebuilds() {
+        let dir = Dir::new("late-refused");
         let cache = Cache::new(&dir.0, u64::MAX).expect("cache");
         let span = Span::new(0, 47).expect("span");
         let mut writer = cache.writer(&key(), span, || Raw, || vec![0; 4]).expect("create");
         writer.append_day(0, Some(&b"first day state".to_vec())).expect("day 0");
         writer.append_day(1, Some(&b"second day state".to_vec())).expect("day 1");
         writer.close().expect("close");
-        let path = cache.path(&key());
-        let mut bytes = fs::read(&path).expect("read");
-        let at = bytes.windows(15).position(|window| window == b"first day state").expect("the day 0 delta");
-        bytes[at] = b'F';
-        fs::write(&path, &bytes).expect("damage day 0's delta");
         let mut writer = cache.writer(&key(), span, || Raw, || vec![0; 4]).expect("resume");
-        assert!(matches!(writer.append_hour(1, Some(&b"first day state".to_vec())), Err(Error::Corrupt(_))));
+        let refused = writer.append_hour_delta(1, Some(b"a wrong delta"), || b"first day state".to_vec());
+        assert!(matches!(refused, Err(Error::WrongDelta { hour: 1 })), "{refused:?}");
         writer.remove_file().expect("the writer removes its own file");
         let mut writer = cache.writer(&key(), span, || Raw, || vec![0; 4]).expect("rebuild");
         writer.append_hour(1, Some(&b"first day state".to_vec())).expect("a rebuilt file takes the hour");

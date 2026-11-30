@@ -1,9 +1,7 @@
 use crate::Error;
 
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 pub const KEYFRAME_EVERY: u32 = 16;
-pub const SUB_BASE_MIN_BYTES: usize = 512;
-pub const SUB_BASE_RATIO: usize = 4;
 
 pub(crate) const MAGIC: [u8; 8] = *b"BPTLINE\x01";
 pub(crate) const FIXED_HEADER: usize = 256;
@@ -23,7 +21,6 @@ pub(crate) const DAY_BASE: u8 = u8::MAX;
 pub(crate) const MAX_KEY_BYTES: usize = 1 << 20;
 
 pub(crate) const READING: u8 = 1;
-pub(crate) const SUB: u8 = 2;
 pub(crate) const DAY: u8 = 4;
 pub(crate) const KEY: u8 = 8;
 

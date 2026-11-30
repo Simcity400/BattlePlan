@@ -2,12 +2,17 @@ use crate::{
     Error,
     format::{
         Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, MAX_RECORD, NONE, Pass, READING, RECORD_HEADER,
-        RecordHeader, Ref, SUB, crc, decode_record,
+        RecordHeader, Ref, crc, decode_record,
     },
     image::Image,
     sys,
 };
 use std::{borrow::Cow, fs::File, io};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PAYLOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a> {
@@ -99,8 +104,8 @@ impl<'a> View<'a> {
 
     pub(crate) fn change_record(&self, pass: Pass, day: u32) -> Result<Record<'a>, Error> {
         let record = self.day_record(pass, day)?.ok_or(Error::Corrupt("change day without a record"))?;
-        if record.find(DAY).is_none() {
-            return Err(Error::Corrupt("change record without a day delta"));
+        if record.find(if pass == Pass::Fine { READING } else { DAY }).is_none() {
+            return Err(Error::Corrupt("change record without a change"));
         }
         Ok(record)
     }
@@ -111,6 +116,8 @@ impl<'a> View<'a> {
     }
 
     pub(crate) fn payload(&self, payload: Ref) -> Result<Cow<'a, [u8]>, Error> {
+        #[cfg(test)]
+        PAYLOADS.set(PAYLOADS.get() + 1);
         if payload.offset < self.header.initial_end() || payload.end().is_none_or(|end| end > self.commit.data_end) {
             return Err(Error::Corrupt("payload outside committed data"));
         }
@@ -170,47 +177,31 @@ fn check_record(record: &Record<'_>, view: &View<'_>, pass: Pass, day: u32, part
     }
     let first_hour = span.day_start(day);
     let mut last_reading: Option<i32> = None;
-    let (mut days, mut keys) = (0, 0);
-    for (index, entry) in record.entries().enumerate() {
-        let known = entry.role != 0 && entry.role & !(READING | SUB | DAY | KEY) == 0;
-        if !known || entry.hour < first_hour || entry.hour > last_hour {
+    let (mut readings, mut days, mut keys) = (0, 0, 0);
+    for entry in record.entries() {
+        let known = entry.role != 0 && entry.role & !(READING | DAY | KEY) == 0;
+        if !known || entry.base != DAY_BASE || entry.hour < first_hour || entry.hour > last_hour {
             return Err(Error::Corrupt("record entry"));
         }
         if entry.payload.offset < view.header.initial_end() || entry.payload.end().is_none_or(|end| end > view.commit.data_end) {
             return Err(Error::Corrupt("record entry outside committed data"));
         }
         if entry.is(READING) {
-            if pass == Pass::Coarse || last_reading.is_some_and(|hour| entry.hour <= hour) || days + keys > 0 {
+            if pass == Pass::Coarse || entry.role != READING || last_reading.is_some_and(|hour| entry.hour <= hour) || days + keys > 0 {
                 return Err(Error::Corrupt("record readings are out of order"));
             }
             last_reading = Some(entry.hour);
-            let base_ok = match entry.base {
-                DAY_BASE => true,
-                base => {
-                    let base = usize::from(base);
-                    !entry.is(SUB) && base < index && {
-                        let sub = record.entry(base);
-                        sub.is(SUB) && sub.base == DAY_BASE
-                    }
-                }
-            };
-            if !base_ok || (entry.is(DAY) && entry.base != DAY_BASE) || (entry.is(KEY)) {
-                return Err(Error::Corrupt("record entry base"));
-            }
-        } else if entry.is(SUB) || entry.base != DAY_BASE || entry.hour != last_hour || (entry.is(DAY) && entry.is(KEY)) {
+            readings += 1;
+        } else if entry.hour != last_hour || entry.role == DAY | KEY || (pass == Pass::Fine && entry.is(DAY)) {
             return Err(Error::Corrupt("record day entry"));
         }
         days += usize::from(entry.is(DAY));
         keys += usize::from(entry.is(KEY));
     }
+    let changes = if pass == Pass::Fine { readings } else { days };
     let key_ok = if header.key == day { keys == 1 } else { keys == 0 };
-    if partial && (days > 0 || keys > 0) || days > 1 || !key_ok || keys > days {
+    if partial && keys > 0 || days > 1 || !key_ok || keys > changes.min(1) {
         return Err(Error::Corrupt("record day and key entries"));
-    }
-    if let Some(index) = (0..record.len()).find(|&index| record.entry(index).is(DAY) && record.entry(index).is(READING))
-        && record.reading_at(i32::MAX) != Some(index)
-    {
-        return Err(Error::Corrupt("day delta on a reading that is not the last"));
     }
     Ok(())
 }
