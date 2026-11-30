@@ -74,7 +74,7 @@ fn lane(m: &FlowModel, cols: &Cols, reads: &[EntryRead], side: Side, limit: usiz
         let figure = &reads[i].figure;
         let pinned = t.cell(i, cols.held).int().is_some_and(|h| h != 0);
         let bound = match figure {
-            Value::Partial { reason, bound: Bound::AtLeast, .. } => Some(reason.clone()),
+            Value::Partial { reason, .. } => Some(reason.clone()),
             _ => None,
         };
         match figure.measured() {

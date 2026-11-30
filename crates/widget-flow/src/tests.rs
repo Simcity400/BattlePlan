@@ -1080,3 +1080,21 @@ fn real_key_cannot_hide_others() {
     assert_ne!(one.subject, two.subject);
     assert_ne!(one.group, two.group);
 }
+
+#[test]
+fn partial_contender_makes_membership_unknown() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.top(1);
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("B", Side::Left, Who::named("Beta"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", known(10));
+    b.edge("B", "R", partial(9));
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    assert!(d.layout.plan.entries.iter().any(|e| e.end == End::Others(Side::Left) && e.members == vec![RowKey::from("B")]), "B is folded: {:?}", d.layout.plan.entries);
+    assert_eq!(d.layout.plan.unsure, vec![(Side::Left, reason("2 deals unread"))], "a partial figure folded below the cut could belong above it");
+    assert_eq!(shown_as(&d.layout, &End::Others(Side::Left).id(), "membership"), Some(Shown::Withheld));
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.2.as_deref() == Some(crate::layout::MEMBERSHIP)));
+}
