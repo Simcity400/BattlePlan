@@ -125,7 +125,8 @@ impl Offscreen {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Offscreen { renderer: Renderer::new(&gpu.device, FORMAT, options, text), texture, readback, size }
+        let renderer = Renderer::new(&gpu.device, FORMAT, options, text).expect("renderer options the device supports");
+        Offscreen { renderer, texture, readback, size }
     }
 
     pub fn size(&self) -> (u32, u32) {

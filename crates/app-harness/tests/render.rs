@@ -1,9 +1,9 @@
-use app_harness::{Gpu, Look, Offscreen, Shot, golden};
+use app_harness::{FORMAT, Gpu, Look, Offscreen, Shot, golden};
 use scene_marks::{
     Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, Hatch, Key, Paint, Point, RampId, Rect,
     RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
 };
-use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, PatchError, Placement, QueueWrites, RenderError, RendererOptions};
+use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, OptionsError, PatchError, Placement, QueueWrites, RenderError, Renderer, RendererOptions};
 use scene_style::{ColourRole, GlassSurface, Mode, RampKind, Scale, Theme, Tokens, TypeRole};
 use scene_text::TextSystem;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -87,7 +87,7 @@ fn offscreen(gpu: &Gpu, t: &Tokens, tier: GlassTier, text: &Arc<TextSystem>) -> 
     off.renderer.set_backdrop(l.backdrop);
     off.renderer.set_tier(l.tier);
     off.renderer.set_ramp(RampId(0), t.ramp(RampKind::Sequential));
-    off.renderer.set_art(&gpu.queue, ArtId(0), 40, 26, &flag()).expect("the flag uploads");
+    off.renderer.set_art(&gpu.queue, ArtId(0), "flag", 40, 26, &flag()).expect("the flag uploads");
     off
 }
 
@@ -649,15 +649,15 @@ fn a_refused_glyph_is_placed_when_a_release_makes_room() {
 fn art_is_validated_before_it_is_placed_and_a_same_size_replacement_reuses_its_entry() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
-    let tiny = RendererOptions { art_page: 4, art_budget: 4 * 4 * 4, ..RendererOptions::default() };
-    let mut off = Offscreen::new(&gpu, SIZE, tiny, text);
+    let small = RendererOptions { art_page: 16, art_budget: 16 * 16 * 4, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, small, text);
     let q = &gpu.queue;
-    assert_eq!(off.renderer.set_art(q, ArtId(0), 0, 1, &[]), Err(ArtError::EmptyImage { width: 0, height: 1 }));
-    assert_eq!(off.renderer.set_art(q, ArtId(0), 1, 1, &[1, 2]), Err(ArtError::PixelBytes { expected: 4, got: 2 }));
-    assert_eq!(off.renderer.set_art(q, ArtId(0), 3, 3, &[0; 36]), Err(ArtError::LargerThanPage { width: 3, height: 3, page: 4 }));
-    assert_eq!(off.renderer.set_art(q, ArtId(0), 1, 1, &[1, 2, 3, 255]), Ok(()));
-    assert_eq!(off.renderer.set_art(q, ArtId(0), 1, 1, &[4, 5, 6, 255]), Ok(()), "replacing an image with one of the same size exhausted the atlas");
-    assert_eq!(off.renderer.set_art(q, ArtId(1), 1, 1, &[4, 5, 6, 255]), Err(ArtError::AtlasFull));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 0, 1, &[]), Err(ArtError::EmptyImage { width: 0, height: 1 }));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 1, 1, &[1, 2]), Err(ArtError::PixelBytes { expected: 4, got: 2 }));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 15, 15, &[0; 900]), Err(ArtError::LargerThanPage { width: 15, height: 15, page: 16 }));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 1, 1, &[1, 2, 3, 255]), Ok(()));
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 1, 1, &[4, 5, 6, 255]), Ok(()), "replacing an image with one of the same size exhausted the atlas");
+    assert_eq!(off.renderer.set_art(q, ArtId(1), "b", 14, 14, &[4; 784]), Err(ArtError::AtlasFull));
 }
 
 #[test]
@@ -745,8 +745,8 @@ fn a_sprite_edge_never_samples_its_neighbour_in_the_atlas() {
     let solid = |c: [u8; 4]| -> Vec<u8> { (0..16 * 16).flat_map(|_| c).collect() };
     let draw = |neighbour: [u8; 4]| {
         let mut off = Offscreen::new(&gpu, SIZE, opts, text.clone());
-        off.renderer.set_art(&gpu.queue, ArtId(0), 16, 16, &solid([255, 0, 0, 255])).expect("red uploads");
-        off.renderer.set_art(&gpu.queue, ArtId(1), 16, 16, &solid(neighbour)).expect("the neighbour uploads");
+        off.renderer.set_art(&gpu.queue, ArtId(0), "red", 16, 16, &solid([255, 0, 0, 255])).expect("red uploads");
+        off.renderer.set_art(&gpu.queue, ArtId(1), "neighbour", 16, 16, &solid(neighbour)).expect("the neighbour uploads");
         let id = off.renderer.add_widget(full()).expect("a widget handle");
         let mut b = SceneBuilder::new();
         b.art(Key::of("sprite"), Rect::new(10.2, 10.0, 12.2, 26.0), ArtId(0), 0.0, Color::hex(0xffffff));
@@ -792,4 +792,98 @@ fn a_hatch_composites_at_authored_alpha_then_takes_the_widget_opacity_once() {
     let px: Vec<&[u8]> = shot.rgba.chunks_exact(4).collect();
     assert!(px.iter().any(|p| p[0] > 100), "the stripe is visible");
     assert!(!px.iter().any(|p| p[0] > 100 && p[2] > 30), "a covered stripe let its ground show through");
+}
+
+#[test]
+fn what_a_patch_requires_beyond_the_binding_limit_is_refused_by_name_and_what_fits_draws() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let big = |n: u32| scene_marks::Patch { pool_len: Some(n), ..scene_marks::Patch::default() };
+    off.renderer.apply(id, &big(900_000)).expect("900,000 records fit the binding limit");
+    let _ = off.shot(&gpu);
+    let dl = gpu.device.limits();
+    let limit = u64::from(dl.max_storage_buffer_binding_size).min(dl.max_buffer_size);
+    let n = (limit / 64 + 1) as u32;
+    let want = refused(PatchError::BeyondDevice { buffer: Buffer::Records, required: u64::from(n) * 64, limit });
+    assert_eq!(off.renderer.apply(id, &big(n)), want, "a pool past the device's binding limit was accepted");
+    let _ = off.shot(&gpu);
+}
+
+#[test]
+fn renderer_options_are_checked_against_the_device() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let dl = gpu.device.limits();
+    let many = RendererOptions { glyph_page: 128, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, many, text.clone());
+    let _ = off.shot(&gpu);
+    assert_eq!(off.renderer.memory().gpu.glyph_atlas, 128 * 128 * u64::from(dl.max_texture_array_layers).min(512));
+    let one = RendererOptions { glyph_page: 64, glyph_budget: 64 * 64, ..RendererOptions::default() };
+    let off = Offscreen::new(&gpu, SIZE, one, text.clone());
+    assert_eq!(off.renderer.memory().gpu.glyph_atlas, 64 * 64, "a one-page budget allocated more than one page");
+    let max = dl.max_texture_dimension_2d.min(u32::from(u16::MAX));
+    let zero = RendererOptions { glyph_page: 0, ..RendererOptions::default() };
+    assert_eq!(Renderer::new(&gpu.device, FORMAT, zero, text.clone()).err(), Some(OptionsError::GlyphPage { page: 0, max }));
+    let tiny_art = RendererOptions { art_page: 2, ..RendererOptions::default() };
+    assert_eq!(Renderer::new(&gpu.device, FORMAT, tiny_art, text).err(), Some(OptionsError::ArtPage { page: 2, min: 3, max }));
+}
+
+#[test]
+fn art_dimensions_are_checked_before_their_size_is_computed() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut off = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text);
+    assert!(matches!(off.renderer.set_art(&gpu.queue, ArtId(0), "huge", 1 << 31, 1 << 31, &[]), Err(ArtError::LargerThanPage { .. })));
+    assert!(matches!(off.renderer.set_art(&gpu.queue, ArtId(u32::MAX), "far", 1, 1, &[1; 4]), Err(ArtError::IdBeyondTable { .. })));
+}
+
+#[test]
+fn a_size_changing_art_replacement_reclaims_its_old_space_and_a_failed_one_keeps_the_old_image() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let small = RendererOptions { art_page: 16, art_budget: 16 * 16 * 4, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, small, text);
+    let q = &gpu.queue;
+    off.renderer.set_art(q, ArtId(0), "a", 4, 4, &[9; 64]).expect("4 by 4 fits beside the placeholder");
+    off.renderer.set_art(q, ArtId(1), "b", 12, 4, &[9; 192]).expect("12 by 4 fits below");
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 4, 6, &[9; 96]), Ok(()), "the replaced image's space was stranded");
+    assert_eq!(off.renderer.set_art(q, ArtId(0), "a", 14, 14, &[9; 784]), Err(ArtError::AtlasFull));
+    assert!(!off.renderer.art_is_placeholder(ArtId(0)), "a failed replacement dropped the image it was replacing");
+}
+
+#[test]
+fn a_failed_art_upload_names_a_placeholder_that_patches_may_use() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let small = RendererOptions { art_page: 16, art_budget: 16 * 16 * 4, ..RendererOptions::default() };
+    let mut off = Offscreen::new(&gpu, SIZE, small, text);
+    let l = look(&t, GlassTier::Full);
+    off.renderer.set_backdrop(l.backdrop);
+    assert_eq!(off.renderer.set_art(&gpu.queue, ArtId(7), "flag:KES", 14, 14, &[200; 784]), Err(ArtError::AtlasFull));
+    assert!(off.renderer.art_is_placeholder(ArtId(7)));
+    assert_eq!(off.renderer.art_name(ArtId(7)), Some("flag:KES"));
+    let blank = empty_page(&gpu, &t);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut b = SceneBuilder::new();
+    b.art(Key::of("flag"), Rect::new(10.0, 10.0, 60.0, 40.0), ArtId(7), 0.0, Color::hex(0xffffff));
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    assert_eq!(off.renderer.apply(id, &scene.patch()), Ok(()), "a patch naming art whose upload failed was refused");
+    assert!(off.shot(&gpu) != blank, "the placeholder drew nothing");
+}
+
+#[test]
+fn a_handle_from_another_renderer_is_refused() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut first = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text.clone());
+    let mut second = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text);
+    let mine = first.renderer.add_widget(full()).expect("a widget handle");
+    let theirs = second.renderer.add_widget(full()).expect("a widget handle");
+    assert_eq!(second.renderer.remove_widget(mine), Err(RenderError::ForeignWidget(mine)), "the first renderer's handle removed the second's widget");
+    assert_eq!(second.renderer.remove_widget(theirs), Ok(()));
 }
