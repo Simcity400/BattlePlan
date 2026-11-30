@@ -1,12 +1,11 @@
-use std::{fs::File, io, path::Path};
+use crate::Error;
+use std::{fs::File, io, path::Path, time::SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lock {
     Writer,
     Presence,
 }
-
-pub(crate) type Identity = (u64, u64);
 
 impl Lock {
     fn offset(self) -> u64 {
@@ -20,11 +19,17 @@ impl Lock {
 #[cfg(windows)]
 mod imp {
     use super::Lock;
-    use std::{fs::File, io, os::windows::fs::FileExt, os::windows::io::AsRawHandle, path::Path};
+    use std::{
+        fs::{File, OpenOptions},
+        io,
+        os::windows::{fs::FileExt, fs::OpenOptionsExt, io::AsRawHandle},
+        path::Path,
+    };
     use windows_sys::Win32::{
         Foundation::{ERROR_LOCK_VIOLATION, HANDLE},
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+            FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO, FileIdInfo, FileStandardInfo,
+            GetFileInformationByHandleEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
         },
         System::IO::OVERLAPPED,
     };
@@ -74,15 +79,27 @@ mod imp {
         Ok(())
     }
 
-    pub(crate) fn identity(file: &File) -> io::Result<super::Identity> {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: the handle is live for the borrow of `file`, and `info` outlives the call.
-        let found = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &raw mut info) };
-        if found == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-        Ok((u64::from(info.dwVolumeSerialNumber), index))
+    fn information<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+        let mut info = T::default();
+        // SAFETY: the handle is live for the borrow of `file`, and `info` is a `T` of the size passed that
+        // outlives the call; every caller pairs `class` with the structure Windows fills for it.
+        let found = unsafe {
+            GetFileInformationByHandleEx(file.as_raw_handle() as HANDLE, class, (&raw mut info).cast(), size_of::<T>() as u32)
+        };
+        if found == 0 { Err(io::Error::last_os_error()) } else { Ok(info) }
+    }
+
+    pub(crate) fn identity(file: &File) -> io::Result<(u64, u128)> {
+        let info: FILE_ID_INFO = information(file, FileIdInfo)?;
+        Ok((info.VolumeSerialNumber, u128::from_le_bytes(info.FileId.Identifier)))
+    }
+
+    pub(crate) fn delete_pending(file: &File) -> io::Result<bool> {
+        Ok(information::<FILE_STANDARD_INFO>(file, FileStandardInfo)?.DeletePending)
+    }
+
+    pub(crate) fn open_attributes(path: &Path) -> io::Result<File> {
+        OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)
     }
 }
 
@@ -119,16 +136,21 @@ mod imp {
         file.read_exact_at(buffer, offset)
     }
 
-    pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
-        match path.parent() {
-            Some(parent) => File::open(parent)?.sync_all(),
-            None => Ok(()),
-        }
+    pub(crate) fn sync_directory(directory: &Path) -> io::Result<()> {
+        File::open(directory)?.sync_all()
     }
 
-    pub(crate) fn identity(file: &File) -> io::Result<super::Identity> {
+    pub(crate) fn identity(file: &File) -> io::Result<(u64, u128)> {
         let metadata = file.metadata()?;
-        Ok((metadata.dev(), metadata.ino()))
+        Ok((metadata.dev(), u128::from(metadata.ino())))
+    }
+
+    pub(crate) fn delete_pending(_: &File) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    pub(crate) fn open_attributes(path: &Path) -> io::Result<File> {
+        File::open(path)
     }
 }
 
@@ -148,18 +170,96 @@ pub(crate) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::
 }
 
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
-    imp::sync_directory(path)
+    imp::sync_directory(path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new(".")))
 }
 
-pub(crate) fn identity(file: &File) -> io::Result<Identity> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stat {
+    pub identity: (u64, u128),
+    pub len: u64,
+    pub modified: SystemTime,
+}
+
+pub(crate) fn stat(file: &File) -> io::Result<Stat> {
+    let metadata = file.metadata()?;
+    Ok(Stat { identity: identity(file)?, len: metadata.len(), modified: metadata.modified()? })
+}
+
+pub(crate) fn stat_path(path: &Path) -> io::Result<Stat> {
+    stat(&imp::open_attributes(path)?)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REUSED_IDENTITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PAUSE: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn pause(path: &Path) {
+    if let Some(hook) = PAUSE.take() {
+        hook(path);
+    }
+}
+
+fn identity(file: &File) -> io::Result<(u64, u128)> {
+    #[cfg(test)]
+    if REUSED_IDENTITY.get() {
+        return Ok((0, 0));
+    }
     imp::identity(file)
 }
 
-pub(crate) fn named(path: &Path, file: &File) -> io::Result<bool> {
-    let named = match File::open(path) {
+pub(crate) fn named(path: &Path, file: &File) -> Result<bool, Error> {
+    let named = match imp::open_attributes(path) {
         Ok(named) => named,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && imp::delete_pending(file)? => return Err(Error::InUse),
+        Err(error) => return Err(error.into()),
     };
-    Ok(imp::identity(&named)? == imp::identity(file)?)
+    Ok(identity(&named)? == identity(file)?)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::testing::Dir;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle},
+    };
+
+    #[test]
+    fn a_held_file_marked_for_deletion_is_contention_not_an_io_failure() {
+        let dir = Dir::new("delete-pending");
+        let path = dir.file("t.bptl");
+        std::fs::write(&path, b"timeline").expect("write");
+        let held = File::open(&path).expect("open");
+        let deleter = std::fs::OpenOptions::new().access_mode(DELETE).open(&path).expect("open for deletion");
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is live for the borrow of `deleter`, and `info` is a valid FILE_DISPOSITION_INFO of the size passed.
+        let marked = unsafe {
+            SetFileInformationByHandle(
+                deleter.as_raw_handle() as HANDLE,
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        assert_ne!(marked, 0, "{}", io::Error::last_os_error());
+        drop(deleter);
+        let result = named(&path, &held).map_err(Error::from);
+        assert!(matches!(result, Err(Error::InUse)), "{result:?}");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_file_name_syncs_the_current_directory() {
+        sync_directory(Path::new("t.bptl")).expect("the current directory");
+    }
 }
