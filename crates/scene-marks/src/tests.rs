@@ -208,6 +208,38 @@ fn row(b: &mut SceneBuilder, key: u32, y: f32) {
     b.set_slot(SlotId::NONE);
 }
 
+fn window(rows: std::ops::Range<u32>) -> Build {
+    let mut b = SceneBuilder::new();
+    for k in rows {
+        let s = b.slot(Key::of(("row", k)), Transform::translate(0.0, k as f32 * 20.0));
+        b.set_slot(s);
+        for j in 0..6u8 {
+            let x = f32::from(j) * 10.0;
+            b.rect(Key::of(("bar", k, j)), Rect::new(x, 0.0, x + 8.0, 10.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+        }
+        b.set_slot(SlotId::NONE);
+    }
+    b.finish()
+}
+
+#[test]
+fn a_row_leaving_the_front_and_one_arriving_at_the_back_rewrite_only_their_own_order() {
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    scene.reconcile(window(0..40), Fades::NONE);
+    shown.apply(&scene.patch());
+    for s in 1..400u32 {
+        scene.reconcile(window(s..s + 40), Fades::NONE);
+        let p = scene.patch();
+        if s == 1 {
+            assert!(p.order.len() <= 2 * 6, "{} order entries rewritten for one row out and one in", p.order.len());
+        }
+        shown.apply(&p);
+        assert_eq!(bytes(&resolved(shown.draw_list())), bytes(&expected(&window(s..s + 40))), "step {s}");
+        assert!(scene.order_len() <= 2 * (40 * 6 + 40 * 6) + 64, "step {s}: the order holds {} entries for {} live records", scene.order_len(), 40 * 6);
+    }
+}
+
 #[test]
 fn an_exiting_row_fades_through_its_slot_and_keeps_its_place_until_gone() {
     let mut scene = Scene::new();
