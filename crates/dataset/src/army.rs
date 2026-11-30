@@ -7,7 +7,7 @@ use widget_core::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG, UNPLACED};
 use crate::factories::columns;
-use crate::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
+use crate::fold::{self, Countries, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
 use crate::rows::{count, reason};
 use crate::state::{Shown, State};
 
@@ -111,11 +111,13 @@ pub struct Army {
     holding: Holding,
     seen: u64,
     shown: Shown<u32>,
+    countries: Countries,
     totals: HashMap<u32, Option<i64>>,
     mix: HashMap<u32, BTreeMap<u32, i64>>,
     tokens: HashMap<u32, Arc<Part>>,
     pending: BTreeSet<u32>,
     parts: Vec<Arc<Part>>,
+    index: HashMap<String, usize>,
     total: usize,
     battalions: usize,
     literal: usize,
@@ -133,11 +135,13 @@ impl Army {
             holding: Holding::default(),
             seen: u64::MAX,
             shown: Shown::new(columns(&ARMY)),
+            countries: Countries::default(),
             totals: HashMap::new(),
             mix: HashMap::new(),
             tokens: HashMap::new(),
             pending: BTreeSet::new(),
             parts: Vec::new(),
+            index: HashMap::new(),
             total: fold::column(TableId::ArmyTotals, if host { "host_battalions" } else { "owner_battalions" }),
             battalions: fold::column(TableId::ArmyMix, "battalions"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
@@ -203,28 +207,29 @@ impl Army {
 
     fn row(&mut self, slot: u32, hour: i32, unplaced: &Cell) {
         let total = self.totals.get(&slot).copied();
-        let (Some(total), Some(country)) = (total, fold::country(&self.holding, &self.facts.identities, slot, hour)) else {
+        let (Some(total), Some(country)) = (total, self.countries.get(&self.holding, &self.facts.identities, slot, hour)) else {
             self.shown.remove(slot);
             return;
         };
+        let (key, country) = (country.key.clone(), country.cells.clone());
         let missing = total.is_none().then_some(NO_TOTAL);
         let groups = self.parts.len();
         let (values, parts_missing): (Vec<Option<i64>>, Option<&str>) = match &self.mix_refused {
             Some(why) => (Vec::new(), total.map(|_| why.as_str())),
             None => {
-                let at: HashMap<&str, usize> = self.parts.iter().enumerate().map(|(i, p)| (p.key.as_str(), i)).collect();
-                let held: Vec<(usize, i64)> = self.mix.get(&slot).into_iter().flatten().filter_map(|(token, &value)| Some((*at.get(self.tokens.get(token)?.key.as_str())?, value))).collect();
+                let held: Vec<(usize, i64)> = self.mix.get(&slot).into_iter().flatten().filter_map(|(token, &value)| Some((*self.index.get(&self.tokens.get(token)?.key)?, value))).collect();
                 split(total, &held, groups)
             }
         };
-        let mut cells: Vec<Cell> = country.cells.to_vec();
+        let mut cells: Vec<Cell> = Vec::with_capacity(7 + groups);
+        cells.extend(country);
         cells.push(count(total, missing, None));
         cells.push(parts_missing.map_or(Cell::Empty, |why| Cell::Text(TextValue::NotRecorded(reason(why)))));
         cells.push(unplaced.clone());
         for i in 0..groups {
             cells.push(count(values.get(i).copied().flatten(), parts_missing.or(missing), None));
         }
-        self.shown.set(slot, country.key, cells);
+        self.shown.set(slot, key, cells);
     }
 }
 
@@ -234,7 +239,9 @@ impl Fold for Army {
         let mut touched = self.holding.update(&holders, &names);
         let holders_moved = self.holding.version() != self.seen;
         self.seen = self.holding.version();
-        let mut all = totals.whole || mix.whole || totals.moved || mix.moved || self.last.is_none_or(|last| self.facts.identities.changes_in(last, at.hour));
+        let renamed = self.last.is_none_or(|last| self.facts.identities.changes_in(last, at.hour));
+        self.countries.forget(&touched, renamed || holders.whole);
+        let mut all = totals.whole || mix.whole || totals.moved || mix.moved || renamed;
         let mut shape = holders_moved || totals.whole || mix.whole;
         self.last = Some(at.hour);
         if totals.whole {
@@ -246,7 +253,12 @@ impl Fold for Army {
                 shape = true;
             }
             for (slot, key) in totals.touched() {
-                shape |= self.totals.insert(key as u32, totals.number(self.total, slot)).is_none();
+                let value = totals.number(self.total, slot);
+                match self.totals.insert(key as u32, value) {
+                    Some(old) if old == value => continue,
+                    None => shape = true,
+                    Some(_) => {}
+                }
                 touched.insert(key as u32);
             }
         }
@@ -272,7 +284,11 @@ impl Fold for Army {
                 let owner = (key >> 40) as u32;
                 let value = mix.number(self.battalions, slot).unwrap_or(0);
                 self.token(key as u32, &tokens);
-                shape |= self.mix.entry(owner).or_default().insert(key as u32, value).is_none();
+                match self.mix.entry(owner).or_default().insert(key as u32, value) {
+                    Some(old) if old == value => continue,
+                    None => shape = true,
+                    Some(_) => {}
+                }
                 touched.insert(owner);
             }
         }
@@ -309,6 +325,7 @@ impl Fold for Army {
         if shape {
             let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set() };
             if parts != self.parts {
+                self.index = parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
                 self.parts = parts;
                 self.shown.reset(self.columns());
                 all = true;
@@ -337,6 +354,7 @@ impl Fold for Army {
         self.totals.clear();
         self.mix.clear();
         self.holding = Holding::default();
+        self.countries = Countries::default();
         self.seen = u64::MAX;
         self.refused = true;
         self.unplaced = None;

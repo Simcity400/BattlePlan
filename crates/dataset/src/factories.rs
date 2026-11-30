@@ -6,7 +6,7 @@ use widget_core::model::{Cell, Column};
 use widget_core::{Bound, Fixed, Format, Value};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG, UNPLACED};
-use crate::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
+use crate::fold::{self, Countries, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
 use crate::rows::{count, reason};
 use crate::state::{Shown, State};
 
@@ -66,6 +66,7 @@ const NOT_WHOLE: &str = "A factory count does not fit a whole number the game sh
 const UNPLACED_WHY: &str = "Some factory readings could not be placed on a country because who holds a tag is not known at this hour";
 
 type Reading = [i64; 17];
+type Counts = [Option<i64>; 15];
 
 fn shown(raw: i64) -> Option<i64> {
     i32::try_from(raw / 100_000).ok().map(i64::from)
@@ -87,6 +88,19 @@ fn group_count(reading: &Reading, group: usize, mode: usize) -> Option<i64> {
     Some(left - reading[12..].iter().sum::<i64>())
 }
 
+fn counts(reading: &Reading) -> Counts {
+    let mut out = [None; 15];
+    for group in 0..3 {
+        for mode in 0..4 {
+            out[group * 4 + mode] = group_count(reading, group, mode);
+        }
+    }
+    for mode in 0..3 {
+        out[12 + mode] = (0..3).try_fold(0i64, |sum, group| sum.checked_add(group_count(reading, group, mode)?));
+    }
+    out
+}
+
 pub fn columns(descriptor: &Descriptor) -> Vec<Column> {
     descriptor
         .columns
@@ -103,7 +117,8 @@ pub struct Factories {
     facts: Facts,
     holding: Holding,
     shown: Shown<u32>,
-    readings: HashMap<u32, Reading>,
+    readings: HashMap<u32, Counts>,
+    countries: Countries,
     fields: [usize; 17],
     refused: bool,
     unplaced: Option<Cell>,
@@ -118,6 +133,7 @@ impl Factories {
             holding: Holding::default(),
             shown: Shown::new(columns(&FACTORIES)),
             readings: HashMap::new(),
+            countries: Countries::default(),
             fields: FIELDS.map(|f| fold::column(TableId::CountryFactories, f)),
             refused: false,
             unplaced: None,
@@ -147,26 +163,19 @@ impl Factories {
 
     fn row(&mut self, slot: u32, hour: i32, unplaced: &Cell) {
         let reading = self.holding.ids_of_slot(slot).find_map(|id| self.readings.get(&id));
-        let (Some(reading), Some(country)) = (reading, fold::country(&self.holding, &self.facts.identities, slot, hour)) else {
+        let (Some(reading), Some(country)) = (reading, self.countries.get(&self.holding, &self.facts.identities, slot, hour)) else {
             self.shown.remove(slot);
             return;
         };
-        let mut cells: Vec<Cell> = country.cells.to_vec();
-        for group in 0..3 {
-            for mode in [0, 1, 2, 3] {
-                cells.push(count(group_count(reading, group, mode), Some(NOT_WHOLE), None));
-            }
-        }
-        for mode in 0..3 {
-            let sum = (0..3).try_fold(0i64, |sum, group| sum.checked_add(group_count(reading, group, mode)?));
-            cells.push(count(sum, Some(NOT_WHOLE), None));
-        }
+        let mut cells: Vec<Cell> = Vec::with_capacity(20);
+        cells.extend(country.cells.iter().cloned());
+        cells.extend(reading.iter().map(|&value| count(value, Some(NOT_WHOLE), None)));
         cells.push(unplaced.clone());
-        self.shown.set(slot, country.key, cells);
+        self.shown.set(slot, country.key.clone(), cells);
     }
 
-    fn read(&self, at: &fold::In<'_>, slot: u32) -> Reading {
-        self.fields.map(|f| at.number(f, slot).unwrap_or(0))
+    fn read(&self, at: &fold::In<'_>, slot: u32) -> Counts {
+        counts(&self.fields.map(|f| at.number(f, slot).unwrap_or(0)))
     }
 }
 
@@ -176,7 +185,9 @@ impl Fold for Factories {
         let mut touched = self.holding.update(&holders, &names);
         let mut counted = self.holding.version() != self.seen;
         self.seen = self.holding.version();
-        let mut all = table.whole || table.moved || self.last.is_none_or(|last| self.facts.identities.changes_in(last, at.hour));
+        let renamed = self.last.is_none_or(|last| self.facts.identities.changes_in(last, at.hour));
+        self.countries.forget(&touched, renamed || holders.whole);
+        let mut all = table.whole || table.moved || renamed;
         self.last = Some(at.hour);
         if table.whole {
             self.readings = table.rows().into_iter().map(|(slot, key)| (key as u32, self.read(&table, slot))).collect();
@@ -189,7 +200,12 @@ impl Fold for Factories {
             }
             for (slot, key) in table.touched() {
                 let id = key as u32;
-                counted |= self.readings.insert(id, self.read(&table, slot)).is_none();
+                let counts = self.read(&table, slot);
+                match self.readings.insert(id, counts) {
+                    Some(old) if old == counts => continue,
+                    None => counted = true,
+                    Some(_) => {}
+                }
                 touched.extend(self.holding.slots_of_id(id));
             }
         }
@@ -230,6 +246,7 @@ impl Fold for Factories {
         self.shown.refuse(Some(Arc::from(why)));
         self.readings.clear();
         self.holding = Holding::default();
+        self.countries = Countries::default();
         self.seen = u64::MAX;
         self.refused = true;
         self.unplaced = None;
