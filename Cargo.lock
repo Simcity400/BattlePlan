@@ -170,6 +170,7 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
+ "widget-breakdown",
  "widget-core",
  "widget-table",
  "widget-time-chart",
