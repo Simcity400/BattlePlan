@@ -24,7 +24,7 @@ struct PowerParams {
     country: Country,
 }
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 struct PowerReply {
@@ -405,7 +405,7 @@ struct ScopedParams {
     branch_id: String,
 }
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 struct ScopedReply {
@@ -494,7 +494,7 @@ struct PlannedParams {
     branch_id: String,
 }
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 struct PlannedReply {
@@ -582,7 +582,7 @@ fn a_followed_reply_reads_each_table_under_the_projection_its_final_plan_asks() 
 
 struct Discovering;
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 struct DiscoveredReply {
     links: bool,
     resources: bool,
@@ -660,7 +660,7 @@ fn replanned_discovery_only_sees_earlier_stages_at_the_new_hour() {
 
 struct Dropping;
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 struct DroppingReply {
@@ -730,7 +730,7 @@ fn a_table_the_final_plan_drops_is_released_never_read_again_and_again() {
 
 struct Steady;
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 struct SteadyReply {
@@ -1009,7 +1009,7 @@ fn a_followed_product_reads_its_tables_at_each_step_from_the_playheads_lanes() {
 
 struct Partial;
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 struct PartialReply {
@@ -1236,7 +1236,7 @@ fn a_quiet_advance_on_a_populated_product_visits_zero_rows() {
     struct Quiet;
     struct Expiring;
 
-    #[derive(Serialize, PartialEq)]
+    #[derive(Clone, Serialize, PartialEq)]
     #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
     #[serde(rename_all = "camelCase")]
     struct ExpiryReply {

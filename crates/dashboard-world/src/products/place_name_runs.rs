@@ -147,7 +147,7 @@ pub fn prepared_panel(preparation: Option<Arc<Preparation>>, panel: Box<dyn Pane
                 (true, Ok(serde_json::Value::Null))
             }
         };
-        ProductRead { value: Arc::new(value), rows: 0, fresh: !pending, pending, live: None, lanes: Vec::new(), from: hour }
+        ProductRead { typed: None, value: Arc::new(value), rows: 0, fresh: !pending, pending, live: None, lanes: Vec::new(), from: hour }
     }), Arc::new(move |hour, cancelled| {
         preparation.wait().map_err(|error| error.to_string())?;
         cold(hour, cancelled)
