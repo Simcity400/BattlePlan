@@ -617,10 +617,10 @@ fn advance(shared: &Shared) {
                 let viewpoint = ask.view.perspective != turn.side.view().perspective;
                 let asked = match at {
                     Head::Clock => turn.side.head(now),
-                    Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) => hour,
+                    Head::Paced(hour) | Head::Still(hour) | Head::Stepped(hour) | Head::Sample(hour, _) => hour,
                 };
                 let ahead = reach.ahead(interval) + interval;
-                let fixed = matches!(at, Head::Still(_));
+                let fixed = matches!(at, Head::Still(_) | Head::Sample(..));
                 let moving = (!fixed).then(|| turn.side.head_from(asked, ahead)).flatten();
                 let head = moving.unwrap_or(asked);
                 if rests(&turn, &ask, head, moving.is_some(), viewpoint) {
@@ -647,7 +647,9 @@ fn advance(shared: &Shared) {
                 turn.framed = false;
                 turn.ready = None;
                 turn.published = Some(now);
-                let made = if fixed {
+                let made = if matches!(at, Head::Sample(_, true)) {
+                    Made::Playing
+                } else if fixed {
                     Made::Still
                 } else if moving.is_some() || viewpoint || turn.side.hurrying() {
                     Made::Playing

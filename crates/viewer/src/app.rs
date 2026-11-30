@@ -4067,12 +4067,7 @@ impl Viewer {
         Option<viewer_combat::Asking>,
     ) {
         let drawing = self.last_view.is_some() && self.picture_ready();
-        let at = head_wanted(
-            self.capture.as_ref().map(|capture| capture.paced),
-            self.playhead.map(|head| head.hour),
-            self.options.window_dump,
-            drawing,
-        );
+        let at = self.wanted_head(drawing);
         let view = self.layer_view();
         let shown_mode = match at {
             crate::playhead_host::Head::Stepped(_) => self.map_mode.clone(),
@@ -4107,6 +4102,11 @@ impl Viewer {
         let combat_ask = self.combat.asking(&document.combat, &document.playback.roster_sampler(), &self.perspective, self.counter_view.settings.nato);
         self.overlay_asked = overlay_ask.as_ref().map(|ask| ask.shown(&document.content.counters.defines));
         (view, at, overlay_ask, combat_ask)
+    }
+
+    fn wanted_head(&self, drawing: bool) -> crate::playhead_host::Head {
+        let sample = self.head_sample().map(|sample| (sample.hour(), sample.playing));
+        head_wanted(self.capture.as_ref().map(|capture| capture.paced), self.playhead.map(|head| head.hour), self.options.window_dump, drawing, sample)
     }
 
     fn ask_live(&mut self, document: &Document) {
@@ -4224,12 +4224,7 @@ impl Viewer {
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();
-            let at = head_wanted(
-                self.capture.as_ref().map(|capture| capture.paced),
-                self.playhead.map(|head| head.hour),
-                self.options.window_dump,
-                drawing,
-            );
+            let at = self.wanted_head(drawing);
             let stepped = matches!(at, crate::playhead_host::Head::Stepped(_)).then(|| self.side_ask(document));
             let wanted = builds_warnings(self.diagnostics, self.capture.as_ref());
             let saved = self.saves_a_frame();
@@ -7722,13 +7717,13 @@ fn live_of(map: &Option<viewer_playback::side::SideThread>) -> Option<&viewer_pl
     map.as_ref().filter(|side| side.failure().is_none())
 }
 
-fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_dump: bool, drawing: bool) -> crate::playhead_host::Head {
+fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_dump: bool, drawing: bool, sample: Option<(replay_data::Hour, bool)>) -> crate::playhead_host::Head {
     use crate::playhead_host::Head;
     match (capture, hour) {
         (Some(paced), Some(hour)) if paced || !drawing => Head::Paced(hour),
         (Some(_), Some(hour)) => Head::Stepped(hour),
         (None, Some(hour)) if window_dump && drawing => Head::Stepped(hour),
-        _ => Head::Clock,
+        _ => sample.map_or(Head::Clock, |(hour, playing)| Head::Sample(hour, playing)),
     }
 }
 
@@ -7736,13 +7731,14 @@ fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_du
 #[test]
 fn a_frame_that_draws_no_map_waits_for_no_whole_picture() {
     use crate::playhead_host::Head;
-    assert_eq!(head_wanted(Some(false), Some(7), false, true), Head::Stepped(7));
-    assert_eq!(head_wanted(Some(false), Some(7), false, false), Head::Paced(7));
-    assert_eq!(head_wanted(Some(true), Some(7), false, true), Head::Paced(7), "a paced capture waits for no picture");
-    assert_eq!(head_wanted(None, Some(7), true, true), Head::Stepped(7));
-    assert_eq!(head_wanted(None, Some(7), true, false), Head::Clock);
-    assert_eq!(head_wanted(None, Some(7), false, true), Head::Clock, "a live window follows its clock");
-    assert_eq!(head_wanted(None, None, true, true), Head::Clock);
+    assert_eq!(head_wanted(Some(false), Some(7), false, true, None), Head::Stepped(7));
+    assert_eq!(head_wanted(Some(false), Some(7), false, false, None), Head::Paced(7));
+    assert_eq!(head_wanted(Some(true), Some(7), false, true, None), Head::Paced(7), "a paced capture waits for no picture");
+    assert_eq!(head_wanted(None, Some(7), true, true, None), Head::Stepped(7));
+    assert_eq!(head_wanted(None, Some(7), true, false, None), Head::Clock);
+    assert_eq!(head_wanted(None, Some(7), false, true, None), Head::Clock, "a live window follows its clock");
+    assert_eq!(head_wanted(None, None, true, true, None), Head::Clock);
+    assert_eq!(head_wanted(None, Some(7), false, true, Some((7, true))), Head::Sample(7, true), "a hosted window shows the sample's hour");
 }
 
 fn builds_warnings(diagnostics: bool, capture: Option<&Capture>) -> bool {
