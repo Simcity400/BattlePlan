@@ -89,6 +89,11 @@ pub struct In<'a> {
 }
 
 impl<'a> In<'a> {
+    pub fn quiet(&self) -> bool {
+        let changes = self.reader.changes();
+        !self.whole && changes.inserted.is_empty() && changes.deleted.is_empty() && changes.written.iter().all(Vec::is_empty)
+    }
+
     pub fn view(&self) -> TableView<'a> {
         self.reader.view()
     }
@@ -226,6 +231,9 @@ impl Holding {
         let tag = column(TableId::TagHolders, "tag");
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
+        if holders.quiet() {
+            return changed;
+        }
         let decode = |key: u128| Held { number: (key >> 96) as u32, slot: (key >> 32) as u32, id: key as u32 };
         if holders.whole {
             changed.extend(self.slot_tags.keys().copied());
@@ -306,9 +314,31 @@ pub fn reason(text: &str) -> Reason {
     crate::rows::reason(text)
 }
 
+#[derive(Clone)]
 pub struct Country {
     pub key: RowKey,
     pub cells: [Cell; 4],
+}
+
+#[derive(Default)]
+pub struct Countries {
+    held: HashMap<u32, Option<Country>>,
+}
+
+impl Countries {
+    pub fn forget(&mut self, slots: &BTreeSet<u32>, all: bool) {
+        if all {
+            self.held.clear();
+        } else {
+            for slot in slots {
+                self.held.remove(slot);
+            }
+        }
+    }
+
+    pub fn get(&mut self, holding: &Holding, identities: &Identities, slot: u32, hour: i32) -> Option<&Country> {
+        self.held.entry(slot).or_insert_with(|| country(holding, identities, slot, hour)).as_ref()
+    }
 }
 
 pub fn country(holding: &Holding, identities: &Identities, slot: u32, hour: i32) -> Option<Country> {
