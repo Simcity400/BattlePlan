@@ -19,6 +19,8 @@ pub(crate) struct WidgetGpu {
     pub opacity: f32,
     pub slot_base: u32,
     pub clip_base: u32,
+    pub clip_count: u32,
+    pub pad: [u32; 3],
 }
 
 #[repr(C)]

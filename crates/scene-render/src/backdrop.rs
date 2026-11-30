@@ -274,11 +274,26 @@ impl Backdrop {
         self.blurred.as_ref().map_or(&self.placeholder, |b| &b.out).create_view(&Default::default())
     }
 
-    pub fn bake(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) -> bool {
-        if !self.dirty && self.size == size {
-            return false;
-        }
+    pub fn bake(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32), blur: bool) -> bool {
         let Some(spec) = self.spec.clone() else { return false };
+        let mut changed = false;
+        if self.dirty || self.size != size {
+            self.generate(device, queue, encoder, size, &spec);
+            changed = true;
+        }
+        if blur
+            && self.blurred.is_none()
+            && let Some(sharp) = &self.sharp
+        {
+            let blurred = Blurred::new(device, size.0, size.1, 2);
+            blurred.encode(&self.chain, device, queue, encoder, sharp, spec.saturation);
+            self.blurred = Some(blurred);
+            changed = true;
+        }
+        changed
+    }
+
+    fn generate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32), spec: &BackdropSpec) {
         self.dirty = false;
         self.size = size;
         let mut lights = LightsGpu {
@@ -297,12 +312,9 @@ impl Backdrop {
         let pb = Chain::pass_buffer(device, queue, [0.0, 0.0], 1.0);
         let bind = self.chain.bind(device, &pb, &self.placeholder.create_view(&Default::default()));
         self.chain.run(encoder, &self.chain.generate, &bind, &sharp.create_view(&Default::default()));
-        let blurred = Blurred::new(device, size.0, size.1, 2);
-        blurred.encode(&self.chain, device, queue, encoder, &sharp, spec.saturation);
         self.sharp_bind = Some(self.chain.bind(device, &pb, &sharp.create_view(&Default::default())));
         self.sharp = Some(sharp);
-        self.blurred = Some(blurred);
-        true
+        self.blurred = None;
     }
 
     pub fn draw_sharp(&self, pass: &mut wgpu::RenderPass<'_>) {

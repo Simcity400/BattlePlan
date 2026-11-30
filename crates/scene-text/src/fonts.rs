@@ -131,11 +131,6 @@ impl Fonts {
         if !self.allow_system {
             return None;
         }
-        for i in self.bundled..self.faces.len() {
-            if self.faces[i].covers(c) {
-                return Some(i as u16);
-            }
-        }
         if self.system.is_none() {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
@@ -156,19 +151,23 @@ impl Fonts {
             self.system_order = order.into_iter().map(|(_, _, id)| id).collect();
             self.system = Some(db);
         }
-        let db = self.system.as_mut()?;
-        let id = self.system_order.iter().copied().find(|id| {
-            !self.loaded.contains_key(id)
-                && db
-                    .with_face_data(*id, |data, index| {
-                        FontRef::from_index(data, index).is_ok_and(|f| f.charmap().map(c).is_some_and(|g| g.to_u32() != 0))
-                    })
-                    .unwrap_or(false)
+        let db = self.system.as_ref()?;
+        let id = self.system_order.iter().copied().find(|id| match self.loaded.get(id) {
+            Some(&i) => self.faces[usize::from(i)].covers(c),
+            None => db
+                .with_face_data(*id, |data, index| {
+                    FontRef::from_index(data, index).is_ok_and(|f| f.charmap().map(c).is_some_and(|g| g.to_u32() != 0))
+                })
+                .unwrap_or(false),
         })?;
+        if let Some(&i) = self.loaded.get(&id) {
+            return Some(i);
+        }
+        let db = self.system.as_mut()?;
         let name = db.face(id).and_then(|f| f.families.first()).map_or_else(String::new, |(n, _)| n.clone());
-        // SAFETY: the mapping is of an installed system font file, which the OS keeps open and
-        // unchanged while fonts are installed; fontdb holds the mapping alive for as long as the
-        // returned Arc lives.
+        // SAFETY: the face data maps an installed system font file, and the mapping is sound only
+        // while no other process rewrites that file. We accept that, as every font stack that maps
+        // system fonts does. fontdb keeps the mapping alive for as long as the returned Arc lives.
         let (data, index) = unsafe { db.make_shared_face_data(id) }?;
         let face = Face::load(data, index, name)?;
         self.faces.push(face);

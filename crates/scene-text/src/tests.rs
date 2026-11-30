@@ -120,3 +120,44 @@ fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_ar
     assert!(atlas.stats().refused > 0);
     assert_eq!(atlas.stats().referenced, held);
 }
+
+#[test]
+fn a_refused_glyph_keeps_its_reference_and_is_placed_when_space_opens() {
+    let text = TextSystem::bundled_only();
+    let ids: Vec<InkedGlyph> = text.shape("ABC", &style(12.0, 400, false), None).glyphs.iter().map(|g| InkedGlyph { id: g.id, ink: Ink::Dark }).collect();
+    let [a, b, c] = ids[..] else { panic!("three glyphs") };
+    let mut atlas = GlyphAtlas::new(16, 16 * 16);
+    assert!(atlas.acquire(a, &text).w > 0);
+    assert_eq!(atlas.acquire(b, &text).w, 0);
+    atlas.release(a);
+    assert!(atlas.acquire(b, &text).w > 0);
+    atlas.release(b);
+    assert_eq!(atlas.stats().referenced, 1);
+    assert_eq!(atlas.acquire(c, &text).w, 0, "b is still held once, so c may not evict it");
+}
+
+#[test]
+fn an_ellipsis_wider_than_the_space_truncates_to_nothing() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5, 400, false);
+    for max in [0.0, 3.0] {
+        let cut = text.shape("Kesprais", &body, Some(max));
+        assert!(cut.truncated);
+        assert!(cut.glyphs.is_empty(), "{max}: {} glyphs", cut.glyphs.len());
+        assert_eq!(cut.width, 0.0);
+    }
+}
+
+#[test]
+fn the_fallback_face_for_a_character_does_not_depend_on_what_was_shaped_before() {
+    let body = style(12.5, 400, false);
+    let arrow = |text: &TextSystem| {
+        let shaped = text.shape("\u{2192}", &body, None);
+        shaped.glyphs.iter().map(|g| text.raster(g.id, Ink::Dark)).collect::<Vec<_>>()
+    };
+    let fresh = TextSystem::new();
+    let alone = arrow(&fresh);
+    let after_cjk = TextSystem::new();
+    let _ = after_cjk.shape("\u{4e2d}\u{6587}", &body, None);
+    assert_eq!(arrow(&after_cjk), alone, "faces loaded {:?} vs {:?}", after_cjk.face_names(), fresh.face_names());
+}
