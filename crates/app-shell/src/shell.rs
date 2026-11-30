@@ -135,6 +135,11 @@ pub enum Done {
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     Flags(crate::flags::Done),
+    Panicked { job: &'static str, why: String, then: Box<Done> },
+}
+
+fn panicked(job: &'static str, why: String, then: Done) -> Done {
+    Done::Panicked { job, why, then: Box::new(then) }
 }
 
 pub struct FrameInput {
@@ -706,7 +711,7 @@ impl Shell {
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
                 Act::PickFolder(folder) => {
                     let start = folder.get(self.app.settings().value()).cloned();
-                    self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) });
+                    self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
                 }
             }
         }
@@ -730,7 +735,7 @@ impl Shell {
                     (_, _, None) => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
                 };
                 Done::Flags(crate::flags::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-            });
+            }, move |why| Done::Flags(crate::flags::Done::Read { token, result: Err(why), cpu_ns: 0 }));
         }
         let wanted = self.flags.wanted(self.dashboard.wanted_art());
         let queue = self.gpu.queue().clone();
@@ -738,12 +743,12 @@ impl Shell {
         if let Some(flags) = self.flags.flags() {
             let token = self.flags.token();
             for handle in wanted {
-                let flags = Arc::clone(&flags);
+                let (flags, failed) = (Arc::clone(&flags), Arc::clone(&handle));
                 self.pool.run(move || {
                     let started = platform::meter::thread_cpu_ns();
                     let result = flags.load(&handle, crate::flags::FLAG_EDGE);
                     Done::Flags(crate::flags::Done::Loaded { token, handle, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-                });
+                }, move |why| Done::Flags(crate::flags::Done::Loaded { token, handle: failed, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
             }
         }
     }
@@ -830,7 +835,8 @@ impl Shell {
         self.watching = folder.clone();
         if let Some(folder) = folder {
             let wake = Arc::clone(&self.wake);
-            self.pool.run(move || Done::Watching { result: crate::watch::watch(&folder, wake), folder });
+            let failed = folder.clone();
+            self.pool.run(move || Done::Watching { result: crate::watch::watch(&folder, wake), folder }, move |why| Done::Watching { result: Err(why), folder: failed });
         }
     }
 
@@ -888,6 +894,7 @@ impl Shell {
         let clock = crate::dashboard::clock(sample, frame_rate(self.app.settings().value()));
         if let Some(asks) = self.dashboard.asks(&clock) {
             let (reader, branch) = (Arc::clone(&reader), branch.id);
+            let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| *request).collect());
             self.pool.run(move || {
                 let deliveries = match reader.store(branch) {
                     Ok(Some(store)) => io::deliver(&store, &asks.asks),
@@ -895,7 +902,7 @@ impl Shell {
                     Err(why) => asks.asks.iter().map(|(_, request)| Delivery { request: *request, found: dashboard_engine::Found::Failed(why.to_string()) }).collect(),
                 };
                 Done::Delivered { generation: asks.generation, deliveries }
-            });
+            }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
         }
         self.flag_pass(&reader);
         let damaged = self.dashboard.take_damaged();
@@ -905,6 +912,7 @@ impl Shell {
                 self.rebakes.0 += 1;
                 self.post(About::Fact(rebuilding(&damage)), format!("Rebuilding a damaged part of {}: hours {} to {}.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
                 let (reader, generation, branch, content) = (Arc::clone(&reader), self.dashboard.generation(), branch.id, content.clone());
+                let failed = damage.clone();
                 self.pool.run(move || {
                     let result = reader.rebake(branch, &content, &damage.instance, damage.chunk);
                     if result.is_ok()
@@ -913,7 +921,7 @@ impl Shell {
                         store.lock().unwrap_or_else(PoisonError::into_inner).repaired(&damage);
                     }
                     Done::Rebaked { generation, damage, result }
-                });
+                }, move |why| Done::Rebaked { generation, damage: failed, result: Err(why) });
             }
         }
         let fresh = self.progressed_for != Some(self.dashboard.generation());
@@ -921,6 +929,7 @@ impl Shell {
             self.progressed_for = Some(self.dashboard.generation());
             self.progressing = true;
             let (sources, generation, branch, recording) = (self.dashboard.sources(), self.dashboard.generation(), branch.id, recording.clone());
+            let failed = recording.clone();
             self.pool.run(move || {
                 let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
                 let (progress, baked) = match reader.store(branch) {
@@ -929,7 +938,7 @@ impl Shell {
                 };
                 let progress = instances.into_iter().zip(progress).collect();
                 Done::Progressed { generation, recording, branch, progress, baked }
-            });
+            }, move |why| panicked("progress", why, Done::Progressed { generation, recording: failed, branch, progress: Vec::new(), baked: true }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
@@ -1154,7 +1163,7 @@ impl Shell {
 
     fn lists_run(&mut self, token: Token, folder: PathBuf) {
         self.lists += 1;
-        self.pool.run(move || Done::Listed { token, result: io::list(&folder) });
+        self.pool.run(move || Done::Listed { token, result: io::list(&folder) }, move |why| Done::Listed { token, result: Err(why) });
     }
 
     pub fn watched_folder(&self) -> Option<&Path> {
@@ -1242,21 +1251,23 @@ impl Shell {
         let destination = path.clone();
         let label = format!("{} {token:?}", T::NAME);
         let guard = self.guard();
-        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&guard, &path, &document) }) });
+        let failed = destination.clone();
+        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&guard, &path, &document) }), failed: Box::new(move |why| Done::Written { doc, token, destination: failed, result: Err(why) }) });
         self.pump();
     }
 
     fn file_job(&mut self, token: Token, destination: PathBuf, what: &str) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { token, destination: done, why: FILES_NOT_BUILT.into() }) });
+        let failed = destination.clone();
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { token, destination: done, why: FILES_NOT_BUILT.into() }), failed: Box::new(move |why| Done::Filed { token, destination: failed, why }) });
         self.pump();
     }
 
     fn pump(&mut self) {
         let awaiting = self.app.snapshot().awaiting;
         for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
-            self.pool.run(job.run);
+            self.pool.run(job.run, job.failed);
         }
     }
 
@@ -1275,7 +1286,7 @@ impl Shell {
         match effect {
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins }) => {
                 let cache = self.folders.data.clone();
-                self.pool.run(move || Done::Opened { role, token, result: io::open(&path, &cache, &joins) });
+                self.pool.run(move || Done::Opened { role, token, result: io::open(&path, &cache, &joins) }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {
@@ -1403,6 +1414,10 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Panicked { job, why, then } => {
+                self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
+                self.reply(*then);
+            }
             Done::Flags(done) => {
                 let queue = self.gpu.queue().clone();
                 if let Some(why) = self.flags.reply(done, &mut self.renderer, &queue) {
@@ -1449,7 +1464,8 @@ impl Shell {
         let order = crate::bake::order(&self.folders.baker, &path, branch, &self.folders.data, &self.folders.content_cache, &joins);
         self.bakes.starting(recording.clone(), branch);
         let registry = self.bakes.registry();
-        self.pool.run(move || Done::BakeStarted { child: crate::bake::start(&registry, recording.clone(), branch, &order), recording, branch });
+        let failed = recording.clone();
+        self.pool.run(move || Done::BakeStarted { child: crate::bake::start(&registry, recording.clone(), branch, &order), recording, branch }, move |why| Done::BakeStarted { child: Err(why), recording: failed, branch });
     }
 
     pub fn routed_hover(&self) -> Option<Surface> {
