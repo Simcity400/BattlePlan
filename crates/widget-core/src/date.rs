@@ -141,7 +141,14 @@ pub fn format_chip(chip: Chip, hour: i32) -> String {
         Chip::Held => "Held",
         Chip::Reading => "Reading",
     };
-    format!("{lead} · {}", format_day(hour))
+    match chip {
+        Chip::Held => format!("{lead} · {}", format_date_time(hour)),
+        Chip::Reading => format!("{lead} · {}", format_day(hour)),
+    }
+}
+
+pub fn format_hour_of_day(hour: i32) -> Option<String> {
+    game_date(hour).map(|date| format_time(date.hour))
 }
 
 pub fn year_tick(year: i32) -> String {

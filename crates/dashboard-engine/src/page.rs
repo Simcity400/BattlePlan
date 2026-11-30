@@ -139,7 +139,7 @@ impl Widget {
                 }
                 self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
                 if let Some(reason) = &self.failed {
-                    body = Body::NotRecorded { reason: Some(reason.clone()), span: None };
+                    body = if matches!(decision.body, Body::Picture) { Body::NotRecorded { reason: Some(reason.clone()), span: None } } else { Body::Waiting };
                 }
             }
         }
@@ -163,6 +163,10 @@ impl Page {
             widgets.push(Widget { placement, source, built, panel, shown: None, failed: None, next_model: None, decision: None });
         }
         Ok(Self { engine, widgets, seen_generation: None })
+    }
+
+    pub fn set_extent(&mut self, extent: timeline::Span) {
+        self.engine.set_extent(extent);
     }
 
     pub fn engine(&self) -> &Engine {
@@ -225,7 +229,7 @@ impl Page {
             let t0 = platform::meter::thread_cpu_ns();
             stats.models += usize::from(widget.apply(decision));
             let t1 = platform::meter::thread_cpu_ns();
-            stats.rebuilt += usize::from(widget.panel.rebuild(cx, fades));
+            stats.rebuilt += usize::from(widget.panel.rebuild(cx, if reset { Fades::NONE } else { fades }));
             stats.model_ns += t1.saturating_sub(t0);
             stats.build_ns += platform::meter::thread_cpu_ns().saturating_sub(t1);
             let held = !matches!(widget.panel.body, Body::Picture);
