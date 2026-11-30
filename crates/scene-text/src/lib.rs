@@ -82,7 +82,7 @@ pub struct GlyphBitmap {
 
 pub const STEM_DARKENING: [f32; 2] = [0.0, 0.46];
 const SHAPE_CACHE_ENTRIES: usize = 16_384;
-const TABULAR_SAFE: &str = "0123456789,.%+-\u{2212}\u{00b1}: /()kMBK\u{2265}\u{2014}";
+const TABULAR_SAFE: &str = "0123456789,.% /kMBK\u{2265}";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TextStats {
