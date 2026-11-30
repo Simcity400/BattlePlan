@@ -1268,7 +1268,7 @@ proptest! {
             layout: &summary,
             targets: &chart_targets,
             acted: &widget_core::testing::acts_through_intents,
-            refused: &[],
+            refused: &refused_set(),
             seed,
         };
         let result = widget_core::testing::kept_matches_full(&check, &steps);
@@ -1461,6 +1461,66 @@ pub(crate) fn refused_models() -> Vec<(&'static str, Option<&'static str>, TimeC
         ("a gap that ends before it starts", None, backwards),
         ("a share format over a reading of two", Some("A"), share),
     ]
+}
+
+fn reading_of(units: i64) -> widget_core::model::Reading {
+    widget_core::model::Reading::Value { units, scale: 0, bound: None, reason: 0 }
+}
+
+pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str, TimeChartModel, TimeChartDelta)> {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.gap(H1936 + 90, None, "Game not running");
+    b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 50, known(12))]);
+    let open = b.build().unwrap().into_model();
+    let mut inside = TimeChartDelta::default();
+    inside.series.hour = Some(H1936 + 101);
+    inside.series.appended = vec![(RowKey::from("A"), vec![(H1936 + 101, reading_of(5))])];
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 50, known(12))]);
+    let plain = b.build().unwrap().into_model();
+    let mut over = TimeChartDelta::default();
+    let reason = widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()));
+    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), reason]}];
+
+    let mut share = TimeChartDelta::default();
+    let mut spec = plain.spec().clone();
+    spec.format = Format::Share;
+    share.spec = Some(spec);
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Share);
+    b.line("A", who("A", 0)).readings([(H1936, Value::known(Fixed::new(5, 1).unwrap()))]);
+    let shares = b.build().unwrap().into_model();
+    let mut two = TimeChartDelta::default();
+    two.series.hour = Some(H1936 + 101);
+    two.series.appended = vec![(RowKey::from("A"), vec![(H1936 + 101, reading_of(2))])];
+    vec![
+        ("a reading inside an open gap", "A", "inside a recording gap", open, inside),
+        ("a gap over a recorded reading", "A", "inside a recording gap", plain.clone(), over),
+        ("a share format over a reading of twelve", "A", "a share cannot show", plain, share),
+        ("a share reading of two", "A", "a share cannot show", shares, two),
+    ]
+}
+
+pub(crate) fn refused_set() -> Vec<widget_core::testing::Refused<TimeChartModel>> {
+    let names = |row: &'static str, rule: &'static str| widget_core::testing::Names { row: Some(row), column: None, rule };
+    let bytes = refused_models().into_iter().filter_map(|(_, row, m)| {
+        let rule = m.check().err()?.rule;
+        Some(widget_core::testing::Refused::Bytes { bytes: m.to_bytes(), names: widget_core::testing::Names { row, column: None, rule: Box::leak(rule.into_boxed_str()) } })
+    });
+    let deltas = refused_deltas().into_iter().map(|(_, row, rule, from, delta)| widget_core::testing::Refused::Delta { from: widget_core::model::Valid::new(from).unwrap(), delta, names: names(row, rule) });
+    bytes.chain(deltas).collect()
+}
+
+#[test]
+fn a_delta_that_would_break_the_chart_is_refused_by_name_and_changes_nothing() {
+    for (what, row, rule, from, delta) in refused_deltas() {
+        let mut m = widget_core::model::Valid::new(from.clone()).unwrap();
+        let refused = m.apply(&delta);
+        let Err(widget_core::model::DeltaError::Refused(r)) = refused else { panic!("{what}: {refused:?}") };
+        assert!(r.row.as_ref().map(RowKey::as_str) == Some(row) && r.rule.contains(rule), "{what}: {r:?}");
+        assert_eq!(*m, from, "{what}: the model is unchanged");
+    }
 }
 
 #[test]
