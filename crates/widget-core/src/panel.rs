@@ -362,7 +362,7 @@ impl<F: Family> Panel<F> {
                 other => Intent::Control(other),
             }],
             Some(Target::Action(a)) if pressed == Some(Target::Action(a.clone())) => vec![Intent::State(a)],
-            Some(Target::Body(t)) => self.body_input(cx, Input::Release { at, over: Some(t), button }),
+            Some(Target::Body(t)) if pressed.as_ref() == Some(&Target::Body(t.clone())) => self.body_input(cx, Input::Release { at, over: Some(t), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
         }
     }

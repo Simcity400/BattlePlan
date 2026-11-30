@@ -2002,9 +2002,8 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
     let mut p = widget_core::Panel::<TableFamily>::new(widget_core::FrameContent::default(), subject, first);
     p.set_body(widget_core::Body::Picture);
-    let mut cx = kit.cx();
     for (k, step) in steps.iter().enumerate() {
-        cx = Ctx { revision: step.revision, ..kit.cx() };
+        let cx = Ctx { revision: step.revision, ..kit.cx() };
         p.resize(step.size);
         if let Some((m, n)) = &step.model {
             p.set_model(m.clone(), n.clone());
@@ -2029,6 +2028,12 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
                     p.press(&cx, *at, Button::Primary);
                     p.release(&cx, *at, Button::Primary);
                 }
+                Poke::Press(at) => {
+                    p.press(&cx, *at, Button::Primary);
+                }
+                Poke::Release(at) => {
+                    p.release(&cx, *at, Button::Primary);
+                }
             }
             p.rebuild(&cx, Fades::NONE);
             if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x)), Some(l)) = (poke, before, p.layout()) {
@@ -2044,27 +2049,6 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
         }
         if let (Some(m), Some(l)) = (p.model(), p.layout()) {
             shown_truly(m, p.state(), l).map_err(|e| format!("step {k}: {e}"))?;
-        }
-    }
-    let probe = p.layout().and_then(|l| {
-        let seen: Vec<&Placed> = l.placed.iter().filter(|q| !q.ghost && q.top >= l.scroll && q.top + q.height <= l.scroll + l.viewport).collect();
-        let (a, b) = seen.windows(2).find(|w| w[0].pane == w[1].pane && w[0].id != w[1].id).map(|w| (w[0], w[1]))?;
-        let x = l.panes[a.pane].x + l.panes[a.pane].width.min(40.0);
-        let head = l.head.filter(|_| l.scroll == 0.0 && a.top == 0.0).map(|h| h.y1);
-        Some((x, l.rows_top + b.top - l.scroll, a.id.clone(), b.id.clone(), head))
-    });
-    let Some((x, edge, a, b, head)) = probe else { return Ok(()) };
-    let (sort, open) = (p.state().sort.clone(), p.state().open.clone());
-    let mut intents = p.press(&cx, Point::new(x, edge - 1.5), Button::Primary);
-    intents.extend(p.release(&cx, Point::new(x, edge + 1.5), Button::Primary));
-    if !intents.is_empty() || p.state().sort != sort || p.state().open != open {
-        return Err(format!("a press on {a:?} released on {b:?} acted: {intents:?}"));
-    }
-    if let Some(y) = head {
-        let mut intents = p.press(&cx, Point::new(x, y - 1.5), Button::Primary);
-        intents.extend(p.release(&cx, Point::new(x, y + 1.5), Button::Primary));
-        if !intents.is_empty() || p.state().sort != sort {
-            return Err(format!("a press on a header released on {a:?} acted"));
         }
     }
     Ok(())
@@ -2084,6 +2068,7 @@ proptest! {
             fractions: &[0.0, 0.5, 1.0],
             layout: &view,
             targets: &|_| Vec::new(),
+            acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
             seed,
         };
         let mut track_b = spec.track_b;

@@ -40,6 +40,8 @@ pub enum Poke {
     Wheel(Point),
     WheelAt(Point, Point),
     Click(Point),
+    Press(Point),
+    Release(Point),
 }
 
 #[derive(Clone, Debug)]
@@ -57,7 +59,13 @@ pub struct KeptKit<'a, F: Family> {
     pub fractions: &'a [f32],
     pub layout: &'a dyn Fn(&F::Layout) -> String,
     pub targets: &'a dyn Fn(&F::Layout) -> Vec<Rect>,
+    pub acted: &'a dyn Fn(&F::State, &F::State) -> Option<String>,
     pub seed: u64,
+}
+
+pub fn acts_through_intents<S>(before: &S, after: &S) -> Option<String> {
+    let _ = (before, after);
+    None
 }
 
 pub struct Expected<'a, F: Family> {
@@ -125,6 +133,8 @@ fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) ->
             i.extend(p.release(cx, *at, Button::Primary));
             i
         }
+        Poke::Press(at) => p.press(cx, *at, Button::Primary),
+        Poke::Release(at) => p.release(cx, *at, Button::Primary),
     }
 }
 
@@ -154,6 +164,7 @@ struct Pair<'k, 'a, F: Family> {
     rebuilds: u64,
     time: u64,
     input: Vec<Poke>,
+    pressed: Option<(Option<crate::out::Target<F::Target>>, F::State)>,
 }
 
 impl<'k, 'a, F> Pair<'k, 'a, F>
@@ -167,7 +178,7 @@ where
             p.set_body(Body::Picture);
             p
         };
-        Pair { kit, kept: start(), full: start(), kept_shown: Presented::default(), full_shown: Presented::default(), revision: 0, environment: 0, rebuilds: 0, time: 0, input: Vec::new() }
+        Pair { kit, kept: start(), full: start(), kept_shown: Presented::default(), full_shown: Presented::default(), revision: 0, environment: 0, rebuilds: 0, time: 0, input: Vec::new(), pressed: None }
     }
 
     fn kcx(&self) -> Ctx<'a> {
@@ -181,11 +192,52 @@ where
     fn poke_both(&mut self, p: &Poke) -> Result<(), String> {
         self.time += 1;
         let (kcx, fcx) = (self.kcx(), self.fcx());
+        if let Poke::Press(at) = p {
+            self.pressed = Some((self.kept.over(*at), self.kept.state().clone()));
+        }
         let a = poke(&mut self.kept, &kcx, p, self.time);
         let b = poke(&mut self.full, &fcx, p, self.time);
         self.input.push(p.clone());
         same(&format!("intents after {p:?}"), &a, &b)?;
-        same(&format!("state after {p:?}"), self.kept.state(), self.full.state())
+        same(&format!("state after {p:?}"), self.kept.state(), self.full.state())?;
+        if let Poke::Release(at) = p
+            && let Some((from, before)) = self.pressed.take()
+        {
+            let to = self.kept.over(*at);
+            if from.is_some() && to.is_some() && from != to {
+                if !a.is_empty() {
+                    return Err(format!("a press on {from:?} released on {to:?} acted: {a:?}"));
+                }
+                if let Some(e) = (self.kit.acted)(&before, self.kept.state()) {
+                    return Err(format!("a press on {from:?} released on {to:?} acted: {e}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn across(&self, rects: &[Rect]) -> Option<(Point, Point)> {
+        let inside = 1.0 + f32::midpoint(0.0, 1.0);
+        let mut pairs = Vec::new();
+        for a in rects {
+            for b in rects {
+                if a.y1 == b.y0 && a.x0.max(b.x0) < a.x1.min(b.x1) {
+                    let x = f32::midpoint(a.x0.max(b.x0), a.x1.min(b.x1));
+                    pairs.push((Point::new(x, a.y1 - inside), Point::new(x, b.y0 + inside)));
+                }
+                if a.x1 == b.x0 && a.y0.max(b.y0) < a.y1.min(b.y1) {
+                    let y = f32::midpoint(a.y0.max(b.y0), a.y1.min(b.y1));
+                    pairs.push((Point::new(a.x1 - inside, y), Point::new(b.x0 + inside, y)));
+                }
+            }
+        }
+        let body = |t: &Option<crate::out::Target<F::Target>>| matches!(t, Some(crate::out::Target::Body(_)));
+        let apart: Vec<_> = pairs
+            .into_iter()
+            .map(|(p, q)| (p, q, self.kept.over(p), self.kept.over(q)))
+            .filter(|(_, _, a, b)| a.is_some() && b.is_some() && a != b)
+            .collect();
+        apart.iter().find(|(_, _, a, b)| body(a) && body(b)).or(apart.first()).map(|&(p, q, ..)| (p, q))
     }
 
     fn rebuild(&mut self) -> (bool, ReconcileStats) {
@@ -202,7 +254,9 @@ where
         let at = rects.get(k % rects.len().max(1)).map_or(Point::new(f32::midpoint(0.0, w), f32::midpoint(0.0, h)), Rect::centre);
         let edge = rects.get(k % rects.len().max(1)).map_or(at, |r| Point::new(r.x1 - 1.0, at.y));
         let turn = Point::new(0.0, if k & 1 == 0 { h } else { -h });
+        let (from, to) = self.across(&rects).unwrap_or((at, edge));
         vec![
+            vec![Poke::Move(from), Poke::Press(from), Poke::Release(to)],
             vec![Poke::Move(at), Poke::Click(at)],
             vec![Poke::Key(Nav::Down), Poke::Key(Nav::Down), Poke::Key(Nav::Up)],
             vec![Poke::WheelAt(at, turn), Poke::Move(edge)],

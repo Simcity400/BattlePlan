@@ -1198,6 +1198,7 @@ proptest! {
             fractions: &[0.0, 0.5, 1.0],
             layout: &summary,
             targets: &chart_targets,
+            acted: &widget_core::testing::acts_through_intents,
             seed,
         };
         let result = widget_core::testing::kept_matches_full(&check, &steps);
