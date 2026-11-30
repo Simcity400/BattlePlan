@@ -30,6 +30,8 @@ import { breakdownLane } from './breakdown/laneView.ts';
 import { heatLanesHostAdapter } from './heat/hostAdapter.ts';
 import { heatLanesLane } from './heat/lanesLaneView.ts';
 import { LANE_NAME_COMPACT_WIDTH, LANE_NAME_WIDTH, LANE_PAD } from './heat/lanesLayout.ts';
+import { StripPageContext, type StripPage } from '../dashboard/strip/driver.ts';
+import { DetailWindowHost } from './host/DetailWindowHost.tsx';
 import FamilyHost from './host/FamilyHost.tsx';
 import type { FamilyTooltipField } from './host/tooltips.ts';
 import { createLaneView } from './laneRuntime.ts';
@@ -65,7 +67,7 @@ const until = async (ready: () => boolean) => {
   return false;
 };
 
-async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' | 'heat-lanes' | 'table' | 'scoreboard' | 'time-chart' = 'bars') {
+async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdown' | 'heat-lanes' | 'table' | 'scoreboard' | 'time-chart' = 'bars', detail = false) {
   const scoreboard = family === 'scoreboard';
   const table = family === 'table' || scoreboard;
   let port: MessagePort | undefined;
@@ -90,10 +92,21 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
   let commits = 0;
   let installReads = 0;
   let heldPresentations: FromLane[] | null = null;
+  const workerCanvases: OffscreenCanvas[] = [];
+  const stripRegistrations = new Set<object>();
+  const strips = {
+    register: () => {
+      const token = {};
+      stripRegistrations.add(token);
+      return () => { stripRegistrations.delete(token); };
+    },
+    rowWindowChanged() {},
+  } as unknown as StripPage;
   const deliver = (message: FromLane) => worker.onmessage?.({ data: message } as MessageEvent<FromLane>);
   const worker: LaneWorker = {
     onmessage: null,
     postMessage(message: ToLane) {
+      if (message.type === 'canvas') workerCanvases.push(message.canvas);
       if (message.type === 'lane-surface') {
         const ctx = message.canvas.getContext('2d')!;
         const fillText = ctx.fillText.bind(ctx);
@@ -215,13 +228,21 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
             name: 'weather', source, branch: '1', offset: 0, query: { panel: 'regional-weather', branchId: '1' },
             channel: 'panel', product: 'regional-weather',
           }]} offset={0} pin={null} />
-        : family === 'time-chart' ? <FamilyHost adapter={timeChartHostAdapter} declaration={lineProjection} view="default"
-          options={{}} extent={[0, 110]} label="Recorded lines" subject="lines"
-          widget={{ id: 'lines', kind: 'bounded-line-motion', configVersion: 1, title: 'Recorded lines', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
-          runtime={runtime} active subscriptions={[{
-            name: 'main', source, branch: '1', offset: 0, query: { panel: 'series-rank', branchId: '1' },
-            channel: 'panel', product: 'series-rank',
-          }]} offset={0} pin={null} />
+        : family === 'time-chart' ? (() => {
+          const chart = <FamilyHost adapter={timeChartHostAdapter} declaration={lineProjection} view="default"
+            options={{}} extent={[0, 110]} label="Recorded lines" subject="lines"
+            widget={{ id: 'lines', kind: 'bounded-line-motion', configVersion: 1, title: 'Recorded lines', trackIds: ['t'], countries: { kind: 'all' }, time: { mode: 'follow' } }}
+            runtime={runtime} active subscriptions={[{
+              name: 'main', source, branch: '1', offset: 0, query: { panel: 'series-rank', branchId: '1' },
+              channel: 'panel', product: 'series-rank',
+            }]} offset={0} pin={null} />;
+          return detail
+            ? <StripPageContext.Provider value={strips}><DetailWindowHost open subject="lines" hour={100} title="Recorded lines" onClose={() => {}}>
+              <div className="detail-spacer" style={{ flex: 'none' }} />
+              <div style={{ width: 480, height: 240, flex: 'none' }}>{chart}</div>
+            </DetailWindowHost></StripPageContext.Provider>
+            : chart;
+        })()
         : <FamilyHost adapter={barsHostAdapter} declaration={armySizeRaceProjection} view="race"
         options={{ surface: '#16181d', top: 10, group: false, split: false, measure: 'divisions', countFor: 'owner' }}
         label="Army size" subject="armies"
@@ -304,9 +325,10 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
         legend: [], gaps: [], warnings: [], rankMissing: null, empty: null, activeUnlisted: { ids: [], missing: null },
       } satisfies RegionalWeatherReply, clock.getSnapshot().seekSequence, read!.route),
     });
+    const followed = () => !!read && pipeline.status(read.id).status === 'followed';
     const overlay = () => mount.querySelector('.fh-overlay')?.textContent ?? null;
     const sharedActive = () => mount.querySelector('.fh-frame')?.getAttribute('data-shared-surface') === '1';
-    const canvas = () => mount.querySelector<HTMLCanvasElement>('canvas.fh-canvas')!;
+    const canvas = () => (detail ? document : mount).querySelector<HTMLCanvasElement>('canvas.fh-canvas')!;
     const placement = () => Number(canvas()?.dataset.placement);
     const view = () => pipeline.view(placement());
     const inspecting = () => pipeline.inspecting(placement());
@@ -328,8 +350,8 @@ async function mountHostedMotion(family: 'bars' | 'timeline' | 'flow' | 'breakdo
       const anchor = clock.composedAt();
       return (offset: number, publish = true) => { now = anchor + offset; if (publish) frames.tick(now); };
     };
-    return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, sendLine, initial, play, view, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
-      trackWidths, counters: () => ({ commits, installReads }) };
+    return { send, sendTimeline, sendFlow, sendBreakdown, sendWeather, sendTable, sendLine, initial, play, view, followed, inspecting, delayPresentations, overlay, sharedActive, labels, canvas, mount, close,
+      trackWidths, workerCanvases, stripRegistrations, counters: () => ({ commits, installReads }) };
   } catch (error) {
     close();
     throw error;
@@ -649,6 +671,60 @@ async function checkHostedLineHover() {
 }
 
 Object.assign(window, { mountHostedLineHover, checkHostedLineHover });
+
+async function checkDetailWindowLineMotion() {
+  const host = await mountHostedMotion('time-chart', true);
+  const frame = () => new Promise<void>(done => requestAnimationFrame(() => done()));
+  try {
+    host.sendLine(100);
+    const installed = await until(() => host.workerCanvases.length === 1 && host.view()?.through === 100);
+    const worker = host.workerCanvases[0];
+    const picture = () => {
+      if (!worker || !worker.width || !worker.height) return '';
+      const data = worker.getContext('2d')!.getImageData(0, 0, worker.width, worker.height).data;
+      let hash = 0;
+      for (let i = 0; i < data.length; i++) hash = (hash * 31 + data[i]!) | 0;
+      return String(hash);
+    };
+    const recorded = picture();
+    host.sendLine(101);
+    const tick = host.play();
+    const paint = async (from: number, to: number) => {
+      const pictures = new Set<string>();
+      for (let offset = from; offset < to; offset += 50) {
+        tick(offset);
+        await frame();
+        await frame();
+        pictures.add(picture());
+      }
+      return pictures;
+    };
+    const pictures = await paint(100, 400);
+    pictures.delete(recorded);
+    const spacer = document.querySelector<HTMLElement>('.detail-spacer')!;
+    spacer.style.height = '4000px';
+    const released = await until(() => !host.canvas());
+    const stripsWhileAway = host.stripRegistrations.size;
+    const sent = host.workerCanvases.length;
+    tick(600);
+    await frame();
+    spacer.style.height = '0px';
+    const remounted = await until(() => host.workerCanvases.length === sent + 1 && !!host.canvas() && host.followed());
+    host.sendLine(100);
+    host.sendLine(101);
+    const reinstalled = remounted && await until(() => {
+      tick(650);
+      return (host.view()?.through ?? 0) >= 100;
+    });
+    const inDetail = !!host.canvas()?.closest('.detail-window');
+    return { installed, inDetail, presented: host.canvas()?.dataset.workerPresented ?? null, shared: host.sharedActive(),
+      moving: pictures.size, released, reinstalled, stripsWhileAway, stripsBack: host.stripRegistrations.size };
+  } finally {
+    host.close();
+  }
+}
+
+Object.assign(window, { checkDetailWindowLineMotion });
 
 async function mountHostedFlowHover() {
   const flow = await mountHostedMotion('flow');

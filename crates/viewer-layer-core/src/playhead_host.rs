@@ -640,6 +640,7 @@ pub trait PlaybackProducts: 'static {
 
     fn sight(content: &Self::Sight) -> crate::layers::SightInputs<'_>;
     fn overlay_viewer(made: &Self::OverlayMade) -> u32;
+    fn overlay_matches(_made: &Self::OverlayMade, _layers: LayerParts<'_>, _branch: Option<replay_data::BranchId>, _seek: u64) -> bool { true }
 }
 
 pub struct NoProducts;
@@ -688,6 +689,7 @@ pub trait Overlaying<P: PlaybackProducts>: Send {
     fn refused(&self) -> bool;
     fn needs_reask(&self) -> bool;
     fn offered_stale(&self, layers: LayerParts<'_>, branch: Option<replay_data::BranchId>) -> bool;
+    fn exact_products_match(&self, _layers: LayerParts<'_>, _branch: Option<replay_data::BranchId>) -> bool { true }
 }
 
 #[derive(Clone, Copy)]
@@ -739,6 +741,9 @@ pub struct OverlayStep<'a> {
     pub views: &'a views::Store,
     pub applied: Option<Hour>,
     pub branch: Option<replay_data::BranchId>,
+    pub seek: u64,
+    pub playing: bool,
+    pub may_lag_target: bool,
     pub perspective: &'a viewer_foundation::perspective::Choice,
     vision: &'a mut shown_vision::ShownVision,
 }
@@ -806,6 +811,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     switched: Option<Instant>,
     stepped: bool,
     allow_lag: bool,
+    at_playing_end: bool,
     rebuilt_rows: Option<(Hour, u64)>,
     #[cfg(any(test, feature = "test-support"))]
     settles_held: Arc<AtomicBool>,
@@ -882,10 +888,11 @@ impl<P: PlaybackProducts> MapSide<P> {
             let asked = self.ask_overlay_step(true, true, Arc::default());
             self.post_makers();
             let ready = |side: &Self| side.applied.is_some_and(|hour| side.exact_for_request(hour));
-            if asked && ready(self) && self.join_overlay(Settling::Whole) && ready(self) {
+            let answered = asked && ready(self) && self.join_overlay(Settling::Whole) && ready(self);
+            if answered && self.overlay_answers_request() {
                 break;
             }
-            let local = self.applied.is_some_and(|hour| self.makers_can_step(hour));
+            let local = answered || self.applied.is_some_and(|hour| self.makers_can_step(hour));
             if Instant::now() >= until || (!local && !self.wait_whole_progress(until).map_err(|error| error.to_string())?) {
                 let loading = self.overlay.as_deref().map(Overlaying::loading).unwrap_or_default().join("; ");
                 return Err(format!(
@@ -1010,6 +1017,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             switched: None,
             stepped: false,
             allow_lag: false,
+            at_playing_end: false,
             rebuilt_rows: None,
             #[cfg(any(test, feature = "test-support"))]
             settles_held: Arc::default(),
@@ -1103,7 +1111,8 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn take_overlay(&mut self) -> Option<viewer_runtime::landed::Landed<P::OverlayMade>> {
         let made = self.overlay.as_deref_mut().and_then(Overlaying::take);
-        let made = made.filter(|_| self.vision_refused().is_none());
+        let made = made.filter(|made| self.vision_refused().is_none()
+            && (!self.orders_policy.may_lag() || P::overlay_matches(made, self.layer_parts(), self.branch, self.entry.playhead.epoch())));
         if let Some(made) = &made {
             self.handed_viewer = Some((self.view_shown.perspective.clone(), P::overlay_viewer(made)));
         }
@@ -1144,6 +1153,9 @@ impl<P: PlaybackProducts> MapSide<P> {
             views: &self.views,
             applied: self.applied,
             branch: self.branch,
+            seek: self.epoch,
+            playing: self.allow_lag && !self.at_playing_end && !whole,
+            may_lag_target: self.orders_policy.may_lag(),
             perspective: &self.view.perspective,
             vision: &mut self.vision,
         };
@@ -1354,6 +1366,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
         self.allow_lag = allow_lag;
+        self.at_playing_end = self.allow_lag && settling.waits();
         self.frame += 1;
         self.landed = viewer_runtime::landed::count();
         self.vision.take_made();
@@ -1726,10 +1739,18 @@ impl<P: PlaybackProducts> MapSide<P> {
     fn layer_settling(&self, at: usize, settling: Settling) -> (Settling, Option<u32>) {
         let layer = &self.layers[at];
         if layer.lags_while_playing() {
-            return (if self.allow_lag { Settling::step() } else { Settling::still() }, None);
+            return (if self.can_lag(layer.as_ref()) { Settling::step() } else { Settling::still() }, None);
         }
         let bound = layer.behind_bound();
         (settling.behind_bound(self.standing.behind(at), bound), Some(bound))
+    }
+
+    fn can_lag(&self, layer: &dyn Layer) -> bool {
+        self.allow_lag && (!self.at_playing_end || layer.lags_at_playing_end())
+    }
+
+    pub fn playing_frame(&self) -> bool {
+        self.allow_lag && !self.at_playing_end
     }
 
     fn update_shown(&mut self) {
@@ -1738,7 +1759,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.fresh.resize(self.layers.len(), false);
         self.mode_settled.resize(self.layers.len(), false);
         let ready = |at: usize| self.ready[at] || self.reads[at].is_err();
-        let mut whole = (0..self.layers.len()).all(|at| ready(at) || (self.allow_lag && self.layers[at].lags_while_playing()));
+        let mut whole = (0..self.layers.len()).all(|at| ready(at) || (self.layers[at].lags_while_playing() && self.can_lag(self.layers[at].as_ref())));
         let mut untimed_whole = whole;
         let mut mode_settled = true;
         let (mut oldest, mut untimed_oldest): (Option<Hour>, Option<Hour>) = (None, None);
@@ -1760,7 +1781,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     Published::Nothing => (None, false),
                 };
             }
-            if self.allow_lag && layer.lags_while_playing() {
+            if layer.lags_while_playing() && self.can_lag(layer.as_ref()) {
                 fresh &= self.fresh[at];
                 continue;
             }
@@ -1928,6 +1949,12 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if self.settle_makers()? && self.overlay_whole(head)? {
                     self.combat_whole = self.combat_whole();
                     if self.exact_for_request(head) {
+                        if !self.overlay_answers_request() {
+                            if Instant::now() < until {
+                                continue;
+                            }
+                            return Err(io::Error::new(io::ErrorKind::TimedOut, self.waiting_state(head)));
+                        }
                         self.update_shown();
                         return Ok(());
                     }
@@ -2036,6 +2063,12 @@ impl<P: PlaybackProducts> MapSide<P> {
             && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) && self.head_products_reached(head)
     }
 
+    pub fn overlay_answers_request(&self) -> bool {
+        !self.orders_policy.may_lag() || self.overlay.as_deref().is_none_or(|overlay| {
+            !overlay.asked() || self.vision_refused().is_some() || overlay.exact_products_match(self.layer_parts(), self.branch)
+        })
+    }
+
     fn makers_home(&self) -> bool {
         self.demand == self.views.demand()
             && self.mirrors.as_deref().is_some_and(|mirrors| {
@@ -2079,6 +2112,12 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn vision_refused(&self) -> Option<String> {
+        if self.orders_policy.may_lag()
+            && let Some(at) = self.names.iter().position(|&name| name == "vision")
+            && let Err(why) = &self.reads[at]
+        {
+            return Some(why.clone());
+        }
         let vision = self.vision_layer()?;
         vision.made().then(|| vision.refused()).flatten()
     }
@@ -2458,7 +2497,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
             epoch: self.epoch,
             lagging_layers_at,
-            furthest: drawn.filter(|&at| !self.allow_lag || !self.layers[at].lags_while_playing())
+            furthest: drawn.filter(|&at| !self.layers[at].lags_while_playing() || !self.can_lag(self.layers[at].as_ref()))
                 .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
         })

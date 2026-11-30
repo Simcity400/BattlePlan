@@ -442,6 +442,76 @@ fn a_paused_zoom_after_first_presentation_waits_for_buildings_when_the_window_is
     assert!(!reports_whole && owes_buildings, "the old picture cannot answer a zoom that reveals Buildings");
 }
 
+#[test]
+fn the_first_scripts_picture_can_acknowledge_a_seek_but_later_requests_need_their_own_raids() {
+    use crate::playhead_host::{Head, OrdersPolicy};
+    use viewer_layers_political::scripts::{Held, Scripts};
+
+    let units = record("first campaign Scripts picture", LAST as u32 + 1, |at, store| {
+        store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
+    });
+    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+    let triggers = Arc::new(assets.trigger_content.clone());
+    let policy = OrdersPolicy::MayLag;
+    let scripts = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy);
+    let mut view = View { sound: false, ..View::default() };
+    view.graphics.raid_icons = false;
+    let mut side = MapSide::with_orders_policy(open(units, hourly_steps()).unwrap(), vec![
+        Box::new(Gated { orders: false, open: Arc::new(AtomicBool::new(true)), next: None, published: None, viewed: false }),
+        Box::new(scripts),
+    ], view.clone(), policy).unwrap();
+    side.set_branch(BRANCH);
+    let mut viewer = viewer(side, 4);
+    viewer.graphics = view.graphics;
+    viewer.audio_focus = false;
+    viewer.playing = false;
+    viewer.embedded_seek_picture = Some(super::SeekPicture {
+        target: at(4), id: Some(9), resume: None, since: viewer.last_step, expired: false,
+    });
+    map(&mut viewer).anchor(4, false, 0.0, true);
+    let stepped = |side: &mut viewer_playback::side::SideThread| {
+        side.ask(view.clone(), Head::Stepped(4), None, None);
+        let mut window = side.stepped_window(4).unwrap();
+        window.take(Default::default());
+    };
+    stepped(map(&mut viewer));
+    whole_at(&mut viewer, 4);
+    assert!(!viewer.embedded_seek_drawn(false));
+
+    let mut playback = viewer_playback::playback::Playback::new(viewer_playback::playback::tests::fixture()).unwrap();
+    viewer.graphics.raid_icons = true;
+    assert!(!viewer.finish_first_picture(&mut playback, false, true));
+    viewer.graphics.raid_icons = false;
+    assert!(viewer.finish_first_picture(&mut playback, false, true));
+    drawn(&mut viewer);
+    viewer.drawn_at = Some(1.0);
+    assert!(viewer.embedded_seek_drawn(true));
+    viewer.begin_map_frame();
+    assert!(viewer.scripts_owed(), "the repeated hour still has the bounded startup snapshot");
+    assert!(!super::playback_cost::stepped_frame_ready(&viewer));
+    map(&mut viewer).with_side_mut(|side| assert!(side.first_picture_shown()));
+    stepped(map(&mut viewer));
+    viewer.begin_map_frame();
+    assert!(!viewer.scripts_owed());
+    assert!(super::playback_cost::stepped_frame_ready(&viewer));
+    viewer.scene_target.texture = Some(eframe::egui::TextureId::User(7));
+    viewer.remember_map_request();
+    assert_eq!(viewer.kept_map_texture(Some(0)), viewer.scene_target.texture);
+
+    viewer.graphics.raid_icons = true;
+    assert!(viewer.scripts_owed());
+    assert!(!viewer.presentation_ready(at(4), false));
+    assert!(!viewer.embedded_seek_drawn(true));
+    assert_eq!(viewer.kept_map_texture(Some(0)), None);
+}
+
+#[test]
+fn saved_frames_with_raid_icons_hidden_finish_without_waiting_for_the_pending_placeholder() {
+    let pending = viewer_raids::map::raids::RaidReport { pending: true, ..Default::default() };
+    assert!(super::saved_raid_waiting(&pending, false).is_none());
+    assert_eq!(super::saved_raid_waiting(&pending, true).as_deref(), Some("its raid icons were still being built"));
+}
+
 fn viewer(side: MapSide, hour: Hour) -> Viewer {
     let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None, None);
     viewer.playhead = Some(at(hour));

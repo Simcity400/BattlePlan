@@ -289,6 +289,7 @@ export interface TableFillPlayback {
   readonly orderColumn?: string;
   readonly tieBreakRows?: ReadonlySet<string>;
   readonly until?: number;
+  readonly withinReading?: true;
 }
 
 export function behindBarPlayback(behindColumns: readonly string[], fields: readonly unknown[], until?: number): TableFillPlayback {

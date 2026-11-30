@@ -11,6 +11,10 @@ import { deriveTimeChartTooltip, hitTestTimeChart } from '../../families/time-ch
 import { chartNavStops } from '../../families/time-chart/laneView.ts';
 import { formatChartAxisValue, layoutTimeChart } from '../../families/time-chart/layout.ts';
 import { motionLine, playbackLineFrame } from '../../families/time-chart/playback.fixture.ts';
+import { hasCompleteBarMaximum, resolveTableRows, type TableModel } from '../../families/table/model.ts';
+import { tableSettingsOf } from '../../families/table/settings.ts';
+import { valueNumber } from '../../families/value.ts';
+import { formatValueState } from '../../families/valueFormat.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
 import type { BoundTrack } from '../../dashboard/model';
 import { PlaybackController } from '../../dashboard/playback.ts';
@@ -130,6 +134,49 @@ describe('fuel detail projections', () => {
     assert.equal(playbackLineFrame(bucketStart, model(101, 'buckets', 'bucket'), bucketLayout, .5), null);
   });
 
+  it('moves own fuel gain within one award mode, excusing the parts that mode leaves out, and cuts where the mode changes', () => {
+    type Day = Readonly<Record<string, number | undefined>>;
+    const plain = (value: number): Day => ({ unidentified: value });
+    const converted = (base: number, oil?: number): Day => ({ gainBase: base, gainStates: 200_000, gainOil: oil, gainNegativeCost: 0 });
+    const model = (days: Readonly<Record<number, Day>>, hour: number) => {
+      const names = ['gainBase', 'gainStates', 'gainOil', 'gainNegativeCost', 'unidentified'];
+      const hours = Object.keys(days).map(Number).filter(at => at <= hour).sort((a, b) => a - b);
+      const series = new Map(names.map(name => {
+        const runs = hours.filter(at => days[at]![name] !== undefined).map(at => ({ firstHour: at, lastHour: at, value: days[at]![name]! }));
+        const missing = hours.filter(at => days[at]![name] === undefined).map(at => ({ firstHour: at, lastHour: at, reason: `${name} not recorded` }));
+        const bounded: BoundedSeries = {
+          tag: 'GER', decimals: 0, binHours: 1, from: 0, runs: createBoundedSlice(runs, runs.length), buckets: emptySlice(),
+          missing: createBoundedSlice(missing, missing.length), straddling: 'none', validInterval: [0, Infinity],
+        };
+        return [name, new Map([['GER', bounded]])];
+      }));
+      const panels = new Map(names.map(name => {
+        const value = days[hour]?.[name];
+        return [name, { states: [{ country: 'GER', missing: value === undefined ? `${name} not recorded` : null, run: value === undefined ? null : { valueRaw: String(value) } }] }];
+      }));
+      return buildFuelSeriesChartModel(createBoundedReadView({
+        hour, series, panels, identity: { resolve: (kind, key) => ({
+          kind, key, holder: { status: 'ready', value: key }, name: { status: 'ready', value: key },
+          countryHolderKey: 'country:holder:1:1', validInterval: [0, Infinity], nextChangeAt: Infinity,
+        }) },
+      }), { tag: 'GER', historyKey: 'GER', historySpans: null, mode: 'gain', digits: 1, extent: [90, 110], surface: '#111111' });
+    };
+    const days = { 99: plain(400_000), 100: plain(500_000), 101: plain(600_000), 102: converted(300_000, 100_000), 103: converted(350_000, 100_000) };
+    const at = (hour: number, override: Readonly<Record<number, Day>> = {}) => model({ ...days, ...override }, hour);
+    const moves = (from: number, to: number, override: Readonly<Record<number, Day>> = {}) => {
+      const first = at(from, override);
+      return playbackLineFrame(first, at(to, override), layoutTimeChart(first, 600, 220, 'sans-serif', measure), .5) !== null;
+    };
+    assert.equal(at(101).stack?.playbackHead?.breakBefore, false);
+    assert.ok(moves(100, 101), 'a day without conversion proves the unidentified gain and excuses the four named parts');
+    assert.equal(at(102).stack?.playbackHead?.breakBefore, true);
+    assert.equal(moves(101, 102), false, 'the award mode changes at 102');
+    assert.ok(moves(102, 103), 'a day with conversion proves the four named parts and excuses the unidentified gain');
+    assert.equal(at(103, { 103: converted(350_000) }).stack?.playbackHead, undefined, 'a named part missing on a conversion day holds');
+    assert.equal(at(101, { 101: { ...plain(600_000), gainBase: 1 } }).stack?.playbackHead, undefined, 'parts from both modes hold');
+    assert.equal(at(101, { 101: {} }).stack?.playbackHead, undefined, 'a day with no gain part recorded holds');
+  });
+
   it('holds a fuel recipient history at a recorded segment boundary and resumes inside the new segment', () => {
     const model = (hour: number) => buildFuelHistoryChartModel(hour, {
       label: 'Recipient', extent: [90, 110], viewX: [90, 110], surface: '#111111',
@@ -175,6 +222,23 @@ describe('fuel detail projections', () => {
     const airVal = consumption.rows[1]!.cells.amount?.value;
     assert.ok(airVal && airVal.kind === 'notRecorded');
     assert.equal(airVal.reason, 'Air wing table missing');
+    const behind = (model: TableModel) => hasCompleteBarMaximum(resolveTableRows(model, tableSettingsOf(undefined, model.columns, { density: 'compact', sort: { column: 'amount', direction: 'descending' } })), 'amount');
+    assert.equal(behind(consumption), false, 'a missing family leaves the bar scale unproven');
+
+    const consumers = (raws: [string | null, string | null, string | null], holder?: string) => buildFuelAccountingTableModel(120, fuelReply({
+      consumption: { ...reply.consumption!, nativeDailyRaw: raws, reasons: [null, null, null] },
+    }), { tag: 'GER', mode: 'consumption', digits: 1, branchId: '1' }, holder);
+    const amounts = (model: TableModel) => model.rows.map(row => row.cells.amount!);
+    const proven = consumers(['123456789', '0', '50000'], 'country:holder:1:1');
+    assert.deepEqual(amounts(proven).map(cell => formatValueState(cell.value, cell.format)).map(shown => 'text' in shown ? shown.text : shown.kind), ['1,234.5', '0', '0.5']);
+    assert.deepEqual(amounts(proven).map(cell => cell.bar), [undefined, undefined, undefined]);
+    assert.ok(behind(proven), 'bars behind the exact amounts take their scale from the recorded values');
+    assert.deepEqual(proven.fillPlayback?.behindColumns, ['amount']);
+    assert.deepEqual(proven.fillPlayback?.structure?.fields, ['country:holder:1:1', reply.consumerNames]);
+    assert.equal(consumers(['123456789', '0', '50000']).fillPlayback, undefined, 'an unresolved holder holds');
+    const signed = consumers(['-100000', '0', '50000'], 'country:holder:1:1');
+    assert.deepEqual(amounts(signed).map(cell => cell.bar && valueNumber(cell.bar.fraction)), [1, 0, .5]);
+    assert.equal(behind(signed), false, 'a negative native demand keeps its magnitude bars and holds');
 
     const missing = buildFuelAccountingTableModel(120, fuelReply({ read: null, missing: 'No fuel table' }), { tag: 'GER', mode: 'burn', digits: 1, branchId: '1' });
     assert.equal(missing.empty, 'No fuel table');
