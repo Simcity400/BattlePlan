@@ -167,6 +167,38 @@ fn a_missing_cell_is_hatch_alone_and_never_the_lowest_ramp_colour() {
     assert_eq!(cells[1].look, CellLook::Hatch);
 }
 
+#[test]
+fn removed_column_has_no_tween_endpoint() {
+    let kit = Kit::new();
+    let at = |column_a: bool, entry_a: bool| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        if column_a {
+            b.column("A", Head::named("A"));
+        }
+        b.column("B", Head::named("B"));
+        let r = b.row("r", Head::named("R")).absent(Entry::value(Value::Zero)).cell("B", Entry::value(known(10)));
+        if entry_a {
+            let _ = r.cell("A", Entry::value(known(80)));
+        }
+        b.build().unwrap()
+    };
+    let (now, next) = (at(true, true), at(false, false));
+    let d = draw::<HeatMatrix>(&kit, &now, Some(&next), &MatrixState::default(), body(640.0, 300.0));
+    let a = d.layout.visible[0].cells.iter().find(|c| &*c.column == "A").unwrap();
+    let CellLook::Ramp { t, .. } = a.look else { panic!("{:?}", a.look) };
+    assert_eq!(t.to, t.from, "a cell the next reading does not hold switches at the reading; it is not tweened toward the absent default");
+    let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (640.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(now.clone(), Some(at(true, false)));
+    p.rebuild(&kit.cx(), Fades::NONE);
+    let a = p.layout().unwrap().visible[0].cells.iter().find(|c| &*c.column == "A").unwrap().look.clone();
+    assert!(matches!(a, CellLook::Ramp { t, .. } if t.to < t.from), "a next reading that holds the cell at its absent default is tweened toward: {a:?}");
+    p.set_model(now, Some(next));
+    p.rebuild(&kit.cx(), Fades::NONE);
+    let a = p.layout().unwrap().visible[0].cells.iter().find(|c| &*c.column == "A").unwrap().look.clone();
+    assert!(matches!(a, CellLook::Ramp { t, .. } if t.to == t.from), "a kept row asks the same question: {a:?}");
+}
+
 fn big(n: usize) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     for i in 0..n {
