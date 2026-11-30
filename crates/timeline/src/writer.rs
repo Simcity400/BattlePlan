@@ -11,6 +11,7 @@ use crate::{
 };
 use std::{
     fs::{self, File, OpenOptions},
+    hash::{BuildHasher, RandomState},
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -102,6 +103,10 @@ pub struct Writer<C: Codec> {
     poisoned: bool,
 }
 
+fn creation_value() -> u64 {
+    RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now()))
+}
+
 fn temp_name(path: &Path) -> Result<std::path::PathBuf, Error> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let name = path.file_name().and_then(|name| name.to_str()).ok_or(Error::Mismatch("timeline path"))?;
@@ -115,6 +120,7 @@ impl<C: Codec> Writer<C> {
         if key.canonical().len() > MAX_KEY_BYTES {
             return Err(Error::Mismatch("cache key is too long"));
         }
+        let path = &std::path::absolute(path)?;
         for _ in 0..4 {
             let temp = temp_name(path)?;
             let file = OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
@@ -134,7 +140,10 @@ impl<C: Codec> Writer<C> {
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Error::Exists),
                     Err(error) => return Err(error.into()),
                 }
-                fs::remove_file(&temp)?;
+                match fs::remove_file(&temp) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                    _ => {}
+                }
                 sys::sync_directory(path)?;
                 Ok(writer)
             });
@@ -147,7 +156,7 @@ impl<C: Codec> Writer<C> {
     }
 
     fn create_in(path: &Path, file: File, key: &CacheKey, span: Span, mut codec: C, initial: &C::State) -> Result<Self, Error> {
-        let mut header = Header::new(span, key.canonical());
+        let mut header = Header::new(span, key.canonical(), creation_value());
         let mut state = Vec::new();
         codec.encode_full(initial, &mut state);
         let len = u32::try_from(state.len()).map_err(|_| Error::Codec(crate::CodecError("state exceeds 4 GiB")))?;
@@ -177,7 +186,7 @@ impl<C: Codec> Writer<C> {
         writer.dirty = true;
         writer.commit()?;
         let older = Commit { seq: writer.commit.seq - 1, ..writer.commit };
-        sys::write_all_at(&writer.file, &older.encode(), older.slot() as u64)?;
+        sys::write_all_at(&writer.file, &older.encode(writer.header.creation), older.slot() as u64)?;
         writer.file.sync_data()?;
         Ok(writer)
     }
@@ -210,6 +219,7 @@ impl<C: Codec> Writer<C> {
     }
 
     pub(crate) fn resume_held(path: &Path, key: &CacheKey, mut codec: C) -> Result<Self, (Error, Option<File>)> {
+        let path = &std::path::absolute(path).map_err(|error| (error.into(), None))?;
         let mut claimed = None;
         for _ in 0..4 {
             let file = OpenOptions::new().read(true).write(true).open(path).map_err(|error| (error.into(), None))?;
@@ -239,7 +249,7 @@ impl<C: Codec> Writer<C> {
     pub fn remove_file(self) -> Result<(), Error> {
         match remove_locked(&self.path, self.file, None)? {
             Removal::Kept(busy) => Err(busy),
-            Removal::Removed | Removal::Gone => Ok(()),
+            _ => Ok(()),
         }
     }
 
@@ -585,7 +595,7 @@ impl<C: Codec> Writer<C> {
     }
 
     fn slot(&mut self, pass: Pass, day: u32, slot: DirSlot) {
-        self.directory.push((self.header.dir_offset(pass, day), slot.encode(pass, day)));
+        self.directory.push((self.header.dir_offset(pass, day), slot.encode(pass, day, self.header.creation)));
     }
 
     fn flush(&mut self) -> Result<(), Error> {
@@ -628,7 +638,7 @@ impl<C: Codec> Writer<C> {
             data_end: self.end,
             open: self.fine.open,
         };
-        sys::write_all_at(&self.file, &commit.encode(), commit.slot() as u64)?;
+        sys::write_all_at(&self.file, &commit.encode(self.header.creation), commit.slot() as u64)?;
         self.commit = commit;
         self.dirty = false;
         self.stats.commits += 1;
@@ -645,7 +655,7 @@ fn read_claimed<C: Codec>(file: &File, key: &CacheKey, codec: &mut C) -> Result<
     }
     let mut slots = [0u8; 2 * SLOT_LEN];
     sys::read_exact_at(file, &mut slots, SLOT_OFFSETS[0] as u64)?;
-    let newest = match [0, SLOT_LEN].map(|at| Commit::decode(slots[at..at + SLOT_LEN].try_into().expect("a slot is SLOT_LEN bytes"))) {
+    let newest = match [0, SLOT_LEN].map(|at| Commit::decode(slots[at..at + SLOT_LEN].try_into().expect("a slot is SLOT_LEN bytes"), header.creation)) {
         [Some(even), Some(odd)] if even.seq % 2 == 0 && even.seq.abs_diff(odd.seq) == 1 => {
             if even.seq > odd.seq { even } else { odd }
         }
@@ -763,7 +773,7 @@ mod tests {
     fn record_at(file: &File, header: &Header, pass: Pass, day: u32) -> (u64, Vec<u8>) {
         let mut slot = [0u8; DIR_SLOT];
         sys::read_exact_at(file, &mut slot, header.dir_offset(pass, day)).expect("slot");
-        let (offset, len) = DirSlot::decode(&slot, pass, day).expect("slot").record.expect("a record");
+        let (offset, len) = DirSlot::decode(&slot, pass, day, header.creation).expect("slot").record.expect("a record");
         let mut bytes = vec![0; len as usize];
         sys::read_exact_at(file, &mut bytes, offset).expect("record");
         (offset, bytes)
@@ -810,7 +820,7 @@ mod tests {
         let header = read_header(&file).expect("header");
         let (offset, bytes) = record_at(&file, &header, Pass::Fine, 0);
         drop(file);
-        let (record, _) = decode_record(&bytes).expect("record");
+        let record = decode_record(&bytes).expect("record");
         let mut entries: Vec<Entry> = (0..record.count).map(|index| Entry::decode(&bytes[RECORD_HEADER + index * ENTRY..])).collect();
         entries[0].payload.offset = u64::MAX - 4;
         let mut rewritten = Vec::new();
@@ -830,18 +840,18 @@ mod tests {
         let (offset, _) = record_at(&file, &header, Pass::Coarse, 0);
         drop(file);
         let absurd = DirSlot { record: Some((offset, 64 << 20)), last_change: 0 };
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0));
+        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0, header.creation));
         let mut writer = Writer::resume(&path, &key(), Raw).expect("resume does not read day 0's record");
         let result = writer.append_hour(1, Some(&b"first day state".to_vec()));
         assert!(matches!(result, Err(Error::Corrupt("record longer than the format allows"))), "{result:?}");
         drop(writer);
         let overflowing = DirSlot { record: Some((u64::MAX - 8, 64)), last_change: 0 };
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &overflowing.encode(Pass::Coarse, 0));
+        write_at(&path, header.dir_offset(Pass::Coarse, 0), &overflowing.encode(Pass::Coarse, 0, header.creation));
         let mut writer = Writer::resume(&path, &key(), Raw).expect("resume");
         assert!(matches!(writer.append_hour(1, Some(&b"first day state".to_vec())), Err(Error::Corrupt(_))));
         drop(writer);
         let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
-        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0));
+        write_at(&path, header.dir_offset(Pass::Coarse, 0), &absurd.encode(Pass::Coarse, 0, header.creation));
         let result = cursor.seek(23);
         assert!(matches!(result, Err(Error::Corrupt("record longer than the format allows"))), "{result:?}");
     }
@@ -871,7 +881,7 @@ mod tests {
         let header = read_header(&file).expect("header");
         let (offset, bytes) = record_at(&file, &header, Pass::Coarse, 0);
         drop(file);
-        let (record, _) = decode_record(&bytes).expect("record");
+        let record = decode_record(&bytes).expect("record");
         let mut entries: Vec<Entry> = (0..record.count).map(|index| Entry::decode(&bytes[RECORD_HEADER + index * ENTRY..])).collect();
         for entry in &mut entries {
             entry.payload = Ref { offset: 0, len: magic.len() as u32, crc: crc(&[&magic]) };

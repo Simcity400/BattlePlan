@@ -96,9 +96,9 @@ fn hour_of(demo: &Demo, value: f64) -> f64 {
 
 fn headless(opts: &Opts, out: &PathBuf) -> Result<(), String> {
     let gpu = Gpu::new()?;
-    let text = TextSystem::new();
+    let text = std::sync::Arc::new(TextSystem::new());
     let mut demo = Demo::open(&opts.recording, &opts.cache, opts.size, opts.scale, opts.mode, opts.country.clone()).map_err(|e| e.to_string())?;
-    let (mut off, ids) = demo.offscreen(&gpu);
+    let (mut off, ids) = demo.offscreen(&gpu, text.clone());
     let hours = if opts.hours.is_empty() { vec![opts.at.or(opts.at_share).unwrap_or(0.5)] } else { opts.hours.clone() };
     for (i, h) in hours.iter().enumerate() {
         let hour = hour_of(&demo, *h).floor() as i32;
@@ -178,7 +178,7 @@ struct State {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
-    text: TextSystem,
+    text: std::sync::Arc<TextSystem>,
     demo: Demo,
     ids: Vec<WidgetId>,
     size: (u32, u32),
@@ -284,12 +284,13 @@ impl App {
             },
         );
         let demo = Demo::open(&self.opts.recording, &self.opts.cache, self.opts.size, self.opts.scale, self.opts.mode, self.opts.country.clone()).map_err(|e| e.to_string())?;
-        let mut renderer = Renderer::new(&device, format, RendererOptions::default());
+        let text = std::sync::Arc::new(TextSystem::new());
+        let mut renderer = Renderer::new(&device, format, RendererOptions::default(), text.clone());
         let look = demo.look();
         renderer.set_backdrop(look.backdrop);
         renderer.set_tier(look.tier);
         renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
-        let ids = demo.slots.iter().map(|s| renderer.add_widget(*s)).collect();
+        let ids = demo.slots.iter().map(|s| renderer.add_widget(*s).expect("a widget handle")).collect();
         let start = hour_of(&demo, self.opts.at.or(self.opts.at_share).unwrap_or(0.0));
         Ok(State {
             window,
@@ -297,7 +298,7 @@ impl App {
             device,
             queue,
             renderer,
-            text: TextSystem::new(),
+            text,
             demo,
             ids,
             size: (w, h),
@@ -323,7 +324,7 @@ fn frame(st: &mut State, opts: &Opts) -> bool {
         st.demo.refresh_progress();
     }
     let (renderer, ids, text) = (&mut st.renderer, &st.ids, &st.text);
-    let (spent, asked, stats) = st.demo.timed_step(&clock, dt as f32, text, |i, p| renderer.apply(ids[i], &p, text));
+    let (spent, asked, stats) = st.demo.timed_step(&clock, dt as f32, text, |i, p| renderer.apply(ids[i], &p).expect("a widget patch applies"));
     st.meter.engine_cpu_ns += spent;
     st.meter.frames += 1;
     st.meter.requests += asked as u64;

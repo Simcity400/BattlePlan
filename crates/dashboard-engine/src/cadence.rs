@@ -27,7 +27,8 @@ pub fn stride(speed: f64, frame_rate: f64) -> i32 {
 }
 
 pub fn on_grid(hour: i32, stride: i32) -> i32 {
-    hour - (hour - (stride - 1)).rem_euclid(stride)
+    let (hour, stride) = (i64::from(hour), i64::from(stride.max(1)));
+    i32::try_from(hour - (hour - (stride - 1)).rem_euclid(stride)).unwrap_or(i32::MIN)
 }
 
 pub fn cadence(clock: &Clock) -> Cadence {

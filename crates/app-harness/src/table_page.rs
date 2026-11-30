@@ -275,7 +275,7 @@ impl TableLive {
         Self { kind, panel: Panel::new(frame(kind, true), subject(), size), reading: i32::MIN, held: None }
     }
 
-    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> Patch {
+    pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {
         let k = hour.floor() as i32;
         if k != self.reading {
             self.reading = k;
@@ -295,9 +295,9 @@ impl TableLive {
             self.panel.set_model(now, next);
             self.panel.set_frame(frame(self.kind, playing));
         }
-        self.panel.rebuild(cx, fades);
+        let rebuilt = self.panel.rebuild(cx, fades);
         self.panel.pose(cx, clock);
-        self.panel.patch()
+        (self.panel.patch(), rebuilt)
     }
 }
 
@@ -307,5 +307,5 @@ pub fn single(kind: TableKind, hour: i32, size: (f32, f32), mode: Mode, scale: f
     let styles = scene_style::FamilyStyles::at(s);
     let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
     let mut live = TableLive::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false)
+    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }
