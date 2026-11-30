@@ -1,15 +1,26 @@
 use std::sync::Arc;
 
 use dataset::State;
-use scene_marks::{Fades, Patch, Rect};
+use scene_marks::{Fades, Patch, Point, Rect};
 use views::{Options, Program, View, ViewError};
 use widget_bars::{Bars, BarsModel, Bind};
-use widget_core::body::{Choice, Subject};
-use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
+use widget_core::body::{Action, Choice, Retry, Subject};
+use widget_core::{Body, Button, Ctx, FrameContent, Intent, Mods, Nav, Panel, TimeChip};
 
 use crate::cadence::Clock;
 use crate::core::{Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId};
 use crate::store::Read;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Move(Point),
+    Leave,
+    Press(Point, Button),
+    Release(Point, Button),
+    Wheel { at: Point, delta: Point },
+    Key { nav: Nav, mods: Mods, time_ms: u64 },
+    Focus(bool),
+}
 
 pub struct Placement {
     pub view: &'static View,
@@ -338,6 +349,24 @@ impl Page {
 
     pub fn retry(&mut self, widget: usize) -> bool {
         self.engine.retry(self.widgets[widget].source)
+    }
+
+    pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Vec<Intent> {
+        let w = &mut self.widgets[widget];
+        let origin = |at: Point| Point::new(at.x - w.placement.rect.x0, at.y - w.placement.rect.y0);
+        let intents = match input {
+            Input::Move(at) => w.panel.pointer_move(cx, origin(at)),
+            Input::Leave => w.panel.pointer_leave(cx),
+            Input::Press(at, button) => w.panel.press(cx, origin(at), button),
+            Input::Release(at, button) => w.panel.release(cx, origin(at), button),
+            Input::Wheel { at, delta } => w.panel.wheel(cx, origin(at), delta),
+            Input::Key { nav, mods, time_ms } => w.panel.key(cx, nav, mods, time_ms),
+            Input::Focus(on) => w.panel.focus(cx, on),
+        };
+        if intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
+            self.retry(widget);
+        }
+        intents
     }
 
     pub fn sources(&self) -> impl Iterator<Item = (SourceId, &dataset::Instance)> + '_ {

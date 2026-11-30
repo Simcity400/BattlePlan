@@ -5,7 +5,7 @@ pub mod store;
 
 pub use cadence::{Cadence, Clock, STRIDES, cadence, on_grid, stride};
 pub use core::{Decision, Delivered, Delivery, Engine, Found, Frame, Progress, Reading, Request, SourceId};
-pub use page::{BuiltProgram, FrameStats, Page, Placement, model};
+pub use page::{BuiltProgram, FrameStats, Input, Page, Placement, model};
 pub use store::{Read, Store};
 
 #[cfg(test)]

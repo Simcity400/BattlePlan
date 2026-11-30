@@ -370,3 +370,48 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     page.arrange(vec![hosted(small)]).unwrap();
     assert_eq!(page.requests(&later), [Request { source: 1, hour: 800, generation: 0 }], "a source shown again reads again");
 }
+
+fn find(panel: &widget_core::Panel<widget_bars::Bars>, wanted: impl Fn(&widget_core::Target<widget_bars::BarTarget>) -> bool) -> scene_marks::Point {
+    let (w, h) = panel.size();
+    (0..(w as i32 / 4)).flat_map(|x| (0..(h as i32 / 4)).map(move |y| scene_marks::Point::new(x as f32 * 4.0, y as f32 * 4.0))).find(|p| panel.over(*p).is_some_and(|t| wanted(&t))).expect("a point over the target")
+}
+
+#[test]
+fn pointer_and_keys_reach_the_widget_the_host_names_and_its_state_outlives_a_new_reading() {
+    use crate::page::Input;
+    use widget_core::{Button, Mods, Nav, Target};
+    let kit = Kit::new();
+    let rect = Rect::new(100.0, 50.0, 580.0, 350.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &paused);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    let local = find(page.panel(0), |t| matches!(t, Target::Body(widget_bars::BarTarget::Row(_))));
+    let Some(Target::Body(row)) = page.panel(0).over(local) else { unreachable!() };
+    let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
+    page.input(0, &kit.cx(), Input::Move(at));
+    assert_eq!(page.panel(0).state().list.hover.as_ref(), Some(&row), "a pointer in page coordinates hovers the row under it");
+    page.input(0, &kit.cx(), Input::Key { nav: Nav::Down, mods: Mods::default(), time_ms: 0 });
+    let focused = page.panel(0).state().list.focus.clone();
+    assert!(focused.is_some(), "a key moves the focus");
+
+    let next = clock(701.0, 0.0, false, 0);
+    exact_everywhere(&mut page, &next);
+    page.update(&kit.cx(), &next, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).model().map(|m| m.hour), Some(701));
+    assert_eq!((page.panel(0).state().list.hover.as_ref(), page.panel(0).state().list.focus.clone()), (Some(&row), focused), "hover and focus outlive the reading");
+    page.input(0, &kit.cx(), Input::Leave);
+    assert_eq!(page.panel(0).state().list.hover, None);
+
+    let failing = clock(900.0, 0.0, false, 0);
+    for request in page.requests(&failing) {
+        page.deliver(Delivery { request, found: Found::Failed("read failed".into()) });
+    }
+    page.update(&kit.cx(), &failing, 0.0, Fades::NONE, |_, _| {});
+    let local = find(page.panel(0), |t| matches!(t, Target::Action(widget_core::body::Action::Retry(_))));
+    let at = scene_marks::Point::new(local.x + rect.x0, local.y + rect.y0);
+    assert!(page.input(0, &kit.cx(), Input::Press(at, Button::Primary)).is_empty());
+    let intents = page.input(0, &kit.cx(), Input::Release(at, Button::Primary));
+    assert_eq!(intents, [widget_core::Intent::State(widget_core::body::Action::Retry(widget_core::body::Retry::Local))]);
+    assert_eq!(page.requests(&failing), [Request { source: 0, hour: 900, generation: 0 }], "the retry the failure offers is done by the page");
+}
