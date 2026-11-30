@@ -455,6 +455,7 @@ impl Engine {
             let ahead = if clock.playing { lookahead(grid, cadence.stride, clock.position, per_frame, source.late, last, cadence.next) } else { Vec::new() };
             let held = |hour: i32| hour >= kept && (!changed || hour <= cadence.hour);
             source.answers.retain(|a| held(a.hour));
+            source.verdict.take_if(|f| !held(f.hour));
             source.asked.retain(|a| held(a.hour));
             source.ahead.retain(|r| held(r.hour));
             if source.quiet {
