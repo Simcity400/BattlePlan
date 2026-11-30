@@ -58,6 +58,7 @@ pub struct Page {
     engine: Engine,
     widgets: Vec<Box<dyn Hosted>>,
     due: Vec<(SourceId, Reading)>,
+    hidden: Vec<u64>,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -75,7 +76,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new() };
+        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new() };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -107,11 +108,40 @@ impl Page {
                 self.engine.release(source);
             }
         }
+        let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
+        self.hidden.retain(|key| keys.contains(key));
+        self.hush();
         Ok(())
     }
 
     pub fn place(&mut self, widget: usize, rect: Rect) {
         self.widgets[widget].place(rect);
+    }
+
+    pub fn show(&mut self, widget: usize, shown: bool) {
+        let key = self.widgets[widget].placement().key;
+        let was = !self.hidden.contains(&key);
+        if shown == was {
+            return;
+        }
+        if shown {
+            self.hidden.retain(|k| *k != key);
+            if let Some(reading) = self.engine.held(self.widgets[widget].source()) {
+                self.widgets[widget].offer(reading);
+            }
+        } else {
+            self.hidden.push(key);
+        }
+        self.hush();
+    }
+
+    fn hush(&mut self) {
+        for source in 0..self.engine.sources() {
+            let heard = self.widgets.iter().any(|w| w.source() == source && !self.hidden.contains(&w.placement().key));
+            if self.engine.is_live(source) {
+                self.engine.quiet(source, !heard);
+            }
+        }
     }
 
     pub fn engine(&self) -> &Engine {
@@ -224,7 +254,7 @@ impl Page {
         };
         let mut due = std::mem::take(&mut self.due);
         due.sort_by(|(_, a), (_, b)| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
-        for (i, widget) in self.widgets.iter_mut().enumerate() {
+        for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
             let decision = self.engine.decide(source, clock.playing);
             let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: false, reset: false };

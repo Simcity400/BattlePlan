@@ -87,7 +87,7 @@ fn grade(quality: Quality) -> u8 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Drawn {
     generation: u64,
     shows: i32,
@@ -195,6 +195,8 @@ enum Op {
     DeliverAll,
     Retry,
     Place { pick: usize },
+    Hide { pick: usize },
+    Show { pick: usize },
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -209,6 +211,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::DeliverAll),
         1 => Just(Op::Retry),
         1 => any::<usize>().prop_map(|pick| Op::Place { pick }),
+        1 => any::<usize>().prop_map(|pick| Op::Hide { pick }),
+        1 => any::<usize>().prop_map(|pick| Op::Show { pick }),
     ]
 }
 
@@ -307,6 +311,9 @@ struct Run {
     reported: std::collections::HashSet<(usize, u64)>,
     owed: Vec<usize>,
     motion: Option<(f64, bool)>,
+    hidden: [bool; WIDGETS],
+    blind: [Vec<Drawn>; WIDGETS],
+    due: std::collections::HashSet<(usize, Drawn)>,
 }
 
 impl Run {
@@ -337,6 +344,9 @@ impl Run {
             reported: std::collections::HashSet::new(),
             owed: Vec::new(),
             motion: None,
+            hidden: [false; WIDGETS],
+            blind: std::array::from_fn(|_| Vec::new()),
+            due: std::collections::HashSet::new(),
         }
     }
 
@@ -380,6 +390,7 @@ impl Run {
             t.kept &= *hour >= kept;
         }
         invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
+        self.come_due();
         Ok(requests)
     }
 
@@ -425,6 +436,34 @@ impl Run {
         self.check()
     }
 
+    fn show(&mut self, widget: usize, shown: bool) -> Result<(), String> {
+        if self.hidden[widget] == !shown {
+            return Ok(());
+        }
+        self.page.show(widget, shown);
+        self.hidden[widget] = !shown;
+        if shown {
+            let (source, g, clock) = (SOURCE[widget], self.clock.generation, expected(&self.clock).hour);
+            let best = self.delivered(source).filter(|d| d.generation == g && d.shows <= clock).max_by_key(|d| d.rank()).copied();
+            if let Some(best) = best.filter(|b| drawable(widget, b.shows)) {
+                self.blind[widget].retain(|d| *d != best);
+            }
+        }
+        self.check()
+    }
+
+    fn come_due(&mut self) {
+        let clock = expected(&self.clock).hour;
+        let g = self.clock.generation;
+        let now: Vec<(usize, Drawn)> = self.delivered.iter().filter(|(s, d)| d.generation == g && d.shows <= clock && !self.due.contains(&(*s, *d))).copied().collect();
+        for (source, d) in now {
+            self.due.insert((source, d));
+            for widget in (0..WIDGETS).filter(|&w| SOURCE[w] == source && self.hidden[w]) {
+                self.blind[widget].push(d);
+            }
+        }
+    }
+
     fn hand_request(&mut self, request: Request) {
         if let Some(at) = self.pending.iter().position(|(r, _)| *r == request) {
             self.hand(at, How::Now);
@@ -454,10 +493,11 @@ impl Run {
             self.told.insert(key, Told { found: found.clone(), issued, retried: false, kept: true });
         }
         self.page.deliver(Delivery { request, found });
+        self.come_due();
     }
 
     fn retry(&mut self) -> Result<(), String> {
-        let Some(widget) = (0..WIDGETS).rev().find(|&w| matches!(self.page.hosted(w).body(), Body::Failed { .. })) else { return Ok(()) };
+        let Some(widget) = (0..WIDGETS).rev().find(|&w| !self.hidden[w] && matches!(self.page.hosted(w).body(), Body::Failed { .. })) else { return Ok(()) };
         if !self.page.retry(widget) {
             return Err("the retry the failure advertises does nothing".into());
         }
@@ -487,7 +527,8 @@ impl Run {
                 return Err(format!("source {source}: a failure in generation {} names {:?}", at.generation, decision.generation));
             }
         }
-        for widget in 0..WIDGETS {
+        let hidden = self.hidden;
+        for widget in (0..WIDGETS).filter(|&w| !hidden[w]) {
             let shown = self.shown(widget);
             let tag = |e: String| format!("widget {widget}: {e}");
             invariant_1_shown_says_what_it_is(self, widget, &shown, &at).map_err(tag)?;
@@ -630,7 +671,7 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
         return Err(format!("the picture got worse: generation and rank {best:?} then {:?} drawing {:?}", s.body, s.drawn));
     }
     let presented = drawn.filter(|(generation, _)| *generation == g).map(|(_, rank)| rank);
-    let due = run.delivered(source).filter(|d| d.generation == g && d.shows <= clock && drawable(widget, d.shows)).map(|d| d.rank()).max();
+    let due = run.delivered(source).filter(|d| !run.blind[widget].contains(d)).filter(|d| d.generation == g && d.shows <= clock && drawable(widget, d.shows)).map(|d| d.rank()).max();
     if let Some(due) = due
         && presented.is_none_or(|p| p < due)
     {
@@ -681,6 +722,9 @@ fn invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(run: &mu
 }
 
 fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), String> {
+    for widget in 0..WIDGETS {
+        run.show(widget, true)?;
+    }
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
     run.report();
     run.clock = Clock { playing: false, speed: 0.0, ..run.clock };
@@ -725,6 +769,9 @@ enum Pacing {
 }
 
 fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), String> {
+    for widget in 0..WIDGETS {
+        run.show(widget, true)?;
+    }
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
     run.report();
     let speed = SPEEDS[case.pace];
@@ -873,6 +920,8 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.page.place(widget, rect);
                 run.check()?;
             }
+            Op::Hide { pick } => run.show(pick % WIDGETS, false)?,
+            Op::Show { pick } => run.show(pick % WIDGETS, true)?,
         }
     }
     invariant_6_ahead_of_the_clock(&mut run, case)?;
