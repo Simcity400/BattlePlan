@@ -9858,6 +9858,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "playback-clock"
+version = "0.1.0"
+
+[[package]]
 name = "playhead"
 version = "0.1.0"
 dependencies = [
@@ -15388,6 +15392,7 @@ dependencies = [
  "map-snow",
  "once_cell",
  "platform",
+ "playback-clock",
  "playhead",
  "png 0.18.1",
  "pollster 1.0.1",

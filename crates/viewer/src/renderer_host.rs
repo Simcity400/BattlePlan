@@ -216,6 +216,7 @@ impl WindowSurface {
 pub(crate) enum Acquire {
     Frame(Acquired),
     Skipped,
+    Occluded,
     Lost,
 }
 
@@ -263,6 +264,7 @@ impl WindowSurface {
                 Ok(Acquire::Skipped)
             }
             wgpu::CurrentSurfaceTexture::Lost => Ok(Acquire::Lost),
+            wgpu::CurrentSurfaceTexture::Occluded => Ok(Acquire::Occluded),
             _ => Ok(Acquire::Skipped),
         }
     }

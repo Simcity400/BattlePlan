@@ -136,6 +136,24 @@ struct Presented {
     texture: Option<egui::TextureId>,
     generation: u64,
     request: Option<DrawnMapRequest>,
+    stamp: Option<Stamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) branch: replay_data::BranchId,
+    pub(crate) hour: i32,
+    pub(crate) generation: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Hosted {
+    asked: Option<playback_clock::Sample>,
+    followed: Option<playback_clock::Sample>,
+    refused: Option<String>,
+    opening: Option<u64>,
+    reader: Option<u64>,
+    epochs: Option<(u64, u64, Option<u64>)>,
 }
 
 #[derive(Debug)]
@@ -158,6 +176,7 @@ impl Presented {
     fn take(&mut self) -> Option<egui::TextureId> {
         self.generation = 0;
         self.request = None;
+        self.stamp = None;
         self.texture.take()
     }
 }
@@ -674,8 +693,9 @@ pub struct Viewer {
     pub(crate) interface_points: f32,
     harness_service: Option<Arc<dashboard::Service>>,
     changes: Vec<picker::ViewEvent>,
-    host_clock: Option<HostClock>,
-    seek_epoch: Option<(u64, i32)>,
+    hosted: Option<Hosted>,
+    extents: BTreeMap<replay_data::BranchId, Option<playback_clock::Extent>>,
+    placed: Option<Stamp>,
     revision: Option<String>,
     combat: combat::Window,
     config: Config,
@@ -1234,8 +1254,9 @@ impl Viewer {
             interface_points: 1.0,
             harness_service: None,
             changes: Vec::new(),
-            host_clock: None,
-            seek_epoch: None,
+            hosted: None,
+            extents: BTreeMap::new(),
+            placed: None,
             revision: None,
             combat: combat::Window::default(),
             awaiting_folders: config.resolve_options().is_err(),
@@ -1675,7 +1696,9 @@ impl Viewer {
             self.drop_later(side);
         }
         self.frame_head.forget();
-        self.seek_epoch = None;
+        if let Some(hosted) = &mut self.hosted {
+            hosted.reader = None;
+        }
         self.playhead_opening = None;
         self.playhead_refused = None;
         self.playhead_opened = false;
@@ -1693,6 +1716,7 @@ impl Viewer {
             side.entry().follow_rate();
         }
         if self.playing
+            && self.hosted.is_none()
             && let Some(head) = &mut self.playhead
         {
             self.playing = tick_clock(head, self.speed, seconds, last);
@@ -1749,106 +1773,96 @@ impl Viewer {
             self.presented.seek = side.on_screen().map(|on| on.resets);
         }
         side.anchor(hour, playing, speed, sought);
-        if sought {
-            self.seek_epoch = Some((side.entry().playhead().epoch(), hour));
-        }
     }
 
-    pub(crate) fn follow_clock(&mut self, clock: &crate::embed::Clock, now: Instant) {
-        let range = self.document.as_ref().map(|document| document.playback.range(clock.branch));
-        self.apply_clock(clock, range, now);
-    }
-
-    fn apply_clock(&mut self, clock: &crate::embed::Clock, range: Option<Option<(i32, i32)>>, now: Instant) {
-        if range.is_none() {
-            return;
+    pub(crate) fn follow_sample(&mut self, sample: playback_clock::Sample) {
+        self.hosted.get_or_insert_with(Hosted::default).asked = Some(sample);
+        let Some(extent) = self.extent_of(sample.branch) else { return };
+        let refused = match extent {
+            None => Some(format!("Branch {} is not in this recording", sample.branch)),
+            Some(extent) => playback_clock::outside(sample.branch, extent, sample.position).map(|refused| refused.0).or_else(|| {
+                (!sample.hours_per_second.is_finite() || (sample.playing && sample.hours_per_second <= 0.0))
+                    .then(|| format!("Speed {} hours a second cannot be followed", sample.hours_per_second))
+            }),
+        };
+        let hosted = self.hosted.get_or_insert_with(Hosted::default);
+        if refused.is_none() {
+            hosted.followed = Some(sample);
         }
-        let current = self.host_clock.as_ref().map(|held| held.head(now)).or(self.playhead);
-        match judge_clock(self.host_clock.as_ref(), clock, range) {
-            ClockDecision::Wait => {}
-            ClockDecision::Refused(why) => match &mut self.host_clock {
-                Some(held) if held.refused.is_some() => held.refused = Some(why),
-                _ => {
-                    let Some(stopped) = current else { return };
-                    let held = self.host_clock.take();
-                    self.host_clock = Some(HostClock {
-                        accepted: held.as_ref().and_then(|held| held.accepted),
-                        from: stopped,
-                        at: now,
-                        playing: false,
-                        speed: held.as_ref().map_or(self.speed, |held| held.speed),
-                        last: held.as_ref().map_or(stopped.hour, |held| held.last),
-                        refused: Some(why),
-                        told: false,
-                        seek: held.is_some_and(|held| held.seek),
-                    });
-                }
-            },
-            ClockDecision::Accept { sought, last } => {
-                let anchored = Playhead { branch: clock.branch, hour: clock.hour, fraction: clock.fraction };
-                let projected = placed_anchor(anchored, clock.playing, clock.hours_per_second, now.saturating_duration_since(clock.at), last);
-                let from = forward_only(current.filter(|_| !sought), projected, true);
-                self.animation_seek |= sought;
-                let seek = sought || self.host_clock.as_ref().is_some_and(|held| held.seek);
-                self.host_clock = Some(HostClock {
-                    accepted: Some(*clock),
-                    from,
-                    at: now,
-                    playing: clock.playing && from.hour < last,
-                    speed: clock.hours_per_second,
-                    last,
-                    refused: None,
-                    told: false,
-                    seek,
-                });
+        hosted.refused = refused;
+        match self.head_sample() {
+            Some(head) => {
+                let hour = head.hour();
+                self.playhead = Some(Playhead { branch: head.branch, hour, fraction: head.position - f64::from(hour) });
+                self.playing = head.playing;
+                self.speed = head.hours_per_second;
             }
+            None => self.playing = false,
         }
-        let Some(held) = &self.host_clock else { return };
-        let head = held.head(now);
-        self.playhead = Some(head);
-        self.playing = held.playing && head.hour < held.last;
-        self.speed = held.speed;
-        self.last_step = now;
         self.follow_branch();
-        self.tell_reader(now);
+        self.give_reader();
     }
 
-    fn tell_reader(&mut self, now: Instant) {
-        let (Some(held), Some(side)) = (self.host_clock.as_mut(), self.playhead_map.as_ref()) else { return };
-        if held.told {
-            return;
+    fn installed(&mut self) {
+        if let Some(sample) = self.hosted.as_ref().and_then(|hosted| hosted.asked) {
+            self.follow_sample(sample);
         }
-        let head = held.head(now);
-        let playing = held.playing && head.hour < held.last;
-        let epoch = side.entry().follow(f64::from(head.hour) + head.fraction, playing, held.speed, now, held.seek);
-        held.told = true;
-        if std::mem::take(&mut held.seek) {
-            self.seek_epoch = Some((epoch, head.hour));
+    }
+
+    fn extent_of(&mut self, branch: replay_data::BranchId) -> Option<Option<playback_clock::Extent>> {
+        if let Some(extent) = self.extents.get(&branch) {
+            return Some(*extent);
+        }
+        let extent = self.document.as_ref()?.playback.range(branch).map(|(first, last)| playback_clock::Extent { first, last });
+        self.extents.insert(branch, extent);
+        Some(extent)
+    }
+
+    pub(crate) fn extent(&mut self) -> Option<playback_clock::Extent> {
+        self.extent_of(self.playhead?.branch).flatten()
+    }
+
+    fn head_sample(&self) -> Option<playback_clock::Sample> {
+        let hosted = self.hosted.as_ref()?;
+        hosted.followed.map(|sample| playback_clock::Sample { playing: sample.playing && hosted.refused.is_none(), ..sample })
+    }
+
+    fn give_reader(&mut self) {
+        let Some(sample) = self.head_sample() else { return };
+        let (Some(hosted), Some(side)) = (self.hosted.as_mut(), self.playhead_map.as_ref()) else { return };
+        let sought = hosted.reader != Some(sample.generation);
+        let epoch = side.entry().follow(sample.position, sample.playing, sample.hours_per_second, Instant::now(), sought);
+        if sought {
+            hosted.epochs = Some((epoch, sample.generation, hosted.reader));
+            hosted.reader = Some(sample.generation);
+            self.animation_seek = true;
             self.frame_head.forget();
             self.scene_target.request = None;
             self.presented.seek = side.on_screen().map(|on| on.resets);
         }
     }
 
-    pub(crate) fn shown(&mut self) -> Option<(replay_data::BranchId, i32, bool)> {
-        if !self.drew_frame {
-            return None;
-        }
+    fn picture_stamp(&self) -> Option<Stamp> {
         let (branch, hour) = self.layers_on_screen()?;
-        if let Some((epoch, sought)) = self.seek_epoch
-            && let Some(on) = self.playhead_map.as_ref().and_then(viewer_playback::side::SideThread::on_screen)
-            && !on.composing
-            && on.epoch >= epoch
-            && on.drawn.is_some_and(|drawn| sought <= drawn && self.playhead.is_none_or(|head| drawn <= head.hour))
-        {
-            self.seek_epoch = None;
-        }
-        let host = self.host_clock.as_ref().is_some_and(|held| held.seek || held.refused.is_some());
-        Some((branch, hour, self.seek_owed || self.seek_epoch.is_some() || host))
+        let epoch = self.playhead_map.as_ref()?.on_screen()?.epoch;
+        let generation = self.hosted.as_ref().and_then(|hosted| hosted.epochs).and_then(|(first, generation, before)| if epoch >= first { Some(generation) } else { before });
+        Some(Stamp { branch, hour, generation })
+    }
+
+    fn place_picture(&mut self) {
+        self.placed = self.scene_target.stamp;
+    }
+
+    pub(crate) fn shown(&self) -> Option<(replay_data::BranchId, i32, bool)> {
+        let stamp = self.placed?;
+        let stale = self.head_sample().is_some_and(|head| {
+            stamp.branch != head.branch || stamp.generation != Some(head.generation) || (!head.playing && stamp.hour != head.hour())
+        });
+        Some((stamp.branch, stamp.hour, stale))
     }
 
     pub(crate) fn clock_refused(&self) -> Option<&str> {
-        self.host_clock.as_ref().and_then(|held| held.refused.as_deref())
+        self.hosted.as_ref().and_then(|hosted| hosted.refused.as_deref())
     }
 
     pub(crate) fn drive_privately(&mut self) {
@@ -1896,9 +1910,11 @@ impl Viewer {
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
         self.playhead_map = Some(side);
-        if let Some(held) = &mut self.host_clock {
-            held.told = false;
-            self.tell_reader(Instant::now());
+        if let Some(hosted) = &mut self.hosted {
+            let epoch = self.playhead_map.as_ref().map(|side| side.entry().playhead().epoch());
+            hosted.reader = hosted.opening.filter(|_| self.private_playhead);
+            hosted.epochs = hosted.reader.zip(epoch).map(|(generation, epoch)| (epoch, generation, None));
+            self.give_reader();
         } else if let Some(clock) = self.playhead {
             self.give_anchor(clock.hour, self.playing, self.speed);
         }
@@ -2310,6 +2326,7 @@ impl Viewer {
 
     fn replace_document(&mut self, document: Option<Document>) -> Option<Document> {
         self.retire_combat_inputs();
+        self.extents.clear();
         std::mem::replace(&mut self.document, document)
     }
 
@@ -3121,7 +3138,6 @@ impl Viewer {
                     fraction: f64::from(document.hour_fraction),
                 });
                 self.clock_anchor = None;
-                self.host_clock = None;
                 if let Some(held) = self.held_view.take().map(|held| held.clock)
                     && let Some(head) = held.playhead
                     && let Some((_, last)) = document.playback.range(head.branch)
@@ -3158,6 +3174,7 @@ impl Viewer {
                 self.close_playhead();
                 self.scene_error = None;
                 drop(self.replace_document(Some(document)));
+                self.installed();
                 self.uploaded = Uploaded::default();
                 self.loading = None;
                 if let (Some(service), Some(source)) = (self.service(), &self.source) {
@@ -4146,7 +4163,10 @@ impl Viewer {
             && let Some(clock) = self.playhead
         {
             self.playhead_opened = true;
-            let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, playing: self.playing, speed: self.speed };
+            let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, fraction: clock.fraction, playing: self.playing, speed: self.speed };
+            if let Some(hosted) = &mut self.hosted {
+                hosted.opening = hosted.followed.map(|sample| sample.generation);
+            }
             let ctx = ui.ctx().clone();
             let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.orders_policy(), move || ctx.request_repaint());
             match opened {
@@ -5312,6 +5332,7 @@ impl Viewer {
             if live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
                 if let Some(texture) = self.kept_map_texture(self.scene.as_ref().map(|scene| scene.generation())) {
                     ui.painter().image(texture, rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    self.place_picture();
                 }
                 return Ok(());
             }
@@ -6628,6 +6649,7 @@ impl Viewer {
             self.scene_target.generation = scene.generation();
         }
         render_cpu.finish();
+        self.scene_target.stamp = self.picture_stamp();
         laps.lap("render");
         if profiling() {
             if let Some(cpu) = laps.frame_cpu.take() {
@@ -6768,6 +6790,7 @@ impl Viewer {
         let first_picture_slot = if self.shown_whole || self.dashboard_map {
             self.remember_map_request();
             ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
+            self.place_picture();
             None
         } else {
             Some(ui.painter().add(egui::Shape::Noop))
@@ -6930,6 +6953,7 @@ impl Viewer {
         }
         if let Some(slot) = first_picture_slot {
             ui.painter().set(slot, egui::Shape::image(texture, rect, uv, egui::Color32::WHITE));
+            self.place_picture();
             self.remember_map_request();
         }
         self.drew_frame = true;
@@ -7338,7 +7362,7 @@ impl eframe::App for Viewer {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::perf_log::frame_ui();
-        self.drew_frame = false;
+        self.placed = None;
         let tables = self.tables();
         let pass = replay_frame::cpu::scope("frame.ui", Some("other"));
         engine_executable::executable_tables::scope(tables, || self.campaign_ui(ui, frame));
@@ -7563,49 +7587,6 @@ pub(crate) mod overlay_checks {
 fn check_anchor() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("BATTLEPLAN_VIEWER_CHECK_ANCHOR").or_else(|| std::env::var_os("HOI4_VIEWER_CHECK_ANCHOR")).is_some())
-}
-
-#[derive(Debug, PartialEq)]
-enum ClockDecision {
-    Wait,
-    Refused(String),
-    Accept { sought: bool, last: i32 },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct HostClock {
-    accepted: Option<crate::embed::Clock>,
-    from: Playhead,
-    at: Instant,
-    playing: bool,
-    speed: f64,
-    last: i32,
-    refused: Option<String>,
-    told: bool,
-    seek: bool,
-}
-
-impl HostClock {
-    fn head(&self, now: Instant) -> Playhead {
-        placed_anchor(self.from, self.playing, self.speed, now.saturating_duration_since(self.at), self.last)
-    }
-}
-
-fn judge_clock(held: Option<&HostClock>, clock: &crate::embed::Clock, range: Option<Option<(i32, i32)>>) -> ClockDecision {
-    let running = held.is_some_and(|held| held.refused.is_none());
-    let accepted = held.and_then(|held| held.accepted.as_ref());
-    if accepted.is_some_and(|accepted| clock.seek < accepted.seek || (clock.seek == accepted.seek && (clock.at < accepted.at || (running && clock == accepted)))) {
-        return ClockDecision::Wait;
-    }
-    let Some(range) = range else { return ClockDecision::Wait };
-    let Some((first, last)) = range else {
-        return ClockDecision::Refused(format!("Branch {} is not in this recording", clock.branch));
-    };
-    if !(first..=last).contains(&clock.hour) {
-        return ClockDecision::Refused(format!("Hour {} is outside branch {} ({first}..{last})", clock.hour, clock.branch));
-    }
-    let sought = accepted.is_none_or(|accepted| clock.seek > accepted.seek || clock.branch != accepted.branch);
-    ClockDecision::Accept { sought, last }
 }
 
 fn placed_anchor(target: Playhead, moving: bool, speed: f64, age: Duration, last: i32) -> Playhead {
@@ -8881,27 +8862,6 @@ pub(crate) mod tests {
         send(&mut viewer, 501.0, false, 1_440.0, true, 1_500, 1_560);
         assert_eq!(viewer.playhead, Some(head(501.0)));
         assert!(!viewer.playing);
-    }
-
-    #[test]
-    fn a_host_clock_is_followed_from_its_instant_and_a_late_or_unplayable_anchor_is_not() {
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None);
-        let host = viewer.last_step;
-        let range = Some(Some((0, 1_000)));
-        let clock = crate::embed::Clock { branch: 1, hour: 100, fraction: 0.0, at: host, playing: true, hours_per_second: 24.0, seek: 8 };
-        viewer.apply_clock(&clock, range, host + Duration::from_secs(2));
-        assert_eq!(viewer.playhead.map(|head| head.hour), Some(148), "two seconds after its instant at 24 hours a second");
-        let late = crate::embed::Clock { hour: 900, seek: 7, ..clock };
-        viewer.apply_clock(&late, range, host + Duration::from_secs(2));
-        assert_eq!(viewer.playhead.map(|head| head.hour), Some(148), "an anchor of an older seek is ignored");
-        assert_eq!(viewer.host_clock.as_ref().and_then(|held| held.accepted), Some(clock));
-        viewer.apply_clock(&crate::embed::Clock { branch: 4, seek: 9, ..clock }, Some(None), host + Duration::from_secs(2));
-        assert_eq!(viewer.clock_refused(), Some("Branch 4 is not in this recording"));
-        assert!(!viewer.playing, "the refused clock stops the previous one");
-        viewer.apply_clock(&crate::embed::Clock { hour: 2_000, seek: 9, ..clock }, range, host + Duration::from_secs(2));
-        assert_eq!(viewer.clock_refused(), Some("Hour 2000 is outside branch 1 (0..1000)"));
-        viewer.apply_clock(&crate::embed::Clock { hour: 10, seek: 9, playing: false, ..clock }, range, host + Duration::from_secs(2));
-        assert_eq!((viewer.clock_refused(), viewer.playhead.map(|head| head.hour)), (None, Some(10)), "a valid anchor takes over again");
     }
 
     #[test]
