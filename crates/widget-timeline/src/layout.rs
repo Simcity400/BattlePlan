@@ -156,7 +156,11 @@ impl Index {
 
     fn follow(mut self, before: &TimelineModel, m: &TimelineModel) -> Index {
         let (was, now) = (&before.runs, &m.runs);
-        let same = self.count == was.len() && self.dropped == was.dropped() && now.dropped() == was.dropped() && now.len() >= was.len() && was.rows().zip(now.rows()).all(|(a, b)| same_key(&a.key, &b.key));
+        let lane = |a: &widget_core::model::Row, b: &widget_core::model::Row| match (lane_of(a), lane_of(b)) {
+            (Some(x), Some(y)) => same_key(x, y),
+            (x, y) => x.is_none() && y.is_none(),
+        };
+        let same = self.count == was.len() && self.dropped == was.dropped() && now.dropped() == was.dropped() && now.len() >= was.len() && was.rows().zip(now.rows()).all(|(a, b)| same_key(&a.key, &b.key) && lane(a, b));
         if !same {
             return Index::build(m);
         }
