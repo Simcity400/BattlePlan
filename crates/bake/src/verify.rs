@@ -59,14 +59,23 @@ enum Stored {
 }
 
 fn stored(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<Stored> {
-    match Cursor::open(&cache.path(key), key, chunk, StateCodec) {
+    stored_at(&cache.path(key), key, chunk)
+}
+
+fn stored_at(path: &std::path::Path, key: &timeline::CacheKey, chunk: Span) -> io::Result<Stored> {
+    match Cursor::open(path, key, chunk, StateCodec) {
         Ok(cursor) => Ok(Stored::Held(cursor)),
-        Err(timeline::Error::Corrupt(why)) => Ok(Stored::Damaged(why.to_owned())),
-        Err(timeline::Error::Codec(why)) => Ok(Stored::Damaged(why.to_string())),
         Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(Stored::Absent),
-        Err(timeline::Error::InUse | timeline::Error::ForeignKey | timeline::Error::Mismatch(_)) => Ok(Stored::Absent),
+        Err(timeline::Error::InUse) => Ok(Stored::Absent),
+        Err(timeline::Error::Corrupt(why) | timeline::Error::Mismatch(why)) => Ok(Stored::Damaged(why.to_owned())),
+        Err(timeline::Error::Codec(why)) => Ok(Stored::Damaged(why.to_string())),
+        Err(timeline::Error::ForeignKey) => Ok(Stored::Damaged("the file holds another unit's timeline".to_owned())),
         Err(other) => Err(error(other)),
     }
+}
+
+fn other_path(other: &ReadOnly, key: &timeline::CacheKey) -> std::path::PathBuf {
+    other.root.join("timelines").join(format!("v{}", timeline::FORMAT_VERSION)).join(key.recording_dir()).join(key.file_name())
 }
 
 fn held(cache: &Cache, key: &timeline::CacheKey, chunk: Span, out: &mut Verified) -> io::Result<Option<Cursor<StateCodec>>> {
@@ -212,10 +221,22 @@ pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, other
     let mut out = Verified::default();
     for chunk in dataset::chunks(span) {
         let key = dataset::cache_key(recording, instance, chunk);
+        if stop.load(Ordering::Relaxed) {
+            out.stopped = true;
+            return Ok(out);
+        }
         let Some(mut a) = held(cache, &key, chunk, &mut out)? else { continue };
-        let Some(mut b) = read_only(other, &key, chunk)? else {
-            out.not_exact += 1;
-            continue;
+        let mut b = match stored_at(&other_path(other, &key), &key, chunk)? {
+            Stored::Held(cursor) => cursor,
+            Stored::Absent => {
+                out.not_exact += 1;
+                continue;
+            }
+            Stored::Damaged(why) => {
+                out.damaged += 1;
+                out.first_difference.get_or_insert((chunk.first(), format!("the stored file in the other cache is damaged: {why}")));
+                continue;
+            }
         };
         for (side, cursor) in [("this cache", &mut a), ("the other cache", &mut b)] {
             if let Err(why) = cursor.verify_chain() {
@@ -248,11 +269,8 @@ pub fn other_cache_root(path: &std::path::Path) -> ReadOnly {
 }
 
 pub fn read_only(other: &ReadOnly, key: &timeline::CacheKey, span: timeline::Span) -> io::Result<Option<timeline::Cursor<StateCodec>>> {
-    let path = other.root.join("timelines").join(format!("v{}", timeline::FORMAT_VERSION)).join(key.recording_dir()).join(key.file_name());
-    match timeline::Cursor::open(&path, key, span, StateCodec) {
-        Ok(cursor) => Ok(Some(cursor)),
-        Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(timeline::Error::Mismatch(_) | timeline::Error::Corrupt(_) | timeline::Error::Codec(_) | timeline::Error::InUse) => Ok(None),
-        Err(error) => Err(io::Error::other(error.to_string())),
-    }
+    Ok(match stored_at(&other_path(other, key), key, span)? {
+        Stored::Held(cursor) => Some(cursor),
+        Stored::Absent | Stored::Damaged(_) => None,
+    })
 }
