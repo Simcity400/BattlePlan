@@ -808,12 +808,12 @@ impl Shell {
             return Surface::Chrome;
         }
         match self.app.location() {
-            Location::Map => Surface::Map(0),
-            Location::Analytics => {
+            Location::Map if self.map.is_open() => Surface::Map(0),
+            Location::Analytics if self.app.campaigns().shown().is_some() => {
                 let px = [at.x * self.pixels_per_point, at.y * self.pixels_per_point];
                 self.dashboard.widget_at(px).and_then(|index| self.dashboard.widgets().get(index)).map_or(Surface::Dashboard, |widget| Surface::Widget(widget.placement))
             }
-            Location::Settings(_) => Surface::Chrome,
+            Location::Map | Location::Analytics | Location::Settings(_) => Surface::Chrome,
         }
     }
 

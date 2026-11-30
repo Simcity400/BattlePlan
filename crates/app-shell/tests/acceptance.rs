@@ -293,11 +293,12 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
 fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carries_on() {
     let run = Run::new("map");
     let recording = run.recording("campaign");
-    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), frames(3), json!({ "snapshot": run.path("map.json") })], opened(&recording)]);
+    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), frames(3), json!({ "snapshot": run.path("map.json") }), json!({ "press": app_shell::chrome::TRY_AGAIN }), frames(3), json!({ "snapshot": run.path("retried.json") })], opened(&recording)]);
     let end = run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let map = run.snapshot("map.json");
     assert_eq!(map["app"]["maps"][0]["state"], "failed", "{:#}", map["app"]["maps"]);
     assert!(labels(&map).iter().any(|label| label == app_shell::chrome::TRY_AGAIN));
+    assert_eq!(run.snapshot("retried.json")["map"]["opened"], 2, "pressing Try again makes the map again");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
