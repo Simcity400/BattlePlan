@@ -385,3 +385,26 @@ fn item_r3_8_configured_content_that_cannot_be_keyed_is_refused_by_name() {
     let digest = ([4; 32], "english".to_owned());
     assert_eq!(crate::open::content_key(&configured("the-game"), |_| Ok(digest.clone())).unwrap(), Some(digest));
 }
+
+#[test]
+fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one() {
+    let root = dir("variants");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let variant = |content: u8| dataset::Manifest { recording: crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], Some(([content; 32], "english".into()))), span };
+    let (a, b) = (variant(1), variant(2));
+    let key_a = dataset::cache_key(&a.recording, &instance, span);
+    let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
+    writer.close().unwrap();
+    crate::publish(&cache, &a, &key_a, span, &AtomicBool::new(false)).unwrap();
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a.clone()]);
+    let key_b = dataset::cache_key(&b.recording, &instance, span);
+    let published = AtomicBool::new(false);
+    crate::publish(&cache, &b, &key_b, span, &published).unwrap();
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "variant B has no readable timeline yet, so A stays discoverable");
+    let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("variant B gets a writer") };
+    crate::publish(&cache, &b, &key_b, span, &published).unwrap();
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b], "once B's timeline is readable it replaces A");
+    drop(writer);
+}
