@@ -84,7 +84,10 @@ fn change(acts: &mut Vec<Act>, next: Settings) {
 
 pub const NOT_BUILT: &str = "This section isn’t built in the native app yet.";
 
-pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub const COPY: &str = "Copy";
+pub const DIAGNOSTICS: &str = "Diagnostics";
+
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, diagnostics: Option<&str>, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
         egui::Frame::new().inner_margin(kit.c.modal_pad_x as i8).show(ui, |ui| {
@@ -98,7 +101,17 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &
                 Section::Folders => folders(ui, kit, settings, app.session(), drafts, acts),
                 Section::Appearance => appearance(ui, kit, app, settings, acts),
                 Section::Graphics => map(ui, kit, settings, acts),
-                Section::Updates | Section::Diagnostics => {
+                Section::Diagnostics => {
+                    ui.horizontal(|ui| {
+                        kit_ui::heading(ui, kit, DIAGNOSTICS);
+                        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, COPY).clicked() {
+                            acts.push(Act::CopySnapshot);
+                        }
+                    });
+                    let mut text = diagnostics.unwrap_or_default();
+                    ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                }
+                Section::Updates => {
                     ui.label(kit.text(NOT_BUILT, TypeRole::Body, kit.c.quiet_ink));
                 }
             }
