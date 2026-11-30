@@ -2,25 +2,33 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Reader, Row, RowKey, Table, TableDelta, Writer};
-use widget_core::{Fixed, Value};
+use widget_core::{Fixed, Reason, Value};
+
+use crate::rows::Population;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct State {
     pub table: Table,
     pub missing: Option<Arc<str>>,
+    pub population: Population,
 }
 
 impl State {
     pub fn new(table: Table) -> Self {
-        Self { table, missing: None }
+        Self { table, missing: None, population: Population::default() }
     }
 
     pub fn refused(columns: &Table, reason: impl Into<Arc<str>>) -> Self {
-        Self { table: Table::new(columns.columns().to_vec()), missing: Some(reason.into()) }
+        Self { table: Table::new(columns.columns().to_vec()), missing: Some(reason.into()), population: Population::default() }
+    }
+
+    pub fn with_missing(table: Table, reason: impl Into<Arc<str>>) -> Self {
+        Self { table, missing: Some(reason.into()), population: Population::default() }
     }
 }
 
 const MISSING: u8 = 1;
+const POPULATION: u8 = 4;
 const RESET: u8 = 2;
 
 type Seen = HashMap<Cell, usize>;
@@ -120,6 +128,20 @@ fn put_full(w: &mut Writer, state: &State) {
         put_row(w, &mut seen, &row.key, &row.cells);
     }
     w.opt(&state.missing, |w, m| w.str(m));
+    put_population(w, &state.population);
+}
+
+fn put_population(w: &mut Writer, population: &Population) {
+    w.opt(&population.refused, |w, why| w.str(why.as_str()));
+    w.u64(u64::from(population.unplaced));
+    w.opt(&population.breakdown, |w, why| w.str(why.as_str()));
+}
+
+fn take_population(r: &mut Reader<'_>) -> Result<Population, CodecError> {
+    let why = |r: &mut Reader<'_>| r.str().and_then(|text| Reason::new(text).map_err(|_| CodecError::BadNumber));
+    let refused = r.opt(why)?;
+    let unplaced = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok(Population { refused, unplaced, breakdown: r.opt(why)? })
 }
 
 fn take_full(r: &mut Reader<'_>) -> Result<State, CodecError> {
@@ -131,11 +153,13 @@ fn take_full(r: &mut Reader<'_>) -> Result<State, CodecError> {
         let row = take_row(r, &mut known, width)?;
         table.push(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
     }
-    Ok(State { table, missing: r.opt(Reader::str)? })
+    let missing = r.opt(Reader::str)?;
+    Ok(State { table, missing, population: take_population(r)? })
 }
 
 struct Delta<'a> {
     missing: Option<Option<&'a Arc<str>>>,
+    population: Option<&'a Population>,
     removed: Vec<usize>,
     inserted: Vec<(usize, &'a RowKey, &'a [Cell])>,
     cells: Vec<(usize, usize, &'a Cell, &'a Cell)>,
@@ -143,14 +167,17 @@ struct Delta<'a> {
 
 impl Delta<'_> {
     fn is_empty(&self) -> bool {
-        self.missing.is_none() && self.removed.is_empty() && self.inserted.is_empty() && self.cells.is_empty()
+        self.missing.is_none() && self.population.is_none() && self.removed.is_empty() && self.inserted.is_empty() && self.cells.is_empty()
     }
 
     fn encode(&self, w: &mut Writer) {
         let mut seen = Seen::new();
-        w.u8(if self.missing.is_some() { MISSING } else { 0 });
+        w.u8(if self.missing.is_some() { MISSING } else { 0 } | if self.population.is_some() { POPULATION } else { 0 });
         if let Some(missing) = self.missing {
             w.opt(&missing, |w, m| w.str(m));
+        }
+        if let Some(population) = self.population {
+            put_population(w, population);
         }
         w.usize(self.removed.len());
         let mut last = 0;
@@ -203,7 +230,8 @@ fn diff<'a>(base: &'a State, next: &'a State) -> Option<Delta<'a>> {
         }
     }
     let missing = (base.missing != next.missing).then_some(next.missing.as_ref());
-    Some(Delta { missing, removed, inserted, cells })
+    let population = (base.population != next.population).then_some(&next.population);
+    Some(Delta { missing, population, removed, inserted, cells })
 }
 
 fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
@@ -215,6 +243,9 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     }
     if flags & MISSING != 0 {
         state.missing = r.opt(Reader::str)?;
+    }
+    if flags & POPULATION != 0 {
+        state.population = take_population(&mut r)?;
     }
     let width = state.table.columns().len();
     let mut removed = Vec::new();
@@ -307,12 +338,13 @@ pub struct Shown<K> {
     ids: Vec<K>,
     pending: BTreeMap<K, Option<(RowKey, Vec<Cell>)>>,
     missing: Option<Option<Arc<str>>>,
+    population: Option<Population>,
     reset: Option<Vec<Column>>,
 }
 
 impl<K: Ord + Copy> Shown<K> {
     pub fn new(columns: Vec<Column>) -> Self {
-        Self { state: State::new(Table::new(columns)), ids: Vec::new(), pending: BTreeMap::new(), missing: None, reset: None }
+        Self { state: State::new(Table::new(columns)), ids: Vec::new(), pending: BTreeMap::new(), missing: None, population: None, reset: None }
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -335,6 +367,13 @@ impl<K: Ord + Copy> Shown<K> {
 
     pub fn ids(&self) -> impl Iterator<Item = K> + '_ {
         self.ids.iter().copied()
+    }
+
+    pub fn populate(&mut self, population: Population) {
+        let held = self.population.as_ref().unwrap_or(&self.state.population);
+        if *held != population {
+            self.population = Some(population);
+        }
     }
 
     pub fn refuse(&mut self, missing: Option<Arc<str>>) {
@@ -373,7 +412,8 @@ impl<K: Ord + Copy> Shown<K> {
                 self.ids.push(id);
             }
         }
-        let next = State { table, missing };
+        let population = self.population.take().unwrap_or_else(|| self.state.population.clone());
+        let next = State { table, missing, population };
         let changed = next != self.state;
         self.state = next;
         w.u8(RESET);
@@ -385,6 +425,7 @@ impl<K: Ord + Copy> Shown<K> {
         let pending = std::mem::take(&mut self.pending);
         crate::fold::visit(pending.len());
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
+        let population = self.population.take().filter(|p| *p != self.state.population);
         let rows = self.state.table.rows();
         let mut removed: Vec<usize> = Vec::new();
         let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
@@ -421,6 +462,7 @@ impl<K: Ord + Copy> Shown<K> {
         let cells: Vec<(usize, usize, &Cell, &Cell)> = changed.iter().map(|(at, column, cell)| (at - gone_before(*at) + new_before(&ids[*at]), *column, &rows[*at].cells[*column], cell)).collect();
         let delta = Delta {
             missing: missing.as_ref().map(Option::as_ref),
+            population: population.as_ref(),
             removed: removed.clone(),
             inserted: inserted.iter().zip(&placed).map(|((_, key, cells), &at)| (at, key, cells.as_slice())).collect(),
             cells,
@@ -454,6 +496,9 @@ impl<K: Ord + Copy> Shown<K> {
         }
         if let Some(missing) = missing {
             self.state.missing = missing;
+        }
+        if let Some(population) = population {
+            self.state.population = population;
         }
         let applied = self.state.table.change(&table);
         debug_assert!(applied.is_ok(), "a fold's own delta applies to its shown state");

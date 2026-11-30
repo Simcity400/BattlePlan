@@ -149,7 +149,7 @@ fn item_5_not_recorded_is_said_only_of_an_exact_reading_for_the_asked_hour() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let request = engine.frame(&clock(48.0, 0.0, false, 0)).requests[0];
-    let refused = Arc::new(State { table: Table::default(), missing: Some("not recorded at hour 47".into()) });
+    let refused = Arc::new(State::with_missing(Table::default(), "not recorded at hour 47"));
     engine.deliver(Delivery { request, found: Found::Reading { shows: 47, quality: Quality::Coarse, state: refused } });
     let decision = engine.decide(source, false);
     assert!(!matches!(decision.body, Body::NotRecorded { .. }), "hour 48 is not known to be unrecorded: {:?}", decision.body);
@@ -233,7 +233,7 @@ fn item_8_a_projection_error_lasts_while_its_inputs_do_and_clears_the_picture() 
 fn item_8_a_dataset_refusal_is_shown_as_itself() {
     let kit = Kit::new();
     let mut page = race_page();
-    let refused = Arc::new(State { table: Table::default(), missing: Some("Army totals are not recorded".into()) });
+    let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&refused) }, reads: 0 };
     let c = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &c);

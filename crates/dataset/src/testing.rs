@@ -71,14 +71,21 @@ impl RunPlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub start: u8,
-    pub empty: bool,
+    pub begin: Begin,
     pub runs: Vec<RunPlan>,
 }
 
 impl Plan {
     pub fn new(runs: Vec<RunPlan>) -> Self {
-        Self { start: 0, empty: false, runs }
+        Self { start: 0, begin: Begin::Held, runs }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begin {
+    Held,
+    Empty,
+    Unheld,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,16 +99,17 @@ struct World {
 }
 
 impl World {
-    fn start(empty: bool) -> Self {
-        if empty {
-            return Self::default();
-        }
-        Self {
-            holders: [(0, 0), (1, 1), (2, 2), (3, 0)].into_iter().collect(),
-            factories: (0..4).map(|slot| (slot, 5 + slot)).collect(),
-            totals: (0..4).map(|slot| (slot, Some(10 + slot))).collect(),
-            mix: (0..4).map(|slot| ((slot, slot % 2), 3)).collect(),
-            ..Self::default()
+    fn start(begin: Begin) -> Self {
+        match begin {
+            Begin::Empty => Self::default(),
+            Begin::Unheld => Self { factories: (0..2).map(|slot| (slot, 5 + slot)).collect(), totals: (0..2).map(|slot| (slot, Some(10 + slot))).collect(), ..Self::default() },
+            Begin::Held => Self {
+                holders: [(0, 0), (1, 1), (2, 2), (3, 0)].into_iter().collect(),
+                factories: (0..4).map(|slot| (slot, 5 + slot)).collect(),
+                totals: (0..4).map(|slot| (slot, Some(10 + slot))).collect(),
+                mix: (0..4).map(|slot| ((slot, slot % 2), 3)).collect(),
+                ..Self::default()
+            },
         }
     }
 
@@ -197,7 +205,7 @@ impl Plan {
     }
 
     pub fn write(&self) -> Campaign {
-        let mut world = World::start(self.empty);
+        let mut world = World::start(self.begin);
         let mut worlds: Vec<Vec<(World, [Coverage; 4])>> = Vec::new();
         let mut firsts = Vec::new();
         let mut stretches: Vec<(u32, i32, i32)> = Vec::new();
@@ -262,7 +270,8 @@ fn run() -> impl Strategy<Value = RunPlan> {
 }
 
 pub fn plans() -> impl Strategy<Value = Plan> {
-    (0..24u8, proptest::bool::weighted(0.1), proptest::collection::vec(run(), 1..4)).prop_map(|(start, empty, runs)| Plan { start, empty, runs })
+    let begin = prop_oneof![8 => Just(Begin::Held), 1 => Just(Begin::Empty), 1 => Just(Begin::Unheld)];
+    (0..24u8, begin, proptest::collection::vec(run(), 1..4)).prop_map(|(start, begin, runs)| Plan { start, begin, runs })
 }
 
 pub fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R]) {

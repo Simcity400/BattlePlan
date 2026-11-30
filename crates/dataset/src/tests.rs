@@ -75,17 +75,18 @@ fn rows() -> impl Strategy<Value = Vec<(String, Option<i64>, u8)>> {
 
 proptest! {
     #[test]
-    fn a_state_delta_rebuilds_the_next_state(a in rows(), b in rows(), refused in any::<bool>()) {
+    fn a_state_delta_rebuilds_the_next_state(a in rows(), b in rows(), refused in any::<bool>(), unplaced in 0u32..4, floor in any::<bool>(), same in any::<bool>()) {
         let base = Arc::new(State::new(table(&a)));
-        let mut next = State::new(table(&b));
+        let mut next = State::new(table(if same { &a } else { &b }));
         if refused { next.missing = Some(Arc::from("refused")); }
+        next.population = crate::rows::Population { refused: floor.then(|| Reason::new("a holder is not known").unwrap()), unplaced, breakdown: None };
         let next = Arc::new(next);
         let mut codec = StateCodec;
         let mut bytes = Vec::new();
         codec.encode_delta(&base, &next, &mut bytes);
         let mut state = Arc::clone(&base);
         codec.apply_delta(&mut state, &bytes).unwrap();
-        prop_assert_eq!(&state, &next);
+        prop_assert_eq!(&state, &next, "a change of rows, refusal or population alone is a delta");
         let mut full = Vec::new();
         codec.encode_full(&next, &mut full);
         prop_assert_eq!(codec.decode_full(&full).unwrap(), next.clone());
