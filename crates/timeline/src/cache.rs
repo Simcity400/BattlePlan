@@ -1,6 +1,5 @@
 use crate::{
     CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, Writer,
-    cursor::FOREIGN_KEY,
     sys::{self, Lock},
 };
 use std::{
@@ -43,11 +42,7 @@ impl Cache {
                 Ok(Some(cursor))
             }
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(Error::Mismatch(FOREIGN_KEY)) => {
-                remove_unused(&path)?;
-                Ok(None)
-            }
-            Err(Error::InUse | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => Ok(None),
+            Err(Error::InUse | Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -69,7 +64,7 @@ impl Cache {
                 }
             }
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => {
+            Err(Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => {
                 if !remove_unused(&path)? {
                     return Err(Error::InUse);
                 }
@@ -156,7 +151,7 @@ fn remove_unused(path: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(error),
     };
-    if !sys::try_lock(&file, Lock::Presence, true)? {
+    if !sys::try_lock(&file, Lock::Writer, true)? || !sys::try_lock(&file, Lock::Presence, true)? {
         return Ok(false);
     }
     match fs::remove_file(path) {
