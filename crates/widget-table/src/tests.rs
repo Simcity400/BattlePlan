@@ -163,12 +163,12 @@ fn a_row_without_a_cell_is_refused_unless_the_column_says_why() {
     let mut t = TableBuilder::new(1);
     let n = t.text("n", "Name").id();
     t.row("x").label(n, "X").parent("ghost");
-    assert!(matches!(t.build(), Err(BuildError::UnknownParent { .. })));
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::UnknownParent { .. }))));
     let mut t = TableBuilder::new(1);
     let n = t.text("n", "Name").id();
     t.row("a").label(n, "A").parent("b");
     t.row("b").label(n, "B").parent("a");
-    assert!(matches!(t.build(), Err(BuildError::Cycle(_))));
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::Cycle(_)))));
 }
 
 #[test]
@@ -1301,6 +1301,126 @@ fn a_stored_sort_and_pointer_name_their_column_by_key_across_a_reorder() {
     }
 }
 
+fn rows_delta(rows: StoreDelta) -> TableModelDelta {
+    TableModelDelta { rows: Some(rows), ..TableModelDelta::default() }
+}
+
+#[test]
+fn every_way_in_holds_the_tables_invariants() {
+    let base = 60_759_360;
+    let log = event_feed(base + 5, &[("e1", base + 3, "GER", "War", false)]);
+    let blank_info = rows_delta(StoreDelta::Tail(widget_core::model::LogDelta { cells: vec![(RowKey::from("e1"), 0, TableCell::Blank)], ..Default::default() }));
+    let mut m = log.clone();
+    assert!(m.apply(&blank_info).is_err(), "a delta that blanks a row's information is refused");
+    assert_eq!(m, log, "and changes nothing");
+    assert_eq!(m.refusal(&blank_info), Some(Invalid::Info { row: RowKey::from("e1") }));
+    let mut spec = log.spec().clone();
+    spec.looks = spec.looks[..2].into();
+    let short = TableModelDelta { spec: Some(spec), ..TableModelDelta::default() };
+    assert!(m.apply(&short).is_err(), "a spec that drops column declarations is refused");
+    assert_eq!(m.refusal(&short), Some(Invalid::Columns));
+    let s5 = five();
+    let mut spec = s5.spec().clone();
+    let mut looks = spec.looks.to_vec();
+    looks[2].missing = Some(reason("Factories not read"));
+    spec.looks = looks.into();
+    let withheld = TableModelDelta { spec: Some(spec), ..TableModelDelta::default() };
+    let mut m5 = s5.clone();
+    assert!(m5.apply(&withheld).is_err(), "declaring a column withheld while its cells still hold figures is refused");
+    assert!(matches!(m5.refusal(&withheld), Some(Invalid::Undeclared { .. })));
+    let mut blank = s5;
+    if let Store::Keyed(t) = &mut blank.rows {
+        t.set(0, 2, TableCell::Blank);
+    }
+    assert!(TableModel::from_bytes(&blank.to_bytes()).is_err(), "decode refuses a blank reading in a numeric column");
+}
+
+#[test]
+fn a_log_refuses_a_tail_that_orphans_a_resident_child() {
+    let build = |tail: Option<u32>| {
+        let mut t = TableBuilder::log(10, tail);
+        let n = t.text("n", "Event").id();
+        t.row("P").label(n, "Parent").reveal(20).open();
+        t.row("C").label(n, "Child").parent("P");
+        t.build()
+    };
+    assert!(build(Some(1)).is_err(), "a tail of one that would evict the parent is refused");
+    assert!(matches!(build(Some(1)), Err(BuildError::Invalid(Invalid::UnknownParent { .. }))));
+    let m = build(None).unwrap();
+    let drop_parent = rows_delta(StoreDelta::Tail(widget_core::model::LogDelta { dropped: 1, ..Default::default() }));
+    let mut c = m.clone();
+    assert!(c.apply(&drop_parent).is_err(), "a front drop that leaves the child without its parent is refused");
+    assert_eq!(c, m);
+    assert!(matches!(m.refusal(&drop_parent), Some(Invalid::UnknownParent { .. })));
+}
+
+#[test]
+fn totals_take_no_part_in_a_tree() {
+    let mut t = TableBuilder::new(1);
+    let n = t.text("n", "Name").id();
+    t.row("p").label(n, "Parent").open().total();
+    t.row("c").label(n, "Child").parent("p");
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::TotalInTree(_)))));
+    let m = tree();
+    let row = m.rows.position(&RowKey::from("arm")).unwrap();
+    let mut info = m.rows.info(row).clone();
+    info.total = true;
+    let to_total = rows_delta(StoreDelta::Keyed(widget_core::model::TableDelta { cells: vec![(RowKey::from("arm"), 0, TableCell::Info(Box::new(info)))], ..Default::default() }));
+    let mut c = m.clone();
+    assert!(c.apply(&to_total).is_err(), "turning an open parent into a total is refused");
+    assert_eq!(m.refusal(&to_total), Some(Invalid::TotalInTree(RowKey::from("arm"))));
+}
+
+#[test]
+fn a_column_handle_from_another_table_is_refused() {
+    let mut a = TableBuilder::new(1);
+    let _ = a.text("t1", "T1").id();
+    let _ = a.text("t2", "T2").id();
+    let far = a.figure("f", "F", Format::Integer).id();
+    let mut b = TableBuilder::new(1);
+    let _ = b.figure("v", "V", Format::Integer).id();
+    b.row("r").value(far, known(1));
+    assert!(matches!(b.build(), Err(BuildError::ForeignColumn { .. })), "a handle past this table's columns");
+    let mut a = TableBuilder::new(1);
+    let fig = a.figure("f", "F", Format::Integer).id();
+    let mut b = TableBuilder::new(1);
+    let _ = b.text("t", "T").id();
+    b.row("r").value(fig, known(1));
+    assert!(matches!(b.build(), Err(BuildError::ForeignColumn { .. })), "a handle that lands on a text column");
+}
+
+#[test]
+fn counts_dates_depth_and_signed_magnitudes_are_whole() {
+    let mut t = TableBuilder::new(1);
+    let w = t.win_rate("w", "Win rate").id();
+    t.row("r").win_rate(w, Value::known(Fixed::integer(-3)), known(1));
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::NegativeCount { .. }))), "a negative battle count");
+    let mut t = TableBuilder::new(1);
+    let d = t.date("d", "Date").id();
+    t.row("r").date(d, Value::known(Fixed::new(10005, 1).unwrap()));
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::Date { .. }))), "a date between two hours");
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Who").id();
+    let s = t.figure_as("s", "Swing", Format::Integer, Kind::Shaded).id();
+    t.row("a").who(who, Who::named("A")).value(s, Value::known(Fixed::new(i128::MIN, 0).unwrap()));
+    t.row("b").who(who, Who::named("B")).value(s, known(1));
+    let m = t.build().unwrap();
+    let max = order::scales(&m, &[2], None)[0].max.unwrap();
+    assert!(max > 1e30, "the largest magnitude, not the largest positive, sets a signed scale: {max}");
+    let mut t = TableBuilder::new(1);
+    let n = t.text("n", "Name").id();
+    let deep = 300;
+    for i in 0..deep {
+        let r = t.row(&format!("r{i}")).label(n, &format!("Row {i}")).open();
+        if i > 0 {
+            r.parent(&format!("r{}", i - 1));
+        }
+    }
+    let m = t.build().unwrap();
+    let o = order::fresh(&m, None, &std::collections::BTreeMap::new());
+    assert_eq!(o.lines.last().map(|l| l.level), Some(deep), "every level of a deep tree is told apart");
+}
+
 #[test]
 fn a_store_refuses_a_delta_of_the_other_kind() {
     let keyed = five();
@@ -1418,8 +1538,11 @@ fn kept_model(s: &KSpec) -> TableModel {
     if let Some(n) = s.top {
         t.top(n);
     }
+    let mut starts = std::collections::HashSet::new();
     for &(first, last) in &s.gaps {
-        t.gap(first, last, reason("Collector stopped"));
+        if starts.insert(first) {
+            t.gap(first, last, reason("Collector stopped"));
+        }
     }
     let groups: Vec<GroupId> = if s.grouped { (0..3).map(|g| t.group(&format!("g{g}"), TextValue::Known(Text::new(format!("Group {g}")).unwrap()), g)).collect() } else { Vec::new() };
     for (i, r) in s.rows.iter().enumerate() {
@@ -1432,7 +1555,7 @@ fn kept_model(s: &KSpec) -> TableModel {
                 _ => r.t.clone(),
             });
         }
-        if let Some(p) = r.parent.filter(|p| s.rows[..i].iter().any(|q| q.id == *p)) {
+        if let Some(p) = r.parent.filter(|p| !r.total && s.rows[..i].iter().any(|q| q.id == *p && !q.total)) {
             m = m.parent(&format!("R{p}"));
         }
         if let Some(g) = r.group.and_then(|g| groups.get(usize::from(g))) {

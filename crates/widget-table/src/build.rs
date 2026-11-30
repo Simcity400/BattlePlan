@@ -69,8 +69,8 @@ pub enum BuildError {
     DuplicateKey(RowKey),
     DuplicateColumn(Arc<str>),
     MissingCell { row: RowKey, column: Arc<str> },
-    UnknownParent { row: RowKey, parent: RowKey },
-    Cycle(RowKey),
+    ForeignColumn { row: RowKey, column: usize },
+    Invalid(crate::valid::Invalid),
     BlankText { row: RowKey, column: Arc<str> },
     BlankReading { row: RowKey, column: Arc<str> },
     NotAFigure { column: Arc<str>, kind: Kind },
@@ -86,8 +86,8 @@ impl fmt::Display for BuildError {
             BuildError::MissingCell { row, column } => {
                 write!(f, "row {row:?} has no cell for column {column:?}; give it a value or declare the column's absent reason")
             }
-            BuildError::UnknownParent { row, parent } => write!(f, "row {row:?} names parent {parent:?}, which is not in the table"),
-            BuildError::Cycle(k) => write!(f, "row {k:?} is its own ancestor"),
+            BuildError::ForeignColumn { row, column } => write!(f, "row {row:?} was given a column handle {column} that this table did not make, or of another kind"),
+            BuildError::Invalid(e) => write!(f, "{e}"),
             BuildError::BlankText { row, column } => write!(f, "row {row:?} gives blank text for column {column:?}; say why it is missing instead"),
             BuildError::BlankReading { row, column } => write!(f, "row {row:?} leaves the reading in column {column:?} blank; give it a value or say why it is missing"),
             BuildError::NotAFigure { column, kind } => write!(f, "column {column:?} is declared as a figure of kind {kind:?}, which holds no figure"),
@@ -253,6 +253,12 @@ impl RowMut<'_> {
     }
 
     fn put(mut self, column: usize, cell: TableCell) -> Self {
+        if column == crate::model::INFO || self.b.looks.get(column).is_none_or(|l| !cell.matches(l.kind)) {
+            if let Some(row) = self.pending().map(|p| p.key.clone()) {
+                self.b.fail(BuildError::ForeignColumn { row, column });
+            }
+            return self;
+        }
         if let Some(p) = self.pending() {
             if !p.name_set
                 && let Some(name) = name_from(&cell)
@@ -704,28 +710,7 @@ impl TableBuilder {
             return Err(e);
         }
         let TableBuilder { hour, mut spec, columns, looks, absent, rows, log, dropped, .. } = self;
-        let keys: HashSet<&RowKey> = rows.iter().map(|p| &p.key).collect();
-        let mut branches: HashSet<RowKey> = HashSet::new();
-        for p in &rows {
-            if let Some(parent) = &p.info.parent {
-                if !keys.contains(parent) {
-                    return Err(BuildError::UnknownParent { row: p.key.clone(), parent: parent.clone() });
-                }
-                branches.insert(parent.clone());
-            }
-        }
-        let parent_of: std::collections::HashMap<&RowKey, &RowKey> = rows.iter().filter_map(|p| p.info.parent.as_ref().map(|q| (&p.key, q))).collect();
-        for p in &rows {
-            let mut at = &p.key;
-            let mut steps = 0usize;
-            while let Some(&up) = parent_of.get(at) {
-                steps += 1;
-                if up == &p.key || steps > rows.len() {
-                    return Err(BuildError::Cycle(p.key.clone()));
-                }
-                at = up;
-            }
-        }
+        let branches: HashSet<RowKey> = rows.iter().filter_map(|p| p.info.parent.clone()).collect();
         let mut built: Vec<(RowKey, Vec<TableCell>)> = Vec::with_capacity(rows.len());
         for p in rows {
             let mut info = p.info;
@@ -763,11 +748,12 @@ impl TableBuilder {
                 }
                 .starting_at(dropped);
                 for (k, cells) in built {
-                    l.append(k.clone(), cells).map_err(|e| table_error(e, k))?;
+                    l.append(k.clone(), cells).map_err(|_| BuildError::DuplicateKey(k))?;
                 }
                 Store::Tail(l)
             }
         };
+        crate::valid::validate(&spec, &store).map_err(BuildError::Invalid)?;
         Ok(TableModel::new(hour, spec, store))
     }
 }

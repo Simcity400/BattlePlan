@@ -20,7 +20,7 @@ pub enum LineKind {
 pub struct Line {
     pub kind: LineKind,
     pub row: u32,
-    pub level: u8,
+    pub level: u32,
     pub rank: u32,
     pub pane: u16,
     pub key: RowKey,
@@ -79,7 +79,7 @@ pub fn shown_rows(store: &Store, hour: i32) -> Option<Vec<bool>> {
 
 pub fn scales(model: &TableModel, columns: &[usize], shown: Option<&[bool]>) -> Vec<Scale> {
     let signed: Vec<bool> = columns.iter().map(|&c| matches!(model.look(c).kind, Kind::TwoWay | Kind::Shaded)).collect();
-    let mut out: Vec<(Option<widget_core::Fixed>, bool)> = vec![(None, true); columns.len()];
+    let mut out: Vec<(Option<(u128, u8)>, bool)> = vec![(None, true); columns.len()];
     for i in 0..model.rows.len() {
         if shown.is_some_and(|s| !s[i]) {
             continue;
@@ -96,16 +96,24 @@ pub fn scales(model: &TableModel, columns: &[usize], shown: Option<&[bool]>) -> 
             }
             *complete &= f.value.exact().is_some() || matches!(f.value, widget_core::Value::NotApplicable(_));
             let Some(v) = f.value.measured() else { continue };
-            let v = if signed { v.abs().unwrap_or(v) } else { v };
-            if v.is_negative() {
+            if !signed && v.is_negative() {
                 continue;
             }
-            if best.is_none_or(|b| if b.scale() == v.scale() { v.units() > b.units() } else { v > b }) {
-                *best = Some(v);
+            let m = (v.units().unsigned_abs(), v.scale());
+            if best.is_none_or(|b| larger(m, b)) {
+                *best = Some(m);
             }
         }
     }
-    out.into_iter().map(|(best, complete)| Scale { max: best.map(widget_core::Fixed::approx_f64).filter(|m| *m > 0.0), complete }).collect()
+    out.into_iter().map(|(best, complete)| Scale { max: best.map(approx).filter(|m| *m > 0.0), complete }).collect()
+}
+
+fn approx((m, scale): (u128, u8)) -> f64 {
+    m as f64 * widget_core::Fixed::new(1, scale).map_or(0.0, widget_core::Fixed::approx_f64)
+}
+
+fn larger(a: (u128, u8), b: (u128, u8)) -> bool {
+    if a.1 == b.1 { a.0 > b.0 } else { approx(a) > approx(b) }
 }
 
 pub fn revealed(store: &Store, hour: i32) -> Vec<bool> {
@@ -340,7 +348,7 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
     o
 }
 
-fn line_for(store: &Store, row: usize, level: u8, pane: u16) -> Line {
+fn line_for(store: &Store, row: usize, level: u32, pane: u16) -> Line {
     let info = store.info(row);
     Line { kind: LineKind::Row, row: row as u32, level, rank: 0, pane, key: store.key(row).clone(), name: info.name.text().cloned() }
 }
@@ -444,7 +452,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
 }
 
 #[expect(clippy::too_many_arguments, reason = "a recursive emit carries the shared accumulators")]
-fn emit(store: &Store, row: usize, level: u8, pane: u16, children: &HashMap<usize, Vec<usize>>, toggled: &BTreeMap<RowKey, bool>, lines: &mut Vec<Line>, seen: &mut HashSet<usize>) {
+fn emit(store: &Store, row: usize, level: u32, pane: u16, children: &HashMap<usize, Vec<usize>>, toggled: &BTreeMap<RowKey, bool>, lines: &mut Vec<Line>, seen: &mut HashSet<usize>) {
     if !seen.insert(row) {
         return;
     }

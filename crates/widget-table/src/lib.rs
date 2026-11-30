@@ -7,9 +7,12 @@ mod layout;
 mod marks;
 mod model;
 mod order;
+mod valid;
 
 #[cfg(test)]
 mod tests;
+
+pub use valid::Invalid;
 
 pub use build::{BuildError, Col, ColumnMut, GroupId, PaneId, RowMut, TableBuilder, kind};
 pub use cells::{date_of, formatted, name_of, text_of};

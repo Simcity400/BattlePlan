@@ -829,6 +829,14 @@ impl StoreDelta {
         }
     }
 
+    pub fn rebuilds(&self) -> bool {
+        match self {
+            StoreDelta::Keyed(d) => d.reorders(),
+            StoreDelta::Tail(d) => d.reset.is_some(),
+            StoreDelta::Reset(_) => true,
+        }
+    }
+
     pub fn changed(&self) -> Vec<(&RowKey, u32)> {
         match self {
             StoreDelta::Keyed(d) => d.cells.iter().map(|(k, c, _)| (k, *c)).collect(),
@@ -922,10 +930,84 @@ impl Model for TableModel {
     }
 
     fn apply(&mut self, d: &TableModelDelta) -> Result<(), DeltaError> {
-        if let Some(rows) = &d.rows {
-            self.rows.apply(rows)?;
+        match self.prepare(d) {
+            Err(Refused::Delta(e)) => Err(e),
+            Err(Refused::Invalid(_)) => Err(DeltaError::Schema),
+            Ok(Some(rows)) => {
+                self.rows = rows;
+                self.commit(d)
+            }
+            Ok(None) => {
+                if let Some(r) = &d.rows {
+                    self.rows.apply(r)?;
+                }
+                self.commit(d)
+            }
         }
-        self.commit(d)
+    }
+}
+
+enum Refused {
+    Delta(DeltaError),
+    Invalid(crate::valid::Invalid),
+}
+
+impl TableModel {
+    pub fn refusal(&self, d: &TableModelDelta) -> Option<crate::valid::Invalid> {
+        match self.prepare(d) {
+            Err(Refused::Invalid(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    fn prepare(&self, d: &TableModelDelta) -> Result<Option<Store>, Refused> {
+        if d.spec.is_none() && !d.rows.as_ref().is_some_and(StoreDelta::rebuilds) {
+            if let Some(r) = &d.rows {
+                self.check_rows(r).map_err(Refused::Invalid)?;
+            }
+            return Ok(None);
+        }
+        let spec = d.spec.as_ref().unwrap_or(&self.spec.0);
+        let Some(r) = &d.rows else {
+            crate::valid::validate(spec, &self.rows).map_err(Refused::Invalid)?;
+            return Ok(None);
+        };
+        let mut rows = self.rows.clone();
+        rows.apply(r).map_err(Refused::Delta)?;
+        crate::valid::validate(spec, &rows).map_err(Refused::Invalid)?;
+        Ok(Some(rows))
+    }
+
+    fn check_rows(&self, r: &StoreDelta) -> Result<(), crate::valid::Invalid> {
+        use std::collections::HashMap;
+        let (spec, columns) = (&self.spec.0, self.rows.columns());
+        let none: &[widget_core::model::Row<TableCell>] = &[];
+        let (cells, appended, dropped) = match r {
+            StoreDelta::Keyed(d) => (&d.cells[..], none, 0),
+            StoreDelta::Tail(d) => (&d.cells[..], &d.appended[..], usize::try_from(d.dropped).unwrap_or(usize::MAX)),
+            StoreDelta::Reset(_) => return Ok(()),
+        };
+        for (key, column, cell) in cells {
+            crate::valid::cell_at(spec, columns, key, *column as usize, cell)?;
+        }
+        for row in appended {
+            crate::valid::row(spec, columns, &row.key, &row.cells)?;
+        }
+        if !cells.iter().any(|(_, c, _)| *c as usize == INFO) && dropped == 0 && appended.is_empty() {
+            return Ok(());
+        }
+        let dropped = dropped.min(self.rows.len());
+        let resident = self.rows.len() - dropped;
+        let infos: HashMap<&RowKey, &RowInfo> = cells.iter().filter(|(_, c, _)| *c as usize == INFO).filter_map(|(k, _, cell)| cell.info().map(|i| (k, i))).collect();
+        let key = |i: usize| if i < resident { self.rows.key(dropped + i) } else { &appended[i - resident].key };
+        let info = |i: usize| {
+            let k = key(i);
+            infos.get(k).copied().unwrap_or_else(|| if i < resident { self.rows.info(dropped + i) } else { appended[i - resident].cells[INFO].info().expect("checked above") })
+        };
+        let position = |k: &RowKey| {
+            self.rows.position(k).filter(|&p| p >= dropped).map(|p| p - dropped).or_else(|| appended.iter().position(|row| &row.key == k).map(|j| resident + j))
+        };
+        crate::valid::tree(resident + appended.len(), key, info, position)
     }
 }
 
@@ -1493,14 +1575,7 @@ impl Codec for TableModel {
         let hour = i32_of(r)?;
         let spec = TableSpec::decode(r)?;
         let rows = Store::decode(r)?;
-        if spec.looks.len() != rows.columns().len() {
-            return Err(CodecError::BadNumber);
-        }
-        for (c, look) in spec.looks.iter().enumerate().filter(|(_, l)| l.missing.is_some() || l.partial.is_some()) {
-            if (0..rows.len()).any(|i| crate::build::declared(look, rows.cell(i, c).clone()) != *rows.cell(i, c)) {
-                return Err(CodecError::BadNumber);
-            }
-        }
+        crate::valid::validate(&spec, &rows).map_err(|_| CodecError::Schema)?;
         Ok(TableModel::new(hour, spec, rows))
     }
 }
