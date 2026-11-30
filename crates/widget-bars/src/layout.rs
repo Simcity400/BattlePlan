@@ -10,8 +10,8 @@ use widget_core::paint::{LegendEntry, legend_height, missing_stub, tick_label};
 use widget_core::value::Reason;
 use widget_core::{Art, Format, Formatted, ListState, Look, Previous, Rows, TextValue, Value};
 
-use crate::facts::{Part, Said, Shape, compose};
-use widget_core::{Fact, Share};
+use crate::facts::{Facts, Part, Said, Shape, compose};
+use widget_core::{Fact, Share, Shown};
 use crate::family::Bars;
 
 use crate::model::{AxisChoice, BarsModel, Form, col};
@@ -171,6 +171,50 @@ pub enum Mark {
     Text { axis: Option<usize>, origin: Tween<Point>, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art },
     Rule { rect: Rect, role: ColourRole },
+    Shown { field: Field, shown: Shown },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
+    Name,
+    Value,
+    Target,
+    Shortfall,
+    Whole,
+    Part(Arc<str>),
+    Share(Arc<str>),
+    Composition,
+    Left,
+    Right,
+    Ours,
+    Theirs,
+    Inflow,
+    Outflow,
+    Caption,
+    Readout,
+}
+
+impl Field {
+    pub fn name(&self) -> String {
+        match self {
+            Field::Name => "name".into(),
+            Field::Value => "value".into(),
+            Field::Target => "target".into(),
+            Field::Shortfall => "shortfall".into(),
+            Field::Whole => "whole".into(),
+            Field::Part(k) => k.to_string(),
+            Field::Share(k) => format!("{k} share"),
+            Field::Composition => "composition".into(),
+            Field::Left => "left".into(),
+            Field::Right => "right".into(),
+            Field::Ours => "ours".into(),
+            Field::Theirs => "theirs".into(),
+            Field::Inflow => "in".into(),
+            Field::Outflow => "out".into(),
+            Field::Caption => "caption".into(),
+            Field::Readout => "readout".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -975,6 +1019,14 @@ impl Row<'_, '_> {
         (self.mid - f32::midpoint(bar_h, 0.0)).round()
     }
 
+    fn shows(&mut self, field: Field, look: Look) {
+        self.marks.push(Mark::Shown { field, shown: Shown::of(look) });
+    }
+
+    fn shows_as(&mut self, field: Field, shown: Shown) {
+        self.marks.push(Mark::Shown { field, shown });
+    }
+
     fn tab_px_at(&mut self, x: f32, dy: f32) {
         let t = &self.cx.styles.table;
         let y0 = (self.mid + dy - f32::midpoint(t.partial_tab_h, 0.0)).round();
@@ -1099,6 +1151,7 @@ fn place(
                         let whole = cx.shape(&f.drawn, st.name_font, None);
                         let shaped = if whole.width <= g.name_w { whole } else { cx.shape(&f.drawn, st.name_font, Some(g.name_w)) };
                         r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
+                        r.shows(Field::Name, f.look);
                     }
                     f.spoken
                 }
@@ -1119,13 +1172,14 @@ fn place(
         Some(compose(nt, nc, spec.form, j))
     });
     let facts = compose(t, cols, spec.form, i);
+    let next_table = next_rows.as_ref().map_or(t, |(nt, _)| *nt);
     let radius = cx.radius(st.bar_radius).min(bar_h * st.bar_radius_cap_ratio);
     let value_style = st.value_font;
     let tab = &cx.styles.table;
-    let piece = |p: &Part<'_>, fraction: Option<f64>| Piece { key: p.key.clone(), paint: p.paint, fraction };
+    let piece = |table: &Table, p: &Part<'_>, fraction: Option<f64>| Piece { key: p.key.clone(), paint: table.columns()[p.column].paint, fraction };
 
     match &facts.shape {
-        Shape::Race { value, target, parts, .. } => {
+        Shape::Race { value, target, shortfall, parts } => {
             let a = axes[0];
             let next = later.as_ref().and_then(|n| match &n.shape {
                 Shape::Race { value, target, parts, .. } => Some((value, target, parts, n.withheld.is_none())),
@@ -1134,6 +1188,7 @@ fn place(
             let f = value.text();
             if f.look.is_missing() {
                 r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), f, false);
+                r.shows(Field::Value, f.look);
             } else {
                 let now = value.amount().unwrap_or(0.0).max(0.0);
                 let then = next.and_then(|n| n.0.amount()).unwrap_or(now).max(0.0);
@@ -1142,8 +1197,8 @@ fn place(
                 let by = r.bar_y(bar_h);
                 if !parts.is_empty() && facts.withheld.is_none() {
                     let of = |total: f64| move |p: &Part<'_>| p.count.amount().map(|m| if total > 0.0 { (m.max(0.0) / total).clamp(0.0, 1.0) } else { 0.0 });
-                    let pieces: Vec<Piece> = parts.iter().map(|p| piece(p, of(now)(p))).collect();
-                    let ends: Option<Vec<Piece>> = next.filter(|n| n.3 && n.0.amount().is_some()).map(|n| n.2.iter().map(|p| piece(p, of(then)(p))).collect());
+                    let pieces: Vec<Piece> = parts.iter().map(|p| piece(t, p, of(now)(p))).collect();
+                    let ends: Option<Vec<Piece>> = next.filter(|n| n.3 && n.0.amount().is_some()).map(|n| n.2.iter().map(|p| piece(next_table, p, of(then)(p))).collect());
                     let (spans, end, unread) = spans(&pieces, len(now), ends.as_deref().map(|e| (e, len(then))));
                     let ends_at = (len(now), if ends.is_some() { len(then) } else { len(now) });
                     let rest = (unread || value.value.reason().is_some()) && (end.0 < ends_at.0 || end.1 < ends_at.1);
@@ -1154,34 +1209,52 @@ fn place(
                         let colour = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
                         let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
                         r.marks.push(Mark::Bar { axis: 0, rect, colour, corners: if last { Corners::ROUND_RIGHT } else { Corners::SQUARE }, radius, sign: Sign::Any });
+                        if let Some(p) = s.index.map(|k| &parts[k]) {
+                            r.shows(Field::Part(p.key.clone()), p.count.text().look);
+                        }
                     }
                     if rest {
                         let rest = Tween::new(Rect::new(end.0 as f32, by, ends_at.0 as f32, by + bar_h), Rect::new(end.1 as f32, by, ends_at.1.max(end.1) as f32, by + bar_h));
                         r.marks.push(Mark::Hatch { axis: Some(0), rect: rest });
+                        for p in parts.iter().filter(|p| p.count.amount().is_none()) {
+                            r.shows(Field::Part(p.key.clone()), p.count.text().look);
+                        }
                     }
                 } else {
                     let rect = Tween::new(Rect::new(0.0, by, len(now) as f32, by + bar_h), Rect::new(0.0, by, len(then) as f32, by + bar_h));
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: bar_colour, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
+                    if facts.withheld.is_some() {
+                        r.shows_as(Field::Composition, Shown::Withheld);
+                    }
                 }
                 let mut end = Tween::new(len(now) as f32, len(then) as f32);
-                if let Some(n) = target.as_ref().and_then(|n| n.amount()).filter(|n| *n > 0.0) {
+                if let Some((need, n)) = target.as_ref().and_then(|t| t.amount().filter(|n| *n > 0.0).map(|n| (t, n))) {
                     let n_then = next.and_then(|x| x.1.as_ref()).and_then(|n| n.amount()).unwrap_or(n);
                     let (l0, l1) = (len(now), len(then));
                     if n > l0 || n_then > l1 {
                         let opening = Tween::new(Rect::new(l0 as f32, by, n.max(l0) as f32, by + bar_h), Rect::new(l1 as f32, by, n_then.max(l1) as f32, by + bar_h));
                         r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(ColourRole::Negative).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
+                        if let Some(s) = shortfall {
+                            r.shows(Field::Shortfall, s.text().look);
+                        }
                     }
                     let x = Tween::new(n as f32, n_then as f32);
                     r.marks.push(Mark::Tick { axis: 0, x, y0: by - st.target_overhang, y1: by + bar_h + st.target_overhang, width: st.target_tick, colour: ink });
+                    r.shows(Field::Target, need.text().look);
                     end = Tween::new(end.from.max(x.from), end.to.max(x.to));
                 }
+                let qualified = matches!(f.look, Look::Partial | Look::AtLeast);
                 if g.show_readout && facts.readout.joined().is_some() {
                     r.readout(&facts.readout, g);
+                    r.shows_as(Field::Readout, Shown::Exact);
+                    if qualified {
+                        let past = a.data(st.partial_tab_gap);
+                        r.tab_on(0, &a, end.map(|e| e + past));
+                    }
                 } else {
                     let text = cx.shape(&f.drawn, value_style, None);
                     let label_w = text.width;
                     let end_px = a.px(end.from);
-                    let qualified = matches!(f.look, Look::Partial | Look::AtLeast);
                     let tab_room = if qualified { st.partial_tab_gap + tab.partial_tab_w } else { 0.0 };
                     let outside = !g.value_inside && end_px + st.value_gap + label_w + tab_room <= g.right;
                     let lead = if f.look == Look::Zero { muted } else { ink };
@@ -1204,6 +1277,7 @@ fn place(
                         }
                     }
                 }
+                r.shows(Field::Value, f.look);
             }
             r.hits.push((BarTarget::Row(key.clone()), None, band));
         }
@@ -1221,13 +1295,22 @@ fn place(
                 r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(plot) });
                 let shaped = cx.shape(&words.drawn, TypeRole::Label, Some(plot.width()));
                 r.plain(plot.centre().x - f32::midpoint(shaped.width, 0.0), shaped, cx.ink(ColourRole::Missing));
+                match &facts.withheld {
+                    Some(_) => r.shows_as(Field::Composition, Shown::Withheld),
+                    None => r.shows(Field::Whole, wf.look),
+                }
             } else if wn.is_none() {
-                r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, 1.0, by + bar_h)), colour: cx.ink(ColourRole::BarTrack), corners: Corners::ROUND, radius, sign: Sign::Any });
+                if matches!(wf.look, Look::Partial | Look::AtLeast) {
+                    r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(plot) });
+                } else {
+                    r.marks.push(Mark::Bar { axis: 0, rect: Tween::from(Rect::new(0.0, by, 1.0, by + bar_h)), colour: cx.ink(ColourRole::BarTrack), corners: Corners::ROUND, radius, sign: Sign::Any });
+                }
+                r.shows(Field::Whole, wf.look);
             } else {
                 let a = axes[0];
-                let pieces: Vec<Piece> = parts.iter().map(|p| piece(p, p.share.as_ref().and_then(Share::fraction))).collect();
+                let pieces: Vec<Piece> = parts.iter().map(|p| piece(t, p, p.share.as_ref().and_then(Share::fraction))).collect();
                 let ends: Option<Vec<Piece>> = later.as_ref().and_then(|n| match &n.shape {
-                    Shape::Shares { whole, parts } if n.withheld.is_none() && whole.amount().is_some_and(|w| w > 0.0) => Some(parts.iter().map(|p| piece(p, p.share.as_ref().and_then(Share::fraction))).collect()),
+                    Shape::Shares { whole, parts } if n.withheld.is_none() && whole.amount().is_some_and(|w| w > 0.0) => Some(parts.iter().map(|p| piece(next_table, p, p.share.as_ref().and_then(Share::fraction))).collect()),
                     _ => None,
                 });
                 let (spans, end, unread) = spans(&pieces, 1.0, ends.as_deref().map(|e| (e, 1.0)));
@@ -1247,6 +1330,7 @@ fn place(
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any });
                     let Some(p) = s.index.map(|k| &parts[k]) else { continue };
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
+                    let mut labelled = None;
                     if let Some(share) = &p.share {
                         let px = a.px(x1) - a.px(x0);
                         let st_ = share.text();
@@ -1268,22 +1352,30 @@ fn place(
                                         let past = a.data(half + st.partial_tab_gap);
                                         r.tab_on(0, &a, centre.map(|c| c + past));
                                     }
+                                    labelled = Some(st_.look);
                                     break;
                                 }
                             }
                         }
                     }
+                    r.shows(Field::Share(p.key.clone()), labelled.unwrap_or(Look::Figure));
                     r.hits.push((BarTarget::Part(key.clone(), p.key.clone()), Some(0), Rect::new(x0, 0.0, x1, height)));
                 }
                 if rest {
                     r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::new(Rect::new(end.0 as f32, by, 1.0, by + bar_h), Rect::new(end.1 as f32, by, 1.0, by + bar_h)) });
+                    for p in parts.iter().filter(|p| p.share.as_ref().and_then(Share::fraction).is_none()) {
+                        r.shows(Field::Part(p.key.clone()), p.count.text().look);
+                    }
                 }
+                let partial_whole = matches!(wf.look, Look::Partial | Look::AtLeast);
+                r.shows(Field::Whole, if rest || !partial_whole { wf.look } else { Look::Figure });
             }
             if g.show_readout
                 && let Some(text) = facts.readout.primary
             {
                 let shaped = cx.shape(text, TypeRole::Label, Some(g.readout_w));
                 r.plain(g.readout_x + g.readout_w - shaped.width, shaped, muted);
+                r.shows_as(Field::Readout, Shown::Exact);
             }
         }
         Shape::Sides { left, right } => {
@@ -1300,11 +1392,13 @@ fn place(
                 let by = r.bar_y(bar_h);
                 let left_fill = mix(bar_colour, cx.ink(ColourRole::GlassPanelFlat), st.left_tint_ratio);
                 for (side, axis, f, now, later, fill) in [(Side::Left, 0usize, lf, l_now, l_later, left_fill), (Side::Right, 1usize, rf, r_now, r_later, bar_colour)] {
+                    let field = if side == Side::Left { Field::Left } else { Field::Right };
                     let a = axes[axis];
                     let right_side = side == Side::Right;
                     if f.look.is_missing() {
                         let slot = if right_side { Rect::new(g.centre + st.value_gap, 0.0, g.plot_right, height) } else { Rect::new(g.plot_left, 0.0, g.centre - st.value_gap, height) };
                         r.missing(slot, f, !right_side);
+                        r.shows(field, f.look);
                     } else {
                         let min = a.data(st.min_bar);
                         let len = |x: f32| if x > 0.0 { x.max(min) } else { 0.0 };
@@ -1331,6 +1425,7 @@ fn place(
                             let past = a.data(st.value_gap + w + st.partial_tab_gap);
                             r.tab_on(axis, &a, end.map(|e| e + past));
                         }
+                        r.shows(field, f.look);
                     }
                 }
                 r.hits.push((BarTarget::Side(key.clone(), Side::Left), None, Rect::new(g.left, 0.0, g.centre, height)));
@@ -1344,10 +1439,13 @@ fn place(
                 let len = |x: f32| if x > 0.0 { x.max(min) } else { 0.0 };
                 if rf.look.is_missing() && lf.look.is_missing() {
                     r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), rf, false);
+                    r.shows(Field::Right, rf.look);
+                    r.shows(Field::Left, lf.look);
                 } else {
-                    for (f, now, later, y, solid) in [(rf, r_now, r_later, solid_y, true), (lf, l_now, l_later, outline_y, false)] {
+                    for (f, now, later, y, solid, field) in [(rf, r_now, r_later, solid_y, true, Field::Right), (lf, l_now, l_later, outline_y, false, Field::Left)] {
                         if f.look.is_missing() {
                             r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(Rect::from_size(g.plot_left, y, tab.partial_tab_h, bar_h)) });
+                            r.shows(field, f.look);
                             continue;
                         }
                         let rect = Tween::new(Rect::new(0.0, y, len(now), y + bar_h), Rect::new(0.0, y, len(later), y + bar_h));
@@ -1364,6 +1462,7 @@ fn place(
                             let at = |e: f32| Rect::new(e + past, y0, e + past + a.data(tab.partial_tab_w), y0 + tab.partial_tab_h);
                             r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::new(at(len(now)), at(len(later))) });
                         }
+                        r.shows(field, f.look);
                     }
                 }
                 r.hits.push((BarTarget::Row(key.clone()), None, band));
@@ -1375,6 +1474,7 @@ fn place(
                 let x = g.readout_x + g.readout_w - shaped.width;
                 let w = shaped.width;
                 r.text(None, Tween::from(x.round()), shaped, ink, (x, x + w));
+                r.shows_as(Field::Readout, Shown::Exact);
             }
         }
         Shape::Split { ours, theirs } => {
@@ -1386,6 +1486,7 @@ fn place(
                 let lf = v.text();
                 if lf.look.is_missing() {
                     r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), lf, true);
+                    r.shows(Field::Ours, lf.look);
                 } else {
                     let now = v.amount().unwrap_or(0.0).max(0.0) as f32;
                     let later = next.and_then(|n| n.0).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
@@ -1398,6 +1499,7 @@ fn place(
                     if matches!(lf.look, Look::Partial | Look::AtLeast) {
                         r.tab_px(x1 - w - st.partial_tab_gap - tab.partial_tab_w);
                     }
+                    r.shows(Field::Ours, lf.look);
                 }
                 r.hits.push((BarTarget::Row(key.clone()), None, Rect::new(g.left, 0.0, g.centre, height)));
             }
@@ -1407,6 +1509,7 @@ fn place(
                 let opaint = cell(t, i, cols.opp_paint).paint().map_or(colour, |p| p.resolve(cx.tokens));
                 if of.look.is_missing() {
                     r.missing(Rect::new(g.right_plot_left, 0.0, g.right_plot_right, height), of, false);
+                    r.shows(Field::Theirs, of.look);
                 } else {
                     let now = v.amount().unwrap_or(0.0).max(0.0) as f32;
                     let later = next.and_then(|n| n.1).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
@@ -1419,6 +1522,7 @@ fn place(
                     if matches!(of.look, Look::Partial | Look::AtLeast) {
                         r.tab_px(x0 + w + st.partial_tab_gap);
                     }
+                    r.shows(Field::Theirs, of.look);
                 }
                 if let Some(n) = &oname {
                     let shaped = cx.shape(&n.drawn, st.name_font, Some(g.right_name_w));
@@ -1436,6 +1540,7 @@ fn place(
             let f = value.text();
             if f.look.is_missing() {
                 r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), f, false);
+                r.shows(Field::Value, f.look);
             } else {
                 let now = value.amount().unwrap_or(0.0) as f32;
                 let next = later.as_ref().and_then(|n| match &n.shape {
@@ -1472,29 +1577,37 @@ fn place(
                 if matches!(f.look, Look::Partial | Look::AtLeast) {
                     r.tab_px_at(x - st.partial_tab_gap - tab.partial_tab_w, lift);
                 }
+                r.shows(Field::Value, f.look);
                 if g.show_pair
                     && let Some(caption) = caption
                 {
                     let c = cx.shape(caption, TypeRole::Label, Some(g.readout_w));
                     r.at(right_edge - c.width, st.net_line_offset, c, muted);
+                    r.shows_as(Field::Caption, Shown::Exact);
                 }
             }
             if g.show_pair {
-                for (column, fact, dy) in [(cols.inflow, inflow, -st.net_line_offset), (cols.outflow, outflow, st.net_line_offset)] {
+                for (column, fact, dy, field) in [(cols.inflow, inflow, -st.net_line_offset, Field::Inflow), (cols.outflow, outflow, st.net_line_offset, Field::Outflow)] {
                     let Some(c) = column else { continue };
                     let label = fact.as_ref().map_or_else(|| t.columns()[c].label.to_string(), |f| f.label.to_owned());
                     let lt = cx.shape(&label, TypeRole::Label, None);
                     r.at(g.pair_x, dy, lt, muted);
                     if let Some(pf) = fact {
+                        let look = pf.text().look;
                         let vt = cx.shape(&pf.text().drawn, TypeRole::Data, None);
-                        r.at(g.pair_x + g.pair_w - vt.width, dy, vt, ink);
+                        let x = g.pair_x + g.pair_w - vt.width;
+                        r.at(x, dy, vt, ink);
+                        if matches!(look, Look::Partial | Look::AtLeast) {
+                            r.tab_px_at(x - st.partial_tab_gap - tab.partial_tab_w, dy);
+                        }
+                        r.shows(field, look);
                     }
                 }
             }
             r.hits.push((BarTarget::Row(key.clone()), None, band));
         }
     }
-    spoken.printed = facts.printed(g.show_readout);
+    spoken.printed = printed(&facts, g.show_readout);
     spoken.spoken = facts.speech();
     if !drawable(&r.marks[head..], &r.labels, &r.hits) {
         r.marks.truncate(head);
@@ -1503,6 +1616,7 @@ fn place(
         let reason = Reason::new(UNDRAWABLE).expect("a fixed reason");
         let words = formatted(&Value::NotApplicable(reason), &Format::Integer);
         r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), &words, false);
+        r.shows_as(Field::Composition, Shown::Withheld);
     }
     let ids = Ids::of(&key);
     let axes = axes_of(&r.marks, &r.hits);
@@ -1556,6 +1670,39 @@ fn spans(now: &[Piece], len_now: f64, next: Option<(&[Piece], f64)>) -> (Vec<Spa
     (out, (at_now * len_now, at_next * len_next), unread)
 }
 
+fn printed(f: &Facts<'_>, readout_shown: bool) -> String {
+    match &f.shape {
+        Shape::Race { value, .. } => match f.readout.joined().filter(|_| readout_shown) {
+            Some(r) => r,
+            None => value.text().drawn.clone(),
+        },
+        Shape::Shares { whole, parts } => {
+            if whole.text().look.is_missing() {
+                return whole.text().drawn.clone();
+            }
+            if f.withheld.is_some() {
+                return widget_core::format::NOT_APPLICABLE_LABEL.to_owned();
+            }
+            let drawn: Vec<String> = parts
+                .iter()
+                .filter(|p| p.count.amount().is_some_and(|m| m > 0.0))
+                .filter_map(|p| p.share.as_ref().map(|s| format!("{} {}", p.count.label, s.text().drawn)))
+                .collect();
+            drawn.join(", ")
+        }
+        Shape::Sides { left, right } => format!("{} {}, {} {}", left.label, left.text().drawn, right.label, right.text().drawn),
+        Shape::Split { ours, theirs } => {
+            let mut said: Vec<String> = ours.iter().map(|f| f.text().drawn.clone()).collect();
+            if let Some((name, f)) = theirs {
+                said.push(format!("{}: {}", name.map(|n| name_of(n).drawn).unwrap_or_default(), f.text().drawn));
+            }
+            said.join(", ")
+        }
+        Shape::Net { value, .. } => value.text().drawn.clone(),
+    }
+}
+
+
 pub const UNDRAWABLE: &str = "This row's figures are too large or too small to draw.";
 
 fn rect_finite(r: &Rect) -> bool {
@@ -1569,6 +1716,7 @@ pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], hits: &[(BarTarget, Opti
         Mark::Tick { x, y0, y1, .. } => [x.from, x.to, *y0, *y1].iter().all(|v| v.is_finite()),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } => rect_finite(rect),
+        Mark::Shown { .. } => true,
     };
     marks.iter().all(mark) && labels.iter().all(rect_finite) && hits.iter().all(|(_, _, r)| rect_finite(r))
 }

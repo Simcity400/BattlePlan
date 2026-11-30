@@ -260,6 +260,7 @@ where
         same(&format!("{what}: layouts"), &self.kept.layout().map(self.kit.layout), &self.full.layout().map(self.kit.layout))?;
         same(&format!("{what}: state"), self.kept.state(), self.full.state())?;
         same(&format!("{what}: tooltips"), &self.kept.tooltip(), &self.full.tooltip())?;
+        same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())
     }
 

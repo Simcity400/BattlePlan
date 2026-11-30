@@ -49,6 +49,11 @@ pub trait Family {
         state.clone()
     }
 
+    fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn> {
+        let _ = (model, layout);
+        Vec::new()
+    }
+
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target) -> Option<Tooltip>;
 }
 
