@@ -343,7 +343,7 @@ fn a_known_ribbon_keeps_its_width_at_both_ends_and_the_scale_is_shared() {
     let geo = {
         let cols = Cols::of(&m);
         let ix = Index::of(&m, &cols);
-        let r = crate::plan::read(&d.layout.plan, &m, &cols, &ix);
+        let r = crate::plan::read(&d.layout.plan, &m, &cols, &crate::plan::node_reads(&m, &cols, &ix));
         crate::plan::geometry(&d.layout.plan, &r, d.layout.viewport - cx.styles.flow.centre_label_height, &crate::plan::Sizes::of(&cx, true))
     };
     let (hol, eng) = (geo.links[at("HOL", "USA")], geo.links[at("USA", "ENG")]);
@@ -888,7 +888,7 @@ proptest! {
         for (l, link) in d.layout.plan.links.iter().enumerate() {
             let t = FlowTarget::Ribbon(link.from.clone(), link.to.clone());
             if let Some(p) = d.layout.placed(&t) {
-                let value = crate::plan::read(&d.layout.plan, &m, &cols, &ix).links[l].clone();
+                let value = crate::plan::read(&d.layout.plan, &m, &cols, &crate::plan::node_reads(&m, &cols, &ix)).links[l].clone();
                 if value.measured().is_none() {
                     prop_assert_eq!(areas(p), 0, "{} drew a band for {:?}", p.subject, value);
                     prop_assert_eq!(shown_as(&d.layout, &p.subject, "amount"), Some(Shown::Missing));

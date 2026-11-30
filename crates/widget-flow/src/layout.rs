@@ -13,7 +13,7 @@ use widget_core::{Art, Ctx, Drawn, Formatted, ListState, Look, Previous, Rows, S
 use crate::facts::{Cols, Index, Unaccounted, compose_edge, compose_node, ends_named, glides, name_of, others_label, shown_of, title};
 use crate::family::Flow;
 use crate::model::{FlowModel, Form, Side};
-use crate::plan::{End, Entry, Geo, LinkGeo, NodeGeo, Plan, Reading, Sizes, fold, geometry, read, slots};
+use crate::plan::{End, Entry, Geo, LinkGeo, NodeGeo, Plan, Reading, Sizes, fold, geometry, node_reads, read, slots};
 use crate::ribbon::{Curve, Ends};
 
 const AT_LEAST: &str = "\u{2265}";
@@ -54,7 +54,7 @@ pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Rect },
     Area { area: Tween<Area>, ink: Color },
-    Line { ends: (Point, Point), width: f32, ink: Color },
+    Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
     Ring { rect: Rect },
@@ -390,7 +390,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         Unaccounted::Withheld(_) => {
             if let Some(t) = g.total {
                 let y = (g.bar.0 + t).round();
-                pen.marks.push(Mark::Line { ends: (Point::new(x - st.label_gap, y), Point::new(x + w + st.label_gap, y)), width: st.total_mark_width, ink: cx.ink(st.total_mark) });
+                pen.marks.push(Mark::Line { ends: Tween::from((Point::new(x - st.label_gap, y), Point::new(x + w + st.label_gap, y))), width: st.total_mark_width, ink: cx.ink(st.total_mark) });
             }
             pen.shows("unaccounted", Shown::Withheld);
         }
@@ -401,13 +401,20 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         End::Others(_) => {
             let label_text = others_label(m, e.members.len());
             let figure = widget_core::fact::printed(&read.figure, &crate::facts::format_of(m, c.cols));
-            let names: Vec<String> = e.members.iter().filter_map(|k| m.nodes.position(k)).map(|j| name_of(m.nodes.cell(j, c.cols.name).text().expect("a checked name")).spoken).collect();
             let side = e.side;
             let unsure = c.plan.unsure.iter().find(|(s, _)| *s == side).map(|(_, r)| r);
-            let spoken = match unsure {
-                Some(r) => format!("{label_text}: {}, {}. {MEMBERSHIP}: {r}", figure.spoken, names.join(", ")),
-                None => format!("{label_text}: {}, {}", figure.spoken, names.join(", ")),
-            };
+            let mut spoken = format!("{label_text}: {}", figure.spoken);
+            for j in e.members.iter().filter_map(|k| m.nodes.position(k)) {
+                spoken.push_str(", ");
+                match m.nodes.cell(j, c.cols.name).text() {
+                    Some(widget_core::TextValue::Known(t)) => spoken.push_str(t.as_str()),
+                    Some(t) => spoken.push_str(&name_of(t).spoken),
+                    None => {}
+                }
+            }
+            if let Some(r) = unsure {
+                spoken.push_str(&format!(". {MEMBERSHIP}: {r}"));
+            }
             if unsure.is_some() {
                 pen.shows("membership", Shown::Withheld);
             }
@@ -510,7 +517,23 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let split = facts.as_ref().filter(|f| f.split_drawn());
     let mut hits = Vec::new();
     if g.band > 0.0 {
-        let pieces = |n: &Ends, t: Option<&Ends>| t.and_then(|t| curve.pieces(n, t)).unwrap_or_else(|| curve.still(n));
+        let line_max = st.ribbon_line_max;
+        let ground = cx.ink(cx.styles.frame.panel_tint).with_alpha(1.0);
+        let pieces = |n: &Ends, t: Option<&Ends>, ink: Color, marks: &mut Vec<Mark>| {
+            if n.width < line_max && t.is_none_or(|t| t.width < line_max) {
+                let ink = widget_core::ctx::mix(ground, ink.with_alpha(1.0), f32::from(ink.a()) / f32::from(u8::MAX)).with_alpha(1.0);
+                let (a, b) = (curve.centre(n), t.map_or_else(|| curve.centre(n), |t| curve.centre(t)));
+                for ((a0, a1), (b0, b1)) in a.iter().zip(a.iter().skip(1)).zip(b.iter().zip(b.iter().skip(1))) {
+                    let run = (a1.x - a0.x).max(f32::EPSILON);
+                    let width = n.width * run / run.hypot(a1.y - a0.y);
+                    marks.push(Mark::Line { ends: Tween::new((*a0, *a1), (*b0, *b1)), width, ink });
+                }
+                return;
+            }
+            for area in t.and_then(|t| curve.pieces(n, t)).unwrap_or_else(|| curve.still(n)) {
+                marks.push(Mark::Area { area, ink });
+            }
+        };
         match split {
             Some(f) => {
                 let known: f64 = f.parts.iter().filter_map(|p| p.amount.amount()).sum();
@@ -536,16 +559,12 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
                         _ => None,
                     };
                     let ink = p.paint.map_or_else(|| cx.ink(st.ribbon_mark), |pt| pt.resolve(cx.tokens));
-                    for area in pieces(&part_now, part_then.as_ref()) {
-                        pen.marks.push(Mark::Area { area, ink: alpha(ink, opacity) });
-                    }
+                    pieces(&part_now, part_then.as_ref(), alpha(ink, opacity), &mut pen.marks);
                 }
             }
             None => {
                 let ink = band_ink(c, &link.from);
-                for area in pieces(&now, then.as_ref()) {
-                    pen.marks.push(Mark::Area { area, ink: alpha(ink, opacity) });
-                }
+                pieces(&now, then.as_ref(), alpha(ink, opacity), &mut pen.marks);
             }
         }
     }
@@ -559,7 +578,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         if g.band <= 0.0 {
             let line = curve.centre(&Ends { a: g.a, b: g.b, width: h });
             for (p0, p1) in line.iter().zip(line.iter().skip(1)) {
-                pen.marks.push(Mark::Line { ends: (*p0, *p1), width: st.missing_line_width, ink: cx.ink(st.missing_ink) });
+                pen.marks.push(Mark::Line { ends: Tween::from((*p0, *p1)), width: st.missing_line_width, ink: cx.ink(st.missing_ink) });
             }
         }
     }
@@ -690,9 +709,14 @@ fn keep(prev: Option<&HashMap<Arc<str>, &Placed>>, p: &mut Placed, model: &FlowM
 }
 
 fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Flow>>) -> FlowLayout {
+    let previous = match previous {
+        Some(p) if p.body == body && p.state == state && p.model == model && p.next == next => return p.layout,
+        p => p,
+    };
     let st = &cx.styles.flow;
     let cols = Cols::of(model);
     let ix = Index::of(model, &cols);
+    let reads = node_reads(model, &cols, &ix);
     let columns = Columns::of(body, cx);
     let centred = model.spec.0.form == Form::Centred;
     let parts = cols.parts.len() > 1;
@@ -701,13 +725,13 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     let sizes = Sizes::of(cx, centred);
     let pass = |strip: f32| {
         let viewport = (body.y1 - (body.y0 + strip + header_h + st.body_gap) - sizes.top).max(0.0);
-        let plan = fold(model, &cols, &ix, slots(viewport, cx));
-        let now = read(&plan, model, &cols, &ix);
+        let plan = fold(model, &cols, &reads, slots(viewport, cx));
+        let now = read(&plan, model, &cols, &reads);
         let geo = geometry(&plan, &now, viewport, &sizes);
         let next_geo = next.filter(|n| compatible(model, n, &plan, &cols)).map(|n| {
             let nc = Cols::of(n);
             let nix = Index::of(n, &nc);
-            let r = read(&plan, n, &nc, &nix);
+            let r = read(&plan, n, &nc, &node_reads(n, &nc, &nix));
             (geometry(&plan, &r, viewport, &sizes), nc, r)
         });
         let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state };
