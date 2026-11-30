@@ -540,7 +540,8 @@ fn a_reference_nothing_installed_is_refused() {
     use scene_marks::record::{Record, SlotRecord, flag, kind};
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
-    let mut off = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text.clone());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
     let id = off.renderer.add_widget(full()).expect("a widget handle");
     let heat = Record { flags: flag::RAMP, color: 7 | (255 << 24), ..hand::square(10.0, Color::TRANSPARENT) };
     let flag_art = Record { kind: kind::ART, color: Color::hex(0xffffff).0, color2: 3, ..hand::square(10.0, Color::TRANSPARENT) };
@@ -553,8 +554,7 @@ fn a_reference_nothing_installed_is_refused() {
     for (record, why) in cases {
         assert_eq!(off.renderer.apply(id, &hand::whole(vec![Record::default(), record], vec![1], vec![SlotRecord::IDENTITY])), refused(why));
     }
-    let blank = Offscreen::new(&gpu, SIZE, RendererOptions::default(), text.clone()).shot(&gpu);
-    assert!(off.shot(&gpu) == blank, "a heat cell with no ramp drew a plausible fill");
+    assert!(off.shot(&gpu) == empty_page(&gpu, &t), "a heat cell with no ramp drew a plausible fill");
 }
 
 #[test]
