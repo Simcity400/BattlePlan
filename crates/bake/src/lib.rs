@@ -61,16 +61,9 @@ impl Acquired {
 }
 
 pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Acquired, Error> {
-    let mut initial = Some(initial);
-    let mut make = || initial.take().map_or_else(|| Arc::new(State::default()), |f| f());
-    let first = cache.writer(key, chunk, || StateCodec, &mut make);
-    let result = match first {
-        Err(Error::Exists) => cache.writer(key, chunk, || StateCodec, make),
-        other => other,
-    };
-    match result {
+    match cache.writer(key, chunk, || StateCodec, initial) {
         Ok(writer) => Ok(Acquired::Writer(writer)),
-        Err(Error::WriterBusy | Error::Exists) => Ok(Acquired::Held),
+        Err(Error::WriterBusy | Error::InUse) => Ok(Acquired::Held),
         Err(Error::ReadersPresent) => Ok(Acquired::ReadersPresent),
         Err(error) => Err(error),
     }

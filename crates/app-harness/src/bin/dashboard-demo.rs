@@ -322,10 +322,9 @@ fn frame(st: &mut State, opts: &Opts) -> bool {
     if st.meter.frames % 30 == 0 {
         st.demo.refresh_progress();
     }
-    let cpu = platform::meter::precise_thread_ns();
     let (renderer, ids, text) = (&mut st.renderer, &st.ids, &st.text);
-    let (asked, _, stats) = st.demo.step(&clock, dt as f32, text, |i, p| renderer.apply(ids[i], &p, text));
-    st.meter.engine_cpu_ns += platform::meter::precise_thread_ns().saturating_sub(cpu);
+    let (spent, asked, stats) = st.demo.timed_step(&clock, dt as f32, text, |i, p| renderer.apply(ids[i], &p, text));
+    st.meter.engine_cpu_ns += spent;
     st.meter.frames += 1;
     st.meter.requests += asked as u64;
     st.meter.models += stats.models as u64;
