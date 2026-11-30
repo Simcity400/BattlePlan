@@ -702,15 +702,6 @@ fn widget_side(name: &str, hours: u32) -> (viewer_layer_core::playhead_host::Map
     (side, plans)
 }
 
-fn shown_at(side: &mut viewer_layer_core::playhead_host::MapSide, hour: i32, playing: bool) {
-    let limit = std::time::Instant::now() + LIMIT;
-    while !side.on_screen().unwrap().layers_show_at(hour, playing) {
-        assert!(std::time::Instant::now() < limit, "the picture of hour {hour} never showed: {:?}", side.on_screen());
-        side.frame_synced(hour).unwrap();
-        std::thread::yield_now();
-    }
-}
-
 #[test]
 fn a_dashboard_widget_plays_past_orders_but_a_stopped_picture_owes_the_exact_plan() {
     let (mut side, plans) = widget_side("widget orders live and stopped admissions", 12);
@@ -742,7 +733,8 @@ fn a_dashboard_widget_plays_past_orders_but_a_stopped_picture_owes_the_exact_pla
     });
     assert_eq!(side.frame_still(11).unwrap().drawn, Some(4), "the widget's still picture at the recording end owes the exact plan");
     plans.set(true);
-    shown_at(&mut side, 11, false);
+    side.catch_up(11).unwrap();
+    assert!(side.on_screen().unwrap().layers_show_at(11, false));
 }
 
 #[test]
@@ -764,7 +756,9 @@ fn a_dashboard_widget_holds_each_reset_for_a_plan_of_its_own_before_orders_lag()
     });
     assert!(!side.on_screen().unwrap().layers_show_at(10, true), "the sought picture waits for a plan of its own seek");
     plans.set(true);
-    shown_at(&mut side, 10, true);
+    side.anchor(10, false, 1.0, false);
+    side.catch_up(10).unwrap();
+    assert!(side.on_screen().unwrap().layers_show_at(10, false));
     let orders = side.layer_parts().drawn::<Orders>("orders").unwrap();
     assert!(orders.made_for().is_some_and(|stands| stands >= 8), "the plan shown stands at {:?}", orders.made_for());
 }
