@@ -408,3 +408,28 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b], "once B's timeline is readable it replaces A");
     drop(writer);
 }
+
+#[test]
+fn item_r4_1_a_recording_at_any_derived_destination_is_refused_before_anything_is_written() {
+    let root = dir("destinations");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instances = vec![dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults()), dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults())];
+    let plan = crate::Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true };
+    let manifest = dataset::manifest_path(&cache, &recording);
+    let timeline = cache.path(&dataset::cache_key(&recording, &plan.instances[1], span));
+    assert_eq!(crate::outputs(&cache, &recording, span, &plan).len(), 3, "the manifest and one timeline per dataset");
+    for (name, stand_in) in [("manifest", &manifest), ("timeline", &timeline)] {
+        std::fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
+        std::fs::write(stand_in, b"the user's recording").unwrap();
+        let refused = crate::refuse_overwriting(stand_in, &cache, &recording, span, &plan).expect_err(name);
+        assert!(refused.to_string().contains("input recording"), "{name}: {refused}");
+        assert_eq!(std::fs::read(stand_in).unwrap(), b"the user's recording", "{name}");
+        std::fs::remove_file(stand_in).unwrap();
+    }
+    let elsewhere = root.0.join("campaign.battleplan");
+    std::fs::write(&elsewhere, b"the user's recording").unwrap();
+    std::fs::write(&manifest, b"an older manifest").unwrap();
+    crate::refuse_overwriting(&elsewhere, &cache, &recording, span, &plan).unwrap();
+}
