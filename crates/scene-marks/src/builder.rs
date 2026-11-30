@@ -246,6 +246,7 @@ struct Committed {
     context: Context,
     clips: (u16, u16),
     slots: (u32, u32),
+    selected: (u32, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -257,6 +258,8 @@ struct Open {
     context: Context,
     clips: u16,
     slots: u32,
+    outside: u16,
+    selected: u32,
 }
 
 #[derive(Default)]
@@ -273,6 +276,8 @@ pub struct SceneBuilder {
     committed_clips: Vec<Rect>,
     declared: Vec<(Key, Transform)>,
     committed_declared: Vec<(Key, Transform)>,
+    selected: Vec<(u16, Key)>,
+    committed_selected: Vec<(u16, Key)>,
     verified: usize,
     broken: bool,
 }
@@ -310,6 +315,20 @@ impl SceneBuilder {
 
     pub fn set_slot(&mut self, slot: SlotId) {
         self.slot = slot.0;
+        let Some(open) = self.open else { return };
+        if slot.0 == 0 || slot.0 > open.outside {
+            return;
+        }
+        let picked = (slot.0, self.build.slots[usize::from(slot.0) - 1].0);
+        if self.selected.len() as u32 == open.selected || self.selected.last() != Some(&picked) {
+            self.selected.push(picked);
+        }
+    }
+
+    fn selections_hold(&self, c: &Committed) -> bool {
+        self.committed_selected[c.selected.0 as usize..c.selected.1 as usize]
+            .iter()
+            .all(|&(id, key)| self.build.slots.get(usize::from(id) - 1).is_some_and(|s| s.0 == key))
     }
 
     pub fn set_clip(&mut self, clip: ClipId) {
@@ -341,7 +360,7 @@ impl SceneBuilder {
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied() {
-            Some(c) if c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.prefix_holds(clips) => Some(c),
+            Some(c) if c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.selections_hold(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -362,13 +381,18 @@ impl SceneBuilder {
                     self.declare(k, t);
                 }
                 let slots = (start, self.declared.len() as u32);
-                let previous = self.pending.insert(key, Committed { slots, ..c });
+                let first = self.selected.len() as u32;
+                self.selected.extend_from_slice(&self.committed_selected[c.selected.0 as usize..c.selected.1 as usize]);
+                let selected = (first, self.selected.len() as u32);
+                let previous = self.pending.insert(key, Committed { slots, selected, ..c });
                 debug_assert!(previous.is_none(), "duplicate scene group {key:?}");
                 true
             }
             None => {
                 let slots = self.declared.len() as u32;
-                self.open = Some(Open { key, stamp, slot: self.slot, clip: self.clip, context, clips: clips as u16, slots });
+                let outside = self.build.slots.len() as u16;
+                let selected = self.selected.len() as u32;
+                self.open = Some(Open { key, stamp, slot: self.slot, clip: self.clip, context, clips: clips as u16, slots, outside, selected });
                 false
             }
         }
@@ -379,7 +403,13 @@ impl SceneBuilder {
         self.slot = open.slot;
         self.clip = open.clip;
         let end = u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget");
-        let record = Committed { stamp: open.stamp, context: open.context, clips: (open.clips, end), slots: (open.slots, self.declared.len() as u32) };
+        let record = Committed {
+            stamp: open.stamp,
+            context: open.context,
+            clips: (open.clips, end),
+            slots: (open.slots, self.declared.len() as u32),
+            selected: (open.selected, self.selected.len() as u32),
+        };
         let previous = self.pending.insert(open.key, record);
         debug_assert!(previous.is_none(), "duplicate scene group {:?}", open.key);
     }
@@ -388,6 +418,7 @@ impl SceneBuilder {
         self.committed.clear();
         self.committed_clips.clear();
         self.committed_declared.clear();
+        self.committed_selected.clear();
     }
 
     pub fn clear(&mut self) {
@@ -396,6 +427,7 @@ impl SceneBuilder {
         self.mark_keys.clear();
         self.pending.clear();
         self.declared.clear();
+        self.selected.clear();
         self.slot = 0;
         self.clip = 0;
         self.open = None;
@@ -414,6 +446,7 @@ impl SceneBuilder {
         self.committed_clips.clear();
         self.committed_clips.extend_from_slice(&self.build.clips);
         std::mem::swap(&mut self.committed_declared, &mut self.declared);
+        std::mem::swap(&mut self.committed_selected, &mut self.selected);
         self.clear();
     }
 

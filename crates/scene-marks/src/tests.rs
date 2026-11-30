@@ -616,6 +616,43 @@ fn a_group_is_kept_only_under_the_slot_and_clip_it_was_drawn_under() {
 }
 
 #[test]
+fn a_group_selecting_an_outside_slot_is_rebuilt_when_that_handle_names_another_key() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, key: &str| {
+        let s = b.slot(Key::of(key), Transform::translate(0.0, 40.0));
+        if !b.group(Key::of("g"), stamp) {
+            b.set_slot(s);
+            rect_in(b, "r", 0x123456);
+            b.hit(Key::of("hit"), Rect::new(0.0, 0.0, 20.0, 10.0));
+            b.node(Node::new(Key::of("node"), Role::Row, Rect::new(0.0, 0.0, 20.0, 10.0)));
+            b.end_group();
+        }
+    };
+    let check = |scene: &Scene, key: &str| {
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, key);
+        let mut full = Scene::new();
+        full.reconcile(fresh.finish(), Fades::NONE);
+        assert_eq!(bytes(&resolved(scene.draw_list())), bytes(&resolved(full.draw_list())), "draw list under {key}");
+        assert_eq!(scene.hit(Point::new(5.0, 45.0)), Some(Key::of("hit")), "hit under {key}");
+        assert_eq!(scene.semantics(), full.semantics(), "semantics under {key}");
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, "a");
+    scene.reconcile_from(&mut b, Fades::NONE);
+    check(&scene, "a");
+    draw(&mut b, "b");
+    scene.reconcile_from(&mut b, Fades::NONE);
+    check(&scene, "b");
+    assert_eq!(scene.last_reconcile().groups_kept, 0);
+    draw(&mut b, "b");
+    scene.reconcile_from(&mut b, Fades::NONE);
+    check(&scene, "b");
+    assert_eq!(scene.last_reconcile().groups_kept, 1);
+}
+
+#[test]
 fn a_kept_group_keeps_the_slots_it_declared_and_wrote() {
     let stamp = Stamp::fresh();
     let draw = |b: &mut SceneBuilder| {
