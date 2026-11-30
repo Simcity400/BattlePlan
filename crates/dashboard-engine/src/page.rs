@@ -8,7 +8,7 @@ use widget_core::{Button, Ctx, Family, Intent, Mods, Nav, Panel};
 use widget_table::TableFamily;
 
 use crate::cadence::Clock;
-use crate::core::{Delivered, Delivery, Engine, Progress, Reading, Request, SourceId};
+use crate::core::{Damage, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId};
 use crate::hosted::{At, BuiltProgram, Hosted, Widget};
 use crate::store::Read;
 
@@ -27,6 +27,12 @@ pub struct Placement {
     pub view: &'static View,
     pub options: Options,
     pub rect: Rect,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageFrame {
+    pub requests: Vec<Request>,
+    pub damaged: Vec<Damage>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -133,10 +139,14 @@ impl Page {
         self.widgets[widget].fraction()
     }
 
-    pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
+    pub fn frame(&mut self, clock: &Clock) -> PageFrame {
         let frame = self.engine.frame(clock);
         self.due.extend(frame.due);
-        frame.requests
+        PageFrame { requests: frame.requests, damaged: frame.damaged }
+    }
+
+    pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
+        self.frame(clock).requests
     }
 
     pub fn deliver(&mut self, delivery: Delivery) -> bool {

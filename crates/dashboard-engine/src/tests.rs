@@ -524,3 +524,35 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
         assert!(unranked.contains(why), "hour {hour}: the ranks are withheld saying {why:?}, not {unranked:?}");
     }
 }
+
+#[test]
+fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours() {
+    use crate::store::Store;
+    let root = std::env::temp_dir().join(format!("engine-store-damage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cache = timeline::Cache::new(&root, u64::MAX).unwrap();
+    let recording = dataset::Recording { identity: b"engine damage".to_vec(), branch: 0, segments: vec![(0, 0, 400)], content: None };
+    let branch = timeline::Span::new(0, 400).unwrap();
+    let chunk = dataset::chunks(branch)[0];
+    let instance = army();
+    let key = dataset::cache_key(&recording, &instance, chunk);
+    let named = |hour: i32| {
+        let mut table = Table::new(vec![Column::new("name", "name")]);
+        table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
+        State::new(table)
+    };
+    let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+    for hour in chunk.first() + 1..chunk.first() + 24 {
+        writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
+    }
+    writer.close().unwrap();
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let mut store = Store::new(cache, recording, branch);
+    let found = store.read(&instance, &Request { source: 0, hour: 12, generation: 0 }).found;
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
+}

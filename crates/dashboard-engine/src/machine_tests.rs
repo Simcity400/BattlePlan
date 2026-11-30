@@ -33,6 +33,10 @@ const SOURCES: usize = 2;
 const DT: f32 = 1.0 / 60.0;
 const RECT: Rect = Rect::new(0.0, 0.0, 480.0, 300.0);
 
+fn unit() -> Span {
+    Span::new(FIRST, LAST).unwrap()
+}
+
 fn refused(hour: i32) -> bool {
     hour.rem_euclid(37) == 0
 }
@@ -176,6 +180,7 @@ enum How {
     Now,
     Then,
     Fail,
+    Damage,
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +191,7 @@ enum Op {
     Report,
     Deliver { pick: usize },
     Fail { pick: usize },
+    Damage { pick: usize },
     DeliverAll,
     Retry,
     Place { pick: usize },
@@ -199,6 +205,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Report),
         4 => any::<usize>().prop_map(|pick| Op::Deliver { pick }),
         1 => any::<usize>().prop_map(|pick| Op::Fail { pick }),
+        1 => any::<usize>().prop_map(|pick| Op::Damage { pick }),
         1 => Just(Op::DeliverAll),
         1 => Just(Op::Retry),
         1 => any::<usize>().prop_map(|pick| Op::Place { pick }),
@@ -297,6 +304,8 @@ struct Run {
     delivered: Vec<(usize, Drawn)>,
     best: [Option<(u64, (i32, u8))>; WIDGETS],
     newest: [Option<u64>; WIDGETS],
+    reported: std::collections::HashSet<(usize, u64)>,
+    owed: Vec<usize>,
 }
 
 impl Run {
@@ -323,6 +332,8 @@ impl Run {
             delivered: Vec::new(),
             best: [None; WIDGETS],
             newest: [None; WIDGETS],
+            reported: std::collections::HashSet::new(),
+            owed: Vec::new(),
         }
     }
 
@@ -342,7 +353,18 @@ impl Run {
     }
 
     fn asked(&mut self) -> Result<Vec<Request>, String> {
-        let requests = self.page.requests(&self.clock);
+        let frame = self.page.frame(&self.clock);
+        for damage in &frame.damaged {
+            let Some(at) = self.owed.iter().position(|&s| s == damage.source) else { return Err(format!("the damage of {} for {:?} is reported again, or was never found", damage.instance, damage.chunk)) };
+            self.owed.remove(at);
+            if damage.chunk != unit() || *self.page.engine().instance(damage.source) != damage.instance {
+                return Err(format!("the damage of {} for {:?} names another unit", damage.instance, damage.chunk));
+            }
+        }
+        if !self.owed.is_empty() {
+            return Err(format!("damage found by sources {:?} is not reported in the next frame", self.owed));
+        }
+        let requests = frame.requests;
         invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
         let kept = expected(&self.clock).slot.min(LAST);
         for ((_, hour, _), t) in &mut self.told {
@@ -405,6 +427,7 @@ impl Run {
             How::Now => self.world.answer(self.world.now, request.hour, request.generation),
             How::Then => self.world.answer(then, request.hour, request.generation),
             How::Fail => Found::Failed(FAILURE.into()),
+            How::Damage => Found::Damaged(unit()),
         };
         let key = (request.source, request.hour, request.generation);
         if request.generation == self.clock.generation
@@ -414,6 +437,9 @@ impl Run {
                 && state.missing.is_none()
             {
                 self.delivered.push((request.source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
+            }
+            if matches!(found, Found::Damaged(_)) && self.reported.insert((request.source, request.generation)) {
+                self.owed.push(request.source);
             }
             self.told.insert(key, Told { found: found.clone(), issued, retried: false, kept: true });
         }
@@ -535,8 +561,12 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             }
         }
         Body::Failed { failure, retry } => {
-            let failed = told.is_some_and(|t| matches!(&t.found, Found::Failed(why) if why == FAILURE));
-            if !failed || failure.reason.as_deref() != Some(FAILURE) || failure.detail != FAILURE || *retry != Retry::Local || s.chip != Some(TimeChip::Reading { hour, spinner: false }) || !undrawn {
+            let why = match told.map(|t| &t.found) {
+                Some(Found::Failed(why)) => Some(why.clone()),
+                Some(Found::Damaged(chunk)) => Some(dataset::Failure::Damaged { instance: run.page.engine().instance(source).clone(), chunk: *chunk }.to_string()),
+                _ => None,
+            };
+            if why.is_none() || failure.reason != why || Some(&failure.detail) != why.as_ref() || *retry != Retry::Local || s.chip != Some(TimeChip::Reading { hour, spinner: false }) || !undrawn {
                 return Err(format!("failed at {hour} ({failure:?}, {retry:?}, {:?}) from {told:?}", s.chip));
             }
         }
@@ -564,7 +594,7 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
         let refused = t.exact(hour).is_some_and(|state| state.missing.is_some());
         let instead = match &t.found {
             Found::Outside => Some(matches!(s.body, Body::OutsideRecording { .. })),
-            Found::Failed(_) => Some(matches!(s.body, Body::Failed { .. })),
+            Found::Failed(_) | Found::Damaged(_) => Some(matches!(s.body, Body::Failed { .. })),
             _ if refused || t.exact(hour).is_some() && !outranked && !drawable(widget, hour) => Some(matches!(s.body, Body::NotRecorded { .. })),
             _ if t.drawable_exact(widget, hour) && !outranked && !matches!(s.body, Body::Picture) => return Err(format!("the exact reading for {hour} is presented as {:?}", s.body)),
             _ => None,
@@ -785,11 +815,16 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.report();
                 run.frame()?;
             }
-            Op::Deliver { pick } | Op::Fail { pick } if !run.pending.is_empty() => {
+            Op::Deliver { pick } | Op::Fail { pick } | Op::Damage { pick } if !run.pending.is_empty() => {
                 let at = pick % run.pending.len();
-                run.deliver(at, if matches!(op, Op::Fail { .. }) { How::Fail } else { How::Now })?;
+                let how = match op {
+                    Op::Fail { .. } => How::Fail,
+                    Op::Damage { .. } => How::Damage,
+                    _ => How::Now,
+                };
+                run.deliver(at, how)?;
             }
-            Op::Deliver { .. } | Op::Fail { .. } => {}
+            Op::Deliver { .. } | Op::Fail { .. } | Op::Damage { .. } => {}
             Op::DeliverAll => {
                 while !run.pending.is_empty() {
                     let last = run.pending.len() - 1;
@@ -893,4 +928,47 @@ proptest! {
         let outcome = play(&case, &ops);
         prop_assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
     }
+}
+
+#[test]
+fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_draws_the_picture() {
+    let kit = Kit::new();
+    let cx = Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
+    let race = views::find("factories", "race").unwrap();
+    let mut page = Page::new(vec![Placement { view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
+    let mut world = World { now: Frontiers { fine: LAST, coarse: LAST }, states: HashMap::new() };
+    let chunk = Span::new(FIRST, FIRST + 167).unwrap();
+    let instance = page.engine().instance(0).clone();
+    let named = dataset::Failure::Damaged { instance: instance.clone(), chunk }.to_string();
+    let mut clock = Clock { position: 1_010.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let mut reports = Vec::new();
+    for at in [1_010.5, 1_011.5, 1_012.5] {
+        clock.position = at;
+        let frame = page.frame(&clock);
+        reports.extend(frame.damaged);
+        for request in frame.requests {
+            page.deliver(Delivery { request, found: Found::Damaged(chunk) });
+        }
+        page.update(&cx, &clock, DT, Fades::NONE, |_, _| {});
+        let Body::Failed { failure, retry } = page.hosted(0).body() else { panic!("at {at} the widget shows {:?}", page.hosted(0).body()) };
+        assert_eq!((failure.reason.as_deref(), &failure.detail, *retry), (Some(named.as_str()), &named, Retry::Local), "the body names the damaged unit");
+    }
+    reports.extend(page.frame(&clock).damaged);
+    assert_eq!(reports, [crate::core::Damage { source: 0, instance: instance.clone(), chunk }], "three damaged hours of one unit are one report in this generation");
+    assert!(page.frame(&clock).requests.is_empty(), "nothing asks again on its own");
+    assert!(page.retry(0), "the host retries once it has rebaked");
+    let frame = page.frame(&clock);
+    assert!(frame.damaged.is_empty());
+    for request in frame.requests {
+        let found = world.read(&instance, &request).found;
+        page.deliver(Delivery { request, found });
+    }
+    page.update(&cx, &clock, DT, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+    clock.generation += 1;
+    let frame = page.frame(&clock);
+    for request in frame.requests {
+        page.deliver(Delivery { request, found: Found::Damaged(chunk) });
+    }
+    assert_eq!(page.frame(&clock).damaged.len(), 1, "a new generation reports the unit again");
 }
