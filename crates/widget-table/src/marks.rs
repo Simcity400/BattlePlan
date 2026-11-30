@@ -162,7 +162,7 @@ fn chrome(model: &TableModel, l: &TableLayout, table: NodeId, head_clips: &[Clip
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(ColourRole::TextTertiary));
             }
             if head.sortable {
-                out.hit(TableTarget::Head(u16::try_from(head.column).unwrap_or(u16::MAX)), head.rect);
+                out.hit(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
             }
             let label = model.columns()[head.column].label.to_string();
             let sort = match head.sorted {

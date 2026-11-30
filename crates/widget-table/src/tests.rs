@@ -121,7 +121,7 @@ fn sorting_puts_missing_last_breaks_ties_by_name_and_shares_ranks() {
     let d = draw(&kit, &m, None, &state, body(700.0, 400.0));
     let ranks: Vec<(String, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str().to_owned(), p.rank)).collect();
     assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)]);
-    let up = TableState { sort: Some((2, Direction::Ascending)), ..TableState::default() };
+    let up = TableState { sort: Some(("factories".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["LUX", "FRA", "GER", "USA", "TIB"], "ascending keeps missing last too");
 }
 
@@ -190,13 +190,13 @@ fn a_header_click_sorts_text_ascending_numbers_descending_and_flips_on_a_second_
         let (s, _) = TableFamily::reduce(&m, l, state, &Input::Press { at, over: Some(target.clone()), button: Button::Primary }, &cx);
         TableFamily::reduce(&m, l, &s, &Input::Release { at, over: Some(target), button: Button::Primary }, &cx).0
     };
-    let s = click(&TableState::default(), &d.layout, TableTarget::Head(1));
-    assert_eq!(s.sort, Some((1, Direction::Ascending)));
+    let s = click(&TableState::default(), &d.layout, TableTarget::Head("country".into()));
+    assert_eq!(s.sort, Some(("country".into(), Direction::Ascending)));
     assert_eq!(sorted_names(&m, &s), ["FRA", "GER", "LUX", "TIB", "USA"]);
-    let s = click(&s, &d.layout, TableTarget::Head(1));
-    assert_eq!(s.sort, Some((1, Direction::Descending)));
-    let s = click(&s, &d.layout, TableTarget::Head(3));
-    assert_eq!(s.sort, Some((3, Direction::Descending)));
+    let s = click(&s, &d.layout, TableTarget::Head("country".into()));
+    assert_eq!(s.sort, Some(("country".into(), Direction::Descending)));
+    let s = click(&s, &d.layout, TableTarget::Head("divisions".into()));
+    assert_eq!(s.sort, Some(("divisions".into(), Direction::Descending)));
     assert_eq!(sorted_names(&m, &s).last().map(String::as_str), Some("FRA"), "not applicable sorts last");
 }
 
@@ -399,10 +399,10 @@ fn hit_testing_returns_the_cell_and_the_header_under_the_point() {
     let p = &d.layout.placed[0];
     let col = d.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
     let at = Point::new(col.x + f32::midpoint(col.width, 0.0), d.layout.rows_top + p.top + f32::midpoint(p.height, 0.0));
-    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Cell(p.key.clone(), 2))));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Cell(p.key.clone(), "factories".into()))));
     let h = d.layout.head.unwrap();
     let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
-    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head(2))));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("factories".into()))));
 }
 
 #[test]
@@ -463,7 +463,7 @@ fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     let state = TableState::default();
     let at = Point::new(1.0, 1.0);
-    let target = TableTarget::Cell(RowKey::from("e1"), 5);
+    let target = TableTarget::Cell(RowKey::from("e1"), "open".into());
     let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: Some(target.clone()), button: Button::Primary }, &cx);
     let (s, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(target), button: Button::Primary }, &cx);
     assert_eq!(intents, vec![Intent::OpenDetail { detail: "event".into(), subject: "e1".into() }]);
@@ -809,7 +809,7 @@ proptest! {
             match (col, got) {
                 (Some(c), Some(Target::Body(TableTarget::Cell(k, gc)))) => {
                     prop_assert_eq!(&k, &p.key);
-                    prop_assert_eq!(usize::from(gc), c.column);
+                    prop_assert_eq!(m.column(&gc), Some(c.column));
                 }
                 (_, Some(Target::Body(TableTarget::Toggle(k) | TableTarget::Row(k)))) => prop_assert_eq!(&k, &p.key),
                 (_, other) => prop_assert!(false, "nothing hit at {:?}: {:?}", p.key, other),
@@ -893,7 +893,7 @@ fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_re
     let d = draw(&Kit::new(), &m, None, &TableState::default(), body(700.0, 400.0));
     let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
     assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0), ("open", 0), ("part", 0)], "a rate with unrecorded or partial results earns no rank");
-    let up = TableState { sort: Some((2, Direction::Ascending)), ..TableState::default() };
+    let up = TableState { sort: Some(("rate".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["busy", "once", "idle", "open", "part"], "missing rates stay last ascending too");
 }
 
@@ -1203,7 +1203,7 @@ fn a_keyed_table_without_an_initial_sort_sorts_on_a_header_click() {
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
     let head = d.layout.heads.iter().find(|h| h.column == v.index()).unwrap();
     assert!(head.sortable);
-    let target = TableTarget::Head(2);
+    let target = TableTarget::Head("v".into());
     let at = Point::new(1.0, 1.0);
     let (s, _) = TableFamily::reduce(&m, &d.layout, &TableState::default(), &Input::Press { at, over: Some(target.clone()), button: Button::Primary }, &cx);
     let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(target), button: Button::Primary }, &cx);
@@ -1230,14 +1230,14 @@ fn clipped_cells_do_not_take_clicks() {
     let h = d.layout.head.unwrap();
     let col = d.layout.fit.cols.iter().find(|c| c.column == cols[0].index()).unwrap();
     let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
-    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head(u16::try_from(cols[0].index()).unwrap()))), "an overscan row behind the header does not take its click");
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("c0".into()))), "an overscan row behind the header does not take its click");
     state.list.scroll = 0.0;
     state.scroll_x = 300.0;
     let d = draw(&kit, &m, None, &state, body(500.0, 400.0));
     let pinned = &d.layout.fit.cols[0];
     let p = &d.layout.placed[0];
     let at = Point::new(pinned.x + f32::midpoint(pinned.width, 0.0), d.layout.rows_top + p.top + f32::midpoint(p.height, 0.0));
-    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Cell(p.key.clone(), 1))), "a cell scrolled under the pinned column does not intercept it");
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Cell(p.key.clone(), "c".into()))), "a cell scrolled under the pinned column does not intercept it");
 }
 
 #[test]
@@ -1249,6 +1249,33 @@ fn the_builder_refuses_a_zero_tail_and_a_figure_column_of_another_kind() {
     let mut t = TableBuilder::new(1);
     let _ = t.figure_as("x", "X", Format::Integer, Kind::Text);
     assert_eq!(t.build().unwrap_err(), BuildError::NotAFigure { column: "x".into(), kind: Kind::Text });
+}
+
+#[test]
+fn a_stored_sort_and_pointer_name_their_column_by_key_across_a_reorder() {
+    let kit = Kit::new();
+    let mk = |order: &[&str]| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("who", "Who").id();
+        let ids: Vec<_> = order.iter().map(|k| (*k, t.figure(k, k, Format::Integer).id())).collect();
+        for (name, a, b) in [("x", 1, 30), ("y", 2, 20), ("z", 3, 10)] {
+            let mut r = t.row(name).who(who, Who::named(name));
+            for (k, id) in &ids {
+                r = r.value(*id, known(if *k == "a" { a } else { b }));
+            }
+        }
+        t.build().unwrap()
+    };
+    let mut state = TableState { sort: Some(("a".into(), Direction::Descending)), ..TableState::default() };
+    state.list.hover = Some(TableTarget::Cell(RowKey::from("x"), "a".into()));
+    for m in [mk(&["a", "b"]), mk(&["b", "a"])] {
+        assert_eq!(sorted_names(&m, &state), ["z", "y", "x"], "the sort follows column a wherever it sits");
+        let d = draw(&kit, &m, None, &state, body(700.0, 300.0));
+        let x = d.layout.placed(&RowKey::from("x")).unwrap();
+        let ring = x.all_marks().find_map(|(_, mk)| if let Mark::Ring { rect, .. } = mk { Some(*rect) } else { None }).expect("the pointed cell's ring");
+        let col = d.layout.fit.cols.iter().find(|c| m.columns()[c.column].key.as_ref() == "a").unwrap();
+        assert_eq!(ring.x0, d.layout.panes[0].x + col.x, "the ring sits on column a");
+    }
 }
 
 #[test]
@@ -1292,6 +1319,7 @@ struct KSpec {
 }
 
 const K_HOUR: i32 = 1000;
+const K_COLUMNS: [&str; 5] = ["", "c", "a", "b", "t"];
 
 fn arb_krow() -> impl Strategy<Value = KRow> {
     (
@@ -1466,7 +1494,7 @@ fn kept_step(s: &KSpec, state: &TableState, step: &KStep, fresh: usize) -> (KSpe
         }
         KStep::Gap(start, len) => s.gaps.push((s.hour + start, s.hour + start + len)),
         KStep::Open(i) if n > 0 => s.rows[i % n].open = !s.rows[i % n].open,
-        KStep::Sort(sort) => state.sort = sort.map(|(c, d)| (c, if d { Direction::Descending } else { Direction::Ascending })),
+        KStep::Sort(sort) => state.sort = sort.map(|(c, d)| (K_COLUMNS[usize::from(c)].into(), if d { Direction::Descending } else { Direction::Ascending })),
         KStep::Scroll(y) => state.list.scroll = y,
         KStep::Toggle(i) if n > 0 => {
             let k = key(&s, i);
@@ -1474,12 +1502,12 @@ fn kept_step(s: &KSpec, state: &TableState, step: &KStep, fresh: usize) -> (KSpe
             state.open.insert(k, !open);
         }
         KStep::Hover(None) => state.list.hover = None,
-        KStep::Hover(Some((i, c))) if n > 0 => state.list.hover = Some(TableTarget::Cell(key(&s, i), c)),
+        KStep::Hover(Some((i, c))) if n > 0 => state.list.hover = Some(TableTarget::Cell(key(&s, i), K_COLUMNS[usize::from(c)].into())),
         KStep::Focus(None) => state.list.keyboard = false,
         KStep::Focus(Some((i, c))) if n > 0 => {
             state.list.keyboard = true;
             state.list.focus = Some(TableTarget::Row(key(&s, i)));
-            state.cell = c.map(|c| ["", "c", "a", "b", "t"][usize::from(c)].into());
+            state.cell = c.map(|c| K_COLUMNS[usize::from(c)].into());
         }
         KStep::Pin(None) => state.list.pinned = None,
         KStep::Pin(Some(i)) if n > 0 => state.list.pinned = Some(TableTarget::Row(key(&s, i))),
@@ -1573,7 +1601,7 @@ proptest! {
                 prop_assert_eq!(r.groups_kept, r.groups, "an unchanged step keeps every group");
                 prop_assert_eq!(r.records_built, 0);
             }
-            if k > 0 && !with_next && matches!(steps[k - 1], KStep::Beta(..)) && state.sort.is_none_or(|(c, _)| c != 3) {
+            if k > 0 && !with_next && matches!(steps[k - 1], KStep::Beta(..)) && state.sort.as_ref().is_none_or(|(c, _)| &**c != "b") {
                 let r = kept.scene().last_reconcile();
                 prop_assert!(r.groups - r.groups_kept <= 2, "one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", r.groups - r.groups_kept, r.groups);
             }
