@@ -586,3 +586,20 @@ fn healthy_sibling_cannot_publish_damaged_variant() {
     crate::publish_job(&cache, &b, outcomes, &AtomicBool::new(false), &AtomicBool::new(false));
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "B's manifest would point readers at its damaged army unit");
 }
+
+#[test]
+fn day_end_can_be_the_first_hour() {
+    let root = dir("first-day-end");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(23, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("first-day-end"), 1);
+    assert_eq!(bake_one(&cache, &key, span, Pass::Coarse, &AtomicBool::new(false), None).unwrap(), Done::Baked);
+    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the daily pass is stored");
+    assert_eq!(cursor.frontier().coarse_through, Some(47), "both day ends are stored");
+    cursor.verify_chain().unwrap();
+    for hour in [23, 47] {
+        let position = cursor.seek(hour).unwrap();
+        assert_eq!(position.shows, hour, "hour {hour} shows its own day end");
+        assert_eq!(**cursor.state().unwrap(), state_of(&["name"], hourly, hour), "hour {hour}");
+    }
+}

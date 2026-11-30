@@ -243,7 +243,13 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, pass: Pass, lanes: &mut [Lane]
                 }
                 fold.take(&mut lane.bytes);
                 match acquire(cache, &lane.key, chunk, || fold.state())? {
-                    Ok(writer) => lane.writer = Some(writer),
+                    Ok(mut writer) => {
+                        if pass == Pass::Coarse && chunk.day_end(0) == hour && writer.next_day() == Some(0) {
+                            writer.append_day_delta(0, None, || fold.state())?;
+                            lane.wrote = true;
+                        }
+                        lane.writer = Some(writer);
+                    }
                     Err(skip) => lane.done = Some(Ok(Done::Skipped(skip))),
                 }
                 Ok(())
