@@ -39,9 +39,23 @@ pub enum Step {
     FailJobs(u32),
     Scramble(u64),
     Move { x: f32, y: f32 },
+    DownOn(String),
+    MoveBy { dx: f32, dy: f32 },
+    UpHere,
+}
+
+pub fn down(at: egui::Pos2) -> Vec<egui::Event> {
+    vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]
+}
+
+pub fn up(at: egui::Pos2) -> Vec<egui::Event> {
+    vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]
 }
 
 pub enum Action {
+    DownOn(String),
+    MoveBy { dx: f32, dy: f32 },
+    UpHere,
     Timeout(u32),
     FailJobs(u32),
     Scramble(u64),
@@ -108,6 +122,9 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::FailJobs(jobs) => Action::FailJobs(jobs),
         Step::Scramble(seed) => Action::Scramble(seed),
         Step::Move { x, y } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y))]),
+        Step::DownOn(label) => Action::DownOn(label),
+        Step::MoveBy { dx, dy } => Action::MoveBy { dx, dy },
+        Step::UpHere => Action::UpHere,
         Step::Wheel { x, y, dy } => Action::Input(vec![
             egui::Event::PointerMoved(egui::pos2(x, y)),
             egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },

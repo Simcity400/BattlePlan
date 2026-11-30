@@ -88,6 +88,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let mut window = Window { minimised: false, occluded: false, size: run.size };
     let (mut app, mut events) = (Vec::new(), Vec::new());
     let failing = std::cell::Cell::new(0u32);
+    let mut pointer = egui::Pos2::ZERO;
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<_>| -> Result<(), String> {
         let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: std::mem::take(events), app: std::mem::take(app), focused: true };
         let turned = if failing.get() > 0 {
@@ -106,6 +107,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     for step in steps {
         match script::action(step)? {
             Action::App(event) => app.push(event),
+            Action::DownOn(label) => {
+                let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                pointer = at;
+                events.extend(script::down(at));
+            }
+            Action::MoveBy { dx, dy } => {
+                pointer += egui::vec2(dx, dy);
+                events.push(egui::Event::PointerMoved(pointer));
+            }
+            Action::UpHere => events.extend(script::up(pointer)),
             Action::Press(label) => {
                 let mut at = shell.find(&label);
                 for _ in 0..PRESS_FRAMES {

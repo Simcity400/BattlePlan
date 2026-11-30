@@ -24,6 +24,7 @@ struct Driver {
     wait: f64,
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
+    pointer: egui::Pos2,
 }
 
 impl Driver {
@@ -33,6 +34,16 @@ impl Driver {
             let Some(action) = self.actions.pop_front() else { return Ok(()) };
             match action {
                 Action::App(event) => app.push(event),
+                Action::DownOn(label) => {
+                    let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                    self.pointer = at;
+                    events.extend(crate::script::down(at));
+                }
+                Action::MoveBy { dx, dy } => {
+                    self.pointer += egui::vec2(dx, dy);
+                    events.push(egui::Event::PointerMoved(self.pointer));
+                }
+                Action::UpHere => events.extend(crate::script::up(self.pointer)),
                 Action::Press(label) => {
                     let now = shell.find(&label);
                     let tries = match self.pressing.take() {
