@@ -1612,7 +1612,7 @@ fn each_composed_fact_carries_its_own_state_and_derived_figures_inherit_theirs()
     use widget_core::ValueKind;
     let shares = |m: &BarsModel| {
         let cols = crate::Cols::of(&m.rows);
-        let f = compose(&m.rows, &cols, m.spec.0.form, 0);
+        let f = compose(&m.rows, &cols, &m.spec.0, 0);
         let Shape::Shares { parts, .. } = &f.shape else { panic!("a share row") };
         (f.withheld.is_some(), parts.iter().map(|p| (p.count.value.kind(), p.share.as_ref().map(|s| s.value.kind()))).collect::<Vec<_>>())
     };
@@ -1622,7 +1622,7 @@ fn each_composed_fact_carries_its_own_state_and_derived_figures_inherit_theirs()
     let mut b = BarsBuilder::race(1, "Fuel", Format::Integer);
     b.row("r", who("Navy", 1), partial(40)).target(known(100));
     let m = b.build().unwrap();
-    let f = compose(&m.rows, &crate::Cols::of(&m.rows), Form::Race, 0);
+    let f = compose(&m.rows, &crate::Cols::of(&m.rows), &m.spec.0, 0);
     let Shape::Race { shortfall: Some(s), .. } = &f.shape else { panic!("a shortfall") };
     assert_eq!((s.value.kind(), s.value.measured()), (ValueKind::Partial, Some(Fixed::integer(60))), "the shortfall inherits the partial reading");
 }
@@ -1764,7 +1764,7 @@ fn a_negative_whole_with_withheld_parts_is_a_signed_fact_at_every_width() {
     let mut b = BarsBuilder::stacked(1, "Total", Format::Integer, &two_parts());
     b.share_row("r", who("Region", 1), known(-12), [(Arc::from("a"), known(3)), (Arc::from("b"), withheld())]);
     assert!(matches!(b.build(), Err(BuildError::Negative { .. })), "a negative whole cannot hold a measured part");
-    let f = crate::facts::compose(&m.rows, &crate::Cols::of(&m.rows), Form::Shares, 0);
+    let f = crate::facts::compose(&m.rows, &crate::Cols::of(&m.rows), &m.spec.0, 0);
     assert!(f.withheld.is_some(), "the composition is withheld by name");
     let crate::facts::Shape::Shares { whole, .. } = &f.shape else { panic!("a share row") };
     assert_eq!(whole.value.measured(), Some(Fixed::integer(-12)));
@@ -1832,4 +1832,30 @@ fn a_row_with_no_recorded_paint_takes_the_missing_mark_binding() {
     let p = &layout_of(&kit, &m, None, 500.0, 200.0).visible[0];
     let missing = kit.cx().ink(kit.styles.bars.missing_mark);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "{:?}", p.marks);
+}
+
+#[test]
+fn a_withheld_rank_is_shown_as_withheld_and_the_list_says_why() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("a", who("Alpha", 1), known(10));
+    b.row("b", who("Beta", 2), Value::NotRecorded(reason("not read")));
+    b.row("c", who("Gamma", 3), Value::NotApplicable(reason("no army")));
+    b.sorted(Direction::Descending).ranked();
+    let m = b.build().unwrap();
+    assert!(m.spec.0.unranked.is_some(), "an unread contender withholds the ranking; a not-applicable one does not count");
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 300.0));
+    assert_eq!(shown_as(&m, &d.layout, "a", "rank"), Some(Shown::Withheld));
+    assert_eq!(shown_as(&m, &d.layout, "a", "value"), Some(Shown::Exact));
+    assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "ranking" && x.shown == Shown::Withheld), "the list reports the withheld ranking");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("not recorded")), "the list names why");
+    let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Rank" && matches!(r.value, TipValue::NotApplicable(_))), "{:?}", tip.rows);
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("a", who("Alpha", 1), known(10));
+    b.row("c", who("Gamma", 3), Value::NotApplicable(reason("no army")));
+    b.sorted(Direction::Descending).ranked();
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 300.0);
+    assert_eq!((m.spec.0.unranked.clone(), shown_as(&m, &l, "a", "rank")), (None, Some(Shown::Exact)));
 }

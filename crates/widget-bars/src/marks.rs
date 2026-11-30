@@ -8,6 +8,8 @@ use widget_core::paint::{band, focus_ring, hatch, legend};
 use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
 use crate::model::{BarsModel, Form};
 
+const UNRANKED: &str = "Ranking incomplete";
+
 pub fn axis_key(i: usize) -> AxisKey {
     AxisKey(Key::of(("bars-axis", i)))
 }
@@ -29,7 +31,11 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), rows_bottom), &RectStyle::fill(cx.ink(role)));
         });
     }
-    let list = out.node(Node::new(Key::of(("bars", "list")), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour));
+    let mut node = Node::new(Key::of(("bars", "list")), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour);
+    if let (true, Some(why)) = (spec.ranks, &spec.unranked) {
+        node = node.name(why.to_string());
+    }
+    let list = out.node(node);
     let offset = l.rows_top - l.scroll;
     for p in &l.visible {
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
@@ -89,7 +95,10 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                     let t = cx.shape(text, TypeRole::Data, Some(c.width()));
                     out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, ink);
                 }
-                if let Some(text) = &spec.caption_right {
+                if let (true, Some(_)) = (spec.ranks, &spec.unranked) {
+                    let t = cx.shape(UNRANKED, TypeRole::Label, None);
+                    out.b.text(Key::of(("bars", "unranked")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
+                } else if let Some(text) = &spec.caption_right {
                     let t = cx.shape(text, TypeRole::Label, None);
                     out.b.text(Key::of(("bars", "caption-right")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
                 }

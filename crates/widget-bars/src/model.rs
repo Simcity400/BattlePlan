@@ -43,6 +43,7 @@ pub struct BarsSpec {
     pub ranks: bool,
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
+    pub unranked: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,6 +267,10 @@ impl RowMut<'_> {
     }
 }
 
+pub fn incomplete(n: usize, why: &str) -> String {
+    if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
+}
+
 fn own_columns(form: Form) -> &'static [&'static str] {
     match form {
         Form::Race => &[col::VALUE, col::TARGET, col::READOUT, col::READOUT_NOTE, col::SHORTFALL],
@@ -381,6 +386,7 @@ impl BarsBuilder {
                 ranks: false,
                 top: None,
                 followed: None,
+                unranked: None,
             },
             table: Table::new(columns),
             error: None,
@@ -595,6 +601,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn unranked(&mut self, why: &str) -> &mut Self {
+        self.spec.unranked = Some(why.into());
+        self
+    }
+
     pub fn follow(&mut self, key: &str) -> &mut Self {
         self.spec.followed = Some(RowKey::from(key));
         self
@@ -626,7 +637,11 @@ impl BarsBuilder {
                 let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
                 ga.cmp(&gb).then(hb.cmp(&ha)).then_with(|| compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction))
             });
-            if self.spec.ranks {
+            let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
+            if self.spec.ranks && self.spec.unranked.is_none() && unread > 0 {
+                self.spec.unranked = Some(incomplete(unread, "not recorded").into());
+            }
+            if self.spec.ranks && self.spec.unranked.is_none() {
                 let rank = self.table.column(col::RANK).expect("rank column");
                 let mut last: Option<(Option<Fixed>, i64)> = None;
                 let mut place = 0i64;
@@ -666,6 +681,7 @@ impl Codec for BarsSpec {
         w.bool(self.ranks);
         w.opt(&self.top, |w, t| w.u64(u64::from(*t)));
         w.opt(&self.followed, |w, k| k.encode(w));
+        w.opt(&self.unranked, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -684,7 +700,8 @@ impl Codec for BarsSpec {
         let ranks = r.bool()?;
         let top = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
         let followed = r.opt(RowKey::decode)?;
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed })
+        let unranked = r.opt(Reader::str)?;
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked })
     }
 }
 

@@ -180,6 +180,7 @@ pub enum Mark {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     Name,
+    Rank,
     Art,
     Value,
     Target,
@@ -202,6 +203,7 @@ impl Field {
     pub fn name(&self) -> String {
         match self {
             Field::Name => "name".into(),
+            Field::Rank => "rank".into(),
             Field::Art => "art".into(),
             Field::Value => "value".into(),
             Field::Target => "target".into(),
@@ -590,7 +592,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     };
     let data_count = (0..shown).filter(|&i| !is_section(t, &cols, i)).count();
 
-    let has_caption = spec.caption.is_some() || (form == Form::Paired && (spec.left_header.is_some() || spec.right_header.is_some())) || form == Form::StackedPair;
+    let has_caption = spec.caption.is_some() || (spec.ranks && spec.unranked.is_some()) || (form == Form::Paired && (spec.left_header.is_some() || spec.right_header.is_some())) || form == Form::StackedPair;
     let caption_h = if has_caption { st.caption_height } else { 0.0 };
     let legend_entries: Vec<LegendEntry> = if matches!(form, Form::Shares | Form::Stacked) {
         cols.parts
@@ -1136,6 +1138,9 @@ fn place(
             if let Some(rank) = cell(t, i, cols.rank).int() {
                 let text = cx.shape(&rank.to_string(), st.rank_font, None);
                 r.plain(g.rank_x + st.rank_width - text.width, text, cx.ink(st.rank_ink));
+                r.shows_as(Field::Rank, Shown::Exact);
+            } else if spec.ranks && spec.unranked.is_some() {
+                r.shows_as(Field::Rank, Shown::Withheld);
             }
             let mut art_unshown = None;
             if let Some(a) = cell(t, i, cols.art).art() {
@@ -1170,9 +1175,9 @@ fn place(
             Some(r) if r.key == key => i,
             _ => nt.position(&key)?,
         };
-        Some(compose(nt, nc, spec.form, j))
+        Some(compose(nt, nc, spec, j))
     });
-    let mut facts = compose(t, cols, spec.form, i);
+    let mut facts = compose(t, cols, spec, i);
     facts.art = art_unshown.clone();
     let next_table = next_rows.as_ref().map_or(t, |(nt, _)| *nt);
     let radius = cx.radius(st.bar_radius).min(bar_h * st.bar_radius_cap_ratio);
