@@ -109,6 +109,7 @@ impl Widget {
             return false;
         }
         let mut built = false;
+        let mut kept = None;
         let mut body = decision.body.clone();
         let mut chip = decision.chip;
         let per_hour = matches!(self.built, BuiltProgram::PerHour(_));
@@ -145,13 +146,19 @@ impl Widget {
                             self.failed = None;
                             built = true;
                         }
+                        Err(_) if !matches!(decision.body, Body::Picture) && self.panel.model().is_some() => kept = self.panel.model().map(|m| m.hour),
                         Err(reason) => {
                             self.panel.clear_model();
                             self.failed = Some(reason);
                         }
                     }
                 }
-                self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
+                if let Some(hour) = kept {
+                    body = Body::Held { since: hour };
+                    chip = TimeChip::Held { hour };
+                } else {
+                    self.shown = Some((Arc::clone(now), decision.next.clone(), decision.hour));
+                }
                 if let Some(reason) = &self.failed {
                     if matches!(decision.body, Body::Picture) {
                         body = Body::NotRecorded { reason: Some(reason.clone()), span: None };
@@ -163,6 +170,7 @@ impl Widget {
             }
         }
         if let Some(generation) = decision.generation
+            && kept.is_none()
             && self.presented != Some(generation)
         {
             self.presented = Some(generation);
