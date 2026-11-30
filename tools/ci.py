@@ -48,7 +48,13 @@ UNIFY = "test-unify"
 WEIGHTS = ROOT / "tools" / "ci-weights.json"
 LEG_SLACK = 240
 GROUP_CACHE = "group-"
-SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll")
+SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll") if sys.platform == "win32" else ("libdxcompiler.so",)
+LINUX_SHADER_COMPILER = (
+    "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/linux_dxc_2026_07_29.x86_x64.tar.gz",
+    "55665c87824051ed4774ff3280a79ccbbb7d39243b9736ca5e98222134112d54",
+    "linux_dxc_2026_07_29.x86_x64/lib/libdxcompiler.so",
+)
+SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
 
 
 def nextest_deps_dir(command, root=ROOT, env=None):
@@ -66,11 +72,55 @@ def nextest_deps_dir(command, root=ROOT, env=None):
     return target / profile / "deps"
 
 
+def install_linux_shader_compiler(cache, out, pinned=LINUX_SHADER_COMPILER):
+    """Downloads the pinned DXC release for Linux, checks its SHA-256 and extracts libdxcompiler.so
+    into `cache`. Returns an exit code; the reason for a failure goes to `out`."""
+    import tarfile
+    import urllib.request
+    url, digest, member = pinned
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        archive = Path(folder) / "dxc.tar.gz"
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, open(archive, "wb") as file:
+                shutil.copyfileobj(response, file, 1 << 20)
+        except OSError as error:
+            out.write(f"DXC download failed: {error}\n".encode())
+            return 1
+        sha = hashlib.sha256()
+        with open(archive, "rb") as file:
+            for chunk in iter(lambda: file.read(1 << 20), b""):
+                sha.update(chunk)
+        if sha.hexdigest() != digest:
+            out.write(f"DXC archive SHA256 mismatch: expected {digest}, got {sha.hexdigest()}\n".encode())
+            return 1
+        with tarfile.open(archive) as tar:
+            try:
+                source = tar.extractfile(member)
+            except KeyError:
+                source = None
+            if source is None:
+                out.write(f"DXC archive is missing {member}\n".encode())
+                return 1
+            staged = cache / Path(member).name
+            with source, open(staged.with_suffix(".part"), "wb") as file:
+                shutil.copyfileobj(source, file, 1 << 20)
+            staged.with_suffix(".part").replace(staged)
+    return 0
+
+
 def stage_shader_compiler(command, log, root=ROOT, env=None):
-    """Stages the pinned DXC DLLs beside `cargo nextest`'s test binaries via tools/install-shader-compiler.ps1."""
+    """Stages the pinned DXC beside `cargo nextest`'s test binaries: the DLLs via
+    tools/install-shader-compiler.ps1 on Windows, libdxcompiler.so from the same release elsewhere."""
     deps = nextest_deps_dir(command, root=root, env=env)
     cache = deps.parent.parent / "shader-compiler"
     deps.mkdir(parents=True, exist_ok=True)
+    if not all((cache / name).is_file() for name in SHADER_COMPILER) and sys.platform != "win32":
+        with open(log, "ab") as out:
+            out.write(f"$ install {LINUX_SHADER_COMPILER[0]}\n".encode())
+            code = install_linux_shader_compiler(cache, out)
+        if code != 0:
+            return code
     if not all((cache / name).is_file() for name in SHADER_COMPILER):
         installer = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                      str(root / "tools" / "install-shader-compiler.ps1"), "-Destination", str(cache)]
@@ -657,7 +707,7 @@ class Runner:
         else:
             if report:
                 report.unlink(missing_ok=True)
-            if (not self.local and sys.platform == "win32" and job.name == "rust-test"
+            if (not self.local and SHADER_COMPILER_JOB.get(sys.platform) == job.name
                     and "shader-pipeline" in test_reach(self.crates, decision.crates)):
                 stage_code = stage_shader_compiler(command, log)
                 if stage_code != 0:

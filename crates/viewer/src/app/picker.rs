@@ -972,8 +972,11 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("hoi4-campaign-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let previous = std::env::var_os("LOCALAPPDATA");
-        unsafe { std::env::set_var("LOCALAPPDATA", &root) };
+        let redirected = platform::redirect(&root, &root);
+        let previous: Vec<_> = redirected.iter().map(|(name, _)| (*name, std::env::var_os(name))).collect();
+        for (name, path) in &redirected {
+            unsafe { std::env::set_var(name, path) };
+        }
         let mut host = Store::open();
         let service = dashboard::Service::new(Arc::new(|_| true)).unwrap();
         let replay = crate::playback::tests::fixture();
@@ -1028,15 +1031,17 @@ mod tests {
         assert_eq!(viewer.frame_day_night(hour, &speeds).strength, 1.0);
         assert!(!viewer.playing);
         service.shutdown();
-        unsafe {
-            match previous {
-                Some(value) => std::env::set_var("LOCALAPPDATA", value),
-                None => std::env::remove_var("LOCALAPPDATA"),
+        let folder = platform::data_dir().unwrap();
+        for (name, value) in previous {
+            match value {
+                Some(value) => unsafe { std::env::set_var(name, value) },
+                None => unsafe { std::env::remove_var(name) },
             }
         }
-        std::fs::remove_file(root.join("BattlePlan").join("map-settings.json")).unwrap();
-        std::fs::remove_file(root.join("BattlePlan").join("map-settings.lock")).unwrap();
-        std::fs::remove_dir(root.join("BattlePlan")).unwrap();
+        assert_eq!(folder.parent(), Some(root.as_path()));
+        std::fs::remove_file(folder.join("map-settings.json")).unwrap();
+        std::fs::remove_file(folder.join("map-settings.lock")).unwrap();
+        std::fs::remove_dir(folder).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 

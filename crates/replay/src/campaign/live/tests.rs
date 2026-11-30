@@ -934,8 +934,12 @@ fn another_owner_adds_its_extents_and_resume_state_to_each_revision() {
         .unwrap();
     assert_eq!(progress, Progress::Paused);
     assert_eq!(host.committed.len(), 1);
+    let second = || LiveWriter::open_with(&folder.recording(), &folder.state(), SOURCE, 0, Settings::LOW, Vec::new(), recorder_derive::writers());
+    let refused = second().err().expect("a second writer of a recording in use is refused").to_string();
+    assert!(cfg!(windows) || refused.contains("another writer"), "{refused}");
     drop(writer);
     let mut writer = open();
+    assert!(second().is_err(), "a writer that took the recording up holds it too");
     let mut journal = Journal::open(&folder.journal(), 0);
     journal.start(writer.segments()).unwrap();
     assert_eq!(writer.advance(&mut journal, &mut host, &|| false).unwrap(), Progress::Finished);

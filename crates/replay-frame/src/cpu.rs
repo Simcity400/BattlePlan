@@ -1104,10 +1104,50 @@ fn process_ns() -> Option<u64> {
     (read != 0).then(|| (filetime(kernel) + filetime(user)) * 100)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+struct Handle(Option<libc::clockid_t>);
+
+#[cfg(target_os = "linux")]
+impl Handle {
+    fn current() -> Self {
+        let mut clock = 0;
+        // SAFETY: the calling thread is live and clock is writable.
+        let read = unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &raw mut clock) };
+        Self((read == 0).then_some(clock))
+    }
+    fn cycles(&self) -> Option<u64> {
+        self.times_ns().map(ns_cycles)
+    }
+    fn times_ns(&self) -> Option<u64> {
+        clock_ns(self.0?)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn current_cycles() -> u64 {
+    CYCLE_READS.with(|reads| reads.set(reads.get() + 1));
+    clock_ns(libc::CLOCK_THREAD_CPUTIME_ID).map_or(0, ns_cycles)
+}
+
+#[cfg(target_os = "linux")]
+fn ns_cycles(ns: u64) -> u64 {
+    (ns as f64 * *TSC_HZ.get_or_init(calibrate) / 1e9) as u64
+}
+
+#[cfg(target_os = "linux")]
+fn clock_ns(clock: libc::clockid_t) -> Option<u64> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: time is writable; a failed read leaves it unused.
+    if unsafe { libc::clock_gettime(clock, &raw mut time) } != 0 {
+        return None;
+    }
+    u64::try_from(time.tv_sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(time.tv_nsec).ok()?)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 struct Handle;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Handle {
     fn current() -> Self {
         Self
@@ -1120,19 +1160,14 @@ impl Handle {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn current_cycles() -> u64 {
     0
 }
 
 #[cfg(target_os = "linux")]
 fn process_ns() -> Option<u64> {
-    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: time is writable; the process CPU clock always exists.
-    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &raw mut time) } != 0 {
-        return None;
-    }
-    u64::try_from(time.tv_sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(time.tv_nsec).ok()?)
+    clock_ns(libc::CLOCK_PROCESS_CPUTIME_ID)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -1209,6 +1244,18 @@ pub fn capture_reader_calls<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_threads_own_clock_counts_the_work_it_does() {
+        let handle = Handle::current();
+        let (times, cycles) = (handle.times_ns().unwrap(), handle.cycles().unwrap());
+        let mut spun = 0u64;
+        while handle.times_ns().unwrap() == times {
+            spun = std::hint::black_box(spun.wrapping_add(1));
+        }
+        assert!(handle.cycles().unwrap() > cycles);
+        assert!(current_cycles() > 0);
+    }
 
     #[test]
     fn helper_context_keeps_parent_ownership_and_restores_the_worker_on_unwind() {
