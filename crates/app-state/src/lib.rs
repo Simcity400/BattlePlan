@@ -1,4 +1,5 @@
 pub mod app;
+pub mod country;
 pub mod document;
 pub mod export;
 pub mod frame;
@@ -20,12 +21,13 @@ mod tests;
 
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
-pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 12] {
+pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 13] {
     fn of<M: Machine>(name: &'static str) -> (&'static str, &'static [Transition], &'static [&'static str]) {
         (name, M::TABLE, M::RESTING)
     }
     [
         of::<session::Slot>("campaign"),
+        of::<country::Header>("header country"),
         of::<library::Library>("library"),
         of::<document::Persisted<settings::Settings>>("persisted document"),
         of::<playback::Playback>("playback"),

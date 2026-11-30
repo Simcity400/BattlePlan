@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use playback_clock::Sample;
 
+use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Target};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
@@ -49,6 +51,7 @@ pub enum AppEvent {
     Show(Role),
     Campaign(Role, CampaignEvent),
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
+    Header(Role, HeaderEvent),
     Library(LibraryEvent),
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
@@ -74,6 +77,7 @@ pub enum AppEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEffect {
     Campaign(Role, CampaignEffect),
+    Header(Role, HeaderEffect),
     Library(LibraryEffect),
     Notes(SaveEffect<CampaignNotes>),
     Layouts(SaveEffect<PagesDocument>),
@@ -103,6 +107,7 @@ pub struct App {
     theme: ThemeEditor,
     input: Input,
     width: u32,
+    headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
 }
 
 type Shown = Option<(RecordingId, u64)>;
@@ -126,6 +131,7 @@ impl App {
             theme: ThemeEditor::Closed,
             input: Input::default(),
             width: crate::layout::BREAKPOINTS[0].0,
+            headers: BTreeMap::new(),
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.settings.value().folders.recordings.clone() {
@@ -197,6 +203,14 @@ impl App {
         &self.input
     }
 
+    pub fn header(&self, role: Role) -> Option<&Header> {
+        self.headers.get(&role).map(|(_, header)| header)
+    }
+
+    pub fn followed(&self, role: Role) -> Followed<'_> {
+        self.header(role).map_or(Followed::Player, Header::followed)
+    }
+
     pub fn arrangement(&self) -> crate::layout::Arrangement {
         crate::layout::arranged(self.pages.placements(), self.width)
     }
@@ -226,6 +240,7 @@ impl App {
 
     pub fn step(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         let shown = self.shown();
+        let at = self.sample().map(|sample| (sample.branch, sample.hour()));
         let settings = self.settings.value().clone();
         let pages_event = matches!(event, AppEvent::Pages(_));
         let mut effects = match self.route(event).split() {
@@ -233,6 +248,7 @@ impl App {
             Err(outcome) => return outcome,
         };
         self.follow_shown(shown, &mut effects);
+        self.follow_header(at, &mut effects);
         self.follow_settings(&settings, &mut effects);
         self.follow_frames();
         self.follow_layout_save();
@@ -281,6 +297,11 @@ impl App {
                 out.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
                 Outcome::Applied(out)
             }
+            AppEvent::Header(_, HeaderEvent::At { .. } | HeaderEvent::Reset) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Header(role, event) => match self.headers.get_mut(&role) {
+                Some((_, header)) => header.step(event).map(|effect| AppEffect::Header(role, effect)),
+                None => Outcome::refuse(crate::session::NO_CAMPAIGN),
+            },
             AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
                 let outcome = self.library.step(event).map(AppEffect::Library);
@@ -522,6 +543,32 @@ impl App {
             if self.campaigns.shown().is_none_or(|(shown, _)| shown.id != recording) {
                 self.export.step(ExportEvent::Closed(recording));
             }
+        }
+    }
+
+    fn follow_header(&mut self, before: Option<(u64, i32)>, effects: &mut Vec<AppEffect>) {
+        let opened: Vec<(Role, RecordingId)> = self
+            .campaigns
+            .roles()
+            .filter_map(|(role, slot)| match slot.state() {
+                Campaign::Open { recording, .. } => Some((role, recording.id.clone())),
+                _ => None,
+            })
+            .collect();
+        for (role, recording) in opened {
+            let (held, header) = self.headers.entry(role).or_default();
+            if held.as_ref() != Some(&recording) {
+                header.step(HeaderEvent::Reset);
+                *held = Some(recording);
+            }
+        }
+        let now = self.sample().map(|sample| (sample.branch, sample.hour()));
+        let (Some(role), Some((branch, hour))) = (self.campaigns.shown_role(), now) else { return };
+        if now == before {
+            return;
+        }
+        if let Some((_, header)) = self.headers.get_mut(&role) {
+            effects.extend(header.step(HeaderEvent::At { branch, hour }).effects().into_iter().map(|effect| AppEffect::Header(role, effect)));
         }
     }
 

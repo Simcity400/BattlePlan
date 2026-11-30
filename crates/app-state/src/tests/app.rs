@@ -210,6 +210,25 @@ fn a_join_choice_is_kept_in_the_campaign_notes_and_restored_on_the_next_open() {
 }
 
 #[test]
+fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recording() {
+    use crate::country::{Followed, HeaderEffect, HeaderEvent};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
+    let moved = app.step(AppEvent::Playback(PlaybackEvent::Seek(120))).effects();
+    let Some(token) = moved.iter().find_map(|e| match e {
+        AppEffect::Header(r, HeaderEffect::Resolve { token, slot: 3, hour: 120, .. }) if *r == role => Some(*token),
+        _ => None,
+    }) else { panic!("{moved:?}") };
+    app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None }));
+    assert_eq!(app.followed(role), Followed::Gone { tag: "GER" });
+    assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Reset)), Outcome::Ignored(Ignored::NotNow));
+    let (_, token) = opening(&app.step(AppEvent::Campaign(role, CampaignEvent::Open(path(5)))).effects());
+    app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(5), 1) }));
+    assert_eq!(app.followed(role), Followed::Player, "another recording starts from its player's country");
+}
+
+#[test]
 fn shortcuts_change_settings_and_never_fire_while_typing() {
     let mut app = start();
     let ctrl_b = InputEvent::KeyDown { code: 48, key: Key::Char('b'), mods: Mods { ctrl: true, ..Mods::default() }, repeat: false };
