@@ -204,7 +204,7 @@ fn composed_figures_match_shaping_the_whole_string_in_every_neighbouring_context
                         continue;
                     }
                     let mut inner = text.lock();
-                    let mut laid = crate::Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
+                    let mut laid = crate::Laid { glyphs: Vec::new(), pen: 0.0 };
                     inner.shape_run(0, &s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, &st, st.size, &mut laid);
                     if fast.glyphs != laid.glyphs || fast.width != laid.pen {
                         wrong.insert(s);
@@ -233,4 +233,21 @@ fn a_combining_cluster_that_needs_a_fallback_face_stays_in_one_face() {
     let inner = text.lock();
     let faces: Vec<u16> = shaped.glyphs.iter().map(|g| inner.keys[g.id.0 as usize].face).collect();
     assert!(!faces.is_empty() && faces.iter().all(|&f| f == faces[0]), "the cluster was split across faces {faces:?}");
+}
+
+#[test]
+fn truncation_keeps_a_logical_prefix_and_shapes_it_with_the_ellipsis() {
+    let text = TextSystem::new();
+    let body = style(12.5, 400, false);
+    let name = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}";
+    let kept = text.shape("\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{2026}", &body, None);
+    let cut = text.shape(name, &body, Some(kept.width + 0.01));
+    assert!(cut.truncated);
+    let rtl = (&cut.glyphs, cut.width) == (&kept.glyphs, kept.width);
+
+    let tracked = TypeStyle { tracking: 2.0, ..body };
+    let a = text.shape("A\u{2026}", &tracked, None);
+    let cut = text.shape("ABCDE", &tracked, Some(a.width));
+    let ltr = (&cut.glyphs, cut.width) == (&a.glyphs, a.width);
+    assert!(rtl && ltr, "the right-to-left name kept its logical prefix: {rtl}; the tracking before the ellipsis was kept: {ltr}");
 }
