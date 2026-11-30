@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
 use crate::session::RecordingId;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: RecordingId,
     pub path: PathBuf,
@@ -30,8 +32,9 @@ pub struct Library {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LibraryEvent {
+    #[serde(skip)]
     SetFolder(PathBuf),
     Refresh,
     Retry,

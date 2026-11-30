@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, PageId, PagesDocument, Placement, PlacementId, ViewRef, NEW_PAGE};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
@@ -29,19 +31,19 @@ pub enum PageTask {
     Deleting { page: PageId },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shift {
     Up,
     Down,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SaveAs {
     Update,
     New,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PagesEvent {
     Show(PageId),
     AddPage,
@@ -66,9 +68,12 @@ pub enum PagesEvent {
     Remove(PlacementId),
     Name(String),
     Save(SaveAs),
+    #[serde(skip)]
     Change(PlacementId, Change),
     AddBelow { source: PlacementId, view: ViewRef },
+    #[serde(skip)]
     Written,
+    #[serde(skip)]
     NotWritten(String),
 }
 

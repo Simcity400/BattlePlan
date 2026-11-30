@@ -96,8 +96,9 @@ pub struct Persisted<T> {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SaveEvent<T> {
+    #[serde(skip)]
     Change(T),
     Retry,
     Written(Token),

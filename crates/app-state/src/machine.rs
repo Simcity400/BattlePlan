@@ -1,7 +1,33 @@
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Token(u64);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "playback_clock::Extent")]
+pub(crate) struct ExtentDef {
+    first: i32,
+    last: i32,
+}
+
+pub(crate) mod extents {
+    use playback_clock::Extent;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Held(#[serde(with = "super::ExtentDef")] Extent);
+
+    pub fn serialize<S: Serializer>(extents: &[Extent], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(extents.iter().map(|extent| Held(*extent)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Extent>, D::Error> {
+        Ok(Vec::<Held>::deserialize(deserializer)?.into_iter().map(|Held(extent)| extent).collect())
+    }
+}
 
 impl Token {
     #[cfg(test)]

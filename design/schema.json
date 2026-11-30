@@ -726,6 +726,11 @@
     "value": "number"
    }
   ],
+  "grid": {
+   "row": "number",
+   "gap": "number",
+   "use?": "text"
+  },
   "radius": [
    {
     "role": "text",
