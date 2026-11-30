@@ -254,7 +254,10 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, pass: Pass, lanes: &mut [Lane]
                         }
                         lane.writer = Some(writer);
                     }
-                    Err(skip) => lane.done = Some(Ok(Done::Skipped(skip))),
+                    Err(skip) => {
+                        lane.cost.damaged += u64::from(skip == Skip::ReadersPresent);
+                        lane.done = Some(Ok(Done::Skipped(skip)));
+                    }
                 }
                 Ok(())
             });

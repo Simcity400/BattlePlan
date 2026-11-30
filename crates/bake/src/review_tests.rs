@@ -409,14 +409,14 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     let key_a = dataset::cache_key(&a.recording, &instance, span);
     let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
-    crate::publish(&cache, &a, &key_a, span, &AtomicBool::new(false), crate::Done::Baked).unwrap();
+    publish_one(&cache, &a, &key_a, span, &crate::Publication::default(), crate::Done::Baked);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a.clone()]);
     let key_b = dataset::cache_key(&b.recording, &instance, span);
-    let published = AtomicBool::new(false);
-    crate::publish(&cache, &b, &key_b, span, &published, crate::Done::Baked).unwrap();
+    let published = crate::Publication::default();
+    publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "variant B has no readable timeline yet, so A stays discoverable");
     let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("variant B gets a writer") };
-    crate::publish(&cache, &b, &key_b, span, &published, crate::Done::Baked).unwrap();
+    publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b], "once B's timeline is readable it replaces A");
     drop(writer);
 }
@@ -457,13 +457,13 @@ fn item_r4_2_a_variant_skipped_for_corruption_never_displaces_a_good_manifest() 
     let key_a = dataset::cache_key(&a.recording, &instance, span);
     let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
-    crate::publish(&cache, &a, &key_a, span, &AtomicBool::new(false), crate::Done::Baked).unwrap();
+    publish_one(&cache, &a, &key_a, span, &crate::Publication::default(), crate::Done::Baked);
     let key_b = dataset::cache_key(&b.recording, &instance, span);
     damaged_day(&cache, &key_b, span);
     let reader = cache.open(&key_b, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged timeline");
     let done = bake_one(&cache, &key_b, span, Pass::Fine, &AtomicBool::new(false), None).unwrap();
     assert_eq!(done, crate::Done::Skipped(Skip::ReadersPresent), "the damaged file cannot be removed while a reader holds it");
-    crate::publish(&cache, &b, &key_b, span, &AtomicBool::new(false), done).unwrap();
+    publish_one(&cache, &b, &key_b, span, &crate::Publication::default(), done);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "a variant known to be corrupt replaced the good one");
     drop(reader);
 }
@@ -576,14 +576,14 @@ fn healthy_sibling_cannot_publish_damaged_variant() {
         let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
         writer.close().unwrap();
     }
-    crate::publish(&cache, &a, &dataset::cache_key(&a.recording, &factories, span), span, &AtomicBool::new(false), Done::Baked).unwrap();
+    publish_one(&cache, &a, &dataset::cache_key(&a.recording, &factories, span), span, &crate::Publication::default(), Done::Baked);
     let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
     let damaged = crate::Cost { damaged: 1, ..crate::Cost::default() };
     let outcomes = vec![
         (dataset::cache_key(&b.recording, &army, span), (unit(1), damaged, Ok(Done::Skipped(Skip::ReadersPresent)))),
         (dataset::cache_key(&b.recording, &factories, span), (unit(0), crate::Cost::default(), Ok(Done::Baked))),
     ];
-    crate::publish_job(&cache, &b, outcomes, &AtomicBool::new(false), &AtomicBool::new(false));
+    crate::publish_job(&cache, &b, outcomes, &crate::Publication::default());
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "B's manifest would point readers at its damaged army unit");
 }
 
@@ -664,4 +664,81 @@ fn the_baker_takes_the_main_history_else_the_lowest_branch() {
     let side = [branch("7", 99_999, false), branch("12", 10, false), branch("4", 50, false)];
     assert_eq!(crate::open::chosen(&side, None).map(|b| b.id.as_str()), Some("4"), "with no main history, the lowest id");
     assert_eq!(crate::open::chosen(&side, Some(12)).map(|b| b.id.as_str()), Some("12"), "a named branch is that branch");
+}
+
+fn variants(span: Span) -> (dataset::Manifest, dataset::Manifest) {
+    let variant = |content: u8| dataset::Manifest { recording: crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], Some(([content; 32], "english".into()))), span };
+    (variant(1), variant(2))
+}
+
+fn published_a(cache: &Cache, a: &dataset::Manifest, span: Span) {
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let key = dataset::cache_key(&a.recording, &factories, span);
+    let Ok(Ok(writer)) = acquire(cache, &key, span, || named("hour 0")) else { panic!("variant A gets a writer") };
+    writer.close().unwrap();
+    publish_one(cache, a, &key, span, &crate::Publication::default(), Done::Baked);
+    assert_eq!(dataset::read_manifests(cache, &[9; 8]).unwrap(), [a.clone()]);
+}
+
+#[test]
+fn damage_recovery_finds_holds_back_the_variant() {
+    let root = dir("recovery-damage");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let (a, b) = variants(span);
+    published_a(&cache, &a, span);
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let (army_key, factories_key) = (dataset::cache_key(&b.recording, &army, span), dataset::cache_key(&b.recording, &factories, span));
+    for pass in [Pass::Coarse, Pass::Fine] {
+        assert_eq!(bake_one(&cache, &army_key, span, pass, &AtomicBool::new(false), None).unwrap(), Done::Baked);
+    }
+    let path = cache.path(&army_key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(7).rposition(|window| window == b"hour 47").expect("the last hour's payload, which recovery reads");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    let reader = cache.open(&army_key, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged unit");
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::new(army_key.clone()), Lane::new(factories_key.clone())];
+    drive::produce(&cache, span, Pass::Fine, &mut lanes, &mut [fold(), fold()], &mut Hours { stop: None }, &stop);
+    let outcomes: Vec<(CacheKey, crate::Outcome)> = lanes
+        .iter_mut()
+        .zip([(1, army_key.clone()), (0, factories_key.clone())])
+        .map(|(lane, (instance, key))| {
+            let done = match drive::finish(&cache, span, lane) {
+                Finished::Done(done) => done,
+                Finished::Rebuild => Ok(Done::Skipped(Skip::Corrupt)),
+            };
+            (key, (Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() }, lane.cost, done))
+        })
+        .collect();
+    assert!(matches!(outcomes[0].1.2, Ok(Done::Skipped(Skip::ReadersPresent))), "{:?}", outcomes[0].1.2);
+    crate::publish_job(&cache, &b, outcomes, &crate::Publication::default());
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "B was published over a unit whose recovery found damage");
+    drop(reader);
+}
+
+#[test]
+fn damage_found_after_publication_takes_the_variant_back() {
+    let root = dir("late-damage");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let (a, b) = variants(span);
+    published_a(&cache, &a, span);
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let healthy = dataset::cache_key(&b.recording, &factories, span);
+    let Ok(Ok(writer)) = acquire(&cache, &healthy, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
+    let publication = crate::Publication::default();
+    crate::publish_job(&cache, &b, vec![(healthy, (unit(0), crate::Cost::default(), Ok(Done::Baked)))], &publication);
+    let held = crate::Cost { damaged: 1, ..crate::Cost::default() };
+    crate::publish_job(&cache, &b, vec![(dataset::cache_key(&b.recording, &army, span), (unit(1), held, Ok(Done::Skipped(Skip::ReadersPresent))))], &publication);
+    assert!(dataset::read_manifests(&cache, &[9; 8]).unwrap().iter().all(|held| *held != b), "once the run knows a unit of B is damaged, no manifest names B");
+}
+
+fn publish_one(cache: &Cache, manifest: &dataset::Manifest, key: &CacheKey, span: Span, publication: &crate::Publication, done: Done) {
+    publication.settle(cache, manifest, &[crate::Settled { key, chunk: span, done: Some(done), damaged: false }]).unwrap();
 }
