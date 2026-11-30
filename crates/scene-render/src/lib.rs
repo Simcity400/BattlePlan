@@ -613,6 +613,9 @@ impl Renderer {
         if !w.dirty.full {
             w.dirty.records.extend(patch.record_runs.iter().map(|r| (r.first, r.count)));
             w.dirty.order.extend(patch.order_runs.iter().map(|r| (r.first, r.count)));
+            if !tidy {
+                w.dirty.order.push((0, w.mirror.order.len() as u32));
+            }
             w.dirty.slots.extend(patch.slot_runs.iter().map(|r| (r.first, r.count)));
             w.dirty.clips |= patch.clips.is_some();
         }

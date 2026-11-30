@@ -32,8 +32,12 @@ fn seen(srgb: Srgb8, vision: Vision) -> Oklab {
     Oklab::from_linear(m.map(|row| (row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2]).clamp(0.0, 1.0)))
 }
 
+pub(crate) fn distance(a: Srgb8, b: Srgb8, vision: Vision) -> f64 {
+    100.0 * seen(a, vision).distance(seen(b, vision))
+}
+
 pub fn delta_e(a: Srgb8, b: Srgb8, vision: Vision) -> f32 {
-    (100.0 * seen(a, vision).distance(seen(b, vision))) as f32
+    distance(a, b, vision) as f32
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,7 +67,11 @@ impl Palette {
     }
 
     pub fn delta_e(&self, i: usize, j: usize, vision: Vision) -> f32 {
-        delta_e(self.slots[i].srgb, self.slots[j].srgb, vision)
+        self.distance(i, j, vision) as f32
+    }
+
+    pub(crate) fn distance(&self, i: usize, j: usize, vision: Vision) -> f64 {
+        distance(self.slots[i].srgb, self.slots[j].srgb, vision)
     }
 
     pub fn touching_safe(&self) -> usize {

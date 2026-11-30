@@ -120,6 +120,23 @@ impl Entry {
         }
     }
 
+    pub fn follow(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) -> u64 {
+        self.follow_rate();
+        let mut held = lock(&self.anchors);
+        let pace = (playing && speed > 0.0, speed.to_bits());
+        let previous_step = self.playhead.step_hours();
+        if held.1.is_none_or(|(_, previous)| previous != pace.1) {
+            self.playhead.pace(speed);
+        }
+        let seek = sought || self.playhead.step_hours() < previous_step;
+        held.1 = Some(pace);
+        if seek {
+            held.0 = Some(position.floor() as Hour);
+        }
+        self.playhead.anchor(position, pace.0, speed, at, seek);
+        self.playhead.epoch()
+    }
+
     pub fn resume_after_seek(&self, hour: Hour, fraction: f64, join_running: bool, speed: f64, now: Instant) -> (Hour, f64) {
         self.follow_rate();
         let mut held = lock(&self.anchors);

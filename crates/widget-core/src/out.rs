@@ -104,6 +104,9 @@ struct Replay {
     pulses: Vec<Pulse>,
     art: Vec<Arc<str>>,
     wake_ms: Option<u32>,
+    domains: Vec<Domain>,
+    projections: Vec<Projection>,
+    stacks: Vec<Stack>,
     seen: u32,
 }
 
@@ -173,13 +176,16 @@ impl<T: Hash + Clone> Out<T> {
         self.touched += 1;
         if self.b.group(key, stamp) {
             let mut replay = self.groups.remove(&key).expect("a kept group was drawn through Out::group last step");
-            for m in &replay.moving {
-                self.declare(*m);
+            let dim = self.dim;
+            let p = &mut self.picture;
+            p.moving.extend(replay.moving.iter().map(|m| Moving { opacity: m.opacity * dim, ..*m }));
+            p.pulses.extend_from_slice(&replay.pulses);
+            for d in &replay.domains {
+                p.domains.retain(|x| x.key != d.key);
+                p.domains.push(*d);
             }
-            for p in &replay.pulses {
-                self.picture.pulses.push(*p);
-                self.b.slot(p.key, Transform::IDENTITY.with_opacity(p.high));
-            }
+            p.projections.extend(replay.projections.iter().map(|x| Projection { opacity: x.opacity * dim, ..*x }));
+            p.stacks.extend(replay.stacks.iter().map(|x| Stack { opacity: x.opacity * dim, ..x.clone() }));
             for a in &replay.art {
                 self.want(a);
             }
@@ -195,6 +201,9 @@ impl<T: Hash + Clone> Out<T> {
         replay.pulses.clear();
         replay.art.clear();
         replay.wake_ms = None;
+        replay.domains.clear();
+        replay.projections.clear();
+        replay.stacks.clear();
         self.capture = Some(replay);
         draw(self);
         self.b.end_group();
@@ -289,6 +298,9 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn domain(&mut self, domain: Domain) {
+        if let Some(c) = &mut self.capture {
+            c.domains.push(domain);
+        }
         self.picture.domains.retain(|d| d.key != domain.key);
         self.picture.domains.push(domain);
     }
@@ -298,6 +310,9 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn project(&mut self, p: Projection) -> SlotId {
+        if let Some(c) = &mut self.capture {
+            c.projections.push(p);
+        }
         let p = Projection { opacity: p.opacity * self.dim, ..p };
         let domain = p.y.and_then(|(k, _)| self.rest(k));
         let slot = self.b.slot(p.key, p.transform(0.0, domain));
@@ -307,6 +322,9 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn stack(&mut self, stack: Stack) -> Vec<SlotId> {
+        if let Some(c) = &mut self.capture {
+            c.stacks.push(stack.clone());
+        }
         let stack = Stack { opacity: stack.opacity * self.dim, ..stack };
         let ys = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.place(0.0, d));
         let slots = stack

@@ -130,6 +130,7 @@ fn standing_cost() {
 }
 
 fn main() -> io::Result<()> {
+    shader_pipeline::cache::persist_in_user_cache();
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--standing-cost"] {
         standing_cost();

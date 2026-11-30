@@ -90,6 +90,7 @@ struct SlotState {
 #[derive(Clone, Debug)]
 struct MarkState {
     pool: Vec<u32>,
+    owner: Option<Key>,
     slot: u16,
     text: bool,
     exiting: bool,
@@ -135,6 +136,7 @@ pub struct Scene {
     order: Vec<u32>,
     items: Vec<ItemState>,
     present: usize,
+    live: usize,
     slots: Vec<Option<SlotState>>,
     slot_index: KeyMap<u16>,
     slot_free: Vec<u16>,
@@ -207,6 +209,7 @@ impl Scene {
             order: Vec::new(),
             items: Vec::new(),
             present: 0,
+            live: 0,
             slots: vec![None],
             slot_index: KeyMap::default(),
             slot_free: Vec::new(),
@@ -270,19 +273,26 @@ impl Scene {
         };
 
         let mut in_place = true;
-        for m in &build.marks {
+        let ends = build.ends();
+        let Build { marks: built, records, items: built_items, .. } = &mut *build;
+        for (ii, it) in built_items.iter().enumerate() {
+            if it.kept {
+                continue;
+            }
+            let owner = it.group.map(|g| g.0);
+            for m in &mut built[ranges(built_items, ends, ii).marks] {
             let slot = self.slot_map[usize::from(m.slot)];
-            let recs = &build.records[m.start as usize..(m.start + m.len) as usize];
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState {
-                pool: Vec::new(),
-                slot,
-                text: m.text,
-                exiting: false,
-                seen: 0,
-                at: UNPLACED,
-                cap: 0,
-                shown: 0,
-            });
+            let recs = &records[m.start as usize..(m.start + m.len) as usize];
+            let fresh = || MarkState { pool: Vec::new(), owner, slot, text: m.text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0 };
+            let mut st = self.marks.entry(m.key).or_insert_with(fresh);
+            let taken = st.owner.filter(|g| Some(*g) != owner);
+            if taken.is_some_and(|g| built_items.iter().any(|i| i.kept && i.group.map(|x| x.0) == Some(g))) {
+                debug_assert!(false, "duplicate mark key {:?}: it is kept in its group and drawn again", m.key);
+                m.key = m.key.child(2u32);
+                st = self.marks.entry(m.key).or_insert_with(fresh);
+            }
+            self.live = self.live + recs.len() - st.pool.len();
+            st.owner = owner;
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
                 self.free.push(i);
@@ -321,6 +331,7 @@ impl Scene {
             } else {
                 in_place = false;
             }
+            }
         }
 
         let same = in_place && self.seq.len() == self.present && self.same_items(build);
@@ -342,6 +353,10 @@ impl Scene {
             self.restructure(build, generation);
         }
 
+        self.release_dead_slots();
+        if self.order.len() > 2 * (self.live + self.seq.len()) + 64 {
+            self.place();
+        }
         let fading = self.seq.len() != self.present;
         if build.clips != self.clips || fading {
             let mut clips = build.clips.clone();
@@ -448,6 +463,7 @@ impl Scene {
                 }
             } else {
                 let st = self.marks.remove(&key).expect("retained mark");
+                self.live -= st.pool.len();
                 self.free.extend(st.pool);
             }
         }
@@ -509,6 +525,7 @@ impl Scene {
         for flag in keep.iter_mut().skip(last.map_or(0, |l| l + 1)) {
             *flag = false;
         }
+        self.live = live as usize;
         let bloated = cursor > 2 * (live + n as u32) + 64;
         if bloated {
             keep.iter_mut().for_each(|k| *k = false);
@@ -640,11 +657,13 @@ impl Scene {
         let free = &mut self.free;
         let order = &mut self.order;
         let dirty = &mut self.dirty_order;
+        let live = &mut self.live;
         self.seq.retain(|key| {
             let st = &marks[key];
             let alive = st.slot == 0 || slots[usize::from(st.slot)].is_some();
             if !alive {
                 let st = marks.remove(key).expect("retained mark");
+                *live -= st.pool.len();
                 if st.at != UNPLACED {
                     for p in st.at..(st.at + st.cap).min(order.len() as u32) {
                         put(order, dirty, p, BLANK);
@@ -823,20 +842,33 @@ impl Scene {
     }
 
     pub fn semantics(&self) -> Vec<Node> {
-        let mut out: Vec<Node> = Vec::new();
+        let nodes: Vec<&BuiltNode> = self.items.iter().flat_map(|it| &it.nodes).collect();
         let mut index: KeyMap<u32> = KeyMap::default();
-        for n in self.items.iter().flat_map(|it| &it.nodes) {
-            let parent = n.parent.and_then(|k| index.get(&k).copied());
-            let hour = n.node.hour.or_else(|| parent.and_then(|p| out[p as usize].hour));
-            let mut bounds = transform_rect(&self.slot_transform(n.slot), n.node.bounds);
-            if let Some(c) = self.clip_rect(n.clip) {
-                let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
-                bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
-            }
-            index.insert(n.node.key, out.len() as u32);
-            out.push(Node { bounds, parent: parent.map(NodeId), hour, ..n.node.clone() });
+        for (i, n) in nodes.iter().enumerate() {
+            index.entry(n.node.key).or_insert(i as u32);
         }
-        out
+        let parents: Vec<Option<u32>> = nodes.iter().map(|n| n.parent.and_then(|k| index.get(&k).copied())).collect();
+        let hour = |mut i: usize| {
+            for _ in 0..nodes.len() {
+                if let Some(h) = nodes[i].node.hour {
+                    return Some(h);
+                }
+                i = parents[i]? as usize;
+            }
+            None
+        };
+        nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let mut bounds = transform_rect(&self.slot_transform(n.slot), n.node.bounds);
+                if let Some(c) = self.clip_rect(n.clip) {
+                    let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
+                    bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
+                }
+                Node { bounds, parent: parents[i].map(NodeId), hour: hour(i), ..n.node.clone() }
+            })
+            .collect()
     }
 
     pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {

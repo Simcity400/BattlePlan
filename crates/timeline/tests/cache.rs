@@ -167,3 +167,60 @@ fn a_timeline_with_a_damaged_initial_state_is_rebuilt_by_the_writer() {
     cursor.seek(span.first() + 500).expect("seek");
     assert_eq!(cursor.state(), Some(&states[500]));
 }
+
+#[test]
+fn a_damaged_slot_that_remembers_an_old_commit_is_corrupt_on_resume_and_rebuilt() {
+    let scratch = Scratch::new("cache-damaged-slot");
+    let cache = Cache::new(&scratch.0, u64::MAX).expect("cache");
+    let key = view_key(b"rec", "scoreboard", "JAP");
+    let span = Span::new(EPOCH, EPOCH + 24 * 2 - 1).expect("span");
+    let initial = states(1, 21).remove(0);
+    let mut changed = initial.clone();
+    changed.rows.insert(u64::MAX, vec![7; initial.columns]);
+    let old = scratch.file("old.bptl");
+    let mut writer = timeline::Writer::create(&old, &key, span, Keyed::default(), &initial).expect("create");
+    for hour in span.first() + 1..=span.first() + 10 {
+        writer.append_hour(hour, None).expect("quiet hour");
+    }
+    writer.commit().expect("the old commit through hour 10");
+    drop(writer);
+    let old_slot = fs::read(&old).expect("read")[64..128].to_vec();
+    let path = cache.path(&key);
+    fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    drop(timeline::Writer::create(&path, &key, span, Keyed::default(), &initial).expect("create"));
+    let mut damaged = old_slot.clone();
+    damaged[0] = 0;
+    let mut bytes = fs::read(&path).expect("read");
+    bytes[64..128].copy_from_slice(&damaged);
+    fs::write(&path, &bytes).expect("plant the damaged slot");
+    match timeline::Writer::resume(&path, &key, Keyed::default()) {
+        Err(timeline::Error::Corrupt(_)) => {}
+        Ok(mut resumed) => {
+            resumed.append_hour(span.first() + 1, Some(&changed)).expect("append");
+            resumed.commit().expect("commit sequence 2 into the damaged slot");
+            drop(resumed);
+            let mut bytes = fs::read(&path).expect("read");
+            let first_byte_only: Vec<u8> = std::iter::once(bytes[64]).chain(old_slot[1..].iter().copied()).collect();
+            bytes[64..128].copy_from_slice(&first_byte_only);
+            fs::write(&path, &bytes).expect("only the first byte of the slot write landed");
+            let mut cursor = timeline::Cursor::open(&path, &key, span, Keyed::default()).expect("open");
+            let position = cursor.seek(span.first() + 10).expect("seek");
+            panic!("resume proceeded over a damaged slot; seek(10) is now {position:?} with frontier {:?}", cursor.frontier());
+        }
+        Err(error) => panic!("expected Corrupt, got {error}"),
+    }
+    let writer = cache.writer(&key, span, Keyed::default, || initial.clone()).expect("rebuild");
+    assert_eq!(writer.frontier().fine_through, span.first());
+}
+
+#[test]
+fn eviction_leaves_a_recording_folder_a_writer_has_just_made() {
+    let scratch = Scratch::new("cache-sweep");
+    let cache = Cache::new(&scratch.0, 0).expect("cache");
+    let key = view_key(b"rec", "scoreboard", "JAP");
+    let path = cache.path(&key);
+    fs::create_dir_all(path.parent().expect("parent")).expect("the writer makes its folder");
+    cache.evict().expect("evict");
+    let span = Span::new(EPOCH, EPOCH + 23).expect("span");
+    timeline::Writer::create(&path, &key, span, Keyed::default(), &states(1, 1)[0]).expect("creation finds its folder");
+}

@@ -1,6 +1,6 @@
 use crate::{
     CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, Writer,
-    sys::{self, Lock},
+    sys::{self, Identity, Lock},
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -55,21 +55,35 @@ impl Cache {
         initial: impl FnOnce() -> C::State,
     ) -> Result<Writer<C>, Error> {
         let path = self.path(key);
-        let replace = match Writer::resume(&path, key, codec()) {
-            Ok(writer) if writer.span() == span => return Ok(writer),
-            Ok(_) | Err(Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => true,
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error),
-        };
-        if replace && let Some(busy) = remove_unused(&path)? {
-            return Err(busy);
+        let mut initial = Some(initial);
+        let mut state = None;
+        for _ in 0..4 {
+            let diagnosed = match Writer::resume_identified(&path, key, codec()) {
+                Ok(writer) if writer.span() == span => return Ok(writer),
+                Ok(writer) => Some(writer.identity()?),
+                Err((Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_), diagnosed)) => diagnosed,
+                Err((Error::Io(error), _)) if error.kind() == io::ErrorKind::NotFound => None,
+                Err((error, _)) => return Err(error),
+            };
+            if let Some(identity) = diagnosed {
+                match remove_unused(&path, Some(identity))? {
+                    Removal::Removed => {}
+                    Removal::Replaced => continue,
+                    Removal::Kept(busy) => return Err(busy),
+                }
+            }
+            fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
+            let state = state.get_or_insert_with(|| (initial.take().expect("the initial state is made once"))());
+            match Writer::create(&path, key, span, codec(), state) {
+                Err(Error::Exists) => {}
+                created => return created,
+            }
         }
-        fs::create_dir_all(path.parent().ok_or(Error::Mismatch("cache path"))?)?;
-        Writer::create(&path, key, span, codec(), &initial())
+        Err(Error::InUse)
     }
 
     pub fn discard(&self, key: &CacheKey) -> io::Result<bool> {
-        Ok(remove_unused(&self.path(key))?.is_none())
+        Ok(matches!(remove_unused(&self.path(key), None)?, Removal::Removed))
     }
 
     pub fn usage(&self) -> io::Result<u64> {
@@ -85,16 +99,13 @@ impl Cache {
             if !file.temporary && total <= self.budget {
                 break;
             }
-            if remove_unused(&file.path)?.is_none() {
+            if matches!(remove_unused(&file.path, None)?, Removal::Removed) {
                 total -= file.bytes;
                 report.removed_files += 1;
                 report.removed_bytes += file.bytes;
             } else {
                 report.busy_files += 1;
             }
-        }
-        for recording in fs::read_dir(&self.dir)? {
-            let _ = fs::remove_dir(recording?.path());
         }
         report.kept_bytes = total;
         Ok(report)
@@ -107,8 +118,13 @@ impl Cache {
             if !recording.file_type()?.is_dir() {
                 continue;
             }
-            for entry in fs::read_dir(recording.path())? {
-                let entry = entry?;
+            let entries = match fs::read_dir(recording.path()) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let Ok(entry) = entry else { continue };
                 let path = entry.path();
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
@@ -138,17 +154,45 @@ fn touch(path: &Path) {
     }
 }
 
-fn remove_unused(path: &Path) -> io::Result<Option<Error>> {
-    let file = match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
+#[derive(Debug)]
+enum Removal {
+    Removed,
+    Replaced,
+    Kept(Error),
+}
+
+fn remove_unused(path: &Path, diagnosed: Option<Identity>) -> io::Result<Removal> {
+    for _ in 0..4 {
+        let Some(file) = open_for_removal(path)? else { return Ok(Removal::Removed) };
+        if let Some(removal) = finish_removal(path, file, diagnosed)? {
+            return Ok(removal);
+        }
+    }
+    Ok(Removal::Kept(Error::InUse))
+}
+
+fn open_for_removal(path: &Path) -> io::Result<Option<File>> {
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn finish_removal(path: &Path, file: File, diagnosed: Option<Identity>) -> io::Result<Option<Removal>> {
     if !sys::try_lock(&file, Lock::Writer, true)? {
-        return Ok(Some(Error::WriterBusy));
+        return Ok(Some(Removal::Kept(Error::WriterBusy)));
     }
     if !sys::try_lock(&file, Lock::Presence, true)? {
-        return Ok(Some(Error::ReadersPresent));
+        return Ok(Some(Removal::Kept(Error::ReadersPresent)));
+    }
+    if !sys::named(path, &file)? {
+        return Ok(None);
+    }
+    if let Some(diagnosed) = diagnosed
+        && sys::identity(&file)? != diagnosed
+    {
+        return Ok(Some(Removal::Replaced));
     }
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -156,5 +200,63 @@ fn remove_unused(path: &Path) -> io::Result<Option<Error>> {
         Err(error) => return Err(error),
     }
     drop::<File>(file);
-    Ok(None)
+    Ok(Some(Removal::Removed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Dir, Raw, key};
+
+    fn bake(path: &Path, through: i32, fill: u8) {
+        let span = Span::new(0, 47).expect("span");
+        let mut writer = Writer::create(path, &key(), span, Raw, &vec![0]).expect("create");
+        for hour in 1..=through {
+            writer.append_hour(hour, Some(&vec![fill; hour as usize])).expect("append");
+        }
+        writer.close().expect("close");
+    }
+
+    #[test]
+    fn a_remover_never_unlinks_a_file_it_did_not_lock() {
+        let dir = Dir::new("remove-race");
+        let path = dir.file("t.bptl");
+        bake(&path, 5, 1);
+        let paused = open_for_removal(&path).expect("open").expect("the old file");
+        assert!(matches!(remove_unused(&path, None).expect("remove"), Removal::Removed));
+        let replacement = Writer::create(&path, &key(), Span::new(0, 47).expect("span"), Raw, &vec![2]).expect("a replacement");
+        assert!(finish_removal(&path, paused, None).expect("finish").is_none(), "the path names another file: start again");
+        assert!(path.exists(), "the replacement is still there");
+        assert!(matches!(remove_unused(&path, None).expect("remove"), Removal::Kept(Error::WriterBusy)));
+        drop(replacement);
+    }
+
+    #[test]
+    fn a_resume_never_carries_on_in_a_file_that_was_unlinked() {
+        let dir = Dir::new("resume-race");
+        let path = dir.file("t.bptl");
+        bake(&path, 10, 1);
+        let paused = OpenOptions::new().read(true).write(true).open(&path).expect("open");
+        assert!(matches!(remove_unused(&path, None).expect("remove"), Removal::Removed));
+        bake(&path, 3, 2);
+        assert!(Writer::<Raw>::claim(&path, paused).expect("claim").is_none(), "the path names another file: start again");
+        let resumed = Writer::resume(&path, &key(), Raw).expect("resume");
+        assert_eq!(resumed.frontier().fine_through, 3, "the replacement, not the unlinked file");
+    }
+
+    #[test]
+    fn removal_takes_only_the_file_that_was_diagnosed() {
+        let dir = Dir::new("diagnosed");
+        let path = dir.file("t.bptl");
+        bake(&path, 10, 1);
+        let len = fs::metadata(&path).expect("metadata").len();
+        OpenOptions::new().write(true).open(&path).expect("open").set_len(len - 1).expect("cut");
+        let Err((Error::Corrupt(_), Some(diagnosed))) = Writer::resume_identified(&path, &key(), Raw) else {
+            panic!("a cut file is diagnosed as corrupt")
+        };
+        assert!(matches!(remove_unused(&path, None).expect("remove"), Removal::Removed));
+        bake(&path, 3, 2);
+        assert!(matches!(remove_unused(&path, Some(diagnosed)).expect("remove"), Removal::Replaced));
+        assert_eq!(Writer::resume(&path, &key(), Raw).expect("the rebuilt file resumes").frontier().fine_through, 3);
+    }
 }
