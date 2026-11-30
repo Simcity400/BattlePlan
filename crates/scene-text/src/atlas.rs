@@ -10,6 +10,13 @@ pub struct AtlasEntry {
     pub h: u16,
     pub left: i16,
     pub top: i16,
+    pub missing: bool,
+}
+
+impl AtlasEntry {
+    fn missing(b: crate::MissingBox) -> Self {
+        AtlasEntry { w: b.width, h: b.height, left: b.left, top: b.top, missing: true, ..AtlasEntry::default() }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -121,6 +128,9 @@ impl GlyphAtlas {
             self.table.push((id, entry));
         } else {
             self.refused += 1;
+            if let Some(b) = text.missing_box(id.id) {
+                self.table.push((id, AtlasEntry::missing(b)));
+            }
             if refs == 1 {
                 self.waiting.push(id);
             }
