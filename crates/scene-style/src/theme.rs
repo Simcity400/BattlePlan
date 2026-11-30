@@ -113,9 +113,9 @@ pub enum FloorTarget {
 pub enum ThemeError {
     ContrastOutOfRange { contrast: f32, min: f64, max: f64 },
     FloorUnreachable { role: ColourRole, ratio: f32, on: FloorTarget },
-    TextBelowGate { role: ColourRole, ratio: f32, min: f32 },
+    TextBelowGate { name: &'static str, ratio: f32, min: f32 },
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
-    MarkRoleBelowGate { role: ColourRole, ratio: f32, min: f32 },
+    MarkRoleBelowGate { name: &'static str, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
     CanvasTranslucent { alpha: f32 },
     AlphaOutOfRange { colour: String, alpha: f32 },
@@ -139,14 +139,14 @@ impl fmt::Display for ThemeError {
                 };
                 write!(f, "{} cannot reach {ratio}:1 on {on} from these inputs", role.name())
             }
-            Self::TextBelowGate { role, ratio, min } => {
-                write!(f, "{} is {ratio:.2}:1 at its worst on glass, below {min}:1", role.name())
+            Self::TextBelowGate { name, ratio, min } => {
+                write!(f, "{name} is {ratio:.2}:1 at its worst where it is drawn, below {min}:1 for text")
             }
             Self::MarkBelowGate { slot, ratio, min } => {
                 write!(f, "series slot {} is {ratio:.2}:1 at its worst on glass, below {min}:1", slot + 1)
             }
-            Self::MarkRoleBelowGate { role, ratio, min } => {
-                write!(f, "{} is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark", role.name())
+            Self::MarkRoleBelowGate { name, ratio, min } => {
+                write!(f, "{name} is {ratio:.2}:1 at its worst where it is drawn, below {min}:1 for a mark")
             }
             Self::FillBelowGate { ratio, min } => {
                 write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")

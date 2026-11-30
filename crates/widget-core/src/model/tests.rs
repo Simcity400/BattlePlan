@@ -184,6 +184,13 @@ fn a_bounded_log_keeps_its_tail_and_counts_what_fell_off() {
     assert_eq!((c.total(), c.position(&RowKey::new("late"))), (far + 1, Some(0)));
     let mut c = empty;
     assert_eq!(c.apply(&LogDelta { dropped: far, ..LogDelta::default() }), Err(DeltaError::Position), "an empty window refuses a drop at once");
+    let mut last = Log::<Cell>::new(vec![Column::new("state", "State")]).starting_at(u64::MAX);
+    assert_eq!(last.append(RowKey::new("one"), vec![Cell::Int(1)]), Err(AppendError::Overflow), "a log at the last position takes no row");
+    let row = |k: &str| Row { key: RowKey::new(k), cells: vec![Cell::Int(1)] };
+    let mut near = Log::<Cell>::new(vec![Column::new("state", "State")]).starting_at(u64::MAX - 1);
+    let before = near.clone();
+    assert_eq!(near.apply(&LogDelta { appended: vec![row("a"), row("b")], ..LogDelta::default() }), Err(DeltaError::Overflow), "a delta past the last position is refused whole");
+    assert_eq!(near, before, "and changes nothing");
 }
 
 proptest! {
@@ -242,7 +249,7 @@ fn a_delta_that_breaks_the_log_is_refused_and_leaves_it_unchanged() {
         assert_eq!(c, a, "{d:?}");
         assert_eq!((c.position(&k("E0")), c.position(&k("E1"))), (Some(0), Some(1)), "{d:?}");
     }
-    let mut c = a.clone();
+    let mut c = a;
     c.apply(&LogDelta { dropped: 1, appended: vec![row("E0", 1), row("E2", 1)], cells: vec![(k("E2"), 0, Cell::Int(9))], ..LogDelta::default() }).unwrap();
     assert_eq!((c.len(), c.dropped(), c.position(&k("E0")), c.get(2, 0)), (3, 1, Some(1), Some(&Cell::Int(9))), "a key that fell off may come back");
 }

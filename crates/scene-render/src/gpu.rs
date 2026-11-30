@@ -21,7 +21,8 @@ pub(crate) struct WidgetGpu {
     pub clip_base: u32,
     pub clip_count: u32,
     pub slot_count: u32,
-    pub pad: [u32; 2],
+    pub overlay: u32,
+    pub pad: u32,
 }
 
 #[repr(C)]
@@ -79,11 +80,13 @@ impl Grow {
         Grow { buffer, capacity, label, usage }
     }
 
-    pub fn ensure(&mut self, device: &wgpu::Device, bytes: u64) -> bool {
-        if bytes <= self.capacity {
+    pub fn ensure(&mut self, device: &wgpu::Device, need: u64, limit: u64) -> bool {
+        if need <= self.capacity {
             return false;
         }
-        *self = Grow::new(device, self.label, self.usage, bytes.next_power_of_two());
+        let roomy = (need.saturating_mul(3) / 2).checked_next_power_of_two().unwrap_or(limit);
+        let size = roomy.min(limit).max(need).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        *self = Grow::new(device, self.label, self.usage, size);
         true
     }
 }
