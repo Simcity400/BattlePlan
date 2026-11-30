@@ -129,10 +129,6 @@ impl<F: Family> Panel<F> {
         &self.scene
     }
 
-    pub fn is_dirty(&self) -> bool {
-        self.dirty
-    }
-
     pub fn needs_rebuild(&self, cx: &Ctx<'_>) -> bool {
         self.dirty || self.env != Some(Env { revision: cx.revision, art: cx.art.revision() })
     }
