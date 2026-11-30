@@ -115,7 +115,7 @@ impl<T> Picture<T> {
     fn land(&mut self, dim: f32, d: Declaration) {
         match d {
             Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
-            Declaration::Pulse(p) => self.pulses.push(p),
+            Declaration::Pulse(p) => self.pulses.push(Pulse { low: p.low * dim, high: p.high * dim, ..p }),
             Declaration::Axis(a) => {
                 self.axes.retain(|x| x.key != a.key);
                 self.axes.push(a);
@@ -342,7 +342,7 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn pulse(&mut self, pulse: Pulse) -> SlotId {
         self.record(Declaration::Pulse(pulse));
-        let slot = self.b.slot(pulse.key, Transform::IDENTITY.with_opacity(pulse.high));
+        let slot = self.b.slot(pulse.key, Transform::IDENTITY.with_opacity(pulse.high * self.dim));
         self.b.set_slot(slot);
         slot
     }

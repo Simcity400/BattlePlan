@@ -478,3 +478,63 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert!(scene.transform(Key::of("m")).is_some_and(|t| t.scale.x > 0.0), "the axis-scaled slot keeps its scale");
     assert_eq!(scene.draw_list(), full.draw_list());
 }
+
+#[test]
+fn a_pulse_that_runs_while_paused_advances_and_takes_the_body_dimming() {
+    use crate::out::Pulse;
+    use scene_marks::Key;
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    out.begin_body(0.5);
+    out.pulse(Pulse { key: Key::of("skeleton"), low: 0.4, high: 1.0, period: 1.0, only_playing: false });
+    assert!(out.picture().pulses.iter().all(|p| p.high <= 0.5 && p.low <= 0.2), "{:?}", out.picture().pulses);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    let mut pose = Pose::new();
+    let paused = Clock { dt: 0.25, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        pose.apply(out.picture(), &paused, &tokens, &mut scene);
+        seen.push(scene.transform(Key::of("skeleton")).map(|t| t.opacity).unwrap_or(-1.0));
+    }
+    assert!(seen.iter().any(|o| (o - seen[0]).abs() > 0.05), "the skeleton pulse moves while paused: {seen:?}");
+    assert!(seen.iter().all(|o| *o <= 0.5 + 1e-6), "and stays inside the dimmed body: {seen:?}");
+}
+
+#[test]
+fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.editing = true;
+    c.title = "Army size of every country in the whole wide campaign".into();
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&c, &l, None, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    let nodes = scene.semantics();
+    for key in scene.hit_keys() {
+        assert!(nodes.iter().any(|n| n.key == key), "a hit without a node: {key:?}");
+    }
+    let spoken = |want: &str| nodes.iter().any(|n| n.name.contains(want) || n.value.as_ref().is_some_and(|v| v.spoken.contains(want)));
+    assert!(spoken("Arvenia"), "the country selection is in the tree");
+    let l = frame::layout(&content(), 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&content(), &l, None, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    assert!(scene.semantics().iter().any(|n| n.name.contains("Ranked by divisions")), "the summary is in the tree");
+}
+
+#[test]
+fn a_compact_reading_chip_without_a_spinner_keeps_a_label() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.time = Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false });
+    let l = frame::layout(&c, 180.0, 300.0, true, &cx);
+    let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
+    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), .. } | frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
+}
