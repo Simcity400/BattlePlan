@@ -1836,6 +1836,16 @@ fn a_settled_scene_advances_without_visiting_its_slots() {
     scene.advance(0.1);
     assert!(scene.is_settled());
     assert_eq!(take(&MOTION_VISITS), 0);
+    let mut scene = Scene::new();
+    for k in 0..1000u32 {
+        row(&mut b, k, k as f32);
+    }
+    scene.reconcile_from(&mut b, fades);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    take(&MOTION_VISITS);
+    assert!(scene.is_settled());
+    scene.advance(0.1);
+    assert_eq!(take(&MOTION_VISITS), 0, "slots removed before they finished entering are not visited");
 }
 
 fn tick_values(lo: f64, hi: f64, count: u32, whole: bool) -> Vec<f64> {
@@ -2234,4 +2244,111 @@ fn a_parent_cycle_is_cut_at_one_node_named_and_reported_again_while_its_group_is
         assert_eq!(&**faults, [fault(FaultKind::ParentCycle, Key::of("b"), None)], "the cut edge is named and nothing is dropped");
     }
     assert_eq!(FaultKind::ParentCycle.name(), "a parent cycle, cut at the named node, which keeps everything but its parent");
+}
+
+#[test]
+fn a_fading_mark_may_take_the_last_clip_index() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let a = Rect::new(0.0, 0.0, 5.0, 5.0);
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    let s = b.slot(Key::of("s"), Transform::IDENTITY);
+    b.set_slot(s);
+    let c = b.clip(a);
+    b.set_clip(c);
+    rect_in(&mut b, "m", 0x111111);
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    for k in 0..u32::from(u16::MAX) - 1 {
+        b.clip(Rect::new(10.0, k as f32, 20.0, k as f32 + 1.0));
+    }
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    let drawn = shown.draw_list();
+    assert_eq!(drawn.len(), 1, "the fading mark is drawn");
+    assert_eq!(drawn[0].0.clip, u16::MAX);
+    assert_eq!(shown.clips.len(), 65_535);
+    assert_eq!(shown.clips[65_534], a);
+    assert!(scene.faults().is_empty());
+}
+
+#[test]
+fn a_fading_join_that_does_not_fit_takes_no_clip_from_the_marks_after_it() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let last = Rect::new(0.0, 30.0, 5.0, 35.0);
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    let s = b.slot(Key::of("s"), Transform::IDENTITY);
+    b.set_slot(s);
+    b.join(Key::of("j"));
+    for k in 0..3u32 {
+        let c = b.clip(Rect::new(0.0, k as f32 * 10.0, 5.0, k as f32 * 10.0 + 5.0));
+        b.set_clip(c);
+        b.rect(Key::of(("m", k)), Rect::new(0.0, 0.0, 1.0, 1.0), &RectStyle::fill(Color::hex(0x111111)));
+    }
+    b.end_join();
+    let t = b.slot(Key::of("t"), Transform::IDENTITY);
+    b.set_slot(t);
+    let c = b.clip(last);
+    b.set_clip(c);
+    rect_in(&mut b, "n", 0x222222);
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    for k in 0..u32::from(u16::MAX) - 2 {
+        b.clip(Rect::new(10.0, k as f32, 20.0, k as f32 + 1.0));
+    }
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    let drawn = shown.draw_list();
+    assert_eq!(drawn.iter().map(|(r, _)| r.color).collect::<Vec<_>>(), colours(&[0x222222]), "the join that needs three clips is retired, the mark that needs one fades");
+    assert_eq!(shown.clips[usize::from(drawn[0].0.clip) - 1], last);
+    assert_eq!(shown.clips.len(), 65_534);
+}
+
+#[test]
+fn the_last_fade_takes_its_clips_with_it() {
+    let fades = Fades { enter: 0.0, exit: 0.2 };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    clipped(&mut b, 1, 0.0, Rect::new(0.0, 0.0, 100.0, 50.0), 0x111111);
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    scene.reconcile_from(&mut b, fades);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.clips.len(), 1, "the fading record keeps its clip");
+    scene.advance(1.0);
+    let p = scene.patch();
+    shown.apply(&p);
+    assert!(shown.draw_list().is_empty());
+    assert_eq!(p.clips, Some(Vec::new()));
+    assert!(shown.clips.is_empty());
+}
+
+#[test]
+fn a_translation_turning_to_negative_zero_reaches_the_presented_copy() {
+    let draw = |b: &mut SceneBuilder, x: f32| {
+        let s = b.slot(Key::of("s"), Transform::translate(x, 5.0));
+        b.set_slot(s);
+        rect_in(b, "r", 0x111111);
+    };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    shown.apply(&scene.patch());
+    draw(&mut b, -0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    shown.apply(&scene.patch());
+    let mut fresh = SceneBuilder::new();
+    draw(&mut fresh, -0.0);
+    let mut full = Scene::new();
+    full.reconcile(fresh.finish(), Fades::NONE);
+    assert_eq!(bytes(&shown.draw_list()), bytes(&full.draw_list()));
+    assert!(scene.set_transform(Key::of("s"), Transform::translate(0.0, 5.0)));
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list()[0].1.translate[0].to_bits(), 0.0f32.to_bits());
 }
