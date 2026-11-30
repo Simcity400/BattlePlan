@@ -362,7 +362,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         (_, Side::Centre) => (cx.ink(st.centre_mark), false),
         _ => (cx.ink(st.node_mark), false),
     };
-    let accounted = |g: &NodeGeo, u: &Unaccounted| if matches!(u, Unaccounted::Some(_)) { g.flows.min(g.solid) } else { g.solid };
+    let accounted = |g: &NodeGeo, u: &Unaccounted| if matches!(u, Unaccounted::Some(_)) { g.known.min(g.solid) } else { g.solid };
     let then = c.then.filter(|(_, r)| glides(&read.figure, &r.entries[i].figure) && matches!(r.entries[i].unaccounted, Unaccounted::Some(_)) == matches!(read.unaccounted, Unaccounted::Some(_))).map(|(t, r)| (t.nodes[i], &r.entries[i].unaccounted));
     let bar_state = shown_of(&read.figure);
     if read.figure.measured().is_some() {
@@ -382,7 +382,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     pen.shows("bar", bar_state);
     match &read.unaccounted {
         Unaccounted::Some(v) => {
-            let top = g.bar.0 + g.flows;
+            let top = g.bar.0 + accounted(&g, &read.unaccounted);
             let end = g.bar.0 + g.bar.1;
             let y0 = if end - top < st.missing_ribbon_height { (end - st.missing_ribbon_height).max(g.bar.0) } else { top };
             pen.hatch(Rect::new(x, y0, x + w, (y0 + st.missing_ribbon_height).max(end)));

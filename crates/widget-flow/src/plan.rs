@@ -191,6 +191,7 @@ pub struct NodeGeo {
     pub bar: (f32, f32),
     pub solid: f32,
     pub flows: f32,
+    pub known: f32,
     pub total: Option<f32>,
 }
 
@@ -248,39 +249,51 @@ fn extent_of(g: &LinkGeo, s: &Sizes) -> f32 {
     g.band + if g.stub { s.missing } else { 0.0 }
 }
 
+#[derive(Clone, Copy)]
+struct NodeHeight {
+    height: f32,
+    solid: f32,
+    flows: f32,
+    known: f32,
+    total: Option<f32>,
+}
+
 struct Heights {
-    nodes: Vec<(f32, f32, f32, Option<f32>)>,
+    nodes: Vec<NodeHeight>,
     links: Vec<LinkGeo>,
 }
 
 fn heights(plan: &Plan, r: &Reading, scale: f64, s: &Sizes) -> Heights {
     let links: Vec<LinkGeo> = r.links.iter().map(|v| link_extent(v, scale, s)).collect();
     let mut attached = vec![(0.0f32, 0.0f32); plan.entries.len()];
+    let mut measured = vec![(0.0f32, 0.0f32); plan.entries.len()];
     for (l, g) in plan.links.iter().zip(&links) {
         let e = extent_of(g, s);
         attached[l.at.0].1 += e;
         attached[l.at.1].0 += e;
+        measured[l.at.0].1 += g.band;
+        measured[l.at.1].0 += g.band;
     }
     let nodes = plan
         .entries
         .iter()
         .zip(&r.entries)
-        .zip(&attached)
-        .map(|((e, read), &(inward, outward))| {
-            let flows = match e.side {
-                Side::Left => outward,
-                Side::Right => inward,
-                Side::Centre => inward.max(outward),
+        .zip(attached.iter().zip(&measured))
+        .map(|((e, read), (&(inward, outward), &(known_in, known_out)))| {
+            let (flows, known) = match e.side {
+                Side::Left => (outward, known_out),
+                Side::Right => (inward, known_in),
+                Side::Centre => (inward.max(outward), known_in.max(known_out)),
             };
             if e.side == Side::Centre {
-                return (flows.max(s.min), flows, flows, None);
+                return NodeHeight { height: flows.max(s.min), solid: known, flows, known, total: None };
             }
             let total = read.figure.measured().map(|v| scaled(v, scale, s.min));
             let height = match total {
                 Some(t) => t.max(flows),
                 None => flows.max(s.missing),
             };
-            (height, total.unwrap_or(0.0), flows, total)
+            NodeHeight { height, solid: total.unwrap_or(0.0), flows, known, total }
         })
         .collect();
     Heights { nodes, links }
@@ -292,7 +305,7 @@ fn extent(plan: &Plan, h: &Heights, s: &Sizes) -> f32 {
     let mut centre = 0.0f32;
     let (mut nl, mut nr) = (0usize, 0usize);
     for (e, n) in plan.entries.iter().zip(&h.nodes) {
-        let slot = n.0.max(s.label);
+        let slot = n.height.max(s.label);
         match e.side {
             Side::Left => {
                 left += slot;
@@ -302,7 +315,7 @@ fn extent(plan: &Plan, h: &Heights, s: &Sizes) -> f32 {
                 right += slot;
                 nr += 1;
             }
-            Side::Centre => centre = centre.max(n.0),
+            Side::Centre => centre = centre.max(n.height),
         }
     }
     let gaps = |n: usize| if n > 1 { (n - 1) as f32 * s.gap } else { 0.0 };
@@ -349,9 +362,9 @@ fn place(plan: &Plan, h: &Heights, s: &Sizes, scale: f64) -> Geo {
     for side in [Side::Left, Side::Right] {
         let mut cursor = s.top;
         for (i, _) in plan.entries.iter().enumerate().filter(|(_, e)| e.side == side) {
-            let (height, solid, flows, total) = h.nodes[i];
+            let NodeHeight { height, solid, flows, known, total } = h.nodes[i];
             let slot = height.max(s.label);
-            nodes[i] = NodeGeo { slot: (cursor, slot), bar: (cursor + f32::midpoint(slot - height, 0.0), height), solid, flows, total };
+            nodes[i] = NodeGeo { slot: (cursor, slot), bar: (cursor + f32::midpoint(slot - height, 0.0), height), solid, flows, known, total };
             cursor += slot + s.gap;
             bottom = bottom.max(cursor - s.gap);
         }
@@ -359,9 +372,9 @@ fn place(plan: &Plan, h: &Heights, s: &Sizes, scale: f64) -> Geo {
     let span = bottom - s.top;
     let mut starts: Vec<(f32, f32)> = nodes.iter().map(|n| (n.bar.0, n.bar.0)).collect();
     if let Some(c) = plan.entries.iter().position(|e| e.side == Side::Centre) {
-        let (height, _, _, _) = h.nodes[c];
+        let NodeHeight { height, known, .. } = h.nodes[c];
         let top = s.top + f32::midpoint(span - height, 0.0).max(0.0);
-        nodes[c] = NodeGeo { slot: (top - s.top, height + s.top), bar: (top, height), solid: height, flows: height, total: None };
+        nodes[c] = NodeGeo { slot: (top - s.top, height + s.top), bar: (top, height), solid: known, flows: height, known, total: None };
         bottom = bottom.max(top + height);
         let (mut inward, mut outward) = (0.0f32, 0.0f32);
         for (l, g) in plan.links.iter().zip(&h.links) {

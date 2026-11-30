@@ -1130,3 +1130,35 @@ fn lower_bound_cannot_prove_excess() {
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "R")).unwrap();
     assert!(tip.rows.iter().all(|r| !format!("{:?}", r.value).contains(PARTS_EXCEED)), "{:?}", tip.rows);
 }
+
+#[test]
+fn unread_edge_contributes_no_solid_bar() {
+    let solid = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Rect { rect, .. } = m { Some(rect.from) } else { None }).filter(|r| r.height() > 0.0 && r.width() > 0.0).collect::<Vec<_>>();
+    let hatched = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Hatch { rect } = m { Some(*rect) } else { None }).collect::<Vec<_>>();
+    let kit = Kit::new();
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A", Side::Left, Who::named("Alpha")).total(known(100));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("A", "R", unread());
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let a = placed(&d.layout, &node("A"));
+    assert_eq!(solid(a), Vec::<Rect>::new(), "no outgoing amount is measured, so nothing of A's bar is solid");
+    assert!(!hatched(a).is_empty(), "what is not measured is hatched");
+    let mut b = trade();
+    b.node("USA", Side::Centre, Who::named("United States"));
+    b.node("HOL", Side::Left, Who::named("Netherlands"));
+    b.node("RAJ", Side::Left, Who::named("Raj"));
+    b.edge("HOL", "USA", known(40));
+    b.edge("RAJ", "USA", unread());
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let hol = d.layout.links.iter().find(|p| p.target == ribbon("HOL", "USA")).unwrap();
+    let band = match hol.hits.first() {
+        Some(crate::Hit::Band { edges, .. }) => edges.from.b1 - edges.from.b0,
+        other => panic!("{other:?}"),
+    };
+    let usa = placed(&d.layout, &node("USA"));
+    let tall: f32 = solid(usa).iter().map(Rect::height).sum();
+    assert!((tall - band).abs() < 1e-3, "the centre's solid bar is as tall as the measured flows ({band}), not the unread stub too: {tall}");
+}
