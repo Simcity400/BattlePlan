@@ -97,15 +97,20 @@ pub struct Cache {
 
 static PERSISTED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
 
-pub fn persist_in_user_cache() {
+pub fn persist_in(folders: &platform::Folders) {
     PERSISTED.get_or_init(|| {
-        platform::cache_dir().map(|root| root.join("shader-cache").join("v2")).map_err(|error| error.to_string())
+        folders.cache().map(|root| root.join("shader-cache").join("v2")).map_err(|error| error.to_string())
     });
 }
+
+static UNCHOSEN: std::sync::Once = std::sync::Once::new();
 
 impl Default for Cache {
     fn default() -> Self {
         let Some(root) = PERSISTED.get() else {
+            UNCHOSEN.call_once(|| {
+                eprintln!("shader cache: this process chose no folder for compiled shaders, so they are compiled again on every run");
+            });
             return Self::new(None, Arc::new(Runtime::default()));
         };
         let mut cache = Self::new(root.as_ref().ok().cloned(), Arc::new(Runtime::default()));

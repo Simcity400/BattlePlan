@@ -190,6 +190,10 @@ impl Fixed {
         self.units as f64 / pow10(self.scale) as f64
     }
 
+    pub fn plotted(self) -> f32 {
+        self.approx_f64() as f32
+    }
+
     fn aligned(self, other: Fixed) -> Result<(i128, i128, u8), Overflow> {
         let scale = self.scale.max(other.scale);
         let lift = |value: Fixed| {

@@ -50,7 +50,7 @@ pub enum Reading {
 impl Reading {
     pub fn drawn(&self) -> Option<f32> {
         match *self {
-            Reading::Value { units, scale, .. } => Some((units as f64 / ten_to(scale)) as f32),
+            Reading::Value { units, scale, .. } => crate::fixed::Fixed::new(i128::from(units), scale).ok().map(crate::fixed::Fixed::plotted),
             Reading::Gap { .. } => None,
         }
     }
@@ -60,14 +60,6 @@ impl Reading {
     }
 }
 
-fn ten_to(scale: u8) -> f64 {
-    let ten = f64::from(u8::BITS + 1 + 1);
-    let mut v = 1.0;
-    for _ in 0..scale {
-        v *= ten;
-    }
-    v
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Point {
@@ -565,7 +557,8 @@ impl History {
         if self.count < earlier.count || self.filled() < earlier.filled() || self.sealed.len() < earlier.sealed.len() {
             return false;
         }
-        if !self.sealed.iter().zip(&earlier.sealed).all(|(a, b)| Arc::ptr_eq(a, b) || a.id == b.id) {
+        let same = |a: &Arc<Block>, b: &Arc<Block>| Arc::ptr_eq(a, b) || (a.id == b.id && a.index == b.index && a.enter == b.enter && a.bytes == b.bytes);
+        if !self.sealed.iter().zip(&earlier.sealed).all(|(a, b)| same(a, b)) {
             return false;
         }
         let n = earlier.open.points.len();
@@ -579,6 +572,9 @@ impl History {
             }
             None => {
                 if self.open.enter != earlier.open.enter || self.open.points.len() < n || (n > 0 && self.open.chain[n - 1] != earlier.open.chain[n - 1]) {
+                    return false;
+                }
+                if self.open.points[..n] != earlier.open.points[..] {
                     return false;
                 }
                 self.open.points.get(n).copied()
@@ -832,8 +828,8 @@ impl History {
             return;
         }
         out.resize(count, Summary::EMPTY);
-        let lo = first << shift;
-        let hi = lo + ((count as u64) << shift);
+        let Some(lo) = u64::try_from(u128::from(first) << shift).ok().filter(|lo| *lo < self.filled()) else { return };
+        let hi = u64::try_from(u128::from(lo) + ((count as u128) << shift)).unwrap_or(u64::MAX);
         self.runs(lo, hi, |a, z, r| {
             let s = Summary::held(r);
             let (i0, i1) = ((a - lo) >> shift, (z - 1 - lo) >> shift);

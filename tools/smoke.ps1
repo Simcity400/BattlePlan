@@ -272,9 +272,12 @@ function Write-LaunchSelection([string]$userPath, [string]$saveName) {
 function Get-PinnedShaderCompilerProduct { '1.9.0.5402 (0d3ee6b55-dirty)' }
 
 function Test-PinnedShaderCompiler([string]$product, [string]$pinned) {
-    $pinnedRelease, $pinnedCommit = $pinned -split ' ', 2
     $complete = Get-PinnedShaderCompilerProduct
-    if (-not ($complete.StartsWith("$pinnedRelease.") -and $complete.Contains("($pinnedCommit"))) { throw "The smoke driver pins DXC $complete, which is not DXC_VERSION $pinned." }
+    $pin = [regex]::Match($pinned, '^(\d+)\.(\d+) ([0-9a-f]{8})$')
+    $built = [regex]::Match($complete, '^(\d+)\.(\d+)\.\d+\.\d+ \(([0-9a-f]{8})')
+    $same = $pin.Success -and $built.Success
+    foreach ($part in 1..3) { $same = $same -and $pin.Groups[$part].Value -ceq $built.Groups[$part].Value }
+    if (-not $same) { throw "The smoke driver pins DXC $complete, which is not DXC_VERSION $pinned." }
     $product -ceq $complete
 }
 

@@ -231,7 +231,8 @@ fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded()
         page.deliver(Delivery { request: r, found: Found::Reading { shows: 48, quality: Quality::Exact, state: factories(&["AAA"]) } });
     }
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(page.panel(0).body, Body::Choose { .. }), "{:?}", page.panel(0).body);
+    let prompt = view.choose.expect("the view declares what it asks for").prompt;
+    assert_eq!(page.panel(0).body, Body::Choose { choice: widget_core::body::Choice::Country { prompt: Some(prompt.to_owned()) } });
 }
 
 fn by_hour(_: &views::Options, _: &State, hour: i32) -> Result<BarsModel, String> {
@@ -249,6 +250,7 @@ static BY_HOUR: View = View {
     family: Family::Bars,
     reads: &[Read { dataset: "land.army", params: &[] }],
     options: &[],
+    choose: None,
     program: Program::BarsAt(by_hour),
 };
 

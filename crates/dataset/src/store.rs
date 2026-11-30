@@ -1,8 +1,9 @@
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::Path;
 
+use replay_columnar::container::{self, Open, ReadAt};
 use timeline::{CacheKey, Span, ViewKey};
 
 use crate::Instance;
@@ -11,14 +12,22 @@ pub const CHUNK_HOURS: i32 = 4320;
 
 pub fn chunks(branch: Span) -> Vec<Span> {
     let mut out = Vec::new();
-    let mut start = branch.first();
-    while start <= branch.last() {
-        let end = (start.div_euclid(CHUNK_HOURS) + 1) * CHUNK_HOURS - 1;
-        let last = end.min(branch.last());
-        out.extend(Span::new(start, last));
-        start = last + 1;
+    let mut start = i64::from(branch.first());
+    loop {
+        let end = (start.div_euclid(i64::from(CHUNK_HOURS)) + 1) * i64::from(CHUNK_HOURS) - 1;
+        let last = end.min(i64::from(branch.last()));
+        let (Ok(first), Ok(last)) = (i32::try_from(start), i32::try_from(last)) else { break };
+        out.extend(Span::new(first, last));
+        if last == branch.last() {
+            break;
+        }
+        start = i64::from(last) + 1;
     }
     out
+}
+
+pub fn hours(span: Span) -> i64 {
+    i64::from(span.last()) - i64::from(span.first()) + 1
 }
 
 pub fn chunk_of(chunks: &[Span], hour: i32) -> Option<usize> {
@@ -55,9 +64,12 @@ impl Recording {
 const BLOCK: usize = 1 << 20;
 
 pub fn recording_identity(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
-    recording_identity_with(length, |_, out| file.read_exact(out))
+    committed_identity(&File::open(path)?)
+}
+
+pub fn committed_identity(held: &(impl ReadAt + ?Sized)) -> io::Result<Vec<u8>> {
+    let (_, length) = container::locate(held, Open::Saved)?.ok_or_else(|| io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
+    recording_identity_with(length, |at, out| held.read_at(at, out))
 }
 
 pub fn recording_identity_with(length: u64, mut read: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<Vec<u8>> {
@@ -154,7 +166,8 @@ fn parse_manifest(text: &str) -> Option<Manifest> {
     for line in text.lines().filter_map(|l| l.strip_prefix("segment=")) {
         let mut parts = line.split(',');
         let segment: (u32, i32, i32) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-        if parts.next().is_some() || segment.1 > segment.2 || !span.contains(segment.1) || !span.contains(segment.2) {
+        let after = segments.last().is_none_or(|&(_, _, last): &(u32, i32, i32)| segment.1 > last);
+        if parts.next().is_some() || segment.1 > segment.2 || !span.contains(segment.1) || !span.contains(segment.2) || !after {
             return None;
         }
         segments.push(segment);
@@ -184,6 +197,6 @@ pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Ve
         let parsed = parse_manifest(&text);
         out.extend(parsed.filter(|m| m.recording.identity == identity));
     }
-    out.sort_by_key(|m| std::cmp::Reverse(m.span.last() - m.span.first()));
+    out.sort_by_key(|m| std::cmp::Reverse(hours(m.span)));
     Ok(out)
 }

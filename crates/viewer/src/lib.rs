@@ -1144,10 +1144,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{USAGE}\n{}", corpus::USAGE);
         return Ok(());
     }
-    if let Some(result) = corpus::dispatch(&args) {
+    if let Some(result) = playback_cost::dispatch(&args) {
         return Ok(result?);
     }
-    if let Some(result) = playback_cost::dispatch(&args) {
+    shader_pipeline::cache::persist_in(platform::process());
+    if let Some(result) = corpus::dispatch(&args) {
         return Ok(result?);
     }
     if let Some(result) = video_export::dispatch(&args) {

@@ -46,6 +46,12 @@ impl fmt::Debug for Program {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choose {
+    pub option: &'static str,
+    pub prompt: &'static str,
+}
+
 #[derive(Debug)]
 pub struct View {
     pub kind: &'static str,
@@ -57,6 +63,7 @@ pub struct View {
     pub reads: &'static [Read],
     pub options: &'static [OptionSpec],
     pub program: Program,
+    pub choose: Option<Choose>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +92,10 @@ impl View {
 
     pub fn options(&'static self, given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, ViewError> {
         Options::of(self.options, given).map_err(ViewError::Option)
+    }
+
+    pub fn unbound(&self, options: &Options) -> Option<Choose> {
+        self.choose.filter(|choose| options.country(choose.option).is_none())
     }
 
     pub fn sources(&self, options: &Options) -> Result<Vec<Instance>, ViewError> {
