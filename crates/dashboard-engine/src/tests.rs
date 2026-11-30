@@ -612,7 +612,7 @@ fn a_lateness_the_host_states_is_planned_for_before_any_answer_is_late() {
 }
 
 #[test]
-fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause() {
+fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_a_frame_rate_change_and_a_pause() {
     use crate::core::AHEAD;
     let mut engine = Engine::new();
     engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
@@ -642,6 +642,14 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause(
         let (outstanding, readings) = held(&engine);
         assert!(outstanding <= AHEAD + 1 && readings <= 2 * AHEAD + 2, "frame {frame}: {outstanding} outstanding, {readings} readings held");
     }
+    let mut rated = Engine::new();
+    rated.set_extent(timeline::Span::new(0, 100_000).unwrap());
+    let other = rated.source(army());
+    rated.set_late(16);
+    rated.frame(&Clock { position: 100.0, speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 });
+    rated.presented();
+    rated.frame(&Clock { position: 102.0, speed: 60.0, frame_rate: 30.0, playing: true, generation: 0 });
+    assert!(rated.sources[other].asked.len() <= AHEAD + 1, "a frame-rate change leaves {} requests outstanding", rated.sources[other].asked.len());
     let paused = clock(playing(319).position, 0.0, false, 0);
     engine.frame(&paused);
     let (outstanding, readings) = held(&engine);
