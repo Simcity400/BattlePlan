@@ -487,3 +487,20 @@ fn a_held_chip_names_the_hour_it_is_held_from_in_full_and_compact_forms() {
     assert!(a.label().ends_with("03:00") && b.label().ends_with("17:00"), "{} / {}", a.label(), b.label());
     assert_ne!(a.short(), b.short(), "the compact chip says which hour it holds");
 }
+
+#[test]
+fn a_window_projects_relative_to_its_origin_and_keeps_whole_pixels_far_from_the_first_hour() {
+    let window = |origin| crate::Window { px: (100.0, 700.0), data: Tween::from((437_976.0, 438_000.0)), origin };
+    let at = |origin, point: Option<Point>| crate::Projection { key: scene_marks::Key::of("p"), x: Some(window(origin)), y: None, point: point.map(Tween::from), fade: None, opacity: 1.0 }.transform(0.0, None);
+    let t = at(436_224.0, None);
+    assert!(((438_000.0 - 436_224.0) * t.scale.x + t.translate.x - 700.0).abs() < 1e-3, "{t:?}");
+    assert!((at(436_224.0, Some(Point::new(437_999.0, 0.0))).translate.x - 675.0).abs() < 1e-3);
+    assert!((at(0.0, Some(Point::new(437_999.0, 0.0))).translate.x - at(436_224.0, Some(Point::new(437_999.0, 0.0))).translate.x).abs() < 1.0, "the origin only moves arithmetic, not the picture");
+}
+
+#[test]
+fn a_lane_holds_as_many_items_as_fit_with_their_gaps() {
+    assert_eq!(crate::capacity((0.0, 100.0), 17.0, 3.0), 5);
+    assert_eq!(crate::capacity((0.0, 16.0), 17.0, 3.0), 0);
+    assert_eq!(crate::capacity((10.0, 27.0), 17.0, 3.0), 1);
+}
