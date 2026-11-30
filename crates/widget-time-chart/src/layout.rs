@@ -160,7 +160,7 @@ fn label_stamps(model: &TimeChartModel, before: &TimeChartModel, now: &mut EndLa
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stamps {
-    pub chunks: Vec<(u64, bool, Stamp)>,
+    pub chunks: Vec<(u64, bool, Stamp, u64)>,
     pub head: Stamp,
     pub ticks: Stamp,
     pub time: Stamp,
@@ -736,7 +736,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         for c in visible.0..=visible.1 {
             let sealed = ((c + 1) * chunk) << shift < s.covered();
             let kept = b.stamps.chunks.iter().find(|x| x.0 == c).filter(|x| history && (x.1 || p.still)).map(|x| x.2);
-            stamps.chunks.push((c, sealed, kept.unwrap_or_else(fresh)));
+            stamps.chunks.push((c, sealed, kept.unwrap_or_else(fresh), 0));
         }
         if history && p.heads && b.visible.1 == visible.1 && b.lines.iter().zip(&lines).all(|(x, y)| x.head == y.head) {
             stamps.head = b.stamps.head;
@@ -762,7 +762,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     } else {
         for c in visible.0..=visible.1 {
-            stamps.chunks.push((c, ((c + 1) * chunk) << shift < s.covered(), fresh()));
+            stamps.chunks.push((c, ((c + 1) * chunk) << shift < s.covered(), fresh(), 0));
         }
     }
     let mut layout = ChartLayout {
@@ -803,6 +803,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         hover: None,
         stamps,
     };
+    let seams: Vec<u64> = layout.stamps.chunks.iter().map(|x| crate::marks::seam(model, &layout, x.0)).collect();
+    for (x, seam) in layout.stamps.chunks.iter_mut().zip(seams) {
+        x.3 = seam;
+        let before = prior.as_ref().and_then(|p| p.layout.stamps.chunks.iter().find(|y| y.0 == x.0));
+        if before.is_some_and(|y| y.2 == x.2 && y.3 != seam) {
+            x.2 = Stamp::fresh();
+        }
+    }
     layout.hover = hover(model, &layout, state);
     if let Some(p) = &prior
         && p.layout.hover == layout.hover

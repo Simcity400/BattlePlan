@@ -418,6 +418,21 @@ pub(crate) enum G {
     Na,
 }
 
+fn arb_edits() -> impl Strategy<Value = Vec<(Edit, Vec<PokeSpec>)>> {
+    let seam = (any::<prop::sample::Index>(), prop::collection::vec(prop::option::of(arb_g()), 4), arb_late());
+    (prop::collection::vec((arb_edit(), prop::collection::vec(arb_poke(), 0..3)), 1..14), prop::option::weighted(0.75, seam)).prop_map(|(mut edits, seam)| {
+        if let Some((at, values, late)) = seam {
+            let i = at.index(edits.len() + 1);
+            edits.splice(i..i, [(Edit::Seam(values), Vec::new()), (Edit::Late(late), Vec::new())]);
+        }
+        edits
+    })
+}
+
+fn arb_late() -> impl Strategy<Value = Option<G>> {
+    prop_oneof![3 => (-500i64..0).prop_map(|v| Some(G::V(v))), 3 => Just(Some(G::V(0))), 1 => Just(Some(G::Missing)), 1 => Just(Some(G::Na)), 1 => (0i64..400).prop_map(|v| Some(G::Partial(v))), 1 => Just(None)]
+}
+
 fn arb_g() -> impl Strategy<Value = G> {
     prop_oneof![6 => (-500i64..5000).prop_map(G::V), 1 => (0i64..400).prop_map(G::Partial), 1 => Just(G::Missing), 1 => Just(G::Na)]
 }
@@ -929,6 +944,8 @@ fn a_negative_end_label_figure_uses_the_text_role() {
 #[derive(Clone, Debug)]
 pub(crate) enum Edit {
     Step(i32, Vec<Option<G>>),
+    Seam(Vec<Option<G>>),
+    Late(Option<G>),
     GapBegin,
     GapEnd,
     Marker,
@@ -963,6 +980,8 @@ pub(crate) enum PokeSpec {
 fn arb_edit() -> impl Strategy<Value = Edit> {
     prop_oneof![
         8 => (1i32..48, prop::collection::vec(prop::option::of(arb_g()), 4)).prop_map(|(h, v)| Edit::Step(h, v)),
+        3 => prop::collection::vec(prop::option::of(arb_g()), 4).prop_map(Edit::Seam),
+        4 => arb_late().prop_map(Edit::Late),
         1 => Just(Edit::GapBegin),
         1 => Just(Edit::GapEnd),
         1 => Just(Edit::Marker),
@@ -1143,6 +1162,8 @@ fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -
     }
     let to = script.hour + match edit {
         Edit::Step(h, _) => *h,
+        Edit::Seam(_) => (script.hour - script.origin) / 1024 * 1024 + 1024 - (script.hour - script.origin),
+        Edit::Late(_) => 1,
         Edit::GapBegin | Edit::GapEnd | Edit::Marker => 1,
         _ => 0,
     };
@@ -1168,10 +1189,13 @@ fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -
         }
         _ => {}
     }
-    if !script.open()
-        && let Edit::Step(_, values) = edit
-    {
-        for (key, v) in script.keys.iter().zip(values) {
+    let values = match edit {
+        Edit::Step(_, v) | Edit::Seam(v) => v.clone(),
+        Edit::Late(g) => vec![g.clone(); script.keys.len()],
+        _ => Vec::new(),
+    };
+    if !script.open() {
+        for (key, v) in script.keys.iter().zip(&values) {
             if let Some(g) = v {
                 st.reading_at(key, to, &g.value());
                 script.readings.push((to, key.clone(), g.value()));
@@ -1218,7 +1242,7 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one };
     for e in &mut l.labels {
         e.stamp = one;
         e.who = one;
@@ -1262,7 +1286,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
 
     #[test]
-    fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in prop::collection::vec((arb_edit(), prop::collection::vec(arb_poke(), 0..3)), 1..14), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0, seed in any::<u64>()) {
+    fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in arb_edits(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 140.0f32..520.0, seed in any::<u64>()) {
         let kit = Kit::new();
         let steps = script_steps(script, &edits, with_next, (w, h));
         let check = widget_core::testing::KeptKit::<TimeChart> {
@@ -1315,6 +1339,51 @@ fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     assert!(stamps(&panel).iter().all(|s| !after.contains(s)), "a replaced history keeps no history chunk");
 }
 
+
+#[test]
+fn a_kept_chunk_redraws_when_the_column_it_joins_across_its_seam_changes() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let size = (700.0, 300.0);
+    let base = |hour: i32| Script { form: 1, step: false, days: None, keys: vec!["L0".into(), "L1".into()], born: 2, readings: vec![(H1936, "L0".into(), known(100)), (H1936, "L1".into(), known(50)), (H1936 + 100, "L0".into(), known(-200)), (H1936 + 101, "L0".into(), known(100))], gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None };
+    let laid = |hour: i32| TimeChart::layout(&base(hour).build(), None, &ChartState::default(), Rect::new(0.0, 0.0, size.0, size.1), &cx);
+    let probe = laid(H1936 + 2000);
+    let span = i32::try_from(probe.chunk << probe.shift).unwrap();
+    let seam = (2000 / span + 1) * span;
+    assert!(probe.shift >= 1 && [seam - 1, seam + span / 2].iter().all(|&h| laid(H1936 + h).shift == probe.shift), "the steps stay on one bucket size of at least two hours");
+    let v = |a: i64| vec![Some(G::V(a)), Some(G::V(50))];
+    let edits = vec![(Edit::Step(1, v(100)), Vec::new()), (Edit::Step(1, v(-100)), Vec::new()), (Edit::Nothing, Vec::new()), (Edit::Step(span / 2, v(-100)), Vec::new())];
+    let steps = script_steps(base(H1936 + seam - 1), &edits, false, size);
+    let check = widget_core::testing::KeptKit::<TimeChart> {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 1.0],
+        layout: &summary,
+        targets: &chart_targets,
+        acted: &widget_core::testing::acts_through_intents,
+        refused: &refused_set(),
+        seed: 1,
+    };
+    let reports = widget_core::testing::kept_matches_full(&check, &steps);
+    assert!(reports.is_ok(), "a series turning negative in the first bucket after a sealed chunk redraws that chunk's last column: {reports:?}");
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(widget_core::FrameContent::default(), subject, size);
+    panel.set_body(widget_core::Body::Picture);
+    let mut seen: Vec<(Vec<(u64, scene_marks::Stamp)>, usize)> = Vec::new();
+    for step in &steps {
+        let (m, _) = step.model.clone().unwrap();
+        panel.set_model(m, None);
+        panel.rebuild(&cx, Fades::NONE);
+        let _ = panel.patch();
+        seen.push((panel.layout().unwrap().stamps.chunks.iter().map(|c| (c.0, c.2)).collect(), panel.scene().last_reconcile().records_built));
+    }
+    let changed = |a: usize, b: usize| seen[b].0.iter().filter(|x| !seen[a].0.contains(x)).map(|x| x.0).collect::<Vec<_>>();
+    let c = u64::try_from(seam).unwrap() / (probe.chunk << probe.shift);
+    assert_eq!(changed(1, 2), vec![c - 1, c], "the flip rebuilds the chunk before the seam and the head chunk, nothing else");
+    assert_eq!(seen[3].1, 0, "an unchanged step builds nothing");
+    assert_eq!(changed(3, 4), vec![c], "a step far from a seam rebuilds only its own chunk");
+}
 
 #[test]
 fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {

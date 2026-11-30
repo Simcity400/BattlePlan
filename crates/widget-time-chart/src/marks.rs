@@ -175,7 +175,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.group(Key::of(("tc", "g", "unread")), stamps.unread, |out| unread(l, words, cx, out));
     }
     let mut scratch = Scratch::default();
-    for &(c, _, stamp) in &stamps.chunks {
+    for &(c, _, stamp, _) in &stamps.chunks {
         out.group(Key::of(("tc", "g", "chunk", c)), stamp, |out| match l.form {
             Form::Lines => {
                 let o = chunk_origin(l, c);
@@ -550,7 +550,11 @@ fn column_shown(col: &[Summary], share: bool) -> Option<Shown> {
         return Some(Shown::Withheld);
     }
     let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
-    (col.iter().any(Summary::has_value) && total > 0.0).then_some(Shown::Exact)
+    let valued = col.iter().any(Summary::has_value);
+    if share && valued && total <= 0.0 {
+        return Some(Shown::Withheld);
+    }
+    valued.then_some(Shown::Exact)
 }
 
 struct Columns {
@@ -563,46 +567,83 @@ fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours
     let (s, c) = (l.shift, l.chunk);
     let last = l.covered.saturating_sub(1) >> s;
     let lines = model.series.lines();
-    let width = lines.len();
     let share = l.form == Form::Share;
     let lo = chunk * c;
     if lo > last {
         return None;
     }
     let hi = ((chunk + 1) * c - 1).min(last);
-    let from = if neighbours { lo.saturating_sub(1) } else { lo };
-    let to = if neighbours { (hi + 1).min(last) } else { hi };
-    let n = usize::try_from(to - from + 1).unwrap_or_default();
-    let mut sums: Vec<Vec<Summary>> = vec![Vec::new(); width];
+    let n = usize::try_from(hi - lo + 1).unwrap_or_default();
+    let mut sums: Vec<Vec<Summary>> = vec![Vec::new(); lines.len()];
     for (line, col) in lines.iter().zip(sums.iter_mut()) {
-        line.history.buckets(s, from, n, col);
+        line.history.buckets(s, lo, n, col);
     }
-    let mut raws: Vec<Raw<'_>> = lines.iter().map(|line| Raw::new(&line.history, from << s, ((to + 1) << s).min(l.covered))).collect();
+    let mut raws: Vec<Raw<'_>> = lines.iter().map(|line| Raw::new(&line.history, lo << s, ((hi + 1) << s).min(l.covered))).collect();
     let mut spans: Vec<(u64, u64)> = Vec::new();
     let mut cols: Vec<Summary> = Vec::new();
-    let mut at: Vec<Summary> = Vec::with_capacity(width);
-    let mut own = 0..0;
+    let behind = neighbours.then(|| lo.checked_sub(1).and_then(|b| edge(model, l, b, false))).flatten();
+    if let Some((span, col)) = behind {
+        spans.push(span);
+        cols.extend(col);
+    }
+    let start = spans.len();
+    let mut at: Vec<Summary> = Vec::with_capacity(lines.len());
     for k in 0..n {
-        let b = from + k as u64;
-        if b == lo {
-            own.start = spans.len();
-        }
         at.clear();
         at.extend(sums.iter().map(|col| col[k]));
-        columns(&mut raws, s, b, &at, share, &mut spans, &mut cols);
-        if b == hi {
-            own.end = spans.len();
+        columns(&mut raws, s, lo + k as u64, &at, share, &mut spans, &mut cols);
+    }
+    let own = start..spans.len();
+    if let Some((span, col)) = (neighbours && hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
+        spans.push(span);
+        cols.extend(col);
+    }
+    Some(Columns { spans, cols, own })
+}
+
+fn edge(model: &TimeChartModel, l: &ChartLayout, b: u64, first: bool) -> Option<((u64, u64), Vec<Summary>)> {
+    let s = l.shift;
+    let lines = model.series.lines();
+    let width = lines.len();
+    let at: Vec<Summary> = lines.iter().map(|line| line.history.bucket(s, b)).collect();
+    let mut raws: Vec<Raw<'_>> = lines.iter().map(|line| Raw::new(&line.history, b << s, ((b + 1) << s).min(l.covered))).collect();
+    let (mut spans, mut cols) = (Vec::new(), Vec::new());
+    columns(&mut raws, s, b, &at, l.form == Form::Share, &mut spans, &mut cols);
+    let p = if first { 0 } else { spans.len().checked_sub(1)? };
+    let span = *spans.get(p)?;
+    Some((span, cols[p * width..(p + 1) * width].to_vec()))
+}
+
+pub fn seam(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if l.form == Form::Lines || l.step {
+        return 0;
+    }
+    let (s, c) = (l.shift, l.chunk);
+    let last = l.covered.saturating_sub(1) >> s;
+    let lo = chunk * c;
+    if lo > last {
+        return 0;
+    }
+    let hi = ((chunk + 1) * c - 1).min(last);
+    let share = l.form == Form::Share;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut at: Vec<Option<Knot>> = Vec::new();
+    if let Some((span, col)) = lo.checked_sub(1).and_then(|b| edge(model, l, b, false)) {
+        let exact = knots(&col, share, &mut at) == Some(Shown::Exact);
+        (span, exact).hash(&mut h);
+        for k in at.drain(..) {
+            k.map(|k| (k.bottom.to_bits(), k.top.to_bits(), k.up)).hash(&mut h);
         }
     }
-    if own.start > 1 {
-        let skip = own.start - 1;
-        spans.drain(..skip);
-        cols.drain(..skip * width);
-        own = 1..own.end - skip;
+    if let Some((span, col)) = (hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
+        let exact = knots(&col, share, &mut at) == Some(Shown::Exact);
+        (span.0, exact).hash(&mut h);
+        for k in at.drain(..) {
+            k.map(|k| k.up).hash(&mut h);
+        }
     }
-    spans.truncate(own.end + 1);
-    cols.truncate((own.end + 1) * width);
-    Some(Columns { spans, cols, own })
+    h.finish()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -733,7 +774,7 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
         }
     };
     let mut scratch = Scratch::default();
-    for &(c, _, _) in &l.stamps.chunks {
+    for &(c, ..) in &l.stamps.chunks {
         match l.form {
             Form::Lines => {
                 for line in &l.lines {
