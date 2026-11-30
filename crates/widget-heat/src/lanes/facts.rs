@@ -1,0 +1,250 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use widget_core::date::format_hour_span;
+use widget_core::model::{Cell, RowKey};
+use widget_core::tooltip::{TipRow, TipValue};
+use widget_core::value::Reason;
+use widget_core::{Fact, Formatted, Look, Shown, TextValue, Value};
+
+use crate::lanes::model::{LanesModel, Run, Tile, col};
+use crate::matrix::facts::name_of;
+use crate::scale::Category;
+use crate::span::{Seen, Span};
+
+pub const UNCOVERED: &str = "Not recorded at this hour";
+pub const UNSHARED: &str = "Not recorded for the rest of this run";
+const WHEN: &str = "When";
+
+pub fn unread() -> Value {
+    Value::NotRecorded(Reason::new(UNCOVERED).expect("a fixed reason"))
+}
+
+pub struct Part<'a> {
+    pub category: Option<&'a Category>,
+    pub label: &'a str,
+    pub share: Fact<'a>,
+}
+
+pub enum Said<'a> {
+    Figure(Fact<'a>),
+    Category(Option<&'a Category>, &'a str),
+    Parts(Vec<Part<'a>>, Value),
+}
+
+pub struct TileFacts<'a> {
+    pub said: Said<'a>,
+}
+
+static SHARE: widget_core::Format = widget_core::Format::Share;
+
+pub fn tile<'a>(m: &'a LanesModel, t: &'a Tile) -> TileFacts<'a> {
+    let spec = &m.spec.0;
+    let find = |k: &str| spec.categories.iter().find(|c| &*c.key == k);
+    let said = match t {
+        Tile::Level(v) => Said::Figure(Fact::new("", Cow::Borrowed(v), &spec.scale.format)),
+        Tile::Category(k) => Said::Category(find(k), k),
+        Tile::Parts(parts) => {
+            let list: Vec<Part<'a>> = parts.iter().map(|(k, v)| Part { category: find(k), label: find(k).map_or(&**k, |c| &*c.label), share: Fact::new("", Cow::Borrowed(v), &SHARE) }).collect();
+            let sum = Value::sum(parts.iter().map(|(_, v)| v)).unwrap_or_else(|_| unread());
+            Said::Parts(list, sum)
+        }
+    };
+    TileFacts { said }
+}
+
+impl TileFacts<'_> {
+    pub fn shown(&self) -> Shown {
+        match &self.said {
+            Said::Figure(f) => Shown::of(f.text().look),
+            Said::Category(..) => Shown::Exact,
+            Said::Parts(parts, sum) => {
+                let whole = sum.exact().is_some_and(|s| s == widget_core::Fixed::integer(1));
+                let any_partial = parts.iter().any(|p| !matches!(p.share.text().look, Look::Figure | Look::Zero));
+                if whole && !any_partial { Shown::Exact } else { Shown::Partial }
+            }
+        }
+    }
+
+    pub fn printed(&self) -> String {
+        match &self.said {
+            Said::Figure(f) => f.text().drawn.clone(),
+            Said::Category(_, label) => category_label(self, label),
+            Said::Parts(parts, _) => parts.iter().max_by(|a, b| a.share.value.compare(&b.share.value, widget_core::Direction::Ascending).reverse()).map(|p| format!("{} {}", p.label, p.share.text().drawn)).unwrap_or_default(),
+        }
+    }
+
+    pub fn spoken(&self) -> String {
+        match &self.said {
+            Said::Figure(f) => f.text().spoken.clone(),
+            Said::Category(_, label) => category_label(self, label),
+            Said::Parts(parts, _) => {
+                let mut said: Vec<String> = parts.iter().map(|p| format!("{} {}", p.label, p.share.text().spoken)).collect();
+                if self.shown() != Shown::Exact {
+                    said.push(UNSHARED.to_owned());
+                }
+                said.join(", ")
+            }
+        }
+    }
+
+    pub fn tips(&self, label: &str) -> Vec<TipRow> {
+        match &self.said {
+            Said::Figure(f) => vec![TipRow::new(label, TipValue::of(f.text()))],
+            Said::Category(c, l) => {
+                let row = TipRow::new(label, TipValue::Text(c.map_or((*l).to_owned(), |c| c.label.to_string())));
+                vec![match c.and_then(|c| c.paint) {
+                    Some(p) => row.swatch(p),
+                    None => row,
+                }]
+            }
+            Said::Parts(parts, _) => {
+                let mut rows: Vec<TipRow> = parts
+                    .iter()
+                    .map(|p| {
+                        let row = TipRow::new(p.label, TipValue::of(p.share.text()));
+                        match p.category.and_then(|c| c.paint) {
+                            Some(paint) => row.swatch(paint),
+                            None => row,
+                        }
+                    })
+                    .collect();
+                if self.shown() != Shown::Exact {
+                    rows.push(TipRow::new("", TipValue::NotRecorded(UNSHARED.to_owned())));
+                }
+                rows
+            }
+        }
+    }
+}
+
+fn category_label(t: &TileFacts<'_>, fallback: &str) -> String {
+    match &t.said {
+        Said::Category(Some(c), _) => c.label.to_string(),
+        _ => fallback.to_owned(),
+    }
+}
+
+pub fn when(first: i32, last: i32) -> TipRow {
+    TipRow::new(WHEN, TipValue::Text(format_hour_span(first, last)))
+}
+
+pub fn lane_name(m: &LanesModel, i: usize) -> Formatted {
+    m.lanes.column(col::NAME).and_then(|c| m.lanes.get(i, c)).and_then(Cell::text).map_or_else(|| name_of(&TextValue::NotRecorded(Reason::new(crate::lanes::model::NO_NAME).expect("a fixed reason"))), name_of)
+}
+
+pub fn is_section(m: &LanesModel, i: usize) -> bool {
+    m.lanes.column(col::SECTION).and_then(|c| m.lanes.get(i, c)).is_some_and(|c| !matches!(c, Cell::Empty))
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Index {
+    pub lanes: HashMap<RowKey, Vec<usize>>,
+    pub dropped: u64,
+    pub len: usize,
+    pub last: Option<RowKey>,
+}
+
+impl Index {
+    pub fn of(m: &LanesModel, previous: Option<(&Index, &LanesModel)>) -> Index {
+        let runs = &m.runs;
+        let held = previous
+            .filter(|(p, pm)| {
+                p.dropped == runs.dropped() && pm.runs.dropped() == runs.dropped() && p.len == pm.runs.len() && p.len <= runs.len() && pm.runs.rows().zip(runs.rows()).all(|(a, b)| a.key == b.key)
+            })
+            .map(|(p, _)| p);
+        let mut ix = held.cloned().unwrap_or_default();
+        let from = held.map_or(0, |p| p.len);
+        for i in from..runs.len() {
+            if let Some(run) = runs.row_at(i).and_then(|r| r.cells.first()) {
+                ix.lanes.entry(run.lane.clone()).or_default().push(i);
+            }
+        }
+        ix.dropped = runs.dropped();
+        ix.len = runs.len();
+        ix.last = runs.len().checked_sub(1).and_then(|i| runs.row_at(i)).map(|r| r.key.clone());
+        ix
+    }
+
+    pub fn runs<'a>(&'a self, m: &'a LanesModel, lane: &RowKey) -> impl Iterator<Item = &'a Run> + 'a {
+        self.lanes.get(lane).into_iter().flatten().filter_map(|&i| m.runs.row_at(i).and_then(|r| r.cells.first()))
+    }
+}
+
+pub fn uncovered<'a>(m: &'a LanesModel, runs: &[&Run]) -> Vec<(i32, i32, Option<&'a Reason>)> {
+    let spec = &m.spec.0;
+    let mut out = Vec::new();
+    let mut from = spec.start;
+    let mut push = |a: i32, b: i32| {
+        let mut x = a;
+        for g in spec.gaps.iter().filter(|g| g.last >= a && g.first <= b) {
+            if g.first > x {
+                out.push((x, g.first - 1, None));
+            }
+            let (ga, gb) = (g.first.max(x), g.last.min(b));
+            if ga <= gb {
+                out.push((ga, gb, Some(&g.reason)));
+            }
+            x = x.max(g.last + 1);
+        }
+        if x <= b {
+            out.push((x, b, None));
+        }
+    };
+    for r in runs {
+        if r.start > from {
+            push(from, r.start - 1);
+        }
+        from = from.max(r.last(m.hour) + 1);
+    }
+    if from <= m.hour {
+        push(from, m.hour);
+    }
+    out
+}
+
+pub fn at_hour<'a>(runs: &[&'a Run], hour: i32) -> Option<&'a Run> {
+    runs.iter().rev().find(|r| r.start <= hour && r.last(hour) >= hour).copied()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Census {
+    pub span: Span,
+    pub seen: Seen,
+    pub levels: bool,
+}
+
+pub fn census(m: &LanesModel, index: &Index) -> Census {
+    let spec = &m.spec.0;
+    let mut seen = Seen::default();
+    let mut values: Vec<&Value> = Vec::new();
+    let mut levels = false;
+    for row in m.runs.rows() {
+        let Some(run) = row.cells.first() else { continue };
+        match &run.tile {
+            Tile::Level(v) => {
+                levels = true;
+                seen.note(v);
+                values.push(v);
+            }
+            Tile::Parts(_) => {
+                let t = tile(m, &run.tile);
+                if t.shown() != Shown::Exact {
+                    seen.partial = true;
+                }
+            }
+            Tile::Category(_) => {}
+        }
+    }
+    for (i, lane) in m.lanes.rows().iter().enumerate() {
+        if is_section(m, i) {
+            continue;
+        }
+        let runs: Vec<&Run> = index.runs(m, &lane.key).collect();
+        if !uncovered(m, &runs).is_empty() {
+            seen.missing = true;
+            break;
+        }
+    }
+    Census { span: Span::of(&spec.scale, values), seen, levels }
+}

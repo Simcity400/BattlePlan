@@ -732,6 +732,7 @@
   "swatchGap": 8,
   "sectionHeight": 20,
   "tickGap": 8,
+  "monthSteps": [1, 2, 3, 6, 12, 24],
   "playheadWidth": 1,
   "hoverStroke": 1.5,
   "partialTabGap": 5,
