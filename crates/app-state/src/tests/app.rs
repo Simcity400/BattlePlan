@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use proptest::collection::vec;
 use proptest::prelude::any;
 
+use crate::notice::Restored;
 use crate::app::{App, AppEffect, AppEvent, Location, Start, NOTHING_TO_EXPORT};
 use crate::document::{SaveEffect, SaveEvent};
 use crate::export::{ExportEffect, Exporting, Target};
@@ -24,7 +25,7 @@ use super::session::recording;
 fn start() -> App {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: None, settings: Some(settings), notes: None, updates_off: None, content_ready: true, launch: None });
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -253,6 +254,33 @@ fn map_surfaces_follow_what_is_shown_and_one_that_fails_leaves_the_rest_running(
     let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
     assert!(closed.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Destroy { .. }))), "{closed:?}");
     assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "a popped-out map stays until the user closes it");
+}
+
+#[test]
+fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_changes_something() {
+    use crate::notice::{restored, NoticeEvent, Unreadable, Version};
+    let newer = r#"{"version":7,"document":{"whatever":true}}"#;
+    let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(newer).map_err(|e| e.to_string()), || serde_json::from_str(newer).map_err(|e| e.to_string()));
+    assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(7)), "the shell tells a newer file from a damaged one by its version alone");
+    let broken = r#"{"version":1,"document":{"appearance":3}}"#;
+    let settings = restored::<Settings>(serde_json::from_str::<Version>(broken).map_err(|e| e.to_string()), || serde_json::from_str(broken).map_err(|e| e.to_string()));
+    assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
+    let mut inconsistent = crate::session::CampaignNotes::default();
+    inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None });
+    let named: Vec<_> = app.notices().shown().iter().map(|n| n.document).collect();
+    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"]);
+    assert_eq!(app.notices().shown()[0].text(), "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
+    let mut writes = Vec::new();
+    for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
+        writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
+    }
+    assert!(writes.is_empty(), "nothing is written before the user changes something: {writes:?}");
+    app.step(AppEvent::Notice(NoticeEvent::Dismiss("settings")));
+    assert_eq!(app.notices().shown().len(), 2);
+    let mut next = app.settings().value().clone();
+    next.sidebar.shown = false;
+    assert!(matches!(app.step(AppEvent::Settings(next)).effects()[..], [AppEffect::Settings(SaveEffect::Write { .. })]));
 }
 
 #[test]
