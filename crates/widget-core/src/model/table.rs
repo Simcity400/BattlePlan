@@ -156,11 +156,16 @@ impl<C> Table<C> {
             }
         }
         let len = base.rows.len() - gone.len() + added.len();
+        let mut moved: HashSet<&RowKey> = HashSet::with_capacity(d.moves.len());
+        let mut to: HashSet<u32> = HashSet::with_capacity(d.moves.len());
         for (k, at) in &d.moves {
             if !held(k) {
                 return Err(DeltaError::UnknownKey);
             }
-            if *at as usize >= len {
+            if !moved.insert(k) {
+                return Err(DeltaError::DuplicateKey);
+            }
+            if *at as usize >= len || !to.insert(*at) {
                 return Err(DeltaError::Position);
             }
         }
