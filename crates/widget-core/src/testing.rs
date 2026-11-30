@@ -144,9 +144,16 @@ enum Act {
     Resize,
     Input,
     Clear,
+    Next,
 }
 
-const ACTS: &[Act] = &[Act::Unchanged, Act::Still, Act::Environment, Act::Resize, Act::Input, Act::Clear];
+const ACTS: &[Act] = &[Act::Unchanged, Act::Still, Act::Environment, Act::Resize, Act::Input, Act::Clear, Act::Next];
+
+fn another<'s, M: PartialEq>(steps: &'s [Step<M>], k: usize, shown: Option<&(Valid<M>, Option<Valid<M>>)>) -> Option<&'s Valid<M>> {
+    let (m, n) = shown?;
+    let order = steps.iter().skip(k + 1).chain(steps.iter().take(k + 1));
+    order.filter_map(|s| s.model.as_ref().map(|(o, _)| o)).find(|o| *o != m && Some(*o) != n.as_ref())
+}
 
 pub fn draw_words(list: Vec<(Record, SlotRecord)>, keep_slot: bool) -> Vec<u32> {
     let mut out = Vec::new();
@@ -411,7 +418,7 @@ where
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())
     }
 
-    fn act(&mut self, act: Act, k: usize, shown: Option<&(Valid<F::Model>, Option<Valid<F::Model>>)>, ahead: bool) -> Result<bool, String> {
+    fn act(&mut self, act: Act, k: usize, shown: Option<&(Valid<F::Model>, Option<Valid<F::Model>>)>, other: Option<&Valid<F::Model>>, ahead: bool) -> Result<bool, String> {
         let what = format!("{act:?} after step {k}");
         match act {
             Act::Unchanged => {
@@ -472,6 +479,17 @@ where
                     self.rebuild();
                 }
             }
+            Act::Next => {
+                if let (Some((m, n)), Some(o)) = (shown, other) {
+                    self.kept.set_model(m.clone(), Some(o.clone()));
+                    self.full.set_model(m.clone(), Some(o.clone()));
+                    self.rebuild();
+                    self.compare(&format!("{what}, offered another next reading"))?;
+                    self.kept.set_model(m.clone(), n.clone());
+                    self.full.set_model(m.clone(), n.clone());
+                    self.rebuild();
+                }
+            }
         }
         self.compare(&what).map(|()| false)
     }
@@ -519,7 +537,7 @@ where
             cleared &= step.model.is_none();
             if scheduled {
                 let act = ACTS[(seed + k) % ACTS.len()];
-                if self.act(act, k, shown, k + 1 < steps.len())? {
+                if self.act(act, k, shown, another(steps, k, shown), k + 1 < steps.len())? {
                     shown = None;
                     previous = None;
                     cleared = true;
@@ -530,7 +548,7 @@ where
             for &act in ACTS {
                 let times = if act == Act::Input { self.sequences(0).len() } else { 1 };
                 for j in 0..times {
-                    let _ = self.act(act, steps.len() + j, shown, false)?;
+                    let _ = self.act(act, steps.len() + j, shown, another(steps, steps.len(), shown), false)?;
                 }
             }
         }

@@ -1028,3 +1028,81 @@ fn each_design_ramp_has_its_own_renderer_ramp() {
     use scene_style::RampKind;
     assert_ne!(ramp_id(RampKind::Sequential), ramp_id(RampKind::Diverging), "a sequential and a diverging paint never read the same ramp table");
 }
+
+#[test]
+fn a_dropped_group_leaves_no_declaration_behind() {
+    let k = kit();
+    let row = scene_marks::Key::of("row");
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let mut out: Out<()> = Out::new();
+    out.begin();
+    out.axis(Axis { key: axis, span: 200.0, target: 100.0, data: Tween::from(90.0) });
+    let slot = out.moving(Moving { key: row, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+    out.b.set_slot(slot);
+    out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
+        out.moving(Moving { key: row, x: 20.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+        out.want_art(&std::sync::Arc::from("flag:dropped"));
+        out.axis(Axis { key: axis, span: 200.0, target: 500.0, data: Tween::from(400.0) });
+        out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    });
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    assert!(!scene.faults().is_empty(), "the group faults and is dropped");
+    Pose::new().apply(out.picture(), &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(scene.transform(row).unwrap().translate.x, 0.0, "the dropped group's move is not posed onto the loose slot");
+    assert!(out.picture().wants.art.is_empty(), "art wanted by a dropped group is not wanted: {:?}", out.picture().wants.art);
+    assert_eq!(out.picture().axes.iter().map(|a| a.target).collect::<Vec<_>>(), vec![100.0], "an axis the dropped group replaced is restored");
+}
+
+#[test]
+fn a_duplicate_group_key_neither_replaces_nor_relands_the_first_capture() {
+    let stamp = scene_marks::Stamp::fresh();
+    let mut out: Out<()> = Out::new();
+    let mut scene = Scene::new();
+    for step in 0..3 {
+        out.begin();
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:first")));
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:second")));
+        scene.reconcile_from(&mut out.b, Fades::NONE);
+        let art: Vec<&str> = out.picture().wants.art.iter().map(|a| &**a).collect();
+        assert_eq!(art, vec!["flag:first"], "step {step}");
+    }
+}
+
+#[test]
+fn a_dropped_duplicate_group_leaves_the_winners_replay_as_a_fresh_build_has_it() {
+    let g = scene_marks::Key::of("g");
+    let stamp = scene_marks::Stamp::fresh();
+    let build = |out: &mut Out<u8>, scene: &mut Scene, twice: bool| {
+        out.begin();
+        out.group(g, stamp, |out| out.wake_after(20));
+        if twice {
+            out.group(g, stamp, |out| out.wake_after(1));
+        }
+        scene.reconcile_from(&mut out.b, Fades::NONE);
+        out.picture().wants.wake_ms
+    };
+    let (mut kept, mut kept_scene) = (Out::new(), Scene::new());
+    assert_eq!(build(&mut kept, &mut kept_scene, true), Some(20), "the duplicate's wake is not landed");
+    let (mut fresh, mut fresh_scene) = (Out::new(), Scene::new());
+    assert_eq!(build(&mut kept, &mut kept_scene, false), build(&mut fresh, &mut fresh_scene, false), "the kept replay asks for what a fresh build asks for");
+}
+
+#[test]
+fn a_target_or_root_declared_in_a_dropped_group_is_not_landed() {
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
+        out.hit(7, Rect::new(0.0, 0.0, 40.0, 40.0));
+        out.set_root(scene_marks::Key::of("dropped-root"));
+        out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    });
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    assert!(!scene.faults().is_empty(), "the group faults and is dropped");
+    assert_eq!((out.target_count(), out.root()), (0, None), "the dropped body's target and root are not landed");
+}
