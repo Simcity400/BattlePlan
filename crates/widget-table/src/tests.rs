@@ -475,7 +475,7 @@ fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
     let mut st = TableState { cell: Some("factories".into()), ..TableState::default() };
     st.list.focus = Some(TableTarget::Row(RowKey::from("USA")));
     let (_, intents) = TableFamily::reduce(&s5, &d5.layout, &st, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
-    assert_eq!(intents, vec![Intent::Copy { text: "300 (partial: 1 state unread)".into() }]);
+    assert_eq!(intents, vec![Intent::Copy { text: "300, partial: 1 state unread".into() }]);
 }
 
 #[test]
@@ -923,7 +923,7 @@ fn copy_carries_every_component_and_the_qualification_of_each_figure() {
     let d5 = draw(&kit, &s5, None, &TableState::default(), body(700.0, 300.0));
     let mut st = TableState { cell: Some("factories".into()), ..TableState::default() };
     st.list.focus = Some(TableTarget::Row(RowKey::from("USA")));
-    assert_eq!(copy_of(&s5, &d5.layout, &st, &kit), vec![Intent::Copy { text: "300 (partial: 1 state unread)".into() }]);
+    assert_eq!(copy_of(&s5, &d5.layout, &st, &kit), vec![Intent::Copy { text: "300, partial: 1 state unread".into() }]);
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let of = t.figure_as("of", "Of", Format::Integer, Kind::OutOf).id();
@@ -935,7 +935,7 @@ fn copy_carries_every_component_and_the_qualification_of_each_figure() {
         .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
         .pair(pair, known(3), Value::NotRecorded(reason("Losses unread")), Vec::new());
     let m = t.build().unwrap();
-    assert_eq!(exact_text(&m, 0, of.index()), "3 / at least 20 (lower bound: 2 days unread)");
+    assert_eq!(exact_text(&m, 0, of.index()), "3 / 20, partial: 2 days unread");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
     assert_eq!(exact_text(&m, 0, pair.index()), "3 / Not recorded: Losses unread");
 }
@@ -959,7 +959,7 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())));
     assert_eq!(cell_of(p, navy.index()).spoken, "7, partial: Fleets in port unread");
-    assert_eq!(exact_text(&m, 0, navy.index()), "7 (partial: Fleets in port unread)");
+    assert_eq!(exact_text(&m, 0, navy.index()), "7, partial: Fleets in port unread");
     assert!(marks_of(p, navy.index()).iter().any(|m| matches!(m, Mark::Hatch { .. })), "a partial column draws the partial tab");
     assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { exact: "7".into(), reason: "Fleets in port unread".into() }));
     let head = d.layout.heads.iter().find(|h| h.column == navy.index()).unwrap();
@@ -1024,7 +1024,7 @@ fn a_recorded_zero_in_a_shaded_column_is_drawn() {
     let m = t.build().unwrap();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 200.0));
     let a = d.layout.placed(&RowKey::from("a")).unwrap();
-    assert_eq!(cell_of(a, shade.index()).printed, "\u{b1}0");
+    assert_eq!(cell_of(a, shade.index()).printed, "0");
     assert!(marks_of(a, shade.index()).iter().any(|m| matches!(m, Mark::Text { text, .. } if glyphs(text).contains('0'))), "the zero is drawn");
 }
 
@@ -1054,6 +1054,10 @@ fn bars_hold_when_either_end_takes_its_scale_from_incomplete_data() {
     let d = draw(&kit, &now, Some(&complete), &TableState::default(), body(700.0, 200.0));
     let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
     assert!(bar.from.width() > bar.to.width(), "a complete scale still glides");
+    let inapplicable = two_rows(2, known(60), Value::NotApplicable(reason("No navy")));
+    let d = draw(&kit, &now, Some(&inapplicable), &TableState::default(), body(700.0, 200.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
+    assert!(bar.from.width() < bar.to.width(), "a reading that does not apply leaves the scale complete, as the old table proved it");
 }
 
 #[test]

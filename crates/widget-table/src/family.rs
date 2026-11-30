@@ -68,9 +68,8 @@ pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, c
 }
 
 fn copied(f: &Formatted) -> String {
-    match (f.look, &f.reason) {
-        (Look::Partial, Some(r)) => format!("{} (partial: {r})", f.exact),
-        (Look::AtLeast, Some(r)) => format!("at least {} (lower bound: {r})", f.exact),
+    match f.look {
+        Look::Partial | Look::AtLeast => f.spoken.clone(),
         _ => f.exact.clone(),
     }
 }

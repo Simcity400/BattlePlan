@@ -52,7 +52,6 @@ pub fn day_of(v: &Value) -> Option<String> {
 pub fn signed(f: &Formatted, v: &Value) -> String {
     match v.measured() {
         Some(m) if !m.is_negative() && !m.is_zero() && !f.drawn.starts_with('+') => format!("+{}", f.drawn),
-        Some(m) if m.is_zero() => format!("\u{b1}{}", f.drawn),
         _ => f.drawn.clone(),
     }
 }
