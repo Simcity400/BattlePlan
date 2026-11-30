@@ -30,7 +30,6 @@ use crate::pool::{InFrame, Pool};
 
 pub const EXPORT_NOT_BUILT: &str = "Video export isn’t built in the native app yet.";
 pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
-pub const HEADER_NOT_BUILT: &str = "Choosing a header country isn’t built in the native app yet.";
 pub const DEVICE: &str = "graphics device";
 pub const DASHBOARD: &str = "dashboard";
 pub const WATCHER: &str = "recordings folder watcher";
@@ -141,6 +140,9 @@ pub enum Done {
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
     Flags(crate::flags::Done),
+    Header { role: Role, event: app_state::country::HeaderEvent },
+    Countries { role: Role, hour: i32, result: Result<Vec<crate::header::Country>, String> },
+    HeaderFlag { tag: String, result: Result<dashboard_base::flags::Image, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -242,6 +244,9 @@ pub struct Shell {
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
     pub(crate) flags: crate::flags::Art,
+    pub(crate) countries: BTreeMap<Role, (i32, Vec<crate::header::Country>)>,
+    countries_asked: Option<(Role, i32)>,
+    header_flags: BTreeMap<String, Result<egui::TextureHandle, String>>,
     busy: Vec<(f64, u64, dashboard_engine::Damage)>,
     pub(crate) releases: Vec<u32>,
     pub(crate) paged: Vec<String>,
@@ -367,6 +372,9 @@ impl Shell {
             rebakes: (0, 0),
             intents: Vec::new(),
             flags: crate::flags::Art::default(),
+            countries: BTreeMap::new(),
+            countries_asked: None,
+            header_flags: BTreeMap::new(),
             busy: Vec::new(),
             releases: Vec::new(),
             paged: Vec::new(),
@@ -719,6 +727,7 @@ impl Shell {
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
+        let header = self.header_shown();
         let arrangement = self.app.arrangement();
         let grid_height = arrangement.height;
         let semantics = self.semantics();
@@ -741,6 +750,7 @@ impl Shell {
                 origin: self.central.min - egui::vec2(0.0, self.dashboard.offset() / self.pixels_per_point),
             }),
             unavailable: &self.unavailable,
+            header: header.as_ref(),
         };
         let zoom = zoom(self.app.settings().value());
         let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
@@ -813,6 +823,47 @@ impl Shell {
                 }, move |why| Done::Flags(crate::flags::Done::Loaded { token, handle: failed, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
             }
         }
+    }
+
+    fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
+        let role = self.app.campaigns().shown_role()?;
+        let (_, branch) = self.app.campaigns().shown()?;
+        let hour = self.app.sample()?.hour();
+        let branch = branch.id;
+        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == hour);
+        if !fresh && self.countries_asked.is_none()
+            && let Some(reader) = self.readers.get(&role).map(Arc::clone)
+        {
+            self.countries_asked = Some((role, hour));
+            let cache = self.folders.content_cache.clone();
+            self.pool.run(
+                move || Done::Countries { role, hour, result: reader.countries(branch, &cache).map(|countries| countries.at(hour)) },
+                move |why| Done::Countries { role, hour, result: Err(why) },
+            );
+        }
+        let list = self.countries.get(&role).map(|(_, list)| list.clone()).unwrap_or_default();
+        let chosen = match self.app.followed(role) {
+            app_state::country::Followed::Player => None,
+            app_state::country::Followed::Country { tag, slot } => Some((tag.to_owned(), slot)),
+            app_state::country::Followed::Gone { tag } => Some((tag.to_owned(), u32::MAX)),
+        }
+        .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, art: None }));
+        let mut flag = None;
+        if let Some(country) = &chosen {
+            match (self.header_flags.get(&country.tag), self.flags.flags(), &country.art) {
+                (Some(Ok(texture)), ..) => flag = Some(Ok(texture.id())),
+                (Some(Err(why)), ..) => flag = Some(Err(why.clone())),
+                (None, Some(flags), Some(art)) => {
+                    let (tag, art) = (country.tag.clone(), Arc::clone(art));
+                    self.header_flags.insert(tag.clone(), Err(crate::flags::NO_GAME_FOLDER.to_owned()));
+                    let failed = tag.clone();
+                    self.pool.run(move || Done::HeaderFlag { result: flags.load(&art, crate::flags::FLAG_EDGE).map_err(|unavailable| unavailable.reason), tag }, move |why| Done::HeaderFlag { tag: failed, result: Err(why) });
+                }
+                (None, None, _) => flag = Some(Err(crate::flags::NO_GAME_FOLDER.to_owned())),
+                (None, Some(_), None) => flag = Some(Err(crate::header::NO_FLAG.to_owned())),
+            }
+        }
+        Some(crate::chrome::HeaderShown { role, chosen, flag, list })
     }
 
     fn act(&mut self, event: AppEvent) {
@@ -1374,10 +1425,16 @@ impl Shell {
                 }
             }
             AppEffect::Campaign(_, CampaignEffect::Repoint { .. }) => {}
-            AppEffect::Header(role, HeaderEffect::Resolve { .. }) => {
-                let _ = role;
-                self.post(About::NotBuilt("header country".into()), HEADER_NOT_BUILT.into(), Dismissal::ByUser);
-            }
+            AppEffect::Header(role, HeaderEffect::Resolve { token, slot, branch, hour }) => match self.readers.get(&role).map(Arc::clone) {
+                Some(reader) => {
+                    let cache = self.folders.content_cache.clone();
+                    self.pool.run(
+                        move || Done::Header { role, event: app_state::country::HeaderEvent::Resolved { token, holder: reader.countries(branch, &cache).ok().and_then(|countries| countries.holder(slot, hour)) } },
+                        move |why| panicked("header country", why, Done::Header { role, event: app_state::country::HeaderEvent::Resolved { token, holder: None } }),
+                    );
+                }
+                None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
+            },
             AppEffect::Map(surface, MapEffect::Create { token, camera, showing }) => {
                 let folders = self.map_folders();
                 let made = self.map.create(surface, token, camera, (&showing.recording, &showing.path), &self.gpu.map, self.gpu.format, &folders);
@@ -1517,6 +1574,22 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
+            Done::Countries { role, hour, result } => {
+                self.countries_asked = None;
+                match result {
+                    Ok(list) => {
+                        self.countries.insert(role, (hour, list));
+                    }
+                    Err(why) => self.post(About::Fact(crate::header::HEADER.into()), why, Dismissal::ByUser),
+                }
+                self.redraw = true;
+            }
+            Done::HeaderFlag { tag, result } => {
+                let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {tag}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
+                self.header_flags.insert(tag, shown);
+                self.redraw = true;
+            }
             Done::Panicked { job, why, then } => {
                 self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
                 self.reply(*then);

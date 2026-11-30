@@ -7,6 +7,7 @@ pub mod chrome;
 pub mod components;
 pub mod dashboard;
 pub mod flags;
+pub mod header;
 pub mod headless;
 pub mod input;
 pub mod io;

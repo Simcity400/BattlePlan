@@ -1389,3 +1389,23 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     assert_eq!(run.snapshot("draft.json")["themeInUse"]["dark"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
     assert_eq!(end["themeInUse"]["dark"], "battleplan", "and the chosen theme again after Cancel");
 }
+
+#[test]
+fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
+    use app_shell::header::*;
+    let run = Run::new("header");
+    let recording = run.recording("campaign");
+    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    assert!(find(&first, &format!("{HEADER}: {PLAYER}")).is_some(), "the header follows the player until one is picked");
+    let Some(country) = first["countries"]["list"].as_array().and_then(|list| list.first()).cloned() else {
+        assert!(notices(&first).iter().any(|n| n.starts_with("Couldn’t reopen the recording")), "a recording whose countries can't be read says so by name: {:?}", notices(&first));
+        return;
+    };
+    let pick = app(json!({ "Header": [0, { "Pick": { "tag": country["tag"], "slot": country["slot"] } }] }));
+    let end = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), pick, frames(2), json!("settle"), frames(2), json!({ "shot": run.path("header.png") })]]), &[]);
+    let label = match country["name"].as_str() {
+        Some(name) => format!("{HEADER}: {name} ({})", country["tag"].as_str().unwrap()),
+        None => format!("{HEADER}: {}", country["tag"].as_str().unwrap()),
+    };
+    assert!(find(&end, &label).is_some(), "the header shows the picked country by its recorded name: {label} {:#}", end["app"]["header_countries"]);
+}

@@ -65,6 +65,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
         "releases": shell.releases,
+        "countries": shell.countries.values().next().map(|(hour, list)| json!({ "hour": hour, "list": list.iter().map(|c| json!({ "tag": c.tag, "slot": c.slot, "name": c.name, "art": c.art.as_deref() })).collect::<Vec<_>>() })),
         "fileFailure": match app.files().state() { app_state::files::Files::Failed { why, .. } => Some(why.clone()), _ => None },
         "themeInUse": { "dark": shell.look.appearance.dark_theme, "light": shell.look.appearance.light_theme },
         "pagesSent": shell.paged,

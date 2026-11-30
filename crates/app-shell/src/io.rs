@@ -43,11 +43,38 @@ pub struct Reader {
     opened: Mutex<Option<Arc<bake::Opened>>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
     segments: HashMap<u64, Segments>,
+    countries: Mutex<Option<(u64, Arc<crate::header::Countries>)>>,
 }
 
 impl Reader {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
+        off_frame();
+        if let Some((held, countries)) = self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            && *held == branch
+        {
+            return Ok(Arc::clone(countries));
+        }
+        let opened = self.opened(branch, content_cache)?;
+        let countries = Arc::new(crate::header::Countries::read(&opened)?);
+        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, Arc::clone(&countries)));
+        Ok(countries)
+    }
+
+    fn opened(&self, branch: u64, content_cache: &Path) -> Result<Arc<bake::Opened>, String> {
+        let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        match held.as_ref().filter(|opened| opened.branch == branch) {
+            Some(opened) => Ok(Arc::clone(opened)),
+            None => {
+                let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
+                let opened = Arc::new(bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))?);
+                *held = Some(Arc::clone(&opened));
+                Ok(opened)
+            }
+        }
     }
 
     pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
@@ -214,7 +241,7 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments }))
+    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default() }))
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
