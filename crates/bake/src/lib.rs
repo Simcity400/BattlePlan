@@ -39,12 +39,17 @@ pub struct Progress {
 }
 
 pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Option<Writer<StateCodec>>, Error> {
+    acquire_with(|make| cache.writer(key, chunk, || StateCodec, make), initial)
+}
+
+pub(crate) fn acquire_with(mut attempt: impl FnMut(&mut dyn FnMut() -> Arc<State>) -> Result<Writer<StateCodec>, Error>, initial: impl FnOnce() -> Arc<State>) -> Result<Option<Writer<StateCodec>>, Error> {
     let mut initial = Some(initial);
-    let mut make = || initial.take().map_or_else(|| Arc::new(State::default()), |f| f());
-    match cache.writer(key, chunk, || StateCodec, &mut make) {
+    let mut held: Option<Arc<State>> = None;
+    let mut make = || Arc::clone(held.get_or_insert_with(|| (initial.take().expect("the initial state is evaluated once"))()));
+    match attempt(&mut make) {
         Ok(writer) => Ok(Some(writer)),
         Err(Error::InUse | Error::WriterBusy) => Ok(None),
-        Err(Error::Exists) => match cache.writer(key, chunk, || StateCodec, make) {
+        Err(Error::Exists) => match attempt(&mut make) {
             Ok(writer) => Ok(Some(writer)),
             Err(Error::InUse | Error::WriterBusy | Error::Exists) => Ok(None),
             Err(error) => Err(error),

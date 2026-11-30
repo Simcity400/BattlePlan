@@ -68,7 +68,7 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     let stretches: Vec<(u32, i32, i32)> = query.timeline.stretches.iter().map(|s| (s.run, s.first, s.last)).collect();
     let (span, _coverage) = extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     drop(query);
-    let identity = snapshot_identity(path, &source)?;
+    let identity = snapshot_identity(&source)?;
     let recording = recording(identity, branch, &stretches, content_key(&source, &load));
     let identities = Arc::new(dashboard_world::datasets::identities(&source, &load, branch));
     Ok(Opened { source, load, branch, span, pieces, pages, recording, identities })
@@ -85,11 +85,39 @@ pub fn recording(identity: Vec<u8>, branch: u64, stretches: &[(u32, i32, i32)], 
     Recording { identity, branch, segments: stretches.to_vec(), content }
 }
 
-fn snapshot_identity(path: &Path, source: &Source) -> io::Result<Vec<u8>> {
-    let revision = source.replay_ref().recording().revision();
-    let file = std::fs::File::open(path)?;
-    replay_columnar::container::root_at(&file, revision).map_err(|_| io::Error::other("the recording file no longer holds the snapshot the bake opened"))?;
-    dataset::recording_identity_of(path, revision.length)
+struct Held<'a> {
+    extents: &'a dyn replay_columnar::unit::reader::Extents,
+    length: u64,
+}
+
+impl replay_columnar::container::ReadAt for Held<'_> {
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.length)
+    }
+
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        let mut buffer = Vec::new();
+        self.extents.read_at(at, out.len(), &mut buffer)?;
+        out.copy_from_slice(&buffer);
+        Ok(())
+    }
+}
+
+fn snapshot_identity(source: &Source) -> io::Result<Vec<u8>> {
+    let recording = source.replay_ref().recording();
+    let revision = recording.revision();
+    let held = Held { extents: recording.extents(), length: revision.length };
+    replay_columnar::container::root_at(&held, revision).map_err(|_| io::Error::other("the opened recording does not hold the snapshot it names"))?;
+    snapshot_identity_of(recording.extents(), revision.length)
+}
+
+pub fn snapshot_identity_of(held: &dyn replay_columnar::unit::reader::Extents, length: u64) -> io::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    dataset::recording_identity_with(length, |at, out| {
+        held.read_at(at, out.len(), &mut buffer)?;
+        out.copy_from_slice(&buffer);
+        Ok(())
+    })
 }
 
 impl Opened {
