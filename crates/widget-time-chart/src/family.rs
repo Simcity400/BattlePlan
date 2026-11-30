@@ -6,7 +6,7 @@ use widget_core::model::series::Point;
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
 use widget_core::{Button, Ctx, Family, Input, Intent, Nav, Out, Skeleton, TextValue};
 
-use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, formatted, name_of};
+use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Zoom, formatted, name_of};
 use crate::marks;
 use crate::model::{TimeChartModel, col};
 
@@ -33,7 +33,8 @@ impl Family for TimeChart {
     }
 
     fn pointed(_: &TimeChartModel, state: &ChartState, _: &ChartLayout) -> Option<ChartTarget> {
-        state.shown_hour().map(ChartTarget::Hour).or_else(|| state.over.clone().filter(|t| !matches!(t, ChartTarget::Hour(_))))
+        let gap = state.over.clone().filter(|t| matches!(t, ChartTarget::Gap(_)) && state.pinned.is_none());
+        gap.or_else(|| state.shown_hour().map(ChartTarget::Hour)).or_else(|| state.over.clone().filter(|t| !matches!(t, ChartTarget::Hour(_))))
     }
 
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
@@ -46,15 +47,29 @@ fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {
     (o.saturating_add(l.window.0.floor() as i32), o.saturating_add(l.window.1.ceil() as i32))
 }
 
-fn clamp_window(model: &TimeChartModel, a: i32, z: i32, cx: &Ctx<'_>) -> Option<(i32, i32)> {
-    let (first, last) = (model.series.origin(), model.hour());
-    let min = i32::try_from(cx.styles.time_chart.min_zoom_count).unwrap_or(i32::MAX).max(1);
-    let span = (z - a).max(min);
-    if span >= last - first {
-        return None;
+fn zoom_to(model: &TimeChartModel, a: f64, span: f64, cx: &Ctx<'_>) -> Zoom {
+    let (first, last) = (i64::from(model.series.origin()), i64::from(model.hour()));
+    let total = (last - first).max(1);
+    let min = i64::from(cx.styles.time_chart.min_zoom_count).clamp(1, total);
+    let span = (span.round() as i64).clamp(min, total);
+    if span >= total {
+        return Zoom::Whole;
     }
-    let a = a.clamp(first, last - span);
-    Some((a, a + span))
+    let a = (a.round() as i64).clamp(first, last - span);
+    let at = |h: i64| i32::try_from(h).unwrap_or(i32::MAX);
+    Zoom::Window(at(a), at(a + span))
+}
+
+fn shown(model: &TimeChartModel, l: &ChartLayout, zoom: Option<Zoom>) -> (i32, i32) {
+    match zoom {
+        Some(Zoom::Window(a, z)) => (a, z),
+        Some(Zoom::Whole) => (model.series.origin(), model.hour()),
+        None => hours(model, l),
+    }
+}
+
+fn gap_hours(model: &TimeChartModel, key: &RowKey) -> Option<(i32, i32)> {
+    model.gap_spans().into_iter().find(|g| &g.key == key).map(|g| (g.first, g.last.unwrap_or(model.hour()).min(model.hour())))
 }
 
 fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: bool) -> Option<i32> {
@@ -75,9 +90,9 @@ fn first_reading(model: &TimeChartModel, line: Option<&RowKey>) -> Option<i32> {
 fn announce(model: &TimeChartModel, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
     let s = &model.series;
     let key = line.cloned().or_else(|| s.lines().first().map(|l| l.key.clone()))?;
-    let (_, v) = s.value_at(&key, hour)?;
+    let (at, v) = s.value_at(&key, hour)?;
     let who = name_of(model.name(&key)).spoken;
-    Some(Intent::Announce(format!("{who}, {}: {}", format_date_time(hour), formatted(&v, model).spoken)))
+    Some(Intent::Announce(format!("{who}, {}: {}", format_date_time(at), formatted(&v, model).spoken)))
 }
 
 pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input: &Input<ChartTarget>, cx: &Ctx<'_>) -> (ChartState, Vec<Intent>) {
@@ -89,14 +104,16 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             if let Some(d) = s.drag {
                 let dx = at.x - d.x;
                 if dx.abs() >= rules.click_slop || d.moved {
-                    let hours_moved = if l.px_per_hour > 0.0 { (dx / l.px_per_hour).round() as i32 } else { 0 };
-                    s.zoom = clamp_window(model, d.window.0 - hours_moved, d.window.1 - hours_moved, cx).or(s.zoom);
+                    let hours_moved = if l.px_per_hour > 0.0 { f64::from(dx / l.px_per_hour) } else { 0.0 };
+                    s.zoom = Some(zoom_to(model, f64::from(d.window.0) - hours_moved, f64::from(d.window.1 - d.window.0), cx));
                     s.drag = Some(Drag { moved: true, ..d });
                 }
             }
             s.over = over.clone();
             if l.plot.contains(*at) {
-                s.hover = Some(l.hour_at(at.x));
+                let h = l.hour_at(at.x);
+                let gap = over.as_ref().and_then(|t| if let ChartTarget::Gap(k) = t { gap_hours(model, k) } else { None });
+                s.hover = Some(gap.map_or(h, |(a, z)| h.clamp(a, z.max(a))));
                 s.pointer_y = Some(at.y);
             } else {
                 s.hover = None;
@@ -110,7 +127,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             s.drag = None;
         }
         Input::Press { at, button: Button::Primary, .. } if l.plot.contains(*at) => {
-            s.drag = Some(Drag { x: at.x, window: s.zoom.unwrap_or_else(|| hours(model, l)), moved: false });
+            s.drag = Some(Drag { x: at.x, window: shown(model, l, s.zoom), moved: false });
         }
         Input::Press { .. } => {}
         Input::Release { at, over, button: Button::Primary } => {
@@ -137,13 +154,16 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
         Input::Release { .. } => {}
         Input::Wheel { at, delta } => {
             if delta.y != 0.0 && l.plot.contains(*at) {
-                let (a, z) = s.zoom.unwrap_or_else(|| hours(model, l));
+                let (a, z) = shown(model, l, s.zoom);
                 let ratio = f64::from(cx.styles.time_chart.wheel_zoom_ratio);
                 let factor = if delta.y > 0.0 { ratio } else { ratio.recip() };
-                let pivot = l.hour_at(at.x);
-                let na = f64::from(pivot) - f64::from(pivot - a) * factor;
-                let nz = f64::from(pivot) + f64::from(z - pivot) * factor;
-                s.zoom = clamp_window(model, na.round() as i32, nz.round() as i32, cx);
+                let pivot = f64::from(l.hour_at(at.x));
+                let (a, z) = (f64::from(a), f64::from(z));
+                let total = (f64::from(model.hour()) - f64::from(model.series.origin())).max(1.0);
+                let min = f64::from(cx.styles.time_chart.min_zoom_count).clamp(1.0, total);
+                let old = (z - a).max(1.0);
+                let span = (old * factor).round().clamp(min, total);
+                s.zoom = Some(zoom_to(model, pivot - (pivot - a) * span / old, span, cx));
             }
         }
         Input::Key { nav, .. } => {
@@ -207,9 +227,9 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let mut rows = Vec::new();
             let nearest = l.hover.as_ref().and_then(|x| x.nearest.clone());
             for line in s.lines() {
-                let Some((_, v)) = s.value_at(&line.key, *h) else { continue };
+                let Some((at, v)) = s.value_at(&line.key, *h) else { continue };
                 let f = formatted(&v, model);
-                let mut row = TipRow::new(name_of(model.name(&line.key)).drawn, TipValue::of(&f)).swatch(model.paint(&line.key));
+                let mut row = TipRow::new(name_of(model.name(&line.key)).drawn, TipValue::of(&f)).swatch(model.paint(&line.key)).at(at);
                 if nearest.as_ref() == Some(&line.key) {
                     row = row.tone(Tone::Positive);
                 }
@@ -222,8 +242,17 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let p = s.line(k)?.history.last()?;
             let hour = s.hour_of(u64::from(p.at));
             let f = formatted(&s.value(&p.reading), model);
-            let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).swatch(model.paint(k))];
+            let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).swatch(model.paint(k)).at(hour)];
             Some(Tooltip { title: name_of(model.name(k)).drawn, hour: Some(hour), rows, note: None, anchor: l.plot })
+        }
+        ChartTarget::Gap(k) => {
+            let g = model.gap_spans().into_iter().find(|g| &g.key == k)?;
+            let last = g.last.unwrap_or(model.hour()).min(model.hour());
+            let reason = widget_core::value::Reason::new(g.reason.clone()).ok()?;
+            let f = formatted(&widget_core::Value::NotRecorded(reason), model);
+            let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).at(g.first)];
+            let anchor = l.gaps.iter().find(|p| &p.key == k).map_or(l.plot, |p| Rect::new(l.to_px(p.x0), l.plot.y0, l.to_px(p.x1), l.plot.y1));
+            Some(Tooltip { title: widget_core::date::format_date_range(g.first, last), hour: Some(g.first), rows, note: Some(g.reason), anchor })
         }
         ChartTarget::Marker(k) => {
             let t = &model.markers;
