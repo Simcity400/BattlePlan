@@ -331,6 +331,7 @@ struct Context {
     clip: Option<[u32; 4]>,
     clip_refused: bool,
     parent: Option<Key>,
+    parent_refused: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -382,6 +383,7 @@ struct Join {
     slot: Option<SlotId>,
     started: bool,
     at: Mark,
+    pick: Pick,
     fault: bool,
 }
 
@@ -582,7 +584,8 @@ impl SceneBuilder {
 
     fn node_handle(&self, n: NodeId) -> NodeUse {
         match n.0 {
-            NO_NODE => NodeUse::Absent,
+            NO_NODE if self.this_build(n.1) => NodeUse::Absent,
+            NO_NODE => NodeUse::Stale,
             id if id >= REFUSED => match self.build.aliases.get((id - REFUSED) as usize) {
                 Some(&key) if self.this_build(n.1) => NodeUse::Alias(key),
                 _ => NodeUse::Stale,
@@ -626,6 +629,7 @@ impl SceneBuilder {
             clip: (clip != Handle::None).then(|| self.clip_key(p.clip)),
             clip_refused: matches!(clip, Handle::Refused(_) | Handle::Stale),
             parent: p.parent.and_then(|n| self.node_key(n)),
+            parent_refused: p.parent.is_some_and(|n| n.0 == NO_NODE || self.node_handle(n) == NodeUse::Stale),
         }
     }
 
@@ -680,22 +684,23 @@ impl SceneBuilder {
                 self.fault(FaultKind::OutsideSelection, self.slot_key(p.slot));
                 return None;
             }
-            raw |= !body_slot && slot != Handle::None && p.raw & RAW_SLOT != 0;
+            raw |= !body_slot && !(slot == Handle::None && o.entry.slot.id == 0) && p.raw & RAW_SLOT != 0;
             let body_clip = matches!(clip, Handle::Live(i) if self.clip_body[i] == o.body);
             if !(matches!(clip, Handle::None | Handle::Refused(_)) || body_clip || p.clip == o.entry.clip) {
                 self.fault(FaultKind::OutsideSelection, Key::of(self.clip_key(p.clip)));
                 return None;
             }
-            raw |= !body_clip && clip != Handle::None && p.raw & RAW_CLIP != 0;
+            raw |= !body_clip && !(clip == Handle::None && o.entry.clip.id == 0) && p.raw & RAW_CLIP != 0;
             if let Some((n, explicit, NodeUse::Live(_) | NodeUse::Alias(_))) = node
                 && !matches!(self.node_handle(n), NodeUse::Live(i) if i >= o.at.nodes as usize)
             {
-                if Some(n) != o.entry.parent {
+                if self.node_key(n) != o.entry.parent.and_then(|e| self.node_key(e)) {
                     self.fault(FaultKind::OutsideSelection, self.node_key(n).unwrap_or_default());
                     return None;
                 }
                 raw |= explicit;
             }
+            raw |= matches!(node, Some((_, true, NodeUse::Absent))) && o.entry.parent.is_some();
         }
         let contained = self.contained();
         match slot {
@@ -795,16 +800,13 @@ impl SceneBuilder {
 
     pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
         assert!(self.open.is_none(), "scene groups do not nest");
-        if self.join.is_some() {
-            self.fault(FaultKind::JoinAcrossGroup, key);
-            self.end_join();
-        }
+        assert!(self.join.is_none(), "a scene group cannot open inside an open joined mark");
         self.loose = false;
         let duplicate = self.pending.contains_key(&key);
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied().filter(|_| !duplicate) {
-            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
+            Some(c) if c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -869,10 +871,7 @@ impl SceneBuilder {
     }
 
     pub fn end_group(&mut self) -> GroupEnd {
-        if let Some(j) = self.join.take() {
-            self.skipping = false;
-            self.fault(FaultKind::JoinAcrossGroup, j.key);
-        }
+        assert!(self.join.is_none(), "a scene group cannot close with a joined mark open inside it");
         let open = self.open.take().expect("end_group without an open group");
         self.pick = open.entry;
         if open.fault {
@@ -939,6 +938,18 @@ impl SceneBuilder {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    fn reselect(&mut self, at: Pick) {
+        if self.slot_handle(self.pick.slot) == Handle::Stale {
+            self.pick.slot = at.slot;
+        }
+        if self.clip_handle(self.pick.clip) == Handle::Stale {
+            self.pick.clip = at.clip;
+        }
+        if self.pick.parent.is_some_and(|n| self.node_handle(n) == NodeUse::Stale) {
+            self.pick.parent = at.parent;
+        }
+    }
+
     fn discard(&mut self, o: &Open) {
         self.rollback(o.at);
         self.declared.truncate(o.declared as usize);
@@ -952,7 +963,7 @@ impl SceneBuilder {
 
     pub fn join(&mut self, key: Key) {
         assert!(self.join.is_none(), "joined marks do not nest");
-        self.join = Some(Join { key, slot: None, started: false, at: self.checkpoint(), fault: false });
+        self.join = Some(Join { key, slot: None, started: false, at: self.checkpoint(), pick: self.pick, fault: false });
     }
 
     pub fn end_join(&mut self) {
@@ -960,6 +971,7 @@ impl SceneBuilder {
         let Some(j) = self.join.take() else { return };
         if j.fault {
             self.rollback(j.at);
+            self.reselect(j.pick);
         } else if self.open.is_none() {
             self.undo.truncate(j.at.undo as usize);
             self.claimed_new.truncate(j.at.claimed as usize);
@@ -1278,7 +1290,8 @@ impl SceneBuilder {
     fn push_node(&mut self, node: Node, parent: Parent) -> NodeId {
         self.item();
         let handle = match parent {
-            Parent::Active => self.pick.parent.map(|p| (p, self.pick.raw & RAW_PARENT != 0)),
+            Parent::Active if self.pick.raw & RAW_PARENT != 0 => Some((self.pick.parent.unwrap_or(NodeId(NO_NODE, self.epoch)), true)),
+            Parent::Active => self.pick.parent.map(|p| (p, false)),
             Parent::Index(p) => Some((p, true)),
             Parent::Key(_) => None,
         };
