@@ -286,7 +286,10 @@ fn refused_hour_has_no_part_columns() {
 
 #[test]
 fn unplaced_survives_empty_population() {
-    let plan = Plan { begin: Begin::Unheld, ..Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Unknown(true)])])]) };
+    let plan = Plan {
+        begin: Begin::Unheld,
+        ..Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Unknown(true)]), HourPlan::recorded(vec![Op::Unknown(false)]).covered(TableId::ArmyMix, Coverage::Unavailable)])])
+    };
     for name in [ARMY, FACTORIES] {
         let states = states_of(&plan, name);
         assert!(states[0].table.is_empty(), "{name}: no reading has a holder");
@@ -294,5 +297,8 @@ fn unplaced_survives_empty_population() {
         assert_eq!((placed.unplaced, placed.refused.is_some()), (2, false), "{name}: an empty table still says two readings were not placed");
         assert_eq!((unknown.unplaced, unknown.refused.is_some()), (2, true), "{name}: and that the count is a floor while a holder is unknown");
     }
+    let army = dataset::rows::population(&states_of(&plan, ARMY)[2]);
+    assert_eq!(army.unplaced, 2);
+    assert!(army.breakdown.as_ref().is_some_and(|why| why.as_str().contains(dataset::testing::WITHHELD)), "with no placed row, the mix table's own coverage says why the breakdown is missing: {:?}", army.breakdown);
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
