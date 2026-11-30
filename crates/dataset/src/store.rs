@@ -119,6 +119,10 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| text.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect()
 }
 
+pub fn manifest_path(cache: &timeline::Cache, recording: &Recording) -> std::path::PathBuf {
+    manifest_dir(cache, &recording.identity).join(format!("branch-{}.manifest", recording.branch))
+}
+
 pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = manifest_dir(cache, &manifest.recording.identity);
@@ -137,7 +141,7 @@ last={}
 language={language}
 ", hex(content)));
     }
-    let path = dir.join(format!("branch-{}.manifest", manifest.recording.branch));
+    let path = manifest_path(cache, &manifest.recording);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let temp = dir.join(format!("branch-{}.{}-{stamp:x}-{}.manifest-tmp", manifest.recording.branch, std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&temp, text)?;
