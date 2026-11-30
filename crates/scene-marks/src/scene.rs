@@ -467,6 +467,12 @@ impl Scene {
         let mut old_items: KeyMap<ItemState> =
             std::mem::take(&mut self.items).into_iter().filter_map(|it| it.group.map(|(k, _)| (k, it))).collect();
         let ends = build.ends();
+        let mut doomed: KeyMap<()> = KeyMap::default();
+        for key in &build.dropped {
+            if let Some(old) = old_items.remove(key) {
+                doomed.extend(old.marks.into_iter().map(|k| (k, ())));
+            }
+        }
         let Build { marks: built, hits, nodes, items: built_items, .. } = build;
         let mut items = Vec::with_capacity(built_items.len());
         let mut present = Vec::with_capacity(self.seq.len() + built.len());
@@ -507,7 +513,7 @@ impl Scene {
                 continue;
             }
             let slot_exiting = self.slots[usize::from(st.slot)].as_ref().is_some_and(|s| s.exiting);
-            if st.slot != 0 && slot_exiting {
+            if st.slot != 0 && slot_exiting && !doomed.contains_key(&key) {
                 st.exiting = true;
                 match last_present {
                     Some(p) => anchors.entry(p).or_default().push(key),
