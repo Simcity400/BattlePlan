@@ -12,7 +12,7 @@ use crate::library::{Library, LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Outcome, Refusal};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
-use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role};
+use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
 use crate::settings::{Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
@@ -48,6 +48,7 @@ pub enum AppEvent {
     Load(PathBuf),
     Show(Role),
     Campaign(Role, CampaignEvent),
+    ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Library(LibraryEvent),
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
@@ -253,7 +254,33 @@ impl App {
                 outcome.map(|effect| AppEffect::Campaign(role, effect))
             }
             AppEvent::Show(role) => self.campaigns.show(role).map(|effect| AppEffect::Campaign(role, effect)),
-            AppEvent::Campaign(role, event) => self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect)),
+            AppEvent::Campaign(_, CampaignEvent::ChooseJoin { .. } | CampaignEvent::Rejoin(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Campaign(role, event) => {
+                let opened = matches!(event, CampaignEvent::Opened { .. });
+                let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
+                if !(opened && outcome.applied()) {
+                    return outcome;
+                }
+                let saved = match self.campaigns.slot(role).map(Slot::state) {
+                    Some(Campaign::Open { recording, joins, .. }) => self.notes.value().of(&recording.id).map(|notes| notes.joins.clone()).filter(|saved| saved != joins),
+                    _ => None,
+                };
+                let mut effects = outcome.effects();
+                if let Some(saved) = saved {
+                    effects.extend(self.campaigns.step(role, CampaignEvent::Rejoin(saved)).effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)));
+                }
+                Outcome::Applied(effects)
+            }
+            AppEvent::ChooseJoin { role, segment, parent } => {
+                let Some((recording, _)) = self.campaigns.slot(role).and_then(Slot::shown) else { return Outcome::refuse(crate::session::NO_CAMPAIGN) };
+                let id = recording.id.clone();
+                let outcome = self.campaigns.step(role, CampaignEvent::ChooseJoin { segment: segment.clone(), parent: parent.clone() });
+                let Outcome::Applied(effects) = outcome else { return outcome.map(|effect| AppEffect::Campaign(role, effect)) };
+                let mut out: Vec<AppEffect> = effects.into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect();
+                let next = self.notes.value().edited(NoteEdit::Join(id, segment, parent));
+                out.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                Outcome::Applied(out)
+            }
             AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
                 let outcome = self.library.step(event).map(AppEffect::Library);

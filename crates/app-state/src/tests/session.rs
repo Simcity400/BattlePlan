@@ -4,7 +4,7 @@ use playback_clock::Extent;
 
 use crate::check::{token, Explore};
 use crate::machine::{Ignored, Machine, Outcome};
-use crate::session::{Branch, Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, Recording, RecordingId, Role, Slot, NO_HOURS, STILL_OPENING};
+use crate::session::{Branch, Evidence, Join, JoinChoice, Joins, Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, Recording, RecordingId, Role, Slot, NO_HOURS, STILL_OPENING};
 
 fn path(n: u32) -> PathBuf {
     PathBuf::from(format!("campaign-{}.battleplan", n % 3))
@@ -15,7 +15,21 @@ pub fn recording(at: &PathBuf, branches: u32) -> Recording {
         id: RecordingId(format!("id-{}", at.display())),
         path: at.clone(),
         name: format!("Campaign {}", at.display()),
-        branches: (0..u64::from(branches)).map(|id| Branch { id, extent: Extent { first: id as i32 * 100, last: id as i32 * 100 + 50 }, gaps: Vec::new() }).collect(),
+        branches: (0..u64::from(branches))
+            .map(|id| Branch {
+                id,
+                extent: Extent { first: id as i32 * 100, last: id as i32 * 100 + 50 },
+                gaps: Vec::new(),
+                fork: None,
+                joins: vec![Join {
+                    segment: format!("s{id}"),
+                    at: id as i32 * 100 + 20,
+                    evidence: Evidence::Unconfirmed,
+                    parent: "p0".into(),
+                    choices: vec![JoinChoice { segment: "p0".into(), extent: Extent { first: 0, last: 19 } }, JoinChoice { segment: "p1".into(), extent: Extent { first: 0, last: 10 } }],
+                }],
+            })
+            .collect(),
         notices: Vec::new(),
     }
 }
@@ -36,7 +50,9 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
                 Campaign::Opening { path, .. } => path.clone(),
                 _ => path(pick),
             };
-            match choice % 8 {
+            match choice % 10 {
+                8 => CampaignEvent::ChooseJoin { segment: format!("s{}", pick % 3), parent: [None, Some("p1".to_owned()), Some("p9".to_owned())][pick as usize / 3 % 3].clone() },
+                9 => CampaignEvent::Rejoin(if pick % 2 == 0 { Joins::new() } else { Joins::from([("s1".to_owned(), "p1".to_owned())]) }),
                 0 => CampaignEvent::Open(path(pick)),
                 1 => CampaignEvent::Retry,
                 2 => CampaignEvent::Close,
@@ -48,7 +64,7 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
         },
         users: |_| vec![CampaignEvent::Close, CampaignEvent::Retry, CampaignEvent::Open(path(0))],
         holds: |slot| {
-            if let Campaign::Open { recording, branch } = slot.state() {
+            if let Campaign::Open { recording, branch, .. } = slot.state() {
                 assert!(recording.branch(*branch).is_some(), "an open campaign shows a branch it holds");
             }
             assert_eq!(slot.awaiting().is_empty(), !matches!(slot.state(), Campaign::Opening { .. }));
@@ -157,4 +173,19 @@ fn colour_sets_shared_colours_and_counter_countries_are_kept_and_checked() {
     let cleared = notes.edited(NoteEdit::DropColourSet("cold-war".into())).edited(NoteEdit::Counter(id, "war-losses".into(), Vec::new()));
     assert!(cleared.sets.is_empty() && cleared.campaigns.values().all(|n| n.counter_countries.is_empty()));
     super::document::unknown_version_is_refused_by_name(notes);
+}
+
+#[test]
+fn a_history_join_choice_reopens_the_recording_with_it_and_keeps_the_branch() {
+    let mut slot = Slot::default();
+    slot.step(CampaignEvent::Open(path(0)));
+    opened(&mut slot, &path(0));
+    slot.step(CampaignEvent::ChooseBranch(0));
+    assert_eq!(slot.step(CampaignEvent::ChooseJoin { segment: "s0".into(), parent: Some("p9".into()) }), Outcome::refuse(crate::session::NO_JOIN));
+    let effects = slot.step(CampaignEvent::ChooseJoin { segment: "s0".into(), parent: Some("p1".into()) }).effects();
+    assert!(matches!(&effects[..], [CampaignEffect::Release { .. }, CampaignEffect::Open { joins, .. }] if joins.get("s0").map(String::as_str) == Some("p1")), "{effects:?}");
+    opened(&mut slot, &path(0));
+    assert!(matches!(slot.state(), Campaign::Open { branch: 0, joins, .. } if joins.len() == 1), "the reopened recording keeps the history the user was on");
+    let back = slot.step(CampaignEvent::ChooseJoin { segment: "s0".into(), parent: None }).effects();
+    assert!(matches!(&back[..], [_, CampaignEffect::Open { joins, .. }] if joins.is_empty()), "as the recording decides");
 }
