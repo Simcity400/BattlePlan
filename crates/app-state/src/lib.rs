@@ -2,6 +2,7 @@ pub mod document;
 pub mod export;
 pub mod frame;
 pub mod layout;
+pub mod leaving;
 pub mod library;
 pub mod machine;
 pub mod pages;
