@@ -1081,3 +1081,97 @@ fn dashboard_delivery_while_in_settings_returns_to_idle() {
     let settled = run.snapshot("settled.json");
     assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "the settings page settles: {:#}", end["frames"]);
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> {
+    let mut random = Lcg(seed);
+    let mut steps = vec![frames(1)];
+    for _ in 0..length {
+        let event = match random.below(14) {
+            0 => app(json!({ "Load": recordings[random.below(recordings.len() as u64) as usize] })),
+            1 => app(json!({ "Campaign": [random.below(2), "Close"] })),
+            2 => app(json!({ "Go": "Analytics" })),
+            3 => app(json!({ "Go": { "Settings": "Appearance" } })),
+            4 => app(json!({ "Pages": "AddPage" })),
+            5 => app(json!({ "Pages": "Back" })),
+            6 => app(json!({ "Pages": "Edit" })),
+            7 => app(json!({ "Pages": if random.below(2) == 0 { "Done" } else { "Discard" } })),
+            8 => {
+                let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+                settings["appearance"]["scheme"] = json!(["Light", "Dark", "System"][random.below(3) as usize]);
+                settings["appearance"]["contrast"] = json!(50 + random.below(51));
+                app(json!({ "Settings": settings }))
+            }
+            9 => app(json!({ "Playback": "Toggle" })),
+            10 => app(json!({ "Playback": { "Seek": random.below(48) } })),
+            11 => json!({ "resize": [900 + random.below(800), 600 + random.below(400)] }),
+            12 => json!({ "fail-jobs": 1 + random.below(2) }),
+            _ => json!({ "scramble": random.next() }),
+        };
+        steps.push(event);
+        steps.push(frames(1 + random.below(3) as u32));
+    }
+    steps.push(app(json!({ "Campaign": [0, "Close"] })));
+    steps.push(app(json!({ "Campaign": [1, "Close"] })));
+    steps.push(json!("settle"));
+    steps.push(frames(2));
+    steps.push(json!("settle"));
+    steps.push(frames(2));
+    steps
+}
+
+#[test]
+fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
+    let run = Run::new("property");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (a, b) = (folder.join("a.battleplan"), folder.join("b.battleplan"));
+    synthetic_of(&a, b"campaign-alpha");
+    synthetic_of(&b, b"campaign-bravo");
+    let recordings = [a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+    for seed in [3_u64, 17, 2024, 77_777, 5, 99, 4_242, 123_456] {
+        let mut steps = user_sequence(seed, &recordings, 40);
+        steps.push(frames(30));
+        steps.push(json!({ "snapshot": run.path("settled.json") }));
+        steps.push(frames(30));
+        let end = run.play(Value::Array(steps), &["--library", folder.to_str().unwrap()]);
+        assert!(run.dir.join("settled.json").exists(), "seed {seed}: the script ran to its end: exit {} leaving {:#} notices {:?}", end["exit"], end["app"]["leaving"], notices(&end));
+        let settled = run.snapshot("settled.json");
+        assert_eq!(end["app"]["awaiting"], json!([]), "seed {seed}: nothing is awaited: {:#}", end["app"]["awaiting"]);
+        assert_eq!(end["resources"]["readers"], 0, "seed {seed}: no reader is alive");
+        assert_eq!(end["resources"]["inFlight"], 0, "seed {seed}: no job is in flight");
+        assert_eq!(end["files"]["queued"], 0, "seed {seed}: the lane is idle: {:#}", end["files"]);
+        for bake in end["bakes"].as_array().unwrap() {
+            if let Some(pid) = bake["bake"]["pid"].as_u64() {
+                assert!(!alive(pid), "seed {seed}: no bake child {pid} is alive");
+            }
+        }
+        assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "seed {seed}: the app wants no frame once settled: {:#} bakes {:#} location {} notices {:?} page {} frames {:#}", end["frames"]["lastDrawnBecause"], end["dueFor"], end["app"]["location"], notices(&end), end["app"]["page"]["state"], end["app"]["page"]["widgets"].as_array().map(|w| w.iter().map(|w| w["undo_seconds"].clone()).collect::<Vec<_>>()).unwrap_or_default().len());
+        let disk = |name: &str| std::fs::read(config(&run).join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|stored| stored["document"].clone());
+        if let Some(written) = disk("settings.json") {
+            let written: app_state::settings::Settings = serde_json::from_value(written).unwrap();
+            let mut held: app_state::settings::Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
+            held.folders.recordings = written.folders.recordings.clone();
+            let failed = end["app"]["writes"]["settings"]["state"] == "failed";
+            assert!(written == held || failed, "seed {seed}: the settings on disk are the app's, or the failed write says so: disk {:?} app {:?} write {:#}", written.folders, held.folders, end["app"]["writes"]["settings"]);
+        }
+        if let Some(written) = disk("pages.json") {
+            let written: app_state::layout::PagesDocument = serde_json::from_value(written).unwrap();
+            let held: app_state::layout::PagesDocument = serde_json::from_value(end["documents"]["layouts"].clone()).unwrap();
+            let failed = end["app"]["writes"]["layouts"]["state"] == "failed";
+            assert!(written == held || failed, "seed {seed}: the pages on disk are the app's, or the failed write says so: {:#}", end["app"]["writes"]);
+        }
+    }
+}

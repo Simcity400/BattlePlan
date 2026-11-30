@@ -120,6 +120,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
+            Action::FailJobs(jobs) => shell.fail_jobs(jobs),
+            Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => failing.set(turns),
             Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
             Action::Until { label, frames } => {

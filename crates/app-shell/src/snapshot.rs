@@ -54,6 +54,7 @@ pub fn snapshot(shell: &Shell) -> Value {
     let lane = shell.lane();
     json!({
         "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
+        "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
         "map": { "showing": showing, "refused": shell.map.refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed },
         "dashboard": { "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
@@ -64,6 +65,8 @@ pub fn snapshot(shell: &Shell) -> Value {
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
         "releases": shell.releases,
+        "repaintCauses": shell.chrome.causes,
+        "dueFor": shell.due_why,
         "heldWhilePlaying": shell.held_frames,
         "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "refreshesFromWatcher": shell.watched },
         "files": { "held": lane.held, "queued": lane.queued, "started": lane.started, "skipped": lane.skipped },
