@@ -17979,6 +17979,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "widget-breakdown"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scene-marks",
+ "scene-style",
+ "widget-core",
+]
+
+[[package]]
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
