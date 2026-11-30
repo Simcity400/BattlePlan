@@ -45,6 +45,9 @@ impl AxisFollower {
             self.below_for = 0.0;
             self.shown.velocity = 0.0;
         }
+        if !self.shown.position.is_finite() || !self.shown.velocity.is_finite() {
+            self.shown = Follower { position: target, velocity: 0.0 };
+        }
         if self.shown.position < data_max {
             self.shown.position = data_max;
             self.shown.velocity = self.shown.velocity.max(0.0);

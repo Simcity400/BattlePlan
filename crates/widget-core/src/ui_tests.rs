@@ -291,7 +291,7 @@ impl Family for Dot {
         ((), Vec::new())
     }
 
-    fn pointed(_: &(), _: &()) -> Option<u8> {
+    fn pointed(_: &(), _: &(), _: &()) -> Option<u8> {
         None
     }
 
