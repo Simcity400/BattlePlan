@@ -217,7 +217,7 @@ impl Theme {
         if !(contrast >= min && contrast <= max) {
             return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min: min as f32, max: max as f32 });
         }
-        let derived = Derivation::new(inputs).run(&RESOLVE_ORDER)?;
+        let derived = Derivation::new(inputs).run(&RESOLVE_ORDER[inputs.mode.index()])?;
         let report = gate::check(&Gate::of(&GATE, &derived.colour, derived.series.colours(), inputs.mode))?;
         Ok(Theme { inputs, report, ..derived })
     }

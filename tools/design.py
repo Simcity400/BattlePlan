@@ -440,22 +440,16 @@ class Gen:
             if on not in ("calm", "panels") and (a := self.alpha_of(on, mode)) != 1:
                 fail(f"colour.{role}.{mode}: its floor is measured on {on}, which is translucent in {mode} (alpha {a}); a floor is measured on an opaque colour")
 
-        def resolve_order(listed):
+        def resolve_order(listed, mode):
             order, state = [], {}
 
             def visit(r, path):
                 if state.get(r) == "done":
                     return
                 if state.get(r) == "open":
-                    cycle = path[path.index(r):] + [r]
-                    edges = list(zip(cycle, cycle[1:]))
-                    for m in MODES:
-                        if all(b in mode_deps[m][a] for a, b in edges):
-                            fail(f"colour: roles depend on each other in a cycle in {m}: " + " -> ".join(cycle))
-                    each = "; ".join(f"{a} depends on {b} in {' and '.join(m for m in MODES if b in mode_deps[m][a])}" for a, b in edges)
-                    fail(f"colour: {each}. One resolve order serves both modes, so a role may not depend on another in one mode while that one depends on it in the other")
+                    fail(f"colour: roles depend on each other in a cycle in {mode}: " + " -> ".join(path[path.index(r):] + [r]))
                 state[r] = "open"
-                for d in sorted(deps[r]):
+                for d in sorted(mode_deps[mode][r]):
                     if d == r:
                         fail(f"colour.{r}: a role cannot derive from itself")
                     visit(d, path + [r])
@@ -469,9 +463,9 @@ class Gen:
         for name, listed, test_only in (("RESOLVE_ORDER", roles, False), ("RESOLVE_ORDER_REVERSED", roles[::-1], True)):
             if test_only:
                 self.w("#[cfg(test)]")
-            self.w(f"pub(crate) const {name}: [ColourRole; {len(roles)}] = [")
-            for r in resolve_order(listed):
-                self.w(f"    ColourRole::{pascal(r)},")
+            self.w(f"pub(crate) const {name}: [[ColourRole; {len(roles)}]; 2] = [")
+            for mode in MODES:
+                self.w(f"    [{', '.join(f'ColourRole::{pascal(r)}' for r in resolve_order(listed, mode))}],")
             self.w("];")
             self.w()
 
