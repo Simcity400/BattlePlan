@@ -15,6 +15,12 @@ use crate::pool::off_frame;
 
 pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
 
+pub type Segments = Vec<(u32, i32, i32)>;
+
+pub fn chosen_manifest(manifests: Vec<dataset::Manifest>, branch: u64, segments: Option<&[(u32, i32, i32)]>) -> Option<dataset::Manifest> {
+    manifests.into_iter().find(|manifest| manifest.recording.branch == branch && segments.is_none_or(|segments| manifest.recording.segments == segments))
+}
+
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     let campaign = replay::campaign::Replay::read_campaign_id(path)?;
@@ -29,6 +35,7 @@ pub struct Reader {
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
     opened: Mutex<Option<Arc<bake::Opened>>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
+    segments: HashMap<u64, Segments>,
 }
 
 impl Reader {
@@ -64,7 +71,7 @@ impl Reader {
         if let Some(store) = stores.get(&branch) {
             return Ok(Some(Arc::clone(store)));
         }
-        let Some(manifest) = dataset::read_manifests(&self.cache, &self.identity)?.into_iter().find(|manifest| manifest.recording.branch == branch) else {
+        let Some(manifest) = chosen_manifest(dataset::read_manifests(&self.cache, &self.identity)?, branch, self.segments.get(&branch).map(Vec::as_slice)) else {
             return Ok(None);
         };
         let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span)));
@@ -151,6 +158,12 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     }
     let source = dashboard_base::Source::open_choosing(key, path.to_owned(), &choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
     let metadata = source.metadata().map_err(|error| format!("Couldn’t read the recording’s histories: {error}"))?;
+    let mut segments = HashMap::new();
+    for branch in &metadata.branches {
+        let Ok(id) = branch.id.parse::<u64>() else { continue };
+        let query = dashboard_base::queries::query(&source, id).map_err(|error| format!("Couldn’t read the recording’s history {id}: {error}"))?;
+        segments.insert(id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect::<Segments>());
+    }
     drop(source);
     let mut branches = Vec::with_capacity(metadata.branches.len());
     for branch in &metadata.branches {
@@ -182,7 +195,7 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices }))
+    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments }))
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
@@ -277,4 +290,23 @@ pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
         None => dialog,
     };
     dialog.pick_folder()
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    fn manifest(branch: u64, segments: Segments) -> dataset::Manifest {
+        let recording = dataset::Recording { identity: b"campaign".to_vec(), branch, segments, content: None };
+        dataset::Manifest { recording, span: timeline::Span::new(0, 99).unwrap() }
+    }
+
+    #[test]
+    fn changed_join_rejects_the_previous_parents_bake() {
+        let old_parent = manifest(4, vec![(1, 0, 49), (2, 50, 99)]);
+        let now: Segments = vec![(3, 0, 49), (2, 50, 99)];
+        assert!(chosen_manifest(vec![old_parent.clone()], 4, Some(&now)).is_none(), "a bake made under another parent is not this branch's bake");
+        let current = manifest(4, now.clone());
+        assert_eq!(chosen_manifest(vec![old_parent, current.clone()], 4, Some(&now)), Some(current), "the bake made under the current choice is");
+    }
 }
