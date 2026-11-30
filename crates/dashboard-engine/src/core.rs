@@ -288,6 +288,10 @@ impl Engine {
         source.late = floor;
     }
 
+    pub(crate) fn held(&self, source: SourceId) -> Option<&Reading> {
+        self.sources[source].picture.as_ref()
+    }
+
     pub fn is_live(&self, source: SourceId) -> bool {
         self.sources[source].live
     }

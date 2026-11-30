@@ -730,3 +730,20 @@ fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their
     assert_eq!((sort(&page, 0), sort(&page, 1)), (None, None), "the right table keeps its own state, not the removed middle one's");
     assert_eq!(page.hosted(1).placement().key, 3);
 }
+
+#[test]
+fn a_widget_placed_on_a_source_in_hand_is_offered_what_the_source_holds() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(12.0, 0.0, false, 0);
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 11, quality: Quality::Beyond, state: army_parts(11) } });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Held { since: 11 });
+    page.arrange(vec![placement("army-size", "race", rect), placement("army-size", "table", rect)]).unwrap();
+    assert!(page.requests(&paused).is_empty(), "coverage has not moved, so nothing is asked again");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(1).body(), &Body::Held { since: 11 }, "the table draws the reading its source holds");
+}
