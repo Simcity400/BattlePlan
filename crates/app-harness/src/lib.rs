@@ -54,12 +54,19 @@ pub struct Difference {
 
 impl Shot {
     pub fn write_png(&self, path: &Path) -> std::io::Result<()> {
-        let f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        let mut e = png::Encoder::new(f, self.width, self.height);
+        self.png_into(std::fs::File::create(path)?)
+    }
+
+    pub fn png_into<W: std::io::Write>(&self, out: W) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::io::BufWriter::new(out);
+        let mut e = png::Encoder::new(&mut f, self.width, self.height);
         e.set_color(png::ColorType::Rgba);
         e.set_depth(png::BitDepth::Eight);
         let mut w = e.write_header().map_err(std::io::Error::other)?;
-        w.write_image_data(&self.rgba).map_err(std::io::Error::other)
+        w.write_image_data(&self.rgba).map_err(std::io::Error::other)?;
+        w.finish().map_err(std::io::Error::other)?;
+        f.flush()
     }
 
     pub fn read_png(path: &Path) -> std::io::Result<Shot> {

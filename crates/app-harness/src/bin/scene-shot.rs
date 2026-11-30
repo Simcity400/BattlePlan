@@ -102,7 +102,7 @@ fn run() -> Result<(), String> {
         if let Some(p) = phases {
             line.push_str(&format!("; hand-built widgets: layout+build {:.3}, reconcile {:.3}, pose {:.3}, advance+patch {:.3}", ms(p[0]), ms(p[1]), ms(p[2]), ms(p[3])));
         }
-        println!("{line})");
+        said(&format!("{line})"))?;
         return Ok(());
     }
     let mut off = Offscreen::new(&gpu, cfg.size, RendererOptions::default(), text.clone());
@@ -141,11 +141,15 @@ fn run() -> Result<(), String> {
     };
     shot.write_png(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let m = off.renderer.memory();
-    println!("wrote {} ({}x{}) on {}; instances {}; atlas {:?}; memory {:?}", out.display(), shot.width, shot.height, gpu.adapter.name, off.renderer.instance_count(), off.renderer.atlas_stats(), m);
+    said(&format!("wrote {} ({}x{}) on {}; instances {}; atlas {:?}; memory {:?}", out.display(), shot.width, shot.height, gpu.adapter.name, off.renderer.instance_count(), off.renderer.atlas_stats(), m))?;
     Ok(())
 }
 
 fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma: (f32, f32), out: &std::path::Path) -> Result<(), String> {
+    let json = out.with_extension("json");
+    if json == out {
+        return Err(format!("the picture and its layout would both be written to {}", out.display()));
+    }
     let (bg, zebra, ink) = match mode {
         Mode::Dark => (Color::hex(0x171a21), Color::hex(0x1d212a), Color::hex(0xe6e8ee)),
         Mode::Light => (Color::hex(0xffffff), Color::hex(0xf3f4f7), Color::hex(0x161a21)),
@@ -186,9 +190,13 @@ fn text_sample(gpu: &Gpu, text: &Arc<TextSystem>, mode: Mode, scale: f32, gamma:
     let placement = Placement { rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), layer: Layer::Page };
     let shot = app_harness::render_scenes(gpu, text, size, &look, &[], vec![(placement, b.finish())]);
     shot.write_png(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let json = out.with_extension("json");
     std::fs::write(&json, format!("{{\"w\":{},\"h\":{},\"bg\":\"{}\",\"zebra\":\"{}\",\"row\":{},\"items\":{}}}", size.0, size.1, hex(bg), hex(zebra), row, layout))
         .map_err(|e| format!("{}: {e}", json.display()))?;
-    println!("wrote {}", out.display());
-    Ok(())
+    said(&format!("wrote {}", out.display()))
+}
+
+fn said(s: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{s}").and_then(|()| out.flush()).map_err(|e| format!("the final status line could not be written: {e}"))
 }

@@ -1,5 +1,5 @@
 use app_harness::page::PageConfig;
-use app_harness::present::{Acquired, Pace, Pacer, SurfaceAction, SurfaceState, present_mode};
+use app_harness::present::{Acquired, Pace, Pacer, SurfaceAction, SurfaceState, interval_summary, present_mode};
 use app_harness::Page;
 use scene_render::{GlassTier, Renderer, RendererOptions, Target, WidgetId};
 use scene_style::Mode;
@@ -41,7 +41,13 @@ fn parse() -> Opts {
             "--page" => o.page.family = v() == "family",
             "--seconds" => o.seconds = v().parse().expect("seconds"),
             "--hold" => o.hold = v().parse().expect("hold"),
-            "--present" => o.fifo = v() != "immediate",
+            "--present" => {
+                o.fifo = match v().as_str() {
+                    "fifo" => true,
+                    "immediate" => false,
+                    other => fail(&format!("--present {other} is neither fifo nor immediate")),
+                }
+            }
             "--tier" => o.tier = if v() == "flat" { GlassTier::Flat } else { GlassTier::Full },
             "--stats" => o.stats = Some(v()),
             x => panic!("unknown argument {x}"),
@@ -51,9 +57,13 @@ fn parse() -> Opts {
 }
 
 fn say(s: String) {
+    let _ = said(&s);
+}
+
+fn said(s: &str) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{s}");
-    let _ = out.flush();
+    writeln!(out, "{s}")?;
+    out.flush()
 }
 
 fn unix_ms() -> f64 {
@@ -378,6 +388,9 @@ fn redraw(st: &mut State, opts: &Opts, stats_file: Option<&mut std::fs::File>) -
 }
 
 fn finish(st: &mut State, opts: &Opts, el: f64, stats_file: Option<&mut std::fs::File>) -> Result<(), String> {
+    if st.stats.presented == 0 {
+        return Err(format!("the playback phase presented no picture in {el:.3} s ({} failed acquisitions)", st.stats.failed_acquisitions));
+    }
     let s = &mut st.stats;
     let widgets = st.ids.len();
     let mem = st.renderer.memory();
@@ -392,6 +405,10 @@ fn finish(st: &mut State, opts: &Opts, el: f64, stats_file: Option<&mut std::fs:
             per_step(p[3])
         )
     });
+    let intervals = interval_summary(&mut s.intervals).map_or_else(
+        || "null".to_owned(),
+        |[p50, p95, p99, max]| format!("{{\"p50\":{p50:.2},\"p95\":{p95:.2},\"p99\":{p99:.2},\"max\":{max:.2}}}"),
+    );
     let family = |k: usize| s.family[k].0 / s.family[k].1.max(1.0);
     let g = mem.gpu;
     let json = format!(
@@ -401,7 +418,7 @@ fn finish(st: &mut State, opts: &Opts, el: f64, stats_file: Option<&mut std::fs:
             "\"playback\":{{\"requested_h_per_s\":{},\"played_seconds\":{:.3},\"achieved_h_per_s\":{:.1}}},",
             "\"attempts\":{},\"presented\":{},\"presented_per_second\":{:.2},\"failed_acquisitions\":{},\"reconfigured\":{},\"recreated\":{},",
             "\"skipped_vsync_frames\":{},\"late_attempts_over_12ms\":{},",
-            "\"present_interval_ms\":{{\"p50\":{:.2},\"p95\":{:.2},\"p99\":{:.2},\"max\":{:.2}}},",
+            "\"present_interval_ms\":{},",
             "\"work_ms_per_attempt\":{{\"mean\":{:.3},\"p99\":{:.3}}},\"page_step_ms_per_attempt\":{{\"mean\":{:.3},\"p99\":{:.3}}},",
             "\"family_panel_step_ms_per_attempt\":{{\"mean\":{:.3},\"p99\":{:.3}}},{}",
             "\"patch_bytes_per_widget_step\":{{\"mean\":{:.0},\"p95\":{:.0},\"max\":{:.0}}},\"patch_bytes_per_attempt\":{{\"mean\":{:.0},\"p95\":{:.0}}},",
@@ -435,10 +452,7 @@ fn finish(st: &mut State, opts: &Opts, el: f64, stats_file: Option<&mut std::fs:
         s.recreated,
         s.skipped_vsync_frames,
         s.late_attempts,
-        pct(&mut s.intervals, 0.5),
-        pct(&mut s.intervals, 0.95),
-        pct(&mut s.intervals, 0.99),
-        pct(&mut s.intervals, 1.0),
+        intervals,
         mean(&s.work_ms),
         pct(&mut s.work_ms, 0.99),
         mean(&s.step_ms),
@@ -489,8 +503,7 @@ fn finish(st: &mut State, opts: &Opts, el: f64, stats_file: Option<&mut std::fs:
         let path = opts.stats.as_deref().unwrap_or_default();
         f.write_all(json.as_bytes()).and_then(|()| f.flush()).map_err(|e| format!("the stats could not be written to {path}: {e}"))?;
     }
-    say(format!("DONE {json}"));
-    Ok(())
+    said(&format!("DONE {json}")).map_err(|e| format!("the final status line could not be written: {e}"))
 }
 
 fn fail(e: &str) -> ! {
