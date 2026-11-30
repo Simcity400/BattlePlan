@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
-use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, OptionValue, Placement, PlacementId, Reads, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, OptionValue, Placement, PlacementId, TimeKind, TimeMode, ViewEntry, ViewRef};
 use app_state::pages::{Edit, PageTask, PagesEvent, Panel, SaveAs, Shift};
 use egui::{Id, Order, Ui, Vec2};
 
@@ -38,7 +38,6 @@ pub const ADD_BELOW: &str = "Add below";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom %";
 pub const READS: &str = "Campaign read";
-pub const SHOWN_CAMPAIGN: &str = "The shown campaign";
 pub const NOT_AVAILABLE: &str = "Not available";
 pub const NARROWER: &str = "Narrower";
 pub const WIDER: &str = "Wider";
@@ -486,18 +485,6 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     if slider.changed() && zoom.round() as u16 != placement.zoom {
         acts.push(set(Change::Zoom(zoom.round() as u16)));
     }
-    kit_ui::group(ui, kit, READS);
-    ui.horizontal_wrapped(|ui| {
-        if kit_ui::tab(ui, kit, placement.reads == Reads::Shown, SHOWN_CAMPAIGN).clicked() && placement.reads != Reads::Shown {
-            acts.push(set(Change::Reads(Reads::Shown)));
-        }
-        for (role, _) in app.campaigns().roles() {
-            let on = placement.reads == Reads::Role(role);
-            if kit_ui::tab(ui, kit, on, &crate::chrome::role_name(role)).clicked() && !on {
-                acts.push(set(Change::Reads(Reads::Role(role))));
-            }
-        }
-    });
     ui.add_space(c.tooltip_row_gap);
     ui.horizontal_wrapped(|ui| {
         ui.menu_button(ADD_BELOW, |ui| {

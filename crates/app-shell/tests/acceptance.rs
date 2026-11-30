@@ -947,3 +947,21 @@ fn equal_size_and_mtime_keep_campaign_notes_separate() {
     assert!(names.iter().any(|(path, name)| path.ends_with("first.battleplan") && *name == "Alpha notes"), "{names:?}");
     assert!(names.iter().any(|(path, name)| path.ends_with("second.battleplan") && *name != "Alpha notes"), "renaming one leaves the other: {names:?}");
 }
+
+#[test]
+fn assigned_widget_reads_its_own_campaign() {
+    let run = Run::new("assigned");
+    let recording = run.recording("campaign");
+    let mut document = app_shell::catalogue::build().document();
+    let assigned = &mut document.pages[0].layouts[0].placements[0];
+    assigned.reads = app_state::layout::Reads::Role(app_state::session::Role(1));
+    let id = u64::from(assigned.id.0);
+    pages_file(&run, &document);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), app(json!({ "Frames": { "Open": [id, "Settings"] } })), frames(3)]]);
+    let end = run.play(steps, &[]);
+    let shown = widget(&end, id);
+    assert_eq!(shown["body"], "not-applicable", "a widget assigned to another campaign never shows the shown campaign's figures: {shown:#}");
+    assert_eq!(shown["reason"], app_shell::dashboard::ASSIGNED, "and says why: {shown:#}");
+    assert_eq!(shown["requests"], Value::Null, "it asks nothing of the shown campaign");
+    assert!(find(&end, app_shell::arrange::READS).is_none(), "the control that saves a choice the app cannot honour is not offered");
+}

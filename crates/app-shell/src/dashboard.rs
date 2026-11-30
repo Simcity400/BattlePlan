@@ -11,6 +11,7 @@ use widget_bars::Bars;
 use widget_core::body::Subject;
 use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
+pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
@@ -19,6 +20,7 @@ pub struct Content {
     pub page: PageId,
     pub placements: Vec<Placement>,
     pub recording: RecordingId,
+    pub role: app_state::session::Role,
     pub branch: u64,
     pub extent: Extent,
     pub revision: u64,
@@ -119,7 +121,7 @@ impl Dashboard {
     }
 
     fn same_base(&self, content: &Content) -> bool {
-        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
+        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
     }
 
     fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<Vec<dashboard_engine::Placement>, String> {
@@ -135,7 +137,9 @@ impl Dashboard {
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &placement.options)));
+            let elsewhere = matches!(placement.reads, app_state::layout::Reads::Role(role) if role != content.role);
             let (title, drawn) = match built {
+                Some((view, _)) if elsewhere => (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Alone(Box::new(alone(view.title, ASSIGNED.to_owned(), rect)))),
                 Some((view, Ok(options))) => {
                     engine.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
                     (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Engine(engine.len() - 1))
