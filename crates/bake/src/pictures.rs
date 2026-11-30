@@ -59,7 +59,7 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::R
         let factories = fresh.iter().find(|(k, _)| k.name() == "world.factories").map(|(_, s)| Arc::clone(s));
         let country = factories.as_deref().and_then(leader);
         let placements = all.iter().map(|view| Ok(Placement { view, options: options(view, country.clone())?, rect })).collect::<io::Result<Vec<_>>>()?;
-        let mut page = Page::new(placements).map_err(|e| io::Error::other(e.to_string()))?;
+        let mut page = Page::new(placements, opened.span).map_err(|e| io::Error::other(e.to_string()))?;
         let clock = Clock { position: f64::from(hour) + 0.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: i as u64 };
         page.read(&mut store, &clock);
         page.update(&cx, &clock, 0.0, Fades::NONE, |_, _| {});
