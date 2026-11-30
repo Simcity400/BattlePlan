@@ -174,7 +174,7 @@ impl Source {
                 self.picture.take_if(|r| r.generation != generation);
             }
         }
-        let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.hour <= hour);
+        let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.shows <= hour);
         self.ahead = ahead;
         let Some(best) = due.into_iter().max_by_key(Reading::rank) else { return };
         let better = match &self.picture {
