@@ -1,0 +1,327 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use replay_columnar::manifest::Status;
+use replay_columnar::store::TableView;
+use replay_data::rows::TableId;
+use replay_recording::cells::TableReader;
+use scene_style::ColourRole;
+use widget_core::model::{Cell, Paint, RowKey};
+use widget_core::{Reason, Text, TextValue};
+
+use crate::{Descriptor, Identities, Instance, State};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seed {
+    HourBefore,
+    RunStart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    Chain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub table: TableId,
+    pub columns: &'static [&'static str],
+    pub keyed: bool,
+}
+
+pub fn column(table: TableId, name: &str) -> usize {
+    (0..table.field_count()).find(|&f| table.field_name(f) == Some(name)).unwrap_or_else(|| panic!("{table:?} has no field {name}"))
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    pub identities: Arc<Identities>,
+    pub groups: Arc<crate::army::Groups>,
+}
+
+pub struct Dataset {
+    pub descriptor: &'static Descriptor,
+    pub inputs: &'static [Input],
+    pub stored: Stored,
+    pub seed: Seed,
+    pub open: fn(&Instance, &Facts) -> Box<dyn Fold>,
+}
+
+pub trait Fold: Send {
+    fn hour(&mut self, at: &Hour<'_>);
+
+    fn gap(&mut self, reason: &str);
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool;
+
+    fn shown(&self) -> &State;
+
+    fn state(&self) -> Arc<State> {
+        Arc::new(self.shown().clone())
+    }
+}
+
+pub struct Hour<'a> {
+    pub hour: i32,
+    pub fresh: bool,
+    readers: &'a [TableReader],
+    map: &'a [usize],
+    before: &'a [Option<Status>],
+}
+
+impl<'a> Hour<'a> {
+    pub fn new(hour: i32, fresh: bool, readers: &'a [TableReader], map: &'a [usize], before: &'a [Option<Status>]) -> Self {
+        Self { hour, fresh, readers, map, before }
+    }
+
+    pub fn input(&self, at: usize) -> In<'a> {
+        let shared = self.map[at];
+        let reader = &self.readers[shared];
+        In { reader, whole: self.fresh || reader.changes().anew, moved: self.before[shared] != Some(reader.status()) }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct In<'a> {
+    reader: &'a TableReader,
+    pub whole: bool,
+    pub moved: bool,
+}
+
+impl<'a> In<'a> {
+    pub fn view(&self) -> TableView<'a> {
+        self.reader.view()
+    }
+
+    pub fn complete(&self) -> bool {
+        self.reader.status() == Status::Complete
+    }
+
+    pub fn refusal(&self, table: TableId) -> String {
+        let title = {
+            let words = table.words();
+            let mut chars = words.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+        };
+        match self.reader.status() {
+            Status::Complete => String::new(),
+            Status::Truncated { missing } => format!("{title} read only in part at this hour ({missing} rows not read)"),
+            Status::NotRecorded => format!("{title} not recorded at this hour"),
+            Status::Unavailable { .. } => match self.reader.reason().filter(|r| !r.is_empty()) {
+                Some(reason) => format!("{title} not available at this hour: {reason}"),
+                None => format!("{title} not available at this hour"),
+            },
+        }
+    }
+
+    pub fn rows(&self) -> Vec<(u32, u128)> {
+        let view = self.reader.view();
+        view.rows().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
+    }
+
+    pub fn touched(&self) -> Vec<(u32, u128)> {
+        let changes = self.reader.changes();
+        let view = self.reader.view();
+        let mut slots: Vec<u32> = changes.inserted.iter().chain(changes.written.iter().flatten()).copied().collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots.into_iter().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
+    }
+
+    pub fn deleted(&self) -> &'a [(u32, u128)] {
+        &self.reader.changes().deleted
+    }
+
+    pub fn find(&self, key: u128) -> Option<u32> {
+        self.reader.slot(key)
+    }
+
+    pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
+        self.reader.view().number(column, slot)
+    }
+
+    pub fn text(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
+        let view = self.reader.view();
+        view.text(column, slot).and_then(|id| view.string(id))
+    }
+}
+
+const UNKNOWN: u32 = u32::MAX;
+const NONE: u32 = u32::MAX;
+const UNKNOWN_REASONS: [&str; 3] = ["Countries was not complete at these hours", "CountryLinks was not complete at these hours", "Countries and CountryLinks were not complete at these hours"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    number: u32,
+    slot: u32,
+    id: u32,
+}
+
+fn bump<K: Ord>(map: &mut BTreeMap<K, u32>, key: K, up: bool) {
+    let count = map.entry(key).or_default();
+    if up {
+        *count += 1;
+    } else {
+        *count = count.saturating_sub(1);
+    }
+}
+
+fn prune<K: Ord + Copy>(map: &mut BTreeMap<K, u32>) {
+    map.retain(|_, count| *count > 0);
+}
+
+pub enum Holder<'a> {
+    One { tag: &'a str, shared: bool },
+    Many(Vec<&'a str>),
+}
+
+#[derive(Default)]
+pub struct Holding {
+    rows: HashMap<u128, Held>,
+    tags: HashMap<u32, Arc<str>>,
+    slot_tags: BTreeMap<u32, BTreeMap<u32, u32>>,
+    tag_slots: HashMap<u32, BTreeMap<u32, u32>>,
+    id_slots: HashMap<u32, BTreeMap<u32, u32>>,
+    slot_ids: BTreeMap<u32, BTreeMap<u32, u32>>,
+    unknown: BTreeMap<u32, u32>,
+    unresolved: BTreeMap<u32, u32>,
+    version: u64,
+}
+
+pub const HOLDER_TABLES: [Input; 2] = [
+    Input { table: TableId::TagHolders, columns: &["tag"], keyed: false },
+    Input { table: TableId::TagNames, columns: &["tag"], keyed: true },
+];
+
+impl Holding {
+    fn count(&mut self, held: Held, up: bool, changed: &mut BTreeSet<u32>) {
+        self.version += 1;
+        if held.number == UNKNOWN {
+            bump(&mut self.unknown, held.slot, up);
+            return;
+        }
+        if held.slot == NONE {
+            bump(&mut self.unresolved, held.number, up);
+            return;
+        }
+        bump(self.slot_tags.entry(held.slot).or_default(), held.number, up);
+        let slots = self.tag_slots.entry(held.number).or_default();
+        bump(slots, held.slot, up);
+        changed.extend(slots.keys().copied());
+        bump(self.id_slots.entry(held.id).or_default(), held.slot, up);
+        bump(self.slot_ids.entry(held.slot).or_default(), held.id, up);
+        changed.insert(held.slot);
+    }
+
+    fn name(&mut self, number: u32, own: Option<&[u8]>, names: &In<'_>, tag: usize) {
+        if self.tags.contains_key(&number) {
+            return;
+        }
+        let text = own.filter(|t| !t.is_empty()).or_else(|| names.find(u128::from(number)).and_then(|slot| names.text(tag, slot)));
+        let text: Arc<str> = text.map_or_else(|| Arc::from(format!("tag {number}")), |t| Arc::from(String::from_utf8_lossy(t).as_ref()));
+        self.tags.insert(number, text);
+    }
+
+    pub fn update(&mut self, holders: &In<'_>, names: &In<'_>) -> BTreeSet<u32> {
+        let tag = column(TableId::TagHolders, "tag");
+        let name = column(TableId::TagNames, "tag");
+        let mut changed = BTreeSet::new();
+        let decode = |key: u128| Held { number: (key >> 96) as u32, slot: (key >> 32) as u32, id: key as u32 };
+        if holders.whole {
+            changed.extend(self.slot_tags.keys().copied());
+            let mut fresh = Holding { tags: std::mem::take(&mut self.tags), version: self.version + 1, ..Holding::default() };
+            for (slot, key) in holders.rows() {
+                let held = decode(key);
+                fresh.name(held.number, holders.text(tag, slot), names, name);
+                fresh.rows.insert(key, held);
+                fresh.count(held, true, &mut changed);
+            }
+            *self = fresh;
+        } else {
+            for &(_, key) in holders.deleted() {
+                if let Some(held) = self.rows.remove(&key) {
+                    self.count(held, false, &mut changed);
+                }
+            }
+            for (slot, key) in holders.touched() {
+                if self.rows.contains_key(&key) {
+                    continue;
+                }
+                let held = decode(key);
+                self.name(held.number, holders.text(tag, slot), names, name);
+                self.rows.insert(key, held);
+                self.count(held, true, &mut changed);
+            }
+        }
+        for tags in self.slot_tags.values_mut() {
+            prune(tags);
+        }
+        self.slot_tags.retain(|_, tags| !tags.is_empty());
+        for slots in self.tag_slots.values_mut().chain(self.id_slots.values_mut()).chain(self.slot_ids.values_mut()) {
+            prune(slots);
+        }
+        self.tag_slots.retain(|_, slots| !slots.is_empty());
+        self.id_slots.retain(|_, slots| !slots.is_empty());
+        self.slot_ids.retain(|_, ids| !ids.is_empty());
+        prune(&mut self.unknown);
+        prune(&mut self.unresolved);
+        changed
+    }
+
+    pub fn holder(&self, slot: u32) -> Option<Holder<'_>> {
+        let tags = self.slot_tags.get(&slot)?;
+        let named = |number: &u32| self.tags.get(number).map_or("", |t| &**t);
+        match tags.keys().collect::<Vec<_>>().as_slice() {
+            [] => None,
+            [one] => Some(Holder::One { tag: named(one), shared: self.tag_slots.get(one).is_some_and(|slots| slots.len() > 1) }),
+            many => Some(Holder::Many(many.iter().map(|n| named(n)).collect())),
+        }
+    }
+
+    pub fn slots_of_id(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
+        self.id_slots.get(&id).into_iter().flat_map(|slots| slots.keys().copied())
+    }
+
+    pub fn ids_of_slot(&self, slot: u32) -> impl Iterator<Item = u32> + '_ {
+        self.slot_ids.get(&slot).into_iter().flat_map(|ids| ids.keys().copied())
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn held(&self, slot: u32) -> bool {
+        self.slot_tags.contains_key(&slot)
+    }
+
+    pub fn unresolved(&self) -> Option<String> {
+        if let Some((&reason, _)) = self.unknown.first_key_value() {
+            return Some(UNKNOWN_REASONS.get(reason as usize).copied().unwrap_or("No holder is known at these hours").to_owned());
+        }
+        self.unresolved.first_key_value().map(|(number, _)| format!("Who holds {} is not known at this hour", self.tags.get(number).map_or("a tag", |t| &**t)))
+    }
+}
+
+pub fn reason(text: &str) -> Reason {
+    crate::rows::reason(text)
+}
+
+pub struct Country {
+    pub key: RowKey,
+    pub cells: [Cell; 4],
+}
+
+pub fn country(holding: &Holding, identities: &Identities, slot: u32, hour: i32) -> Option<Country> {
+    Some(match holding.holder(slot)? {
+        Holder::One { tag, shared } => {
+            let [name, paint, art] = identities.at(tag, hour).cells();
+            let shown = if shared { format!("{tag}#{slot}") } else { tag.to_owned() };
+            let display = Text::new(shown.as_str()).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds no tag for this country")), TextValue::Known);
+            Country { key: RowKey::new(format!("{tag}#{slot}")), cells: [name, paint, art, Cell::Text(display)] }
+        }
+        Holder::Many(tags) => {
+            let why = reason(&format!("Slot {slot} holds {} at this hour, so its name and colour cannot be given to one of them", tags.join(" and ")));
+            Country { key: RowKey::new(format!("#{slot}")), cells: [Cell::Text(TextValue::NotRecorded(why.clone())), Cell::Paint(Paint::Role(ColourRole::Missing)), Cell::Empty, Cell::Text(TextValue::NotRecorded(why))] }
+        }
+    })
+}
