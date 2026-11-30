@@ -60,7 +60,11 @@ fn two_layouts() -> Pages {
     second.name = "Second".into();
     second.placements.pop();
     doc.pages[0].layouts.push(second);
-    Pages::new(catalogue(), Some(doc))
+    let mut pages = Pages::new(catalogue(), Some(doc));
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    pages.step(PagesEvent::Done);
+    pages
 }
 
 fn placement_id(pages: &Pages, pick: u32) -> PlacementId {
@@ -76,7 +80,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
     let kinds = ["bars", "table", "chart", "missing"];
     let some_view = view(kinds[pick as usize % 4]);
     let id = placement_id(pages, pick);
-    match choice % 30 {
+    match choice % 34 {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
         3 => PagesEvent::RenamePage(page, ["Air", " ", "Army"][pick as usize % 3].into()),
@@ -100,6 +104,8 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         23 => PagesEvent::Remove(id),
         24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second"][pick as usize % 5].into()),
         25 | 26 => PagesEvent::Save(if pick % 2 == 0 { SaveAs::Update } else { SaveAs::New }),
+        28 | 29 => PagesEvent::Written,
+        30 | 31 => PagesEvent::NotWritten("The disk is full.".into()),
         _ => PagesEvent::Change(
             id,
             match pick % 7 {
@@ -161,7 +167,9 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::refuse(crate::pages::taken("Default")));
     pages.step(PagesEvent::Name("Wide".into()));
     let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
-    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc == pages.document()));
+    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc.shown().layouts.len() == 2));
+    assert_eq!(pages.kind(), "saving");
+    pages.step(PagesEvent::Written);
     assert_eq!(pages.kind(), "viewing");
     let page = pages.document().shown();
     assert_eq!((page.layouts.len(), page.layout().name.as_str()), (2, "Wide"));
@@ -249,3 +257,23 @@ fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     assert_eq!(catalogue.unavailable(&placement), Some(layout::not_installed("gone")));
 }
 
+
+#[test]
+fn a_failed_layout_write_keeps_the_draft_on_screen_with_the_failure() {
+    let mut pages = pages();
+    let overview = pages.shown().clone();
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    let draft = pages.placements().to_vec();
+    pages.step(PagesEvent::Done);
+    pages.step(PagesEvent::Save(SaveAs::Update));
+    pages.step(PagesEvent::NotWritten("The disk is full.".into()));
+    assert_eq!(pages.kind(), "not-saved");
+    assert_eq!(pages.placements(), draft, "the draft stays on screen");
+    assert!(pages.dirty(&overview), "the saved layout is unchanged until a write lands");
+    assert_eq!(crate::pages::NOT_SAVED, "Couldn’t save this layout. Your changes are still here.");
+    assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]));
+    pages.step(PagesEvent::Written);
+    assert_eq!((pages.kind(), pages.dirty(&overview)), ("viewing", false));
+    assert_eq!(pages.document().shown().layout().placements, draft);
+}

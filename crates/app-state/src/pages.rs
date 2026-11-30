@@ -8,6 +8,8 @@ pub enum Panel {
     Closed,
     Picker { query: String, chosen: Option<ViewRef> },
     Naming { name: String },
+    Saving { name: String, document: Box<PagesDocument> },
+    NotSaved { name: String, why: String },
     ConfirmDiscard,
     ConfirmReset,
 }
@@ -58,6 +60,8 @@ pub enum PagesEvent {
     Name(String),
     Save(SaveAs),
     Change(PlacementId, Change),
+    Written,
+    NotWritten(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +96,8 @@ impl Kind for PagesEvent {
             PagesEvent::Name(_) => "name",
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
+            PagesEvent::Written => "written",
+            PagesEvent::NotWritten(_) => "not-written",
         }
     }
 }
@@ -112,6 +118,7 @@ pub const NO_LAYOUT: &str = "That layout no longer exists.";
 pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
 pub const NAME_A_LAYOUT: &str = "Enter a layout name.";
 pub const NAME_A_PAGE: &str = "Enter a page name.";
+pub const NOT_SAVED: &str = "Couldn’t save this layout. Your changes are still here.";
 
 pub fn taken(name: &str) -> String {
     format!("“{name}” is already a layout. Choose another name.")
@@ -325,7 +332,10 @@ impl Pages {
 
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
-        let Some(Edit::Editing { draft, panel: Panel::Naming { name } }) = self.edits.get(&page).cloned() else { return Outcome::Ignored(Ignored::NotNow) };
+        let (draft, name) = match self.edits.get(&page).cloned() {
+            Some(Edit::Editing { draft, panel: Panel::Naming { name } | Panel::NotSaved { name, .. } }) => (draft, name),
+            _ => return Outcome::Ignored(Ignored::NotNow),
+        };
         let name = name.trim().to_owned();
         if name.is_empty() {
             return Outcome::refuse(NAME_A_LAYOUT);
@@ -340,22 +350,20 @@ impl Pages {
         match how {
             SaveAs::Update => {
                 let layout = entry.layout_mut();
-                layout.name = name;
-                layout.placements = draft;
+                layout.name = name.clone();
+                layout.placements = draft.clone();
             }
             SaveAs::New => {
                 let id = LayoutId(entry.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1);
-                entry.layouts.push(Layout { id, name, placements: draft });
+                entry.layouts.push(Layout { id, name: name.clone(), placements: draft.clone() });
                 entry.current = id;
             }
         }
-        let mut edits = self.edits.clone();
-        edits.remove(&page);
-        let outcome = self.save(doc);
-        if outcome.applied() {
-            self.edits = edits;
+        if let Err(refusal) = crate::document::Document::check(&doc) {
+            return Outcome::Refused(refusal);
         }
-        outcome
+        self.edits.insert(page, Edit::Editing { draft, panel: Panel::Saving { name, document: Box::new(doc.clone()) } });
+        Outcome::one(PagesEffect::Save(doc))
     }
 
     fn changed(&mut self, id: PlacementId, change: Change) -> Outcome<PagesEffect> {
@@ -419,7 +427,7 @@ impl Machine for Pages {
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } })
             }
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
-            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
+            (Edit::Editing { draft, panel: Panel::Closed | Panel::Naming { .. } | Panel::NotSaved { .. } }, PagesEvent::Discard) if dirty => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmDiscard }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Discard) => self.set_edit(Edit::Viewing),
             (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Reset) => self.set_edit(Edit::Editing { draft, panel: Panel::ConfirmReset }),
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
@@ -467,7 +475,13 @@ impl Machine for Pages {
                 }
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name: next } })
             }
-            (Edit::Editing { panel: Panel::Naming { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
+            (Edit::Editing { panel: Panel::Naming { .. } | Panel::NotSaved { .. }, .. }, PagesEvent::Save(how)) => self.saved_as(how),
+            (Edit::Editing { draft, panel: Panel::NotSaved { .. } }, PagesEvent::Name(name)) => self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } }),
+            (Edit::Editing { panel: Panel::Saving { document, .. }, .. }, PagesEvent::Written) => {
+                self.doc = *document;
+                self.set_edit(Edit::Viewing)
+            }
+            (Edit::Editing { draft, panel: Panel::Saving { name, .. } }, PagesEvent::NotWritten(why)) => self.set_edit(Edit::Editing { draft, panel: Panel::NotSaved { name, why } }),
             _ => Outcome::Ignored(Ignored::NotNow),
         }
     }
@@ -478,6 +492,8 @@ impl Machine for Pages {
             Edit::Editing { panel: Panel::Closed, .. } => "editing",
             Edit::Editing { panel: Panel::Picker { .. }, .. } => "picking",
             Edit::Editing { panel: Panel::Naming { .. }, .. } => "naming",
+            Edit::Editing { panel: Panel::Saving { .. }, .. } => "saving",
+            Edit::Editing { panel: Panel::NotSaved { .. }, .. } => "not-saved",
             Edit::Editing { panel: Panel::ConfirmDiscard, .. } => "confirming-discard",
             Edit::Editing { panel: Panel::ConfirmReset, .. } => "confirming-reset",
         }
@@ -514,7 +530,14 @@ const PAGES_TABLE: &[Transition] = table! {
     "naming", "back" => "editing";
     "naming", "discard" => "confirming-discard";
     "naming", "name" => "naming";
-    "naming", "save" => "viewing" ["save"];
+    "naming", "save" => "saving" ["save"];
+    "not-saved", "save" => "saving" ["save"];
+    "not-saved", "name" => "naming";
+    "not-saved", "back" => "editing";
+    "not-saved", "discard" => "confirming-discard";
+    "saving", "back" => "editing";
+    "saving", "written" => "viewing";
+    "saving", "not-written" => "not-saved";
     "picking", "add" => "picking";
     "picking", "back" => "editing";
     "picking", "pick" => "picking";

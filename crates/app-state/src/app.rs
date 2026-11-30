@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use playback_clock::Sample;
 
-use crate::document::{Persisted, SaveEffect, SaveEvent, WriteStatus};
+use crate::document::{Persisted, Save, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Target};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
@@ -227,6 +227,7 @@ impl App {
         self.follow_shown(shown, &mut effects);
         self.follow_settings(&settings, &mut effects);
         self.follow_frames();
+        self.follow_layout_save();
         self.follow_leaving(pages_event, &mut effects);
         Outcome::Applied(effects)
     }
@@ -266,7 +267,7 @@ impl App {
             AppEvent::SettingsWrite(event) => self.settings.step(event).map(AppEffect::Settings),
             AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Playback(event) => self.playback.step(event).map(|never| match never {}),
-            AppEvent::Pages(PagesEvent::Change(..)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::Written | PagesEvent::NotWritten(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(event) => self.paged(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
@@ -491,6 +492,17 @@ impl App {
         if now.channel != before.channel {
             effects.extend(self.update.step(UpdateEvent::ChannelChanged).effects().into_iter().map(AppEffect::Update));
         }
+    }
+
+    fn follow_layout_save(&mut self) {
+        if self.pages.kind() != "saving" {
+            return;
+        }
+        match self.layouts.state() {
+            Save::Saved { .. } => self.pages.step(PagesEvent::Written),
+            Save::Failed { why, .. } => self.pages.step(PagesEvent::NotWritten(why.clone())),
+            Save::Saving { .. } => return,
+        };
     }
 
     fn follow_frames(&mut self) {

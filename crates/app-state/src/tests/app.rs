@@ -147,7 +147,7 @@ fn save_first_opens_the_save_choice_on_the_unsaved_page_and_closes_once_written(
     let shown = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
     assert_eq!((app.location(), app.pages().kind(), app.pages().shown().0.as_str()), (Location::Analytics, "naming", "overview"));
     assert_eq!(app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))), Outcome::none(), "the saved layout waits behind the write already running");
-    assert_eq!(app.prompt().unwrap().detail, "A settings change is still being saved.");
+    assert_eq!(app.prompt().unwrap().detail, "Layout changes on Overview aren’t saved. A settings change is still being saved.", "until its write lands the layout is not saved");
     let saved = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Written(shown))).effects());
     assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Written(saved))).effects(), [AppEffect::Exit]);
 }
