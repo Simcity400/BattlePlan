@@ -66,7 +66,7 @@ impl Family for HeatLanes {
             if p.art_unshown.is_some() {
                 out.push(Drawn { subject: subject.clone(), fact: "art".into(), shown: Shown::Missing });
             }
-            for t in p.done.iter().chain(&p.live) {
+            for t in p.done.iter().chain(&p.live).filter(|t| t.part == 0) {
                 let fact = match &t.target {
                     LaneTarget::Run(_, s) => format!("run {s}"),
                     LaneTarget::Hole(_, s) => format!("hole {s}"),
@@ -105,13 +105,13 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
             let (a, b, why) = facts::uncovered(model, &runs).into_iter().find(|(a, ..)| a == start)?;
             vec![TipRow::new(label, TipValue::NotRecorded(why.map_or(facts::UNCOVERED, |r| r.as_str()).to_owned())), facts::when(a, b)]
         }
-        LaneTarget::Lane(_) | LaneTarget::Readout(_) => match facts::at_hour(&runs, model.hour) {
+        LaneTarget::Lane(_) | LaneTarget::Readout(_) => match facts::at_hour(model, &runs, model.hour) {
             Some(run) => {
                 let mut rows = facts::tile(model, &run.tile).tips(label);
                 rows.push(facts::when(run.start, run.last(model.hour)));
                 rows
             }
-            None => vec![TipRow::new(label, TipValue::NotRecorded(facts::UNCOVERED.to_owned()))],
+            None => vec![TipRow::new(label, TipValue::NotRecorded(facts::missing_at(model, model.hour).to_owned()))],
         },
     };
     if let Some(a) = layout.placed(target.lane()).and_then(|p| p.art_unshown.clone()) {
