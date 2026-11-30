@@ -7,6 +7,7 @@ pub mod machine;
 pub mod pages;
 pub mod playback;
 pub mod session;
+pub mod update;
 
 #[cfg(test)]
 mod check;
