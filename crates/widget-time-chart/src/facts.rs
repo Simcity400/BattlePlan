@@ -1,7 +1,72 @@
+use std::borrow::Cow;
+
+use widget_core::date::format_date_time;
+use widget_core::fact::printed;
+use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
 use widget_core::model::series::{History, Summary};
+use widget_core::tooltip::{TipRow, TipValue};
+use widget_core::{Fact, Formatted, Shown, TextValue, Value};
 
 use crate::model::{Form, Interpolation, TimeChartModel};
+
+pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
+    printed(v, &model.spec().format)
+}
+
+pub fn name_of(t: Option<&TextValue>) -> Formatted {
+    let fallback = TextValue::NotRecorded(widget_core::value::Reason::new(crate::model::NO_NAME).expect("fixed reason"));
+    format_text(t.unwrap_or(&fallback), &FormatOptions { figure: Some("Name"), ..FormatOptions::default() })
+}
+
+pub fn qualified(shown: Shown) -> bool {
+    matches!(shown, Shown::Partial | Shown::AtLeast)
+}
+
+pub struct Said<'a> {
+    pub name: Formatted,
+    pub at: i32,
+    pub value: Fact<'a>,
+}
+
+fn said<'a>(model: &'a TimeChartModel, key: &RowKey, at: i32, value: Value) -> Said<'a> {
+    let spec = model.spec();
+    Said { name: name_of(model.name(key)), at, value: Fact::new(&spec.measure, Cow::Owned(value), &spec.format) }
+}
+
+pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option<Said<'a>> {
+    let (at, value) = model.series.value_at(key, hour)?;
+    Some(said(model, key, at, value))
+}
+
+pub fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>> {
+    let s = &model.series;
+    let p = s.line(key)?.history.last()?;
+    Some(said(model, key, s.hour_of(u64::from(p.at)), s.value(&p.reading)))
+}
+
+impl Said<'_> {
+    pub fn shown(&self) -> Shown {
+        Shown::of(self.value.text().look)
+    }
+
+    pub fn tip(&self) -> TipValue {
+        TipValue::of(self.value.text())
+    }
+
+    pub fn row(&self) -> TipRow {
+        TipRow::new(self.name.drawn.clone(), self.tip()).at(self.at)
+    }
+
+    pub fn spoken(&self) -> String {
+        format!("{}, {}: {}", self.name.spoken, format_date_time(self.at), self.value.text().spoken)
+    }
+
+    pub fn node(&self) -> (String, String) {
+        let t = self.value.text();
+        (t.drawn.clone(), t.spoken.clone())
+    }
+}
 
 pub fn end_piece(h: &History, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> {
     let sum = h.bucket(shift, b);

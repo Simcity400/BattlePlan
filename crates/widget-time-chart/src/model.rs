@@ -200,7 +200,7 @@ impl Model for TimeChartModel {
     }
 
     fn check(&self) -> Result<(), widget_core::model::Refusal> {
-        invariants(&self.looks, &self.markers, &self.gaps, &self.series, self.series.hour(), i32::MIN, &[]).map_err(|e| widget_core::model::Refusal::new(e.to_string()))
+        invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, self.series.hour(), i32::MIN, &[]).map_err(BuildError::refusal)
     }
 
     fn admits(&self, _: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
@@ -228,6 +228,7 @@ pub enum BuildError {
     MarkerOutsideStep { key: RowKey, hour: i32 },
     GapEndsBeforeStart { first: i32, last: i32 },
     GapDoesNotBreak { key: RowKey, hour: i32 },
+    OutsideShare { key: RowKey, hour: i32 },
     Schema(&'static str),
     Series(SeriesError),
 }
@@ -242,6 +243,7 @@ impl fmt::Display for BuildError {
             BuildError::MarkerOutsideStep { key, hour } => write!(f, "marker {key:?} at hour {hour} is outside the hours this step covers"),
             BuildError::GapEndsBeforeStart { first, last } => write!(f, "a recording gap starting at hour {first} ends before it, at hour {last}"),
             BuildError::GapDoesNotBreak { key, hour } => write!(f, "series {key:?} has no missing reading where the gap at hour {hour} begins"),
+            BuildError::OutsideShare { key, hour } => write!(f, "series {key:?} has a reading at hour {hour} that a share cannot show: a share lies between zero and one"),
             BuildError::Schema(what) => write!(f, "the chart's {what} do not have the chart's columns"),
             BuildError::Series(e) => e.fmt(f),
         }
@@ -249,6 +251,45 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+impl BuildError {
+    fn refusal(self) -> widget_core::model::Refusal {
+        let key = match &self {
+            BuildError::DuplicateKey(k) | BuildError::ReadingInGap { key: k, .. } | BuildError::TwoReadingsAtOneHour { key: k, .. } | BuildError::MarkerOutsideStep { key: k, .. } | BuildError::GapDoesNotBreak { key: k, .. } | BuildError::OutsideShare { key: k, .. } => Some(k.clone()),
+            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::Schema(_) | BuildError::Series(_) => None,
+        };
+        let refusal = widget_core::model::Refusal::new(self.to_string());
+        match key {
+            Some(k) => refusal.row(k),
+            None => refusal,
+        }
+    }
+}
+
+fn shareable(v: &Value) -> bool {
+    v.measured().is_none_or(|m| !m.is_negative() && m <= Fixed::integer(1))
+}
+
+fn shares(series: &Series, pending: &[(RowKey, i32, Value)], whole: bool) -> Result<(), BuildError> {
+    if let Some((key, hour, _)) = pending.iter().find(|p| !shareable(&p.2)) {
+        return Err(BuildError::OutsideShare { key: key.clone(), hour: *hour });
+    }
+    for line in series.lines().iter().filter(|_| whole) {
+        let h = &line.history;
+        let all = h.range(0, series.covered(), 0);
+        if !all.has_value() || (all.drawn_min() >= 0.0 && all.drawn_max() < 1.0) {
+            continue;
+        }
+        let mut at = h.at(0).or_else(|| h.after(0));
+        while let Some(p) = at {
+            if !shareable(&series.value(&p.reading)) {
+                return Err(BuildError::OutsideShare { key: line.key.clone(), hour: series.hour_of(u64::from(p.at)) });
+            }
+            at = h.after(u64::from(p.at));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Who {
@@ -286,7 +327,8 @@ fn same_columns(have: &[Column], want: &[&str]) -> bool {
     have.len() == want.len() && have.iter().zip(want).all(|(a, b)| &*a.key == *b)
 }
 
-pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Series, hour: i32, since: i32, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
+#[expect(clippy::too_many_arguments, reason = "one invariant function serves the bulk builder, the step builder and the model's check, each handing it the parts it holds")]
+pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Series, format: &Format, hour: i32, since: i32, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
     if !same_columns(looks.columns(), LOOK_KEYS) || looks.rows().iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
         return Err(BuildError::Schema("looks"));
     }
@@ -295,6 +337,9 @@ pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Seri
     }
     if !same_columns(gaps.columns(), GAP_KEYS) || gaps.rows().any(|r| r.cells.len() != GAP_KEYS.len()) {
         return Err(BuildError::Schema("gaps"));
+    }
+    if *format == Format::Share {
+        shares(series, pending, since == i32::MIN)?;
     }
     let hour_of = |c: &Cell| c.int().and_then(|v| i32::try_from(v).ok());
     let mut spans: Vec<(i32, Option<i32>)> = Vec::with_capacity(gaps.len());
@@ -593,13 +638,13 @@ impl TimeChartBuilder {
             given.extend(readings.iter().map(|(h, v)| (key.clone(), *h, v.clone())));
             all.extend(readings.into_iter().map(|(h, v)| (h, li, v)));
         }
-        invariants(&self.looks, &self.markers, &gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, self.hour, self.hour, &given)?;
+        invariants(&self.looks, &self.markers, &gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, &self.spec.format, self.hour, self.hour, &given)?;
         all.sort_by_key(|(h, li, _)| (*h, *li));
         for (h, li, v) in &all {
             series.record(*li, *h, v).map_err(BuildError::Series)?;
         }
         series.finish();
-        invariants(&self.looks, &self.markers, &gaps, &series, self.hour, i32::MIN, &[])?;
+        invariants(&self.looks, &self.markers, &gaps, &series, &self.spec.format, self.hour, i32::MIN, &[])?;
         Ok(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps })
     }
 }
@@ -699,7 +744,7 @@ impl ChartStep<'_> {
         }
         self.breaks();
         let model = self.model;
-        invariants(&model.looks, self.markers.as_ref().unwrap_or(&model.markers), self.gaps.as_ref().unwrap_or(&model.gaps), &model.series, self.hour, model.hour(), &self.readings)?;
+        invariants(&model.looks, self.markers.as_ref().unwrap_or(&model.markers), self.gaps.as_ref().unwrap_or(&model.gaps), &model.series, &model.spec().format, self.hour, model.hour(), &self.readings)?;
         self.readings.sort_by_key(|p| p.1);
         for (key, hour, value) in &self.readings {
             self.series.reading(key, *hour, value).map_err(BuildError::Series)?;

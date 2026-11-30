@@ -1514,7 +1514,7 @@ fn a_partial_run_is_its_own_stroke_and_its_end_figure_is_qualified() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, partial(12))]);
     let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
-    assert!(d.layout.labels[0].partial, "the end label knows its figure is partial");
+    assert!(crate::facts::qualified(d.layout.labels[0].shown), "the end label knows its figure is partial");
     assert!(presented(&d).iter().any(|(r, s)| r.kind == kind::HATCH && s.scale[0] == 1.0), "and draws the partial tab beside it");
 }
 
@@ -1865,3 +1865,4 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
 
 
 mod interaction;
+mod said;

@@ -327,7 +327,7 @@ fn label(e: &EndLabel, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let row = (-f32::midpoint(h, 0.0), h);
     let x = label_x(e, cx).1;
     out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, e.value_ink);
-    if e.partial {
+    if crate::facts::qualified(e.shown) {
         let tab = &cx.styles.table;
         let tx = (x + e.value.width + cx.styles.bars.partial_tab_gap).round();
         out.b.hatch(k.child("partial"), Rect::from_size(tx, (-f32::midpoint(tab.partial_tab_h, 0.0)).round(), tab.partial_tab_w, tab.partial_tab_h), &hatch(cx, 0.0));
@@ -347,7 +347,7 @@ fn heads(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
         out.b.line(line_key(line).child("lead"), Tween::new((local(h.from), local(h.now)), (local(h.from), local(h.next))), line.width, line.colour);
         select(out, Some(*dot));
         let r = st.end_dot_radius;
-        let (fill, ring) = if h.partial { (Color::TRANSPARENT, line.colour) } else { (line.colour, cx.ink(ColourRole::MarkRing)) };
+        let (fill, ring) = if crate::facts::qualified(h.shown) { (Color::TRANSPARENT, line.colour) } else { (line.colour, cx.ink(ColourRole::MarkRing)) };
         out.b.rect(Key::of(("tc", "dot", line.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
     }
 }
@@ -361,8 +361,9 @@ fn hover(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
     for (d, slot) in h.dots.iter().zip(&slots.halos) {
         select(out, Some(*slot));
         let r = st.hover_halo;
-        let fill = if d.partial { Color::TRANSPARENT } else { d.colour };
-        let ring = if d.partial { d.colour } else { cx.ink(ColourRole::MarkRing) };
+        let partial = crate::facts::qualified(d.shown);
+        let fill = if partial { Color::TRANSPARENT } else { d.colour };
+        let ring = if partial { d.colour } else { cx.ink(ColourRole::MarkRing) };
         out.b.rect(Key::of(("tc", "halo", d.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
     }
 }
@@ -625,15 +626,14 @@ fn semantics(model: &TimeChartModel, l: &ChartLayout, out: &mut Out<ChartTarget>
         out.node(node);
     }
     if let Some(h) = &l.hover {
-        let s = &model.series;
         let key = h.nearest.clone().or_else(|| h.dots.first().map(|d| d.key.clone())).or_else(|| l.lines.first().map(|x| x.key.clone()));
         if let Some(key) = key
-            && let Some((rec, v)) = s.value_at(&key, h.hour)
+            && let Some(said) = crate::facts::said_at(model, &key, h.hour)
         {
-            let f = crate::layout::formatted(&v, model);
             let who = l.line(&key).map_or_else(String::new, |x| x.spoken.name.clone());
-            let at = widget_core::date::format_date_time(rec);
-            let node = Node::new(Key::of(("tc", "point")), Role::Point, Rect::new(h.px, l.plot.y0, h.px + 1.0, l.plot.y1)).parent(chart).name(format!("{who}, {at}")).value(f.drawn, f.spoken).hour(rec);
+            let at = widget_core::date::format_date_time(said.at);
+            let (printed, spoken) = said.node();
+            let node = Node::new(Key::of(("tc", "point")), Role::Point, Rect::new(h.px, l.plot.y0, h.px + 1.0, l.plot.y1)).parent(chart).name(format!("{who}, {at}")).value(printed, spoken).hour(said.at);
             out.node(node);
         }
     }
