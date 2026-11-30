@@ -383,3 +383,43 @@ fn the_glyph_atlas_rasterises_with_its_own_text_system() {
     assert_eq!(atlas.stats().resident, 0, "a glyph its text system never interned was cached");
     assert!(atlas.acquire(InkedGlyph { id, ink: Ink::Dark }).w > 0);
 }
+
+#[test]
+fn each_paragraph_of_a_newline_then_alef_bet_bang_takes_its_own_direction() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5, 400, false);
+    let bang = text.shape("!", &body, None).glyphs[0].id;
+    let hebrew = text.shape("\u{5d0}", &body, None).glyphs[0].id;
+    let s = text.shape("A\n\u{5d0}\u{5d1}!", &body, None);
+    assert_eq!(s.glyphs.last().map(|g| g.id), Some(hebrew), "the right-to-left second paragraph drew its ! after its letters: {:?} (! is {bang:?})", s.glyphs);
+}
+
+#[test]
+fn a_tatweel_between_hebrew_alef_and_arabic_beh_joins_the_arabic() {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    if !db.faces().any(|f| f.families.iter().any(|(n, _)| n == "Segoe UI")) {
+        eprintln!("skipped: no system face named Segoe UI");
+        return;
+    }
+    let text = TextSystem::new();
+    let body = style(12.5, 400, false);
+    let joined: Vec<_> = text.shape("\u{640}\u{628}", &body, None).glyphs.iter().map(|g| g.id).collect();
+    let mixed: std::collections::HashSet<_> = text.shape("\u{628} \u{5d0} \u{640}\u{628}", &body, None).glyphs.iter().map(|g| g.id).collect();
+    assert!(joined.iter().all(|g| mixed.contains(g)), "the tatweel went to the Hebrew run and the final beh lost its joining form");
+}
+
+#[test]
+fn ideograph_8fbb_with_selector_e0100_and_tone_mark_302a_keeps_the_pair_in_its_variant_face() {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    if !db.faces().any(|f| f.families.iter().any(|(n, _)| n.starts_with("Yu Gothic"))) {
+        eprintln!("skipped: no system face named Yu Gothic");
+        return;
+    }
+    let text = TextSystem::new();
+    let body = style(16.0, 400, false);
+    let pair = text.shape("\u{8fbb}\u{e0100}", &body, None).glyphs[0].id;
+    let shaped = text.shape("\u{8fbb}\u{e0100}\u{302a}", &body, None);
+    assert_eq!(shaped.glyphs.first().map(|g| g.id), Some(pair), "a trailing mark split the ideograph from its selector: {:?}", text.face_names());
+}
