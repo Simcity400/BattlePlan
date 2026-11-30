@@ -1007,3 +1007,28 @@ fn a_label_is_drawn_only_where_no_other_run_or_label_lies() {
     assert_eq!(labels("s"), vec!["label released".to_owned()], "the run's label would sit on the event, so only the event's is drawn");
     assert!(labels("t").is_empty(), "a label over a run that is still going is not drawn: {:?}", labels("t"));
 }
+
+#[test]
+fn the_open_runs_are_indexed_so_a_close_finds_its_run_without_a_scan() {
+    use crate::model::{R, RUNS, TimelineBuilder, TimelineDelta, run_key, tag, UNTILS, Until};
+    use widget_core::model::{LogDelta, Row};
+    let mut b = TimelineBuilder::new(40, 0);
+    b.lane("a", TextValue::from_option(Some("A"), Reason::new("no name").unwrap()));
+    b.run("a", "1", 0, Some(5));
+    b.run("a", "2", 10, None);
+    b.run("a", "3", 20, None);
+    let mut model = b.build().unwrap();
+    let open = |m: &crate::model::TimelineModel| m.open_runs().map(|r| r.key.clone()).collect::<Vec<_>>();
+    assert_eq!(open(&model), vec![run_key("a", "2"), run_key("a", "3")]);
+    let mut cells = vec![Cell::Empty; RUNS.len()];
+    cells[R::Lane.at()] = Cell::Key(RowKey::from("a"));
+    cells[R::Start.at()] = Cell::Int(41);
+    cells[R::Shape.at()] = Cell::Int(tag(crate::model::SHAPES, &crate::model::Shape::Bar));
+    cells[R::Since.at()] = Cell::Int(tag(crate::model::SINCES, &crate::model::Since::Seen));
+    cells[R::Until.at()] = Cell::Int(tag(UNTILS, &Until::Seen));
+    let runs = LogDelta { appended: vec![Row { key: run_key("a", "4"), cells }], cells: vec![(run_key("a", "2"), u32::try_from(R::End.at()).unwrap(), Cell::Int(39))], ..LogDelta::default() };
+    model.apply(&TimelineDelta { hour: Some(41), runs, ..TimelineDelta::default() }).unwrap();
+    assert_eq!(open(&model), vec![run_key("a", "3"), run_key("a", "4")], "a closed run leaves the index and an appended open run joins it");
+    let back = Valid::<crate::model::TimelineModel>::read(&model.to_bytes()).unwrap();
+    assert_eq!(open(&back), open(&model), "a decoded model holds the same index");
+}
