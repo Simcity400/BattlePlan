@@ -353,11 +353,28 @@ pub struct Notes {
     pub name: Option<String>,
     pub flag: Option<String>,
     pub factions: BTreeMap<String, Faction>,
+    pub counter_countries: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetEntry {
+    pub faction: String,
+    pub colour: Rgb,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColourSet {
+    pub id: String,
+    pub name: String,
+    pub entries: Vec<SetEntry>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CampaignNotes {
     pub campaigns: BTreeMap<RecordingId, Notes>,
+    pub shared: BTreeMap<String, Rgb>,
+    pub sets: Vec<ColourSet>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,11 +382,30 @@ pub enum NoteEdit {
     Rename(RecordingId, String),
     Flag(RecordingId, Option<String>),
     Faction(RecordingId, String, Faction),
+    Counter(RecordingId, String, Vec<String>),
+    Shared(String, Option<Rgb>),
+    ColourSet(ColourSet),
+    DropColourSet(String),
 }
+
+pub const NAME_A_SET: &str = "Enter a name for the colour set.";
 
 impl Document for CampaignNotes {
     const NAME: &'static str = "campaign notes";
     const VERSION: u32 = 1;
+
+    fn check(&self) -> Result<(), Refusal> {
+        let mut ids = std::collections::BTreeSet::new();
+        for set in &self.sets {
+            if set.name.trim().is_empty() {
+                return Err(Refusal::new(NAME_A_SET));
+            }
+            if !ids.insert(&set.id) {
+                return Err(Refusal(format!("Two colour sets share the id {}.", set.id)));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CampaignNotes {
@@ -377,24 +413,54 @@ impl CampaignNotes {
         self.campaigns.get(&recording.id).and_then(|notes| notes.name.as_deref()).unwrap_or(&recording.name)
     }
 
+    pub fn of(&self, recording: &RecordingId) -> Option<&Notes> {
+        self.campaigns.get(recording)
+    }
+
+    pub fn colour(&self, recording: &RecordingId, identity: &str) -> Option<Rgb> {
+        self.of(recording).and_then(|notes| notes.factions.get(identity)).and_then(|faction| faction.colour).or_else(|| self.shared.get(identity).copied())
+    }
+
+    fn campaign(&mut self, id: RecordingId, change: impl FnOnce(&mut Notes)) {
+        let notes = self.campaigns.entry(id.clone()).or_default();
+        change(notes);
+        if *notes == Notes::default() {
+            self.campaigns.remove(&id);
+        }
+    }
+
     pub fn edited(&self, edit: NoteEdit) -> CampaignNotes {
         let mut next = self.clone();
-        let id = match &edit {
-            NoteEdit::Rename(id, _) | NoteEdit::Flag(id, _) | NoteEdit::Faction(id, ..) => id.clone(),
-        };
-        let notes = next.campaigns.entry(id.clone()).or_default();
         match edit {
-            NoteEdit::Rename(_, name) => notes.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty()),
-            NoteEdit::Flag(_, flag) => notes.flag = flag.filter(|tag| !tag.trim().is_empty()),
-            NoteEdit::Faction(_, identity, faction) if faction == Faction::default() => {
-                notes.factions.remove(&identity);
+            NoteEdit::Rename(id, name) => next.campaign(id, |notes| notes.name = Some(name.trim().to_owned()).filter(|name| !name.is_empty())),
+            NoteEdit::Flag(id, flag) => next.campaign(id, |notes| notes.flag = flag.filter(|tag| !tag.trim().is_empty())),
+            NoteEdit::Faction(id, identity, faction) => next.campaign(id, |notes| {
+                if faction == Faction::default() {
+                    notes.factions.remove(&identity);
+                } else {
+                    notes.factions.insert(identity, faction);
+                }
+            }),
+            NoteEdit::Counter(id, scope, tags) => next.campaign(id, |notes| {
+                let mut tags: Vec<String> = tags.into_iter().filter(|tag| !tag.trim().is_empty()).collect();
+                tags.dedup();
+                if tags.is_empty() {
+                    notes.counter_countries.remove(&scope);
+                } else {
+                    notes.counter_countries.insert(scope, tags);
+                }
+            }),
+            NoteEdit::Shared(identity, Some(colour)) => {
+                next.shared.insert(identity, colour);
             }
-            NoteEdit::Faction(_, identity, faction) => {
-                notes.factions.insert(identity, faction);
+            NoteEdit::Shared(identity, None) => {
+                next.shared.remove(&identity);
             }
-        }
-        if *notes == Notes::default() {
-            next.campaigns.remove(&id);
+            NoteEdit::ColourSet(set) => match next.sets.iter_mut().find(|held| held.id == set.id) {
+                Some(held) => *held = set,
+                None => next.sets.push(set),
+            },
+            NoteEdit::DropColourSet(id) => next.sets.retain(|set| set.id != id),
         }
         next
     }
