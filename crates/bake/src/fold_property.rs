@@ -268,3 +268,12 @@ fn army_shape_tracks_coverage() {
     assert_eq!(cell(&army[1], "AAA#0", "part:unknown:infantry"), &Cell::Value(Value::known(widget_core::Fixed::from(6))), "once the mix is complete the breakdown is recorded");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
+
+#[test]
+fn unplaced_survives_recovery() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Factories { slot: 4, military: Some(3) }]).covered(TableId::CountryFactories, Coverage::Truncated), HourPlan::recorded(Vec::new())];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let factories = states_of(&plan, FACTORIES);
+    assert_eq!(dataset::rows::population(&factories[2]).unplaced, 1, "the reading of a slot nobody holds is counted once the table is whole again");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
