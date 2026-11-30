@@ -65,7 +65,7 @@ impl Rect {
     }
 
     pub fn intersects(&self, o: &Rect) -> bool {
-        self.x0 < o.x1 && o.x0 < self.x1 && self.y0 < o.y1 && o.y0 < self.y1
+        self.x0.max(o.x0) < self.x1.min(o.x1) && self.y0.max(o.y0) < self.y1.min(o.y1)
     }
 
     pub fn union(&self, o: &Rect) -> Rect {
@@ -149,13 +149,9 @@ impl Transform {
     }
 
     pub fn project(data_x: (f32, f32), px_x: (f32, f32), data_y: (f32, f32), px_y: (f32, f32)) -> Self {
-        let sx = (px_x.1 - px_x.0) / (data_x.1 - data_x.0);
-        let sy = (px_y.1 - px_y.0) / (data_y.1 - data_y.0);
-        Self {
-            translate: Point::new(px_x.0 - data_x.0 * sx, px_y.0 - data_y.0 * sy),
-            scale: Point::new(sx, sy),
-            opacity: 1.0,
-        }
+        let (sx, tx) = axis_projection(data_x, px_x);
+        let (sy, ty) = axis_projection(data_y, px_y);
+        Self { translate: Point::new(tx, ty), scale: Point::new(sx, sy), opacity: 1.0 }
     }
 
     pub fn with_opacity(self, opacity: f32) -> Self {
@@ -165,6 +161,16 @@ impl Transform {
     pub fn apply(&self, p: Point) -> Point {
         Point::new(p.x * self.scale.x + self.translate.x, p.y * self.scale.y + self.translate.y)
     }
+}
+
+fn axis_projection(data: (f32, f32), px: (f32, f32)) -> (f32, f32) {
+    let scale = (px.1 - px.0) / (data.1 - data.0);
+    let translate = px.0 - data.0 * scale;
+    if scale.is_finite() && translate.is_finite() {
+        return (scale, translate);
+    }
+    let centre = (px.0 + px.1) * 0.5;
+    (0.0, if centre.is_finite() { centre } else { 0.0 })
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

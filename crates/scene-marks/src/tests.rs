@@ -1781,3 +1781,64 @@ fn a_settled_scene_advances_without_visiting_its_slots() {
     assert!(scene.is_settled());
     assert_eq!(take(&MOTION_VISITS), 0);
 }
+
+fn tick_values(lo: f64, hi: f64, count: u32, whole: bool) -> Vec<f64> {
+    crate::motion::ticks(lo, hi, count, whole).into_iter().map(crate::motion::Decimal::to_f64).collect()
+}
+
+#[test]
+fn ticks_cover_the_domain_when_the_count_exceeds_the_output_budget() {
+    let t = tick_values(0.0, 1500.0, 1500, true);
+    assert!(t.len() <= 1000, "{} ticks", t.len());
+    assert_eq!(t.first(), Some(&0.0));
+    assert_eq!(t.last(), Some(&1500.0), "the last third of the axis has its ticks");
+}
+
+#[test]
+fn ticks_handle_a_span_that_overflows_and_ends_beyond_the_decimal() {
+    assert!(tick_values(-f64::MAX, f64::MAX, 5, false).is_empty(), "an overflowing span has no representable ticks");
+    assert_eq!(crate::motion::nice_step(f64::INFINITY, 5, false), None);
+    let t = tick_values(-2e38, 0.0, 10, false);
+    assert_eq!(t.last(), Some(&0.0), "the ticks through zero survive an unrepresentable lower end: {t:?}");
+    assert!(t.len() > 1 && t.iter().all(|&v| (-2e38..=0.0).contains(&v)), "{t:?}");
+}
+
+#[test]
+fn ticks_stay_inside_both_ends() {
+    assert_eq!(tick_values(1.000_000_000_1, 2.000_000_000_1, 1, false), [2.0]);
+    assert_eq!(tick_values(0.999_999_999_9, 1.999_999_999_9, 1, false), [1.0]);
+}
+
+proptest! {
+    #[test]
+    fn every_tick_lies_inside_the_domain(lo in -1e12f64..1e12, span in 1e-6f64..1e12, count in 1u32..50, whole in any::<bool>()) {
+        let hi = lo + span;
+        for v in tick_values(lo, hi, count, whole) {
+            prop_assert!(v >= lo && v <= hi, "{v} outside {lo}..{hi}");
+        }
+    }
+}
+
+#[test]
+fn a_negative_axis_does_not_start_shrinking_for_a_tiny_inward_change() {
+    let rules = AxisRules { settle: 0.32, grow: 0.4, shrink_ratio: 0.18, shrink_delay: 0.4 };
+    let mut axis = AxisFollower::at(-100.0);
+    for _ in 0..120 {
+        axis.step(-100.1, -100.1, &rules, 1.0 / 60.0);
+    }
+    assert_eq!(axis.value(), -100.0, "a 0.1% change stays inside the shrink threshold");
+}
+
+#[test]
+fn a_single_value_axis_projects_to_its_centre() {
+    let t = Transform::project((0.0, 0.0), (0.0, 100.0), (0.0, 1.0), (100.0, 0.0));
+    assert!([t.translate.x, t.translate.y, t.scale.x, t.scale.y].iter().all(|v| v.is_finite()), "{t:?}");
+    assert_eq!(t.apply(Point::new(0.0, 0.5)), Point::new(50.0, 50.0));
+}
+
+#[test]
+fn an_empty_rect_intersects_nothing() {
+    assert!(!Rect::new(1.0, 1.0, 1.0, 2.0).intersects(&Rect::new(0.0, 0.0, 3.0, 3.0)));
+    assert!(!Rect::new(0.0, 0.0, 3.0, 3.0).intersects(&Rect::new(1.0, 1.0, 1.0, 2.0)));
+    assert!(Rect::new(0.0, 0.0, 3.0, 3.0).intersects(&Rect::new(2.0, 2.0, 4.0, 4.0)));
+}
