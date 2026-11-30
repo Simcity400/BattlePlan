@@ -32,7 +32,7 @@ impl FlowTarget {
     pub fn id(&self) -> Arc<str> {
         match self {
             FlowTarget::Node(e) => Arc::from(e.id()),
-            FlowTarget::Ribbon(a, b) => Arc::from(format!("{}>{}", a.id(), b.id())),
+            FlowTarget::Ribbon(a, b) => Arc::from(crate::model::joined(&a.id(), &b.id())),
         }
     }
 

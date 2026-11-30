@@ -405,7 +405,7 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     assert_eq!(shown_as(&unattributed.layout, "HOL>USA", "split"), Some(Shown::Partial));
     assert_ne!(drawing(&unattributed.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a split with an unattributed rest draws differently from a whole one");
     let (known_fold, unsure_fold) = (draw(&kit, &many(40, None), 846.0, 360.0), draw(&kit, &many(40, Some(3)), 846.0, 360.0));
-    assert_eq!(shown_as(&unsure_fold.layout, "others:left", "membership"), Some(Shown::Withheld));
+    assert_eq!(shown_as(&unsure_fold.layout, &End::Others(Side::Left).id(), "membership"), Some(Shown::Withheld));
     assert_ne!(known_fold.layout.fixed.legend, unsure_fold.layout.fixed.legend, "the unknown membership draws its notice");
     struct Missing;
     impl ArtAtlas for Missing {
@@ -478,7 +478,7 @@ fn an_unread_sender_is_never_folded_and_sits_after_others() {
     let m = many(40, Some(3));
     let d = draw(&kit, &m, 846.0, 360.0);
     let lefts: Vec<String> = d.layout.plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| e.end.id()).collect();
-    let others = lefts.iter().position(|k| k == "others:left").unwrap();
+    let others = lefts.iter().position(|k| *k == End::Others(Side::Left).id()).unwrap();
     assert_eq!(lefts.last().map(String::as_str), Some("C0003"), "{lefts:?}");
     assert!(others < lefts.len() - 1);
 }
@@ -1038,4 +1038,45 @@ fn split_preserves_unattributed_amount() {
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B")).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Exact("20".into())), "{:?}", tip.rows);
     assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Partly recorded")), "the hatch is explained");
+}
+
+#[test]
+fn real_key_cannot_hide_others() {
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.top(1);
+    b.node("others:left", Side::Left, Who::named("Real"));
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("B", Side::Left, Who::named("Beta"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.edge("others:left", "R", known(100));
+    b.edge("A", "R", known(10));
+    b.edge("B", "R", known(1));
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let layout = Flow::layout(&m, None, &FlowState::default(), Rect::new(0.0, 0.0, 640.0, 300.0), &cx);
+    let mut out = Out::new();
+    Flow::marks(&m, &layout, &FlowState::default(), &cx, &mut out);
+    let (build, _) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    assert!(scene.faults().is_empty(), "a model key collides with a generated one: {}", scene.faults());
+    let others = placed(&layout, &FlowTarget::Node(End::Others(Side::Left)));
+    let real = placed(&layout, &node("others:left"));
+    assert_ne!(others.subject, real.subject);
+    let names: Vec<String> = scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).map(|n| n.name).collect();
+    assert!(names.contains(&others.sem.name) && names.contains(&real.sem.name), "both the real node and Others are drawn: {names:?}");
+    assert!(others.sem.printed.contains("11"), "the folded aggregate is shown: {}", others.sem.printed);
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A>B", Side::Left, Who::named("One"));
+    b.node("A", Side::Left, Who::named("Two"));
+    b.node("C", Side::Right, Who::named("Three"));
+    b.node("B>C", Side::Right, Who::named("Four"));
+    b.edge("A>B", "C", known(5));
+    b.edge("A", "B>C", known(7));
+    let m = b.build().expect("two edges between different nodes are two edges").into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let (one, two) = (placed(&d.layout, &ribbon("A>B", "C")), placed(&d.layout, &ribbon("A", "B>C")));
+    assert_ne!(one.subject, two.subject);
+    assert_ne!(one.group, two.group);
 }

@@ -5,7 +5,7 @@ use widget_core::value::{Bound, Reason};
 use widget_core::{Ctx, Fixed, Value};
 
 use crate::facts::{Cols, Index, Unaccounted, amount_of, compose_node, summed};
-use crate::model::{FlowModel, Form, Side};
+use crate::model::{FlowModel, Form, Side, escaped, generated};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum End {
@@ -16,8 +16,8 @@ pub enum End {
 impl End {
     pub fn id(&self) -> String {
         match self {
-            End::Node(k) => k.as_str().to_owned(),
-            End::Others(s) => format!("others:{}", s.name()),
+            End::Node(k) => escaped(k.as_str()),
+            End::Others(s) => generated(&format!("others:{}", s.name())),
         }
     }
 }
