@@ -1,0 +1,197 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use widget_core::model::{CodecError, Reader, Writer};
+
+use crate::fold::{Facts, Hour, Input};
+use crate::{Descriptor, Instance};
+
+pub const SEGMENT_SHIFT: u32 = 8;
+
+pub fn segment_starts(hour: i32) -> bool {
+    hour.rem_euclid(1 << SEGMENT_SHIFT) == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Dark {
+    Gap(Arc<str>),
+    Blind(Arc<str>),
+}
+
+impl Dark {
+    pub fn reason(&self) -> &Arc<str> {
+        match self {
+            Dark::Gap(why) | Dark::Blind(why) => why,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Reading {
+    Value(i64),
+    Missing(Arc<str>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Record {
+    Seed { absent: Arc<str> },
+    Sight { absent: Arc<str> },
+    Dark(Dark),
+    Set { key: u64, reading: Reading },
+    Open { key: u64, lane: u64, known: bool },
+    Close { key: u64 },
+}
+
+const SEED: u8 = 0;
+const SIGHT: u8 = 1;
+const GAP: u8 = 2;
+const BLIND: u8 = 3;
+const VALUE: u8 = 4;
+const MISSING: u8 = 5;
+const OPEN_KNOWN: u8 = 6;
+const OPEN_CARRIED: u8 = 7;
+const CLOSE: u8 = 8;
+const REASON: u8 = 9;
+
+#[derive(Clone, Debug, Default)]
+pub struct Encoder {
+    ids: HashMap<Arc<str>, u64>,
+}
+
+impl Encoder {
+    pub fn reset(&mut self) {
+        self.ids.clear();
+    }
+
+    pub fn reason(&mut self, w: &mut Writer, text: &Arc<str>) -> u64 {
+        if let Some(&id) = self.ids.get(text) {
+            return id;
+        }
+        let id = self.ids.len() as u64;
+        w.u8(REASON);
+        w.str(text);
+        self.ids.insert(Arc::clone(text), id);
+        id
+    }
+
+    pub fn encode(&mut self, w: &mut Writer, record: &Record) {
+        match record {
+            Record::Seed { absent } => {
+                self.reset();
+                w.u8(SEED);
+                w.str(absent);
+                self.ids.insert(Arc::clone(absent), 0);
+            }
+            Record::Sight { absent } => {
+                let id = self.reason(w, absent);
+                w.u8(SIGHT);
+                w.u64(id);
+            }
+            Record::Dark(dark) => {
+                let id = self.reason(w, dark.reason());
+                w.u8(if matches!(dark, Dark::Gap(_)) { GAP } else { BLIND });
+                w.u64(id);
+            }
+            Record::Set { key, reading: Reading::Value(v) } => {
+                w.u8(VALUE);
+                w.u64(*key);
+                w.i64(*v);
+            }
+            Record::Set { key, reading: Reading::Missing(why) } => {
+                let id = self.reason(w, why);
+                w.u8(MISSING);
+                w.u64(*key);
+                w.u64(id);
+            }
+            Record::Open { key, lane, known } => {
+                w.u8(if *known { OPEN_KNOWN } else { OPEN_CARRIED });
+                w.u64(*key);
+                w.u64(*lane);
+            }
+            Record::Close { key } => {
+                w.u8(CLOSE);
+                w.u64(*key);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Decoder {
+    table: Vec<Arc<str>>,
+}
+
+impl Decoder {
+    pub fn reset(&mut self) {
+        self.table.clear();
+    }
+
+    pub fn reason(&mut self, r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
+        let id = usize::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        self.table.get(id).cloned().ok_or(CodecError::BadNumber)
+    }
+
+    pub fn define(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+        let text = r.str()?;
+        self.table.push(text);
+        Ok(())
+    }
+
+    pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<Vec<Record>, CodecError> {
+        if segment_starts(hour) {
+            self.reset();
+        }
+        let mut r = Reader::new(bytes);
+        let mut out = Vec::new();
+        while !r.is_done() {
+            let tag = r.u8()?;
+            out.push(match tag {
+                REASON => {
+                    self.define(&mut r)?;
+                    continue;
+                }
+                SEED => {
+                    self.reset();
+                    let absent = r.str()?;
+                    self.table.push(Arc::clone(&absent));
+                    Record::Seed { absent }
+                }
+                SIGHT => Record::Sight { absent: self.reason(&mut r)? },
+                GAP => Record::Dark(Dark::Gap(self.reason(&mut r)?)),
+                BLIND => Record::Dark(Dark::Blind(self.reason(&mut r)?)),
+                VALUE => Record::Set { key: r.u64()?, reading: Reading::Value(r.i64()?) },
+                MISSING => {
+                    let key = r.u64()?;
+                    Record::Set { key, reading: Reading::Missing(self.reason(&mut r)?) }
+                }
+                OPEN_KNOWN | OPEN_CARRIED => Record::Open { key: r.u64()?, lane: r.u64()?, known: tag == OPEN_KNOWN },
+                CLOSE => Record::Close { key: r.u64()? },
+                tag => return Err(CodecError::BadTag(tag)),
+            });
+        }
+        Ok(out)
+    }
+}
+
+pub trait Stream: Send {
+    fn hour(&mut self, at: &Hour<'_>);
+
+    fn gap(&mut self, hour: i32, reason: &str);
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool;
+
+    fn seed(&mut self, out: &mut Vec<u8>);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Series,
+    History,
+}
+
+pub struct StreamDataset {
+    pub descriptor: &'static Descriptor,
+    pub inputs: &'static [Input],
+    pub kind: Kind,
+    pub open: fn(&Instance, &Facts) -> Box<dyn Stream>,
+}

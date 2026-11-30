@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -165,6 +165,44 @@ pub struct TimelineModel {
     pub spec: Spec<TimelineSpec>,
     pub lanes: Table,
     pub runs: Log,
+    open: BTreeSet<RowKey>,
+}
+
+fn is_open(row: &Row) -> bool {
+    matches!(row.cells.get(R::End.at()), Some(Cell::Empty))
+}
+
+impl TimelineModel {
+    pub fn new(hour: i32, spec: Spec<TimelineSpec>, lanes: Table, runs: Log) -> Self {
+        let open = runs.rows().filter(|r| is_open(r)).map(|r| r.key.clone()).collect();
+        Self { hour, spec, lanes, runs, open }
+    }
+
+    pub fn open_runs(&self) -> impl Iterator<Item = &Row> + '_ {
+        self.open.iter().filter_map(|key| self.runs.row(key))
+    }
+
+    fn reindex_open(&mut self, d: &LogDelta, dropped: bool) {
+        if d.reset.is_some() || dropped {
+            self.open = self.runs.rows().filter(|r| is_open(r)).map(|r| r.key.clone()).collect();
+            return;
+        }
+        let end = u32::try_from(R::End.at()).unwrap_or(u32::MAX);
+        for (key, column, cell) in &d.cells {
+            if *column == end {
+                if matches!(cell, Cell::Empty) {
+                    self.open.insert(key.clone());
+                } else {
+                    self.open.remove(key);
+                }
+            }
+        }
+        for row in &d.appended {
+            if is_open(row) {
+                self.open.insert(row.key.clone());
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -519,7 +557,9 @@ impl Model for TimelineModel {
 
     fn change(&mut self, d: &TimelineDelta) -> Result<(), DeltaError> {
         self.lanes.change(&d.lanes)?;
+        let dropped = self.runs.dropped();
         self.runs.change(&d.runs)?;
+        self.reindex_open(&d.runs, dropped != self.runs.dropped());
         if let Some(h) = d.hour {
             self.hour = h;
         }
@@ -722,7 +762,7 @@ impl TimelineBuilder {
                 return Err(BuildError::DuplicateRun(r.key).into());
             }
         }
-        Valid::new(TimelineModel { hour: self.hour, spec: Spec(self.spec), lanes, runs })
+        Valid::new(TimelineModel::new(self.hour, Spec(self.spec), lanes, runs))
     }
 }
 
@@ -807,7 +847,7 @@ impl Codec for TimelineModel {
         let hour = hour_of(r)?;
         let spec = Spec::decode(r)?;
         let lanes = Table::decode(r)?;
-        Ok(TimelineModel { hour, spec, lanes, runs: Log::decode(r)? })
+        Ok(TimelineModel::new(hour, spec, lanes, Log::decode(r)?))
     }
 }
 

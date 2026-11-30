@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use scene_marks::Key;
 
-pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, GapKind, History, MAX_SHIFT, Point, PushError, Reading, Summary, flag};
+pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, GapKind, History, MAX_SHIFT, Point, Prefix, PushError, Reading, Summary, flag};
 
 use crate::fixed::Fixed;
 use crate::model::{DeltaError, Model};
@@ -45,6 +45,8 @@ pub enum SeriesError {
     OutOfRange { key: RowKey, hour: i32 },
     Backwards { hour: i32 },
     NoLine { line: usize },
+    Misaligned { hour: i32, shift: u32 },
+    Hourly { key: RowKey },
 }
 
 impl fmt::Display for SeriesError {
@@ -58,6 +60,8 @@ impl fmt::Display for SeriesError {
             SeriesError::OutOfRange { key, hour } => write!(f, "series {key:?} has a value at hour {hour} too large to record"),
             SeriesError::Backwards { hour } => write!(f, "a step to hour {hour} goes backwards"),
             SeriesError::NoLine { line } => write!(f, "the series has no line {line}"),
+            SeriesError::Hourly { key } => write!(f, "series {key:?} is given an hourly window; an hourly window is given as its readings, so the picture is the hourly truth"),
+            SeriesError::Misaligned { hour, shift } => write!(f, "a window starting at hour {hour} does not start a bucket of 2^{shift} hours from the series' first hour, or ends after its hour"),
         }
     }
 }
@@ -185,6 +189,43 @@ impl Series {
         Ok(self.lines.len() - 1)
     }
 
+    pub fn shift(&self) -> u32 {
+        self.lines.iter().filter_map(|l| l.history.prefix().map(|p| p.shift)).max().unwrap_or(0)
+    }
+
+    pub fn add_window(&mut self, key: RowKey, shift: u32, first: i32, sums: Vec<Summary>, enter: Option<(i32, &Value)>) -> Result<usize, SeriesError> {
+        if self.index.contains_key(&key) {
+            return Err(SeriesError::DuplicateLine(key));
+        }
+        if shift == 0 {
+            return Err(SeriesError::Hourly { key });
+        }
+        let misaligned = SeriesError::Misaligned { hour: first, shift };
+        let start = self.offset(first).ok_or(misaligned.clone())?;
+        if shift >= MAX_SHIFT || start & ((1u64 << shift) - 1) != 0 {
+            return Err(misaligned);
+        }
+        let edge = start + ((sums.len() as u64) << shift);
+        if edge > self.covered() {
+            return Err(misaligned);
+        }
+        let enter = match enter {
+            Some((hour, value)) => {
+                let at = self.offset(hour).and_then(|a| u32::try_from(a).ok()).filter(|a| u64::from(*a) < edge).ok_or(SeriesError::OutOfOrder { key: key.clone(), hour })?;
+                let mut fresh = Vec::new();
+                let reading = to_reading(value, &mut |r| intern(&self.reasons, &mut fresh, r)).ok_or(SeriesError::OutOfRange { key: key.clone(), hour })?;
+                self.reasons.extend(fresh);
+                Some(Point { at, reading })
+            }
+            None => None,
+        };
+        let mut line = Line::new(key.clone(), first_lineage(self.origin, &key));
+        line.history = History::windowed(shift, start >> shift, sums, enter, edge);
+        self.lines.push(line);
+        self.index.insert(key, self.lines.len() - 1);
+        Ok(self.lines.len() - 1)
+    }
+
     pub fn record(&mut self, line: usize, hour: i32, value: &Value) -> Result<(), SeriesError> {
         let key = self.lines.get(line).map(|l| l.key.clone()).ok_or(SeriesError::NoLine { line })?;
         let at = self.offset(hour).ok_or(SeriesError::BeforeOrigin { hour })?;
@@ -225,6 +266,12 @@ impl Series {
         w.list(&self.lines, |w, l| {
             l.key.encode(w);
             w.u64(l.lineage);
+            w.bool(l.history.prefix().is_some());
+            if l.history.prefix().is_some() {
+                write_window(w, &l.history);
+                write_points(w, 0, &l.history.points());
+                return;
+            }
             w.list(l.history.blocks(), |w, b| {
                 sink(b);
                 w.u64(b.id());
@@ -242,6 +289,14 @@ impl Series {
         s.lines = r.list(|r| {
             let key = RowKey::decode(r)?;
             let lineage = r.u64()?;
+            if r.bool()? {
+                let mut history = read_window(r, reasons, covered)?.ok_or(CodecError::BadNumber)?;
+                for p in read_points(r, 0, reasons, covered)? {
+                    history.push(p).map_err(|_| CodecError::BadNumber)?;
+                }
+                history.fill(covered);
+                return Ok(Line { key, lineage, history });
+            }
             let blocks = r.list(|r| {
                 let id = r.u64()?;
                 find(id).ok_or(CodecError::MissingBlock(id))
@@ -434,6 +489,13 @@ impl Model for Series {
         if self.origin != next.origin || next.hour < self.hour || !next.reasons.starts_with(&self.reasons) {
             return reset();
         }
+        let windows_move = next.lines.iter().any(|l| match (self.line(&l.key), l.history.prefix()) {
+            (Some(old), _) => old.history.prefix().map(|p| (p.shift, p.first, p.sums.len())) != l.history.prefix().map(|p| (p.shift, p.first, p.sums.len())) || !old.history.starts(&l.history),
+            (None, prefix) => prefix.is_some(),
+        });
+        if windows_move && next.lines.iter().any(|l| l.history.prefix().is_some()) {
+            return reset();
+        }
         let mut d = SeriesDelta { hour: (self.hour != next.hour).then_some(next.hour), ..SeriesDelta::default() };
         d.reasons = next.reasons[self.reasons.len()..].to_vec();
         for l in &next.lines {
@@ -537,12 +599,37 @@ fn read_stamped(r: &mut Reader<'_>, anchor: i32, reasons: u32) -> Result<Stamped
     Ok(out)
 }
 
+fn write_window(w: &mut Writer, h: &History) {
+    w.opt(&h.prefix().cloned(), |w, p| {
+        w.u64(u64::from(p.shift));
+        w.u64(p.first);
+        w.list(&p.sums, |w, s| history::write_summary(w, s));
+        let (enter, _) = h.window_enter();
+        w.opt(&enter, |w, e| write_points(w, 0, std::slice::from_ref(e)));
+    });
+}
+
+fn read_window(r: &mut Reader<'_>, reasons: u32, covered: u64) -> Result<Option<History>, CodecError> {
+    r.opt(|r| {
+        let shift = u32::try_from(r.u64()?).ok().filter(|s| *s < MAX_SHIFT).ok_or(CodecError::BadNumber)?;
+        let first = r.u64()?;
+        let sums = r.list(history::read_summary)?;
+        let enter = r.opt(|r| match read_points(r, 0, reasons, 1)?.as_slice() {
+            [p] => Ok(*p),
+            _ => Err(CodecError::BadNumber),
+        })?;
+        let edge = first.checked_add(sums.len() as u64).and_then(|n| n.checked_shl(shift)).filter(|e| *e <= covered).ok_or(CodecError::BadNumber)?;
+        Ok(History::windowed(shift, first, sums, enter, edge))
+    })
+}
+
 impl Codec for Series {
     fn encode(&self, w: &mut Writer) {
         self.head(w);
         w.list(&self.lines, |w, l| {
             l.key.encode(w);
             w.u64(l.lineage);
+            write_window(w, &l.history);
             write_points(w, 0, &l.history.points());
         });
     }
@@ -555,6 +642,9 @@ impl Codec for Series {
             let key = RowKey::decode(r)?;
             let lineage = r.u64()?;
             let mut line = Line::new(key, lineage);
+            if let Some(h) = read_window(r, reasons, covered)? {
+                line.history = h;
+            }
             for p in read_points(r, 0, reasons, covered)? {
                 if u64::from(p.at) >= covered {
                     return Err(CodecError::BadNumber);
