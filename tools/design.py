@@ -50,6 +50,8 @@ with localcontext(Context(prec=400)):
     ROUNDS_TO_ZERO = {"f32": Decimal(2) ** -150, "f64": Decimal(2) ** -1075}
     OVERFLOWS = {"f32": Decimal(2) ** 128 - Decimal(2) ** 103, "f64": Decimal(2) ** 1024 - Decimal(2) ** 970}
 WHOLE_MAX = {"u16": 2**16 - 1, "u32": 2**32 - 1}
+RENDERER_LIGHTS = 2
+RENDERER_RAMP_STOPS = 16
 ROLE_KINDS = {"colour": "ColourRole", "type": "TypeRole", "radius": "RadiusRole", "stroke": "StrokeRole", "motion": "MotionRole", "follower": "FollowerRole"}
 RUST_RESERVED = {
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for",
@@ -612,6 +614,8 @@ class Gen:
             if len(counts) != 1:
                 fail(f"{name}: dark and light need the same number of colours")
             n = counts.pop()
+            if name != "series" and n > RENDERER_RAMP_STOPS:
+                fail(f"{name}: {n} steps; the renderer draws a ramp of at most {RENDERER_RAMP_STOPS}")
             if n < (1 if name == "series" else 2):
                 fail(f"{name}: a ramp needs at least two steps" if name != "series" else "series: give at least one colour")
             const = name.upper()
@@ -660,8 +664,15 @@ class Gen:
         for mode in MODES:
             if (a := self.alpha_of(canvas, mode)) != 1:
                 fail(f"glass.backdrop.canvas: {canvas} is translucent in {mode} (alpha {a}); the backdrop canvas is opaque")
+        if len(backdrop["lights"]) != RENDERER_LIGHTS:
+            fail(f"glass.backdrop.lights: {len(backdrop['lights'])} lights; the renderer draws exactly {RENDERER_LIGHTS}")
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in backdrop["lights"])
         bands = ", ".join(f"({real(g['lightnessBand'][m][0], 'gate.lightnessBand', 'f64')}, {real(g['lightnessBand'][m][1], 'gate.lightnessBand', 'f64')})" for m in MODES)
+        self.w("#[cfg(test)]")
+        self.w(f"pub(crate) const RENDERER_LIGHTS: usize = {RENDERER_LIGHTS};")
+        self.w("#[cfg(test)]")
+        self.w(f"pub(crate) const RENDERER_RAMP_STOPS: usize = {RENDERER_RAMP_STOPS};")
+        self.w()
         self.w("pub(crate) const GATE: GateDesign = GateDesign {")
         self.w(f"    canvas: {self.role('ColourRole', backdrop['canvas'], 'glass.backdrop.canvas')},")
         self.w(f"    lights: &[{lights}],")

@@ -29,23 +29,14 @@ PENDING = [
     "bars.measureMark",
     "bars.needMark",
     "bars.negativeInk",
-    "bars.primaryInk",
     "bars.rankInk",
-    "bars.secondaryInk",
-    "frame.artLabelInk",
-    "frame.chipHeldInk",
-    "frame.chipInk",
-    "frame.stateButtonInk",
-    "frame.viewInk",
     "meter.thresholdTick",
     "table.accentInk",
-    "table.actionInk",
     "table.measureMark",
     "table.missingInk",
     "table.negativeInk",
     "table.pointedMark",
     "table.positiveInk",
-    "table.primaryInk",
     "table.rankInk",
     "table.secondaryInk",
     "table.tertiaryInk",
@@ -189,6 +180,8 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: t["type"][0].update(weight=65536), "type.type-figure-hero", "u16")
             self.refused(root, "tokens.json", lambda t: t["diverging"].update(dark=t["diverging"]["dark"][:1], light=t["diverging"]["light"][:1]), "diverging", "two steps")
             self.refused(root, "tokens.json", lambda t: t["series"].update(dark=[], light=[]), "series", "at least one")
+            self.refused(root, "tokens.json", lambda t: t["glass"]["backdrop"]["lights"].append("backdrop-glow-a"), "glass.backdrop.lights", "exactly 2")
+            self.refused(root, "tokens.json", lambda t: t["sequential"].update(dark=t["sequential"]["dark"] * 3, light=t["sequential"]["light"] * 3), "sequential", "at most 16")
 
     def test_an_authored_decimal_is_kept_as_written(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -258,7 +251,7 @@ class Design(unittest.TestCase):
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
         self.assertEqual([e["pairing"] for e in tokens["gate"]["pending"]], PENDING)
-        self.assertEqual(len(PENDING), 26)
+        self.assertEqual(len(PENDING), 17)
         self.assertTrue(all(e["reason"].strip() for e in tokens["gate"]["pending"]))
 
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):

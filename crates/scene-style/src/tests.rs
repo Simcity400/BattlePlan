@@ -188,8 +188,8 @@ fn built_in_themes_pass_their_gate_and_derive_exactly_the_approved_values() {
 #[test]
 fn contrast_on_glass_agrees_with_the_design_direction() {
     let expected = [
-        (APPROVED_DARK, ["#14171d", "#18202d", "#15191f"], [(13.97, 15.27), (7.08, 7.74), (5.02, 5.49)], (3.56, 3.89)),
-        (APPROVED_LIGHT, ["#f9f9fb", "#f0f4fa", "#fafbfc"], [(15.75, 16.59), (6.09, 6.42), (4.78, 5.04)], (3.13, 3.29)),
+        (APPROVED_DARK, ["#14171d", "#18202d", "#15191f"], [(13.96, 15.27), (7.07, 7.74), (5.02, 5.49)], (3.55, 3.89)),
+        (APPROVED_LIGHT, ["#f9f9fb", "#f0f3fa", "#fafbfc"], [(15.74, 16.59), (6.09, 6.42), (4.78, 5.04)], (3.12, 3.29)),
     ];
     for (a, surfaces, inks, marks) in expected {
         let series = a.series();
@@ -298,7 +298,7 @@ fn a_panel_whose_light_is_its_tint_draws_the_tint_with_the_light_off() {
     let shared = with("#171b22", 0.72);
     let canvas = Colour::opaque(hex("#0b0d11"));
     let panel = Panel { canvas, lights: vec![shared], tint: shared, flat_tint: shared, saturation: 1.35 };
-    let alpha = f64::from(shared.alpha);
+    let alpha = f64::from(pack_alpha(shared.alpha)) / 255.0;
     let by_hand = [0, 1, 2].map(|i| shared.srgb.encoded()[i] * alpha + canvas.srgb.encoded()[i] * (1.0 - alpha));
     assert_eq!(panel.drawn(|_| 0.0)[0], by_hand);
     assert_eq!(PanelSurfaces::over(&panel).unwrap().calm, by_hand);
@@ -413,7 +413,7 @@ fn an_ink_is_measured_on_every_surface_it_is_drawn_on() {
     assert!(matches!(refused, ThemeError::TextBelowGate { name: "label", .. }), "{refused}");
     let stacked = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![vec![with("#ffffff", 0.5), band]] }], ..gate };
     let Err(ThemeError::TextBelowGate { ratio, .. }) = crate::gate::check(&stacked) else { panic!("refused on the stack") };
-    let under = crate::colour::over_encoded(hex("#000000").encoded(), 0.3, hex("#ffffff").encoded());
+    let under = crate::colour::over_encoded(hex("#000000").encoded(), f64::from(pack_alpha(0.3)) / 255.0, hex("#ffffff").encoded());
     let by_hand = crate::colour::ratio_encoded(grey.srgb.encoded(), under);
     assert!((f64::from(ratio) - by_hand).abs() < 1e-6, "{ratio} {by_hand}");
 }
@@ -533,15 +533,10 @@ fn the_report_names_the_weakest_mark_whether_a_role_or_a_slot() {
     assert!(bound(&gate.panel, faint) < slot_8, "the grey at the floor is not below slot 8");
     let named = report(vec![Ink::on_panel("first", faint)]);
     assert_eq!((named.worst, named.weakest), (bound(&gate.panel, faint) as f32, WeakestMark::Pairing("first")));
-    let gate = Gate { mark_floor: 1.0, ..gate.clone() };
-    let at = |k: u32| with("#fefefe", f32::from_bits(1.0_f32.to_bits() - k));
-    let k = (0..4096)
-        .find(|&k| {
-            let (a, b) = (bound(&gate.panel, at(k)), bound(&gate.panel, at(k + 1)));
-            b < a && a as f32 == b as f32
-        })
-        .expect("two fills a hair apart that round to the same figure");
-    let marks = vec![Ink::on_panel("first", at(k)), Ink::on_panel("second", at(k + 1))];
+    let (stronger, weaker) = (Colour::opaque(hex("#e66d84")), Colour::opaque(hex("#a09626")));
+    let (a, b) = (bound(&gate.panel, stronger), bound(&gate.panel, weaker));
+    assert!(b < a && a as f32 == b as f32 && b >= gate.mark_floor, "{a} {b}: two fills a hair apart that round to the same figure");
+    let marks = vec![Ink::on_panel("first", stronger), Ink::on_panel("second", weaker)];
     assert_eq!(crate::gate::check(&Gate { marks, ..gate }).unwrap().marks.weakest, WeakestMark::Pairing("second"));
 }
 
@@ -601,6 +596,55 @@ fn a_floor_measured_on_a_translucent_colour_is_refused_by_name() {
     let order: Vec<ColourRole> = std::iter::once(target).chain(ColourRole::ALL.into_iter().filter(|&r| r != target)).collect();
     let refused = crate::theme::Derivation::from_sources(ThemeInputs::DARK, sources).run(&order).err().expect("refused");
     assert!(matches!(refused, ThemeError::FloorOnTranslucent { role, on, .. } if role == floored && on == target), "{refused}");
+}
+
+fn synthetic(build: impl FnOnce(&mut [Source; ColourRole::COUNT], [ColourRole; 3])) -> (&'static [Source; ColourRole::COUNT], Vec<ColourRole>, [ColourRole; 3]) {
+    let roles = labels::<3>();
+    let mut sources = [Source::Input { input: crate::theme::Input::Canvas, alpha: None }; ColourRole::COUNT];
+    build(&mut sources, roles);
+    let order = roles.into_iter().chain(ColourRole::ALL.into_iter().filter(|r| !roles.contains(r))).collect();
+    (Box::leak(Box::new(sources)), order, roles)
+}
+
+fn rule(fade: bool, floor: Option<crate::theme::Floor>) -> crate::theme::Rule {
+    crate::theme::Rule { keep: crate::theme::Keep::Fixed, floor, fade }
+}
+
+#[test]
+fn at_lower_contrast_a_floor_on_a_role_is_met_on_that_role_s_final_colour() {
+    let (sources, order, [target, floored, _]) = synthetic(|s, [target, floored, _]| {
+        s[target as usize] = Source::Input { input: crate::theme::Input::Accent, alpha: None };
+        let floor = crate::theme::Floor { ratio: 4.5, on: crate::theme::FloorOn::Role(target) };
+        s[floored as usize] = Source::Literal { srgb: hex("#ffffff"), alpha: 1.0, rule: rule(true, Some(floor)) };
+    });
+    let inputs = ThemeInputs { contrast: least_contrast(), ..ThemeInputs::LIGHT };
+    let theme = crate::theme::Derivation::from_sources(inputs, sources).run(&order).unwrap();
+    let ratio = contrast_ratio(theme.colour().get(floored).srgb, theme.colour().get(target).srgb);
+    assert!(ratio >= 4.5, "{ratio}");
+}
+
+#[test]
+fn an_alias_of_a_fading_colour_is_measured_at_its_final_opacity_as_a_floor_target() {
+    let (sources, order, [_, alias, floored]) = synthetic(|s, [faded, alias, floored]| {
+        s[faded as usize] = Source::Literal { srgb: hex("#000000"), alpha: 1.0, rule: rule(true, None) };
+        s[alias as usize] = Source::Role { role: faded, alpha: None };
+        let floor = crate::theme::Floor { ratio: 4.5, on: crate::theme::FloorOn::Role(alias) };
+        s[floored as usize] = Source::Literal { srgb: hex("#ffffff"), alpha: 1.0, rule: rule(false, Some(floor)) };
+    });
+    let inputs = ThemeInputs { contrast: least_contrast(), ..ThemeInputs::LIGHT };
+    let refused = crate::theme::Derivation::from_sources(inputs, sources).run(&order).err().expect("refused");
+    assert!(matches!(refused, ThemeError::FloorOnTranslucent { role, on, .. } if role == floored && on == alias), "{refused}");
+}
+
+#[test]
+fn an_ink_is_measured_at_the_alpha_the_renderer_packs() {
+    let black = Colour::opaque(hex("#000000"));
+    let panel = Panel { canvas: black, lights: Vec::new(), tint: black, flat_tint: black, saturation: 1.0 };
+    let white = with("#ffffff", 0.4565);
+    assert_eq!(pack_alpha(white.alpha), 116);
+    let ratio = bound(&panel, white);
+    let drawn = crate::colour::ratio_encoded([116.0 / 255.0; 3], [0.0; 3]);
+    assert!((ratio - drawn).abs() < 1e-12 && ratio < 4.5, "{ratio} {drawn}");
 }
 
 #[test]
@@ -792,4 +836,24 @@ fn colours_carry_srgb_and_linear_light() {
     assert!((Colour::opaque(hex("#808080")).linear()[0] - 0.215_861).abs() < 1e-5);
     assert_eq!(hex("#A1B2C3").to_hex(), "#a1b2c3");
     assert!(Srgb8::from_hex("#12345").is_err() && Srgb8::from_hex("#12345g").is_err());
+}
+
+#[test]
+fn the_renderer_draws_what_the_design_may_ask_for() {
+    let backdrop = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scene-render/src/backdrop.rs"));
+    let lights = backdrop.split("= backdrop.lights;").next().and_then(|head| head.rsplit("let [").next()).expect("the renderer destructures the lights");
+    assert_eq!(lights.trim_end().trim_end_matches(']').split(',').count(), crate::generated::RENDERER_LIGHTS, "{lights}");
+    let renderer = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scene-render/src/lib.rs"));
+    let stride: usize = renderer.split("const RAMP_STRIDE: usize = ").nth(1).and_then(|t| t.split(';').next()).and_then(|n| n.trim().parse().ok()).expect("RAMP_STRIDE");
+    assert_eq!(stride - 1, crate::generated::RENDERER_RAMP_STOPS);
+}
+
+#[test]
+fn the_gate_saturates_with_the_coefficients_the_backdrop_shader_uses() {
+    let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scene-render/src/backdrop.wgsl"));
+    let line = shader.lines().find(|l| l.contains("let luma = dot(rgb, vec3f(")).expect("the shader saturates around a luma");
+    let inside = line.split("vec3f(").nth(1).and_then(|t| t.split(')').next()).expect("three coefficients");
+    let read: Vec<f64> = inside.split(',').map(|v| v.trim().parse().expect("a number")).collect();
+    assert_eq!(read, crate::colour::LUMA.to_vec(), "{line}");
+    assert!(shader.contains("mix(vec3f(luma), rgb, pass_.saturation)"), "the shader mixes from luma towards the colour by the saturation");
 }

@@ -385,6 +385,11 @@ pub(crate) const DIVERGING: [[Srgb8; 7]; 2] = [
 
 pub(crate) const SEQUENTIAL_KEEP: Keep = Keep::Hue(Anchor::Input(Input::Accent));
 
+#[cfg(test)]
+pub(crate) const RENDERER_LIGHTS: usize = 2;
+#[cfg(test)]
+pub(crate) const RENDERER_RAMP_STOPS: usize = 16;
+
 pub(crate) const GATE: GateDesign = GateDesign {
     canvas: ColourRole::SurfaceCanvas,
     lights: &[ColourRole::BackdropGlowB, ColourRole::BackdropGlowA],
@@ -465,7 +470,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.stackFillOpacity", ink: Ink::Series, text: false, on: &[&[]], opacity: 0.88 },
         Pairing { name: "focusRing.colour", ink: Ink::Role(ColourRole::FocusRing), text: false, on: &[&[]], opacity: 1.0 },
     ],
-    pending: &[("bars.measureMark", 2.93), ("bars.needMark", 1.1), ("bars.negativeInk", 4.01), ("bars.primaryInk", 3.72), ("bars.rankInk", 3.7), ("bars.secondaryInk", 3.71), ("frame.artLabelInk", 3.66), ("frame.chipHeldInk", 3.66), ("frame.chipInk", 3.66), ("frame.stateButtonInk", 4.04), ("frame.viewInk", 3.23), ("meter.thresholdTick", 1.21), ("table.accentInk", 4.2), ("table.actionInk", 3.66), ("table.measureMark", 2.93), ("table.missingInk", 3.7), ("table.negativeInk", 3.24), ("table.pointedMark", 1.92), ("table.positiveInk", 3.24), ("table.primaryInk", 2.82), ("table.rankInk", 3.7), ("table.secondaryInk", 2.81), ("table.tertiaryInk", 2.81), ("timeChart.secondaryOpacity", 1.92), ("timeChart.stackFillOpacity", 2.71), ("timeline.playhead", 1.86)],
+    pending: &[("bars.measureMark", 2.93), ("bars.needMark", 1.1), ("bars.negativeInk", 4.0), ("bars.rankInk", 4.11), ("meter.thresholdTick", 1.2), ("table.accentInk", 4.2), ("table.measureMark", 2.93), ("table.missingInk", 4.11), ("table.negativeInk", 3.24), ("table.pointedMark", 2.22), ("table.positiveInk", 3.24), ("table.rankInk", 4.11), ("table.secondaryInk", 4.37), ("table.tertiaryInk", 3.11), ("timeChart.secondaryOpacity", 1.92), ("timeChart.stackFillOpacity", 2.7), ("timeline.playhead", 2.12)],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
