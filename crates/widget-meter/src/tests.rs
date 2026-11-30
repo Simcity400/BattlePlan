@@ -370,7 +370,7 @@ fn cipher_pairs_name_both_sides_in_compact_rows() {
     assert_eq!(p.row.spoken.printed, "62%");
     assert_eq!(shown_as(&m, &d.layout, "1:3", "value"), Some(Shown::Missing));
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("2:3"))).unwrap();
-    assert_eq!(tip.title, "German Reich \u{2192} Soviet Union");
+    assert_eq!(tip.title, "German Reich \u{203a} Soviet Union");
 }
 
 struct NoSprites;

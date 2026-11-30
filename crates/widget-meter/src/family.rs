@@ -87,7 +87,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         }
     }
     let title = match (name, pair) {
-        (Some(n), Some(p)) => format!("{} \u{2192} {}", n.drawn, p.drawn),
+        (Some(n), Some(p)) => format!("{} \u{203a} {}", n.drawn, p.drawn),
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let note = facts.sub.map(|s| text_of(s, "Detail").spoken);
