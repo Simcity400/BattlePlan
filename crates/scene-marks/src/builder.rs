@@ -585,7 +585,8 @@ impl SceneBuilder {
 
     fn node_handle(&self, n: NodeId) -> NodeUse {
         match n.0 {
-            NO_NODE => NodeUse::Absent,
+            NO_NODE if self.this_build(n.1) => NodeUse::Absent,
+            NO_NODE => NodeUse::Stale,
             id if id >= REFUSED => match self.build.aliases.get((id - REFUSED) as usize) {
                 Some(&key) if self.this_build(n.1) => NodeUse::Alias(key),
                 _ => NodeUse::Stale,

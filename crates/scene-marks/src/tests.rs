@@ -2524,3 +2524,16 @@ fn a_join_crossed_by_a_group_drops_its_tail_until_its_end() {
         kept_against_fresh(draw, 2);
     }
 }
+
+#[test]
+fn a_refused_node_handle_from_an_earlier_build_is_stale() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.select_slot(Key::of("missing"));
+    let refused = b.node(Node::new(Key::of("p"), Role::List, Rect::new(0.0, 0.0, 9.0, 9.0)));
+    b.clear();
+    b.node(Node::new(Key::of("c"), Role::ListItem, Rect::new(0.0, 0.0, 5.0, 5.0)).parent(refused));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(scene.semantics().is_empty(), "{:?}", scene.semantics());
+    assert_eq!(&*scene.faults(), [fault(FaultKind::OutsideSelection, Key::default(), None)]);
+}
