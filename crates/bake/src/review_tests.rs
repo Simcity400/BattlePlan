@@ -227,13 +227,13 @@ fn fold() -> Box<dyn dataset::Fold> {
 }
 
 fn bake_one(cache: &Cache, key: &CacheKey, span: Span, pass: Pass, stop: &AtomicBool, stop_at: Option<i32>) -> std::io::Result<Done> {
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::for_pass(key.clone(), pass)];
     let mut folds = vec![fold()];
     let mut feed = Hours { stop: stop_at.map(|at| (stop, at)) };
-    drive::produce(cache, span, pass, &mut lanes, &mut folds, &mut feed, stop);
+    drive::produce(cache, span, &mut lanes, &mut folds, &mut feed, stop);
     match drive::finish(cache, span, &mut lanes[0]) {
         Finished::Done(done) => done,
-        Finished::Rebuild => drive::rebuild(cache, key, span, &drive::passes(pass, true), stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).1,
+        Finished::Rebuild => drive::rebuild(cache, key, span, stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).1,
     }
 }
 
@@ -539,8 +539,8 @@ fn completed_resume_verifies_before_publish() {
     let span = Span::new(0, 47).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("resumed-complete"), 1);
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(key.clone())];
-    drive::produce(&cache, span, Pass::Coarse, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
+    let mut lanes = [Lane::for_pass(key.clone(), Pass::Coarse)];
+    drive::produce(&cache, span, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
     lanes[0].writer.as_mut().expect("the pass holds its writer").commit().unwrap();
     drop(lanes[0].writer.take());
     let path = cache.path(&key);
@@ -707,7 +707,7 @@ fn damage_recovery_finds_holds_back_the_variant() {
     let reader = cache.open(&army_key, span, dataset::StateCodec).unwrap().expect("a reader holds the damaged unit");
     let stop = AtomicBool::new(false);
     let mut lanes = [Lane::new(army_key.clone()), Lane::new(factories_key.clone())];
-    drive::produce(&cache, span, Pass::Fine, &mut lanes, &mut [fold(), fold()], &mut Hours { stop: None }, &stop);
+    drive::produce(&cache, span, &mut lanes, &mut [fold(), fold()], &mut Hours { stop: None }, &stop);
     let outcomes: Vec<(CacheKey, crate::Outcome)> = lanes
         .iter_mut()
         .zip([(1, army_key.clone()), (0, factories_key.clone())])
@@ -758,10 +758,10 @@ fn a_unit_is_counted_rebuilt_when_it_has_been_rebuilt() {
     damaged_day(&cache, &key, span);
     let stop = AtomicBool::new(false);
     let mut lanes = [Lane::new(key.clone())];
-    drive::produce(&cache, span, Pass::Fine, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
+    drive::produce(&cache, span, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
     assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Rebuild), "verification found the damage and removed the file");
     stop.store(true, Ordering::Relaxed);
-    let (cost, done) = drive::rebuild(&cache, &key, span, &drive::passes(Pass::Fine, true), &stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>)));
+    let (cost, done) = drive::rebuild(&cache, &key, span, &stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>)));
     assert_eq!(done.unwrap(), Done::Stopped);
     assert!(!cache.path(&key).exists(), "nothing was rebuilt");
     assert_eq!(cost.rebuilt, 0, "a stopped rebuild is not counted as one");
@@ -836,4 +836,19 @@ fn a_displaced_manifest_comes_back_when_its_successor_is_taken_back() {
     let held = crate::Cost { damaged: 1, ..crate::Cost::default() };
     crate::publish_job(&cache, &b, vec![(dataset::cache_key(&b.recording, &army, span), (unit(1), held, Ok(Done::Skipped(Skip::ReadersPresent))))], &publication);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "readers are never left with nothing while A's files exist");
+}
+
+#[test]
+fn one_pass_writes_both_the_hours_and_the_days() {
+    let root = dir("one-pass");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(5, 71).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("one-pass"), 1);
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::new(key.clone())];
+    drive::produce(&cache, span, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
+    assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Done(Ok(Done::Baked))));
+    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the unit is stored");
+    assert_eq!((cursor.frontier().fine_through, cursor.frontier().coarse_through), (71, Some(71)), "one pass over the chunk wrote every hour and every day");
+    cursor.verify_chain().expect("the day chain agrees with the hour chain at every day end");
 }

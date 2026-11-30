@@ -229,17 +229,19 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, trusted: bool
         .map(|u| {
             let mut lane = drive::Lane::new(dataset::cache_key(&opened.recording, &plan.instances[u.instance], job.chunk));
             lane.trusted = trusted;
+            lane.days = plan.coarse;
+            lane.hours = plan.fine;
             lane
         })
         .collect();
-    drive::produce(cache, job.chunk, job.pass, &mut lanes, &mut folds, &mut feed, stop);
+    drive::produce(cache, job.chunk, &mut lanes, &mut folds, &mut feed, stop);
     job.units
         .iter()
         .zip(lanes.iter_mut())
         .map(|(unit, lane)| match drive::finish(cache, job.chunk, lane) {
             drive::Finished::Done(done) => (unit.clone(), lane.cost, done),
             drive::Finished::Rebuild => {
-                let (mut cost, done) = rebuild_unit(opened, cache, &plan.instances[unit.instance], job.chunk, &drive::passes(job.pass, plan.coarse), stop);
+                let (mut cost, done) = rebuild_unit(opened, cache, &plan.instances[unit.instance], job.chunk, stop);
                 drive::add(&mut cost, &lane.cost);
                 (unit.clone(), cost, done)
             }
@@ -247,14 +249,14 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, trusted: bool
         .collect()
 }
 
-fn rebuild_unit(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, passes: &[Pass], stop: &AtomicBool) -> (Cost, io::Result<Done>) {
+fn rebuild_unit(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, stop: &AtomicBool) -> (Cost, io::Result<Done>) {
     let key = dataset::cache_key(&opened.recording, instance, chunk);
     let dataset = match fold_of(instance) {
         Ok(dataset) => dataset,
         Err(error) => return (Cost::default(), Err(error)),
     };
     let recording = opened.source.replay_ref().recording();
-    drive::rebuild(cache, &key, chunk, passes, stop, || {
+    drive::rebuild(cache, &key, chunk, stop, || {
         let feed: Box<dyn drive::Feed> = Box::new(drive::Readers::new(recording, &opened.recording.segments, &[dataset]));
         Ok(((dataset.open)(instance, &opened.facts), feed))
     })
@@ -282,7 +284,7 @@ pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::Cache
     if !cache.discard(key)? {
         return Ok(Done::Skipped(Skip::ReadersPresent));
     }
-    drive::rebuild(cache, key, chunk, &[Pass::Coarse, Pass::Fine], stop, make).1
+    drive::rebuild(cache, key, chunk, stop, make).1
 }
 
 fn timeline_unit(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<()> {
