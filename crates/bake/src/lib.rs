@@ -253,14 +253,15 @@ pub fn rebake(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, 
     let dataset = fold_of(instance)?;
     let recording = opened.source.replay_ref().recording();
     opened.source.in_scope(|| {
-        rebake_with(cache, &dataset::cache_key(&opened.recording, instance, chunk), chunk, stop, || {
+        rebake_with(&opened.path, cache, &dataset::cache_key(&opened.recording, instance, chunk), chunk, stop, || {
             let feed: Box<dyn drive::Feed> = Box::new(drive::Readers::new(recording, &opened.recording.segments, &[dataset]));
             Ok(((dataset.open)(instance, &opened.facts), feed))
         })
     })
 }
 
-pub(crate) fn rebake_with<'a>(cache: &Cache, key: &timeline::CacheKey, chunk: Span, stop: &AtomicBool, make: impl FnMut() -> io::Result<(Box<dyn dataset::Fold>, Box<dyn drive::Feed + 'a>)>) -> io::Result<Done> {
+pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::CacheKey, chunk: Span, stop: &AtomicBool, make: impl FnMut() -> io::Result<(Box<dyn dataset::Fold>, Box<dyn drive::Feed + 'a>)>) -> io::Result<Done> {
+    platform::refuse_overwriting(input, &cache.path(key))?;
     cache.discard(key)?;
     drive::rebuild(cache, key, chunk, &[Pass::Coarse, Pass::Fine], stop, make).1
 }
@@ -286,6 +287,9 @@ pub fn refuse_overwriting(input: &Path, cache: &Cache, recording: &Recording, sp
 }
 
 pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Progress) + Sync), stop: &AtomicBool) -> Baked {
+    if let Err(error) = refuse_overwriting(&opened.path, cache, &opened.recording, opened.span, plan) {
+        return Baked { report: Report::new(), ended: Ended::Failed(error) };
+    }
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let published = AtomicBool::new(false);
     let jobs = jobs(&units(opened, plan));

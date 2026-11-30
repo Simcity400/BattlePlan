@@ -120,11 +120,10 @@ fn exact(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io:
     Ok(json!({ "samples": samples, "seed": seed, "datasets": out }))
 }
 
-fn interrupt(recording: &std::path::Path, opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
+fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
     let reference = bake::other_cache_root(&PathBuf::from(value(args, "--reference").ok_or_else(|| io::Error::other(USAGE))?));
     let instances: Vec<Instance> = dataset::all().map(|d| d.instance(d.defaults())).collect();
     let plan = Plan { instances: instances.clone(), from: None, through: None, workers: number(args, "--workers", 1usize)?, coarse: true, fine: true };
-    bake::refuse_overwriting(recording, cache, &opened.recording, opened.span, &plan)?;
     let mut state = number(args, "--seed", 0x5eed_u64)? | 1;
     let mut interruptions = Vec::new();
     loop {
@@ -175,7 +174,7 @@ fn run() -> io::Result<()> {
     let out = if args.iter().any(|a| a == "exact") {
         exact(&opened, &cache, &args)?
     } else if args.iter().any(|a| a == "interrupt") {
-        interrupt(&recording, &opened, &cache, &args)?
+        interrupt(&opened, &cache, &args)?
     } else {
         return Err(io::Error::other(USAGE));
     };
