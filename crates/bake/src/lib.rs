@@ -38,22 +38,45 @@ pub struct Progress {
     pub through: Option<i32>,
 }
 
-pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Option<Writer<StateCodec>>, Error> {
+pub(crate) enum Acquired {
+    Writer(Writer<StateCodec>),
+    Held,
+    ReadersPresent,
+}
+
+impl Acquired {
+    pub(crate) fn skip(cost: &mut Cost, acquired: Result<Self, Error>) -> Result<Option<Writer<StateCodec>>, Error> {
+        match acquired? {
+            Acquired::Writer(writer) => Ok(Some(writer)),
+            Acquired::Held => {
+                cost.skipped += 1;
+                Ok(None)
+            }
+            Acquired::ReadersPresent => {
+                cost.readers_present += 1;
+                Ok(None)
+            }
+        }
+    }
+}
+
+pub(crate) fn acquire(cache: &Cache, key: &timeline::CacheKey, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Acquired, Error> {
     let mut initial = Some(initial);
     let mut make = || initial.take().map_or_else(|| Arc::new(State::default()), |f| f());
-    match cache.writer(key, chunk, || StateCodec, &mut make) {
-        Ok(writer) => Ok(Some(writer)),
-        Err(Error::InUse | Error::WriterBusy) => Ok(None),
-        Err(Error::Exists) => match cache.writer(key, chunk, || StateCodec, make) {
-            Ok(writer) => Ok(Some(writer)),
-            Err(Error::InUse | Error::WriterBusy | Error::Exists) => Ok(None),
-            Err(error) => Err(error),
-        },
+    let first = cache.writer(key, chunk, || StateCodec, &mut make);
+    let result = match first {
+        Err(Error::Exists) => cache.writer(key, chunk, || StateCodec, make),
+        other => other,
+    };
+    match result {
+        Ok(writer) => Ok(Acquired::Writer(writer)),
+        Err(Error::WriterBusy | Error::Exists) => Ok(Acquired::Held),
+        Err(Error::ReadersPresent) => Ok(Acquired::ReadersPresent),
         Err(error) => Err(error),
     }
 }
 
-pub(crate) fn writer(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Option<Writer<StateCodec>>, Error> {
+pub(crate) fn writer(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, initial: impl FnOnce() -> Arc<State>) -> Result<Acquired, Error> {
     acquire(cache, &dataset::cache_key(&opened.recording, instance, chunk), chunk, initial)
 }
 
@@ -193,12 +216,9 @@ pub(crate) fn close(appender: Appender, cost: &mut Cost) -> Result<(), Error> {
 }
 
 fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, evaluator: &mut dyn Evaluate, stop: &AtomicBool, cost: &mut Cost) -> io::Result<()> {
-    let mut appender = match writer(cache, opened, instance, chunk, || settle(evaluator, chunk.first(), None)) {
+    let mut appender = match Acquired::skip(cost, writer(cache, opened, instance, chunk, || settle(evaluator, chunk.first(), None))) {
         Ok(Some(writer)) => Appender::new(writer),
-        Ok(None) => {
-            cost.skipped += 1;
-            return Ok(());
-        }
+        Ok(None) => return Ok(()),
         Err(error) => return Err(io(error)),
     };
     days(&mut appender, chunk, stop, cost, |hour| settle(evaluator, hour, None)).map_err(io)?;

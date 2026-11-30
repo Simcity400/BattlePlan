@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier};
 use dataset::State;
 use timeline::{Cache, CacheKey, Span, ViewKey};
 
-use crate::{Pass, Unit, acquire, dispatch};
+use crate::{Acquired, Pass, Unit, acquire, dispatch};
 
 struct Dir(PathBuf);
 
@@ -69,7 +69,7 @@ fn item_11_two_creators_of_one_timeline_never_fail_the_bake() {
                     let (cache, key, gate) = (&cache, &key, &gate);
                     scope.spawn(move || {
                         gate.wait();
-                        acquire(cache, key, span, || Arc::new(State::default())).map(|w| w.is_some())
+                        acquire(cache, key, span, || Arc::new(State::default())).map(|w| matches!(w, Acquired::Writer(_)))
                     })
                 })
                 .collect();
@@ -110,11 +110,30 @@ fn item_15_a_comparison_cache_is_opened_without_writing() {
     let cache = Cache::new(&present.0, u64::MAX).unwrap();
     let span = Span::new(0, 23).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("compare"), 1);
-    acquire(&cache, &key, span, || Arc::new(State::default())).unwrap().unwrap().close().unwrap();
+    let Ok(Acquired::Writer(writer)) = acquire(&cache, &key, span, || Arc::new(State::default())) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
     let path = cache.path(&key);
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(old).unwrap();
     let other = crate::verify::other_cache_root(&present.0);
     assert!(crate::verify::read_only(&other, &key, span).unwrap().is_some());
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old, "a comparison read touched the file");
+}
+
+#[test]
+fn a_timeline_a_reader_holds_is_skipped_and_reported_never_a_failed_bake() {
+    let root = dir("readers");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("readers"), 1);
+    let old = Span::new(0, 23).unwrap();
+    let Ok(Acquired::Writer(writer)) = acquire(&cache, &key, old, || Arc::new(State::default())) else { panic!("a fresh timeline gets a writer") };
+    writer.close().unwrap();
+    let reader = cache.open(&key, old, dataset::StateCodec).unwrap().expect("the reader opens the old timeline");
+    let result = acquire(&cache, &key, Span::new(0, 47).unwrap(), || Arc::new(State::default()));
+    assert!(matches!(result, Ok(Acquired::ReadersPresent)), "a timeline a reader holds must be skipped and reported");
+    let mut cost = crate::Cost::default();
+    assert!(Acquired::skip(&mut cost, result).unwrap().is_none());
+    assert_eq!((cost.skipped, cost.readers_present), (0, 1), "readers present is counted apart from a busy writer");
+    drop(reader);
+    assert!(matches!(acquire(&cache, &key, Span::new(0, 47).unwrap(), || Arc::new(State::default())), Ok(Acquired::Writer(_))), "once the reader lets go the timeline is rebuilt");
 }
