@@ -66,7 +66,8 @@ impl Family for Bars {
         tooltip(model, layout, target)
     }
 
-    fn drawn(_: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
+    fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
+        let list = (layout.caption.is_some() && model.spec.0.ranks && model.spec.0.unranked.is_some()).then(|| Drawn { subject: std::sync::Arc::from(""), fact: "ranking".into(), shown: widget_core::Shown::Withheld });
         layout
             .visible
             .iter()
@@ -77,6 +78,7 @@ impl Family for Bars {
                     _ => None,
                 })
             })
+            .chain(list)
             .collect()
     }
 }
@@ -88,7 +90,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     if !matches!(cell(t, i, c.section), Cell::Empty) {
         return None;
     }
-    let mut facts = facts::compose(t, c, model.spec.0.form, i);
+    let mut facts = facts::compose(t, c, &model.spec.0, i);
     facts.art = l.placed(target.row()).and_then(|p| p.art.clone());
     let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
     let readout = c.readout.map_or("", |k| &*t.columns()[k].label);

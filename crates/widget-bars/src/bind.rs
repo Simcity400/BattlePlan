@@ -272,12 +272,37 @@ fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>, chosen
     (order, rank)
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Population {
+    pub refused: Option<Reason>,
+    pub unplaced: u32,
+}
+
 pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindError> {
+    project_population(bind, table, &Population::default(), hour)
+}
+
+fn unread(table: &Table, measure: usize, picks: &[Pick]) -> usize {
+    picks
+        .iter()
+        .filter(|p| match p {
+            Pick::Row(i) => table.cell(*i, measure).value().is_none_or(|v| matches!(v, Value::NotRecorded(_) | Value::Pending(_))),
+            Pick::Missing { value, .. } => matches!(value, Value::NotRecorded(_) | Value::Pending(_)),
+        })
+        .count()
+}
+
+pub fn project_population(bind: &Bind, table: &Table, population: &Population, hour: i32) -> Result<BarsModel, BindError> {
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
     let mut followed_rank: Option<(RowKey, i64)> = None;
     let chosen = choose(bind, table);
     let follow = chosen.followed.clone();
+    let mut unranked: Option<String> = match (&population.refused, population.unplaced) {
+        (Some(why), _) => Some(why.as_str().to_owned()),
+        (None, 0) => None,
+        (None, n) => Some(crate::model::incomplete(usize::try_from(n).unwrap_or(usize::MAX), "not placed")),
+    };
     let mut builder = match &bind.measure {
         Measure::Race { value } | Measure::RaceParts { value, .. } => {
             let v = column(value)?;
@@ -290,6 +315,10 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             };
             let declared = declared_parts(table, &columns);
             let mut b = if columns.is_empty() { BarsBuilder::race(hour, &label, format) } else { BarsBuilder::race_with_parts(hour, &label, format, &declared) };
+            let missing = unread(table, v, &chosen.picks);
+            if unranked.is_none() && missing > 0 {
+                unranked = Some(crate::model::incomplete(missing, "not recorded"));
+            }
             let (picks, beyond) = order(bind, table, v, name, chosen);
             followed_rank = beyond.filter(|_| bind.ranks);
             for pick in picks {
@@ -346,6 +375,10 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             b
         }
     };
+    if let (true, Some(why)) = (bind.ranks, &unranked) {
+        builder.unranked(why);
+        followed_rank = None;
+    }
     builder.axis(bind.axis);
     if let Measure::Race { .. } | Measure::RaceParts { .. } = bind.measure {
         builder.sorted(bind.direction);
