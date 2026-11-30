@@ -270,7 +270,9 @@ pub fn rebake(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, 
 
 pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::CacheKey, chunk: Span, stop: &AtomicBool, make: impl FnMut() -> io::Result<(Box<dyn dataset::Fold>, Box<dyn drive::Feed + 'a>)>) -> io::Result<Done> {
     platform::refuse_overwriting(input, &cache.path(key))?;
-    cache.discard(key)?;
+    if !cache.discard(key)? {
+        return Ok(Done::Skipped(Skip::ReadersPresent));
+    }
     drive::rebuild(cache, key, chunk, &[Pass::Coarse, Pass::Fine], stop, make).1
 }
 
