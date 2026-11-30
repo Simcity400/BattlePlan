@@ -15,6 +15,7 @@ pub mod pages;
 pub mod playback;
 pub mod session;
 pub mod settings;
+pub mod snapshot;
 pub mod update;
 
 #[cfg(test)]
@@ -43,7 +44,7 @@ pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str
         of::<files::FileJobs>("appearance files"),
         of::<input::Input>("input"),
         of::<map::Map>("map view"),
-        of::<notice::Notices>("start-up notices"),
+        of::<notice::Notices>("notices"),
         of::<document::Persisted<session::CampaignNotes>>("campaign notes"),
     ]
 }

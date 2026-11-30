@@ -3,10 +3,7 @@ use std::sync::Arc;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
 use scene_style::{ColourRole, FamilyStyles, Mode, RadiusRole, SpaceRole, StrokeRole, Tokens, TypeRole};
 
-use crate::dashboard::Grid;
 
-pub const INTER: &str = "Inter";
-const FACES: [&[u8]; 2] = [include_bytes!("../../scene-text/fonts/Inter-latin.ttf"), include_bytes!("../../scene-text/fonts/Inter-latin-ext.ttf")];
 
 pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
     let c = tokens.colour(role);
@@ -29,10 +26,9 @@ fn font(tokens: &Tokens, role: TypeRole) -> FontId {
 pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let mut names = Vec::new();
-    for (at, face) in FACES.iter().enumerate() {
-        let name = format!("{INTER}-{at}");
-        fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_static(face)));
-        names.push(name);
+    for face in scene_text::bundled_fonts() {
+        fonts.font_data.insert(face.name.to_owned(), Arc::new(egui::FontData::from_static(face.bytes)));
+        names.push(face.name.to_owned());
     }
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         let list = fonts.families.entry(family).or_default();
@@ -98,6 +94,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles) -> egui::Style {
     spacing.icon_width = styles.frame.icon_size;
     spacing.slider_width = styles.frame.menu_width;
     style.animation_time = tokens.motion.hover.seconds();
+    style.spacing.scroll = egui::style::ScrollStyle { bar_width: tokens.space.get(SpaceRole::Sm), ..egui::style::ScrollStyle::floating() };
     style
 }
 
@@ -106,7 +103,6 @@ pub struct Metrics {
     pub bar: f32,
     pub pad: f32,
     pub gap: f32,
-    pub grid: Grid,
 }
 
 impl Metrics {
@@ -115,14 +111,15 @@ impl Metrics {
             bar: styles.frame.header_height,
             pad: tokens.space.get(SpaceRole::Lg),
             gap: tokens.space.get(SpaceRole::Sm),
-            grid: Grid { row: tokens.space.get(SpaceRole::Xxl), gap: tokens.space.get(SpaceRole::Sm) },
         }
     }
 }
 
-pub fn theme_mode(settings: &app_state::settings::Settings) -> Mode {
+pub fn theme_mode(settings: &app_state::settings::Settings, system_dark: bool) -> Mode {
     match settings.appearance.scheme {
         app_state::settings::Scheme::Light => Mode::Light,
-        app_state::settings::Scheme::Dark | app_state::settings::Scheme::System => Mode::Dark,
+        app_state::settings::Scheme::Dark => Mode::Dark,
+        app_state::settings::Scheme::System if system_dark => Mode::Dark,
+        app_state::settings::Scheme::System => Mode::Light,
     }
 }

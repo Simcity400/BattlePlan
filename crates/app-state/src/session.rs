@@ -15,7 +15,7 @@ pub struct Role(pub u16);
 
 pub type Joins = BTreeMap<String, String>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Evidence {
     Confirmed,
     Unconfirmed,
@@ -23,13 +23,14 @@ pub enum Evidence {
     Chosen,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinChoice {
     pub segment: String,
+    #[serde(with = "crate::machine::ExtentDef")]
     pub extent: Extent,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Join {
     pub segment: String,
     pub at: i32,
@@ -38,16 +39,23 @@ pub struct Join {
     pub choices: Vec<JoinChoice>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branch {
     pub id: u64,
+    #[serde(with = "crate::machine::ExtentDef")]
     pub extent: Extent,
+    #[serde(with = "crate::machine::extents")]
     pub gaps: Vec<Extent>,
     pub fork: Option<i32>,
     pub joins: Vec<Join>,
+    pub main: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+pub fn default_branch(branches: &[Branch]) -> Option<&Branch> {
+    branches.iter().find(|branch| branch.main).or_else(|| branches.iter().min_by_key(|branch| branch.id))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
     Partial { detail: String },
     Damaged { parts: u32, detail: String },
@@ -56,7 +64,7 @@ pub enum Notice {
     ArtMissing { detail: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recording {
     pub id: RecordingId,
     pub path: PathBuf,
@@ -74,8 +82,15 @@ impl Recording {
         self.branches.iter().flat_map(|branch| &branch.joins).find(|join| join.segment == segment)
     }
 
-    fn latest(&self) -> Option<&Branch> {
-        self.branches.iter().rev().max_by_key(|branch| branch.extent.last)
+    pub fn default_branch(&self) -> Option<&Branch> {
+        default_branch(&self.branches)
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        match self.branches.iter().find(|branch| branch.extent.first > branch.extent.last) {
+            Some(branch) => Err(inverted(branch)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -93,13 +108,15 @@ pub struct Slot {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CampaignEvent {
     Open(PathBuf),
     Retry,
     Close,
     ChooseBranch(u64),
+    #[serde(skip)]
     ChooseJoin { segment: String, parent: Option<String> },
+    #[serde(skip)]
     Rejoin(Joins),
     Moved(PathBuf),
     Opened { token: Token, recording: Recording },
@@ -146,6 +163,10 @@ impl Kind for CampaignEffect {
             CampaignEffect::Repoint { .. } => "repoint",
         }
     }
+}
+
+pub fn inverted(branch: &Branch) -> String {
+    format!("This recording can’t be shown: its history {} runs from hour {} to hour {}, which ends before it starts.", branch.id, branch.extent.first, branch.extent.last)
 }
 
 pub const NO_HOURS: &str = "This recording holds no recorded hours yet.";
@@ -254,11 +275,12 @@ impl Machine for Slot {
                 Outcome::none()
             }
             (Campaign::Opening { path, joins, branch: back, .. }, CampaignEvent::Opened { recording, .. }) => {
-                let branch = back.filter(|id| recording.branch(*id).is_some()).or_else(|| recording.latest().map(|branch| branch.id));
+                let branch = back.filter(|id| recording.branch(*id).is_some()).or_else(|| recording.default_branch().map(|branch| branch.id));
                 let joins = joins.clone();
-                self.state = match branch {
-                    Some(branch) => Campaign::Open { recording, branch, joins },
-                    None => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
+                self.state = match (recording.check(), branch) {
+                    (Err(why), _) => Campaign::Failed { path: path.clone(), joins, why },
+                    (Ok(()), Some(branch)) => Campaign::Open { recording, branch, joins },
+                    (Ok(()), None) => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
                 };
                 Outcome::none()
             }
@@ -388,7 +410,7 @@ impl Campaigns {
     }
 
     pub fn step(&mut self, role: Role, event: CampaignEvent) -> Outcome<CampaignEffect> {
-        let Some(slot) = self.slots.get_mut(usize::from(role.0)) else { return Outcome::Ignored(Ignored::NotNow) };
+        let Some(slot) = self.slots.get_mut(usize::from(role.0)) else { return Outcome::Ignored(if event.reply().is_some() { Ignored::Stale } else { Ignored::NotNow }) };
         let outcome = slot.step(event);
         if self.shown == Some(role) && slot.state == Campaign::Empty {
             let next = self.roles().map(|(role, _)| role).next();
@@ -448,7 +470,7 @@ pub struct CampaignNotes {
     pub sets: Vec<ColourSet>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteEdit {
     Rename(RecordingId, String),
     Flag(RecordingId, Option<String>),

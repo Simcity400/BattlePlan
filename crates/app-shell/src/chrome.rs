@@ -4,7 +4,6 @@ use app_state::library::{LibraryEvent, Listing};
 use app_state::pages::PagesEvent;
 use app_state::playback::{PlaybackEvent, Speed, Step};
 use app_state::session::{Campaign, CampaignEvent, Notice, Role};
-use dashboard_engine::Progress;
 use egui::{Align, Layout, RichText};
 use scene_style::{ColourRole, FamilyStyles, Tokens};
 
@@ -24,27 +23,30 @@ pub const PREPARING: &str = "Preparing this campaign’s data in the background"
 pub enum Act {
     App(AppEvent),
     RetryMap,
-    Dismiss(usize),
+    PickFolder(crate::settings_page::Folder),
 }
 
 pub struct Shown<'a> {
     pub app: &'a App,
-    pub notices: &'a [String],
     pub map: Option<&'a app_state::map::MapView>,
-    pub bake: Option<&'a crate::bake::State>,
-    pub progress: Option<Progress>,
     pub map_refused: Option<&'a str>,
+    pub grid_height: f32,
+    pub semantics: &'a [crate::access::Frame],
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct A11y {
+    pub depth: usize,
     pub role: String,
     pub label: Option<String>,
     pub value: Option<String>,
+    pub bounds: Option<egui::Rect>,
 }
 
 pub struct Out {
     pub acts: Vec<Act>,
+    pub scroll: f32,
+    pub repaint: Option<f64>,
     pub central: egui::Rect,
     pub search_focused: bool,
     pub platform: egui::PlatformOutput,
@@ -56,9 +58,12 @@ pub struct Chrome {
     time: f64,
     search: String,
     focus_search: bool,
+    drafts: std::collections::BTreeMap<crate::settings_page::Folder, String>,
+    scroll_by: f32,
     metrics: Metrics,
     tokens: Tokens,
-    tree: std::collections::BTreeMap<egui::accesskit::NodeId, A11y>,
+    tree: std::collections::BTreeMap<egui::accesskit::NodeId, (A11y, Vec<egui::accesskit::NodeId>)>,
+    root: Option<egui::accesskit::NodeId>,
     painting: Option<(Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
     textures: egui::TexturesDelta,
 }
@@ -80,9 +85,12 @@ impl Chrome {
             time: 0.0,
             search: String::new(),
             focus_search: false,
+            drafts: Default::default(),
+            scroll_by: 0.0,
             metrics: Metrics::of(tokens, styles),
             tokens: tokens.clone(),
             tree: Default::default(),
+            root: None,
             painting: None,
             textures: Default::default(),
         };
@@ -104,12 +112,29 @@ impl Chrome {
         &self.ctx
     }
 
+    pub fn scroll_by(&mut self, points: f32) {
+        self.scroll_by += points;
+    }
+
     pub fn focus_search(&mut self) {
         self.focus_search = true;
     }
 
+    pub fn find(&self, label: &str) -> Option<egui::Pos2> {
+        let tree = self.tree();
+        let named = |node: &&A11y| node.label.as_deref() == Some(label) && node.bounds.is_some();
+        tree.iter().filter(named).find(|node| node.role != "Label").or_else(|| tree.iter().find(named)).and_then(|node| node.bounds).map(|bounds| bounds.center())
+    }
+
     pub fn tree(&self) -> Vec<A11y> {
-        self.tree.values().cloned().collect()
+        let mut out = Vec::new();
+        let mut stack: Vec<(egui::accesskit::NodeId, usize)> = self.root.into_iter().map(|root| (root, 0)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            let Some((node, children)) = self.tree.get(&id) else { continue };
+            out.push(A11y { depth, ..node.clone() });
+            stack.extend(children.iter().rev().map(|child| (*child, depth + 1)));
+        }
+        out
     }
 
     pub fn run(&mut self, shown: &Shown<'_>, events: Vec<egui::Event>, size: [u32; 2], pixels_per_point: f32, dt: f64, focused: bool) -> Out {
@@ -135,31 +160,49 @@ impl Chrome {
         }
         let (metrics, tokens) = (self.metrics, self.tokens.clone());
         let search = &mut self.search;
+        let drafts = &mut self.drafts;
+        let scroll_by = std::mem::take(&mut self.scroll_by);
+        let mut scroll = 0.0;
         let output = self.ctx.run_ui(raw, |ui| {
             title(ui, shown, &metrics);
             if shown.app.settings().value().sidebar.shown {
                 let width = f32::from(shown.app.settings().value().sidebar.width);
-                egui::Panel::left("sidebar").exact_size(width).resizable(false).show(ui, |ui| sidebar(ui, shown, search, &mut acts));
+                egui::Panel::left("sidebar").exact_size(width).resizable(false).show(ui, |ui| match shown.app.location() {
+                    Location::Settings(_) => crate::settings_page::nav(ui, shown.app, &mut acts),
+                    Location::Map | Location::Analytics => sidebar(ui, shown, search, &mut acts),
+                });
             }
             egui::Panel::top("transport").exact_size(metrics.bar).show(ui, |ui| transport(ui, shown, &mut acts));
-            let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| page(ui, shown, &mut acts));
+            let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.app.location() {
+                Location::Settings(section) => crate::settings_page::page(ui, shown.app, section, drafts, &mut acts),
+                Location::Analytics if shown.app.campaigns().shown().is_some() => {
+                    scroll = grid(ui, shown.grid_height, scroll_by);
+                    crate::access::join(ui, shown.semantics);
+                }
+                Location::Map | Location::Analytics => page(ui, shown, &mut acts),
+            });
             central = response.response.rect;
             notices(ui.ctx(), central, shown, &tokens, &mut acts);
+            crate::settings_page::prompt(ui.ctx(), shown.app, &mut acts);
         });
         let search_focused = self.ctx.memory(|memory| memory.has_focus(search_id()));
         if let Some(update) = &output.platform_output.accesskit_update {
-            for (id, node) in &update.nodes {
-                self.tree.insert(*id, A11y { role: format!("{:?}", node.role()), label: node.label().map(str::to_owned), value: node.value().map(str::to_owned) });
-            }
-            if update.tree.is_some() {
+            if let Some(tree) = &update.tree {
+                self.root = Some(tree.root);
                 let live: std::collections::BTreeSet<_> = update.nodes.iter().map(|(id, _)| *id).collect();
                 self.tree.retain(|id, _| live.contains(id));
+            }
+            for (id, node) in &update.nodes {
+                let bounds = node.bounds().map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)));
+                let shown = A11y { depth: 0, role: format!("{:?}", node.role()), label: node.label().map(str::to_owned), value: node.value().map(str::to_owned), bounds };
+                self.tree.insert(*id, (shown, node.children().to_vec()));
             }
         }
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         self.textures.append(output.textures_delta);
         self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
-        Out { acts, central, search_focused, platform: output.platform_output }
+        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        Out { acts, scroll, central, search_focused, repaint, platform: output.platform_output }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
@@ -221,6 +264,9 @@ fn sidebar(ui: &mut egui::Ui, shown: &Shown<'_>, search: &mut String, acts: &mut
     if ui.selectable_label(app.location() == Location::Map, "Campaign map").clicked() {
         acts.push(Act::App(AppEvent::Go(Location::Map)));
     }
+    if ui.selectable_label(false, "Settings").clicked() {
+        acts.push(Act::App(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
+    }
     ui.separator();
     ui.label(RichText::new("Analytics").small().weak());
     let document = app.pages().document();
@@ -237,7 +283,9 @@ fn sidebar(ui: &mut egui::Ui, shown: &Shown<'_>, search: &mut String, acts: &mut
     campaigns(ui, app, acts);
     ui.separator();
     ui.label(RichText::new("Library").small().weak());
-    ui.add(egui::TextEdit::singleline(search).id(search_id()).hint_text(SEARCH));
+    let field = ui.add(egui::TextEdit::singleline(search).id(search_id()).hint_text(SEARCH));
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, SEARCH));
+    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     let query = search.trim().to_lowercase();
     let (entries, problem) = match app.library().state() {
         Listing::NoFolder => (&[][..], Some(NO_LIBRARY.to_owned())),
@@ -250,8 +298,12 @@ fn sidebar(ui: &mut egui::Ui, shown: &Shown<'_>, search: &mut String, acts: &mut
             acts.push(Act::App(AppEvent::Library(LibraryEvent::Retry)));
         }
     }
+    let matching: Vec<_> = entries.iter().filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query)).collect();
+    if entered && let [only] = matching.as_slice() {
+        acts.push(Act::App(AppEvent::Load(only.path.clone())));
+    }
     egui::ScrollArea::vertical().id_salt("library").show(ui, |ui| {
-        for entry in entries.iter().filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query)) {
+        for entry in matching {
             let held = app.campaigns().holding(&entry.path).is_some();
             if ui.selectable_label(held, &entry.name).on_hover_text(entry.path.display().to_string()).clicked() {
                 acts.push(Act::App(AppEvent::Load(entry.path.clone())));
@@ -352,7 +404,8 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, tokens: 
         lines.extend(recording.notices.iter().map(|notice| (notice_text(notice), None)));
     }
     for notice in app.notices().shown() {
-        lines.push((notice.text(), Some(Act::App(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.document))))));
+        let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| Act::App(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone()))));
+        lines.push((notice.text.clone(), dismiss));
     }
     for (name, why) in [("settings", failed_write(app.settings().state())), ("pages", failed_write(app.layouts().state()))] {
         if let Some(why) = why {
@@ -361,20 +414,6 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, tokens: 
     }
     if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
         lines.push((format!("Couldn’t save campaign notes: {why}"), None));
-    }
-    if app.location() == Location::Analytics {
-        match (shown.bake, shown.progress) {
-            (Some(crate::bake::State::Refused { why }), _) => lines.push((why.clone(), None)),
-            (Some(crate::bake::State::Running { .. } | crate::bake::State::Starting), Some(progress)) => {
-                lines.push((format!("{PREPARING}: {:.0}% hourly, {:.0}% daily", progress.hourly() * hundred(), progress.daily() * hundred()), None));
-            }
-            (Some(crate::bake::State::Running { .. } | crate::bake::State::Starting), None) => lines.push((PREPARING.to_owned(), None)),
-            (Some(crate::bake::State::Ended { code: Some(code), .. }), _) if *code != 0 => lines.push((format!("The background bake stopped with status {code}; the widgets show what was prepared."), None)),
-            _ => {}
-        }
-    }
-    for (at, notice) in shown.notices.iter().enumerate() {
-        lines.push((notice.clone(), Some(Act::Dismiss(at))));
     }
     if lines.is_empty() {
         return;
@@ -395,15 +434,22 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, tokens: 
     });
 }
 
-fn hundred() -> f64 {
-    100.0
-}
-
 fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
     match state {
         app_state::document::Save::Failed { why, .. } => Some(why),
         _ => None,
     }
+}
+
+fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32) -> f32 {
+    let output = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]).show(ui, |ui| {
+        if scroll_by != 0.0 {
+            ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));
+        }
+        ui.set_min_height(height);
+        ui.allocate_space(egui::vec2(ui.available_width(), height));
+    });
+    output.state.offset.y
 }
 
 fn page(ui: &mut egui::Ui, shown: &Shown<'_>, acts: &mut Vec<Act>) {
@@ -439,7 +485,7 @@ fn page(ui: &mut egui::Ui, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         Location::Analytics if opening => message(ui, OPENING, ""),
         Location::Analytics if !open => message(ui, NO_CAMPAIGN, NO_CAMPAIGN_DETAIL),
         Location::Analytics => {}
-        Location::Settings(_) => message(ui, "Settings", "The settings pages aren’t built yet."),
+        Location::Settings(_) => {}
     }
 }
 

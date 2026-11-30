@@ -86,8 +86,8 @@ pub enum WriteStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Save<T> {
     Saved { value: T },
-    Saving { writing: T, newest: T, token: Token },
-    Failed { value: T, why: String },
+    Saving { writing: T, newest: T, token: Token, disk: T },
+    Failed { value: T, disk: T, why: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,8 +96,9 @@ pub struct Persisted<T> {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SaveEvent<T> {
+    #[serde(skip)]
     Change(T),
     Retry,
     Written(Token),
@@ -159,21 +160,34 @@ impl<T: Document> Persisted<T> {
         }
     }
 
-    fn write(&mut self, value: T) -> Outcome<SaveEffect<T>> {
+    pub fn disk(&self) -> &T {
+        match &self.state {
+            Save::Saved { value } => value,
+            Save::Saving { disk, .. } | Save::Failed { disk, .. } => disk,
+        }
+    }
+
+    fn write(&mut self, value: T, disk: T) -> Outcome<SaveEffect<T>> {
         let token = self.mint.next();
         let document = Stored(value.clone());
-        self.state = Save::Saving { writing: value.clone(), newest: value, token };
+        self.state = Save::Saving { writing: value.clone(), newest: value, token, disk };
         Outcome::one(SaveEffect::Write { token, document })
     }
 
-    fn settle(&mut self, newest: T, failed: Option<String>) -> Outcome<SaveEffect<T>> {
-        let Save::Saving { writing, .. } = &self.state else { unreachable!("settle runs only while saving") };
-        if *writing != newest {
-            return self.write(newest);
+    fn settle(&mut self, failed: Option<String>) -> Outcome<SaveEffect<T>> {
+        let Save::Saving { writing, newest, disk, .. } = &self.state else { unreachable!("settle runs only while saving") };
+        let (writing, newest) = (writing.clone(), newest.clone());
+        let disk = if failed.is_none() { writing.clone() } else { disk.clone() };
+        if newest == disk {
+            self.state = Save::Saved { value: disk };
+            return Outcome::none();
+        }
+        if writing != newest {
+            return self.write(newest, disk);
         }
         self.state = match failed {
             None => Save::Saved { value: newest },
-            Some(why) => Save::Failed { value: newest, why },
+            Some(why) => Save::Failed { value: newest, disk, why },
         };
         Outcome::none()
     }
@@ -187,10 +201,12 @@ impl<T: Document> Machine for Persisted<T> {
         "saved", "change" => "saving" ["write"];
         "saving", "change" => "saving";
         "failed", "change" => "saving" ["write"];
+        "failed", "change" => "saved";
         "failed", "retry" => "saving" ["write"];
         "saving", "written" => "saved";
         "saving", "written" => "saving" ["write"];
         "saving", "not-written" => "failed";
+        "saving", "not-written" => "saved";
         "saving", "not-written" => "saving" ["write"];
     };
     const RESTING: &'static [&'static str] = &["saved", "saving", "failed"];
@@ -207,29 +223,31 @@ impl<T: Document> Machine for Persisted<T> {
                 if let Err(refusal) = value.check() {
                     return Outcome::Refused(refusal);
                 }
-                if value == *self.value() {
-                    return Outcome::Ignored(Ignored::Unchanged);
-                }
                 match &mut self.state {
+                    Save::Saved { value: held } | Save::Saving { newest: held, .. } if *held == value => Outcome::Ignored(Ignored::Unchanged),
                     Save::Saving { newest, .. } => {
                         *newest = value;
                         Outcome::none()
                     }
-                    _ => self.write(value),
+                    Save::Failed { disk, .. } if *disk == value => {
+                        self.state = Save::Saved { value };
+                        Outcome::none()
+                    }
+                    Save::Saved { value: disk } | Save::Failed { disk, .. } => {
+                        let disk = disk.clone();
+                        self.write(value, disk)
+                    }
                 }
             }
             SaveEvent::Retry => match &self.state {
-                Save::Failed { value, .. } => self.write(value.clone()),
+                Save::Failed { value, disk, .. } => {
+                    let (value, disk) = (value.clone(), disk.clone());
+                    self.write(value, disk)
+                }
                 _ => Outcome::Ignored(Ignored::NotNow),
             },
-            SaveEvent::Written(_) => {
-                let newest = self.value().clone();
-                self.settle(newest, None)
-            }
-            SaveEvent::NotWritten(_, why) => {
-                let newest = self.value().clone();
-                self.settle(newest, Some(why))
-            }
+            SaveEvent::Written(_) => self.settle(None),
+            SaveEvent::NotWritten(_, why) => self.settle(Some(why)),
         }
     }
 

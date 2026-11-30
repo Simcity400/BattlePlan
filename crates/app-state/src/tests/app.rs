@@ -16,16 +16,18 @@ use crate::machine::{Ignored, Machine, Outcome, Token};
 use crate::pages::{PagesEvent, SaveAs};
 use crate::playback::PlaybackEvent;
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, Role, STILL_OPENING};
-use crate::settings::Settings;
+use crate::settings::{PathSyntax, Settings};
 use crate::update::{Found, Offer, UpdateEffect, UpdateEvent};
 
 use super::pages::{catalogue, view};
 use super::session::recording;
 
-fn start() -> App {
+pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 26.0, gap: 6.0 };
+
+pub fn start() -> App {
     let mut settings = Settings::default();
-    settings.folders.recordings = Some(PathBuf::from("recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()] });
+    settings.folders.recordings = Some(PathBuf::from("/recordings"));
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -135,7 +137,7 @@ fn a_restart_goes_through_the_close_guard_and_a_failed_install_leaves_the_app_us
 }
 
 #[test]
-fn save_first_opens_the_save_choice_on_the_unsaved_page_and_closes_once_written() {
+fn save_in_the_leave_prompt_saves_the_draft_into_its_layout_and_closes_once_written() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Picker));
@@ -145,23 +147,23 @@ fn save_first_opens_the_save_choice_on_the_unsaved_page_and_closes_once_written(
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Leave(Leave::Close));
     assert_eq!(app.prompt().unwrap().detail, "Layout changes on Overview aren’t saved.");
-    let shown = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
-    assert_eq!((app.location(), app.pages().kind(), app.pages().shown().0.as_str()), (Location::Analytics, "naming", "overview"));
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))), Outcome::none(), "the saved layout waits behind the write already running");
-    assert_eq!(app.prompt().unwrap().detail, "Layout changes on Overview aren’t saved. A settings change is still being saved.", "until its write lands the layout is not saved");
-    let saved = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Written(shown))).effects());
+    let saved = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
+    assert!(app.pages().unsaved().is_empty(), "the draft is saved into its current layout, with no naming panel to answer");
+    assert_eq!((app.leaving().kind(), app.prompt().unwrap().title), ("finishing", "Finishing before BattlePlan closes…"));
     assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Written(saved))).effects(), [AppEffect::Exit]);
 }
 
 #[test]
-fn leaving_the_save_choice_unsaved_cancels_the_close() {
+fn a_save_that_fails_while_leaving_is_asked_about_again_and_stay_keeps_the_app_open() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
     app.step(AppEvent::Leave(Leave::Close));
-    app.step(AppEvent::Leaving(LeavingEvent::Save));
-    app.step(AppEvent::Pages(PagesEvent::Back));
-    assert_eq!(*app.leaving(), Leaving::Staying, "a close never lurks behind an abandoned save");
+    let token = layout_write(&app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
+    assert_eq!((app.leaving().kind(), app.prompt().unwrap().detail.as_str()), ("asking", "A settings change isn’t saved."), "the failed write is asked about again");
+    app.step(AppEvent::Leaving(LeavingEvent::Stay));
+    assert_eq!(*app.leaving(), Leaving::Staying, "a close never lurks behind a failed save");
 }
 
 #[test]
@@ -187,7 +189,7 @@ fn a_single_country_widget_closes_its_countries_popover_on_choose() {
     app.step(AppEvent::Frames(FramesEvent::Open(id, crate::frame::Popover::Countries)));
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Chosen(id, germany.clone()))), Outcome::Ignored(Ignored::NotNow), "only the app decides a choice is final");
     app.step(AppEvent::Frames(FramesEvent::Set(id, germany)));
-    assert_eq!(*app.frames(), crate::frame::Frames::Resting);
+    assert_eq!(app.frames().kind(), "resting");
     let overview = crate::layout::PageId("overview".into());
     app.step(AppEvent::Pages(PagesEvent::Show(overview)));
     let many = app.pages().placements()[0].id;
@@ -230,6 +232,39 @@ fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recor
 }
 
 #[test]
+fn a_map_surface_belongs_to_the_shown_recording_and_is_made_again_through_the_machine_when_it_changes() {
+    use crate::map::{MapEffect, MapEvent, MapSurface, MapView};
+    let mut app = start();
+    let creates = |effects: &[AppEffect], want: MapSurface| effects.iter().filter_map(|e| match e {
+        AppEffect::Map(surface, MapEffect::Create { token, showing, .. }) if *surface == want => Some((*token, showing.recording.clone(), showing.branch)),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let [(first, ref shown, 1)] = creates(&opened, MapSurface::Page)[..] else { panic!("{opened:?}") };
+    assert_eq!(app.map(MapSurface::Page).and_then(|map| map.showing()).map(|s| &s.recording), Some(shown));
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: first }));
+    assert!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)).applied());
+    let branch = app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0))).effects();
+    assert!(!branch.iter().any(|e| matches!(e, AppEffect::Map(..))), "another branch of the same recording is followed by the sample, with no new map: {branch:?}");
+    assert!(matches!(app.map(MapSurface::Page).map(|map| map.state()), Some(MapView::Ready { showing, .. }) if showing.branch == 0));
+    let second = open(&mut app, 1);
+    let shown = app.step(AppEvent::Show(second)).effects();
+    let destroyed: Vec<_> = shown.iter().filter_map(|e| match e { AppEffect::Map(surface, MapEffect::Destroy { token }) => Some((*surface, *token)), _ => None }).collect();
+    assert!(destroyed.contains(&(MapSurface::Page, first)), "the old recording's surface is destroyed: {shown:?}");
+    let [(_, ref recording_now, _)] = creates(&shown, MapSurface::Page)[..] else { panic!("{shown:?}") };
+    assert_eq!(Some(recording_now), app.campaigns().shown().map(|(recording, _)| &recording.id));
+    assert_eq!(creates(&shown, MapSurface::PopOut).len(), 1, "the pop-out follows the shown recording too");
+    assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token: first, why: "late".into() })), Outcome::Ignored(Ignored::Stale), "the old surface's late reply is stale by its token");
+    assert_eq!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Shows(None))), Outcome::Ignored(Ignored::NotNow), "only the app says what a surface shows");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    app.step(AppEvent::Campaign(second, CampaignEvent::Close));
+    assert_eq!(app.map(MapSurface::PopOut).map(Machine::kind), Some("creating"), "the pop-out is the user's and keeps the last recording it showed");
+    app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Close));
+    assert_eq!(app.step(AppEvent::Map(MapSurface::PopOut, MapEvent::Open)), Outcome::refuse(crate::app::NOTHING_TO_POP_OUT));
+}
+
+#[test]
 fn map_surfaces_follow_what_is_shown_and_one_that_fails_leaves_the_rest_running() {
     use crate::map::{MapEffect, MapEvent, MapSurface};
     let mut app = start();
@@ -267,20 +302,43 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
-    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new() });
-    let named: Vec<_> = app.notices().shown().iter().map(|n| n.document).collect();
-    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"]);
-    assert_eq!(app.notices().shown()[0].text(), "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
+    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
+    assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
     let mut writes = Vec::new();
     for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
         writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
     }
     assert!(writes.is_empty(), "nothing is written before the user changes something: {writes:?}");
-    app.step(AppEvent::Notice(NoticeEvent::Dismiss("settings")));
+    app.step(AppEvent::Notice(NoticeEvent::Dismiss(crate::notice::About::Document("settings".into()))));
     assert_eq!(app.notices().shown().len(), 2);
     let mut next = app.settings().value().clone();
     next.sidebar.shown = false;
     assert!(matches!(app.step(AppEvent::Settings(next)).effects()[..], [AppEffect::Settings(SaveEffect::Write { .. })]));
+}
+
+#[test]
+fn a_refusal_is_shown_by_the_app_until_dismissed_or_the_next_step_in_its_area_and_a_newer_one_replaces_it() {
+    use crate::notice::{About, Dismissal, NoticeEvent};
+    let mut app = start();
+    open(&mut app, 0);
+    let playback = About::Refusal("playback".into());
+    assert_eq!(app.step(AppEvent::Playback(PlaybackEvent::Seek(9000))), Outcome::refuse(crate::playback::OUTSIDE_BRANCH));
+    assert!(app.step(AppEvent::ExportOf(Target::Map)).applied());
+    let shown = app.notices().about(&playback).expect("the refusal waits in the notices");
+    assert_eq!((shown.text.as_str(), shown.dismissal), (crate::playback::OUTSIDE_BRANCH, Dismissal::ByUserOrNext));
+    app.step(AppEvent::Width(700));
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(-5)));
+    let areas: Vec<_> = app.notices().shown().iter().map(|notice| notice.about.clone()).collect();
+    assert_eq!(areas, [About::Refusal("pages".into()), playback.clone()], "one notice per area, the newest last");
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(120)));
+    assert!(app.notices().about(&playback).is_none(), "the next playback step carried out ends the playback refusal");
+    assert!(app.step(AppEvent::Notice(NoticeEvent::Dismiss(About::Refusal("pages".into())))).applied());
+    assert_eq!(app.notices().kind(), "clear");
+    let raised = crate::notice::Notice::refusal("pages", "x");
+    assert_eq!(app.step(AppEvent::Notice(NoticeEvent::Raise(raised))), Outcome::Ignored(Ignored::NotNow), "only the app raises a refusal");
 }
 
 #[test]
@@ -327,10 +385,10 @@ fn shortcuts_change_settings_and_never_fire_while_typing() {
 fn choosing_a_recordings_folder_reads_it_and_a_channel_change_checks_again() {
     let mut app = start();
     let mut next = app.settings().value().clone();
-    next.folders.recordings = Some(PathBuf::from("elsewhere"));
+    next.folders.recordings = Some(PathBuf::from("/elsewhere"));
     next.channel = crate::settings::Channel::Nightly;
     let effects = app.step(AppEvent::Settings(next)).effects();
-    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("elsewhere"))), "{effects:?}");
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("/elsewhere"))), "{effects:?}");
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Check { .. }))), "{effects:?}");
 }
 
@@ -356,7 +414,7 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     assert!(matches!(app.export().state(), Exporting::Cancelled { .. }));
 }
 
-fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
+pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let role = Role((pick % 3) as u16);
     let awaited = |tokens: Vec<Token>| crate::check::token(&tokens, pick);
     let slot_token = app.campaigns().slot(role).map_or(Vec::new(), Machine::awaiting);
@@ -391,8 +449,14 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                 let next = event(&app, choice, pick);
                 let before = app.clone();
                 let outcome = app.step(next.clone());
-                if !outcome.applied() {
-                    assert_eq!(app, before, "the refused or ignored {next:?} changed the app");
+                match &outcome {
+                    Outcome::Applied(_) => {}
+                    Outcome::Refused(refusal) => {
+                        let about = crate::notice::About::Refusal(next.area().into());
+                        assert_eq!(app.notices().shown().last().map(|notice| (&notice.about, &notice.text)), Some((&about, &refusal.0)), "the refused {next:?} is not the newest notice");
+                        assert_eq!(app.without_notices(), before.without_notices(), "the refused {next:?} changed more than the notices");
+                    }
+                    Outcome::Ignored(_) => assert_eq!(app, before, "the ignored {next:?} changed the app"),
                 }
                 if app.leaving().kind() == "going" {
                     break;
@@ -406,10 +470,445 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                     assert!(!open || (app.location() == Location::Analytics && app.pages().placement(id).is_some()), "a map widget view outlived its widget after {next:?}");
                 }
                 assert_eq!(app.map(crate::map::MapSurface::Page).is_some_and(|map| !map.closed()), app.campaigns().shown().is_some(), "after {next:?}");
+                if let Some((recording, branch)) = app.campaigns().shown() {
+                    for id in app.pages().placements().iter().map(|p| crate::map::MapSurface::Widget(p.id)).chain([crate::map::MapSurface::Page, crate::map::MapSurface::PopOut]) {
+                        let shows = app.map(id).filter(|map| !map.closed()).and_then(|map| map.showing()).map(|showing| (&showing.recording, showing.branch));
+                        assert!(shows.is_none_or(|shows| shows == (&recording.id, branch.id)), "{id:?} shows {shows:?}, not the shown campaign, after {next:?}");
+                    }
+                }
                 if let Some(id) = app.frames().about() {
                     assert!(app.pages().placement(id).is_some(), "a frame state names a placement that is gone after {next:?}");
                 }
             }
             Ok(())
         });
+}
+
+const FOLDERS: [&str; 10] = [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "/home/player/games", "games", r"C:games", r"\Games", r"\\server", "", "//server/share"];
+
+pub fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
+    let mut settings = Settings::default();
+    settings.folders = folders;
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths, grid: GRID })
+}
+
+#[test]
+fn a_full_path_is_judged_by_the_hosts_own_syntax() {
+    let full = |syntax: PathSyntax| FOLDERS.iter().filter(|text| syntax.full(std::path::Path::new(text))).copied().collect::<Vec<_>>();
+    assert_eq!(full(PathSyntax::Windows), [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "//server/share"]);
+    assert_eq!(full(PathSyntax::Unix), ["/home/player/games", "//server/share"]);
+}
+
+#[test]
+fn a_folder_that_is_not_a_full_path_here_is_refused_by_name_before_it_is_stored_or_read() {
+    use crate::settings::{not_full, Folders};
+    let windows = PathBuf::from(r"C:\Recordings");
+    let (mut app, effects) = started(PathSyntax::Unix, Folders { game: Some(PathBuf::from(r"D:\Steam\Hearts")), user: Some(PathBuf::from("/home/player/paradox")), recordings: Some(windows.clone()) });
+    assert!(effects.is_empty(), "a folder that is not a full path here is never handed to an effect: {effects:?}");
+    assert_eq!(app.settings().value().folders, Folders { game: None, user: Some(PathBuf::from("/home/player/paradox")), recordings: None });
+    let named = app.notices().about(&crate::notice::About::Refusal("settings".into())).map(|notice| notice.text.clone());
+    assert_eq!(named, Some(format!("{} {}", not_full("game folder", std::path::Path::new(r"D:\Steam\Hearts")), not_full("recordings folder", &windows))));
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(windows.clone());
+    let before = app.settings().clone();
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(not_full("recordings folder", &windows)));
+    assert_eq!(*app.settings(), before);
+    let (mut app, _) = started(PathSyntax::Windows, Folders::default());
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(windows.clone());
+    let effects = app.step(AppEvent::Settings(next)).effects();
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == windows)), "{effects:?}");
+}
+
+#[test]
+fn no_folder_that_is_not_a_full_path_here_is_ever_stored_or_listed_under_either_syntax() {
+    use crate::settings::Folders;
+    let folder = |pick: u32| Some(PathBuf::from(FOLDERS[pick as usize % FOLDERS.len()])).filter(|_| pick % 11 != 0);
+    for (paths, seed) in [(PathSyntax::Windows, 0xf01d_0001), (PathSyntax::Unix, 0xf01d_0002)] {
+        crate::check::run(256, seed, vec(any::<u32>(), 1..24), |picks| {
+            let (mut app, mut effects) = started(paths, Folders { game: folder(picks[0]), user: folder(picks[0] / 7), recordings: folder(picks[0] / 49) });
+            for pick in &picks[1..] {
+                let mut next = app.settings().value().clone();
+                match pick % 3 {
+                    0 => next.folders.game = folder(pick / 3),
+                    1 => next.folders.user = folder(pick / 3),
+                    _ => next.folders.recordings = folder(pick / 3),
+                }
+                effects.extend(app.step(AppEvent::Settings(next)).effects());
+                if let Some(token) = app.settings().awaiting().first() {
+                    app.step(AppEvent::SettingsWrite(SaveEvent::Written(*token)));
+                }
+            }
+            for (what, path) in app.settings().value().folders.named() {
+                assert!(path.is_none_or(|path| paths.full(path)), "the {what} {path:?} was stored under {paths:?}");
+            }
+            for effect in &effects {
+                if let AppEffect::Library(LibraryEffect::List { folder, .. }) = effect {
+                    assert!(paths.full(folder), "{folder:?} was listed under {paths:?}");
+                }
+                if let AppEffect::Settings(SaveEffect::Write { document, .. }) = effect {
+                    assert!(document.0.folders.check(paths).is_ok(), "{:?} was written under {paths:?}", document.0.folders);
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+fn writes(effects: &[AppEffect]) -> Vec<Token> {
+    effects.iter().filter_map(|e| match e {
+        AppEffect::Layouts(SaveEffect::Write { token, .. }) => Some(*token),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn failed_layout_retry_writes_the_current_draft() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
+    assert_eq!(app.snapshot().page.state, "not-saved");
+    let again = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects();
+    assert_eq!(writes(&again).len(), 1, "saving again after a failure writes again: {again:?}");
+    assert_eq!(app.pages().kind(), "saving");
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(writes(&again)[0], "The disk is full.".into())));
+    app.step(AppEvent::Pages(PagesEvent::Discard));
+    app.step(AppEvent::Pages(PagesEvent::Confirm));
+    assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"), "the discarded draft is no longer what a retry would write");
+    assert_eq!(app.layouts().value(), app.pages().document());
+    assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)), Outcome::Ignored(Ignored::NotNow), "nothing failed is left to retry");
+}
+
+#[test]
+fn undo_cannot_overwrite_another_page() {
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(150)))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    let token = layout_write(&app.step(AppEvent::ResetWidget(id)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    assert_eq!(app.frames().kind(), "undoable");
+    let land = crate::layout::PageId("land".into());
+    if let Some(token) = writes(&app.step(AppEvent::Pages(PagesEvent::Show(land.clone()))).effects()).first() {
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(*token)));
+    }
+    assert_eq!(app.pages().placements()[0].id, id, "Land has a widget with the same id");
+    let before = app.pages().placements()[0].clone();
+    assert_eq!(app.frames().kind(), "resting", "leaving the page ends its undo");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements()[0], before, "Land's widget keeps its own settings");
+    assert_eq!(app.layouts().kind(), "saved", "and nothing is queued for disk");
+}
+
+#[test]
+fn closing_a_campaign_invalidates_its_header_request() {
+    use crate::country::{Followed, HeaderEffect, HeaderEvent};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
+    let moved = app.step(AppEvent::Playback(PlaybackEvent::Seek(120))).effects();
+    let Some(token) = moved.iter().find_map(|e| match e {
+        AppEffect::Header(_, HeaderEffect::Resolve { token, .. }) => Some(*token),
+        _ => None,
+    }) else { panic!("{moved:?}") };
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None })), Outcome::Ignored(Ignored::Stale), "the closed recording's answer is stale");
+    assert_eq!(app.followed(role), Followed::Player);
+    let again = open(&mut app, 1);
+    assert_eq!(again, role, "the role is reused for the next recording");
+    assert_eq!(app.followed(role), Followed::Player, "and starts from its player's country");
+}
+
+#[test]
+fn restart_cannot_discard_edits_made_after_confirmation() {
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let [AppEffect::Update(UpdateEffect::Check { token })] = app.step(AppEvent::Update(UpdateEvent::Check)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
+    let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
+    assert!(matches!(app.step(AppEvent::Leave(Leave::Restart)).effects()[..], [AppEffect::Update(UpdateEffect::Install { .. })]));
+    let draft = Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() };
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })), Outcome::refuse(crate::leaving::LEAVING_NOW), "new work while the restart is pending is refused by name, not lost");
+    assert_eq!(app.theme().kind(), "closed");
+    let mut next = app.settings().value().clone();
+    next.sidebar.shown = false;
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::leaving::LEAVING_NOW));
+    assert_eq!(app.step(AppEvent::Leave(Leave::Close)), Outcome::Ignored(Ignored::Unchanged), "the restart asked for is final until its install fails");
+    assert_eq!(app.leaving().kind(), "going");
+}
+
+#[test]
+fn clearing_the_folder_invalidates_its_listing() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let token = app.library().awaiting()[0];
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = None;
+    app.step(AppEvent::Settings(next));
+    assert_eq!(app.library().kind(), "no-folder");
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("/moved/campaign-0.battleplan"), name: recording.name }];
+    assert_eq!(app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })), Outcome::Ignored(Ignored::Stale), "the cleared folder's listing is stale");
+    assert!(app.library().entries().is_empty());
+}
+
+#[test]
+fn an_export_identifies_its_branch() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
+    assert_eq!((job.branch, job.extent.first, job.extent.last), (1, 100, 150));
+    app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
+    assert_eq!(app.export().kind(), "configuring");
+    assert_eq!(app.step(AppEvent::Export(crate::export::ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale), "the other branch's preview is stale");
+    let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
+}
+
+#[test]
+fn a_refused_clock_open_cannot_split_the_shown_branch() {
+    let mut app = start();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let mut held = recording(&path(0), 2);
+    held.branches[1].extent = playback_clock::Extent { first: 30, last: 9 };
+    held.branches[1].main = false;
+    held.branches[0].main = true;
+    let broken = held.branches[1].clone();
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: held })).applied());
+    assert!(matches!(app.campaigns().slot(role).map(crate::session::Slot::state), Some(Campaign::Failed { why, .. }) if *why == crate::session::inverted(&broken)), "a branch that ends before it starts is refused by name where the recording enters");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(1))), Outcome::Ignored(Ignored::NotNow), "no machine holds it, so there is nothing to choose");
+    assert_eq!((app.playback().kind(), app.campaigns().shown().is_none()), ("closed", true));
+    assert!(app.map(crate::map::MapSurface::Page).is_none_or(|map| map.closed()));
+}
+
+#[test]
+fn scripted_edits_obey_the_same_checks() {
+    use crate::session::{NoteEdit, NO_JOIN};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
+    let notes = app.notes().clone();
+    assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p9".into())))), Outcome::refuse(NO_JOIN), "a play the recording does not list is refused by name");
+    assert_eq!(*app.notes(), notes);
+    let chosen = app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p1".into())))).effects();
+    assert!(chosen.iter().any(|e| matches!(e, AppEffect::Campaign(_, CampaignEffect::Open { joins, .. }) if joins.get("s1").map(String::as_str) == Some("p1"))), "the live campaign takes the play it was given: {chosen:?}");
+    assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(crate::session::RecordingId("elsewhere".into()), "s1".into(), None))), Outcome::refuse(crate::app::OPEN_TO_CHOOSE_A_PLAY));
+    let id = app.pages().placements()[0].id;
+    let mut reading = app.pages().placements()[0].clone();
+    reading.reads = Reads::Role(Role(9));
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(reading)))), Outcome::refuse(crate::session::NO_CAMPAIGN), "a whole placement is checked like the one field it changes");
+    let mut next = app.settings().value().clone();
+    next.themes.push(crate::settings::Theme { id: "x".into(), name: "battleplan".into(), dark: Default::default(), light: Default::default() });
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::settings::built_in("battleplan")), "a settings document is checked like the theme editor's save");
+}
+
+#[test]
+fn an_import_cannot_succeed_without_delivering_its_theme() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
+    assert_eq!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })), Outcome::refuse(crate::app::WAIT_FOR_IMPORT), "the editor waits for the import it would hide");
+    assert!(app.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
+    assert!(matches!(app.theme(), crate::settings::ThemeEditor::Editing { draft, .. } if draft.id == "b"), "the imported theme is delivered: {:?}", app.theme());
+}
+
+#[test]
+fn a_retried_layout_write_that_lands_closes_the_save_panel_and_a_new_name_writes_nothing_old() {
+    let mut app = start();
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
+    assert_eq!(app.snapshot().page.state, "not-saved");
+    let second = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(second)));
+    assert_eq!((app.snapshot().page.state, app.layouts().kind()), ("viewing", "saved"), "X is on disk, so the panel is closed");
+    assert_eq!(app.pages().document().shown().layout().name, "X");
+    assert_eq!(app.layouts().value(), app.pages().document());
+    assert!(writes(&app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))).effects()).is_empty(), "no old document is written over X");
+}
+
+#[test]
+fn a_whole_placement_is_checked_like_each_of_its_fields() {
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let refused = app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(0))));
+    assert!(matches!(refused, Outcome::Refused(_)), "{refused:?}");
+    let whole = crate::layout::Placement { zoom: 0, ..app.pages().placements()[0].clone() };
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Settings(whole)))), refused, "the same zoom through the whole placement is refused the same way");
+    assert_ne!(app.pages().placements()[0].zoom, 0);
+    let mut document = app.pages().document().clone();
+    document.pages[0].layouts[0].placements[0].zoom = 0;
+    assert!(crate::document::Document::check(&document).is_err(), "a document holding it is refused where it is read");
+}
+
+fn downloaded(app: &mut App) {
+    let [AppEffect::Update(UpdateEffect::Check { token })] = app.step(AppEvent::Update(UpdateEvent::Check)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token, found: Found::Available { version: "2.0.0".into(), offer: Offer::Update } }));
+    let [AppEffect::Update(UpdateEffect::Download { token })] = app.step(AppEvent::Update(UpdateEvent::Download)).effects()[..] else { panic!() };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token, blocked: None }));
+}
+
+fn installs(effects: &[AppEffect]) -> bool {
+    effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Install { .. })))
+}
+
+#[test]
+fn an_edit_to_a_dirty_draft_after_discarding_for_a_restart_is_refused() {
+    let mut app = start();
+    downloaded(&mut app);
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Leave(Leave::Restart));
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()));
+    let id = app.pages().placements()[0].id;
+    let draft = app.pages().placements().to_vec();
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Remove(id))), Outcome::refuse(crate::leaving::LEAVING_NOW), "the app is closing");
+    assert_eq!(app.pages().placements(), draft);
+}
+
+#[test]
+fn stay_cannot_undo_a_restart_whose_install_is_running() {
+    let mut app = start();
+    downloaded(&mut app);
+    assert!(installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()));
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Stay));
+    assert_eq!(app.leaving().kind(), "going", "once the install is asked for, only its own failure returns the app to rest");
+}
+
+#[test]
+fn a_reply_that_writes_while_a_restart_waits_is_kept_and_the_install_waits_for_it() {
+    use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
+    let mut app = start();
+    downloaded(&mut app);
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "a file job is in flight, so the install waits");
+    let stored = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
+    let effects = stored.clone().effects();
+    let Some(write) = effects.iter().find_map(|e| match e { AppEffect::Settings(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("the stored image is written: {stored:?}") };
+    assert_eq!(app.files().kind(), "idle");
+    assert!(!installs(&effects), "the settings write is in flight, so the install still waits");
+    assert!(installs(&app.step(AppEvent::SettingsWrite(SaveEvent::Written(write))).effects()), "with everything settled the install is asked for");
+}
+
+#[test]
+fn a_channel_change_during_the_restart_prompt_is_refused_and_discarding_installs() {
+    let mut app = start();
+    downloaded(&mut app);
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Leave(Leave::Restart));
+    let mut next = app.settings().value().clone();
+    next.channel = crate::settings::Channel::Nightly;
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(crate::leaving::LEAVING_NOW));
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()), "nothing swallowed the install");
+}
+
+#[test]
+fn stay_cannot_undo_a_discarded_restart_whose_install_is_running() {
+    let mut app = start();
+    downloaded(&mut app);
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
+    app.step(AppEvent::Leave(Leave::Restart));
+    assert!(installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()));
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Stay));
+    assert_eq!(app.leaving().kind(), "going", "once the install is asked for, only its own failure returns the app to rest");
+}
+
+#[test]
+fn an_undo_made_on_one_layout_cannot_write_into_the_layout_saved_from_it() {
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(150)))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    app.step(AppEvent::Pages(PagesEvent::Edit));
+    app.step(AppEvent::ResetWidget(id));
+    app.step(AppEvent::Pages(PagesEvent::Done));
+    app.step(AppEvent::Pages(PagesEvent::Name("Copy".into())));
+    let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    assert_eq!(app.pages().document().shown().layout().name, "Copy");
+    assert_eq!(app.frames().kind(), "resting", "the undo belonged to the first layout");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements()[0].zoom, 100, "the new layout keeps its own settings");
+}
+
+#[test]
+fn a_retried_import_cannot_deliver_its_theme_into_nowhere() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Unreadable.".into() }));
+    assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })).applied());
+    assert_eq!(app.step(AppEvent::Files(FilesEvent::Retry)), Outcome::refuse(crate::app::FINISH_THEME), "a retried import meets the same start check");
+}
+
+#[test]
+fn a_theme_delivered_while_another_is_edited_is_named_in_a_notice() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Unreadable.".into() }));
+    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") }));
+    let mut sneaked = app.clone();
+    sneaked.editing(crate::settings::ThemeEditor::Closed);
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = sneaked.step(AppEvent::Files(FilesEvent::Retry)).effects()[..] else { panic!() };
+    sneaked.editing(app.theme().clone());
+    assert!(sneaked.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
+    assert!(sneaked.notices().shown().iter().any(|notice| notice.text.contains("“B”")), "the delivered theme is named where the user sees it: {:?}", sneaked.notices());
+}
+
+#[test]
+fn an_export_ends_only_when_its_recording_is_open_in_no_role() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let other = open(&mut app, 1);
+    let reopened = app.step(AppEvent::Campaign(other, CampaignEvent::Open(path(0)))).effects();
+    let (_, token) = opening(&reopened);
+    app.step(AppEvent::Campaign(other, CampaignEvent::Opened { token, recording: recording(&path(0), 2) }));
+    app.step(AppEvent::Campaign(other, CampaignEvent::Close));
+    assert_eq!(app.export().kind(), "configuring", "role {role:?} still shows the same recording");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    assert_eq!(app.export().kind(), "idle", "with the recording open in no role the configuration ends");
+}
+
+#[test]
+fn showing_a_role_that_is_still_opening_keeps_the_export_until_its_recording_is_known() {
+    let mut app = start();
+    open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let (second, token) = opening(&app.step(AppEvent::Load(path(1))).effects());
+    app.step(AppEvent::Show(second));
+    assert_eq!(app.export().kind(), "configuring", "the first recording is still open");
+    app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: recording(&path(1), 2) }));
+    let Exporting::Configuring { job, .. } = app.export().state() else { panic!("{:?}", app.export().state()) };
+    assert_eq!(Some(&job.recording), app.campaigns().shown().map(|(recording, _)| &recording.id), "the export is re-aimed once the shown recording is known");
+}
+
+#[test]
+fn closing_the_recording_a_running_export_reads_cancels_it() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::ExportOf(Target::Map));
+    let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
+    let closed = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
+    assert!(closed.contains(&AppEffect::Export(ExportEffect::Cancel { token })), "{closed:?}");
+    assert_eq!(app.export().kind(), "cancelled");
 }

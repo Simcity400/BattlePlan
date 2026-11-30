@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -135,6 +135,51 @@ pub struct Folders {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub recordings: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PathSyntax {
+    Windows,
+    Unix,
+}
+
+impl PathSyntax {
+    pub fn full(self, path: &Path) -> bool {
+        let text = path.to_string_lossy();
+        match self {
+            PathSyntax::Unix => text.starts_with('/'),
+            PathSyntax::Windows => {
+                let bytes = text.as_bytes();
+                let separator = |byte: u8| byte == b'\\' || byte == b'/';
+                let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && separator(bytes[2]);
+                let shared = bytes.len() > 2 && separator(bytes[0]) && separator(bytes[1]) && text[2..].split(['\\', '/']).filter(|part| !part.is_empty()).count() >= 2;
+                drive || shared
+            }
+        }
+    }
+}
+
+pub fn not_full(what: &str, path: &Path) -> String {
+    format!("The {what} must be a full path on this computer, and “{}” isn’t one. Choose the folder again.", path.display())
+}
+
+impl Folders {
+    pub fn named(&self) -> [(&'static str, Option<&PathBuf>); 3] {
+        [("game folder", self.game.as_ref()), ("user folder", self.user.as_ref()), ("recordings folder", self.recordings.as_ref())]
+    }
+
+    pub fn check(&self, syntax: PathSyntax) -> Result<(), Refusal> {
+        match self.named().into_iter().find_map(|(what, path)| path.filter(|path| !syntax.full(path)).map(|path| (what, path))) {
+            Some((what, path)) => Err(Refusal(not_full(what, path))),
+            None => Ok(()),
+        }
+    }
+
+    pub fn kept(&self, syntax: PathSyntax) -> (Folders, Vec<String>) {
+        let keep = |path: &Option<PathBuf>| path.clone().filter(|path| syntax.full(path));
+        let dropped = self.named().into_iter().filter_map(|(what, path)| path.filter(|path| !syntax.full(path)).map(|path| not_full(what, path))).collect();
+        (Folders { game: keep(&self.game), user: keep(&self.user), recordings: keep(&self.recordings) }, dropped)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,7 +344,7 @@ pub enum ThemeEditor {
     Editing { base: Option<Theme>, draft: Theme },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeEvent {
     Begin { base: Option<Theme>, draft: Theme },
     Edit(Theme),
