@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::model::{DeltaError, Model};
 use crate::model::cell::{Cell, RowKey};
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
-use crate::model::table::{Column, Row};
+use crate::model::table::{Column, DUPLICATE_KEY, Row, UNKNOWN_COLUMN, UNKNOWN_ROW, WRONG_WIDTH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppendError {
@@ -161,13 +161,14 @@ impl<C> Log<C> {
         }
         let skip = usize::try_from(d.dropped).unwrap_or(usize::MAX).min(base.rows.len());
         let kept = |k: &RowKey| base.position(k).is_some_and(|i| i >= skip);
+        let named = |rule: &'static str, k: &RowKey| DeltaError::Refused(crate::model::Refusal::new(rule).row(k.clone()));
         let mut added: HashSet<&RowKey> = HashSet::with_capacity(d.appended.len());
         for r in &d.appended {
             if r.cells.len() != width {
-                return Err(DeltaError::Width);
+                return Err(named(WRONG_WIDTH, &r.key));
             }
             if kept(&r.key) || !added.insert(&r.key) {
-                return Err(DeltaError::DuplicateKey);
+                return Err(named(DUPLICATE_KEY, &r.key));
             }
         }
         if base.limit.is_some_and(|l| base.rows.len() - skip + d.appended.len() > l as usize) {
@@ -178,10 +179,10 @@ impl<C> Log<C> {
         }
         for (k, column, _) in &d.cells {
             if !kept(k) && !added.contains(k) {
-                return Err(DeltaError::UnknownKey);
+                return Err(named(UNKNOWN_ROW, k));
             }
             if *column as usize >= width {
-                return Err(DeltaError::Column);
+                return Err(named(UNKNOWN_COLUMN, k));
             }
         }
         Ok(())
@@ -260,7 +261,12 @@ impl<C: Codec> Codec for Log<C> {
         let rows = r.list(Row::<C>::decode)?;
         let mut log = Log { columns: columns.into(), limit: None, dropped, ..Log::default() };
         for row in rows {
-            log.append(row.key, row.cells).map_err(|_| CodecError::BadNumber)?;
+            let key = row.key.clone();
+            log.append(row.key, row.cells).map_err(|e| match e {
+                AppendError::DuplicateKey => CodecError::Refused(crate::model::Refusal::new(DUPLICATE_KEY).row(key)),
+                AppendError::Width => CodecError::Refused(crate::model::Refusal::new(WRONG_WIDTH).row(key)),
+                AppendError::Overflow => CodecError::BadNumber,
+            })?;
         }
         if limit.is_some_and(|l| log.rows.len() > l as usize) {
             return Err(CodecError::BadNumber);

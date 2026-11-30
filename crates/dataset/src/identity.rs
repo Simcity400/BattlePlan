@@ -104,6 +104,27 @@ impl Identities {
         after < through && self.edges.range(after + 1..=through).next().is_some()
     }
 
+    pub fn digest(&self, hash: &mut blake3::Hasher) {
+        let text = |hash: &mut blake3::Hasher, text: &str| {
+            hash.update(&(text.len() as u64).to_le_bytes());
+            hash.update(text.as_bytes());
+        };
+        text(hash, self.unknown.as_deref().unwrap_or(""));
+        for &(first, last) in &self.known {
+            hash.update(&first.to_le_bytes());
+            hash.update(&last.to_le_bytes());
+        }
+        let mut tags: Vec<&Arc<str>> = self.runs.keys().collect();
+        tags.sort_unstable();
+        for tag in tags {
+            text(hash, tag);
+            for run in &self.runs[tag] {
+                hash.update(&run.from.to_le_bytes());
+                text(hash, &format!("{:?}|{:?}|{:?}", run.identity.name, run.identity.paint, run.identity.art));
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.runs.len()
     }

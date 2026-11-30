@@ -1,39 +1,38 @@
+pub mod army;
 pub mod catalogue;
 mod descriptor;
+pub mod factories;
+pub mod fold;
 mod identity;
 pub mod rows;
 mod state;
 mod store;
 
-pub use descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape};
+pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG, UNPLACED};
+pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use identity::{Identities, Identity};
-pub use linkme;
-pub use state::{State, StateCodec, StateDelta};
-pub use store::{CHUNK_HOURS, Manifest, Recording, cache_key, chunk_of, chunks, committed_identity, hours, manifest_path, read_manifests, recording_identity, recording_identity_with, write_manifest};
+pub use state::{Shown, State, StateCodec};
+pub use store::{CHUNK_HOURS, Failure, Manifest, Recording, cache_key, chunk_of, chunks, committed_identity, hours, manifest_path, read_manifests, recording_identity, recording_identity_with, write_manifest};
 
-#[linkme::distributed_slice]
-pub static DATASETS: [&'static Descriptor];
+pub static DATASETS: &[&Dataset] = &[&army::DATASET, &factories::DATASET];
 
-#[macro_export]
-macro_rules! register {
-    ($descriptor:path) => {
-        const _: () = {
-            #[$crate::linkme::distributed_slice($crate::DATASETS)]
-            #[linkme(crate = $crate::linkme)]
-            static REGISTERED: &'static $crate::Descriptor = &$descriptor;
-        };
-    };
+pub fn datasets() -> impl Iterator<Item = &'static Dataset> {
+    DATASETS.iter().copied()
+}
+
+pub fn dataset(name: &str) -> Option<&'static Dataset> {
+    datasets().find(|d| d.descriptor.name == name)
 }
 
 pub fn all() -> impl Iterator<Item = &'static Descriptor> {
-    let mut all: Vec<&'static Descriptor> = DATASETS.iter().copied().collect();
-    all.sort_by_key(|d| d.name);
-    all.into_iter()
+    datasets().map(|d| d.descriptor)
 }
 
 pub fn find(name: &str) -> Option<&'static Descriptor> {
-    DATASETS.iter().copied().find(|d| d.name == name)
+    dataset(name).map(|d| d.descriptor)
 }
 
+#[cfg(test)]
+mod fold_tests;
 #[cfg(test)]
 mod tests;
