@@ -694,6 +694,22 @@ describe('Production lines playback', () => {
 
   const electionIdentity = (replaceAt?: number) => flowIdentitySnapshot('track', { bounds: [0, 200], replace: replaceAt !== undefined, replaceAt, replaced: 1 });
 
+  it('finds the Next elections day late in a long unchanged reading without projecting every earlier day', async t => withTable(async f => {
+    const elections = { branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [], rows: [{ key: 'GER', tag: 'GER', interval: 48, last: 24 * 295, next: 24 * 305 }] };
+    const late = 24 * 300;
+    f.bindTable(electionsProjection.kind, tableDefaults(ELECTION_COLUMNS, ELECTIONS_BASE), {}, 1, 1, false, null, 190, undefined,
+      flowIdentitySnapshot('track', { bounds: [0, 24 * 400] }));
+    f.lane.receive('panels', datedPanel(1, 0, elections));
+    f.lane.receive('panels', datedPanel(1, 24 * 400));
+    await f.request(late);
+    const projected = t.mock.method(electionsProjection, 'project');
+    f.clock(late + 12, 1, 1, true);
+    f.canvas.clearOps();
+    f.tick(0);
+    assert.equal(f.served.at(-1)?.changed, 1, 'the term moves toward the next day');
+    assert.ok(projected.mock.callCount() <= 24, `a cold playback cache projected ${projected.mock.callCount()} times`);
+  }));
+
   it('holds the Next elections term across a replaced country holder, and after a seek until the stream proves the reading', async () => {
     for (const reason of ['holder', 'seek'] as const) await withTable(async f => {
       const elections = { branchId: '1', recorded: true, unknown: 0, refused: null, warnings: [], rows: [{ key: 'GER', tag: 'GER', interval: 48, last: 0, next: 240 }] };

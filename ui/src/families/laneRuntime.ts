@@ -1157,26 +1157,42 @@ export function createLaneView<TBinding extends LaneBinding, TModel, TLayout>(
               && sameKey(item.dates, dates) && samePictures(item.parts, sample.pictures, true)) found = item;
           }
           if (found && sample.hour < found.until) return found;
-          let hour = found?.until ?? sample.from;
+          let invalid = false;
+          const at = (hour: number) => {
+            const made = projectAt({ ...input, pictures: sample.pictures }, hour, binding, projection, base, readersOf(keep), tiles);
+            if (!animation.supports(made.projected.model, form)) invalid = true;
+            return made;
+          };
           try {
-            while (hour <= sample.hour) {
-              const { projected, until } = projectAt({ ...input, pictures: sample.pictures }, hour, binding, projection, base, readersOf(keep), tiles);
-              if (!animation.supports(projected.model, form)) {
-                reportInvalidPlayback(binding, form);
-                return null;
+            let lo = found?.until ?? sample.from;
+            let held = at(lo);
+            while (!invalid && held.until <= sample.hour) {
+              if (animation.stepsWithinReading?.(held.projected.model) === true) {
+                lo = held.until;
+                held = at(sample.hour);
+                let hi = sample.hour;
+                while (!invalid && lo < hi) {
+                  const mid = lo + Math.floor((hi - lo) / 2);
+                  const made = at(mid);
+                  if (made.until === held.until) { hi = mid; held = made; } else lo = mid + 1;
+                }
+                break;
               }
-              if (sample.hour < until) {
-                const visual = { parts: snapshotPictures(sample.pictures), dates, start: sample.from, from: hour, until, model: projected.model, projected: projected.view };
-                cache.unshift(visual);
-                if (cache.length > 3) cache.pop();
-                return visual;
-              }
-              hour = until;
+              lo = held.until;
+              held = at(lo);
             }
+            if (invalid) {
+              reportInvalidPlayback(binding, form);
+              return null;
+            }
+            if (held.until <= sample.hour) return null;
+            const visual = { parts: snapshotPictures(sample.pictures), dates, start: sample.from, from: lo, until: held.until, model: held.projected.model, projected: held.projected.view };
+            cache.unshift(visual);
+            if (cache.length > 3) cache.pop();
+            return visual;
           } catch {
             return null;
           }
-          return null;
         };
         type Endpoint = { sample: PlaybackPicture; parts: ReturnType<typeof snapshotPictures>; dates: readonly number[] };
         type Bracket = { current: Endpoint; next: Endpoint; revision: number };
