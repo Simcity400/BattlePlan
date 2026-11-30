@@ -1162,8 +1162,8 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         let disk = |name: &str| std::fs::read(config(&run).join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|stored| stored["document"].clone());
         if let Some(written) = disk("settings.json") {
             let written: app_state::settings::Settings = serde_json::from_value(written).unwrap();
-            let mut held: app_state::settings::Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
-            held.folders.recordings = written.folders.recordings.clone();
+            let held: app_state::settings::Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
+            assert_eq!(written.folders.recordings, None, "seed {seed}: a folder given for the session is never saved");
             let failed = end["app"]["writes"]["settings"]["state"] == "failed";
             assert!(written == held || failed, "seed {seed}: the settings on disk are the app's, or the failed write says so: disk {:?} app {:?} write {:#}", written.folders, held.folders, end["app"]["writes"]["settings"]);
         }
