@@ -1720,7 +1720,6 @@ impl Viewer {
             side.entry().follow_rate();
         }
         if self.playing
-            && self.hosted.is_none()
             && let Some(head) = &mut self.playhead
         {
             self.playing = tick_clock(head, self.speed, seconds, last);
@@ -4162,7 +4161,11 @@ impl Viewer {
                 |clock| (clock.now, clock.seconds),
             );
             self.last_step = now;
-            if let Some(head) = self.playhead
+            if self.hosted.is_some() {
+                if let Some(side) = &self.playhead_map {
+                    side.entry().follow_rate();
+                }
+            } else if let Some(head) = self.playhead
                 && let Some((_, last)) = document.playback.range(head.branch)
             {
                 self.tick_playhead(elapsed, last);
