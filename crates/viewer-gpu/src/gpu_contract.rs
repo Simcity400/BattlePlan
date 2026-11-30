@@ -3,7 +3,7 @@ use shader_pipeline::gpu::stats::CountedPasses as _;
 use crate::gpu_contract::DEPTH_FORMAT as gpu_contract_DEPTH_FORMAT;
 use crate::gpu_contract::OUTPUT_FORMAT as gpu_contract_OUTPUT_FORMAT;
 use crate::gpu_contract::SCENE_FORMAT as gpu_contract_SCENE_FORMAT;
-use eframe::wgpu;
+use wgpu;
 use std::time::Duration;
 use std::{io, sync::mpsc};
 

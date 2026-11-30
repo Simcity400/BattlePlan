@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
-use eframe::wgpu;
+use wgpu;
 
 const MAX: u32 = 128;
 const SLOTS: usize = 4;

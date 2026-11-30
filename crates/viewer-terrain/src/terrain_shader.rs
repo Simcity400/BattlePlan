@@ -1,4 +1,4 @@
-use eframe::wgpu::{self, util::DeviceExt};
+use wgpu::{self, util::DeviceExt};
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::pdxshader::{DepthStencilState, RasterizerState, program::Stage};
 use content_reader_image::native::Decode;

@@ -204,6 +204,25 @@ class Crates(unittest.TestCase):
         job = next(job for job in ctx.pipeline.jobs if job.name == "test")
         self.assertEqual(ci.decide(job, ctx, "check").arguments, ["--workspace"])
 
+    def test_a_platform_job_takes_only_the_crates_whose_tests_build_there(self):
+        pipeline = ci.load_pipeline(PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nplatform = "elsewhere"\n')
+                                    + '[platform.elsewhere]\nroots = ["t*", "other"]\nexclude = ["host"]\n')
+        workspace = crates(core=[], mid=["core"], top=["mid"], other=[], host=["core"], shell=["host"])
+        workspace["tested"] = ci.Crate("tested", "crates/tested", frozenset({"core", "host"}), frozenset({"core"}))
+        self.assertEqual(ci.platform_crates(workspace, pipeline.platforms["elsewhere"]), {"core", "mid", "top", "other"})
+        ctx = context(["crates/core/src/lib.rs"], workspace=workspace)
+        ctx.pipeline, ctx.definitions = pipeline, {job.name: job.definition for job in pipeline.jobs}
+        job = next(job for job in pipeline.jobs if job.name == "test")
+        self.assertEqual(ci.decide(job, ctx, "check").arguments, ["-p", "core", "-p", "mid"])
+        ctx.definitions = dict(ctx.definitions, test="before")
+        self.assertEqual(ci.decide(job, ctx, "check").arguments, ["-p", "core", "-p", "mid", "-p", "other", "-p", "top"])
+        ctx.changed = {"crates/host/src/lib.rs"}
+        ctx.definitions = {job.name: job.definition for job in pipeline.jobs}
+        self.assertEqual(ci.decide(job, ctx, "check").state, "skipped")
+        with self.assertRaises(SystemExit):
+            ci.load_pipeline(PIPELINE.replace('command = ["scan"]\n', 'command = ["scan"]\nplatform = "elsewhere"\n', 1)
+                             + '[platform.elsewhere]\nroots = ["core"]\n')
+
     def test_a_changed_crate_job_definition_checks_the_workspace(self):
         ctx = context(["docs/x.md"])
         ctx.definitions = dict(ctx.definitions, clippy="before")
@@ -260,7 +279,7 @@ class Crates(unittest.TestCase):
                 "crates/mid/Cargo.toml": '[package]\nname = "mid"\n[dev-dependencies]\nshared-core = { workspace = true }\n',
                 "crates/top/Cargo.toml": '[package]\nname = "top"\n[target."cfg(windows)".dependencies]\nm = { package = "mid", path = "../mid" }\n'
                                          '[dependencies]\ntao = { path = "../../vendor/tao" }\n'
-                                         '[target.\'cfg(all())\'.dev-dependencies]\nshared-core = { workspace = true, features = ["x"] }\n'
+                                         '[target.\'cfg(all(windows))\'.dev-dependencies]\nshared-core = { workspace = true, features = ["x"] }\n'
                                          'test-unify = { path = "../test-unify" }\n',
                 "crates/test-unify/Cargo.toml": '[package]\nname = "test-unify"\n',
                 "crates/gone/Cargo.toml": '[package]\nname = "gone"\n',

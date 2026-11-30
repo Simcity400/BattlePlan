@@ -12,7 +12,8 @@ pub mod test_support;
 
 pub use content_reader_parser::fields::{invalid as content_error, is_content_error};
 pub use content::{
-    ChangedLayer, GatherOptions, GatheredContent, HashStats, LayerRole, ResolveOptions,
+    ChangedLayer, GameExecutable, GatherOptions, GatheredContent, HashStats, LayerRole, NATIVE_EXECUTABLE,
+    NATIVE_EXECUTABLE_UNPROVEN, ResolveOptions, WINDOWS_EXECUTABLE,
     ResolvedContent, ResolvedLayer, ResolvedLayers, gather, gather_cancellable, playback, resolve,
     resolve_cancellable,
 };

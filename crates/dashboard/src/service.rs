@@ -230,7 +230,7 @@ impl Service {
     pub fn content_bound(&self) -> bool {
         self.inner
             .content()
-            .is_some_and(|content| content.options.game_dir.join("hoi4.exe").is_file())
+            .is_some_and(|content| content_reader_layers::GameExecutable::find(&content.options.game_dir).is_some())
     }
 
     fn replace_content(&self, content: Option<ContentOptions>) {

@@ -372,7 +372,7 @@ mod tests {
             textures: vec![(0, Some(1))],
             extra_constants: vec![(1, vec![0.; 4], std::iter::once(0..16).collect())],
             font_viewport: None,
-            topology: eframe::wgpu::PrimitiveTopology::TriangleStrip,
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
             default_blend: false,
             bake: None,
         };

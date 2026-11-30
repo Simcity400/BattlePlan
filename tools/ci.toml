@@ -30,6 +30,13 @@ setup = ["python", "toolchain", "node"]
 [group.rust]
 setup = ["rust"]
 
+[group.rust-linux]
+setup = ["rust", "apt"]
+
+[platform.linux]
+roots = ["replay*", "playhead", "dashboard*", "viewer-*", "map-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-model", "product-codec", "weather-period", "content-witness", "platform"]
+exclude = ["viewer", "replay-desktop", "app-update"]
+
 [[job]]
 name = "machine-paths"
 group = "linux"
@@ -304,4 +311,17 @@ command = ["cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hos
 report = "target/nextest/hosted/junit.xml"
 shards = 8
 warm = ["cargo", "test", "--profile", "ci", "--workspace", "--no-run", "--no-fail-fast"]
+widen = [".config/nextest.toml"]
+
+[[job]]
+name = "rust-linux"
+group = "rust-linux"
+tier = "check"
+kind = "crates"
+toolchain = "rust"
+platform = "linux"
+command = ["cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
+report = "target/nextest/hosted/junit.xml"
+shards = 2
+warm = ["cargo", "test", "--profile", "ci", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml"]
