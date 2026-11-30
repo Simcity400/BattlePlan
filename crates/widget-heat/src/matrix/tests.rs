@@ -223,6 +223,17 @@ fn margin_preserves_cap_bound() {
     assert_ne!(bounded, exact, "and it is not drawn as the exact figure");
 }
 
+#[test]
+fn negative_lower_bound_does_not_bound_magnitude() {
+    let mut b = MatrixBuilder::new(1, Scale::diverging(Format::Integer));
+    b.column("a", Head::named("A")).column("b", Head::named("B"));
+    b.row("r", Head::named("R")).cell("a", Entry::value(known(3))).cell("b", Entry::value(at_least(-10)));
+    let c = crate::matrix::facts::census(&b.build().unwrap());
+    assert!(matches!(c.span.high, Value::Partial { bound: widget_core::value::Bound::Partial, .. }), "a lower bound below the midpoint bounds no magnitude, so the end is not a bound: {:?}", c.span.high);
+    assert_eq!(c.span.high.measured(), Some(Fixed::integer(3)), "the end is what the exact figures give");
+    assert_eq!(c.span.low.measured(), Some(Fixed::integer(-3)));
+}
+
 fn big(n: usize) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     for i in 0..n {
