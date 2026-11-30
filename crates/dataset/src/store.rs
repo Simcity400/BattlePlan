@@ -100,6 +100,30 @@ pub fn cache_key(recording: &Recording, instance: &Instance, chunk: Span) -> Cac
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Damaged { instance: Instance, chunk: Span },
+    Other(String),
+}
+
+impl Failure {
+    pub fn of(error: &timeline::Error, instance: &Instance, chunk: Span) -> Self {
+        match error {
+            timeline::Error::Corrupt(_) | timeline::Error::Codec(_) => Failure::Damaged { instance: instance.clone(), chunk },
+            other => Failure::Other(other.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Damaged { instance, chunk } => write!(f, "the baked file of {instance} for hours {}..{} is damaged and must be rebaked", chunk.first(), chunk.last()),
+            Failure::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub recording: Recording,
     pub span: Span,
