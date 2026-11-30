@@ -1,0 +1,59 @@
+use crate::{Key, Rect};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NodeId(pub u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Role {
+    Table,
+    Row,
+    Cell,
+    ColumnHeader,
+    List,
+    ListItem,
+    Chart,
+    Series,
+    Point,
+    Group,
+    Label,
+    Image,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SpokenValue {
+    pub printed: String,
+    pub spoken: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Node {
+    pub key: Key,
+    pub parent: Option<NodeId>,
+    pub role: Role,
+    pub name: String,
+    pub value: Option<SpokenValue>,
+    pub hour: Option<i32>,
+    pub bounds: Rect,
+}
+
+impl Node {
+    pub fn new(key: Key, role: Role, bounds: Rect) -> Self {
+        Self { key, parent: None, role, name: String::new(), value: None, hour: None, bounds }
+    }
+
+    pub fn parent(self, parent: NodeId) -> Self {
+        Self { parent: Some(parent), ..self }
+    }
+
+    pub fn name(self, name: impl Into<String>) -> Self {
+        Self { name: name.into(), ..self }
+    }
+
+    pub fn value(self, printed: impl Into<String>, spoken: impl Into<String>) -> Self {
+        Self { value: Some(SpokenValue { printed: printed.into(), spoken: spoken.into() }), ..self }
+    }
+
+    pub fn hour(self, hour: i32) -> Self {
+        Self { hour: Some(hour), ..self }
+    }
+}

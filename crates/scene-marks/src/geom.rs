@@ -1,0 +1,153 @@
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Point {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Rect {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl Rect {
+    pub const fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
+        Self { x0, y0, x1, y1 }
+    }
+
+    pub fn from_size(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x0: x, y0: y, x1: x + w, y1: y + h }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.x1 - self.x0
+    }
+
+    pub fn height(&self) -> f32 {
+        self.y1 - self.y0
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        p.x >= self.x0 && p.x < self.x1 && p.y >= self.y0 && p.y < self.y1
+    }
+
+    pub fn inset(&self, d: f32) -> Self {
+        Self { x0: self.x0 + d, y0: self.y0 + d, x1: self.x1 - d, y1: self.y1 - d }
+    }
+
+    pub fn translate(&self, dx: f32, dy: f32) -> Self {
+        Self { x0: self.x0 + dx, y0: self.y0 + dy, x1: self.x1 + dx, y1: self.y1 + dy }
+    }
+
+    pub(crate) fn to_array(self) -> [f32; 4] {
+        [self.x0, self.y0, self.x1, self.y1]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Color(pub u32);
+
+impl Color {
+    pub const TRANSPARENT: Color = Color(0);
+
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Color((r as u32) | ((g as u32) << 8) | ((b as u32) << 16) | ((a as u32) << 24))
+    }
+
+    pub const fn hex(rgb: u32) -> Self {
+        Self::rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
+    }
+
+    pub fn with_alpha(self, a: f32) -> Self {
+        let a = (a.clamp(0.0, 1.0) * 255.0).round() as u32;
+        Color((self.0 & 0x00ff_ffff) | (a << 24))
+    }
+
+    pub fn r(self) -> u8 {
+        self.0 as u8
+    }
+
+    pub fn g(self) -> u8 {
+        (self.0 >> 8) as u8
+    }
+
+    pub fn b(self) -> u8 {
+        (self.0 >> 16) as u8
+    }
+
+    pub fn a(self) -> u8 {
+        (self.0 >> 24) as u8
+    }
+}
+
+impl From<scene_style::Colour> for Color {
+    fn from(c: scene_style::Colour) -> Self {
+        Color::rgba(c.srgb.r, c.srgb.g, c.srgb.b, 255).with_alpha(c.alpha)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Transform {
+    pub translate: Point,
+    pub scale: Point,
+    pub opacity: f32,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Transform {
+    pub const IDENTITY: Transform =
+        Transform { translate: Point::new(0.0, 0.0), scale: Point::new(1.0, 1.0), opacity: 1.0 };
+
+    pub fn translate(x: f32, y: f32) -> Self {
+        Self { translate: Point::new(x, y), ..Self::IDENTITY }
+    }
+
+    pub fn project(data_x: (f32, f32), px_x: (f32, f32), data_y: (f32, f32), px_y: (f32, f32)) -> Self {
+        let sx = (px_x.1 - px_x.0) / (data_x.1 - data_x.0);
+        let sy = (px_y.1 - px_y.0) / (data_y.1 - data_y.0);
+        Self {
+            translate: Point::new(px_x.0 - data_x.0 * sx, px_y.0 - data_y.0 * sy),
+            scale: Point::new(sx, sy),
+            opacity: 1.0,
+        }
+    }
+
+    pub fn with_opacity(self, opacity: f32) -> Self {
+        Self { opacity, ..self }
+    }
+
+    pub fn apply(&self, p: Point) -> Point {
+        Point::new(p.x * self.scale.x + self.translate.x, p.y * self.scale.y + self.translate.y)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tween<T> {
+    pub from: T,
+    pub to: T,
+}
+
+impl<T: Copy> Tween<T> {
+    pub fn new(from: T, to: T) -> Self {
+        Self { from, to }
+    }
+}
+
+impl<T: Copy> From<T> for Tween<T> {
+    fn from(v: T) -> Self {
+        Self { from: v, to: v }
+    }
+}

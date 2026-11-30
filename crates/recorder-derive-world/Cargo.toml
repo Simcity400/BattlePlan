@@ -43,7 +43,7 @@ engine-native-parts = { workspace = true, features = ["layout-fixtures", "test-s
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
 unify-bytemuck = { workspace = true }
+unify-either = { workspace = true }
 unify-num-traits = { workspace = true }
 unify-smallvec = { workspace = true }

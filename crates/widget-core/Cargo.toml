@@ -23,5 +23,4 @@ workspace = true
 # builds them identically.
 [target.'cfg(all())'.dev-dependencies]
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
 unify-num-traits = { workspace = true }

@@ -1,0 +1,193 @@
+use app_harness::{Gpu, Look, Offscreen, Shot};
+use scene_marks::{
+    Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, Hatch, Key, Paint, Point, RampId, Rect,
+    RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
+};
+use scene_render::{BackdropSpec, GlassTier, Layer, Placement, RendererOptions};
+use scene_style::{ColourRole, GlassSurface, Mode, RampKind, Scale, Theme, Tokens, TypeRole};
+use scene_text::TextSystem;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+const SIZE: (u32, u32) = (224, 136);
+
+fn gpu() -> std::sync::MutexGuard<'static, Gpu> {
+    static GPU: OnceLock<Mutex<Gpu>> = OnceLock::new();
+    GPU.get_or_init(|| Mutex::new(Gpu::new().expect("a GPU adapter for offscreen rendering")))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn tokens(mode: Mode) -> Tokens {
+    Tokens::resolve(Theme::built_in(mode), Scale::ONE)
+}
+
+fn look(t: &Tokens, tier: GlassTier) -> Look {
+    Look {
+        backdrop: BackdropSpec::ambient(&t.backdrop(), t.glass_saturation, 8.0),
+        tier,
+        text_gamma: (scene_render::TEXT_GAMMA[0], scene_render::TEXT_GAMMA[1]),
+    }
+}
+
+fn sampler(t: &Tokens, text: &TextSystem, value: f32, order: &[u32], slot_y: f32) -> Build {
+    let ink = |r: ColourRole| -> Color { t.colour(r).into() };
+    let g = t.glass(GlassTier::Full, GlassSurface::Panel);
+    let flat = t.glass(GlassTier::Flat, GlassSurface::Panel);
+    let mut b = SceneBuilder::new();
+    let panel = Rect::new(8.0, 8.0, 216.0, 128.0);
+    for (i, s) in g.shadow.iter().enumerate() {
+        b.shadow(Key::of(("shadow", i)), panel, g.radius, &Shadow { dx: s.x, dy: s.y, blur: s.blur, spread: s.spread, color: s.colour.into() });
+    }
+    b.glass(
+        Key::of("panel"),
+        panel,
+        g.radius,
+        &Glass { tint: g.tint.into(), flat_tint: flat.tint.into(), highlight: g.highlight.into(), edge: g.edge.into(), edge_width: g.edge_width, source: GlassSource::Backdrop },
+    );
+    let title = text.shape("Manpower 1,204", &t.type_scale.get(TypeRole::Title), None);
+    b.text(Key::of("title"), Point::new(18.0, 28.0), &title, ink(ColourRole::TextPrimary));
+    for (k, &i) in order.iter().enumerate() {
+        let c: Color = t.series.slot(i as usize).expect("slot").into();
+        let y = 38.0 + k as f32 * 14.0;
+        b.rect(
+            Key::of(("bar", i)),
+            Tween::new(Rect::new(18.0, y, 18.0 + 40.0, y + 10.0), Rect::new(18.0, y, 18.0 + 40.0 + value * (i + 1) as f32, y + 10.0)),
+            &RectStyle::fill(c).radius(3.0).corners(Corners::ROUND_RIGHT),
+        );
+    }
+    let row = b.slot(Key::of("row"), Transform::translate(0.0, slot_y));
+    b.set_slot(row);
+    b.rect(Key::of("grad"), Rect::new(120.0, 36.0, 206.0, 48.0), &RectStyle::paint(Paint::Gradient { from: ink(ColourRole::Accent), to: ink(ColourRole::Positive), horizontal: true }).radius(6.0));
+    b.set_slot(SlotId::NONE);
+    for i in 0..6 {
+        let x = 120.0 + i as f32 * 14.0;
+        b.rect(Key::of(("heat", i)), Rect::new(x, 54.0, x + 12.0, 66.0), &RectStyle::paint(Paint::Ramp { ramp: RampId(0), t: Tween::new(i as f32 / 5.0, 1.0 - i as f32 / 5.0), alpha: 1.0 }).radius(3.0));
+    }
+    b.hatch(Key::of("missing"), Rect::new(120.0, 70.0, 206.0, 82.0), &Hatch { pitch: 5.0, width: 1.0, radius: 3.0, line: ink(ColourRole::MissingHatch), ground: ink(ColourRole::MissingFill) });
+    let ring: Color = t.series.slot(2).expect("slot").into();
+    b.sector(Key::of("sector"), Point::new(40.0, 104.0), (8.0, 16.0), Tween::new((-1.5, 1.0), (-1.5, 2.5)), 1.5, ring);
+    let line: Color = t.series.slot(0).expect("slot").into();
+    b.area(
+        Key::of("area"),
+        Area { x0: 70.0, x1: 110.0, top0: 112.0, top1: 92.0, bottom: 120.0 },
+        &AreaPaint::Gradient { top: line.with_alpha(0.4), bottom: line.with_alpha(0.0), y_top: 92.0, y_bottom: 120.0 },
+    );
+    b.line(Key::of("line"), (Point::new(70.0, 112.0), Point::new(110.0, 92.0)), 1.75, line);
+    b.art(Key::of("flag"), Rect::new(120.0, 90.0, 140.0, 103.0), ArtId(0), 2.0, Color::hex(0xffffff));
+    b.finish()
+}
+
+fn flag() -> Vec<u8> {
+    (0..26 * 40).flat_map(|i| if (i % 40) < 13 { [40, 90, 200, 255] } else if (i % 40) < 27 { [250, 250, 250, 255] } else { [210, 40, 50, 255] }).collect()
+}
+
+fn offscreen(gpu: &Gpu, t: &Tokens, tier: GlassTier) -> Offscreen {
+    let mut off = Offscreen::new(gpu, SIZE, RendererOptions::default());
+    let l = look(t, tier);
+    off.renderer.set_backdrop(l.backdrop);
+    off.renderer.set_tier(l.tier);
+    off.renderer.set_ramp(RampId(0), t.ramp(RampKind::Sequential));
+    off.renderer.set_art(&gpu.queue, ArtId(0), 40, 26, &flag());
+    off
+}
+
+fn golden(name: &str, shot: &Shot) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("goldens").join(format!("{name}.png"));
+    if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
+        shot.write_png(&path).expect("write golden");
+        return;
+    }
+    let want = Shot::read_png(&path).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", path.display()));
+    let d = shot.compare(&want, 8).expect("golden has the same size");
+    if d.over > 0.005 || d.mean > 0.6 {
+        let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
+        shot.write_png(&failed).expect("write actual");
+        panic!("{name} differs from its golden: {d:?}; actual written to {}", failed.display());
+    }
+}
+
+#[test]
+fn the_mark_sampler_matches_its_goldens_in_both_themes_and_both_tiers() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+        let t = tokens(mode);
+        for (tier, tier_name) in [(GlassTier::Full, "full"), (GlassTier::Flat, "flat")] {
+            let mut off = offscreen(&gpu, &t, tier);
+            let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page });
+            let mut scene = Scene::new();
+            scene.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
+            scene.set_fraction(0.5);
+            off.renderer.apply(id, &scene.patch(), &text);
+            golden(&format!("sampler_{name}_{tier_name}"), &off.shot(&gpu));
+        }
+    }
+}
+
+#[test]
+fn patching_a_presented_page_draws_exactly_what_a_fresh_page_draws() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let t = tokens(Mode::Dark);
+    let placement = Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page };
+    let mut live = offscreen(&gpu, &t, GlassTier::Full);
+    let id = live.renderer.add_widget(placement);
+    let mut scene = Scene::new();
+    scene.reconcile(sampler(&t, &text, 10.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
+    live.renderer.apply(id, &scene.patch(), &text);
+    let _ = live.shot(&gpu);
+    let steps: [(f32, &[u32], f32, f32); 3] = [(30.0, &[4, 3, 2, 1, 0], 6.0, 0.25), (5.0, &[1, 3], 12.0, 1.0), (25.0, &[0, 1, 2, 3, 4, 5, 6], 0.0, 0.75)];
+    for (value, order, y, fraction) in steps {
+        scene.reconcile(sampler(&t, &text, value, order, y), Fades::NONE);
+        scene.set_fraction(fraction);
+        live.renderer.apply(id, &scene.patch(), &text);
+        let patched = live.shot(&gpu);
+        let mut fresh = offscreen(&gpu, &t, GlassTier::Full);
+        let fid = fresh.renderer.add_widget(placement);
+        let mut s = Scene::new();
+        s.reconcile(sampler(&t, &text, value, order, y), Fades::NONE);
+        s.set_fraction(fraction);
+        fresh.renderer.apply(fid, &s.patch(), &text);
+        assert_eq!(patched, fresh.shot(&gpu));
+    }
+}
+
+#[test]
+fn an_overlay_samples_a_live_blur_of_what_is_under_it_and_flat_tier_does_not() {
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let t = tokens(Mode::Dark);
+    let shots: Vec<Shot> = [GlassTier::Full, GlassTier::Flat]
+        .into_iter()
+        .map(|tier| {
+            let mut off = offscreen(&gpu, &t, tier);
+            let page = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Page });
+            let mut s = Scene::new();
+            s.reconcile(sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
+            off.renderer.apply(page, &s.patch(), &text);
+            let o = t.glass(GlassTier::Full, GlassSurface::Overlay);
+            let of = t.glass(GlassTier::Flat, GlassSurface::Overlay);
+            let mut b = SceneBuilder::new();
+            b.glass(
+                Key::of("pop"),
+                Rect::new(0.0, 0.0, 80.0, 60.0),
+                o.radius,
+                &Glass { tint: o.tint.into(), flat_tint: of.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live },
+            );
+            let id = off.renderer.add_widget(Placement { rect: Rect::new(10.0, 30.0, 90.0, 90.0), layer: Layer::Overlay });
+            let mut o = Scene::new();
+            o.reconcile(b.finish(), Fades::NONE);
+            off.renderer.apply(id, &o.patch(), &text);
+            off.shot(&gpu)
+        })
+        .collect();
+    golden("overlay_live", &shots[0]);
+    let inside = |s: &Shot| s.crop(30, 50, 40, 30);
+    let spread = |s: &Shot| {
+        let px: Vec<i32> = s.rgba.chunks_exact(4).map(|p| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2])).collect();
+        px.iter().max().copied().unwrap_or(0) - px.iter().min().copied().unwrap_or(0)
+    };
+    assert!(spread(&inside(&shots[1])) < 40, "flat overlay is a near-solid plate");
+    assert!(spread(&inside(&shots[0])) > spread(&inside(&shots[1])), "live glass shows the blurred bars under it");
+}
