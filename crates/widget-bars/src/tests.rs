@@ -731,6 +731,7 @@ fn target_rects(l: &BarsLayout) -> Vec<Rect> {
     for p in &l.visible {
         let dy = l.rows_top + p.top - l.scroll;
         for (_, axis, r) in &p.hits {
+            let r = r.from;
             let (x0, x1) = match axis.and_then(|a| l.axes.get(a)) {
                 Some(a) => (a.px(r.x0).min(a.px(r.x1)), a.px(r.x0).max(a.px(r.x1))),
                 None => (r.x0, r.x1),
@@ -2216,4 +2217,28 @@ fn b2_the_kit_offers_a_shown_model_another_next_reading() {
     let check = bars_kit(&kit, &view, &[], 6);
     let result = widget_core::testing::kept_matches_full(&check, &steps);
     assert!(result.is_ok(), "{}", result.unwrap_err());
+}
+
+#[test]
+fn halfway_through_a_tween_the_part_under_the_pointer_is_the_part_on_the_screen() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let stacked = |a: i64, b: i64| {
+        let mut x = BarsBuilder::stacked(1, "Total", Format::Integer, &two_parts());
+        x.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(a)), (Arc::from("b"), known(b))]);
+        x.build().unwrap()
+    };
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(stacked(20, 80), Some(stacked(80, 20)));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.5));
+    let l = p.layout().unwrap();
+    let (axis, top, height) = (l.axes[0], l.rows_top + l.visible[0].top - l.scroll, l.visible[0].height);
+    let at = Point::new(axis.px(0.4), top + height * 0.5);
+    let _ = p.pointer_move(&cx, at);
+    let a = BarTarget::Part(RowKey::from("r"), Arc::from("part:a"));
+    assert_eq!(p.state().list.hover, Some(a), "halfway from 20/80 to 80/20, two fifths along the bar lies in A's visible half");
+    let tip = p.tooltip().expect("the hovered part's tooltip");
+    let (x0, x1) = (axis.px(0.0).min(axis.px(0.5)), axis.px(0.0).max(axis.px(0.5)));
+    assert_eq!(tip.anchor, Rect::new(x0, top, x1, top + height), "the tooltip points at A as it is drawn halfway, not as it was drawn at the start");
 }

@@ -4,10 +4,10 @@ use crate::body::{Body, Subject};
 use crate::ctx::Ctx;
 use std::collections::VecDeque;
 
-use crate::family::{Button, Family, Input, Intent, Mods, Nav, Previous};
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous};
 use crate::model::Valid;
 use crate::frame::{self, FrameContent, FrameControl, FrameLayout};
-use crate::out::{Out, Picture, Target};
+use crate::out::{Out, Picture, Target, hit_key};
 use crate::pose::{Clock, Pose};
 use crate::states;
 use crate::tooltip::Tooltip;
@@ -52,6 +52,7 @@ pub struct Panel<F: Family> {
     retired: VecDeque<Valid<F::Model>>,
     hover: Option<FrameControl>,
     pressed: Option<Target<F::Target>>,
+    pointer: Option<Point>,
     dirty: bool,
 }
 
@@ -76,6 +77,7 @@ impl<F: Family> Panel<F> {
             retired: VecDeque::new(),
             hover: None,
             pressed: None,
+            pointer: None,
             dirty: true,
         }
     }
@@ -288,8 +290,19 @@ impl<F: Family> Panel<F> {
         self.scene.semantics()
     }
 
+    pub fn pick(&self, at: Point) -> Option<Hit<Target<F::Target>>> {
+        let hit = self.scene.pick(at)?;
+        Some(Hit { target: self.out.picture().target(hit.key)?, rect: hit.rect, local: hit.local })
+    }
+
     pub fn over(&self, at: Point) -> Option<Target<F::Target>> {
-        self.scene.hit(at).and_then(|k| self.out.picture().target(k))
+        self.pick(at).map(|h| h.target)
+    }
+
+    fn posed(&self, target: &F::Target) -> Option<Rect> {
+        let key = hit_key(&Target::Body(target.clone()));
+        let under = self.pointer.and_then(|at| self.scene.pick(at)).filter(|h| h.key == key);
+        under.map(|h| h.rect).or_else(|| self.scene.extent(key))
     }
 
     fn shown(&self) -> Option<(&F::Model, &F::Layout)> {
@@ -309,7 +322,8 @@ impl<F: Family> Panel<F> {
 
     pub fn tooltip(&self) -> Option<Tooltip> {
         let (model, layout) = self.shown()?;
-        F::tooltip(model, layout, &F::pointed(model, &self.state, layout)?)
+        let target = F::pointed(model, &self.state, layout)?;
+        F::tooltip(model, layout, &target, self.posed(&target))
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
@@ -330,44 +344,41 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn pointer_move(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
-        let over = self.over(at);
-        self.set_hover(match &over {
+        let over = self.pick(at);
+        self.pointer = Some(at);
+        self.set_hover(match over.as_ref().map(|h| &h.target) {
             Some(Target::Frame(c)) => Some(*c),
             _ => None,
         });
-        let body = match over {
-            Some(Target::Body(t)) => Some(t),
-            _ => None,
-        };
-        self.body_input(cx, Input::Move { at, over: body })
+        self.body_input(cx, Input::Move { at, over: over.and_then(body) })
     }
 
     pub fn pointer_leave(&mut self, cx: &Ctx<'_>) -> Vec<Intent> {
         self.set_hover(None);
         self.pressed = None;
+        self.pointer = None;
         self.body_input(cx, Input::Leave)
     }
 
     pub fn press(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
-        let over = self.over(at);
-        self.pressed = over.clone().filter(|_| button == Button::Primary);
+        let over = self.pick(at);
+        self.pressed = over.as_ref().map(|h| h.target.clone()).filter(|_| button == Button::Primary);
         match over {
-            Some(Target::Body(t)) => self.body_input(cx, Input::Press { at, over: Some(t), button }),
+            Some(Hit { target: Target::Body(_), .. }) | None => self.body_input(cx, Input::Press { at, over: over.and_then(body), button }),
             Some(_) => Vec::new(),
-            None => self.body_input(cx, Input::Press { at, over: None, button }),
         }
     }
 
     pub fn release(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
-        let over = self.over(at);
+        let over = self.pick(at);
         let pressed = self.pressed.take().filter(|_| button == Button::Primary);
-        match over {
-            Some(Target::Frame(c)) if pressed == Some(Target::Frame(c)) => vec![match c {
+        match over.as_ref().map(|h| &h.target) {
+            Some(Target::Frame(c)) if pressed == Some(Target::Frame(*c)) => vec![match *c {
                 FrameControl::View(i) => Intent::SetView(i),
                 other => Intent::Control(other),
             }],
-            Some(Target::Action(a)) if pressed == Some(Target::Action(a.clone())) => vec![Intent::State(a)],
-            Some(Target::Body(t)) if pressed.as_ref() == Some(&Target::Body(t.clone())) => self.body_input(cx, Input::Release { at, over: Some(t), button }),
+            Some(Target::Action(a)) if pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
+            Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
         }
     }
@@ -389,5 +400,12 @@ impl<F: Family> Panel<F> {
 
     pub fn body_rect(&self) -> Option<Rect> {
         self.frame_layout.as_ref().map(|l| l.body)
+    }
+}
+
+fn body<T>(hit: Hit<Target<T>>) -> Option<Hit<T>> {
+    match hit.target {
+        Target::Body(target) => Some(Hit { target, rect: hit.rect, local: hit.local }),
+        _ => None,
     }
 }

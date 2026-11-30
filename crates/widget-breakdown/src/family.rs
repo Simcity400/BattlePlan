@@ -12,19 +12,6 @@ use crate::model::{BreakdownModel, Form};
 
 pub struct Breakdown;
 
-fn refine(layout: &BreakdownLayout, input: &Input<Piece>) -> Input<Piece> {
-    let fix = |at: scene_marks::Point, over: &Option<Piece>| match over {
-        Some(Piece::Ring) => layout.ring.as_ref().and_then(|r| r.at(at)),
-        other => other.clone(),
-    };
-    match input {
-        Input::Move { at, over } => Input::Move { at: *at, over: fix(*at, over) },
-        Input::Press { at, over, button } => Input::Press { at: *at, over: fix(*at, over), button: *button },
-        Input::Release { at, over, button } => Input::Release { at: *at, over: fix(*at, over), button: *button },
-        other => other.clone(),
-    }
-}
-
 impl Family for Breakdown {
     type Model = BreakdownModel;
     type State = BreakdownState;
@@ -46,8 +33,7 @@ impl Family for Breakdown {
     }
 
     fn reduce(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, input: &Input<Piece>, cx: &Ctx<'_>) -> (BreakdownState, Vec<Intent>) {
-        let input = refine(layout, input);
-        let (list, events) = state.list.reduce(&input, &layout.rows(), &ListRules::of(cx));
+        let (list, events) = state.list.reduce(input, &layout.rows(), &ListRules::of(cx));
         let mut next = BreakdownState { list, toggled: state.toggled.clone() };
         let mut intents = Vec::new();
         for e in events {
@@ -87,8 +73,8 @@ impl Family for Breakdown {
         BreakdownState { list: state.list.settled(&layout.rows()), toggled }
     }
 
-    fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
@@ -113,7 +99,6 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
     let whole = facts::whole(t, &cols, &tree, spec);
     let anchor = layout.anchor(target);
     let (title, rows, note) = match target {
-        Piece::Ring => return None,
         Piece::Whole => (spec.label.to_string(), whole.tip_rows(spec.comparison.as_ref().and_then(|c| c.note.as_deref())), spec.period.as_ref().map(|p| facts::name_of(p).drawn)),
         Piece::Rest => {
             let rest = whole.rest.as_ref()?;

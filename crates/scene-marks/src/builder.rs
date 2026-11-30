@@ -341,12 +341,18 @@ pub(crate) struct BuiltMark {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum HitShape {
+    Rect(Tween<Rect>),
+    Band(BandHit),
+    Sector { centre: Point, radii: (f32, f32), angles: Tween<(f32, f32)> },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct BuiltHit {
     pub key: Key,
     pub slot: u16,
     pub clip: u16,
-    pub rect: Rect,
-    pub band: Option<BandHit>,
+    pub shape: HitShape,
 }
 
 #[derive(Clone, Debug)]
@@ -1429,12 +1435,12 @@ impl SceneBuilder {
         });
     }
 
-    pub fn hit(&mut self, key: Key, rect: Rect) {
-        self.item();
-        if self.admit(None).is_none() || !self.join_member(key) {
+    pub fn hit(&mut self, key: Key, rect: impl Into<Tween<Rect>>) {
+        let rect = rect.into();
+        if ![rect.from, rect.to].iter().flat_map(|r| r.to_array()).all(f32::is_finite) {
             return;
         }
-        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect, band: None });
+        self.push_hit(key, HitShape::Rect(rect));
     }
 
     pub fn hit_band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, curvature: f32) {
@@ -1446,15 +1452,24 @@ impl SceneBuilder {
             self.fault(FaultKind::CrossedBand, key);
             return;
         }
+        self.push_hit(key, HitShape::Band(BandHit { x, edges, curvature }));
+    }
+
+    pub fn hit_sector(&mut self, key: Key, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) {
+        let angles = angles.into();
+        let all = [centre.x, centre.y, radii.0, radii.1, angles.from.0, angles.from.1, angles.to.0, angles.to.1];
+        if !all.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        self.push_hit(key, HitShape::Sector { centre, radii, angles });
+    }
+
+    fn push_hit(&mut self, key: Key, shape: HitShape) {
         self.item();
         if self.admit(None).is_none() || !self.join_member(key) {
             return;
         }
-        let (lo0, hi0) = edges.from.span();
-        let (lo1, hi1) = edges.to.span();
-        let rect = Rect::new(x.0.min(x.1), lo0.min(lo1), x.0.max(x.1), hi0.max(hi1));
-        let band = Some(BandHit { x, edges, curvature });
-        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect, band });
+        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, shape });
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {

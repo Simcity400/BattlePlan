@@ -165,7 +165,7 @@ fn a_drag_is_consumed_before_any_click_action() {
     let l = &d.layout;
     let dragged = ChartState { drag: Some(crate::layout::Drag { x: l.plot.x0 + 10.0, window: (m.series.origin(), m.hour()), moved: true }), ..ChartState::default() };
     let marker = l.markers.iter().find(|x| x.key == RowKey::from("m1")).unwrap().hit.centre();
-    let release = |over: ChartTarget, at: Point| Input::Release { at, over: Some(over), button: widget_core::Button::Primary };
+    let release = |over: ChartTarget, at: Point| Input::Release { at, over: Some(widget_core::Hit { target: over, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, intents) = TimeChart::reduce(&m, l, &dragged, &release(ChartTarget::Marker(RowKey::from("m1")), marker), &kit.cx());
     assert!(intents.is_empty() && s.drag.is_none(), "a drag released over a marker does not seek: {intents:?}");
     let (s, _) = TimeChart::reduce(&m, l, &dragged, &release(ChartTarget::Label(RowKey::from("ENG")), Point::new(l.label_x + 4.0, l.plot.centre().y)), &kit.cx());

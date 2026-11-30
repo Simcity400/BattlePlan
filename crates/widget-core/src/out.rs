@@ -15,6 +15,10 @@ pub enum Target<T> {
     Body(T),
 }
 
+pub(crate) fn hit_key<T: Hash>(target: &Target<T>) -> Key {
+    Key::of(("hit", target))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AxisKey(pub Key);
 
@@ -316,9 +320,13 @@ impl<T: Hash + Clone> Out<T> {
         }
     }
 
-    fn hit_any(&mut self, target: Target<T>, rect: Rect) -> Key {
-        let key = Key::of(("hit", &target));
+    fn hit_any(&mut self, target: Target<T>, rect: impl Into<Tween<Rect>>) -> Key {
+        let key = hit_key(&target);
         self.b.hit(key, rect);
+        self.claim(key, target)
+    }
+
+    fn claim(&mut self, key: Key, target: Target<T>) -> Key {
         let before = self.picture.targets.insert(key, target);
         if self.capture.is_some() {
             self.replaced.push(Replaced::Target(key, before));
@@ -326,8 +334,15 @@ impl<T: Hash + Clone> Out<T> {
         key
     }
 
-    pub fn hit(&mut self, target: T, rect: Rect) -> Key {
+    pub fn hit(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
         self.hit_any(Target::Body(target), rect)
+    }
+
+    pub fn hit_sector(&mut self, target: T, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) -> Key {
+        let target = Target::Body(target);
+        let key = hit_key(&target);
+        self.b.hit_sector(key, centre, radii, angles);
+        self.claim(key, target)
     }
 
     pub(crate) fn hit_frame(&mut self, control: FrameControl, rect: Rect) -> Key {

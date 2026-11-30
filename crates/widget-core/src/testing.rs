@@ -399,23 +399,39 @@ where
             if self.kept.semantics() != self.full.semantics() {
                 return Err(fail("semantics differ".into()));
             }
-            let rects = [&self.kept, &self.full].into_iter().flat_map(|panel| panel.semantics().into_iter().map(|n| n.bounds).chain(panel.layout().map(self.kit.targets).unwrap_or_default()));
-            let mut points: Vec<Point> = rects.flat_map(probes).collect();
-            points.sort_by(|a, b| (a.x.to_bits(), a.y.to_bits()).cmp(&(b.x.to_bits(), b.y.to_bits())));
-            points.dedup();
             if silent && let Some(r) = drawn {
                 return Err(fail(format!("the body draws a model, with a target at {r:?}, and its reading is empty")));
             }
-            for &p in &points {
-                same(&format!("the target at {p:?}"), &self.kept.over(p), &self.full.over(p)).map_err(fail)?;
-                same(&format!("the hit key at {p:?}"), &self.kept.scene().hit(p), &self.full.scene().hit(p)).map_err(fail)?;
-            }
+            self.hits_agree().map_err(fail)?;
         }
+        let between = f32::midpoint(f32::midpoint(0.0, 1.0), 1.0);
+        self.kept.pose(&kcx, &Clock::still(between));
+        self.full.pose(&fcx, &Clock::still(between));
+        self.hits_agree().map_err(|e| format!("{what}, posed at {between}: {e}"))?;
+        same(&format!("{what}: tooltips posed at {between}"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: layouts"), &self.kept.layout().map(self.kit.layout), &self.full.layout().map(self.kit.layout))?;
         same(&format!("{what}: state"), self.kept.state(), self.full.state())?;
         same(&format!("{what}: tooltips"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())
+    }
+
+    fn hits_agree(&self) -> Result<(), String> {
+        let rects = [&self.kept, &self.full].into_iter().flat_map(|panel| panel.semantics().into_iter().map(|n| n.bounds).chain(panel.layout().map(self.kit.targets).unwrap_or_default()));
+        let mut points: Vec<Point> = rects.flat_map(probes).collect();
+        points.sort_by(|a, b| (a.x.to_bits(), a.y.to_bits()).cmp(&(b.x.to_bits(), b.y.to_bits())));
+        points.dedup();
+        for &p in &points {
+            let hit = self.kept.pick(p);
+            same(&format!("the target at {p:?}"), &hit, &self.full.pick(p))?;
+            same(&format!("the hit key at {p:?}"), &self.kept.scene().hit(p), &self.full.scene().hit(p))?;
+            if let Some(h) = hit
+                && !h.rect.inset(-1.0).contains(p)
+            {
+                return Err(format!("the target at {p:?} reports its posed extent as {:?}, which does not hold the point", h.rect));
+            }
+        }
+        Ok(())
     }
 
     fn act(&mut self, act: Act, k: usize, shown: Option<&(Valid<F::Model>, Option<Valid<F::Model>>)>, other: Option<&Valid<F::Model>>, ahead: bool) -> Result<bool, String> {
@@ -624,7 +640,7 @@ mod tests {
             None
         }
 
-        fn tooltip(_: &(), _: &(), _: &u8) -> Option<Tooltip> {
+        fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
             None
         }
 

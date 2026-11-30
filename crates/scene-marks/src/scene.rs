@@ -1,9 +1,9 @@
 use crate::fault::{Fault, FaultKind, Faults};
-use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
+use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{Key, Point, Rect, Transform};
+use crate::{Key, Point, Rect, Transform, Tween};
 
 pub(crate) const BLANK: u32 = 0;
 const UNPLACED: u32 = u32::MAX;
@@ -1029,20 +1029,36 @@ impl Scene {
     }
 
     pub fn hit(&self, point: Point) -> Option<Key> {
-        self.items
-            .iter()
-            .rev()
-            .flat_map(|it| it.hits.iter().rev())
-            .find(|h| self.hit_contains(h, point) && self.clip_rect(h.clip).is_none_or(|c| c.contains(point)))
-            .map(|h| h.key)
+        self.pick(point).map(|h| h.key)
     }
 
-    fn hit_contains(&self, h: &BuiltHit, point: Point) -> bool {
-        let t = self.slot_transform(h.slot);
-        match &h.band {
-            None => transform_rect(&t, h.rect).contains(point),
-            Some(band) => band.posed(&t).contains(point, self.fraction),
+    pub fn pick(&self, point: Point) -> Option<Hit> {
+        self.items.iter().rev().flat_map(|it| it.hits.iter().rev()).find_map(|h| self.posed(h, point))
+    }
+
+    pub fn extent(&self, key: Key) -> Option<Rect> {
+        self.items.iter().rev().flat_map(|it| it.hits.iter().rev()).filter(|h| h.key == key).find_map(|h| {
+            let rect = clipped(h.shape.extent(&self.slot_transform(h.slot), self.fraction), self.clip_rect(h.clip));
+            (!rect.is_empty()).then_some(rect)
+        })
+    }
+
+    fn posed(&self, h: &BuiltHit, point: Point) -> Option<Hit> {
+        #[cfg(test)]
+        crate::work::add(&crate::work::HIT_TESTS, 1);
+        let clip = self.clip_rect(h.clip);
+        if clip.is_some_and(|c| !c.contains(point)) {
+            return None;
         }
+        let t = self.slot_transform(h.slot);
+        if !h.shape.contains(&t, self.fraction, point) {
+            return None;
+        }
+        let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
+        if !(local.x.is_finite() && local.y.is_finite()) {
+            return None;
+        }
+        Some(Hit { key: h.key, rect: clipped(h.shape.extent(&t, self.fraction), clip), local })
     }
 
     pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
@@ -1167,6 +1183,87 @@ fn for_runs(sorted: &[u32], mut f: impl FnMut(u32, u32)) {
         f(first, count);
         i += count as usize;
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Hit {
+    pub key: Key,
+    pub rect: Rect,
+    pub local: Point,
+}
+
+fn clipped(r: Rect, clip: Option<Rect>) -> Rect {
+    clip.map_or(r, |c| Rect::new(r.x0.max(c.x0), r.y0.max(c.y0), r.x1.min(c.x1), r.y1.min(c.y1)))
+}
+
+fn lerp(a: f32, b: f32, f: f32) -> f32 {
+    a + (b - a) * f
+}
+
+fn angles_at(angles: Tween<(f32, f32)>, f: f32) -> (f32, f32) {
+    (lerp(angles.from.0, angles.to.0, f), lerp(angles.from.1, angles.to.1, f))
+}
+
+impl HitShape {
+    fn contains(&self, t: &Transform, f: f32, p: Point) -> bool {
+        match *self {
+            HitShape::Rect(r) => transform_rect(t, rect_at(r, f)).contains(p),
+            HitShape::Band(band) => band.posed(t).contains(p, f),
+            HitShape::Sector { centre, radii, angles } => {
+                let (a0, a1) = angles_at(angles, f);
+                let span = (a1 - a0).abs();
+                let c = t.apply(centre);
+                let (dx, dy) = (p.x - c.x, p.y - c.y);
+                let r = dx.hypot(dy);
+                span > 0.0 && r >= radii.0 && r < radii.1 && (span >= std::f32::consts::TAU || (dy.atan2(dx) - a0.min(a1)).rem_euclid(std::f32::consts::TAU) < span)
+            }
+        }
+    }
+
+    fn extent(&self, t: &Transform, f: f32) -> Rect {
+        match *self {
+            HitShape::Rect(r) => transform_rect(t, rect_at(r, f)),
+            HitShape::Band(band) => {
+                let posed = band.posed(t);
+                let (y0, y1) = posed.edges.from.lerp(posed.edges.to, f).span();
+                Rect::new(posed.x.0.min(posed.x.1), y0, posed.x.0.max(posed.x.1), y1)
+            }
+            HitShape::Sector { centre, radii, angles } => {
+                let (a0, a1) = angles_at(angles, f);
+                arc_extent(t.apply(centre), radii, a0.min(a1), a0.max(a1))
+            }
+        }
+    }
+}
+
+fn rect_at(r: Tween<Rect>, f: f32) -> Rect {
+    Rect::new(lerp(r.from.x0, r.to.x0, f), lerp(r.from.y0, r.to.y0, f), lerp(r.from.x1, r.to.x1, f), lerp(r.from.y1, r.to.y1, f))
+}
+
+fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let (r0, r1) = radii;
+    if !(r1 > r0 && hi > lo) {
+        return Rect::new(c.x, c.y, c.x, c.y);
+    }
+    if hi - lo >= TAU {
+        return Rect::new(c.x - r1, c.y - r1, c.x + r1, c.y + r1);
+    }
+    let mut out = Rect::new(f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let mut take = |a: f32, r: f32| {
+        let (x, y) = (c.x + r * a.cos(), c.y + r * a.sin());
+        out = Rect::new(out.x0.min(x), out.y0.min(y), out.x1.max(x), out.y1.max(y));
+    };
+    for a in [lo, hi] {
+        take(a, r0.max(0.0));
+        take(a, r1);
+    }
+    let mut k = (lo / FRAC_PI_2).ceil();
+    while k * FRAC_PI_2 < hi {
+        take(k * FRAC_PI_2, r1);
+        k += 1.0;
+    }
+    out
 }
 
 pub(crate) fn transform_rect(t: &Transform, r: Rect) -> Rect {

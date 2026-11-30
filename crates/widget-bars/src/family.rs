@@ -62,8 +62,8 @@ impl Family for Bars {
         BarsState { list: state.list.settled(&layout.rows(model)) }
     }
 
-    fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {

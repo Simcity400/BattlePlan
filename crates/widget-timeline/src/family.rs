@@ -89,7 +89,7 @@ impl Family for Timeline {
         layout.drawn()
     }
 
-    fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
+    fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 }
