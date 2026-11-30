@@ -26,6 +26,49 @@ use std::{
 };
 
 #[test]
+fn a_stepped_window_lays_the_overlay_again_when_a_product_changes_under_its_layout() {
+    use super::{LayerParts, NoProducts, OrdersPolicy, OverlayStep, Overlaying};
+    use replay_data::{BranchId, Hour};
+    use viewer_foundation::perspective::Choice;
+
+    struct ChangingOverlay(Arc<AtomicU32>);
+
+    impl Overlaying<NoProducts> for ChangingOverlay {
+        fn ask(&mut self, ask: std::convert::Infallible) { match ask {} }
+        fn ask_step(&mut self, _side: OverlayStep<'_>, whole: bool, lay: bool, _moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool {
+            if whole && lay {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            true
+        }
+        fn join(&mut self, _layers: &[Box<dyn Layer>], _view: &Choice, _branch: Option<BranchId>, _settling: Settling) -> bool { true }
+        fn stepped(&mut self) {}
+        fn stands_at(&self, _hour: Hour) -> bool { true }
+        fn take(&mut self) -> Option<viewer_runtime::landed::Landed<std::convert::Infallible>> { None }
+        fn reset(&mut self) {}
+        fn generation(&self) -> u64 { 0 }
+        fn hour(&self) -> Option<Hour> { Some(2) }
+        fn loading(&self) -> &[String] { &[] }
+        fn missed(&self) -> &[TableId] { &[] }
+        fn refused(&self) -> bool { false }
+        fn needs_reask(&self) -> bool { false }
+        fn offered_stale(&self, _layers: LayerParts<'_>, _branch: Option<BranchId>) -> bool { false }
+        fn exact_products_match(&self, _layers: LayerParts<'_>, _branch: Option<BranchId>) -> bool {
+            self.0.load(Ordering::Relaxed) >= 2
+        }
+    }
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "stepped overlay with a changed Scripts reply"), quick()).unwrap();
+    let mut side = MapSide::with_orders_policy(Arc::clone(&entry), vec![Box::new(Sum::new(&Arc::default()))], View::default(), OrdersPolicy::MayLag).unwrap();
+    let layouts = Arc::new(AtomicU32::new(0));
+    side.set_overlay(Box::new(ChangingOverlay(Arc::clone(&layouts))));
+    entry.anchor(2, false, 0.0, true);
+    side.catch_up(2).unwrap();
+    assert_eq!(layouts.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn a_stopped_map_rebuilds_its_rows_when_the_shared_playhead_has_passed_the_hour() {
     use std::sync::atomic::AtomicBool;
     use crate::{playhead_host::{OrdersPolicy, views::tests::hourly_steps}, test_support::recorded::record};

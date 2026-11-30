@@ -19,6 +19,34 @@ use viewer_world::scene::passes;
 use viewer_world::scene::*;
 use viewer_world::scene_faults::{Point, Probe};
 
+#[test]
+#[ignore = "verified replay and content; requires BATTLEPLAN_SCENE_FAILURE_INPUT"]
+fn document_overlay_tables_withhold_older_raids() {
+    use viewer_raids::map::raids::RaidIcons;
+
+    let input = Input::load().unwrap();
+    let document = crate::document::Document::load(
+        &input.replay,
+        &content_reader_layers::ResolveOptions { game_dir: input.game, user_dir: input.user, cache_dir: input.cache },
+        false,
+        &crate::document::InitialHour { map_seed: false, branch: Some(input.branch), hour: Some(input.hour), hour_fraction: 0.0 },
+        None,
+        0,
+    ).unwrap();
+    engine_executable::executable_tables::scope(document.content.tables, || {
+        let hour = document.hour().unwrap();
+        let perspective = Choice::default();
+        let ours = hour.vision(&perspective).unwrap().ours();
+        let raids = |at| Arc::new(RaidIcons { built_for: Some((input.branch, at, ours)), ..RaidIcons::default() });
+        let exact = raids(input.hour);
+        let shown = hour.hour_tables_with_raids(&perspective, Arc::clone(&exact), None, Default::default()).unwrap();
+        assert!(Arc::ptr_eq(&shown.raids(), &exact));
+        let older = raids(input.hour - 1);
+        let withheld = hour.hour_tables_with_raids(&perspective, older, None, Default::default()).unwrap();
+        assert!(withheld.raids().report.pending);
+    });
+}
+
 #[derive(serde::Deserialize)]
 pub(crate) struct Input {
     replay: PathBuf,
