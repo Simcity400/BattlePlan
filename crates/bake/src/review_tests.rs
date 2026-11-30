@@ -893,7 +893,7 @@ fn finds_held_damage(cache: &Cache, manifest: &dataset::Manifest, publication: &
     let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
     let unit = Unit { instance: 1, chunk: manifest.span, pass: Pass::Fine, label: "test".into() };
     let held = crate::Cost { damaged: 1, ..crate::Cost::default() };
-    crate::publish_job(cache, manifest, vec![(dataset::cache_key(&manifest.recording, &army, manifest.span), (unit, held, Ok(Done::Skipped(Skip::ReadersPresent))))], publication);
+    crate::publish_job(cache, manifest, vec![(dataset::cache_key(&manifest.recording, &army, manifest.span), false, (unit, held, Ok(Done::Skipped(Skip::ReadersPresent))))], publication);
 }
 
 fn manifests(cache: &Cache) -> Vec<dataset::Manifest> {
@@ -968,8 +968,8 @@ fn a_bake_that_skipped_a_busy_unit_keeps_the_displaced_copy() {
     let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
     let of_b = crate::Publication::default();
     let outcomes = vec![
-        (dataset::cache_key(&b.recording, &factories, span), (unit(0), crate::Cost::default(), Ok(Done::Baked))),
-        (dataset::cache_key(&b.recording, &army, span), (unit(1), crate::Cost::default(), Ok(Done::Skipped(Skip::WriterBusy)))),
+        (dataset::cache_key(&b.recording, &factories, span), false, (unit(0), crate::Cost::default(), Ok(Done::Baked))),
+        (dataset::cache_key(&b.recording, &army, span), false, (unit(1), crate::Cost::default(), Ok(Done::Skipped(Skip::WriterBusy)))),
     ];
     crate::publish_job(&cache, &b, outcomes, &of_b);
     of_b.finish(&cache, &b, &Ended::Complete).unwrap();
