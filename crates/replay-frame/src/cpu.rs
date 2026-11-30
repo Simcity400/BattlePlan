@@ -150,7 +150,7 @@ impl Drop for BlockScope {
     fn drop(&mut self) {
         if let Some(previous) = self.0 {
             with_local(|acc| {
-                acc.charge(current_cycles());
+                acc.charge(sampled_cycles());
                 acc.block = previous;
             });
         }
@@ -162,7 +162,7 @@ pub fn block(ordinal: Option<usize>) -> BlockScope {
         return BlockScope(None);
     }
     BlockScope(with_local(|acc| {
-        acc.charge(current_cycles());
+        acc.charge(sampled_cycles());
         std::mem::replace(&mut acc.block, ordinal)
     }))
 }
@@ -364,7 +364,7 @@ impl Context {
     pub fn enter(self, category: &'static str) -> ContextScope {
         ContextScope(self.0.and_then(|(mut stack, block)| {
             with_local(|acc| {
-                acc.charge(current_cycles());
+                acc.charge(sampled_cycles());
                 let family = stack.last().map_or("-", |label| label.1);
                 stack.push((category, family));
                 let previous = (std::mem::replace(&mut acc.stack, stack), acc.block);
@@ -388,7 +388,7 @@ impl Drop for ContextScope {
     fn drop(&mut self) {
         if let Some((stack, block)) = self.0.take() {
             with_local(|acc| {
-                acc.charge(current_cycles());
+                acc.charge(sampled_cycles());
                 acc.stack = stack;
                 acc.block = block;
             });
@@ -828,9 +828,9 @@ struct ThreadAcc {
 }
 
 impl ThreadAcc {
-    fn charge(&mut self, now: u64) {
-        let spent = now.saturating_sub(self.last);
-        self.last = now;
+    fn charge(&mut self, now: Option<u64>) {
+        let spent = now.map_or(0, |now| now.saturating_sub(self.last));
+        self.last = now.unwrap_or(self.last);
         let wall = Instant::now();
         let waited = wall.saturating_duration_since(self.last_wall).as_nanos() as u64;
         self.last_wall = wall;
@@ -849,7 +849,7 @@ impl ThreadAcc {
     }
 
     fn push(&mut self, category: &'static str, family: Option<&'static str>) {
-        let now = current_cycles();
+        let now = sampled_cycles();
         self.charge(now);
         let family = family
             .or_else(|| self.stack.last().map(|label| label.1))
@@ -877,7 +877,7 @@ impl ThreadAcc {
     }
 
     fn pop(&mut self) {
-        let now = current_cycles();
+        let now = sampled_cycles();
         self.charge(now);
         if self.stack.len() > 1 {
             self.stack.pop();
@@ -890,7 +890,7 @@ struct Local(Arc<Mutex<ThreadAcc>>);
 impl Drop for Local {
     fn drop(&mut self) {
         let mut acc = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = current_cycles();
+        let now = sampled_cycles();
         acc.charge(now);
         if !acc.blocks.is_empty() {
             let mut blocks = BLOCK_TOTALS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1072,13 +1072,16 @@ fn filetime(time: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-#[cfg(windows)]
 fn current_cycles() -> u64 {
+    sampled_cycles().unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn sampled_cycles() -> Option<u64> {
     use windows_sys::Win32::System::Threading::GetCurrentThread;
     CYCLE_READS.with(|reads| reads.set(reads.get() + 1));
     let mut cycles = 0u64;
-    unsafe { QueryThreadCycleTime(GetCurrentThread(), &raw mut cycles) };
-    cycles
+    (unsafe { QueryThreadCycleTime(GetCurrentThread(), &raw mut cycles) } != 0).then_some(cycles)
 }
 
 #[cfg(windows)]
@@ -1124,9 +1127,9 @@ impl Handle {
 }
 
 #[cfg(target_os = "linux")]
-fn current_cycles() -> u64 {
+fn sampled_cycles() -> Option<u64> {
     CYCLE_READS.with(|reads| reads.set(reads.get() + 1));
-    clock_ns(libc::CLOCK_THREAD_CPUTIME_ID).map_or(0, ns_cycles)
+    clock_ns(libc::CLOCK_THREAD_CPUTIME_ID).map(ns_cycles)
 }
 
 #[cfg(target_os = "linux")]
@@ -1161,8 +1164,8 @@ impl Handle {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn current_cycles() -> u64 {
-    0
+fn sampled_cycles() -> Option<u64> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -1199,23 +1202,26 @@ mod reader_tests {
             walls: HashMap::new(),
             last_wall: Instant::now(),
         };
-        acc.charge(10);
+        acc.charge(Some(10));
         assert!(acc.walls.contains_key(&family), "wall time is charged to the label on top, beside its cycles");
         acc.reader_stack.push(grammar);
         acc.stack.push(("reader_raw_grammar", "observer"));
-        acc.charge(30);
+        acc.charge(Some(30));
         acc.stack.push(("decode_wire", "observer"));
-        acc.charge(40);
+        acc.charge(Some(40));
         acc.reader_stack.push(apply);
         acc.stack.push(("reader_raw_apply", "observer"));
-        acc.charge(70);
+        acc.charge(Some(70));
         acc.reader_stack.pop();
         acc.stack.pop();
-        acc.charge(90);
+        acc.charge(Some(90));
         assert_eq!(acc.reader_phases[&grammar][0], 50);
         assert_eq!(acc.reader_phases[&apply][0], 30);
         assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 90);
         assert_eq!(acc.stack.last().unwrap().1, "observer");
+        acc.charge(None);
+        acc.charge(Some(100));
+        assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 100, "a failed read keeps the baseline");
     }
 }
 

@@ -180,7 +180,11 @@ fn workshop(folder: PathBuf, item: String) -> Candidate {
         Ok(document) => describe(&mut candidate, document, |document| {
             match scalar(document, b"archive")? {
                 Some(archive) => {
-                    let name = windows_parts(&archive).last().copied().filter(|name| *name != "..").ok_or_else(|| {
+                    let single = |name: &&str| {
+                        let mut parts = Path::new(name).components();
+                        matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
+                    };
+                    let name = windows_parts(&archive).last().copied().filter(single).ok_or_else(|| {
                         invalid(format!("its archive {archive} has no file name"))
                     })?;
                     fs::canonicalize(folder.join(name))
