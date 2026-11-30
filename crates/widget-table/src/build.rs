@@ -260,12 +260,6 @@ impl RowMut<'_> {
             return self;
         }
         if let Some(p) = self.pending() {
-            if !p.name_set
-                && let Some(name) = name_from(&cell)
-            {
-                p.info.name = name;
-                p.name_set = true;
-            }
             p.cells[column] = Some(cell);
         }
         self
@@ -313,15 +307,15 @@ impl RowMut<'_> {
     }
 
     pub fn flags(self, col: Col<kind::Flags>, flags: Vec<Who>) -> Self {
-        self.put(col.index(), TableCell::Flags(FlagList::Listed(flags.into())))
+        self.put(col.index(), TableCell::Flags(FlagList::Listed(flags.into(), None)))
     }
 
     pub fn icons(self, col: Col<kind::Icons>, icons: Vec<Icon>) -> Self {
-        self.put(col.index(), TableCell::Icons(Icons::Listed(icons.into())))
+        self.put(col.index(), TableCell::Icons(Icons::Listed(icons.into(), None)))
     }
 
     pub fn icons_missing(self, col: Col<kind::Icons>, reason: Reason) -> Self {
-        self.put(col.index(), TableCell::Icons(Icons::Missing(reason)))
+        self.put(col.index(), TableCell::Icons(Icons::Absent(Value::NotRecorded(reason))))
     }
 
     pub fn date(self, col: Col<kind::Date>, hour: Value) -> Self {
@@ -718,7 +712,7 @@ impl TableBuilder {
                 info.branch = true;
             }
             let mut cells = Vec::with_capacity(columns.len());
-            cells.push(TableCell::Info(Box::new(info)));
+            cells.push(TableCell::Blank);
             for (c, cell) in p.cells.into_iter().enumerate().skip(1) {
                 let cell = match cell {
                     Some(cell) => cell,
@@ -730,6 +724,12 @@ impl TableBuilder {
                 };
                 cells.push(declared(&looks[c], cell));
             }
+            if !p.name_set
+                && let Some(name) = cells.iter().find_map(name_from)
+            {
+                info.name = name;
+            }
+            cells[crate::model::INFO] = TableCell::Info(Box::new(info));
             built.push((p.key, cells));
         }
         spec.looks = looks.into();
@@ -786,6 +786,8 @@ pub(crate) fn declared(look: &Look, cell: TableCell) -> TableCell {
         TableCell::Text(t, note) => TableCell::Text(text(t), note),
         TableCell::Who(w) => TableCell::Who(Box::new(Who { name: text(w.name), ..*w })),
         TableCell::Status(s) => TableCell::Status(Box::new(Status { word: text(s.word), ..*s })),
+        TableCell::Flags(FlagList::Listed(list, None)) => TableCell::Flags(FlagList::Listed(list, Some(reason.clone()))),
+        TableCell::Icons(Icons::Listed(list, None)) => TableCell::Icons(Icons::Listed(list, Some(reason.clone()))),
         other => other,
     }
 }
@@ -801,7 +803,7 @@ fn absent_cell(kind: Kind, v: Value) -> TableCell {
         Kind::Text => TableCell::Text(text(), None),
         Kind::Who => TableCell::Who(Box::new(Who::new(text()))),
         Kind::Flags => TableCell::Flags(FlagList::Absent(v)),
-        Kind::Icons => TableCell::Icons(Icons::Missing(reason)),
+        Kind::Icons => TableCell::Icons(Icons::Absent(v)),
         Kind::Date => TableCell::Hour(v),
         Kind::WinRate => TableCell::WinRate(Box::new(WinRate::new(v.clone(), v))),
         Kind::Stock(_) => TableCell::Stock(Box::new(Stock { produced: v.clone(), need: v.clone(), balance: v, share: None, ai: false })),
