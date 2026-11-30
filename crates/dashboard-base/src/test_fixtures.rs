@@ -102,6 +102,16 @@ fn write_with_facts_tables(
     input: Vec<Record>,
     tables: engine_executable::executable_tables::Tables,
 ) {
+    write_segments_with_facts(path, options, identity, &[input], tables);
+}
+
+fn write_segments_with_facts(
+    path: &std::path::Path,
+    options: &crate::products::ContentOptions,
+    identity: &replay_data::identity::Identity,
+    segments: &[Vec<Record>],
+    tables: engine_executable::executable_tables::Tables,
+) {
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
         game_dir: options.options.game_dir.clone(),
         user_dir: options.options.user_dir.clone(),
@@ -121,7 +131,7 @@ fn write_with_facts_tables(
         content_reader_key_names::equipment_facts::gather,
     )
     .unwrap();
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[input]).unwrap();
+    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), segments).unwrap();
     std::fs::write(path, replay.bytes()).unwrap();
     replay::campaign::writer::revise(
         path,
@@ -261,6 +271,32 @@ pub fn recording_with_facts_frames(
     let path = root.join("campaign.battleplan");
     write_with_facts(&path, &options, &identity, input);
     (path, options)
+}
+
+pub fn recording_with_facts_sessions(
+    root: &std::path::Path,
+    files: &[(&str, &str)],
+    sessions: Vec<(u64, Vec<DecodedFrame>)>,
+) -> std::path::PathBuf {
+    let (options, mut identity) = game_folder(root, files);
+    identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
+    let segments: Vec<Vec<Record>> = sessions
+        .into_iter()
+        .map(|(id, frames)| {
+            let frames = frames.into_iter().map(|frame| DecodedFrame { branch: id, ..frame }).collect();
+            let mut input = records(id, frames);
+            let Record::SessionStart(session) = &mut input[0] else {
+                unreachable!("a recording starts with its session")
+            };
+            session.identity = identity.clone();
+            session.process_id = u32::try_from(id).unwrap();
+            session.process_start_time = id;
+            input
+        })
+        .collect();
+    let path = root.join("campaign.battleplan");
+    write_segments_with_facts(&path, &options, &identity, &segments, recorded_tables());
+    path
 }
 
 pub fn with_facts(

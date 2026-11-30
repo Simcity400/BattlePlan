@@ -255,6 +255,12 @@ pub fn settle_manifest(cache: &timeline::Cache, recording: &Recording) -> io::Re
     absent_ok(std::fs::remove_file(displaced_path(cache, recording)))
 }
 
+pub fn manifest_for(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &[(u32, i32, i32)]) -> io::Result<Option<Manifest>> {
+    let probe = Recording { identity: identity.to_vec(), branch, segments: Vec::new(), content: None };
+    let Some((_, Some(held))) = held_manifest(&manifest_path(cache, &probe))? else { return Ok(None) };
+    Ok(Some(held).filter(|held| held.recording.identity == identity && held.recording.branch == branch && held.recording.segments == segments))
+}
+
 pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<Manifest>> {
     let dir = manifest_dir(cache, identity);
     let mut out = Vec::new();
