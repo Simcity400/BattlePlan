@@ -1,7 +1,7 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::model::Model;
+use crate::model::{DeltaError, Model};
 use crate::model::cell::{Cell, RowKey};
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
 use crate::model::table::{Column, Row, TableError};
@@ -141,6 +141,34 @@ impl<C> Log<C> {
             self.dropped += 1;
         }
     }
+
+    pub fn check(&self, d: &LogDelta<C>) -> Result<(), DeltaError> {
+        let base = d.reset.as_ref().unwrap_or(self);
+        let width = base.columns.len();
+        let skip = usize::try_from(d.dropped).unwrap_or(usize::MAX).min(base.rows.len());
+        let kept = |k: &RowKey| base.position(k).is_some_and(|i| i >= skip);
+        let mut added: HashSet<&RowKey> = HashSet::with_capacity(d.appended.len());
+        for r in &d.appended {
+            if r.cells.len() != width {
+                return Err(DeltaError::Width);
+            }
+            if kept(&r.key) || !added.insert(&r.key) {
+                return Err(DeltaError::DuplicateKey);
+            }
+        }
+        if base.limit.is_some_and(|l| base.rows.len() - skip + d.appended.len() > l as usize) {
+            return Err(DeltaError::Bound);
+        }
+        for (k, column, _) in &d.cells {
+            if !kept(k) && !added.contains(k) {
+                return Err(DeltaError::UnknownKey);
+            }
+            if *column as usize >= width {
+                return Err(DeltaError::Column);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<C: Clone + PartialEq + Codec> Model for Log<C> {
@@ -170,7 +198,8 @@ impl<C: Clone + PartialEq + Codec> Model for Log<C> {
         d
     }
 
-    fn apply(&mut self, d: &LogDelta<C>) {
+    fn apply(&mut self, d: &LogDelta<C>) -> Result<(), DeltaError> {
+        self.check(d)?;
         if let Some(t) = &d.reset {
             *self = t.clone();
         }
@@ -188,6 +217,7 @@ impl<C: Clone + PartialEq + Codec> Model for Log<C> {
         for (key, column, cell) in &d.cells {
             self.update(key, *column as usize, cell.clone());
         }
+        Ok(())
     }
 }
 

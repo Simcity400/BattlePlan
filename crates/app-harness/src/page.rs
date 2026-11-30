@@ -371,7 +371,7 @@ impl DemoPage {
         let mut stats = StepStats::default();
         let ctx = Ctx { t: &self.tokens, s: &self.styles, e: &self.entities, text };
         let hour = self.hour;
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text).with_art(&crate::family_page::Flags);
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, crate::ctx_revision(self.cfg.mode, self.cfg.scale)).with_art(&crate::family_page::Flags);
         let clock = widget_core::Clock { dt: dt as f32, fraction: hour.fract() as f32, interval: interval as f32, playing: true, reduced: false, reset: false };
         for (i, w) in self.widgets.iter_mut().enumerate() {
             if let Some(live) = w.live.as_mut() {

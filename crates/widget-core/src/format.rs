@@ -504,7 +504,7 @@ pub fn format_compact_rational(
     denominator: i128,
     options: RationalOptions<'_>,
 ) -> Result<Compact, FormatError> {
-    let exact = format_rational(
+    let shown = format_rational(
         numerator,
         denominator,
         RationalOptions {
@@ -512,6 +512,7 @@ pub fn format_compact_rational(
             ..options
         },
     )?;
+    let exact = format_exact_rational(numerator, denominator, options.signed, false, options.unit)?;
     let whole = numerator.unsigned_abs() / denominator.unsigned_abs();
     let digits = whole.to_string().len();
     let Some((exp, _, letter)) = COMPACT_TIERS
@@ -519,7 +520,7 @@ pub fn format_compact_rational(
         .find(|(_, least, _)| whole >= 1000 && digits >= *least)
     else {
         return Ok(Compact {
-            text: exact.clone(),
+            text: shown,
             exact,
             compacted: false,
         });
@@ -551,13 +552,25 @@ pub fn format_compact_rational(
 }
 
 fn clock(value: Fixed) -> String {
-    let seconds = value.trunc().max(0);
+    hours_minutes_seconds(value.trunc().max(0).unsigned_abs())
+}
+
+fn hours_minutes_seconds(seconds: u128) -> String {
     format!(
         "{}:{:02}:{:02}",
         seconds / 3600,
         (seconds / 60) % 60,
         seconds % 60
     )
+}
+
+fn exact_clock(value: Fixed) -> String {
+    let decimal = Decimal::of(value);
+    let cut = decimal.cut(decimal.natural());
+    let fraction = cut.fraction.trim_end_matches('0');
+    let sign = if value.is_negative() { MINUS.to_string() } else { String::new() };
+    let point = if fraction.is_empty() { "" } else { "." };
+    format!("{sign}{}{point}{fraction}", hours_minutes_seconds(value.trunc().unsigned_abs()))
 }
 
 pub fn format_share(share: Fixed) -> Result<String, FormatError> {
@@ -667,7 +680,7 @@ fn percent_cut(decimal: &Decimal, decimals: usize, percent: bool) -> String {
 pub fn format_exact(value: Fixed, format: &Format) -> Result<String, FormatError> {
     let decimal = Decimal::of(value);
     Ok(match format {
-        Format::ClockSeconds => clock(value),
+        Format::ClockSeconds => exact_clock(value),
         Format::Share => {
             if value.is_negative() || value > Fixed::integer(1) {
                 return Err(FormatError::ShareOutOfRange);
@@ -677,7 +690,6 @@ pub fn format_exact(value: Fixed, format: &Format) -> Result<String, FormatError
         Format::Progress | Format::RecordedPercent | Format::WholePercent | Format::Percent2 => {
             all_digits(&decimal, false, true, "")
         }
-        Format::Amount if value.is_negative() => "!".to_owned(),
         Format::Amount | Format::Width | Format::Integer | Format::Decimal1 => {
             all_digits(&decimal, false, false, "")
         }

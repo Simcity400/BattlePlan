@@ -96,9 +96,8 @@ impl Fixed {
     }
 
     pub fn from_ratio(numerator: i128, denominator: i128) -> Option<Fixed> {
-        if denominator == 0 {
-            return None;
-        }
+        let reduced = Ratio::new(numerator, denominator)?;
+        let (numerator, denominator) = (reduced.numerator(), reduced.denominator());
         let mut rest = denominator.unsigned_abs();
         let (mut twos, mut fives) = (0_u32, 0_u32);
         while rest % 2 == 0 {

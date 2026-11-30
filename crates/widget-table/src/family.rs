@@ -35,8 +35,8 @@ impl Family for TableFamily {
         reduce(model, layout, state, input, cx)
     }
 
-    fn pointed(state: &TableState) -> Option<TableTarget> {
-        state.list.pointed()
+    fn pointed(state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
+        state.list.pointed(layout)
     }
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget) -> Option<Tooltip> {

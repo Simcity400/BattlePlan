@@ -150,10 +150,11 @@ impl<'a> Reader<'a> {
         let mut shift = 0u32;
         loop {
             let b = self.u8()?;
-            if shift >= u128::BITS {
+            let payload = u128::from(b & LOW);
+            if shift >= u128::BITS || (shift > u128::BITS - SEVEN && payload >> (u128::BITS - shift) != 0) {
                 return Err(CodecError::BadNumber);
             }
-            v |= u128::from(b & LOW) << shift;
+            v |= payload << shift;
             if b & MORE == 0 {
                 return Ok(v);
             }

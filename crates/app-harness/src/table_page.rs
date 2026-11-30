@@ -284,7 +284,7 @@ impl TableLive {
                 Some(mut held) => {
                     use widget_core::model::Model;
                     let d = held.diff(&next_model);
-                    held.apply(&d);
+                    held.apply(&d).expect("a diff applies to the model it was taken from");
                     held
                 }
                 None => next_model,
@@ -305,7 +305,7 @@ pub fn single(kind: TableKind, hour: i32, size: (f32, f32), mode: Mode, scale: f
     let s = Scale::new(scale).expect("scale");
     let tokens = Tokens::resolve(Theme::built_in(mode), s);
     let styles = scene_style::FamilyStyles::at(s);
-    let cx = Ctx::new(&tokens, &styles, text).with_art(&Flags);
+    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
     let mut live = TableLive::new(kind, size);
     live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false)
 }

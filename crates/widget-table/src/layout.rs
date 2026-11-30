@@ -446,7 +446,8 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     }
 
     let next_order = next.map(|n| order::ordered(n, state.sort, &state.toggled));
-    let pointed = state.list.pointed();
+    let l = &state.list;
+    let pointed = l.pinned.clone().or_else(|| l.hover.clone()).or_else(|| if l.keyboard { l.focus.clone() } else { None });
     let prints = std::cell::RefCell::new(std::mem::take(&mut model.memo().prints));
     let mut placed = Vec::new();
     let overscan = st.overscan_rows_count as usize;

@@ -105,10 +105,12 @@ impl<F: Family> Panel<F> {
         }
         self.dirty = false;
         let mut out: Out<F::Target> = Out::new().holding(self.scene.held());
-        let shows = self.body.shows_picture() && self.model.is_some();
+        let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
+        let body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
+        let shows = body.shows_picture();
         let fl = frame::layout(&self.frame, self.size.0, self.size.1, shows, cx);
         frame::marks(&self.frame, &fl, self.hover, cx, &mut out);
-        out.begin_body(states::opacity(&self.body, cx));
+        out.begin_body(states::opacity(body, cx));
         match (&self.model, shows) {
             (Some(model), true) => {
                 let layout = F::layout(model, self.next.as_ref(), &self.state, fl.body, cx);
@@ -116,8 +118,8 @@ impl<F: Family> Panel<F> {
                 self.layout = Some(layout);
             }
             _ => {
-                let text = self.body.text(&self.subject);
-                states::marks(&self.body, &text, F::SKELETON, fl.body, cx, &mut out);
+                let text = body.text(&self.subject);
+                states::marks(body, &text, F::SKELETON, fl.body, cx, &mut out);
                 self.layout = None;
             }
         }
@@ -147,7 +149,7 @@ impl<F: Family> Panel<F> {
 
     pub fn tooltip(&self) -> Option<Tooltip> {
         let (model, layout) = (self.model.as_ref()?, self.layout.as_ref()?);
-        F::tooltip(model, layout, &F::pointed(&self.state)?)
+        F::tooltip(model, layout, &F::pointed(&self.state, layout)?)
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
@@ -182,12 +184,13 @@ impl<F: Family> Panel<F> {
 
     pub fn pointer_leave(&mut self, cx: &Ctx<'_>) -> Vec<Intent> {
         self.set_hover(None);
+        self.pressed = None;
         self.body_input(cx, Input::Leave)
     }
 
     pub fn press(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
         let over = self.over(at);
-        self.pressed = over.clone();
+        self.pressed = over.clone().filter(|_| button == Button::Primary);
         match over {
             Some(Target::Body(t)) => self.body_input(cx, Input::Press { at, over: Some(t), button }),
             Some(_) => Vec::new(),
@@ -197,7 +200,7 @@ impl<F: Family> Panel<F> {
 
     pub fn release(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
         let over = self.over(at);
-        let pressed = self.pressed.take();
+        let pressed = self.pressed.take().filter(|_| button == Button::Primary);
         match over {
             Some(Target::Frame(c)) if pressed == Some(Target::Frame(c)) => vec![match c {
                 FrameControl::View(i) => Intent::SetView(i),
@@ -218,6 +221,9 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn focus(&mut self, cx: &Ctx<'_>, on: bool) -> Vec<Intent> {
+        if !on {
+            self.pressed = None;
+        }
         self.body_input(cx, Input::Focus { on })
     }
 

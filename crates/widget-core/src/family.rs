@@ -30,7 +30,7 @@ pub trait Family {
         cx: &Ctx<'_>,
     ) -> (Self::State, Vec<Intent>);
 
-    fn pointed(state: &Self::State) -> Option<Self::Target>;
+    fn pointed(state: &Self::State, layout: &Self::Layout) -> Option<Self::Target>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target) -> Option<Tooltip>;
 }
