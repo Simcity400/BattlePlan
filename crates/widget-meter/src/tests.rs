@@ -874,3 +874,16 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
 }
+
+#[test]
+fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
+    let percent = Format::Number(NumberFormat::new(2).percent(widget_core::Percent::Fraction));
+    for (live, figure, exact) in [("0.9999999996", "99.99%", "99.99999996%"), ("1.0003", "100.03%", "100.03%"), ("-0.01", "\u{2212}1%", "\u{2212}1%"), ("0.68", "68%", "68%"), ("0.0000000004", "<0.01%", "0.00000004%")] {
+        let mut b = MeterBuilder::new(1, "Progress", percent.clone());
+        b.meter("r", Who::named("Basic Machine Tools"), Value::known(Fixed::parse(live).unwrap()), Value::known(Fixed::integer(1)));
+        let m = b.build().unwrap();
+        let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
+        assert_eq!(f.printed().drawn, figure, "a live reading of {live} is drawn");
+        assert_eq!(f.value.text().exact, exact, "a live reading of {live} is exact in the tooltip");
+    }
+}
