@@ -1,7 +1,7 @@
 use crate::colour::Colour;
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
-    FocusRing, Followers, GLASS_BLEND, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_HIGHLIGHT, GLASS_SATURATION, GlassSurface,
+    FocusRing, Followers, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_HIGHLIGHT, GLASS_SATURATION, GlassSurface,
     MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
 };
 use crate::glass::{Backdrop, GlassRecipe, GlassTier};
@@ -77,7 +77,6 @@ impl Tokens {
             tint: self.colour(tint),
             blur,
             saturation,
-            blend: GLASS_BLEND,
             highlight: self.colour(GLASS_HIGHLIGHT),
             edge: self.colour(GLASS_EDGE),
             edge_width: self.stroke.get(GLASS_EDGE_WIDTH),
@@ -91,7 +90,6 @@ impl Tokens {
             canvas: self.colour(BACKDROP_CANVAS),
             lights: BACKDROP_LIGHTS.map(|role| self.colour(role)),
             bake_blur: self.blur.get(BACKDROP_BAKE_BLUR),
-            blend: GLASS_BLEND,
         }
     }
 }
