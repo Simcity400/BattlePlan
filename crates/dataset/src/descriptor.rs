@@ -79,7 +79,6 @@ pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The countr
 pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "The country's recorded map colour at the hour");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The country's flag at the hour, from the current installation");
 pub const TAG: ColumnSpec = ColumnSpec::new("tag", CellKind::Text, "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag");
-pub const UNPLACED: ColumnSpec = ColumnSpec::new("unplaced", CellKind::Value, "Readings at the hour that could not be placed on any country; at least this many while who holds a tag is not known");
 pub const COMPOSITION: ColumnSpec = ColumnSpec::new("composition", CellKind::Text, "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole");
 
 #[derive(Clone, Debug, PartialEq, Eq)]

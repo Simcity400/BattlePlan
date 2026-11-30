@@ -4,7 +4,7 @@ use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, Recorded,
 use replay_recording::cells::TableReader;
 use replay_recording::columnar_frames::Recording;
 use widget_core::model::{Cell, Column, RowKey, Table};
-use widget_core::{Bound, Fixed, Reason, TextValue, Value};
+use widget_core::{Fixed, Reason, TextValue, Value};
 
 use crate::fold::{self, Facts};
 use crate::testing::{holder, recording, snapshot};
@@ -154,9 +154,8 @@ fn readings_that_could_not_be_placed_on_a_country_reach_the_view() {
         snapshot(synthetic, TableId::ArmyTotals, &[totals(7), totals(8), totals(9)]);
     });
     let states = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 2);
+    assert!(states.iter().all(|state| state.table.column("unplaced").is_none()), "the population is held by the state, not repeated in a column");
     assert_eq!(keys(&states[0]), ["AAA#7"]);
-    assert_eq!(cell(&states[0], "AAA#7", "unplaced"), &known(2), "two totals belong to no country");
-    assert!(matches!(cell(&states[1], "AAA#7", "unplaced"), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })), "while a holder is unknown the count is a floor: {:?}", cell(&states[1], "AAA#7", "unplaced"));
     let (placed, unknown) = (crate::rows::population(&states[0]), crate::rows::population(&states[1]));
     assert_eq!((placed.unplaced, placed.refused.is_some()), (2, false), "the view is handed the unplaced count");
     assert_eq!((unknown.unplaced, unknown.refused.is_some()), (2, true), "and the population's refusal while a holder is unknown");

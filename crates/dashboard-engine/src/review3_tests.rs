@@ -41,7 +41,7 @@ fn state(hour: i32) -> Arc<State> {
 }
 
 fn refused() -> Arc<State> {
-    Arc::new(State { table: Table::default(), missing: Some("Army totals are not recorded".into()) })
+    Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"))
 }
 
 fn exact(request: &Request) -> Delivery {

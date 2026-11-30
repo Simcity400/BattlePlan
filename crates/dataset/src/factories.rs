@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column};
-use widget_core::{Bound, Fixed, Format, Value};
+use widget_core::{Format, Reason};
 
-use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG, UNPLACED};
+use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{self, Countries, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
-use crate::rows::{count, reason};
+use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
 
 pub const FACTORY_GROUPS: [&str; 3] = ["military", "naval", "civilian"];
@@ -29,14 +29,13 @@ macro_rules! factory_columns {
             ColumnSpec::new("all.built", CellKind::Value, "Factories of every group built").label("Factories").unit("factories"),
             ColumnSpec::new("all.available", CellKind::Value, "Factories of every group available").label("Factories").unit("factories"),
             ColumnSpec::new("all.top-bar", CellKind::Value, "The top bar's count summed over the groups").label("Factories").unit("factories"),
-            UNPLACED,
         ]
     };
 }
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 4,
+    version: 5,
     title: "Factories by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour",
@@ -146,7 +145,7 @@ pub struct Factories {
     countries: Countries,
     fields: [usize; 17],
     refused: bool,
-    unplaced: Option<Cell>,
+    unplaced: Option<(u32, Option<Reason>)>,
     last: Option<i32>,
     seen: u64,
 }
@@ -167,7 +166,7 @@ impl Factories {
         }
     }
 
-    fn unplaced(&self) -> Cell {
+    fn unplaced(&self) -> (u32, Option<Reason>) {
         fold::visit(self.readings.len());
         let mut count = 0i64;
         let mut seen: BTreeSet<u32> = BTreeSet::new();
@@ -181,13 +180,10 @@ impl Factories {
         for slot in seen {
             count += i64::try_from(self.holding.ids_of_slot(slot).filter(|id| self.readings.contains_key(id)).count().saturating_sub(1)).unwrap_or(0);
         }
-        Cell::Value(match self.holding.unresolved() {
-            Some(_) => Value::partial(Fixed::from(count), reason(UNPLACED_WHY), Bound::AtLeast),
-            None => Value::known(Fixed::from(count)),
-        })
+        (u32::try_from(count).unwrap_or(u32::MAX), self.holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, hour: i32, unplaced: &Cell) {
+    fn row(&mut self, slot: u32, hour: i32) {
         let reading = self.holding.ids_of_slot(slot).find_map(|id| self.readings.get(&id));
         let (Some(reading), Some(country)) = (reading, self.countries.get(&self.holding, &self.facts.identities, slot, hour)) else {
             self.shown.remove(slot);
@@ -199,7 +195,6 @@ impl Factories {
             Ok(value) => count(Some(*value), None, None),
             Err(missing) => count(None, Some(missing.reason()), None),
         }));
-        cells.push(unplaced.clone());
         self.shown.set(slot, country.key.clone(), cells);
     }
 
@@ -242,8 +237,10 @@ impl Fold for Factories {
         if let Some(why) = why {
             if !self.refused || table.moved || holders.moved {
                 self.shown.clear();
+                self.shown.populate(Population::default());
                 self.shown.refuse(Some(Arc::from(why)));
                 self.refused = true;
+                self.unplaced = None;
             }
             return;
         }
@@ -254,18 +251,17 @@ impl Fold for Factories {
             counted = true;
         }
         if counted || self.unplaced.is_none() {
-            let unplaced = self.unplaced();
-            all |= self.unplaced.as_ref() != Some(&unplaced);
-            self.unplaced = Some(unplaced);
+            let (unplaced, refused) = self.unplaced();
+            self.shown.populate(Population { refused: refused.clone(), unplaced, breakdown: None });
+            self.unplaced = Some((unplaced, refused));
         }
-        let unplaced = self.unplaced.clone().unwrap_or_default();
         if all {
             fold::visit(self.readings.len());
             touched.extend(self.shown.ids());
             touched.extend(self.readings.keys().flat_map(|&id| self.holding.slots_of_id(id)));
         }
         for slot in touched {
-            self.row(slot, at.hour, &unplaced);
+            self.row(slot, at.hour);
         }
     }
 
@@ -273,6 +269,7 @@ impl Fold for Factories {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
         *self = Factories::new(self.facts.clone());
         shown.clear();
+        shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
         self.shown = shown;
         self.refused = true;

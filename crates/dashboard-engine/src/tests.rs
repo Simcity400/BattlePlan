@@ -139,7 +139,7 @@ fn a_reading_the_recording_does_not_hold_shows_as_not_recorded() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests[0];
-    let refused = Arc::new(State { table: Table::default(), missing: Some("Army totals are not recorded".into()) });
+    let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     engine.deliver(Delivery { request, found: Found::Reading { shows: 10, quality: Quality::Exact, state: refused } });
     assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("not recorded")));
 }

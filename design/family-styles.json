@@ -948,15 +948,108 @@
  "timeline": {
   "laneHeight": 38,
   "laneHeightCompact": 26,
+  "headingHeight": 20,
   "barHeight": 14,
   "barRadius": "radius-mark",
+  "groupRuleHeight": 4,
   "topAxisHeight": 22,
+  "topPad": 4,
   "labelWidth": 150,
-  "runLabel": "type-label",
-  "playhead": "playhead",
+  "labelMin": 96,
+  "labelMaxRatio": 0.38,
+  "compactBelow": 360,
+  "plotGap": 12,
+  "plotMin": 24,
+  "outcomeWidth": 150,
+  "outcomeMaxRatio": 0.25,
+  "outcomeMinWidth": 540,
+  "outcomeGap": 16,
+  "indent": 18,
+  "chevronWidth": 10,
+  "chevronGap": 6,
+  "chevronSize": 4,
+  "chevronStroke": 1.25,
+  "flagW": 20,
+  "flagH": 13,
+  "flagRadius": 2,
+  "iconSize": 22,
+  "iconRadius": 3,
+  "swatchSize": 12,
+  "swatchRadius": 2.5,
+  "mediaGap": 8,
+  "pairGap": 6,
+  "nameRise": 7,
+  "subDrop": 8,
+  "runLabelGap": 6,
+  "minRun": 1.5,
+  "eventSize": 9,
   "leadingEdge": 2,
+  "leadingEdgeOpacity": 0.55,
+  "endedOpacity": 0.82,
+  "tickGap": 8,
+  "monthSteps": [1, 3, 6, 12, 24, 60, 120],
+  "playheadWidth": 1,
+  "playheadDot": 2.5,
+  "zoomMinHours": 720,
+  "zoomStep": 2,
+  "panRatio": 0.25,
+  "nameFont": "type-body",
+  "subFont": "type-label",
+  "runLabel": "type-label",
+  "tickFont": "type-label",
+  "outcomeFont": "type-label",
+  "headingFont": "type-label",
+  "emptyFont": "type-body",
+  "hoverBand": "row-hover",
+  "selectedBand": "row-selected",
+  "nameInk": {
+   "role": "text-primary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "subInk": {
+   "role": "text-secondary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "runLabelInk": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
+  "outcomeInk": {
+   "role": "text-primary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "headingInk": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
+  "tickInk": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
+  "yearInk": {
+   "role": "text-primary",
+   "on": ["panel"]
+  },
+  "emptyInk": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
+  "runFill": {
+   "role": "data-measure",
+   "on": ["panel"]
+  },
+  "chevronMark": {
+   "role": "text-tertiary",
+   "on": ["panel", "hoverBand", "selectedBand"]
+  },
+  "playhead": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
   "laneDivider": "hairline",
-  "endedOpacity": 0.82
+  "groupDivider": "hairline-strong",
+  "yearGrid": "grid",
+  "leadingEdgeLine": "text-primary"
  },
  "flow": {
   "labelWidthRatio": 0.22,
