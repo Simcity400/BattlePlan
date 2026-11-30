@@ -77,6 +77,8 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 tauri = { version = "2.11.5", default-features = false, features = ["common-controls-v6", "compression", "dbus", "default", "dynamic-acl", "tauri-runtime-wry", "tray-icon", "webkit2gtk", "webview2-com", "wry", "x11"] }
 test-unify = { workspace = true }
 unify-bitflags-1 = { workspace = true }
+unify-getrandom = { workspace = true }
 unify-windows-sys-0-52 = { workspace = true }
+unify-winit = { workspace = true }
 viewer-playback = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }

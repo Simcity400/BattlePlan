@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -24,6 +40,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "once_cell",
  "version_check",
  "zerocopy",
@@ -122,6 +139,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "app-harness"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "dpi",
+ "indexmap 2.14.2",
+ "lock_api",
+ "log",
+ "naga",
+ "num-traits",
+ "once_cell",
+ "parking_lot",
+ "png 0.18.1",
+ "pollster 1.0.1",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "skrifa",
+ "test-unify",
+ "thiserror 2.0.20",
+ "tracing",
+ "wgpu",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.52.0",
+ "winit",
+]
+
+[[package]]
 name = "app-update"
 version = "0.1.0"
 dependencies = [
@@ -130,6 +177,7 @@ dependencies = [
  "bitflags 1.3.2",
  "fdeflate",
  "flate2",
+ "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "lock_api",
  "log",
@@ -181,10 +229,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayref"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
+
+[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+
+[[package]]
+name = "as-raw-xcb-connection"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
 name = "ash"
@@ -474,6 +534,18 @@ dependencies = [
 
 [[package]]
 name = "calloop-wayland-source"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95a66a987056935f7efce4ab5668920b5d0dac4a7c99991a67395f13702ddd20"
+dependencies = [
+ "calloop 0.13.0",
+ "rustix 0.38.44",
+ "wayland-backend",
+ "wayland-client",
+]
+
+[[package]]
+name = "calloop-wayland-source"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "138efcf0940a02ebf0cc8d1eff41a1682a46b431630f4c52450d6265876021fa"
@@ -578,6 +650,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "rand_core",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -653,6 +736,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -1279,6 +1363,7 @@ dependencies = [
  "collector-test-support",
  "collector-timing",
  "collector-workers",
+ "either",
  "engine-allocation",
  "engine-deployment",
  "engine-executable",
@@ -1323,6 +1408,7 @@ dependencies = [
  "collector-test-support",
  "collector-timing",
  "collector-workers",
+ "either",
  "engine-allocation",
  "engine-deployment",
  "engine-executable",
@@ -1738,6 +1824,7 @@ dependencies = [
  "collector-projection",
  "collector-test-support",
  "collector-timing",
+ "either",
  "engine-air-history",
  "engine-allocation",
  "engine-events",
@@ -2489,6 +2576,7 @@ dependencies = [
  "collector-status",
  "collector-test-support",
  "collector-timing",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native",
@@ -2865,6 +2953,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-air-history",
  "engine-allocation",
  "engine-characters",
@@ -3093,6 +3182,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-fixed-layout",
@@ -3452,6 +3542,7 @@ dependencies = [
  "content-reader-unit-path",
  "content-reader-wargoals",
  "content-reader-weather",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-frame",
@@ -3471,6 +3562,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3503,6 +3595,7 @@ dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-layers",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3525,6 +3618,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3547,6 +3641,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3569,6 +3664,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3588,6 +3684,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "job-priority",
  "num-traits",
@@ -3606,6 +3703,7 @@ dependencies = [
  "content-reader-gui",
  "content-reader-layers",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3625,6 +3723,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3661,6 +3760,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3730,6 +3830,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3751,6 +3852,7 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-parser",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-heap",
  "num-traits",
@@ -3773,6 +3875,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-heap",
  "num-traits",
@@ -3790,6 +3893,7 @@ dependencies = [
  "content-reader-defines",
  "content-reader-layers",
  "content-reader-naval-combat-defines",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3807,6 +3911,7 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-naval-path",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3838,6 +3943,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -3858,6 +3964,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-parser",
  "content-reader-province-area",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3881,6 +3988,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-raids",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-data",
@@ -3921,6 +4029,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-data",
@@ -3954,6 +4063,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-scripted-localisation",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -3973,6 +4083,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-settings",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -3996,6 +4107,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-sound",
+ "either",
  "engine-allocation",
  "log",
  "num-traits",
@@ -4016,6 +4128,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-state-categories",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -4036,6 +4149,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -4053,6 +4167,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-parser",
  "content-reader-unit-path",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -4072,6 +4187,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-script",
  "content-reader-wargoals",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-identity",
@@ -4094,6 +4210,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "content-reader-weather",
+ "either",
  "engine-allocation",
  "num-traits",
  "replay-data",
@@ -4141,6 +4258,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -4247,6 +4365,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "core-events",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -4273,6 +4392,12 @@ dependencies = [
  "test-unify",
  "zstd",
 ]
+
+[[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "coreaudio-rs"
@@ -4521,10 +4646,12 @@ dependencies = [
  "dashboard-text",
  "dashboard-wars",
  "dashboard-world",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -4584,10 +4711,12 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-air-history",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -4654,6 +4783,7 @@ dependencies = [
  "dashboard-follow",
  "dashboard-query",
  "dashboard-text",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-events",
@@ -4665,6 +4795,7 @@ dependencies = [
  "engine-production",
  "engine-projects",
  "engine-research",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -4722,10 +4853,12 @@ dependencies = [
  "content-reader-script",
  "content-reader-settings",
  "dashboard-core",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "job-priority",
  "num-traits",
  "recorder-derive",
@@ -4779,10 +4912,12 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-fuel",
  "engine-heap",
  "engine-native-land",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -4842,6 +4977,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-effects",
  "dashboard-text",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native",
@@ -4849,6 +4985,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-parts",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -4886,6 +5023,7 @@ dependencies = [
  "content-reader-regions",
  "dashboard-declare",
  "dashboard-query",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -4935,6 +5073,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-heap",
  "engine-intelligence",
  "engine-native-air",
@@ -4942,6 +5081,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-memory",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -4998,12 +5138,14 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-land-inputs",
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5061,10 +5203,12 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-heap",
  "engine-native-land",
  "engine-native-naval",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5110,9 +5254,11 @@ dependencies = [
  "dashboard-players",
  "dashboard-query",
  "dashboard-text",
+ "either",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5169,6 +5315,7 @@ dependencies = [
  "dashboard-research",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -5176,6 +5323,7 @@ dependencies = [
  "engine-native-politics",
  "engine-power-balance",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5231,6 +5379,7 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native",
@@ -5238,6 +5387,7 @@ dependencies = [
  "engine-native-parts",
  "engine-resources",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5284,6 +5434,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "dashboard-declare",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -5333,10 +5484,12 @@ dependencies = [
  "dashboard-research",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
  "engine-projects",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5404,6 +5557,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-query",
  "dashboard-text",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -5415,6 +5569,7 @@ dependencies = [
  "engine-projects",
  "engine-research",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -5471,11 +5626,13 @@ dependencies = [
  "dashboard-text",
  "dashboard-wars",
  "dashboard-world",
+ "either",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
  "engine-projects",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -5533,12 +5690,14 @@ dependencies = [
  "dashboard-query",
  "dashboard-text",
  "dashboard-world",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
  "engine-native-air",
  "engine-native-land",
  "engine-stability",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",
  "num-traits",
@@ -6784,6 +6943,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fontconfig-parser"
+version = "0.5.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbc773e24e02d4ddd8395fd30dc147524273a83e54e0f312d986ea30de5f5646"
+dependencies = [
+ "roxmltree",
+]
+
+[[package]]
+name = "fontdb"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
+dependencies = [
+ "fontconfig-parser",
+ "log",
+ "memmap2",
+ "slotmap",
+ "tinyvec",
+]
+
+[[package]]
 name = "foreign-types"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7052,6 +7233,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+ "rand_core",
 ]
 
 [[package]]
@@ -8216,6 +8398,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "once_cell",
@@ -8237,6 +8420,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -8280,6 +8464,7 @@ dependencies = [
  "dpi",
  "engine-executable",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -8317,6 +8502,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -8332,6 +8518,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-parser",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "map-display-data",
@@ -9214,6 +9401,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9394,6 +9590,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -9609,6 +9806,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.1",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "psm"
 version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9668,6 +9881,31 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "rand"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+dependencies = [
+ "getrandom 0.4.3",
+ "rand_core",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core",
+]
 
 [[package]]
 name = "range-alloc"
@@ -9749,6 +9987,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-weather",
  "dashboard-core",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -9758,6 +9997,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-politics",
  "engine-sites",
+ "getrandom 0.4.3",
  "job-priority",
  "num-traits",
  "recorder-derive",
@@ -9816,8 +10056,10 @@ dependencies = [
  "content-reader-states",
  "content-reader-weather",
  "dashboard-core",
+ "either",
  "engine-executable",
  "engine-native-land",
+ "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "log",
  "num-traits",
@@ -9855,6 +10097,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -9888,6 +10131,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-air",
  "engine-native-land",
@@ -9915,6 +10159,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-fuel",
  "engine-native",
@@ -9941,6 +10186,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -9969,6 +10215,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -9991,6 +10238,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "num-traits",
@@ -10013,6 +10261,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "game-model",
@@ -10038,6 +10287,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -10064,6 +10314,7 @@ dependencies = [
  "content-reader-parser",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-parts",
  "num-traits",
@@ -10094,6 +10345,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "content-reader-weather",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -10121,6 +10373,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -10149,6 +10402,7 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
+ "either",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -10189,6 +10443,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-states",
  "content-reader-weather",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-naval",
@@ -10267,6 +10522,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -10297,6 +10553,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-air-history",
  "engine-native-land",
  "num-traits",
@@ -10325,6 +10582,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10356,6 +10614,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
@@ -10386,6 +10645,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "engine-native-memory",
  "num-traits",
@@ -10413,6 +10673,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-land-inputs",
  "engine-native",
  "engine-native-land",
@@ -10447,6 +10708,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-naval",
@@ -10478,6 +10740,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "engine-native-parts",
  "num-traits",
@@ -10506,6 +10769,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10534,6 +10798,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10561,6 +10826,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-air-history",
  "engine-native-land",
  "engine-production",
@@ -10592,6 +10858,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "num-traits",
@@ -10619,6 +10886,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10645,6 +10913,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10672,6 +10941,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -10712,6 +10982,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -10741,6 +11012,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10767,6 +11039,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10797,6 +11070,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-land-inputs",
  "engine-native-land",
@@ -10831,6 +11105,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-intelligence",
  "engine-native-intelligence",
  "engine-native-land",
@@ -10860,6 +11135,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-land-inputs",
  "engine-native-land",
  "num-traits",
@@ -10889,6 +11165,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "num-traits",
@@ -10918,6 +11195,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-memory",
@@ -10950,6 +11228,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -10977,6 +11256,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11004,6 +11284,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
@@ -11034,6 +11315,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "engine-native-naval",
@@ -11063,6 +11345,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11090,6 +11373,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11123,6 +11407,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11151,6 +11436,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-land",
  "num-traits",
@@ -11181,6 +11467,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native",
  "engine-native-land",
@@ -11212,6 +11499,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11242,6 +11530,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native",
  "engine-native-land",
@@ -11275,6 +11564,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native",
  "engine-native-air",
  "engine-native-land",
@@ -11306,6 +11596,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11333,6 +11624,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11360,6 +11652,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive",
@@ -11387,6 +11680,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11414,6 +11708,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11440,6 +11735,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11466,6 +11762,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11493,6 +11790,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11522,6 +11820,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "content-reader-states",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -11548,6 +11847,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11574,6 +11874,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "engine-native-parts",
  "num-traits",
@@ -11601,6 +11902,7 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11632,6 +11934,7 @@ dependencies = [
  "content-reader-script",
  "content-reader-states",
  "content-reader-weather",
+ "either",
  "engine-native-land",
  "num-traits",
  "recorder-derive-framework",
@@ -11650,6 +11953,7 @@ dependencies = [
 name = "recorder-platform"
 version = "0.1.0"
 dependencies = [
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-memory",
@@ -11673,6 +11977,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -11708,6 +12013,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "recorder-derive-framework",
@@ -11734,6 +12040,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -11762,6 +12069,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "num-traits",
@@ -11902,6 +12210,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -11930,6 +12239,7 @@ name = "replay-capture-spool"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12060,6 +12370,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "gilrs",
  "png 0.18.1",
  "recorder-derive",
@@ -12087,6 +12398,7 @@ dependencies = [
  "windows-core 0.61.2",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -12101,6 +12413,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12160,6 +12473,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "crc32fast",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12192,6 +12506,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-executable",
  "engine-native-land",
  "foldhash 0.2.0",
@@ -12239,6 +12554,7 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "dashboard-declare",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12443,6 +12759,7 @@ name = "replay-settings"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "either",
  "engine-allocation",
  "job-priority",
  "rayon",
@@ -12588,6 +12905,7 @@ dependencies = [
  "content-reader-map",
  "content-reader-province-area",
  "content-reader-regions",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
@@ -12712,6 +13030,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12783,8 +13107,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "scene-marks"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "bytemuck",
+ "num-traits",
+ "proptest",
+ "scene-style",
+ "test-unify",
+]
+
+[[package]]
+name = "scene-render"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "bytemuck",
+ "indexmap 2.14.2",
+ "lock_api",
+ "log",
+ "naga",
+ "num-traits",
+ "once_cell",
+ "parking_lot",
+ "scene-marks",
+ "scene-style",
+ "scene-text",
+ "skrifa",
+ "test-unify",
+ "thiserror 2.0.20",
+ "wgpu",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "scene-style"
 version = "0.1.0"
+
+[[package]]
+name = "scene-text"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "fontdb",
+ "harfrust",
+ "hashbrown 0.17.1",
+ "log",
+ "num-traits",
+ "once_cell",
+ "scene-marks",
+ "scene-style",
+ "skrifa",
+ "smallvec",
+ "test-unify",
+ "thiserror 2.0.20",
+ "vello_cpu",
+]
 
 [[package]]
 name = "schannel"
@@ -12857,6 +13237,19 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "sctk-adwaita"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
+dependencies = [
+ "ab_glyph",
+ "log",
+ "memmap2",
+ "smithay-client-toolkit 0.19.2",
+ "tiny-skia",
+]
 
 [[package]]
 name = "security-framework"
@@ -13097,9 +13490,11 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-script",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "log",
@@ -13195,13 +13590,38 @@ checksum = "b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f"
 
 [[package]]
 name = "smithay-client-toolkit"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016"
+dependencies = [
+ "bitflags 2.13.1",
+ "calloop 0.13.0",
+ "calloop-wayland-source 0.3.0",
+ "cursor-icon",
+ "libc",
+ "log",
+ "memmap2",
+ "rustix 0.38.44",
+ "thiserror 1.0.69",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-csd-frame",
+ "wayland-cursor",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+ "xkeysym",
+]
+
+[[package]]
+name = "smithay-client-toolkit"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0512da38f5e2b31201a93524adb8d3136276fa4fe4aafab4e1f727a82b534cc0"
 dependencies = [
  "bitflags 2.13.1",
  "calloop 0.14.4",
- "calloop-wayland-source",
+ "calloop-wayland-source 0.4.1",
  "cursor-icon",
  "libc",
  "log",
@@ -13227,7 +13647,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71704c03f739f7745053bde45fa203a46c58d25bc5c4efba1d9a60e9dba81226"
 dependencies = [
  "libc",
- "smithay-client-toolkit",
+ "smithay-client-toolkit 0.20.0",
  "wayland-backend",
 ]
 
@@ -13331,6 +13751,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "strict-num"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
 name = "string_cache"
@@ -13893,7 +14319,6 @@ dependencies = [
  "dirs",
  "dirs-sys",
  "dunce",
- "either",
  "equivalent",
  "erased-serde",
  "fnv",
@@ -14069,6 +14494,31 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.11.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83d13394d44dae3207b52a326c0c85a8bf87f1541f23b0d143811088497b09ab"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "tiny-skia-path",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.11.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
 ]
 
 [[package]]
@@ -14360,6 +14810,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+
+[[package]]
 name = "type-map"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14379,6 +14835,12 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unic-char-property"
@@ -14603,6 +15065,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "foldhash 0.2.0",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -14670,6 +15133,7 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -14699,6 +15163,7 @@ dependencies = [
  "engine-air-history",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -14729,6 +15194,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14741,6 +15207,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-sound",
  "cpal",
+ "either",
  "engine-allocation",
  "engine-executable",
  "engine-heap",
@@ -14775,6 +15242,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -14801,6 +15269,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14826,6 +15295,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -14852,6 +15322,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14890,6 +15361,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-parts",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "once_cell",
@@ -14917,6 +15389,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -14944,6 +15417,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -14972,6 +15446,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15010,6 +15485,7 @@ dependencies = [
  "engine-occupation",
  "engine-railways",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "num-traits",
@@ -15038,6 +15514,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15068,6 +15545,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -15098,6 +15576,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15118,6 +15597,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15145,6 +15625,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15174,6 +15655,7 @@ dependencies = [
  "engine-native-naval",
  "engine-native-parts",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15202,6 +15684,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15219,6 +15702,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15241,6 +15725,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15273,6 +15758,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -15295,6 +15781,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15322,6 +15809,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -15347,6 +15835,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15372,6 +15861,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "foldhash 0.2.0",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -15419,6 +15909,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15441,6 +15932,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "once_cell",
@@ -15479,6 +15971,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15500,6 +15993,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "foldhash 0.2.0",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-products",
@@ -15538,6 +16032,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15562,6 +16057,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -15602,6 +16098,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15628,6 +16125,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -15667,6 +16165,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15687,6 +16186,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "map-snow",
@@ -15715,6 +16215,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15741,6 +16242,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -15770,6 +16272,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15798,6 +16301,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -15828,6 +16332,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15851,6 +16356,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -15879,6 +16385,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15904,6 +16411,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "num-traits",
@@ -15931,6 +16439,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -15967,6 +16476,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -16033,6 +16543,7 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -16072,6 +16583,7 @@ dependencies = [
  "engine-native-parts",
  "engine-research",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-content",
@@ -16097,6 +16609,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16124,6 +16637,7 @@ dependencies = [
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "num-traits",
@@ -16151,6 +16665,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16177,6 +16692,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "engine-native-parts",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -16202,6 +16718,7 @@ dependencies = [
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -16226,6 +16743,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -16255,6 +16773,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16277,6 +16796,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-display-data",
  "map-snow",
@@ -16301,6 +16821,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16319,6 +16840,7 @@ dependencies = [
  "dpi",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -16343,6 +16865,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16371,6 +16894,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "game-model",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -16398,6 +16922,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16426,6 +16951,7 @@ dependencies = [
  "engine-native",
  "engine-native-land",
  "engine-native-parts",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "num-traits",
  "once_cell",
@@ -16449,6 +16975,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16473,6 +17000,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "job-priority",
  "map-display-data",
@@ -16502,6 +17030,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16529,6 +17058,7 @@ dependencies = [
  "eframe",
  "engine-heap",
  "engine-native-land",
+ "getrandom 0.4.3",
  "indexmap 2.14.2",
  "map-content",
  "map-display-data",
@@ -16569,6 +17099,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.52.0",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
@@ -16771,6 +17302,19 @@ name = "wayland-protocols-misc"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags 2.13.1",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-plasma"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91"
 dependencies = [
  "bitflags 2.13.1",
  "wayland-backend",
@@ -17557,10 +18101,12 @@ version = "0.30.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
 dependencies = [
+ "ahash",
  "android-activity",
  "atomic-waker",
  "bitflags 2.13.1",
  "block2 0.5.1",
+ "bytemuck",
  "calloop 0.13.0",
  "cfg_aliases",
  "concurrent-queue",
@@ -17570,24 +18116,34 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
+ "memmap2",
  "ndk",
  "objc2 0.5.2",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-ui-kit 0.2.2",
  "orbclient",
+ "percent-encoding",
  "pin-project",
  "raw-window-handle",
  "redox_syscall 0.4.1",
  "rustix 0.38.44",
+ "sctk-adwaita",
+ "smithay-client-toolkit 0.19.2",
  "smol_str",
  "tracing",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
  "web-sys",
  "web-time",
  "windows-sys 0.52.0",
+ "x11-dl",
+ "x11rb",
  "xkbcommon-dl",
 ]
 
@@ -17708,7 +18264,11 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
+ "as-raw-xcb-connection",
  "gethostname",
+ "libc",
+ "libloading 0.8.9",
+ "once_cell",
  "rustix 1.1.4",
  "x11rb-protocol",
 ]

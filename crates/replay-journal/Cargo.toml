@@ -61,5 +61,6 @@ replay-journal = { workspace = true, features = ["journal", "recording", "test-s
 test-unify = { workspace = true }
 unify-bitflags-2 = { workspace = true }
 unify-bytemuck = { workspace = true }
+unify-either = { workspace = true }
 unify-num-traits = { workspace = true }
 unify-smallvec = { workspace = true }

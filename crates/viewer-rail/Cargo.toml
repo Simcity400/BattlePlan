@@ -71,6 +71,7 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-bitflags-2 = { workspace = true }
 unify-dpi = { workspace = true }
+unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-num-traits = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -81,6 +82,7 @@ unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 unify-windows-sys-0-52 = { workspace = true }
 unify-windows-sys-0-59 = { workspace = true }
+unify-winit = { workspace = true }
 viewer-foundation = { workspace = true, features = ["test-support"] }
 viewer-models = { workspace = true, features = ["test-support"] }
 viewer-rail = { workspace = true, features = ["test-support"] }

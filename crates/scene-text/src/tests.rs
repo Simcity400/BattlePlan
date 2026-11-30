@@ -1,0 +1,122 @@
+use crate::{GlyphAtlas, Ink, InkedGlyph, TextSystem};
+use scene_marks::{ShapedText, TextMeasure};
+use scene_style::TypeStyle;
+
+fn style(size: f32, weight: u16, tabular: bool) -> TypeStyle {
+    TypeStyle { size, line_height: size * 1.4, weight, tracking: 0.0, tabular }
+}
+
+#[test]
+fn a_changing_tabular_digit_moves_none_of_its_neighbours() {
+    let text = TextSystem::bundled_only();
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let data = style(12.0 * scale, 500, true);
+        let a = text.shape("3,177,878", &data, None);
+        let b = text.shape("3,177,879", &data, None);
+        let c = text.shape("8,111,111", &data, None);
+        assert_eq!(a.glyphs.len(), 9);
+        assert_eq!(a.width, b.width);
+        assert_eq!(a.width, c.width);
+        let xs = |s: &ShapedText| s.glyphs.iter().map(|g| g.x).collect::<Vec<_>>();
+        assert_eq!(xs(&a), xs(&b));
+        assert_eq!(xs(&a), xs(&c));
+        let changed: Vec<usize> = (0..9).filter(|&i| a.glyphs[i].id != b.glyphs[i].id).collect();
+        assert_eq!(changed, vec![8]);
+    }
+}
+
+#[test]
+fn pens_are_whole_pixels_and_track_the_exact_advance_at_fractional_scale() {
+    let text = TextSystem::bundled_only();
+    let one = text.shape("Kesprais Union", &style(12.5, 400, false), None);
+    for scale in [1.25f32, 1.5, 1.75] {
+        let s = text.shape("Kesprais Union", &style(12.5 * scale, 400, false), None);
+        assert_eq!(s.glyphs.len(), one.glyphs.len());
+        assert!((s.width - one.width * scale).abs() < 0.05, "{scale}: {} vs {}", s.width, one.width * scale);
+        let mut exact = 0.0f32;
+        for (k, (g, g1)) in s.glyphs.iter().zip(&one.glyphs).enumerate() {
+            assert!((g.x as f32 - g1.x as f32 * scale).abs() <= 0.5 * scale + 0.5, "{scale}: {} vs {}", g.x, g1.x);
+            if k > 0 {
+                assert!(g.x > s.glyphs[k - 1].x || g.x == s.glyphs[k - 1].x);
+            }
+            exact = exact.max(g.x as f32);
+        }
+        assert!(exact <= s.width);
+    }
+}
+
+#[test]
+fn names_truncate_with_an_ellipsis_inside_the_width() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5 * 1.25, 400, false);
+    let full = text.shape("Federated Union of Kesprais and Valbel Republics", &body, None);
+    let cut = text.shape("Federated Union of Kesprais and Valbel Republics", &body, Some(112.0));
+    let ellipsis = text.shape("\u{2026}", &body, None);
+    assert!(!full.truncated && cut.truncated);
+    assert!(cut.width <= 112.0 + 1e-3, "{}", cut.width);
+    assert!(cut.width > 80.0);
+    assert_eq!(cut.glyphs.last().map(|g| g.id), ellipsis.glyphs.first().map(|g| g.id));
+    assert!(!text.shape("Ostor", &body, Some(112.0)).truncated);
+}
+
+#[test]
+fn bundled_inter_covers_latin_cyrillic_greek_and_vietnamese() {
+    let text = TextSystem::bundled_only();
+    for s in ["Österreich", "Россия", "Ελλάδα", "Việt Nam", "Łódź"] {
+        let shaped = text.shape(s, &style(12.5, 400, false), None);
+        assert!(!shaped.glyphs.is_empty());
+        for g in &shaped.glyphs {
+            assert!(text.raster(g.id, Ink::Dark).width > 0 || s.contains(' '), "{s} has a blank glyph");
+        }
+    }
+}
+
+#[test]
+fn rasters_are_deterministic_and_weight_changes_them() {
+    let text = TextSystem::bundled_only().with_stem_darkening(0.0, 0.0);
+    let regular = text.shape("R", &style(13.0, 400, false), None).glyphs[0].id;
+    let bold = text.shape("R", &style(13.0, 700, false), None).glyphs[0].id;
+    assert_ne!(regular, bold);
+    let a = text.raster(regular, Ink::Dark);
+    assert_eq!(a, text.raster(regular, Ink::Dark));
+    let ink = |b: &crate::GlyphBitmap| b.data.iter().map(|&v| u32::from(v)).sum::<u32>();
+    assert!(ink(&text.raster(bold, Ink::Dark)) > ink(&a) * 11 / 10);
+}
+
+#[test]
+fn light_ink_rasters_carry_the_stem_darkening_and_dark_ink_rasters_do_not() {
+    let text = TextSystem::bundled_only().with_stem_darkening(0.0, 0.5);
+    let id = text.shape("e", &style(12.0, 400, false), None).glyphs[0].id;
+    let ink = |b: &crate::GlyphBitmap| b.data.iter().map(|&v| u32::from(v)).sum::<u32>();
+    let dark = text.raster(id, Ink::Dark);
+    let light = text.raster(id, Ink::Light);
+    assert!(ink(&light) > ink(&dark) * 115 / 100, "{} vs {}", ink(&light), ink(&dark));
+    assert_eq!(Ink::of_tint(scene_marks::Color::hex(0xe9edf3).0), Ink::Light);
+    assert_eq!(Ink::of_tint(scene_marks::Color::hex(0x161a21).0), Ink::Dark);
+    assert_eq!(InkedGlyph { id, ink: Ink::Light }.index(), id.0 * 2 + 1);
+}
+
+#[test]
+fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_are_held() {
+    let text = TextSystem::bundled_only();
+    let shaped = text.shape("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", &style(12.0, 400, false), None);
+    let mut atlas = GlyphAtlas::new(64, 64 * 64);
+    for g in &shaped.glyphs {
+        let e = atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }, &text);
+        assert!(e.w > 0);
+        atlas.release(InkedGlyph { id: g.id, ink: Ink::Dark });
+    }
+    let s = atlas.stats();
+    assert_eq!(s.pages, 1);
+    assert!(s.evictions > 0);
+    assert_eq!(s.refused, 0);
+    let mut held = 0;
+    for g in &shaped.glyphs {
+        if atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }, &text).w > 0 {
+            held += 1;
+        }
+    }
+    assert!(held < shaped.glyphs.len());
+    assert!(atlas.stats().refused > 0);
+    assert_eq!(atlas.stats().referenced, held);
+}
