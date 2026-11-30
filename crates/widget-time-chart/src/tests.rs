@@ -1705,3 +1705,76 @@ fn a_marker_gliding_out_of_the_plot_stays_in_its_lane() {
     let clips = shown.clips.clone();
     assert!(lane_clips.iter().all(|&c| c > 0 && clips.get(c as usize - 1) == Some(&l.marker_lane)), "marker ticks clip to their lane: {lane_clips:?} of {clips:?}");
 }
+
+#[test]
+fn zooming_to_the_first_day_of_a_long_wide_campaign_declares_slots_for_what_is_visible() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 438_000, "Divisions", Format::Integer);
+    b.end_labels(false);
+    for e in 0..1500 {
+        b.line(&format!("C{e:04}"), who(&format!("Country {e}"), (e % 20) as u8)).readings([(H1936, known(e)), (H1936 + 438_000, known(e + 1))]);
+    }
+    let m = b.build().unwrap();
+    let state = ChartState { zoom: Some(crate::Zoom::Window(H1936, H1936 + 24)), ..ChartState::default() };
+    let cx = kit.cx();
+    let l = TimeChart::layout(&m, None, &state, Rect::new(0.0, 0.0, 700.0, 400.0), &cx);
+    let mut out = Out::new();
+    TimeChart::marks(&m, &l, &state, &cx, &mut out);
+    let declared = out.picture().projections.len();
+    assert!(declared <= 1500 * 2 + 200, "{declared} projections declared for a 24-hour view");
+}
+
+#[test]
+fn a_zoomed_chart_announces_the_window_it_shows() {
+    let kit = Kit::new();
+    let m = chart(1, H1936, H1936 + 1000, 1, None);
+    let state = ChartState { zoom: Some(crate::Zoom::Window(H1936 + 100, H1936 + 124)), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 600.0, 240.0);
+    let chart_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Chart).unwrap();
+    assert_eq!(chart_node.name, format!("Divisions: 1 series, {}", widget_core::date::format_date_range(H1936 + 100, H1936 + 124)));
+}
+
+#[test]
+fn an_unflagged_end_label_measures_the_swatch_it_paints() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 50, "V", Format::Integer);
+    b.line("A", who("A country with a long name", 0)).reading(H1936 + 50, known(123_456));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 600.0, 240.0);
+    let e = &d.layout.labels[0];
+    let lg = &kit.styles.legend;
+    let painted = lg.swatch + lg.swatch_gap + e.name.as_ref().map_or(0.0, |n| n.width + kit.styles.time_chart.end_label_inner_gap) + e.value.width;
+    assert!(painted <= e.width + 1e-3 && d.layout.label_x + e.width <= d.layout.body.x1 + 1e-3, "painted {painted} in {} at {}", e.width, d.layout.label_x);
+}
+
+#[test]
+fn icon_markers_get_their_space_in_time_order_whatever_order_they_arrive_in() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 1000, "V", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(1));
+    b.marker("late", H1936 + 900, "Late").art(Art::new("icon:1", "L"));
+    b.marker("early", H1936 + 100, "Early").art(Art::new("icon:2", "E"));
+    let d = draw(&kit, &b.build().unwrap(), None, &ChartState::default(), 800.0, 260.0);
+    assert!(d.layout.markers.iter().all(|m| m.icon.is_some()), "{:?}", d.layout.markers.iter().map(|m| (&m.key, m.icon.is_some())).collect::<Vec<_>>());
+}
+#[test]
+fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    for e in 0..40 {
+        b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
+    }
+    let m = b.build().unwrap();
+    let body = Rect::new(0.0, 0.0, 420.0, 300.0);
+    let d = draw(&kit, &m, None, &ChartState::default(), body.width(), body.height());
+    let l = &d.layout;
+    let (rect, _, hits) = l.legend.as_ref().unwrap();
+    assert!(rect.height() <= f32::midpoint(body.height(), 0.0) && l.plot.y1 <= body.y1 && l.plot.height() > 0.0, "legend {rect:?} plot {:?}", l.plot);
+    let more = hits.iter().find_map(|(t, r)| matches!(t, ChartTarget::LegendMore).then_some(*r)).expect("an entry that reaches the hidden ones");
+    let first = hits.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
+    let rel = Input::Release { at: more.centre(), over: Some(ChartTarget::LegendMore), button: widget_core::Button::Primary };
+    let (s, _) = TimeChart::reduce(&m, l, &ChartState::default(), &rel, &kit.cx());
+    let d = draw(&kit, &m, None, &s, body.width(), body.height());
+    let after = d.layout.legend.as_ref().unwrap().2.iter().find_map(|(t, _)| if let ChartTarget::Legend(k) = t { Some(k.clone()) } else { None });
+    assert_ne!(after, first, "the overflow entry shows the next entries");
+}
+
