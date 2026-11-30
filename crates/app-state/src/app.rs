@@ -306,6 +306,11 @@ impl App {
         App { notices: Notices::default(), ..self.clone() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn editing(&mut self, theme: ThemeEditor) {
+        self.theme = theme;
+    }
+
     pub fn map(&self, surface: MapSurface) -> Option<&Map> {
         self.maps.get(&surface)
     }
@@ -469,6 +474,7 @@ impl App {
                 }
             }
             AppEvent::Files(FilesEvent::Start(Job::ImportTheme { .. })) if self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
+            AppEvent::Files(FilesEvent::Retry) if matches!(self.files.job(), Some(Job::ImportTheme { .. })) && self.theme != ThemeEditor::Closed => Outcome::refuse(FINISH_THEME),
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
                 let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
                 let next = self.settings.value().with_image(image.clone(), &use_for);
@@ -491,9 +497,16 @@ impl App {
                     Ok(effects) => effects,
                     Err(outcome) => return outcome,
                 };
-                if let Some(theme) = imported {
-                    self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
-                    self.location = Location::Settings(Section::Appearance);
+                match imported {
+                    Some(theme) if self.theme == ThemeEditor::Closed => {
+                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
+                        self.location = Location::Settings(Section::Appearance);
+                    }
+                    Some(theme) => {
+                        let about = crate::notice::About::Fact(format!("imported theme {}", theme.id));
+                        self.notices.step(NoticeEvent::Raise(Notice { about, text: crate::files::not_opened(&theme.name), dismissal: crate::notice::Dismissal::ByUser }));
+                    }
+                    None => {}
                 }
                 Outcome::Applied(effects.into_iter().map(AppEffect::Files).collect())
             }

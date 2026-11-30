@@ -844,3 +844,32 @@ fn an_undo_made_on_one_layout_cannot_write_into_the_layout_saved_from_it() {
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
     assert_eq!(app.pages().placements()[0].zoom, 100, "the new layout keeps its own settings");
 }
+
+#[test]
+fn a_retried_import_cannot_deliver_its_theme_into_nowhere() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Unreadable.".into() }));
+    assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") })).applied());
+    assert_eq!(app.step(AppEvent::Files(FilesEvent::Retry)), Outcome::refuse(crate::app::FINISH_THEME), "a retried import meets the same start check");
+}
+
+#[test]
+fn a_theme_delivered_while_another_is_edited_is_named_in_a_notice() {
+    use crate::files::{FilesEffect, FilesEvent, Job};
+    use crate::settings::{Theme, ThemeEvent};
+    let mut app = start();
+    let theme = |id: &str| Theme { id: id.into(), name: id.to_uppercase(), dark: Default::default(), light: Default::default() };
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::ImportTheme { from: "/themes/b.json".into() }))).effects()[..] else { panic!() };
+    app.step(AppEvent::Files(FilesEvent::NotDone { token, why: "Unreadable.".into() }));
+    app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme("a") }));
+    let mut sneaked = app.clone();
+    sneaked.editing(crate::settings::ThemeEditor::Closed);
+    let [AppEffect::Files(FilesEffect::Import { token, .. })] = sneaked.step(AppEvent::Files(FilesEvent::Retry)).effects()[..] else { panic!() };
+    sneaked.editing(app.theme().clone());
+    assert!(sneaked.step(AppEvent::Files(FilesEvent::Imported { token, theme: theme("b") })).applied());
+    assert!(sneaked.notices().shown().iter().any(|notice| notice.text.contains("“B”")), "the delivered theme is named where the user sees it: {:?}", sneaked.notices());
+}
