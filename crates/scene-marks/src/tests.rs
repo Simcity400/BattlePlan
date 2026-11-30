@@ -922,3 +922,23 @@ fn an_unchanged_build_checks_each_clip_once() {
     let compares = crate::builder::CLIP_COMPARES.with(std::cell::Cell::get);
     assert!(compares <= 2 * stamps.len(), "{compares} clip comparisons for {} groups", stamps.len());
 }
+
+#[test]
+fn the_slot_patch_carries_a_run_of_every_slot_a_widget_can_hold() {
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    for k in 0..u32::from(u16::MAX) {
+        b.slot(Key::of(("slot", k)), Transform::translate(0.0, k as f32));
+    }
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let p = scene.patch();
+    assert_eq!(p.slot_runs, [Run { first: 0, count: 65_536 }]);
+    shown.apply(&p);
+    let last = Key::of(("slot", u32::from(u16::MAX) - 1));
+    assert!(scene.set_transform(last, Transform::translate(0.0, -1.0)));
+    let p = scene.patch();
+    assert_eq!(p.slot_runs, [Run { first: 65_535, count: 1 }]);
+    shown.apply(&p);
+    assert_eq!(shown.slots[65_535].translate, [0.0, -1.0]);
+}

@@ -149,7 +149,7 @@ pub struct Scene {
     faults: usize,
     dirty_records: Vec<u32>,
     dirty_order: Vec<u32>,
-    dirty_slots: Vec<u16>,
+    dirty_slots: Vec<u32>,
     clips_dirty: bool,
     widget_dirty: bool,
     sent_pool_len: u32,
@@ -606,7 +606,7 @@ impl Scene {
                     let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
                     if st.base != *t {
                         st.base = *t;
-                        self.dirty_slots.push(idx);
+                        self.dirty_slots.push(u32::from(idx));
                     }
                     if st.exiting {
                         st.exiting = false;
@@ -616,7 +616,7 @@ impl Scene {
                             st.fade = 1.0;
                             st.rate = 0.0;
                         }
-                        self.dirty_slots.push(idx);
+                        self.dirty_slots.push(u32::from(idx));
                     }
                     st.seen = generation;
                     idx
@@ -635,7 +635,7 @@ impl Scene {
                         }
                     };
                     self.slot_index.insert(*key, idx);
-                    self.dirty_slots.push(idx);
+                    self.dirty_slots.push(u32::from(idx));
                     idx
                 }
             };
@@ -653,7 +653,7 @@ impl Scene {
                 st.rate = 0.0;
                 st.fade = 0.0;
             }
-            self.dirty_slots.push(i as u16);
+            self.dirty_slots.push(i as u32);
         }
     }
 
@@ -707,7 +707,7 @@ impl Scene {
                 st.rate = 0.0;
             }
             any_dead |= st.exiting && st.fade <= 0.0;
-            self.dirty_slots.push(i as u16);
+            self.dirty_slots.push(i as u32);
         }
         if any_dead {
             self.release_dead_slots();
@@ -721,7 +721,7 @@ impl Scene {
         let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
         if st.base != transform {
             st.base = transform;
-            self.dirty_slots.push(idx);
+            self.dirty_slots.push(u32::from(idx));
         }
         true
     }
@@ -749,8 +749,8 @@ impl Scene {
         self.slots.iter().flatten().all(|s| s.rate == 0.0)
     }
 
-    fn slot_record(&self, i: u16) -> SlotRecord {
-        match self.slots.get(usize::from(i)).and_then(Option::as_ref) {
+    fn slot_record(&self, i: usize) -> SlotRecord {
+        match self.slots.get(i).and_then(Option::as_ref) {
             Some(st) => SlotRecord {
                 translate: [st.base.translate.x, st.base.translate.y],
                 scale: [st.base.scale.x, st.base.scale.y],
@@ -822,19 +822,10 @@ impl Scene {
         let mut ds = std::mem::take(&mut self.dirty_slots);
         ds.sort_unstable();
         ds.dedup();
-        let mut i = 0;
-        while i < ds.len() {
-            let first = ds[i];
-            let mut count = 1u16;
-            while i + usize::from(count) < ds.len() && ds[i + usize::from(count)] == first + count {
-                count += 1;
-            }
-            p.slot_runs.push(Run { first: u32::from(first), count: u32::from(count) });
-            for s in first..first + count {
-                p.slots.push(self.slot_record(s));
-            }
-            i += usize::from(count);
-        }
+        for_runs(&ds, |first, count| {
+            p.slot_runs.push(Run { first, count });
+            p.slots.extend((first..first + count).map(|s| self.slot_record(s as usize)));
+        });
         ds.clear();
         self.dirty_slots = ds;
 
@@ -894,7 +885,7 @@ impl Scene {
     pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
         self.order.iter().filter(|&&i| i != BLANK).map(|&i| {
             let r = self.pool[i as usize];
-            (r, self.slot_record(r.slot))
+            (r, self.slot_record(usize::from(r.slot)))
         }).collect()
     }
 }
