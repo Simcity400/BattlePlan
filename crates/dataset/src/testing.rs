@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, RowCodec, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, LexicalTokenRow, Recorded, RowCodec, SubjectRow, TableId, TagHolderRow, TagNameRow};
 use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
@@ -28,22 +28,24 @@ pub enum Op {
     Factories { slot: u8, military: Option<u8> },
     Total { slot: u8, battalions: Option<Option<u8>> },
     Mix { slot: u8, token: u8, battalions: Option<u8> },
+    Score { slot: u8, total: Option<Option<u8>> },
+    Subject { overlord: u8, subject: u8, on: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HourPlan {
     pub recorded: bool,
     pub ops: Vec<Op>,
-    pub coverage: [Coverage; 4],
+    pub coverage: [Coverage; 6],
 }
 
 impl HourPlan {
     pub fn recorded(ops: Vec<Op>) -> Self {
-        Self { recorded: true, ops, coverage: [Coverage::Complete; 4] }
+        Self { recorded: true, ops, coverage: [Coverage::Complete; 6] }
     }
 
     pub fn gap() -> Self {
-        Self { recorded: false, ops: Vec::new(), coverage: [Coverage::Complete; 4] }
+        Self { recorded: false, ops: Vec::new(), coverage: [Coverage::Complete; 6] }
     }
 
     pub fn covered(mut self, table: TableId, coverage: Coverage) -> Self {
@@ -52,7 +54,7 @@ impl HourPlan {
     }
 }
 
-pub const COVERED: [TableId; 4] = [TableId::TagHolders, TableId::CountryFactories, TableId::ArmyTotals, TableId::ArmyMix];
+pub const COVERED: [TableId; 6] = [TableId::TagHolders, TableId::CountryFactories, TableId::ArmyTotals, TableId::ArmyMix, TableId::CountryGameScores, TableId::Subjects];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunPlan {
@@ -103,6 +105,8 @@ struct World {
     factories: BTreeMap<u8, u8>,
     totals: BTreeMap<u8, Option<u8>>,
     mix: BTreeMap<(u8, u8), u8>,
+    scores: BTreeMap<u8, Option<u8>>,
+    subjects: BTreeSet<(u8, u8)>,
 }
 
 impl World {
@@ -115,6 +119,8 @@ impl World {
                 factories: (0..4).map(|slot| (slot, 5 + slot)).collect(),
                 totals: (0..4).map(|slot| (slot, Some(10 + slot))).collect(),
                 mix: (0..4).map(|slot| ((slot, slot % 2), 3)).collect(),
+                scores: (0..4).map(|slot| (slot, Some(20 + slot))).collect(),
+                subjects: [(0, 1)].into_iter().collect(),
                 ..Self::default()
             },
         }
@@ -154,6 +160,18 @@ impl World {
             Op::Mix { slot, token, battalions: None } => {
                 self.mix.remove(&(slot, token));
             }
+            Op::Score { slot, total: Some(n) } => {
+                self.scores.insert(slot, n);
+            }
+            Op::Score { slot, total: None } => {
+                self.scores.remove(&slot);
+            }
+            Op::Subject { overlord, subject, on: true } => {
+                self.subjects.insert((overlord, subject));
+            }
+            Op::Subject { overlord, subject, on: false } => {
+                self.subjects.remove(&(overlord, subject));
+            }
         }
     }
 }
@@ -173,7 +191,7 @@ fn put<R: RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R], cover
     synthetic.table(table, input).unwrap();
 }
 
-fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Coverage; 4]) {
+fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Coverage; 6]) {
     let name = |number: u8| TAGS[usize::from(run.tags[usize::from(number)]) % TAGS.len()].as_bytes().to_vec();
     let mut holders: Vec<TagHolderRow> = world.holders.iter().map(|&(slot, number)| TagHolderRow { number: u32::from(number), epoch: 0, slot: u32::from(slot), id: object(slot), tag: name(number) }).collect();
     if world.unknown {
@@ -192,6 +210,19 @@ fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Cov
     put(synthetic, TableId::ArmyTotals, &totals, coverage[2]);
     let mix: Vec<ArmyMixRow> = world.mix.iter().map(|(&(slot, token), &n)| ArmyMixRow { slot: u32::from(slot), attribution: 0, token: u32::from(token), battalions: i64::from(n) }).collect();
     put(synthetic, TableId::ArmyMix, &mix, coverage[3]);
+    let scores: Vec<CountryGameScoreRow> = world.scores.iter().map(|(&slot, &n)| score(object(slot), n.map(i64::from))).collect();
+    put(synthetic, TableId::CountryGameScores, &scores, coverage[4]);
+    let subjects: Vec<SubjectRow> = world.subjects.iter().map(|&(overlord, subject)| subject_row(object(overlord), object(subject))).collect();
+    put(synthetic, TableId::Subjects, &subjects, coverage[5]);
+}
+
+pub fn score(country: u32, total: Option<i64>) -> CountryGameScoreRow {
+    let recorded = total.map_or(Recorded::NotRecorded, Recorded::Value);
+    CountryGameScoreRow { country, total: recorded, total_reason: if total.is_some() { CountryGameScoreRow::KNOWN } else { CountryGameScoreRow::INPUTS_INCOMPLETE }, ..Default::default() }
+}
+
+pub fn subject_row(overlord: u32, subject: u32) -> SubjectRow {
+    SubjectRow { overlord, subject, ..Default::default() }
 }
 
 pub struct Campaign {
@@ -214,7 +245,7 @@ impl Plan {
 
     pub fn write(&self) -> Campaign {
         let mut world = World::start(self.begin);
-        let mut worlds: Vec<Vec<(World, [Coverage; 4])>> = Vec::new();
+        let mut worlds: Vec<Vec<(World, [Coverage; 6])>> = Vec::new();
         let mut firsts = Vec::new();
         let mut stretches: Vec<(u32, i32, i32)> = Vec::new();
         let mut hour = self.first_hour();
@@ -246,7 +277,7 @@ impl Plan {
             let plan = &self.runs[run as usize];
             let hours = &worlds[run as usize];
             let (world, coverage) = &hours[(ordinal as usize).min(hours.len() - 1)];
-            let coverage = if (ordinal as usize) < hours.len() { *coverage } else { [Coverage::Complete; 4] };
+            let coverage = if (ordinal as usize) < hours.len() { *coverage } else { [Coverage::Complete; 6] };
             write(synthetic, plan, world, coverage);
         });
         let span = Span::new(self.first_hour(), last.max(self.first_hour())).unwrap();
@@ -290,6 +321,8 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (0..5u8, proptest::option::weighted(0.85, 0..20u8)).prop_map(|(slot, military)| Op::Factories { slot, military }),
         4 => (0..5u8, proptest::option::weighted(0.85, proptest::option::weighted(0.8, 0..20u8))).prop_map(|(slot, battalions)| Op::Total { slot, battalions }),
         4 => (0..5u8, 0..2u8, proptest::option::weighted(0.8, 0..9u8)).prop_map(|(slot, token, battalions)| Op::Mix { slot, token, battalions }),
+        4 => (0..5u8, proptest::option::weighted(0.85, proptest::option::weighted(0.8, 0..20u8))).prop_map(|(slot, total)| Op::Score { slot, total }),
+        3 => (0..3u8, 0..5u8, any::<bool>()).prop_map(|(overlord, subject, on)| Op::Subject { overlord, subject, on }),
     ]
 }
 
@@ -298,7 +331,7 @@ fn coverage() -> impl Strategy<Value = Coverage> {
 }
 
 fn hour() -> impl Strategy<Value = HourPlan> {
-    (proptest::bool::weighted(0.9), proptest::collection::vec(op(), 0..3), [coverage(), coverage(), coverage(), coverage()]).prop_map(|(recorded, ops, coverage)| HourPlan { recorded, ops, coverage })
+    (proptest::bool::weighted(0.9), proptest::collection::vec(op(), 0..3), [coverage(), coverage(), coverage(), coverage(), coverage(), coverage()]).prop_map(|(recorded, ops, coverage)| HourPlan { recorded, ops, coverage })
 }
 
 fn run() -> impl Strategy<Value = RunPlan> {

@@ -6,12 +6,15 @@ use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, p
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::Value;
-use dataset::{Dataset, Fold, Instance, State, StateCodec};
+use dataset::level::LEVELS;
+use dataset::{Dataset, Fold, Instance, Level, Registration, State, StateCodec};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 use timeline::{Cache, CacheKey, Quality, Span, ViewKey};
 
-use crate::drive::{self, Feed, Finished, Lane, Readers};
+use crate::drive::{self, Feed, Finished, Folding, Lane, Readers};
+use crate::stream_tests::{Seen, stream_hours, viewed};
+use crate::streams::{self, StreamLane};
 use crate::verify::describe;
 use crate::{Cost, Done};
 
@@ -26,12 +29,26 @@ pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
     ]
 }
 
+pub(crate) fn streamed() -> Vec<(Registration, Instance)> {
+    let mut out: Vec<(Registration, Instance)> = instances().into_iter().filter(|(d, _)| d.series).map(|(d, i)| (Registration::Chain(d), i)).collect();
+    for &registration in native_world::DATASETS.iter().chain(native_diplomacy::DATASETS) {
+        let descriptor = registration.descriptor();
+        out.push((registration, descriptor.instance(descriptor.defaults())));
+    }
+    out
+}
+
+fn stream_seeded(campaign: &Campaign, registration: Registration, instance: &Instance, hour: i32) -> Seen {
+    let hours = stream_hours(campaign, registration, instance, Span::new(hour, hour).unwrap());
+    viewed(registration, &hours).0.remove(0)
+}
+
 fn open(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Box<dyn Fold> {
     (dataset.open)(instance, &campaign.facts)
 }
 
 pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
-    let mut folds = vec![open(campaign, dataset, instance)];
+    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     let mut costs = [Cost::default()];
     let mut bytes = Vec::new();
@@ -40,18 +57,18 @@ pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &
         .map(|hour| {
             feed.hour(hour, &mut folds, &mut costs).unwrap();
             bytes.clear();
-            folds[0].take(&mut bytes);
-            folds[0].shown().clone()
+            folds[0].chain().take(&mut bytes);
+            folds[0].chain().shown().clone()
         })
         .collect()
 }
 
 pub(crate) fn seeded(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance, hour: i32) -> State {
-    let mut folds = vec![open(campaign, dataset, instance)];
+    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     feed.hour(hour, &mut folds, &mut [Cost::default()]).unwrap();
-    folds[0].take(&mut Vec::new());
-    folds[0].shown().clone()
+    folds[0].chain().take(&mut Vec::new());
+    folds[0].chain().shown().clone()
 }
 
 fn day_end(span: Span, hour: i32) -> bool {
@@ -59,7 +76,7 @@ fn day_end(span: Span, hour: i32) -> bool {
 }
 
 fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<(i32, State)> {
-    let mut folds = vec![open(campaign, dataset, instance)];
+    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     let mut costs = [Cost::default()];
     let mut out = Vec::new();
@@ -67,12 +84,12 @@ fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) ->
     let mut bytes = Vec::new();
     for hour in campaign.hours() {
         feed.hour(hour, &mut folds, &mut costs).unwrap();
-        folds[0].take(&mut Vec::new());
+        folds[0].chain().take(&mut Vec::new());
         let first = hour == campaign.span.first();
         if first || day_end(campaign.span, hour) {
             bytes.clear();
-            let changed = folds[0].take_day(&mut bytes);
-            let state = held.get_or_insert_with(|| folds[0].state());
+            let changed = folds[0].chain().take_day(&mut bytes);
+            let state = held.get_or_insert_with(|| folds[0].chain().state());
             if changed && !first {
                 timeline::Codec::apply_delta(&mut StateCodec, state, &bytes).unwrap();
             }
@@ -110,7 +127,7 @@ struct Killing<'a> {
 }
 
 impl Feed for Killing<'_> {
-    fn hour(&mut self, hour: i32, folds: &mut [Box<dyn Fold>], costs: &mut [Cost]) -> io::Result<()> {
+    fn hour(&mut self, hour: i32, folds: &mut [drive::Folding], costs: &mut [Cost]) -> io::Result<()> {
         self.feed.hour(hour, folds, costs)?;
         if let Some((stop, at)) = self.stop
             && hour >= at
@@ -122,11 +139,22 @@ impl Feed for Killing<'_> {
 }
 
 fn key(instance: &Instance, chunk: Span) -> CacheKey {
+    level_key(instance, chunk, None)
+}
+
+fn level_key(instance: &Instance, chunk: Span, level: Option<Level>) -> CacheKey {
     let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string());
+    if let Some(level) = level {
+        view = view.param("level", format!("{level:?}"));
+    }
     for (name, value) in instance.params.iter() {
         view = view.param(name, value);
     }
     CacheKey::new(b"generated campaign".to_vec(), 1, view, instance.descriptor.version)
+}
+
+fn stream_keys(instance: &Instance, chunk: Span) -> Vec<(Level, CacheKey)> {
+    Level::all().map(|level| (level, level_key(instance, chunk, Some(level)))).collect()
 }
 
 pub(crate) struct Chunking<'a> {
@@ -138,8 +166,22 @@ pub(crate) struct Chunking<'a> {
 
 fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commit: i32) -> Result<(), TestCaseError> {
     let units = instances();
-    let datasets: Vec<&'static Dataset> = units.iter().map(|(d, _)| *d).collect();
-    let mut folds: Vec<Box<dyn Fold>> = units.iter().map(|(d, i)| open(campaign, d, i)).collect();
+    let mut registered: Vec<Registration> = units.iter().map(|(d, _)| Registration::Chain(d)).collect();
+    let mut folds: Vec<Folding> = units.iter().map(|(d, i)| Folding::Chain(open(campaign, d, i))).collect();
+    let mut streams: Vec<StreamLane> = Vec::new();
+    for (registration, instance) in streamed() {
+        let fold = match registration {
+            Registration::Chain(_) => units.iter().position(|(_, i)| *i == instance).expect("a chain the property bakes"),
+            Registration::Stream(_) => {
+                registered.push(registration);
+                folds.push(Folding::open(registration, &instance, &campaign.facts));
+                folds.len() - 1
+            }
+        };
+        let mut lane = StreamLane::new(fold, stream_keys(&instance, chunk), chunk);
+        lane.commit = commit;
+        streams.push(lane);
+    }
     let mut lanes: Vec<Lane> = units
         .iter()
         .map(|(_, i)| {
@@ -149,8 +191,8 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commi
         })
         .collect();
     let stop = AtomicBool::new(false);
-    let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &datasets), stop: kill.map(|at| (&stop, at)) };
-    drive::produce(cache, chunk, &mut lanes, &mut folds, &mut feed, &stop);
+    let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &registered), stop: kill.map(|at| (&stop, at)) };
+    drive::produce(cache, chunk, &mut lanes, &mut streams, &mut folds, &mut feed, &stop);
     if kill.is_some() {
         for lane in &mut lanes {
             drop(lane.writer.take());
@@ -164,10 +206,17 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commi
             Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
         }
     }
+    for (lane, (_, instance)) in streams.iter_mut().zip(streamed()) {
+        match streams::finish(cache, chunk, lane) {
+            streams::Finished::Done(Ok(Done::Baked)) => {}
+            streams::Finished::Done(other) => return Err(TestCaseError::fail(format!("the stream of {instance} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
+            streams::Finished::Rebuild => return Err(TestCaseError::fail(format!("the stream of {instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
+        }
+    }
     Ok(())
 }
 
-fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>]) -> Result<(), TestCaseError> {
+fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>], seen: &[Vec<Seen>]) -> Result<(), TestCaseError> {
     let span = campaign.span;
     let mut firsts: Vec<i32> = chunking.cuts.iter().map(|&c| span.first() + i32::from(c)).filter(|&h| h > span.first() && h <= span.last()).collect();
     firsts.sort_unstable();
@@ -201,6 +250,23 @@ fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>]) 
             }
         }
     }
+    for ((registration, instance), seen) in streamed().into_iter().zip(seen) {
+        for &chunk in &chunks {
+            let keys = stream_keys(&instance, chunk);
+            let stored = crate::stream_tests::read_back(&cache, &keys, chunk);
+            let straight = stream_hours(campaign, registration, &instance, chunk);
+            prop_assert_eq!(&stored[0], &straight, "(d) the hour stream of {} {}..{} is what a straight bake writes", instance, chunk.first(), chunk.last());
+            let levels = dataset::level::build(chunk, &straight).unwrap();
+            for (l, &shift) in LEVELS.iter().enumerate() {
+                prop_assert!(stored[l + 1] == levels[l], "(d) the level of 2^{} hours of {} {}..{} is what a straight bake writes", shift, instance, chunk.first(), chunk.last());
+            }
+            let (read, _) = viewed(registration, &stored[0]);
+            for (hour, view) in (chunk.first()..).zip(&read) {
+                let index = usize::try_from(hour - span.first()).unwrap();
+                prop_assert_eq!(view, &seen[index], "(c) the stream of {} read back at hour {} against continuous", instance, hour);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -221,7 +287,15 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
         }
         all.push(states);
     }
-    chunked(&campaign, chunking, &all)
+    let mut seen = Vec::new();
+    for (registration, instance) in streamed() {
+        let (hours, _) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+        for (hour, view) in campaign.hours().zip(&hours) {
+            prop_assert_eq!(view, &stream_seeded(&campaign, registration, &instance, hour), "(a) the stream of {} continuous against a fresh seed at hour {}", instance, hour);
+        }
+        seen.push(hours);
+    }
+    chunked(&campaign, chunking, &all, &seen)
 }
 
 fn cases() -> u32 {

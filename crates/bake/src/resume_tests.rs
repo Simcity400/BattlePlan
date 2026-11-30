@@ -48,7 +48,7 @@ fn pass(cache: &Cache, span: Span, pass: Pass, kill: Option<i32>) -> Option<Done
     let mut lanes = [Lane::for_pass(key(), pass)];
     let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(Scripted::new(&COLUMNS, rows))];
     let mut feed = Hours { stop: kill.map(|at| (&stop, at)) };
-    drive::produce(cache, span, &mut lanes, &mut folds, &mut feed, &stop);
+    drive::produce_chains(cache, span, &mut lanes, &mut folds, &mut feed, &stop);
     if kill.is_some() {
         drop(lanes[0].writer.take());
         return None;

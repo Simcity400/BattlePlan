@@ -143,6 +143,7 @@ fn run() -> io::Result<i32> {
         workers: parse(&args, "--workers")?.unwrap_or(1),
         coarse: !args.iter().any(|a| a == "--hourly-only"),
         fine: !args.iter().any(|a| a == "--daily-only"),
+        registered: bake::chains(),
     };
     let report = if args.iter().any(|a| a == "--verify-only") {
         None

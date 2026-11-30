@@ -12,6 +12,10 @@ pub const LEVELS: [u32; 3] = [4, 8, 12];
 
 pub const RECORDED: u64 = u64::MAX;
 
+pub const SHARE_DECIMALS: u8 = 6;
+
+pub const SHARE_OVERFLOW: &str = "the share does not fit the stored integer";
+
 pub fn recorded(replay: &SeriesReplay) -> Held {
     match replay.dark() {
         Some(dark) => Held::Missing(Arc::clone(dark.reason())),
@@ -93,7 +97,11 @@ impl Sum {
     }
 
     pub fn summary(&self) -> Summary {
-        let f = |v: i64| widget_core::Fixed::from(v).plotted();
+        self.summary_scaled(0)
+    }
+
+    pub fn summary_scaled(&self, decimals: u8) -> Summary {
+        let f = |v: i64| widget_core::Fixed::from_i64(v, decimals).map_or(f32::NAN, widget_core::Fixed::plotted);
         if !self.has_value() {
             return Summary { flags: self.flags, ..Summary::EMPTY };
         }
@@ -403,6 +411,14 @@ impl LevelBuilder {
 
     pub fn take(&mut self, level: usize) -> Vec<(i32, Vec<u8>)> {
         std::mem::take(&mut self.out[level])
+    }
+
+    pub fn ready(&mut self, level: usize, hour: i32) -> Vec<(i32, Vec<u8>)> {
+        let shift = LEVELS[level];
+        let closed = (i64::from(hour) + 1) & ((1 << shift) - 1) == 0 || hour == self.chunk.last();
+        let keep = usize::from(!closed && !self.out[level].is_empty());
+        let n = self.out[level].len() - keep;
+        self.out[level].drain(..n).collect()
     }
 }
 
