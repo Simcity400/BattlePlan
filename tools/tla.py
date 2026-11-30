@@ -2,7 +2,8 @@
 
 Every `<Spec>*.cfg` beside `<Spec>.tla` runs. A configuration whose name contains `_Buggy` (a mistake
 the model must catch) or `_Reach` (a witness that a behaviour is reachable) must fail, and with the
-invariant its `\\* Expect: <Invariant>` line names; every other one must pass.
+invariant its `\\* Expect: <Invariant>` line names; every other one must pass. A configuration that
+must fail runs on one worker, so the violation it reports does not depend on thread scheduling.
 The jar is downloaded once into the cache folder and checked against its SHA-256.
 """
 
@@ -67,9 +68,10 @@ def check(jar, cache, config):
     work = cache / "work" / config.stem
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
+    failing = "_Buggy" in config.name or "_Reach" in config.name
     command = [
         java(), f"-Djava.io.tmpdir={work}", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC",
-        "-config", config.name, "-workers", "auto", "-metadir", str(work / "states"), "-cleanup", spec.name,
+        "-config", config.name, "-workers", "1" if failing else "auto", "-metadir", str(work / "states"), "-cleanup", spec.name,
     ]
     result = subprocess.run(command, cwd=config.parent, capture_output=True, text=True, encoding="utf-8")
     output = result.stdout + result.stderr
@@ -78,7 +80,7 @@ def check(jar, cache, config):
     states = STATES.findall(output)
     counted = f"{states[-1][0]} states, {states[-1][1]} distinct" if states else "no state count"
     expected = EXPECT.findall(config.read_text(encoding="utf-8"))
-    if "_Buggy" in config.name or "_Reach" in config.name:
+    if failing:
         if not expected:
             return False, f"{config.name}: a failing configuration needs an Expect line"
         if violated == expected[:1]:

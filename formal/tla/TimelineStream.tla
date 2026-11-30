@@ -127,7 +127,7 @@ SystemCrash ==
 (* frontier hour must verify; then the tail past the data end is cut       *)
 (* (set_len may fail; carry on either way) and appending continues at the  *)
 (* frontier. ResumeAtLength continues at the file's length instead.        *)
-FrontierLoads(com) == com.f = 0 \/ (dataC[com.f] /= 0 /\ dataC[com.f] = idxC[com.f])
+FrontierLoads(com) == IF com.f = 0 THEN TRUE ELSE dataC[com.f] /= 0 /\ dataC[com.f] = idxC[com.f]
 
 Resume ==
     /\ wpc = "dead" /\ Fits(comC, dataC) /\ FrontierLoads(comC)
@@ -215,4 +215,8 @@ SelectableDurable ==
 ResumeSafe ==
     wpc \in {"idle", "index", "sync", "commit", "lateSync"} =>
         \A i \in (wf + 1)..(wnext - 1) : dataC[i] = wsess
+(* Reachability witness, expected to be violated: a session that resumed *)
+(* after a crash publishes a commit, so the correct configuration's pass  *)
+(* covers resumes and the commits that follow them.                       *)
+NoResumedCommit == comC.sess < 2
 =============================================================================
