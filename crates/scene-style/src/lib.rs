@@ -10,7 +10,7 @@ mod tokens;
 mod type_scale;
 
 pub use colour::{Colour, HexError, Srgb8, contrast_ratio};
-pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, SurfaceColours, WeakestMark};
+pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, PendingFigure, SurfaceColours, WeakestMark};
 pub use generated::*;
 pub use glass::{Backdrop, GlassRecipe, GlassTier, ShadowLayer};
 pub use motion::{CubicBezier, Easing, Follower, Motion, Spring};

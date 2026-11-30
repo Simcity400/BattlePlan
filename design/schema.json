@@ -310,7 +310,7 @@
    "positiveMark",
    "negativeMark",
    "measureMark",
-   "behindBarMark",
+   "behindBarBand",
    "tertiaryMark",
    "chevronMark",
    "pointedMark",
@@ -702,7 +702,8 @@
    "pending": [
     {
      "pairing": "text",
-     "reason": "text"
+     "reason": "text",
+     "at": "number"
     }
    ]
   },

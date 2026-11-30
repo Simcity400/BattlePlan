@@ -646,9 +646,9 @@ class Gen:
             name = entry["pairing"]
             if name not in names:
                 fail(f"gate.pending[{i}]: {name!r} is not a pairing; a pairing is a binding whose kind is colour:text or colour:mark")
-            if name in [n for n, _ in self.pending]:
+            if name in [n for n, *_ in self.pending]:
                 fail(f"gate.pending[{i}]: {name!r} is listed twice")
-            self.pending.append((name, entry["reason"]))
+            self.pending.append((name, entry["reason"], bounded(entry["at"], f"gate.pending[{i}].at", 0, None, "f64")))
         for m in MODES:
             low, high = g["lightnessBand"][m]
             if not 0 <= decimal(low, "gate.lightnessBand") <= decimal(high, "gate.lightnessBand") <= 1:
@@ -679,7 +679,7 @@ class Gen:
             ink = "Ink::Series" if role == "SERIES" else f"Ink::Role({role})"
             self.w(f"        Pairing {{ name: {json.dumps(name)}, ink: {ink}, text: {'true' if cls == 'text' else 'false'}, on: &[{', '.join(stacks)}], opacity: {opacity} }},")
         self.w("    ],")
-        self.w(f"    pending: &[{', '.join(json.dumps(n) for n, _ in self.pending)}],")
+        self.w(f"    pending: &[{', '.join(f'({json.dumps(n)}, {at})' for n, _, at in self.pending)}],")
         self.w("};")
         self.w()
 
@@ -1086,7 +1086,7 @@ def main(argv):
     path = args.root / OUTPUT
     tokens = json.loads((args.root / TOKENS).read_text(encoding="utf-8"), parse_float=Decimal)
     for entry in tokens["gate"]["pending"]:
-        print(f"warning: {entry['pairing']} is pending, measured and reported but not refused: {entry['reason']}")
+        print(f"warning: {entry['pairing']} is pending at {entry['at']}, refused below that and reported up to its floor: {entry['reason']}")
     if args.command == "generate":
         path.write_text(text, encoding="utf-8", newline="\n")
         print(f"wrote {OUTPUT.as_posix()}")

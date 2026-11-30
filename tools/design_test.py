@@ -38,8 +38,8 @@ PENDING = [
     "frame.stateButtonInk",
     "frame.viewInk",
     "meter.thresholdTick",
+    "table.accentInk",
     "table.actionInk",
-    "table.behindBarMark",
     "table.measureMark",
     "table.missingInk",
     "table.negativeInk",
@@ -277,7 +277,7 @@ class Design(unittest.TestCase):
                 ("family-styles.json", lambda s: s["frame"].update(artEdge={"role": "glass-edge", "on": ["chipBand"]}), ("frame.artEdge", "decoration")),
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "opacity": "titleKeepRatio"}), ("frame.titleInk.opacity", "titleKeepRatio")),
                 ("family-styles.json", lambda s: s["frame"].update(panelTint="glass-panel"), ("frame.panelTint", "glass.surfaces.panel.tint")),
-                ("tokens.json", lambda t: t["gate"]["pending"].append({"pairing": "frame.nothing", "reason": "x"}), ("frame.nothing", "not a pairing")),
+                ("tokens.json", lambda t: t["gate"]["pending"].append({"pairing": "frame.nothing", "reason": "x", "at": 1}), ("frame.nothing", "not a pairing")),
             ]
             for name, change, needles in cases:
                 with self.subTest(needles[0]):
