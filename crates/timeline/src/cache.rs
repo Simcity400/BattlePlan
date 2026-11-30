@@ -1,5 +1,6 @@
 use crate::{
     CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, Writer,
+    cursor::FOREIGN_KEY,
     sys::{self, Lock},
 };
 use std::{
@@ -34,19 +35,19 @@ impl Cache {
         self.dir.join(key.recording_dir()).join(key.file_name())
     }
 
-    pub fn open<C: Codec>(&self, key: &CacheKey, codec: C) -> Result<Option<Cursor<C>>, Error> {
+    pub fn open<C: Codec>(&self, key: &CacheKey, span: Span, codec: C) -> Result<Option<Cursor<C>>, Error> {
         let path = self.path(key);
-        match Cursor::open(&path, key, codec) {
+        match Cursor::open(&path, key, span, codec) {
             Ok(cursor) => {
                 touch(&path);
                 Ok(Some(cursor))
             }
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(Error::InUse) => Ok(None),
-            Err(Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => {
+            Err(Error::Mismatch(FOREIGN_KEY)) => {
                 remove_unused(&path)?;
                 Ok(None)
             }
+            Err(Error::InUse | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => Ok(None),
             Err(error) => Err(error),
         }
     }

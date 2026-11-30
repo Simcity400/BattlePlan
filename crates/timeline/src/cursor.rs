@@ -1,11 +1,13 @@
 use crate::{
     CacheKey, Codec, Error, Span,
-    format::{Commit, DAY, DAY_BASE, FIXED_HEADER, Header, KEY, KEYFRAME_EVERY, NONE, Pass, Ref, SLOT_OFFSETS},
+    format::{Commit, DAY, DAY_BASE, FIXED_HEADER, Header, KEY, KEYFRAME_EVERY, NONE, Pass, Ref, SLOT_LEN, SLOT_OFFSETS},
     image::Image,
     sys::{self, Lock},
     view::View,
 };
-use std::{fs::File, path::Path};
+use std::{fs::File, io, path::Path};
+
+pub(crate) const FOREIGN_KEY: &str = "cache key";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -34,62 +36,76 @@ pub(crate) struct Timeline {
     commit: Commit,
 }
 
-pub(crate) fn read_header(image: &Image) -> Result<Header, Error> {
-    let fixed = image.bytes(0, FIXED_HEADER).ok_or(Error::Mismatch("not a timeline file"))?;
-    Header::decode(fixed, |offset, len| image.bytes(offset, len).map(<[u8]>::to_vec))
+pub(crate) fn read_header(file: &File) -> Result<Header, Error> {
+    let read = |offset: u64, len: usize| {
+        let mut bytes = vec![0; len];
+        sys::read_exact_at(file, &mut bytes, offset).map(|()| bytes)
+    };
+    let fixed = match read(0, FIXED_HEADER) {
+        Ok(fixed) => fixed,
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Err(Error::Mismatch("not a timeline file")),
+        Err(error) => return Err(error.into()),
+    };
+    Header::decode(&fixed, |offset, len| read(offset, len).ok())
 }
 
-pub(crate) fn latest_commit(image: &Image, header: &Header, current: Option<Commit>) -> Option<Commit> {
-    let len = image.len();
-    let mut best = current;
+pub(crate) fn read_slots(file: &File) -> Result<Vec<Commit>, Error> {
+    let mut bytes = [0u8; 2 * SLOT_LEN];
+    sys::read_exact_at(file, &mut bytes, SLOT_OFFSETS[0] as u64)?;
+    Ok(bytes
+        .chunks_exact(SLOT_LEN)
+        .filter_map(|slot| Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes")))
+        .collect())
+}
+
+pub(crate) fn latest_commit(file: &File, image: &mut Image, header: &Header, current: Option<Commit>) -> Result<Option<Commit>, Error> {
     for _ in 0..4 {
-        let found = SLOT_OFFSETS
-            .iter()
-            .filter_map(|&offset| image.slot(offset).and_then(|bytes| Commit::decode(&bytes)))
-            .filter(|commit| commit.fits(header, len))
-            .max_by_key(|commit| commit.seq);
-        if let Some(found) = found {
-            if best.is_none_or(|best| found.seq > best.seq) {
-                best = Some(found);
+        let newer: Vec<Commit> =
+            read_slots(file)?.into_iter().filter(|commit| current.is_none_or(|current| commit.seq > current.seq)).collect();
+        if newer.iter().any(|commit| commit.data_end > image.len()) && file.metadata()?.len() > image.len() {
+            *image = Image::map(file)?;
+        }
+        if let Some(found) = newer.iter().filter(|commit| commit.fits(header, image.len())).max_by_key(|commit| commit.seq) {
+            if read_slots(file)?.contains(found) {
+                return Ok(Some(*found));
             }
-            return best;
+            continue;
+        }
+        if !newer.is_empty() || current.is_some() {
+            break;
         }
     }
-    best
+    Ok(current)
 }
 
 impl Timeline {
-    pub(crate) fn open(path: &Path, key: &CacheKey) -> Result<Self, Error> {
+    pub(crate) fn open(path: &Path, key: &CacheKey, span: Span) -> Result<Self, Error> {
         let file = File::open(path)?;
         if !sys::try_lock(&file, Lock::Presence, false)? {
             return Err(Error::InUse);
         }
-        let image = Image::map(&file)?;
-        let header = read_header(&image)?;
+        let header = read_header(&file)?;
         if header.key != key.canonical() {
-            return Err(Error::Mismatch("cache key"));
+            return Err(Error::Mismatch(FOREIGN_KEY));
         }
-        let commit = latest_commit(&image, &header, None).ok_or(Error::Corrupt("no valid commit"))?;
-        View { image: &image, header: &header, commit: &commit }.initial()?;
+        if header.span != span {
+            return Err(Error::Mismatch("branch span"));
+        }
+        let mut image = Image::map(&file)?;
+        let commit = latest_commit(&file, &mut image, &header, None)?.ok_or(Error::Corrupt("no valid commit"))?;
+        View { file: &file, image: &image, header: &header, commit: &commit }.initial()?;
         Ok(Self { file, image, header, commit })
     }
 
     pub(crate) fn refresh(&mut self) -> Result<bool, Error> {
-        let grown = SLOT_OFFSETS
-            .iter()
-            .filter_map(|&offset| self.image.slot(offset).and_then(|bytes| Commit::decode(&bytes)))
-            .any(|commit| commit.seq > self.commit.seq && commit.data_end > self.image.len());
-        if grown {
-            self.image = Image::map(&self.file)?;
-        }
-        let found = latest_commit(&self.image, &self.header, Some(self.commit)).unwrap_or(self.commit);
+        let found = latest_commit(&self.file, &mut self.image, &self.header, Some(self.commit))?.unwrap_or(self.commit);
         let moved = found.seq != self.commit.seq;
         self.commit = found;
         Ok(moved)
     }
 
     pub(crate) fn view(&self) -> View<'_> {
-        View { image: &self.image, header: &self.header, commit: &self.commit }
+        View { file: &self.file, image: &self.image, header: &self.header, commit: &self.commit }
     }
 }
 
@@ -265,12 +281,12 @@ impl<S: Clone> Engine<S> {
         };
         let mut state = match start {
             Start::Held => self.end.take().expect("held day state").state,
-            Start::Initial => codec.decode_full(view.initial()?)?,
-            Start::Key(key) => codec.decode_full(view.payload(key)?)?,
+            Start::Initial => codec.decode_full(&view.initial()?)?,
+            Start::Key(key) => codec.decode_full(&view.payload(key)?)?,
         };
         self.end = None;
         for &delta in self.path.iter().rev() {
-            codec.apply_delta(&mut state, view.payload(delta)?)?;
+            codec.apply_delta(&mut state, &view.payload(delta)?)?;
         }
         self.end = Some(End { pass, day, state });
         Ok(())
@@ -302,7 +318,7 @@ fn derive<C: Codec>(
         Some(held) => held.state,
         None => base_state.clone(),
     };
-    codec.reapply(&mut state, base_state, previous, delta)?;
+    codec.reapply(&mut state, base_state, previous.as_deref(), &delta)?;
     *slot = Some(Derived { base, payload, state });
     Ok(())
 }
@@ -315,8 +331,8 @@ pub struct Cursor<C: Codec> {
 }
 
 impl<C: Codec> Cursor<C> {
-    pub fn open(path: &Path, key: &CacheKey, codec: C) -> Result<Self, Error> {
-        let timeline = Timeline::open(path, key)?;
+    pub fn open(path: &Path, key: &CacheKey, span: Span, codec: C) -> Result<Self, Error> {
+        let timeline = Timeline::open(path, key, span)?;
         Ok(Self { timeline, codec, engine: Engine::new(), position: None })
     }
 
@@ -357,5 +373,110 @@ impl<C: Codec> Cursor<C> {
 
     pub fn state(&self) -> Option<&C::State> {
         self.position.and(self.engine.state())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CodecError, ViewKey, Writer};
+    use std::path::PathBuf;
+
+    struct Raw;
+
+    impl Codec for Raw {
+        type State = Vec<u8>;
+
+        fn encode_full(&mut self, state: &Vec<u8>, out: &mut Vec<u8>) {
+            out.extend_from_slice(state);
+        }
+
+        fn decode_full(&mut self, bytes: &[u8]) -> Result<Vec<u8>, CodecError> {
+            Ok(bytes.to_vec())
+        }
+
+        fn encode_delta(&mut self, _: &Vec<u8>, new: &Vec<u8>, out: &mut Vec<u8>) {
+            out.extend_from_slice(new);
+        }
+
+        fn apply_delta(&mut self, state: &mut Vec<u8>, delta: &[u8]) -> Result<(), CodecError> {
+            state.clear();
+            state.extend_from_slice(delta);
+            Ok(())
+        }
+    }
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join("timeline-tests").join(format!("unit-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("scratch directory");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn key() -> CacheKey {
+        CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("unit"), 1)
+    }
+
+    fn state(hour: i32) -> Vec<u8> {
+        vec![hour as u8; 64 + 300 * hour as usize]
+    }
+
+    #[test]
+    fn a_commit_published_twice_after_the_map_is_found_by_remapping() {
+        let dir = Dir::new("remap");
+        let path = dir.0.join("t.bptl");
+        let span = Span::new(0, 99).expect("span");
+        let mut writer = Writer::create(&path, &key(), span, Raw, &state(0)).expect("create");
+        writer.append_hour(1, Some(&state(1))).expect("append");
+        writer.commit().expect("commit");
+        let file = File::open(&path).expect("open");
+        let header = read_header(&file).expect("header");
+        let mut image = Image::map(&file).expect("map");
+        let mapped = image.len();
+        for hour in 2..=3 {
+            writer.append_hour(hour, Some(&state(hour))).expect("append");
+            writer.commit().expect("commit");
+        }
+        let found = latest_commit(&file, &mut image, &header, None).expect("slots").expect("a commit");
+        assert_eq!(found.fine_frontier, 3);
+        assert!(image.len() > mapped);
+    }
+
+    #[test]
+    fn bytes_that_fail_through_the_map_are_read_again_from_the_file() {
+        let dir = Dir::new("incoherent");
+        let path = dir.0.join("t.bptl");
+        let span = Span::new(0, 99).expect("span");
+        let mut writer = Writer::create(&path, &key(), span, Raw, &state(0)).expect("create");
+        for hour in 1..=60 {
+            writer.append_hour(hour, (hour % 3 == 0).then(|| state(hour)).as_ref()).expect("append");
+        }
+        writer.close().expect("close");
+        let mut stale = std::fs::read(&path).expect("read");
+        for byte in &mut stale[SLOT_OFFSETS[0]..] {
+            *byte ^= 0xA5;
+        }
+        let stale_path = dir.0.join("stale.bptl");
+        std::fs::write(&stale_path, &stale).expect("write");
+        let file = File::open(&path).expect("open");
+        let header = read_header(&file).expect("header");
+        let mut image = Image::map(&File::open(&stale_path).expect("open stale")).expect("map");
+        let commit = latest_commit(&file, &mut image, &header, None).expect("slots").expect("a commit");
+        let timeline = Timeline { file, image, header, commit };
+        let mut cursor = Cursor { timeline, codec: Raw, engine: Engine::new(), position: None };
+        for hour in 0..=60 {
+            cursor.seek(hour).expect("seek");
+            assert_eq!(cursor.state(), Some(&state(hour - hour % 3)), "hour {hour}");
+        }
     }
 }
