@@ -97,6 +97,27 @@ fn sort_rect(a: vec2f, b: vec2f) -> vec4f {
     return vec4f(min(a, b), max(a, b));
 }
 
+fn band_ease(u_in: f32, curvature: f32) -> vec2f {
+    let u = clamp(u_in, 0.0, 1.0);
+    if (curvature <= 0.0) {
+        return vec2f(u, 1.0);
+    }
+    let c = min(curvature, 0.99);
+    var t = u;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let s = 1.0 - t;
+        let x = 3.0 * c * t * s * s + 3.0 * (1.0 - c) * t * t * s + t * t * t;
+        let d = 3.0 * c * s * s - 6.0 * c * t * s + 6.0 * (1.0 - c) * t * s - 3.0 * (1.0 - c) * t * t + 3.0 * t * t;
+        if (d > 1e-6) {
+            t = clamp(t - (x - u) / d, 0.0, 1.0);
+        }
+    }
+    let s = 1.0 - t;
+    let d = 3.0 * c * s * s - 6.0 * c * t * s + 6.0 * (1.0 - c) * t * s - 3.0 * (1.0 - c) * t * t + 3.0 * t * t;
+    let y = t * t * (3.0 - 2.0 * t);
+    return vec2f(y, select(0.0, 6.0 * t * s / d, d > 1e-6));
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     var o: VOut;
@@ -177,6 +198,19 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             o.g0 = vec4f(x0, x1, t0, t1);
             o.g1 = vec4f(bot, gy0, gy1, 0.0);
         }
+        case 9u: {
+            let x0 = org.x + (r.b.x * s.s.x + s.t.x);
+            let x1 = org.x + (r.b.y * s.s.x + s.t.x);
+            let ys = vec4f(org.y) + (a * s.s.y + vec4f(s.t.y));
+            quad = vec4f(min(x0, x1), min(min(ys.x, ys.y), min(ys.z, ys.w)) - 1.0, max(x0, x1), max(max(ys.x, ys.y), max(ys.z, ys.w)) + 1.0);
+            if ((flags & 16u) != 0u) {
+                quad = quad + vec4f(-1.0, 0.0, 1.0, 0.0);
+            }
+            let hb = u32(max(r.b.w, 0.0) + 0.5);
+            o.g0 = ys;
+            o.g1 = vec4f(x0, x1, r.b.z, 1.0);
+            o.g2 = vec4f(f32(hb >> 8u) / 16.0, f32(hb & 255u) / 16.0, org.x, org.y);
+        }
         case 5u: {
             let c = org + xf(s, r.b.xy);
             let ro = a.y;
@@ -224,6 +258,8 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     o.px = p;
     if (kind == 6u) {
         o.g1.z = opacity;
+    } else if (kind == 9u && (flags & 2u) != 0u) {
+        o.g1.w = opacity;
     } else {
         o.c0.a = o.c0.a * opacity;
         o.c1.a = o.c1.a * opacity;
@@ -385,6 +421,40 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 col = mix(premul(i.c0), premul(i.c1), g);
             }
             return col * cov;
+        }
+        case 9u: {
+            let x0 = i.g1.x;
+            let x1 = i.g1.y;
+            let wd = x1 - x0;
+            let w = select(wd, 1e-6, abs(wd) < 1e-6);
+            let e = band_ease((i.px.x - x0) / w, i.g1.z);
+            let ya = mix(i.g0.x, i.g0.z, e.x);
+            let yb = mix(i.g0.y, i.g0.w, e.x);
+            let sa = (i.g0.z - i.g0.x) * e.y / w;
+            let sb = (i.g0.w - i.g0.y) * e.y / w;
+            let flip = ya > yb;
+            let top = select(ya, yb, flip);
+            let bot = select(yb, ya, flip);
+            let st = select(sa, sb, flip);
+            let sbt = select(sb, sa, flip);
+            let d_top = (top - i.px.y) / sqrt(1.0 + st * st);
+            let d_bot = (i.px.y - bot) / sqrt(1.0 + sbt * sbt);
+            var cx = clamp(i.px.x - min(x0, x1) + 0.5, 0.0, 1.0) * clamp(max(x0, x1) - i.px.x + 0.5, 0.0, 1.0);
+            if ((flags & 16u) != 0u) {
+                cx = select(0.0, 1.0, i.pos.x >= min(x0, x1) && i.pos.x < max(x0, x1));
+            }
+            let cov = clamp(0.5 - max(d_top, d_bot), 0.0, 1.0) * cx;
+            if ((flags & 2u) != 0u) {
+                let pitch = max(i.g2.x, 1.0);
+                let local = i.px - i.g2.zw;
+                let phase = (local.x + local.y) * 0.70710678;
+                let pd = pitch * 0.70710678;
+                let dist = abs(fract(phase / pd + 0.5) - 0.5) * pd;
+                let line = clamp(i.g2.y * 0.5 - dist + 0.5, 0.0, 1.0);
+                let col = over(premul(i.c0) * line, premul(i.c1));
+                return col * cov * i.g1.w;
+            }
+            return premul(i.c0) * cov;
         }
         case 5u: {
             let v = i.px - i.g0.xy;
