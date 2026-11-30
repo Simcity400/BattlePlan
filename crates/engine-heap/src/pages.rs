@@ -384,8 +384,8 @@ mod tests {
     fn large_blocks_are_their_own_pages_reused_by_size_and_given_back() {
         use std::collections::BTreeSet;
         let _alone = EXCLUSIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        release_expired_at(Instant::now() + DELAY);
         let started = Instant::now();
+        release_expired_at(started + DELAY);
         let before = committed();
         let size = 500 * LARGE + PAGE;
         unsafe {
