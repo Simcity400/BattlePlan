@@ -64,6 +64,11 @@ fn two_layouts() -> Pages {
     second.placements.pop();
     doc.pages[0].layouts.push(second);
     let mut pages = Pages::new(catalogue(), Some(doc));
+    pages.step(PagesEvent::Show(PageId("land".into())));
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    assert!(pages.dirty(&PageId("land".into())));
+    pages.step(PagesEvent::Show(PageId("overview".into())));
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Remove(pages.placements()[0].id));
     pages.step(PagesEvent::Done);
@@ -108,7 +113,8 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         23 => PagesEvent::Remove(id),
         24 => PagesEvent::Name(["", "Default", "Wide", "default", "Second", "Air", " "][pick as usize % 7].into()),
         25 | 26 => PagesEvent::Save(if pick % 2 == 0 { SaveAs::Update } else { SaveAs::New }),
-        28..=31 => PagesEvent::Written,
+        28..=30 => PagesEvent::Written,
+        31 => PagesEvent::CommitAll,
         _ => PagesEvent::Change(
             id,
             match pick % 7 {
