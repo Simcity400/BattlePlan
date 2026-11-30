@@ -8,7 +8,7 @@ use scene_marks::{Fades, Rect, Scene, ShapedText, TextMeasure};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens, TypeStyle};
 use scene_text::TextSystem;
 use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownDelta, BreakdownModel, BreakdownState, Form, Who};
-use widget_core::model::{Codec, Model, Paint};
+use widget_core::model::{Codec, Model, Paint, Valid};
 use widget_core::{Body, Ctx, Family, Fixed, Format, Out, Panel, Value};
 
 const REPEATS: u32 = 5;
@@ -84,7 +84,7 @@ impl TextMeasure for Counted<'_> {
     }
 }
 
-fn many(hour: i32, n: usize, form: Form) -> BreakdownModel {
+fn many(hour: i32, n: usize, form: Form) -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
     let mut total = 0;
     let values: Vec<i64> = (0..n).map(|e| {
@@ -201,7 +201,7 @@ fn main() {
     let bench = Bench { counted: &counted };
     let size = (560.0, 300.0);
     let mut reports = Vec::new();
-    let panel_recycling = |label: &'static str, pair: [BreakdownModel; 2], with_next: bool| {
+    let panel_recycling = |label: &'static str, pair: [Valid<BreakdownModel>; 2], with_next: bool| {
         let mut panel: Panel<Breakdown> = Panel::new(breakdown_page::frame(Shape::SpendingRing, true), breakdown_page::subject(), size);
         panel.set_body(Body::Picture);
         let mut patch = scene_marks::Patch::default();
@@ -232,7 +232,7 @@ fn main() {
     for (form, label) in [(Form::Parts, "1,500 parts, list: hourly step (panel)"), (Form::Ring, "1,500 parts, ring: hourly step (panel)")] {
         reports.push(panel_recycling(label, [many(h0, 1500, form), many(h0 + 1, 1500, form)], false));
     }
-    let models: Vec<BreakdownModel> = (0..64).map(|k| breakdown_page::model(Shape::SpendingRing, h0 + 240 * k)).collect();
+    let models: Vec<Valid<BreakdownModel>> = (0..64).map(|k| breakdown_page::model(Shape::SpendingRing, h0 + 240 * k)).collect();
     let encoded: Vec<Vec<u8>> = models.windows(2).map(|w| w[0].diff(&w[1]).to_bytes()).collect();
     let mut held = models[0].clone();
     reports.push(bench.measure("ring: decode + apply one reading's delta", seconds, |i, _| {

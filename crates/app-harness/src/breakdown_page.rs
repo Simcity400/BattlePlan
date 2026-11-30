@@ -1,9 +1,9 @@
 use scene_marks::{Fades, Patch};
 use scene_style::{Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, BuildError, Form, Tint, Who, child_key};
+use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Tint, Who, child_key};
 use widget_core::body::Subject;
-use widget_core::model::Paint;
+use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::value::{Bound, Reason};
 use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Panel, Text, TextValue, TimeChip, Value};
 
@@ -72,7 +72,7 @@ pub struct PowerSpendingReply {
     pub items: Vec<SpendItem>,
 }
 
-pub fn power_spending(reply: &PowerSpendingReply, form: Form) -> Result<BreakdownModel, BuildError> {
+pub fn power_spending(reply: &PowerSpendingReply, form: Form) -> Result<Valid<BreakdownModel>, Refusal> {
     let mut b = BreakdownBuilder::new(reply.hour, form, "Spent", Format::Integer);
     let whole = match (reply.total, reply.unrecorded_hours) {
         (Some(t), 0) => known(t),
@@ -102,7 +102,7 @@ pub struct TerritoryReply {
     pub total: i64,
 }
 
-pub fn territory(reply: &TerritoryReply, form: Form) -> Result<BreakdownModel, BuildError> {
+pub fn territory(reply: &TerritoryReply, form: Form) -> Result<Valid<BreakdownModel>, Refusal> {
     let mut b = BreakdownBuilder::new(reply.hour, form, "Controlled", Format::Integer);
     b.whole(known(reply.total)).unit("states").period(text("Controlled by every country"));
     for &(e, states) in &reply.holders {
@@ -123,7 +123,7 @@ pub struct CasualtyReply {
     pub unread_war: Option<String>,
 }
 
-pub fn casualties(reply: &CasualtyReply, form: Form) -> Result<BreakdownModel, BuildError> {
+pub fn casualties(reply: &CasualtyReply, form: Form) -> Result<Valid<BreakdownModel>, Refusal> {
     let mut b = BreakdownBuilder::new(reply.hour, form, "Lost", Format::Integer);
     let read: i64 = reply.wars.iter().flat_map(|(_, e)| e.iter().map(|(_, v)| *v)).sum();
     let whole = match &reply.unread_war {
@@ -176,7 +176,7 @@ fn casualty_reply(hour: i32) -> CasualtyReply {
     CasualtyReply { hour, wars, unread_war: None }
 }
 
-fn dockyard(hour: i32) -> Result<BreakdownModel, BuildError> {
+fn dockyard(hour: i32) -> Result<Valid<BreakdownModel>, Refusal> {
     let mut b = BreakdownBuilder::ring(hour, "Used", Format::Integer);
     let repairs = wave(2, hour, 211.0);
     b.whole(Value::partial(Fixed::integer(i128::from(repairs)), reason("New ships and refits were not recorded."), Bound::AtLeast)).unit("IC").period(text("Used since 1 Jan 1936"));
@@ -186,7 +186,7 @@ fn dockyard(hour: i32) -> Result<BreakdownModel, BuildError> {
     b.build()
 }
 
-pub fn model(shape: Shape, hour: i32) -> BreakdownModel {
+pub fn model(shape: Shape, hour: i32) -> Valid<BreakdownModel> {
     let built = match shape {
         Shape::SpendingRing | Shape::NarrowRing => power_spending(&spending_reply(hour, false), Form::Ring),
         Shape::TerritoryRing => territory(&territory_reply(hour, None), Form::Ring),

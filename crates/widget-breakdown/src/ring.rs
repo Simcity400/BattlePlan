@@ -469,7 +469,7 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: 
     let k = |s: &'static str| Key::of(("breakdown", "centre", s));
     let f = c.whole.value.text();
     let room = hole.width();
-    let verb = (!narrow).then(|| cx.shape(&spec.label, st.centre_label, Some(room)));
+    let verb = (!narrow).then(|| cx.shape(&spec.label, st.centre_label, None));
     let big = cx.shape(&f.drawn, st.centre_figure, None);
     let tab_w = if qualified(f.look) { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
     let figure = if big.width + tab_w <= room { big } else { cx.shape(&f.drawn, st.value_font, None) };
@@ -497,8 +497,9 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: 
     let mut top = cy - f32::midpoint(height, 0.0);
     if let Some(t) = verb {
         let h = lh(&t);
-        let t = if t.width > chord(top, top + h) { cx.shape(&spec.label, st.centre_label, Some(chord(top, top + h))) } else { t };
-        marks.push(text_mark(k("verb"), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
+        if t.width <= chord(top, top + h) {
+            marks.push(text_mark(k("verb"), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
+        }
         top += h;
     }
     let fh = lh(&figure);
@@ -523,8 +524,10 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: 
     for (n, (line, t)) in lines.iter().zip(notes).enumerate() {
         let h = lh(&t);
         let room = if nothing { wide } else { chord(top, top + h) };
-        let t = if t.width > room { cx.shape(line, st.centre_label, Some(room)) } else { t };
-        marks.push(text_mark(k("note").child(n as u64), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
+        let t = if nothing && t.width > room { cx.shape(line, st.centre_label, Some(room)) } else { t };
+        if t.width <= room && !t.truncated {
+            marks.push(text_mark(k("note").child(n as u64), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
+        }
         top += h;
     }
     figure_rect
@@ -600,7 +603,7 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Vec<(Pie
     if f.look.is_missing() {
         missing_marks(k("missing"), Rect::new(value_left, 0.0, share_right, h), f, true, cx, &mut marks);
     } else {
-        legend_value(c, &it.value.value, value_right, h, k("value"), &mut marks);
+        legend_value(c, &it.value.value(), value_right, h, k("value"), &mut marks);
         let drawn = it.share.as_ref().and_then(|s| {
             let sf = s.text();
             if sf.look.is_missing() {

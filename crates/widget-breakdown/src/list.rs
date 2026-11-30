@@ -222,7 +222,7 @@ fn share_text(c: &Ctx2<'_, '_>, share: &widget_core::Share, right: f32, top: f32
 
 pub fn share_shown(c: &Ctx2<'_, '_>, it: &facts::Item<'_>, drawn: Option<Look>, marks: &mut Vec<Mark>) {
     let subject = c.subject(it.row);
-    if it.value.value.measured().is_none() {
+    if it.value.value().measured().is_none() {
         return;
     }
     match (&it.share, drawn) {
@@ -387,7 +387,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, max: f64, narrow: bool) 
         shown(&mut marks, &subject, "bar", f.look);
     } else {
         marks.push(Mark::Fill { key: k("track"), rect: Tween::from(track), colour: cx.ink(st.track_ground), radius, corners: Corners::ROUND_RIGHT });
-        let now = positive(&it.value.value);
+        let now = positive(&it.value.value());
         let fill = bar_fill(now, max, g.bar_w, st.min_bar);
         let then = c.next.filter(|n| n.spec.0.form == Form::Parts).and_then(|n| {
             let ncols = facts::Cols::of(&n.rows);
@@ -460,7 +460,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, max: f64, narrow: bool) 
         if let Split::Withheld(_) = it.split {
             shown_as(&mut marks, &subject, "split", Shown::Withheld);
         }
-        value_text(c, &it.value.value, g.value_x + g.value_w, 0.0, h, k("value"), ink.primary, &mut marks);
+        value_text(c, &it.value.value(), g.value_x + g.value_w, 0.0, h, k("value"), ink.primary, &mut marks);
         shown(&mut marks, &subject, "value", f.look);
         let drawn = if g.share_w > 0.0 { it.share.as_ref().map(|s| share_text(c, s, g.share_x + g.share_w, 0.0, h, k("share"), &mut marks)).filter(|l| !l.is_missing()) } else { None };
         share_shown(c, &it, drawn, &mut marks);

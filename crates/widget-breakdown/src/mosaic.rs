@@ -198,7 +198,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                 entries.push(Entry { piece: piece.clone(), name: c.model.rows.cell(p, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((rect, item_spoken(c, &it))) });
                 if group {
                     let inner = Rect::new(rect.x0 + st.mosaic_child_gap + st.mosaic_child_gap, rect.y0 + st.mosaic_group_header, rect.x1 - st.mosaic_child_gap - st.mosaic_child_gap, rect.y1 - st.mosaic_child_gap - st.mosaic_child_gap);
-                    let pv = positive(&it.value.value).unwrap_or(0.0);
+                    let pv = positive(&it.value.value()).unwrap_or(0.0);
                     let mut weights: Vec<f64> = kids.iter().map(|&kid| positive(&c.value(kid)).unwrap_or(0.0) / pv.max(f64::MIN_POSITIVE)).collect();
                     let filled: f64 = weights.iter().sum();
                     let rest = matches!(it.split, Split::Drawn { rest: Some(_) }) && filled < 1.0;

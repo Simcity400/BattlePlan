@@ -195,19 +195,19 @@ pub fn item<'a>(t: &'a Table, cols: &Cols, tree: &Tree, spec: &'a BreakdownSpec,
     let name = t.cell(i, cols.name).text().unwrap_or(&NO_NAME);
     let value = value_of(t, i, cols.value, &spec.label, &spec.format);
     let share = match (&whole.withheld, &whole.unsplit) {
-        (None, None) => Some(Share::of(&value.value, &spec.whole)),
+        (None, None) => Some(Share::of(&value.value(), &spec.whole)),
         _ => None,
     };
     let within = tree.parent[i].and_then(|p| {
         let pv = t.cell(p, cols.value).value()?;
         let ok = matches!(split_of(t, cols, pv, &tree.kids[p]), Split::Drawn { .. });
-        ok.then(|| (Share::of(&value.value, pv), t.cell(p, cols.name).text().unwrap_or(&NO_NAME)))
+        ok.then(|| (Share::of(&value.value(), pv), t.cell(p, cols.name).text().unwrap_or(&NO_NAME)))
     });
     let count = t.cell(i, cols.count).value().map(|_| value_of(t, i, cols.count, spec.count_label.as_deref().unwrap_or(col::COUNT), &spec.format));
     let note = t.cell(i, cols.note).text().and_then(TextValue::text).map(|x| x.as_str());
-    let below_zero = value.value.measured().is_some_and(Fixed::is_negative);
+    let below_zero = value.value().measured().is_some_and(Fixed::is_negative);
     let kids = shown_children(t, cols, tree, i);
-    let split = split_of(t, cols, &value.value, &kids);
+    let split = split_of(t, cols, &value.value(), &kids);
     Item { row: i, name, value, share, within, count, note, below_zero, split, art: None }
 }
 
@@ -263,11 +263,11 @@ impl Item<'_> {
     pub fn speech(&self) -> String {
         let mut said = vec![self.value.text().spoken.clone()];
         match &self.share {
-            Some(s) if self.value.value.measured().is_some() => said.push(format!("{} {}", SHARE.to_lowercase(), s.text().spoken)),
+            Some(s) if self.value.value().measured().is_some() => said.push(format!("{} {}", SHARE.to_lowercase(), s.text().spoken)),
             _ => {}
         }
         if let Some((s, of)) = &self.within
-            && self.value.value.measured().is_some()
+            && self.value.value().measured().is_some()
         {
             said.push(format!("{} of {}", s.text().spoken, name_of(of).spoken));
         }
@@ -278,7 +278,7 @@ impl Item<'_> {
         if let Split::Withheld(r) = &self.split {
             said.push(r.as_str().to_owned());
         }
-        if let Value::Partial { reason, .. } = &*self.value.value {
+        if let Value::Partial { reason, .. } = &*self.value.value() {
             said.push(reason.as_str().to_owned());
         }
         said.extend(self.note.map(str::to_owned));
@@ -288,7 +288,7 @@ impl Item<'_> {
 
     pub fn tip_rows(&self, withheld: Option<&Reason>) -> Vec<TipRow> {
         let mut rows = vec![TipRow::new(self.value.label, TipValue::of(self.value.text()))];
-        if self.value.value.measured().is_some() {
+        if self.value.value().measured().is_some() {
             match (&self.share, withheld) {
                 (Some(s), _) => rows.push(TipRow::new(SHARE, TipValue::of(s.text()))),
                 (None, Some(r)) => rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.as_str().to_owned()))),
@@ -304,7 +304,7 @@ impl Item<'_> {
         if let n @ (TextValue::Partial { .. } | TextValue::NotRecorded(_) | TextValue::Pending(_) | TextValue::NotApplicable(_)) = self.name {
             rows.push(TipRow::new(NAME, TipValue::of(&name_of(n))));
         }
-        if let Value::Partial { reason, .. } = &*self.value.value {
+        if let Value::Partial { reason, .. } = &*self.value.value() {
             rows.push(TipRow::new(COVERAGE, TipValue::Text(reason.as_str().to_owned())));
         }
         if self.below_zero {
