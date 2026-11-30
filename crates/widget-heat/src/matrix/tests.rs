@@ -199,6 +199,30 @@ fn removed_column_has_no_tween_endpoint() {
     assert!(matches!(a, CellLook::Ramp { t, .. } if t.to == t.from), "a kept row asks the same question: {a:?}");
 }
 
+#[test]
+fn margin_preserves_cap_bound() {
+    let kit = Kit::new();
+    let with_cap = |cap: Value| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        b.margin("Spies", Format::Integer);
+        b.column("A", Head::named("A"));
+        let _ = b.row("r", Head::named("R")).cell("A", Entry::value(known(10))).margin(known(3)).cap(cap);
+        b.build().unwrap()
+    };
+    let read = |m: &MatrixModel| {
+        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(640.0, 300.0));
+        let shown = HeatMatrix::drawn(m, &d.layout).into_iter().find(|d| d.fact == "margin").map(|d| d.shown);
+        (records(&d.scene), shown, d.layout.visible[0].spoken.clone())
+    };
+    let (exact, exact_shown, _) = read(&with_cap(known(8)));
+    assert_eq!(exact_shown, Some(Shown::Exact));
+    let (bounded, shown, spoken) = read(&with_cap(at_least(8)));
+    assert_eq!(spoken.1, "3 / 8");
+    assert!(spoken.2.contains("at least"), "speech keeps the bound: {}", spoken.2);
+    assert_ne!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound is not exact");
+    assert_ne!(bounded, exact, "and it is not drawn as the exact figure");
+}
+
 fn big(n: usize) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     for i in 0..n {

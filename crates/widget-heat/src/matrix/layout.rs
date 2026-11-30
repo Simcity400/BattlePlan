@@ -497,8 +497,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         let fig_x1 = r.x1 - st.pad;
         let bar_x0 = r.x0 + st.pad;
         let bar_max = fits(fig_x1 - st.margin_figure_width - st.margin_gap - bar_x0);
-        let look = fact.text().look;
-        let shown = Shown::of(look);
+        let shown = rf.margin_shown().unwrap_or(Shown::Missing);
         let bar_rect = |w: f32| Rect::from_size(bar_x0, (middle - f32::midpoint(st.margin_bar_height, 0.0)).round(), w, st.margin_bar_height);
         let text = rf.margin_printed().map(|s| {
             let t = cx.shape(&s, TypeRole::Data, Some(st.margin_figure_width));
