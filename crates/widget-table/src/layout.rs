@@ -20,7 +20,6 @@ pub enum TableTarget {
     Cell(RowKey, u16),
     Toggle(RowKey),
     Head(u16),
-    Loading(u32),
 }
 
 impl TableTarget {
@@ -91,7 +90,6 @@ pub enum PlacedKind {
     Row,
     Group,
     Gap,
-    Loading,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,7 +199,6 @@ pub struct TableLayout {
     pub scroll: f32,
     pub scroll_x: f32,
     pub max_scroll_x: f32,
-    pub window: Option<crate::model::Window>,
     pub placed: Vec<Placed>,
     pub sort: Option<(u16, Direction)>,
     pub nav: Vec<(usize, usize)>,
@@ -231,74 +228,33 @@ impl TableLayout {
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
 
-    fn nav_line(&self, i: usize) -> Option<(usize, usize)> {
-        if self.window.is_some() {
-            return Some((0, i));
-        }
-        self.nav.get(i).copied()
-    }
-
-    fn line_key(&self, line: usize) -> TableTarget {
-        match self.window {
-            Some(w) => {
-                let held = line.checked_sub(w.offset as usize).filter(|&h| h < self.order.lines.len());
-                held.map_or(TableTarget::Loading(line as u32), |h| TableTarget::Row(self.order.lines[h].key.clone()))
-            }
-            None => {
-                let l = &self.order.lines[line];
-                match l.kind {
-                    LineKind::Row => TableTarget::Row(l.key.clone()),
-                    _ => TableTarget::Row(l.key.clone()),
-                }
-            }
-        }
-    }
 }
 
 impl Rows<TableTarget> for TableLayout {
     fn len(&self) -> usize {
-        match self.window {
-            Some(w) => w.total as usize,
-            None => self.nav.len(),
-        }
+        self.nav.len()
     }
 
     fn target(&self, index: usize) -> TableTarget {
-        let line = self.nav_line(index).map_or(0, |(_, l)| l);
-        self.line_key(line)
+        let line = self.nav.get(index).map_or(0, |&(_, l)| l);
+        TableTarget::Row(self.order.lines[line].key.clone())
     }
 
     fn position(&self, target: &TableTarget) -> Option<usize> {
-        let key = match target {
-            TableTarget::Loading(i) => return self.window.map(|_| *i as usize),
-            other => other.row()?,
-        };
-        let line = match self.order.lines.iter().position(|l| &l.key == key) {
-            Some(l) => l,
-            None => return None,
-        };
-        match self.window {
-            Some(w) => Some(line + w.offset as usize),
-            None => self.nav.iter().position(|&(_, l)| l == line),
-        }
+        let key = target.row()?;
+        let line = self.order.lines.iter().position(|l| &l.key == key)?;
+        self.nav.iter().position(|&(_, l)| l == line)
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
-        let Some((pane, line)) = self.nav_line(index) else { return (0.0, 0.0) };
+        let Some(&(pane, line)) = self.nav.get(index) else { return (0.0, 0.0) };
         let p = &self.panes[pane];
         let local = line - p.lines.start;
         (p.geo.top(local), p.geo.height(local))
     }
 
     fn name(&self, index: usize) -> &str {
-        let Some((_, line)) = self.nav_line(index) else { return "" };
-        let line = match self.window {
-            Some(w) => match line.checked_sub(w.offset as usize) {
-                Some(h) => h,
-                None => return "",
-            },
-            None => line,
-        };
+        let Some(&(_, line)) = self.nav.get(index) else { return "" };
         self.order.lines.get(line).and_then(|l| l.name.as_ref()).map_or("", Text::as_str)
     }
 
@@ -413,11 +369,8 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
         let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
-        let (count, ghost) = match spec.window {
-            Some(w) => (w.total as usize, None),
-            None => cut(model, &order.lines, range.clone(), top_n),
-        };
-        let geo = if spec.window.is_some() { Geometry { base, specials: Vec::new(), count } } else { geometry(model, &order.lines, &order.specials, range.clone(), count, st, base) };
+        let (count, ghost) = cut(model, &order.lines, range.clone(), top_n);
+        let geo = geometry(model, &order.lines, &order.specials, range.clone(), count, st, base);
         let x = body.x0 + p as f32 * (pane_w + gutter);
         let title = spec.panes.get(p).map(|pane| {
             let f = cells::name_of(&pane.title);
@@ -430,10 +383,8 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let scroll = state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
 
     let mut nav = Vec::new();
-    if spec.window.is_none() {
-        for p in &panes {
-            nav.extend(p.lines.clone().map(|l| (p.index, l)));
-        }
+    for p in &panes {
+        nav.extend(p.lines.clone().map(|l| (p.index, l)));
     }
 
     let mut heads = Vec::new();
@@ -465,7 +416,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
                 }
             }
             let g = LineCx { prints: &prints, model, next, next_order: next_order.as_deref(), order: &order, fit: &fit, pane: p, state, pointed: pointed.as_ref(), sort, scroll_x, cx };
-            placed.push(place_line(&g, p.lines.start + i, i, top, p.geo.height(i), false));
+            placed.push(place_line(&g, p.lines.start + i, top, p.geo.height(i), false));
             i += 1;
         }
         if let Some(gl) = p.ghost
@@ -475,7 +426,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
             let g = LineCx { prints: &prints, model, next, next_order: next_order.as_deref(), order: &order, fit: &fit, pane: p, state, pointed: pointed.as_ref(), sort, scroll_x, cx };
             let top = p.geo.top(gl);
             if top < scroll + viewport + base {
-                placed.push(place_line(&g, p.lines.start + gl, gl, top, base, true));
+                placed.push(place_line(&g, p.lines.start + gl, top, base, true));
             }
         }
     }
@@ -501,7 +452,6 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         scroll,
         scroll_x,
         max_scroll_x,
-        window: spec.window,
         placed,
         sort,
         nav,
@@ -524,7 +474,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let (x0, x1) = c.inner(st.cell_pad_x);
     let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
-    let sortable = look.sortable && look.kind.sortable() && look.missing.is_none() && model.spec().window.is_none() && model.spec().order != crate::model::Order::Product;
+    let sortable = look.sortable && look.kind.sortable() && look.missing.is_none() && model.spec().order != crate::model::Order::Product;
     let label = if let Some(u) = &look.unit { format!("{} {u}", col.label) } else { col.label.to_string() };
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
     let tab = if look.missing.is_some() { st.partial_tab_w + st.bar_gap } else { 0.0 };
@@ -601,7 +551,7 @@ pub struct LineCx<'a, 'b> {
     pub cx: &'a Ctx<'b>,
 }
 
-fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f32, ghost: bool) -> Placed {
+fn place_line(g: &LineCx<'_, '_>, line: usize, top: f32, height: f32, ghost: bool) -> Placed {
     let cx = g.cx;
     let st = &cx.styles.table;
     let model = g.model;
@@ -626,21 +576,7 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
         open: None,
         hour: model.hour,
     };
-    let held = match model.spec().window {
-        Some(w) => local.checked_sub(w.offset as usize).filter(|&h| h < g.order.lines.len()),
-        None => Some(line),
-    };
-    let Some(held) = held else {
-        p.kind = PlacedKind::Loading;
-        p.key = RowKey::new(format!("loading:{local}"));
-        p.name = "Loading".to_owned();
-        let bar_h = cx.styles.frame.skeleton_bar_height;
-        let mid = f32::midpoint(height, 0.0);
-        let w = (x1 - x0) * cx.styles.frame.skeleton_name_ratio;
-        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::from_size(x0 + st.row_margin_x + st.cell_pad_x, (mid - f32::midpoint(bar_h, 0.0)).round(), w, bar_h)), colour: cx.ink(ColourRole::FillControlHover), radius: cx.radius(scene_style::RadiusRole::Mark) }));
-        p.hits.push((TableTarget::Loading(local as u32), Rect::new(x0, 0.0, x1, height)));
-        return p;
-    };
+    let held = line;
     let l = &g.order.lines[held];
     p.key = l.key.clone();
     p.level = l.level;

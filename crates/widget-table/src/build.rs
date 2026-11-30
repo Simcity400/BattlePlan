@@ -643,11 +643,6 @@ impl TableBuilder {
         self
     }
 
-    pub fn window(&mut self, offset: u32, total: u32) -> &mut Self {
-        self.spec.window = Some(Window { offset, total });
-        self.spec.order = Order::Product;
-        self
-    }
 
     pub fn dropped(&mut self, dropped: u64) -> &mut Self {
         self.dropped = dropped;

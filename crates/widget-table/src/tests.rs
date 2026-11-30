@@ -562,26 +562,6 @@ fn a_top_n_cut_keeps_one_row_past_the_edge_unseen_so_entering_rows_glide_in() {
     assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Row).count(), 5);
 }
 
-#[test]
-fn a_windowed_log_asks_for_the_rows_it_scrolls_to() {
-    let kit = Kit::new();
-    let cx = kit.cx();
-    let base = 60_759_360;
-    let events: Vec<(String, i32)> = (0..50).map(|i| (format!("e{i}"), base + i)).collect();
-    let refs: Vec<(&str, i32, &str, &str, bool)> = events.iter().map(|(k, h)| (k.as_str(), *h, "GER", "Event", false)).collect();
-    let mut m = event_feed(base + 60, &refs);
-    let mut spec = m.spec().clone();
-    spec.window = Some(model::Window { offset: 0, total: 5000 });
-    m.spec.0 = spec;
-    m.memo().invalidate();
-    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
-    assert_eq!(widget_core::Rows::len(&d.layout), 5000);
-    let (s, intents) = TableFamily::reduce(&m, &d.layout, &TableState::default(), &Input::Wheel { at: Point::new(1.0, 1.0), delta: Point::new(0.0, 36.0 * 2000.0) }, &cx);
-    assert!(s.list.scroll > 0.0);
-    assert!(matches!(intents.as_slice(), [Intent::Rows { first, .. }] if *first > 1900), "{intents:?}");
-    let far = draw(&kit, &m, None, &s, body(700.0, 400.0));
-    assert!(far.layout.placed.iter().all(|p| p.kind == PlacedKind::Loading));
-}
 
 #[test]
 fn a_one_cell_change_patches_a_few_hundred_bytes() {
