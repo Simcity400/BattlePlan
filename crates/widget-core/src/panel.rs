@@ -133,16 +133,22 @@ impl<F: Family> Panel<F> {
         self.dirty
     }
 
+    pub fn needs_rebuild(&self, cx: &Ctx<'_>) -> bool {
+        self.dirty || self.env != Some(Env { revision: cx.revision, art: cx.art.revision() })
+    }
+
     pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
-        if !self.dirty {
+        let env = Env { revision: cx.revision, art: cx.art.revision() };
+        if !self.dirty && self.env == Some(env) {
             return false;
         }
         self.dirty = false;
-        let env = Env { revision: cx.revision, art: cx.art.revision() };
         if self.env != Some(env) {
             self.env = Some(env);
             self.out.forget();
-            self.laid = None;
+            if let Some(laid) = self.laid.take() {
+                self.retired = laid.inputs.map(|(m, _)| m).or(self.retired.take());
+            }
             self.frame_inputs = None;
         }
         self.out.begin();
@@ -220,13 +226,22 @@ impl<F: Family> Panel<F> {
         self.scene.hit(at).and_then(|k| self.out.picture().target(k))
     }
 
+    fn shown(&self) -> Option<(&F::Model, &F::Layout)> {
+        let laid = self.laid.as_ref()?;
+        let model = match &laid.inputs {
+            Some((m, _)) => m,
+            None => self.model.as_ref()?,
+        };
+        Some((model, &laid.layout))
+    }
+
     pub fn tooltip(&self) -> Option<Tooltip> {
-        let (model, layout) = (self.model.as_ref()?, self.layout()?);
+        let (model, layout) = self.shown()?;
         F::tooltip(model, layout, &F::pointed(model, &self.state, layout)?)
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
-        let (Some(model), Some(layout)) = (self.model.as_ref(), self.laid.as_ref().map(|l| &l.layout)) else { return Vec::new() };
+        let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (state, intents) = F::reduce(model, layout, &self.state, &input, cx);
         if state != self.state {
             self.state = state;
