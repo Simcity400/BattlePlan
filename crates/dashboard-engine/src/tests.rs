@@ -1058,3 +1058,19 @@ fn a_hidden_widget_rearranged_with_other_options_projects_nothing_until_shown() 
     assert!(PROJECTED.load(Ordering::Relaxed) > before, "shown, it projects what its source holds");
     assert_eq!(page.hosted(0).body(), &Body::Picture);
 }
+
+#[test]
+fn a_verdict_goes_with_the_answer_it_came_from() {
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 2_499).unwrap());
+    let source = engine.source(army());
+    let paused = clock(2_500.25, 0.0, false, 0);
+    for request in engine.frame(&paused).requests {
+        engine.deliver(Delivery { request, found: Found::Outside });
+    }
+    assert_eq!(engine.decide(source, false).body, Body::OutsideRecording { covers: None });
+    engine.frame(&clock(2_500.25, 15.0, true, 0));
+    let asked = engine.frame(&paused).requests;
+    assert_eq!(asks(&asked), [(source, 2_500, 0)], "the dropped answer is asked again");
+    assert!(!matches!(engine.decide(source, false).body, Body::OutsideRecording { .. }), "and its verdict was dropped with it");
+}
