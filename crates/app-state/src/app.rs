@@ -14,7 +14,7 @@ use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, SaveTa
 use crate::library::{Library, LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Outcome, Refusal};
 use crate::map::{Map, MapEffect, MapEvent, MapSurface};
-use crate::notice::{restore, NoticeEvent, Notices, Restored};
+use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
@@ -95,6 +95,32 @@ pub enum AppEffect {
     Update(UpdateEffect),
     Input(InputEffect),
     Exit,
+}
+
+impl AppEvent {
+    pub fn area(&self) -> &'static str {
+        match self {
+            AppEvent::Go(_) => "navigation",
+            AppEvent::Load(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
+            AppEvent::Header(..) => "header country",
+            AppEvent::Map(..) => "map",
+            AppEvent::Notice(_) => "notices",
+            AppEvent::Files(_) => "appearance files",
+            AppEvent::Library(_) => "library",
+            AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
+            AppEvent::Playback(_) => "playback",
+            AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
+            AppEvent::Frames(_) | AppEvent::ResetWidget(_) => "widget",
+            AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
+            AppEvent::Update(_) => "update",
+            AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
+            AppEvent::Settings(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Input(_) => "input",
+            AppEvent::Visible(_) => "visibility",
+            AppEvent::Width(_) => "width",
+            AppEvent::Tick(_) => "tick",
+        }
+    }
 }
 
 pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
@@ -240,6 +266,11 @@ impl App {
         &self.notices
     }
 
+    #[cfg(test)]
+    pub(crate) fn without_notices(&self) -> App {
+        App { notices: Notices::default(), ..self.clone() }
+    }
+
     pub fn map(&self, surface: MapSurface) -> Option<&Map> {
         self.maps.get(&surface)
     }
@@ -285,10 +316,16 @@ impl App {
         let at = self.sample().map(|sample| (sample.branch, sample.hour()));
         let settings = self.settings.value().clone();
         let pages_event = matches!(event, AppEvent::Pages(_));
+        let area = event.area();
         let mut effects = match self.route(event).split() {
             Ok(effects) => effects,
+            Err(Outcome::Refused(refusal)) => {
+                self.notices.step(NoticeEvent::Raise(Notice::refusal(area, refusal.0.clone())));
+                return Outcome::Refused(refusal);
+            }
             Err(outcome) => return outcome,
         };
+        self.notices.step(NoticeEvent::Applied(area.into()));
         self.follow_shown(shown, &mut effects);
         self.follow_header(at, &mut effects);
         self.follow_maps(&mut effects);
@@ -383,6 +420,7 @@ impl App {
                 }
                 Outcome::Applied(out)
             }
+            AppEvent::Notice(NoticeEvent::Raise(_) | NoticeEvent::Applied(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Notice(event) => self.notices.step(event).map(|never| match never {}),
             AppEvent::Library(LibraryEvent::SetFolder(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {

@@ -43,7 +43,7 @@ pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str
         of::<files::FileJobs>("appearance files"),
         of::<input::Input>("input"),
         of::<map::Map>("map view"),
-        of::<notice::Notices>("start-up notices"),
+        of::<notice::Notices>("notices"),
         of::<document::Persisted<session::CampaignNotes>>("campaign notes"),
     ]
 }
