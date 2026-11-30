@@ -1,6 +1,6 @@
 use std::hash::Hash;
 
-use scene_marks::{ClipId, Key, Node, Rect, RectStyle, Role};
+use scene_marks::{BandStyle, ClipId, Key, Node, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Moving, Out};
@@ -8,6 +8,7 @@ use widget_core::paint::{focus_ring, hatch, legend};
 
 use crate::layout::{FlowLayout, FlowState, FlowTarget, Mark};
 use crate::model::FlowModel;
+use crate::ribbon::Hit;
 
 pub fn list_key() -> Key {
     Key::of(("flow", "list"))
@@ -23,7 +24,8 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
         match m {
             Mark::Rect { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
             Mark::Hatch { rect } => out.b.hatch(k, *rect, &hatch(cx, 0.0)),
-            Mark::Area { area, ink } => out.b.tiled_area(k, *area, &scene_marks::AreaPaint::Solid(*ink)),
+            Mark::Band { x, edges, curvature, ink } => out.b.band(k, *x, *edges, &BandStyle::solid(*ink).curvature(*curvature)),
+            Mark::BandHatch { x, edges, curvature } => out.b.band(k, *x, *edges, &BandStyle::hatch(hatch(cx, 0.0)).curvature(*curvature)),
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
@@ -55,7 +57,15 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
         out.group(p.group, p.stamp, |out| {
             draw(out, p.group.child("marks"), &p.marks, cx);
             for h in &p.hits {
-                out.hit(p.target.clone(), *h);
+                match h {
+                    Hit::Rect(r) => {
+                        out.hit(p.target.clone(), *r);
+                    }
+                    Hit::Band { x, edges, curvature } => {
+                        let key = out.hit(p.target.clone(), Rect::default());
+                        out.b.hit_band(key, *x, *edges, *curvature);
+                    }
+                }
             }
             let node = Node::new(p.group.child("node"), Role::ListItem, p.sem.rect).name(p.sem.name.clone()).value(p.sem.printed.clone(), p.sem.spoken.clone());
             out.b.node_in(node, list_key());

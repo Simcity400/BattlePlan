@@ -2644,12 +2644,7 @@ pub struct FlowStyle {
     pub centre_label_gap: f32,
     pub ribbon_min: f32,
     pub missing_ribbon_height: f32,
-    pub missing_stub_length: f32,
-    pub missing_line_width: f32,
     pub total_mark_width: f32,
-    pub ribbon_segment_count: u32,
-    pub ribbon_split_count: u32,
-    pub ribbon_line_max: f32,
     pub ribbon_opacity: f32,
     pub ribbon_hover_opacity: f32,
     pub others_opacity: f32,
@@ -2668,7 +2663,6 @@ pub struct FlowStyle {
     pub centre_mark: ColourRole,
     pub total_mark: ColourRole,
     pub ribbon_mark: ColourRole,
-    pub missing_line: ColourRole,
 }
 
 impl FlowStyle {
@@ -2692,12 +2686,7 @@ impl FlowStyle {
             centre_label_gap: scale.px(3.0),
             ribbon_min: scale.px(2.0),
             missing_ribbon_height: scale.px(6.0),
-            missing_stub_length: scale.px(16.0),
-            missing_line_width: scale.px(1.0),
             total_mark_width: scale.px(1.0),
-            ribbon_segment_count: 16,
-            ribbon_split_count: 5,
-            ribbon_line_max: scale.px(3.0),
             ribbon_opacity: 0.34,
             ribbon_hover_opacity: 0.7,
             others_opacity: 0.45,
@@ -2716,7 +2705,6 @@ impl FlowStyle {
             centre_mark: ColourRole::TextPrimary,
             total_mark: ColourRole::TextPrimary,
             ribbon_mark: ColourRole::TextSecondary,
-            missing_line: ColourRole::Missing,
         }
     }
 }

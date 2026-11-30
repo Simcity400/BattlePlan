@@ -977,12 +977,7 @@
   "centreLabelGap": 3,
   "ribbonMin": 2,
   "missingRibbonHeight": 6,
-  "missingStubLength": 16,
-  "missingLineWidth": 1,
   "totalMarkWidth": 1,
-  "ribbonSegmentCount": 16,
-  "ribbonSplitCount": 5,
-  "ribbonLineMax": 3,
   "ribbonOpacity": 0.34,
   "ribbonHoverOpacity": 0.7,
   "othersOpacity": 0.45,
@@ -1050,8 +1045,7 @@
    "on": [
     "panel"
    ]
-  },
-  "missingLine": "missing"
+  }
  },
  "card": {
   "padTop": 4,
