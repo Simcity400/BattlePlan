@@ -155,6 +155,7 @@ pub struct Head {
     pub branch: u64,
     pub hour: i32,
     pub fraction: f64,
+    pub playing: bool,
 }
 
 pub use crate::app::picker::ViewEvent as Change;
@@ -317,7 +318,8 @@ impl Map {
             viewer.logic(ui.ctx(), frame);
             viewer.ui(ui, frame);
         });
-        let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction });
+        let playing = held.viewer.playing();
+        let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction, playing });
         let mut answer = Output {
             head,
             shown: held.viewer.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),

@@ -131,6 +131,8 @@ fn render(
     let (mut focus, mut captured, mut hovered) = (0, None::<usize>, None::<usize>);
     let mut reported = None::<String>;
     let mut space_held = false;
+    let mut window_focused = true;
+    let mut heads: [Option<embed::Head>; 2] = [None; 2];
     let mut playing_since = None::<Instant>;
     loop {
         let mut events = Vec::new();
@@ -160,6 +162,13 @@ fn render(
                     hovered = over;
                 }
             }
+            if let egui::Event::WindowFocused(now) = event {
+                window_focused = now;
+                if !now {
+                    captured = None;
+                    space_held = false;
+                }
+            }
             let target = match &event {
                 egui::Event::ModifiersChanged(_) | egui::Event::WindowFocused(_) => {
                     for map in &mut maps {
@@ -177,7 +186,10 @@ fn render(
                 _ => captured.or(hovered),
             };
             let Some(target) = target else { continue };
-            let released = matches!(event, egui::Event::PointerButton { pressed: false, .. });
+            let released = match &event {
+                egui::Event::PointerButton { pressed: false, pos, .. } => Some(*pos),
+                _ => None,
+            };
             if let egui::Event::PointerButton { pressed, .. } = &event {
                 captured = pressed.then_some(target);
                 focus = target;
@@ -194,13 +206,21 @@ fn render(
                     continue;
                 }
                 let now = Instant::now();
-                let position = f64::from(clock.hour) + clock.fraction + if clock.playing { now.duration_since(clock.at).as_secs_f64() * clock.hours_per_second } else { 0.0 };
+                let position = match heads[0] {
+                    Some(head) if clock.playing && !head.playing && head.branch == clock.branch => f64::from(head.hour) + head.fraction,
+                    _ => f64::from(clock.hour) + clock.fraction + if clock.playing { now.duration_since(clock.at).as_secs_f64() * clock.hours_per_second } else { 0.0 },
+                };
                 *clock = embed::Clock { hour: position.floor() as i32, fraction: position.fract(), at: now, playing: !clock.playing, ..*clock };
                 continue;
             }
             maps[target].input(event);
-            if released && hovered != Some(target) {
+            if let Some(at) = released
+                && hovered != Some(target)
+            {
                 maps[target].input(egui::Event::PointerGone);
+                if let Some(over) = hovered {
+                    maps[over].input(egui::Event::PointerMoved(at));
+                }
             }
         }
         if configured != Some(size) {
@@ -214,9 +234,8 @@ fn render(
             });
             configured = Some(size);
         }
-        let mut heads = [None; 2];
         for (index, map) in maps.iter_mut().enumerate() {
-            let output = map.frame(embed::View { area: placed[index], pixels_per_point, focused: index == focus, clock: clock.as_ref() });
+            let output = map.frame(embed::View { area: placed[index], pixels_per_point, focused: window_focused && index == focus, clock: clock.as_ref() });
             heads[index] = output.head;
             if let Some(failure) = map.failure()
                 && reported.as_ref() != Some(&failure)
@@ -357,6 +376,7 @@ impl ApplicationHandler<Request> for Demo {
 }
 
 fn main() -> std::process::ExitCode {
+    shader_pipeline::cache::persist_in_user_cache();
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut shot = None;
     if let Some(at) = args.iter().position(|arg| arg == "--screenshot") {

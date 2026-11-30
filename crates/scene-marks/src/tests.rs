@@ -606,3 +606,195 @@ proptest! {
         prop_assert_eq!(bytes(&resolved(shown.draw_list())), bytes(&expected(&build(&b))));
     }
 }
+
+fn rect_in(b: &mut SceneBuilder, key: &str, colour: u32) {
+    b.rect(Key::of(key), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(Color::hex(colour)));
+}
+
+fn same_as_fresh(kept: &Scene, fresh: Build) {
+    let mut full = Scene::new();
+    full.reconcile(fresh, Fades::NONE);
+    assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())));
+    assert_eq!(kept.semantics(), full.semantics());
+}
+
+#[test]
+fn a_group_is_kept_only_under_the_slot_and_clip_it_was_drawn_under() {
+    let stamp = Stamp::fresh();
+    let (one, two) = (Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(0.0, 50.0, 100.0, 100.0));
+    let draw = |b: &mut SceneBuilder, later: bool| {
+        let a = b.slot(Key::of("a"), Transform::translate(0.0, 0.0));
+        let s = b.slot(Key::of("b"), Transform::translate(0.0, 40.0));
+        let c1 = b.clip(one);
+        let c2 = b.clip(two);
+        b.set_slot(if later { s } else { a });
+        b.set_clip(if later { c2 } else { c1 });
+        let kept = b.group(Key::of("g"), stamp);
+        if !kept {
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+        kept
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    assert!(!draw(&mut b, false));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(!draw(&mut b, true), "a different slot or clip is a different picture");
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let mut fresh = SceneBuilder::new();
+    draw(&mut fresh, true);
+    same_as_fresh(&scene, fresh.finish());
+}
+
+#[test]
+fn a_kept_group_keeps_the_slots_it_declared_and_wrote() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder| {
+        b.slot(Key::of("earlier"), Transform::translate(0.0, 1.0));
+        if !b.group(Key::of("g"), stamp) {
+            let s = b.slot(Key::of("inner"), Transform::translate(0.0, 5.0));
+            b.set_slot(s);
+            rect_in(b, "r", 0x123456);
+            let e = b.slot(Key::of("earlier"), Transform::translate(0.0, 9.0));
+            b.set_slot(e);
+            rect_in(b, "q", 0x654321);
+            b.end_group();
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    draw(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.last_reconcile().groups_kept, 1);
+    let mut fresh = SceneBuilder::new();
+    draw(&mut fresh);
+    let mut full = Scene::new();
+    full.reconcile(fresh.finish(), Fades::NONE);
+    assert_eq!(bytes(&resolved(scene.draw_list())), bytes(&resolved(full.draw_list())));
+    assert_eq!(scene.transform(Key::of("earlier")), Some(Transform::translate(0.0, 9.0)));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "duplicate mark key")]
+fn a_loose_mark_reusing_a_kept_groups_key_is_refused() {
+    let stamp = Stamp::fresh();
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    assert!(!b.group(Key::of("g"), stamp));
+    rect_in(&mut b, "k", 0x111111);
+    b.end_group();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(b.group(Key::of("g"), stamp));
+    rect_in(&mut b, "k", 0x222222);
+    scene.reconcile_from(&mut b, Fades::NONE);
+}
+
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_loose_mark_reusing_a_kept_groups_key_never_takes_its_place() {
+    let stamp = Stamp::fresh();
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    assert!(!b.group(Key::of("g"), stamp));
+    rect_in(&mut b, "k", 0x111111);
+    b.end_group();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(b.group(Key::of("g"), stamp));
+    rect_in(&mut b, "k", 0x222222);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let colours: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
+    assert_eq!(colours, [Color::hex(0x111111).0, Color::hex(0x222222).0]);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(scene.draw_list().is_empty());
+}
+
+#[test]
+fn a_child_finds_its_parent_wherever_the_parent_sits() {
+    let (p, c) = (Stamp::fresh(), Stamp::fresh());
+    let draw = |b: &mut SceneBuilder, parent_first: bool| {
+        for which in if parent_first { [0, 1] } else { [1, 0] } {
+            if which == 0 {
+                if !b.group(Key::of("p"), p) {
+                    b.node(Node::new(Key::of("parent"), Role::List, Rect::new(0.0, 0.0, 10.0, 10.0)).hour(4));
+                    b.end_group();
+                }
+            } else if !b.group(Key::of("c"), c) {
+                b.node_in(Node::new(Key::of("child"), Role::ListItem, Rect::new(0.0, 0.0, 5.0, 5.0)), Key::of("parent"));
+                b.end_group();
+            }
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, true);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    draw(&mut b, false);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let nodes = scene.semantics();
+    let child = nodes.iter().find(|n| n.key == Key::of("child")).expect("child");
+    let parent = child.parent.expect("the child keeps its parent");
+    assert_eq!(nodes[parent.0 as usize].key, Key::of("parent"));
+    assert_eq!(child.hour, Some(4));
+}
+
+#[test]
+fn retired_slots_are_reclaimed_on_the_in_place_path() {
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    for k in 0..200u32 {
+        let mut b = SceneBuilder::new();
+        let s = b.slot(Key::of(("slot", k)), Transform::translate(0.0, 1.0));
+        b.set_slot(s);
+        rect_in(&mut b, "r", 0x123456);
+        scene.reconcile(b.finish(), Fades::NONE);
+        shown.apply(&scene.patch());
+    }
+    assert!(shown.slots.len() <= 4, "{} slots after 200 builds of one mark", shown.slots.len());
+}
+
+#[test]
+fn a_shrunk_mark_gives_back_its_order_range() {
+    let text = |n: usize| ShapedText {
+        glyphs: (0..n).map(|i| PlacedGlyph { id: GlyphId(1), x: i as i32, y: 0 }).collect(),
+        ..ShapedText::default()
+    };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    for n in [1000, 1] {
+        let mut b = SceneBuilder::new();
+        b.text(Key::of("label"), Point::new(0.0, 0.0), &text(n), Color::hex(0x123456));
+        scene.reconcile(b.finish(), Fades::NONE);
+        shown.apply(&scene.patch());
+    }
+    assert!(shown.order.len() <= 2 * 2 + 64, "{} order entries for one glyph", shown.order.len());
+    assert_eq!(shown.draw_list().len(), 1);
+}
+
+#[test]
+fn an_unchanged_build_checks_each_clip_once() {
+    let stamps: Vec<Stamp> = (0..300).map(|_| Stamp::fresh()).collect();
+    let draw = |b: &mut SceneBuilder| {
+        for (k, s) in stamps.iter().enumerate() {
+            let c = b.clip(Rect::new(0.0, k as f32, 10.0, k as f32 + 1.0));
+            b.set_clip(c);
+            if !b.group(Key::of(("g", k)), *s) {
+                rect_in(b, &format!("r{k}"), 0x123456);
+                b.end_group();
+            }
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    crate::builder::CLIP_COMPARES.with(|c| c.set(0));
+    draw(&mut b);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.last_reconcile().groups_kept, stamps.len());
+    let compares = crate::builder::CLIP_COMPARES.with(std::cell::Cell::get);
+    assert!(compares <= 2 * stamps.len(), "{compares} clip comparisons for {} groups", stamps.len());
+}

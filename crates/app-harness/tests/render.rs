@@ -303,6 +303,41 @@ fn hand_patch(record: scene_marks::record::Record, clips: Vec<Rect>) -> scene_ma
     }
 }
 
+#[test]
+fn an_order_that_grows_without_being_written_draws_the_blank_record_there() {
+    use scene_marks::record::{Record, SlotRecord, kind};
+    use scene_marks::{Patch, Run, WidgetState};
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let t = tokens(Mode::Dark);
+    let square = |x: f32, c: u32| Record { a: [x, 10.0, x + 60.0, 70.0], kind: kind::RECT, color: Color::hex(c).0, ..Record::default() };
+    let both = |order: Vec<u32>| Patch {
+        pool_len: Some(3),
+        record_runs: vec![Run { first: 0, count: 3 }],
+        records: vec![Record::default(), square(10.0, 0xd23c3c), square(90.0, 0x3c6cd2)],
+        order_len: Some(order.len() as u32),
+        order_runs: vec![Run { first: 0, count: order.len() as u32 }],
+        order,
+        slot_len: Some(1),
+        slot_runs: vec![Run { first: 0, count: 1 }],
+        slots: vec![SlotRecord::IDENTITY],
+        clips: Some(Vec::new()),
+        widget: Some(WidgetState { fraction: 1.0, opacity: 1.0 }),
+    };
+    let mut off = offscreen(&gpu, &t, GlassTier::Full);
+    let id = off.renderer.add_widget(full());
+    off.renderer.apply(id, &both(vec![1, 2]), &text);
+    let _ = off.shot(&gpu);
+    off.renderer.apply(id, &Patch { order_len: Some(1), ..Patch::default() }, &text);
+    let _ = off.shot(&gpu);
+    off.renderer.apply(id, &Patch { order_len: Some(2), ..Patch::default() }, &text);
+    let grown = off.shot(&gpu);
+    let mut fresh = offscreen(&gpu, &t, GlassTier::Full);
+    let id = fresh.renderer.add_widget(full());
+    fresh.renderer.apply(id, &both(vec![1, 0]), &text);
+    assert!(grown == fresh.shot(&gpu), "a grown order position nobody wrote still draws what was there before");
+}
+
 fn empty_page(gpu: &Gpu, t: &Tokens) -> Shot {
     let mut off = offscreen(gpu, t, GlassTier::Full);
     off.renderer.add_widget(full());

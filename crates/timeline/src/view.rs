@@ -1,10 +1,9 @@
 use crate::{
     Error,
     format::{
-        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, NONE, Pass, READING, RECORD_HEADER,
+        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, MAX_RECORD, NONE, Pass, READING, RECORD_HEADER,
         RecordHeader, Ref, SUB, crc, decode_record,
     },
-    cursor::Mode,
     image::Image,
     sys,
 };
@@ -13,10 +12,9 @@ use std::{borrow::Cow, fs::File, io};
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a> {
     pub file: &'a File,
-    pub image: &'a Image,
+    pub image: Option<&'a Image>,
     pub header: &'a Header,
     pub commit: &'a Commit,
-    pub mode: Mode,
 }
 
 #[derive(Clone)]
@@ -63,7 +61,7 @@ impl<'a> View<'a> {
         if day >= self.baked_days(pass) {
             return Err(Error::Corrupt("directory slot past the frontier"));
         }
-        let bytes = self.metadata(self.header.dir_offset(pass, day), DIR_SLOT, "directory slot")?;
+        let bytes = self.bytes(self.header.dir_offset(pass, day), DIR_SLOT, "directory slot")?;
         let slot = DirSlot::decode(&bytes).ok_or(Error::Corrupt("directory slot checksum"))?;
         if slot.last_change != NONE && slot.last_change > day {
             return Err(Error::Corrupt("directory slot names a later day"));
@@ -113,47 +111,38 @@ impl<'a> View<'a> {
     }
 
     pub(crate) fn payload(&self, payload: Ref) -> Result<Cow<'a, [u8]>, Error> {
-        if payload.offset < self.header.initial.end() || payload.end() > self.commit.data_end {
+        if payload.offset < self.header.initial_end() || payload.end().is_none_or(|end| end > self.commit.data_end) {
             return Err(Error::Corrupt("payload outside committed data"));
         }
         self.read(payload.offset, payload.len as usize, |bytes| crc(&[bytes]) == payload.crc, "payload")
     }
 
     fn read(&self, offset: u64, len: usize, valid: impl Fn(&[u8]) -> bool, what: &'static str) -> Result<Cow<'a, [u8]>, Error> {
-        if let Some(bytes) = self.image.bytes(offset, len)
-            && valid(bytes)
-        {
-            return Ok(Cow::Borrowed(bytes));
-        }
-        if self.mode == Mode::Settled {
-            return Err(Error::Corrupt(what));
-        }
-        let bytes = self.positional(offset, len, what)?;
-        if valid(&bytes) { Ok(Cow::Owned(bytes)) } else { Err(Error::Corrupt(what)) }
+        let bytes = self.bytes(offset, len, what)?;
+        if valid(&bytes) { Ok(bytes) } else { Err(Error::Corrupt(what)) }
     }
 
-    fn metadata(&self, offset: u64, len: usize, what: &'static str) -> Result<Cow<'a, [u8]>, Error> {
-        match self.mode {
-            Mode::Settled => self.image.bytes(offset, len).map(Cow::Borrowed).ok_or(Error::Corrupt(what)),
-            Mode::Following => self.positional(offset, len, what).map(Cow::Owned),
+    fn bytes(&self, offset: u64, len: usize, what: &'static str) -> Result<Cow<'a, [u8]>, Error> {
+        if let Some(image) = self.image {
+            return image.bytes(offset, len).map(Cow::Borrowed).ok_or(Error::Corrupt(what));
         }
-    }
-
-    fn positional(&self, offset: u64, len: usize, what: &'static str) -> Result<Vec<u8>, Error> {
         let mut bytes = vec![0; len];
         match sys::read_exact_at(self.file, &mut bytes, offset) {
-            Ok(()) => Ok(bytes),
+            Ok(()) => Ok(Cow::Owned(bytes)),
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(Error::Corrupt(what)),
             Err(error) => Err(error.into()),
         }
     }
 
     fn record(&self, pass: Pass, day: u32, (offset, len): (u64, u32), partial: bool) -> Result<Record<'a>, Error> {
+        if len as usize > MAX_RECORD {
+            return Err(Error::Corrupt("record longer than the format allows"));
+        }
         let end = offset.checked_add(u64::from(len)).ok_or(Error::Corrupt("record range"))?;
-        if offset < self.header.initial.end() || end > self.commit.data_end {
+        if offset < self.header.initial_end() || end > self.commit.data_end {
             return Err(Error::Corrupt("record outside committed data"));
         }
-        let bytes = self.metadata(offset, len as usize, "record")?;
+        let bytes = self.bytes(offset, len as usize, "record")?;
         let (header, _) = decode_record(&bytes)?;
         let record = Record { header, bytes };
         check_record(&record, self, pass, day, partial)?;
@@ -187,7 +176,7 @@ fn check_record(record: &Record<'_>, view: &View<'_>, pass: Pass, day: u32, part
         if !known || entry.hour < first_hour || entry.hour > last_hour {
             return Err(Error::Corrupt("record entry"));
         }
-        if entry.payload.offset < view.header.initial.end() || entry.payload.end() > view.commit.data_end {
+        if entry.payload.offset < view.header.initial_end() || entry.payload.end().is_none_or(|end| end > view.commit.data_end) {
             return Err(Error::Corrupt("record entry outside committed data"));
         }
         if entry.is(READING) {

@@ -53,6 +53,7 @@ LINUX_SHADER_COMPILER = (
     "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/linux_dxc_2026_07_29.x86_x64.tar.gz",
     "55665c87824051ed4774ff3280a79ccbbb7d39243b9736ca5e98222134112d54",
     "linux_dxc_2026_07_29.x86_x64/lib/libdxcompiler.so",
+    "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62",
 )
 SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
 
@@ -72,12 +73,20 @@ def nextest_deps_dir(command, root=ROOT, env=None):
     return target / profile / "deps"
 
 
+def file_sha256(path):
+    sha = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
 def install_linux_shader_compiler(cache, out, pinned=LINUX_SHADER_COMPILER):
     """Downloads the pinned DXC release for Linux, checks its SHA-256 and extracts libdxcompiler.so
     into `cache`. Returns an exit code; the reason for a failure goes to `out`."""
     import tarfile
     import urllib.request
-    url, digest, member = pinned
+    url, digest, member = pinned[:3]
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         archive = Path(folder) / "dxc.tar.gz"
@@ -115,12 +124,22 @@ def stage_shader_compiler(command, log, root=ROOT, env=None):
     deps = nextest_deps_dir(command, root=root, env=env)
     cache = deps.parent.parent / "shader-compiler"
     deps.mkdir(parents=True, exist_ok=True)
-    if not all((cache / name).is_file() for name in SHADER_COMPILER) and sys.platform != "win32":
-        with open(log, "ab") as out:
-            out.write(f"$ install {LINUX_SHADER_COMPILER[0]}\n".encode())
-            code = install_linux_shader_compiler(cache, out)
-        if code != 0:
-            return code
+    if sys.platform != "win32":
+        library = cache / Path(LINUX_SHADER_COMPILER[2]).name
+        digest = LINUX_SHADER_COMPILER[3]
+        for attempt in ("cached", "installed"):
+            if library.is_file() and file_sha256(library) == digest:
+                break
+            with open(log, "ab") as out:
+                if library.is_file():
+                    out.write(f"{attempt} {library} SHA256 is not the pinned {digest}\n".encode())
+                    library.unlink()
+                if attempt == "installed":
+                    return 1
+                out.write(f"$ install {LINUX_SHADER_COMPILER[0]}\n".encode())
+                code = install_linux_shader_compiler(cache, out, LINUX_SHADER_COMPILER)
+            if code != 0:
+                return code
     if not all((cache / name).is_file() for name in SHADER_COMPILER):
         installer = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                      str(root / "tools" / "install-shader-compiler.ps1"), "-Destination", str(cache)]
