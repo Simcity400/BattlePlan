@@ -128,3 +128,46 @@ fn the_bench_requires_a_positive_count_and_prints_only_what_it_measured() {
     let said = String::from_utf8_lossy(&family.stdout);
     assert!(family.status.success() && !said.contains("layout+build"), "the family bench printed phases it never measured: {said}");
 }
+
+#[test]
+fn a_picture_that_cannot_be_written_is_a_failure() {
+    struct Full;
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the volume is full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("the volume is full"))
+        }
+    }
+    let shot = app_harness::Shot { width: 4, height: 4, rgba: vec![7; 64] };
+    assert!(shot.png_into(Full).is_err(), "a picture that never reached the volume was reported written");
+}
+
+#[test]
+fn the_screenshot_tool_refuses_outputs_that_share_a_path() {
+    let dir = std::env::temp_dir().join(format!("bp-scene-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let out = dir.join("sample.json");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_scene-shot")).args(["--text-sample", "dark", "--out"]).arg(&out).output().expect("scene-shot runs");
+    let written = out.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!run.status.success() && !written, "the picture and its layout were both written to {}", out.display());
+}
+
+#[test]
+fn intervals_from_fewer_than_two_pictures_are_unavailable() {
+    use app_harness::present::interval_summary;
+    assert_eq!(interval_summary(&mut []), None, "no interval was reported as zero");
+    assert_eq!(interval_summary(&mut [16.0, 17.0]).map(|s| s[3]), Some(17.0));
+}
+
+#[test]
+fn the_demo_refuses_a_present_mode_it_does_not_know() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_scene-demo"))
+        .args(["--size", "320x180", "--scale", "1", "--seconds", "0.2", "--hold", "0", "--page", "family", "--present", "mailbox"])
+        .output()
+        .expect("the demo runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success() && said.contains("mailbox"), "--present mailbox ended {:?} and said {said}", out.status);
+}

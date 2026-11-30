@@ -106,3 +106,12 @@ pub fn present_mode(fifo: bool, offered: &[wgpu::PresentMode]) -> Result<wgpu::P
     let want = if fifo { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::Immediate };
     if offered.contains(&want) { Ok(want) } else { Err(format!("present mode {want:?} is unsupported by this surface, which offers {offered:?}")) }
 }
+
+pub fn interval_summary(intervals: &mut [f64]) -> Option<[f64; 4]> {
+    if intervals.is_empty() {
+        return None;
+    }
+    intervals.sort_by(f64::total_cmp);
+    let pct = |p: f64| intervals[((intervals.len() - 1) as f64 * p).round() as usize];
+    Some([pct(0.5), pct(0.95), pct(0.99), pct(1.0)])
+}

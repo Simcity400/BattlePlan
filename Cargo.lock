@@ -13458,6 +13458,7 @@ dependencies = [
  "harfrust",
  "hashbrown 0.17.1",
  "icu_normalizer",
+ "icu_properties",
  "log",
  "num-traits",
  "once_cell",

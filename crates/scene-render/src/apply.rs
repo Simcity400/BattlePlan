@@ -10,6 +10,7 @@ pub enum Buffer {
     Slots,
     Clips,
     GlyphTable,
+    WidgetTable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

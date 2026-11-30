@@ -99,11 +99,11 @@ fn light_ink_rasters_carry_the_stem_darkening_and_dark_ink_rasters_do_not() {
 
 #[test]
 fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_are_held() {
-    let text = TextSystem::bundled_only();
+    let text = std::sync::Arc::new(TextSystem::bundled_only());
     let shaped = text.shape("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", &style(12.0, 400, false), None);
-    let mut atlas = GlyphAtlas::new(64, 64 * 64);
+    let mut atlas = GlyphAtlas::new(64, 64 * 64, text.clone());
     for g in &shaped.glyphs {
-        let e = atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }, &text);
+        let e = atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark });
         assert!(e.w > 0);
         atlas.release(InkedGlyph { id: g.id, ink: Ink::Dark });
     }
@@ -113,7 +113,7 @@ fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_ar
     assert_eq!(s.refused, 0);
     let mut held = 0;
     for g in &shaped.glyphs {
-        if atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }, &text).w > 0 {
+        if atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark }).w > 0 {
             held += 1;
         }
     }
@@ -124,17 +124,17 @@ fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_ar
 
 #[test]
 fn a_refused_glyph_keeps_its_reference_and_is_placed_when_space_opens() {
-    let text = TextSystem::bundled_only();
+    let text = std::sync::Arc::new(TextSystem::bundled_only());
     let ids: Vec<InkedGlyph> = text.shape("ABC", &style(12.0, 400, false), None).glyphs.iter().map(|g| InkedGlyph { id: g.id, ink: Ink::Dark }).collect();
     let [a, b, c] = ids[..] else { panic!("three glyphs") };
-    let mut atlas = GlyphAtlas::new(16, 16 * 16);
-    assert!(atlas.acquire(a, &text).w > 0);
-    assert_eq!(atlas.acquire(b, &text).w, 0);
+    let mut atlas = GlyphAtlas::new(16, 16 * 16, text.clone());
+    assert!(atlas.acquire(a).w > 0);
+    assert_eq!(atlas.acquire(b).w, 0);
     atlas.release(a);
-    assert!(atlas.acquire(b, &text).w > 0);
+    assert!(atlas.acquire(b).w > 0);
     atlas.release(b);
     assert_eq!(atlas.stats().referenced, 1);
-    assert_eq!(atlas.acquire(c, &text).w, 0, "b is still held once, so c may not evict it");
+    assert_eq!(atlas.acquire(c).w, 0, "b is still held once, so c may not evict it");
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn whole_string(text: &TextSystem, s: &str, data: &TypeStyle) -> (Vec<scene_mark
     let st = crate::Style::of(data);
     let mut inner = text.lock();
     let mut laid = crate::Laid { glyphs: Vec::new(), pen: 0.0 };
-    inner.shape_run(0, s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, false, &st, &mut laid);
+    inner.shape_run(0, s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, crate::Segment { rtl: false, script: None }, &st, &mut laid);
     (laid.glyphs, laid.pen)
 }
 
@@ -320,4 +320,66 @@ fn the_bundled_faces_cover_every_symbol_the_widgets_print() {
     let text = TextSystem::bundled_only();
     let at_least = text.shape("\u{2265}", &style(12.5, 400, false), None);
     assert!(text.raster(at_least.glyphs[0].id, Ink::Dark).width > 0, "the at-least sign rasterised blank");
+}
+
+#[test]
+fn a_comparison_keeps_its_meaning_in_both_directions() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5, 400, false);
+    let id = |s: &str| text.shape(s, &body, None).glyphs[0].id;
+    let (one, two, ge, le) = (id("1"), id("2"), id("\u{2265}"), id("\u{2264}"));
+    let order = |s: &ShapedText| s.glyphs.iter().map(|g| g.id).filter(|g| [one, two, ge, le].contains(g)).collect::<Vec<_>>();
+    let rtl = text.shape("1\u{2265}2 \u{5d0}\u{5d1}", &body, None);
+    assert_eq!(order(&rtl), [two, le, one], "1 at least 2 inside a Hebrew name must read 2 at most 1");
+    let ltr = text.shape("1\u{2265}2 ab", &body, None);
+    assert_eq!(order(&ltr), [one, ge, two]);
+}
+
+#[test]
+fn a_truncated_right_to_left_name_keeps_its_paragraph_direction() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5, 400, false);
+    let digits = text.shape("-12\u{2026}", &body, None);
+    let ellipsis = text.shape("\u{2026}", &body, None).glyphs[0].id;
+    let cut = text.shape("-12\u{5d0}\u{5d1}\u{5d2}\u{5d3}", &body, Some(digits.width + 0.5));
+    assert!(cut.truncated);
+    assert_eq!(cut.glyphs.first().map(|g| g.id), Some(ellipsis), "the ellipsis of a right-to-left name sits on its left: {:?}", cut.glyphs);
+}
+
+#[test]
+fn a_run_changes_with_the_script_so_arabic_keeps_its_joining_forms() {
+    let text = TextSystem::new();
+    let body = style(12.5, 400, false);
+    let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627}";
+    let alone: Vec<_> = text.shape(arabic, &body, None).glyphs.iter().map(|g| g.id).collect();
+    let mixed: std::collections::HashSet<_> = text.shape(&format!("\u{5e9}\u{5dc}\u{5d5}\u{5dd} {arabic}"), &body, None).glyphs.iter().map(|g| g.id).collect();
+    assert!(alone.iter().all(|g| mixed.contains(g)), "the Arabic word after a Hebrew one lost its joining forms");
+}
+
+#[test]
+fn a_variation_selector_stays_with_its_base() {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    if !db.faces().any(|f| f.families.iter().any(|(n, _)| n.starts_with("Yu Gothic"))) {
+        eprintln!("skipped: no system face named Yu Gothic");
+        return;
+    }
+    let text = TextSystem::new();
+    let shaped = text.shape("\u{8fbb}\u{e0100}", &style(16.0, 400, false), None);
+    let names = text.face_names();
+    let inner = text.lock();
+    let faces: Vec<&str> = shaped.glyphs.iter().map(|g| names[usize::from(inner.keys[&g.id.0].face)].as_str()).collect();
+    assert!(faces.len() == 1 && faces[0].starts_with("Yu Gothic"), "the ideograph and its selector were drawn as {faces:?}");
+}
+
+#[test]
+fn the_glyph_atlas_rasterises_with_its_own_text_system() {
+    let a = std::sync::Arc::new(TextSystem::bundled_only());
+    let b = TextSystem::bundled_only();
+    let id = a.shape("A", &style(12.0, 400, false), None).glyphs[0].id;
+    let foreign = InkedGlyph { id: b.shape("A", &style(12.0, 400, false), None).glyphs[0].id, ink: Ink::Dark };
+    let mut atlas = GlyphAtlas::new(64, 64 * 64, a.clone());
+    assert_eq!(atlas.acquire(foreign), crate::AtlasEntry::default());
+    assert_eq!(atlas.stats().resident, 0, "a glyph its text system never interned was cached");
+    assert!(atlas.acquire(InkedGlyph { id, ink: Ink::Dark }).w > 0);
 }
