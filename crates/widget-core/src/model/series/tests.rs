@@ -416,6 +416,19 @@ fn a_matching_fingerprint_never_stands_in_for_comparing_the_readings() {
 }
 
 #[test]
+fn a_window_of_buckets_far_past_the_coverage_is_empty() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 15).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN, &Value::known(Fixed::integer(4))).unwrap();
+    s.finish();
+    let h = &s.lines()[0].history;
+    assert_eq!(h.bucket(3, 1 << 61), Summary::EMPTY);
+    let mut out = Vec::new();
+    h.buckets(3, 1 << 61, 2, &mut out);
+    assert_eq!(out, vec![Summary::EMPTY; 2], "the window's start does not wrap to the first hours");
+}
+
+#[test]
 fn a_partial_reading_is_kept_apart_from_the_exact_extremes() {
     let mut s = Series::new(ORIGIN, ORIGIN + 15).unwrap();
     let l = s.add_line(key(0)).unwrap();

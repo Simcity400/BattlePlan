@@ -1303,3 +1303,67 @@ fn a_reason_changed_in_place_is_spoken_anew() {
     let l = relaid(&kit, &with("old reason"), &with("new reason"), &ChartState::default(), 600.0, 240.0);
     assert!(l.lines[0].spoken.spoken.contains("new reason"), "{:?}", l.lines[0].spoken);
 }
+
+#[test]
+fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build() {
+    let base = |hour: i32| {
+        let mut b = TimeChartBuilder::lines(H1936, hour, "V", Format::Integer);
+        b.gap(H1936 + 12, Some(H1936 + 13), "Game not running");
+        b.line("A", who("A", 0)).reading(H1936, known(5));
+        b.build().unwrap()
+    };
+    let at10 = base(H1936 + 10);
+    let mut stepped = at10.clone();
+    stepped.apply(&at10.step(H1936 + 14).unwrap().finish().unwrap()).unwrap();
+    assert!(matches!(stepped.series.value_at(&RowKey::from("A"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "the gap breaks A when the step crosses it");
+    assert_eq!(stepped, base(H1936 + 14), "a step across a declared gap equals building at the later hour");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
+    b.line("A", who("A", 0)).reading(H1936, known(5));
+    let m = b.build().unwrap();
+    let mut st = m.step(H1936 + 14).unwrap();
+    st.reading_at("B", H1936 + 11, &known(1));
+    st.gap_begins(H1936 + 12, "Game not running");
+    let mut n = m.clone();
+    n.apply(&st.finish().unwrap()).unwrap();
+    assert!(matches!(n.series.value_at(&RowKey::from("B"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "a line born earlier in the same step is broken too");
+}
+
+#[test]
+fn a_gap_that_ends_before_it_starts_is_refused_on_both_paths() {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Integer);
+    b.gap(H1936 + 10, Some(H1936 + 9), "Game not running");
+    b.line("A", who("A", 0)).reading(H1936, known(5));
+    assert!(matches!(b.build(), Err(crate::BuildError::GapEndsBeforeStart { .. })));
+    let m = chart(1, H1936, H1936 + 10, 1, None);
+    let mut st = m.step(H1936 + 14).unwrap();
+    st.gap_begins(H1936 + 12, "Game not running").gap_ends(H1936 + 11);
+    assert!(matches!(st.finish(), Err(crate::BuildError::GapEndsBeforeStart { .. })));
+}
+
+#[test]
+fn decoding_refuses_a_chart_whose_own_columns_are_wrong() {
+    let good = gappy();
+    let mut bad = good.clone();
+    bad.gaps = widget_core::model::Log::new(Vec::new());
+    bad.gaps.append(RowKey::from("g"), Vec::new()).unwrap();
+    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "a gap log without its columns");
+    let mut bad = good.clone();
+    bad.markers = widget_core::model::Log::new(Vec::new());
+    bad.markers.append(RowKey::from("m"), Vec::new()).unwrap();
+    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "a marker log without its columns");
+    let mut bad = good.clone();
+    let cols: Vec<widget_core::model::Column> = ["paint", "name", "art", "role"].into_iter().map(|k| widget_core::model::Column::new(k, k)).collect();
+    let mut looks = widget_core::model::Table::new(cols);
+    for r in good.looks.rows() {
+        looks.push(r.key.clone(), vec![r.cells[1].clone(), r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()]).unwrap();
+    }
+    bad.looks = looks;
+    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "look columns in another order");
+    let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
+    let mut w = Writer::default();
+    bad.encode_keyframe(&mut w, &mut |b| {
+        store.insert(b.id(), b.clone());
+    });
+    assert!(TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).is_err(), "the keyframe path checks the same");
+    assert_eq!(TimeChartModel::from_bytes(&good.to_bytes()).unwrap(), good);
+}
