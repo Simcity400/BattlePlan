@@ -2,7 +2,6 @@ use super::*;
 use replay_data::rows::TableId;
 
 fn recorded<T: TableSchema>(frame: HourFrame<'_>, mask: u64) -> Result<Rowset<'_, T::Row>, String> {
-    crate::triggers::inputs::table(frame, T::ID);
     frame.complete::<T>(mask).map_err(|why| why.to_string())
 }
 
@@ -47,8 +46,6 @@ impl ScriptedText<'_> {
                 .slot(row.controller)
                 .ok_or("GetContinent: controller is unresolved")?
         };
-        crate::triggers::inputs::table(self.frame, TableId::CountryAppearance);
-        crate::triggers::inputs::table(self.frame, TableId::ReservedCountryNaming);
         let tag = content_reader_country_names::country_names::original_or_own_tag_in(
             &self.frame,
             controller,

@@ -67,7 +67,7 @@ fn a_helper_thread_credits_its_reads_to_the_recording_caller() {
     assert!(inputs.keys().any(|key| *key == Key::ClockSeed));
     assert_eq!(inputs.tables().collect::<Vec<_>>(), [TableId::Countries]);
     let ((), carried) = handoff().run(|| read(Key::ClockSeed, &7_u64));
-    assert!(carried.inputs.is_none() && carried.views.is_empty());
+    assert!(carried.inputs.is_none() && carried.reads.views.is_empty());
 }
 
 #[derive(Clone, Copy)]
