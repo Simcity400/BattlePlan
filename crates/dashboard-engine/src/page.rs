@@ -362,6 +362,7 @@ impl Page {
             stats.patch_bytes += patch.bytes();
             out(i, patch);
         }
+        self.engine.presented();
         stats
     }
 }
