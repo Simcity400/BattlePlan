@@ -10,7 +10,7 @@ mod theme;
 mod tokens;
 mod type_scale;
 
-pub use appearance::Appearance;
+pub use appearance::{Appearance, ChartMotion};
 pub use colour::{Colour, HexError, Srgb8, contrast_ratio, pack_alpha};
 pub use gate::{GateReport, InkContrast, MarkContrast, PaletteReport, PendingFigure, SurfaceColours, WeakestMark};
 pub use generated::*;

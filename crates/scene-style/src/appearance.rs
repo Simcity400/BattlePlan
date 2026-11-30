@@ -2,22 +2,35 @@ use std::ops::RangeInclusive;
 
 use crate::gate::{self, Gate, GateReport};
 use crate::generated::{
-    BlurRole, Blurs, CHROME_GLASS_SETTING, ColourRole, ColourRoles, GATE, GLASS_SETTING, GlassSurface, RADIUS_SETTING,
-    Radii, RadiusRole,
+    AxisFollower, BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers, GATE,
+    GLASS_SETTING, GlassSurface, MotionRole, Motions, RADIUS_SETTING, Radii, RadiusRole, RankFollower,
 };
+use crate::motion::Motion;
 use crate::palette::Palette;
 use crate::theme::{Mode, ModeDesign};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChartMotion {
+    Snappy,
+    Smooth,
+    Cinematic,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Appearance {
     pub glass: f32,
     pub chrome_glass: f32,
     pub radius: f32,
+    pub chart_motion: ChartMotion,
 }
 
 impl Appearance {
-    pub const REFERENCE: Self =
-        Self { glass: GLASS_SETTING.reference, chrome_glass: CHROME_GLASS_SETTING.reference, radius: RADIUS_SETTING.reference };
+    pub const REFERENCE: Self = Self {
+        glass: GLASS_SETTING.reference,
+        chrome_glass: CHROME_GLASS_SETTING.reference,
+        radius: RADIUS_SETTING.reference,
+        chart_motion: ChartMotion::Smooth,
+    };
     pub const GLASS: RangeInclusive<f32> = RangeInclusive::new(GLASS_SETTING.min, GLASS_SETTING.max);
     pub const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
     pub const RADIUS: RangeInclusive<f32> = RangeInclusive::new(RADIUS_SETTING.min, RADIUS_SETTING.max);
@@ -30,6 +43,21 @@ impl Appearance {
             glass: within(self.glass, GLASS_SETTING.reference, Self::GLASS),
             chrome_glass: within(self.chrome_glass, CHROME_GLASS_SETTING.reference, Self::CHROME_GLASS),
             radius: within(self.radius, RADIUS_SETTING.reference, Self::RADIUS),
+            chart_motion: self.chart_motion,
+        }
+    }
+
+    pub(crate) fn motions(&self, base: Motions) -> Motions {
+        let setting = &CHART_MOTION_SETTING;
+        base.map(|role, motion| if setting.roles.contains(&role) { Motion { duration_ms: setting.ms(self.chart_motion, motion.duration_ms), ..motion } } else { motion })
+    }
+
+    pub(crate) fn followers(&self, base: Followers) -> Followers {
+        let ms = |value| CHART_MOTION_SETTING.ms(self.chart_motion, value);
+        let (rank, axis) = (base.rank_follower, base.axis_follower);
+        Followers {
+            rank_follower: RankFollower { min_ms: ms(rank.min_ms), max_ms: ms(rank.max_ms), ..rank },
+            axis_follower: AxisFollower { shrink_delay_ms: ms(axis.shrink_delay_ms), ..axis },
         }
     }
 
@@ -65,6 +93,25 @@ pub(crate) struct GlassSetting {
     pub max: f32,
     pub blur_offset: f32,
     pub surfaces: &'static [GlassSurface],
+}
+
+pub(crate) struct ChartMotionSetting {
+    pub snappy_ms: u32,
+    pub smooth_ms: u32,
+    pub cinematic_ms: u32,
+    pub roles: &'static [MotionRole],
+}
+
+impl ChartMotionSetting {
+    fn ms(&self, choice: ChartMotion, ms: u32) -> u32 {
+        let feel = match choice {
+            ChartMotion::Snappy => self.snappy_ms,
+            ChartMotion::Smooth => return ms,
+            ChartMotion::Cinematic => self.cinematic_ms,
+        };
+        let (smooth, feel) = (u64::from(self.smooth_ms), u64::from(feel));
+        u32::try_from((u64::from(ms) * feel + smooth / 2) / smooth).unwrap_or(u32::MAX)
+    }
 }
 
 pub(crate) struct RadiusSetting {

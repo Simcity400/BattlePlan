@@ -992,7 +992,7 @@ fn the_reference_appearance_resolves_today_s_tokens_field_for_field() {
     for theme in appearance_themes() {
         let same = theme.with_appearance(&Appearance::REFERENCE);
         assert_eq!(same, theme, "{:?}", theme.inputs());
-        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0 }).with_appearance(&Appearance::default());
+        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0, chart_motion: ChartMotion::Cinematic }).with_appearance(&Appearance::default());
         assert_eq!(glazed_and_back, theme, "{:?}", theme.inputs());
         for scale in scales() {
             assert_eq!(Tokens::resolve(&same, scale), Tokens::resolve(&theme, scale), "{:?} at {scale:?}", theme.inputs());
@@ -1076,6 +1076,34 @@ fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
 
 #[test]
 fn an_appearance_outside_its_ranges_is_clamped_into_them() {
-    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, radius: -3.0 });
-    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, radius: 0.0 });
+    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, radius: -3.0, ..Appearance::REFERENCE });
+    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, radius: 0.0, ..Appearance::REFERENCE });
+}
+
+#[test]
+fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
+    let at = |chart_motion| Tokens::resolve(&Theme::dark().with_appearance(&Appearance { chart_motion, ..Appearance::REFERENCE }), Scale::ONE);
+    let (snappy, smooth, cinematic) = (at(ChartMotion::Snappy), at(ChartMotion::Smooth), at(ChartMotion::Cinematic));
+    assert_eq!(Appearance::REFERENCE.chart_motion, ChartMotion::Smooth);
+    assert_eq!(smooth, Tokens::resolve(Theme::dark(), Scale::ONE));
+    let chart = [MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Axis];
+    for role in MotionRole::ALL {
+        let (s, m, c) = (snappy.motion.get(role), smooth.motion.get(role), cinematic.motion.get(role));
+        assert_eq!((s.easing, c.easing), (m.easing, m.easing), "{role:?} keeps its easing");
+        if chart.contains(&role) {
+            assert_eq!(s.duration_ms, m.duration_ms.div_ceil(2), "{role:?} snappy is half");
+            assert_eq!(c.duration_ms, (m.duration_ms * 16 + 4) / 9, "{role:?} cinematic is 16/9");
+        } else {
+            assert_eq!((s, c), (m, m), "{role:?} is interface motion, not chart motion");
+        }
+    }
+    let rank = |t: &Tokens| (t.followers.rank_follower.interval_count, t.followers.rank_follower.min_ms, t.followers.rank_follower.max_ms);
+    assert_eq!(rank(&snappy), (2, 60, 200));
+    assert_eq!(rank(&cinematic), (2, 213, 711));
+    let axis = |t: &Tokens| (t.followers.axis_follower.grow_ratio, t.followers.axis_follower.shrink_ratio, t.followers.axis_follower.shrink_delay_ms);
+    assert_eq!(axis(&snappy), (0.4, 0.18, 200));
+    assert_eq!(axis(&cinematic), (0.4, 0.18, 711));
+    let spring = |t: &Tokens| t.motion.axis.spring().unwrap().omega;
+    assert!(spring(&snappy) > spring(&smooth) && spring(&smooth) > spring(&cinematic), "the axis spring settles in its scaled time");
+    assert_eq!(Tokens { motion: smooth.motion, followers: smooth.followers, appearance: smooth.appearance, ..cinematic }, smooth, "chart motion changes nothing else");
 }
