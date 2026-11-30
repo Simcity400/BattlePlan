@@ -78,12 +78,9 @@ class Design(unittest.TestCase):
 
             def cycle(t):
                 roles = {c["role"]: c for c in t["colour"]}
-                roles["hairline"]["dark"] = "=grid"
-                roles["hairline"].pop("derive")
-                roles["grid"]["dark"] = "=hairline"
-                roles["grid"].pop("derive")
-                roles["hairline"]["light"] = "=grid"
-                roles["grid"]["light"] = "=hairline"
+                for role, other in (("hairline", "grid"), ("grid", "hairline")):
+                    roles[role].update(dark=f"={other}", light=f"={other}")
+                    roles[role].pop("derive", None)
 
             self.edit(root, "tokens.json", cycle)
             code, out = run(root, "check")
