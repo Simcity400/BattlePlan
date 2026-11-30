@@ -230,7 +230,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
-    let cx = Ctx::new(&tokens, &styles, &text);
+    let cx = Ctx::new(&tokens, &styles, &text, 0);
     let race = views::find("army-size", "race").unwrap();
     let mix = views::find("army-size", "mix").unwrap();
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);

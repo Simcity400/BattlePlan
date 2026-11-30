@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::model::{Codec, CodecError, Model, Reader, Table, TableDelta, Writer};
+use widget_core::model::{Codec, CodecError, DeltaError, Model, Reader, Table, TableDelta, Writer};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct State {
@@ -31,11 +31,12 @@ impl Model for State {
         StateDelta { table: self.table.diff(&next.table), missing: (self.missing != next.missing).then(|| next.missing.clone()) }
     }
 
-    fn apply(&mut self, delta: &StateDelta) {
-        self.table.apply(&delta.table);
+    fn apply(&mut self, delta: &StateDelta) -> Result<(), DeltaError> {
+        self.table.apply(&delta.table)?;
         if let Some(missing) = &delta.missing {
             self.missing.clone_from(missing);
         }
+        Ok(())
     }
 }
 
@@ -89,7 +90,6 @@ impl timeline::Codec for StateCodec {
 
     fn apply_delta(&mut self, state: &mut Arc<State>, delta: &[u8]) -> Result<(), timeline::CodecError> {
         let delta = StateDelta::from_bytes(delta).map_err(codec_error)?;
-        Arc::make_mut(state).apply(&delta);
-        Ok(())
+        Arc::make_mut(state).apply(&delta).map_err(|_| timeline::CodecError("dataset state delta does not apply"))
     }
 }

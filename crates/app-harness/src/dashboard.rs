@@ -23,6 +23,7 @@ pub struct Demo {
     pub span: Span,
     pub tokens: Tokens,
     pub styles: FamilyStyles,
+    pub revision: u64,
     pub slots: Vec<Slot>,
     pub size: (u32, u32),
     pub country: Option<String>,
@@ -78,7 +79,8 @@ impl Demo {
         }
         let page = Page::new(placements).map_err(|e| io::Error::other(e.to_string()))?;
         let scale = Scale::new(scale).map_err(|_| io::Error::other("the scale must be positive"))?;
-        Ok(Self { page, store, span, tokens: Tokens::resolve(Theme::built_in(mode), scale), styles: FamilyStyles::at(scale), slots, size, country })
+        let revision = crate::ctx_revision(mode, scale.factor());
+        Ok(Self { page, store, span, tokens: Tokens::resolve(Theme::built_in(mode), scale), styles: FamilyStyles::at(scale), revision, slots, size, country })
     }
 
     pub fn look(&self) -> Look {
@@ -87,7 +89,7 @@ impl Demo {
 
     pub fn step(&mut self, clock: &Clock, dt: f32, text: &TextSystem, mut out: impl FnMut(usize, Patch)) -> (usize, usize, FrameStats) {
         let (asked, delivered) = self.page.read(&mut self.store, clock);
-        let cx = Ctx::new(&self.tokens, &self.styles, text);
+        let cx = Ctx::new(&self.tokens, &self.styles, text, self.revision);
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let fades = if dt > 0.0 { crate::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let stats = self.page.update(&cx, clock, dt, fades, &mut out);
