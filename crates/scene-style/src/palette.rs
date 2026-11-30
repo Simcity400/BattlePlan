@@ -1,8 +1,7 @@
 use crate::colour::{Colour, Oklab, Srgb8};
-use crate::generated::{SEQUENTIAL, SERIES};
+use crate::generated::SERIES;
 
 pub const SERIES_SLOTS: usize = SERIES[0].len();
-pub const RAMP_STEPS: usize = SEQUENTIAL[0].len();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RampKind {
@@ -75,27 +74,28 @@ impl Palette {
     }
 
     pub fn touching_safe(&self) -> usize {
-        (1..=self.slots.len()).rev().find(|&k| crate::gate::passes_together(self, k)).unwrap_or(1)
+        crate::gate::touching_safe(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor)
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ramp {
-    steps: [Colour; RAMP_STEPS],
-    lab: [Oklab; RAMP_STEPS],
+    steps: Vec<Colour>,
+    lab: Vec<Oklab>,
 }
 
 impl Ramp {
-    pub(crate) fn new(steps: [Srgb8; RAMP_STEPS]) -> Self {
-        Self { steps: steps.map(Colour::opaque), lab: steps.map(Srgb8::oklab) }
+    pub(crate) fn new(steps: &[Srgb8]) -> Self {
+        assert!(steps.len() >= 2, "a ramp has at least two steps");
+        Self { steps: steps.iter().copied().map(Colour::opaque).collect(), lab: steps.iter().copied().map(Srgb8::oklab).collect() }
     }
 
-    pub fn steps(&self) -> &[Colour; RAMP_STEPS] {
+    pub fn steps(&self) -> &[Colour] {
         &self.steps
     }
 
     pub fn at(&self, t: f32) -> Colour {
-        let last = RAMP_STEPS - 1;
+        let last = self.steps.len() - 1;
         let x = f64::from(if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) }) * last as f64;
         let i = (x.floor() as usize).min(last - 1);
         Colour::from_oklab(self.lab[i].mix(self.lab[i + 1], x - i as f64), 1.0)

@@ -92,8 +92,8 @@
   "headFont": "type-label",
   "divider": "hairline",
   "headRule": "hairline-strong",
-  "hoverFill": "row-hover",
-  "selectedFill": "row-selected",
+  "hoverBand": "row-hover",
+  "selectedBand": "row-selected",
   "selectedEdge": 2,
   "behindBarHeight": {
    "compact": 18,
