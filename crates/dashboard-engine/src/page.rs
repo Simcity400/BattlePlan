@@ -24,6 +24,7 @@ pub enum Input {
 }
 
 pub struct Placement {
+    pub key: u64,
     pub view: &'static View,
     pub options: Options,
     pub rect: Rect,
@@ -77,8 +78,9 @@ impl Page {
         let instances = placements.iter().map(|p| p.view.sources(&p.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))).collect::<Result<Vec<_>, _>>()?;
         let mut old: Vec<Option<Box<dyn Hosted>>> = std::mem::take(&mut self.widgets).into_iter().map(Some).collect();
         for (placement, instance) in placements.into_iter().zip(instances) {
-            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options));
-            let widget = match same.and_then(Option::take) {
+            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| w.placement().key == placement.key)).and_then(Option::take);
+            let kept = same.filter(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
+            let widget = match kept {
                 Some(mut widget) => {
                     widget.place(placement.rect);
                     widget

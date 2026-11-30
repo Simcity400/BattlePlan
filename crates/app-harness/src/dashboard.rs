@@ -74,7 +74,7 @@ impl Demo {
             let x = (gap + c * (cw + gap)).round();
             let y = (gap + r * (rh + gap)).round();
             let rect = Rect::new(x, y, x + cw, y + rh);
-            placements.push(Placement { view, options: options(view, given)?, rect });
+            placements.push(Placement { key: i as u64, view, options: options(view, given)?, rect });
             slots.push(Slot { rect, layer: Layer::Page });
         }
         let page = Page::new(placements, span).map_err(|e| io::Error::other(e.to_string()))?;
