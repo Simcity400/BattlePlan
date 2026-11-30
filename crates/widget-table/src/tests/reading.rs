@@ -6,7 +6,7 @@ use super::*;
 fn one(hour: i32, values: &[(&str, Value)], declared: Option<Reason>, reversed: bool) -> TableModel {
     let mut t = TableBuilder::new(hour);
     let who = t.who("c", "Country").id();
-    let mut cols = vec![("v", "Value"), ("w", "Army")];
+    let mut cols = [("v", "Value"), ("w", "Army")];
     if reversed {
         cols.reverse();
     }
@@ -79,7 +79,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let facts = [
         Expected { name: "a reading that becomes partial is reported partial", steps: vec![step(read.clone()), step(became_partial)], holds: &is_partial },
         Expected { name: "an unread contender arriving withholds every rank", steps: vec![step(read.clone()), step(unread.clone())], holds: &withheld },
-        Expected { name: "the contender read again ranks every row", steps: vec![step(unread), step(read.clone())], holds: &ranked },
+        Expected { name: "the contender read again ranks every row", steps: vec![step(unread), step(read)], holds: &ranked },
         Expected {
             name: "a column declared not recorded reports its cells missing after the columns reverse",
             steps: vec![step(one(1, &[("a", known(5)), ("b", known(3))], declared(), false)), step(one(2, &[("a", known(5)), ("b", known(3))], declared(), true))],
