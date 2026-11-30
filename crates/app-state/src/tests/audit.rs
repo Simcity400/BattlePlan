@@ -218,6 +218,7 @@ struct Oracle {
     answered: BTreeSet<Item>,
     epochs: BTreeMap<PageId, u32>,
     undo: Option<Context>,
+    asked_image: Option<(ImageUse, String)>,
 }
 
 fn editing(app: &App) -> Vec<(PageId, bool)> {
@@ -232,13 +233,44 @@ struct Before {
     kind: &'static str,
     leaving: &'static str,
     editing: Vec<(PageId, bool)>,
-    items: BTreeSet<Item>,
     saved: Option<((PageId, LayoutId), Vec<Placement>)>,
+    drafts: Vec<(PageId, Vec<Placement>)>,
+    undone: Option<Vec<Placement>>,
+    prompted: BTreeSet<Item>,
+    settings: crate::settings::Settings,
+    notes: crate::session::CampaignNotes,
+    aircraft: Option<Option<String>>,
+}
+
+fn prompted(app: &App) -> BTreeSet<Item> {
+    use crate::leaving::{Item as Listed, Pending};
+    let crate::leaving::Leaving::Asking { unsaved, .. } = app.leaving() else { return BTreeSet::new() };
+    let state = |pending: &Pending| if *pending == Pending::InFlight { "saving" } else { "failed" };
+    unsaved
+        .items
+        .iter()
+        .map(|item| match item {
+            Listed::Page { page, .. } => Item::Page(page.clone()),
+            Listed::Theme { name } => Item::Theme(name.clone()),
+            Listed::Write { document, state: pending } => Item::Write(match *document { "settings" => "settings", "campaign notes" => "notes", _ => "layouts" }, state(pending)),
+            Listed::File { state: pending, .. } => Item::File(if *pending == Pending::InFlight { "busy" } else { "failed" }),
+            Listed::Export { failed } => Item::Export(if *failed { "failed" } else { "running" }),
+        })
+        .collect()
+}
+
+fn target(settings: &crate::settings::Settings, use_for: &ImageUse) -> String {
+    match use_for {
+        ImageUse::Backdrop => format!("{:?}", settings.appearance.backdrop.kind),
+        ImageUse::WorkspaceBackdrop => format!("{:?}", settings.appearance.workspace_backdrop.as_ref().map(|backdrop| &backdrop.kind)),
+        ImageUse::SidebarIcon(id) => format!("{:?}", settings.sidebar_icons.get(id).map(|style| &style.icon)),
+        ImageUse::WidgetIcon(kind) => format!("{:?}", settings.widget_icons.get(kind).map(|style| &style.icon)),
+    }
 }
 
 impl Oracle {
     fn new(app: &App) -> Oracle {
-        Oracle { ledger: ledger(app.pages().document()), written: app.pages().document().clone(), writing: BTreeMap::new(), answered: BTreeSet::new(), epochs: BTreeMap::new(), undo: None }
+        Oracle { ledger: ledger(app.pages().document()), written: app.pages().document().clone(), writing: BTreeMap::new(), answered: BTreeSet::new(), epochs: BTreeMap::new(), undo: None, asked_image: None }
     }
 
     fn context(&self, app: &App) -> Context {
@@ -259,7 +291,29 @@ impl Oracle {
             }
             _ => None,
         };
-        Before { kind: app.pages().kind(), leaving: app.leaving().kind(), editing: editing(app), items: items(app), saved }
+        let drafts = app.pages().document().pages.iter().filter_map(|page| match app.pages().edit(&page.id) {
+            Edit::Editing { draft, .. } => Some((page.id.clone(), draft.clone())),
+            Edit::Viewing => None,
+        }).collect();
+        let undone = match (app.frames(), app.pages().kind()) {
+            (crate::frame::Frames::Undoable { placement, before, .. }, "viewing") => Some(
+                app.pages().placements().iter().map(|held| if held.id == *placement { Placement { cell: held.cell, ..before.clone() } } else { held.clone() }).collect(),
+            ),
+            _ => None,
+        };
+        let aircraft = app.map(MapSurface::Page).filter(|map| !map.closed()).map(|map| map.camera().aircraft.clone());
+        Before {
+            kind: app.pages().kind(),
+            leaving: app.leaving().kind(),
+            editing: editing(app),
+            saved,
+            drafts,
+            undone,
+            prompted: prompted(app),
+            settings: app.settings().value().clone(),
+            notes: app.notes().value().clone(),
+            aircraft,
+        }
     }
 
     fn after(&mut self, app: &App, next: &AppEvent, before: Before, outcome: &Outcome<AppEffect>) {
@@ -273,6 +327,11 @@ impl Oracle {
             if before.kind == "confirming-reset" && *next == AppEvent::Pages(PagesEvent::Confirm) {
                 *self.epochs.entry(app.pages().shown().clone()).or_default() += 1;
             }
+            if *next == AppEvent::Pages(PagesEvent::ResetPages) {
+                for page in &app.pages().document().pages {
+                    *self.epochs.entry(page.id.clone()).or_default() += 1;
+                }
+            }
             let shown = (app.pages().shown().clone(), app.pages().document().shown().current);
             let current = app.pages().document().shown().layout().placements.clone();
             match next {
@@ -282,9 +341,9 @@ impl Oracle {
                     }
                 }
                 AppEvent::Frames(crate::frame::FramesEvent::Undo) => {
-                    assert_eq!(self.undo.take(), Some(self.context(app)), "O1: an undo crossed out of the draft or layout it was made in");
-                    if before.kind == "viewing" {
-                        self.ledger.insert(shown, current);
+                    assert_eq!(self.undo.take(), Some(self.context(app)), "O1: an undo crossed out of the draft, layout or reset it was made in");
+                    if let Some(undone) = before.undone {
+                        self.ledger.insert(shown, undone);
                     }
                 }
                 AppEvent::ResetWidget(_) => {
@@ -301,10 +360,16 @@ impl Oracle {
                 }
                 AppEvent::Pages(PagesEvent::ResetPages) => self.ledger = ledger(app.pages().document()),
                 AppEvent::Leaving(LeavingEvent::Save) => {
-                    for (page, was) in &before.editing {
-                        if let (true, Some(entry)) = (*was, app.pages().document().page(page)) {
-                            self.ledger.insert((page.clone(), entry.current), entry.layout().placements.clone());
+                    for (page, draft) in before.drafts {
+                        if let Some(entry) = app.pages().document().page(&page) {
+                            self.ledger.insert((page, entry.current), draft);
                         }
+                    }
+                }
+                AppEvent::Files(FilesEvent::Start(Job::StoreImage { use_for, .. })) => self.asked_image = Some((use_for.clone(), target(&before.settings, use_for))),
+                AppEvent::Files(FilesEvent::Retry) => {
+                    if let Some(Job::StoreImage { use_for, .. }) = app.files().job() {
+                        self.asked_image = Some((use_for.clone(), target(&before.settings, use_for)));
                     }
                 }
                 _ => {}
@@ -329,13 +394,29 @@ impl Oracle {
             assert_eq!(&self.written, app.pages().document(), "O1: nothing is being written and the disk does not hold the document, after {next:?}");
         }
         match (outcome.applied(), next) {
-            (true, AppEvent::Leaving(LeavingEvent::Discard | LeavingEvent::Save)) => self.answered = before.items,
+            (true, AppEvent::Leaving(LeavingEvent::Discard | LeavingEvent::Save)) => self.answered = before.prompted.clone(),
             (true, AppEvent::Leave(_)) => self.answered = BTreeSet::new(),
             _ => {}
         }
         if effects.iter().any(|effect| matches!(effect, AppEffect::Exit | AppEffect::Update(UpdateEffect::Install { .. }))) {
             let unasked: Vec<Item> = items(app).into_iter().filter(|item| !self.answered.contains(item)).collect();
             assert!(unasked.is_empty(), "O2: the app left over {unasked:?}, which the user was not asked about, after {next:?}");
+        }
+        if app.settings().value() != &before.settings {
+            let named = match next {
+                AppEvent::Settings(_) | AppEvent::Theme(_) | AppEvent::Input(_) | AppEvent::Leaving(LeavingEvent::Save) => true,
+                AppEvent::Files(FilesEvent::Stored { .. }) => self.asked_image.as_ref().is_some_and(|(use_for, asked)| target(&before.settings, use_for) == *asked),
+                _ => false,
+            };
+            assert!(named, "O3: the settings were changed by {next:?}, which does not name them (or chose over the user's newer choice)");
+        }
+        if app.notes().value() != &before.notes {
+            let named = match next {
+                AppEvent::Note(_) | AppEvent::ChooseJoin { .. } => true,
+                AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera)) => Some(&camera.aircraft) != before.aircraft.as_ref(),
+                _ => false,
+            };
+            assert!(named, "O3: the campaign notes were changed by {next:?}, which does not name them");
         }
         if before.leaving == "asking" && app.leaving().kind() != "asking" {
             assert!(matches!(next, AppEvent::Leave(_) | AppEvent::Leaving(_)), "O2: the prompt was left by {next:?}, not by the user's answer");
@@ -443,7 +524,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
     let page = PageId(["overview", "land"][pick as usize % 2].into());
     let dirty = app.pages().dirty(app.pages().shown());
     let zoomed = AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::Zoom(150)));
-    match choice % 21 {
+    match choice % 31 {
         0..=3 => match (app.pages().kind(), pick % 5) {
             (_, 0) => AppEvent::Pages(PagesEvent::Show(page)),
             ("viewing", _) => AppEvent::Pages(PagesEvent::Edit),
@@ -484,7 +565,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
             let zoom = app.pages().placements().first().map_or(100, |p| p.zoom);
             match (app.frames().kind(), app.pages().kind()) {
                 (_, "confirming-discard" | "confirming-reset") => AppEvent::Pages(PagesEvent::Confirm),
-                ("undoable", "viewing") => [AppEvent::Pages(PagesEvent::Edit), AppEvent::Frames(crate::frame::FramesEvent::Undo)][pick as usize % 2].clone(),
+                ("undoable", "viewing") => [AppEvent::Pages(PagesEvent::Edit), AppEvent::Frames(crate::frame::FramesEvent::Undo), AppEvent::Pages(PagesEvent::ResetPages)][pick as usize % 3].clone(),
                 ("undoable", "editing") => AppEvent::Pages([PagesEvent::Discard, PagesEvent::Reset, PagesEvent::Done][pick as usize % 3].clone()),
                 (_, "viewing" | "editing") if zoom != 150 => zoomed,
                 (_, "viewing" | "editing") => AppEvent::ResetWidget(first),
@@ -504,6 +585,42 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
                 _ => AppEvent::SettingsWrite(SaveEvent::NotWritten(failed(Request::Settings), "full".into())),
             }
         }
+        25..=30 => {
+            let (zoom, map) = app.pages().placements().first().map_or((100, false), |p| (p.zoom, p.view.kind == "map"));
+            match (app.frames().kind(), app.pages().kind()) {
+                ("undoable", "viewing") => [AppEvent::Pages(PagesEvent::ResetPages), AppEvent::Frames(crate::frame::FramesEvent::Undo)][pick as usize % 2].clone(),
+                (_, "viewing") if !map => AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::View(super::pages::view("map")))),
+                (_, "viewing") if zoom != 150 => zoomed,
+                (_, "viewing") => AppEvent::ResetWidget(first),
+                _ => AppEvent::Pages([PagesEvent::Back, PagesEvent::Discard, PagesEvent::Confirm][pick as usize % 3].clone()),
+            }
+        }
+        21 | 22 => match (app.files().kind(), pick % 3) {
+            ("idle", _) => AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop })),
+            ("busy", 0) => {
+                let mut next = app.settings().value().clone();
+                next.appearance.backdrop.kind = [crate::settings::BackdropKind::Ambient, crate::settings::BackdropKind::Solid][pick as usize / 3 % 2].clone();
+                AppEvent::Settings(next)
+            }
+            ("busy", 1) => AppEvent::SettingsWrite(SaveEvent::Written(token_for(app, |r| *r == Request::Settings, pick | 1))),
+            ("busy", _) => AppEvent::Files(FilesEvent::Stored { token: token_for(app, |r| *r == Request::Files, pick | 1), image: "sky".into() }),
+            _ => AppEvent::Files([FilesEvent::Retry, FilesEvent::Dismiss][pick as usize % 2].clone()),
+        },
+        23 | 24 => match app.campaigns().shown() {
+            None => match awaited(app).into_iter().find(|(request, _)| matches!(request, Request::Campaign { .. })) {
+                Some((Request::Campaign { role }, token)) => AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: super::session::recording(&std::path::PathBuf::from("campaign-0.battleplan"), 2) }),
+                _ => AppEvent::Load("campaign-0.battleplan".into()),
+            },
+            Some((recording, _)) => {
+                let camera = app.map(MapSurface::Page).map(|map| map.camera().clone()).unwrap_or_default();
+                match pick % 4 {
+                    0 => AppEvent::Note(NoteEdit::Aircraft(recording.id.clone(), Some("P".into()))),
+                    1 => AppEvent::NotesWrite(SaveEvent::Written(token_for(app, |r| *r == Request::Notes, pick | 1))),
+                    2 => AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { overlays: !camera.overlays, ..camera })),
+                    _ => AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { aircraft: Some("Q".into()), ..camera })),
+                }
+            }
+        },
         _ => {
             let token = token_for(app, |r| *r == Request::Export, pick | 1);
             [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 3].clone()
