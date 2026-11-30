@@ -653,6 +653,41 @@ fn a_group_selecting_an_outside_slot_is_rebuilt_when_that_handle_names_another_k
 }
 
 #[test]
+fn a_mark_returning_while_its_old_copy_fades_is_drawn_once() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let (one, two) = (Stamp::fresh(), Stamp::fresh());
+    let draw = |b: &mut SceneBuilder, step: u32| {
+        let stamp = if step == 0 { one } else { two };
+        if !b.group(Key::of("g"), stamp) {
+            if step == 0 {
+                let a = b.slot(Key::of("a"), Transform::translate(0.0, 10.0));
+                b.set_slot(a);
+                rect_in(b, "k", 0x111111);
+            }
+            b.end_group();
+        }
+        if step == 2 {
+            rect_in(b, "k", 0x222222);
+        }
+    };
+    let (mut kept, mut full) = (Scene::new(), Scene::new());
+    let mut b = SceneBuilder::new();
+    for step in 0..3 {
+        draw(&mut b, step);
+        kept.reconcile_from(&mut b, fades);
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, step);
+        full.reconcile(fresh.finish(), fades);
+        assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())), "step {step}");
+        kept.advance(0.1);
+        full.advance(0.1);
+    }
+    assert_eq!(kept.last_reconcile().groups_kept, 1);
+    let colours: Vec<u32> = kept.draw_list().iter().map(|(r, _)| r.color).collect();
+    assert_eq!(colours, [Color::hex(0x222222).0]);
+}
+
+#[test]
 fn a_kept_group_keeps_the_slots_it_declared_and_wrote() {
     let stamp = Stamp::fresh();
     let draw = |b: &mut SceneBuilder| {

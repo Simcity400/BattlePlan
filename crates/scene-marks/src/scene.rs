@@ -457,6 +457,7 @@ impl Scene {
             let slot_exiting = self.slots[usize::from(st.slot)].as_ref().is_some_and(|s| s.exiting);
             if st.slot != 0 && slot_exiting {
                 st.exiting = true;
+                st.owner = None;
                 match last_present {
                     Some(p) => anchors.entry(p).or_default().push(key),
                     None => head.push(key),
