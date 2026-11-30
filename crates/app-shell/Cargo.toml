@@ -29,6 +29,7 @@ engine-heap.workspace = true
 platform.workspace = true
 playback-clock.workspace = true
 pollster.workspace = true
+replay.workspace = true
 replay-files.workspace = true
 rfd.workspace = true
 replay-settings.workspace = true

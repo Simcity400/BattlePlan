@@ -44,6 +44,7 @@ pub struct Shown<'a> {
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
     pub columns: &'a [(f32, f32)],
+    pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
 }
 
@@ -80,6 +81,7 @@ pub struct Chrome {
     focus: Option<egui::accesskit::NodeId>,
     painting: Option<(Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
     textures: egui::TexturesDelta,
+    pub causes: Vec<String>,
 }
 
 fn search_id() -> egui::Id {
@@ -107,6 +109,7 @@ impl Chrome {
             focus: None,
             painting: None,
             textures: Default::default(),
+            causes: Vec::new(),
         };
         chrome.restyle(tokens, styles, reduced);
         chrome
@@ -215,7 +218,7 @@ impl Chrome {
             }
             let ctx = ui.ctx().clone();
             if analytics {
-                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.unavailable, &mut acts);
+                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
                         kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor);
@@ -243,6 +246,7 @@ impl Chrome {
         self.textures.append(output.textures_delta);
         self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        self.causes = self.ctx.repaint_causes().iter().map(|cause| cause.to_string()).collect();
         Out { acts, scroll, central, search_focused, repaint, platform: output.platform_output }
     }
 
