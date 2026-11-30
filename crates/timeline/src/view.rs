@@ -1,7 +1,7 @@
 use crate::{
     Error,
     format::{
-        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, NONE, Pass, READING, RECORD_HEADER,
+        Commit, DAY, DAY_BASE, DIR_SLOT, DirSlot, ENTRY, Entry, Header, KEY, MAX_RECORD, NONE, Pass, READING, RECORD_HEADER,
         RecordHeader, Ref, SUB, crc, decode_record,
     },
     image::Image,
@@ -111,7 +111,7 @@ impl<'a> View<'a> {
     }
 
     pub(crate) fn payload(&self, payload: Ref) -> Result<Cow<'a, [u8]>, Error> {
-        if payload.offset < self.header.initial.end() || payload.end() > self.commit.data_end {
+        if payload.offset < self.header.initial_end() || payload.end().is_none_or(|end| end > self.commit.data_end) {
             return Err(Error::Corrupt("payload outside committed data"));
         }
         self.read(payload.offset, payload.len as usize, |bytes| crc(&[bytes]) == payload.crc, "payload")
@@ -135,8 +135,11 @@ impl<'a> View<'a> {
     }
 
     fn record(&self, pass: Pass, day: u32, (offset, len): (u64, u32), partial: bool) -> Result<Record<'a>, Error> {
+        if len as usize > MAX_RECORD {
+            return Err(Error::Corrupt("record longer than the format allows"));
+        }
         let end = offset.checked_add(u64::from(len)).ok_or(Error::Corrupt("record range"))?;
-        if offset < self.header.initial.end() || end > self.commit.data_end {
+        if offset < self.header.initial_end() || end > self.commit.data_end {
             return Err(Error::Corrupt("record outside committed data"));
         }
         let bytes = self.bytes(offset, len as usize, "record")?;
@@ -173,7 +176,7 @@ fn check_record(record: &Record<'_>, view: &View<'_>, pass: Pass, day: u32, part
         if !known || entry.hour < first_hour || entry.hour > last_hour {
             return Err(Error::Corrupt("record entry"));
         }
-        if entry.payload.offset < view.header.initial.end() || entry.payload.end() > view.commit.data_end {
+        if entry.payload.offset < view.header.initial_end() || entry.payload.end().is_none_or(|end| end > view.commit.data_end) {
             return Err(Error::Corrupt("record entry outside committed data"));
         }
         if entry.is(READING) {
