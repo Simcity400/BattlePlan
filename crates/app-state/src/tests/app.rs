@@ -16,7 +16,7 @@ use crate::machine::{Ignored, Machine, Outcome, Token};
 use crate::pages::{PagesEvent, SaveAs};
 use crate::playback::PlaybackEvent;
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, Role, STILL_OPENING};
-use crate::settings::Settings;
+use crate::settings::{PathSyntax, Settings};
 use crate::update::{Found, Offer, UpdateEffect, UpdateEvent};
 
 use super::pages::{catalogue, view};
@@ -24,8 +24,8 @@ use super::session::recording;
 
 fn start() -> App {
     let mut settings = Settings::default();
-    settings.folders.recordings = Some(PathBuf::from("recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()] });
+    settings.folders.recordings = Some(PathBuf::from("/recordings"));
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -267,7 +267,7 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
-    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new() });
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths: PathSyntax::Unix });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
     assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
     assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
@@ -350,10 +350,10 @@ fn shortcuts_change_settings_and_never_fire_while_typing() {
 fn choosing_a_recordings_folder_reads_it_and_a_channel_change_checks_again() {
     let mut app = start();
     let mut next = app.settings().value().clone();
-    next.folders.recordings = Some(PathBuf::from("elsewhere"));
+    next.folders.recordings = Some(PathBuf::from("/elsewhere"));
     next.channel = crate::settings::Channel::Nightly;
     let effects = app.step(AppEvent::Settings(next)).effects();
-    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("elsewhere"))), "{effects:?}");
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("/elsewhere"))), "{effects:?}");
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Check { .. }))), "{effects:?}");
 }
 
@@ -441,4 +441,75 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
             }
             Ok(())
         });
+}
+
+const FOLDERS: [&str; 10] = [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "/home/player/games", "games", r"C:games", r"\Games", r"\\server", "", "//server/share"];
+
+fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
+    let mut settings = Settings::default();
+    settings.folders = folders;
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths })
+}
+
+#[test]
+fn a_full_path_is_judged_by_the_hosts_own_syntax() {
+    let full = |syntax: PathSyntax| FOLDERS.iter().filter(|text| syntax.full(std::path::Path::new(text))).copied().collect::<Vec<_>>();
+    assert_eq!(full(PathSyntax::Windows), [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "//server/share"]);
+    assert_eq!(full(PathSyntax::Unix), ["/home/player/games", "//server/share"]);
+}
+
+#[test]
+fn a_folder_that_is_not_a_full_path_here_is_refused_by_name_before_it_is_stored_or_read() {
+    use crate::settings::{not_full, Folders};
+    let windows = PathBuf::from(r"C:\Recordings");
+    let (mut app, effects) = started(PathSyntax::Unix, Folders { game: Some(PathBuf::from(r"D:\Steam\Hearts")), user: Some(PathBuf::from("/home/player/paradox")), recordings: Some(windows.clone()) });
+    assert!(effects.is_empty(), "a folder that is not a full path here is never handed to an effect: {effects:?}");
+    assert_eq!(app.settings().value().folders, Folders { game: None, user: Some(PathBuf::from("/home/player/paradox")), recordings: None });
+    let named = app.notices().about(&crate::notice::About::Refusal("settings".into())).map(|notice| notice.text.clone());
+    assert_eq!(named, Some(format!("{} {}", not_full("game folder", std::path::Path::new(r"D:\Steam\Hearts")), not_full("recordings folder", &windows))));
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(windows.clone());
+    let before = app.settings().clone();
+    assert_eq!(app.step(AppEvent::Settings(next)), Outcome::refuse(not_full("recordings folder", &windows)));
+    assert_eq!(*app.settings(), before);
+    let (mut app, _) = started(PathSyntax::Windows, Folders::default());
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(windows.clone());
+    let effects = app.step(AppEvent::Settings(next)).effects();
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == windows)), "{effects:?}");
+}
+
+#[test]
+fn no_folder_that_is_not_a_full_path_here_is_ever_stored_or_listed_under_either_syntax() {
+    use crate::settings::Folders;
+    let folder = |pick: u32| Some(PathBuf::from(FOLDERS[pick as usize % FOLDERS.len()])).filter(|_| pick % 11 != 0);
+    for (paths, seed) in [(PathSyntax::Windows, 0xf01d_0001), (PathSyntax::Unix, 0xf01d_0002)] {
+        crate::check::run(256, seed, vec(any::<u32>(), 1..24), |picks| {
+            let (mut app, mut effects) = started(paths, Folders { game: folder(picks[0]), user: folder(picks[0] / 7), recordings: folder(picks[0] / 49) });
+            for pick in &picks[1..] {
+                let mut next = app.settings().value().clone();
+                match pick % 3 {
+                    0 => next.folders.game = folder(pick / 3),
+                    1 => next.folders.user = folder(pick / 3),
+                    _ => next.folders.recordings = folder(pick / 3),
+                }
+                effects.extend(app.step(AppEvent::Settings(next)).effects());
+                if let Some(token) = app.settings().awaiting().first() {
+                    app.step(AppEvent::SettingsWrite(SaveEvent::Written(*token)));
+                }
+            }
+            for (what, path) in app.settings().value().folders.named() {
+                assert!(path.is_none_or(|path| paths.full(path)), "the {what} {path:?} was stored under {paths:?}");
+            }
+            for effect in &effects {
+                if let AppEffect::Library(LibraryEffect::List { folder, .. }) = effect {
+                    assert!(paths.full(folder), "{folder:?} was listed under {paths:?}");
+                }
+                if let AppEffect::Settings(SaveEffect::Write { document, .. }) = effect {
+                    assert!(document.0.folders.check(paths).is_ok(), "{:?} was written under {paths:?}", document.0.folders);
+                }
+            }
+            Ok(())
+        });
+    }
 }
