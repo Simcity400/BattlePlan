@@ -84,7 +84,11 @@ impl Read for Store {
                 Ok(_) => {}
                 Err(error) => {
                     found = match Failure::of(&error, instance, self.chunks[at]) {
-                        Failure::Damaged { chunk, .. } => Found::Damaged(chunk),
+                        Failure::Damaged { chunk, .. } => {
+                            self.cursors.remove(&(instance.clone(), at));
+                            self.complete.remove(&(instance.clone(), at));
+                            Found::Damaged(chunk)
+                        }
                         Failure::Other(why) => Found::Failed(why),
                     };
                     break;

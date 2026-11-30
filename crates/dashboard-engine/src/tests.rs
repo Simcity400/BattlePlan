@@ -526,7 +526,7 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
 }
 
 #[test]
-fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours() {
+fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_released_for_its_rebake() {
     use crate::store::Store;
     let root = std::env::temp_dir().join(format!("engine-store-damage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -541,20 +541,28 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours() {
         table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
         State::new(table)
     };
-    let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
-    for hour in chunk.first() + 1..chunk.first() + 24 {
-        writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
-    }
-    writer.close().unwrap();
+    let write = |cache: &timeline::Cache| {
+        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(State::default())).unwrap();
+        for hour in chunk.first() + 1..chunk.first() + 24 {
+            writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
+        }
+        writer.close().unwrap();
+    };
+    write(&cache);
     let path = cache.path(&key);
     let mut bytes = std::fs::read(&path).unwrap();
     let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
-    let mut store = Store::new(cache, recording, branch);
-    let found = store.read(&instance, &Request { source: 0, hour: 12, generation: 0 }).found;
-    std::fs::remove_dir_all(&root).unwrap();
+    let mut store = Store::new(cache.clone(), recording, branch);
+    let request = Request { source: 0, hour: 12, generation: 0 };
+    let found = store.read(&instance, &request).found;
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
+    assert!(cache.discard(&key).unwrap(), "the store that found the damage no longer holds the unit, so the host can discard it");
+    write(&cache);
+    let again = store.read(&instance, &request).found;
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(&again, Found::Reading { shows: 12, quality: Quality::Exact, .. }), "the rebaked unit reads with the same store: {again:?}");
 }
 
 fn late_by_one(floor: Option<u64>) -> Vec<Body> {
