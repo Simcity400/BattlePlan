@@ -1,10 +1,10 @@
 use scene_marks::record::{Record, SlotRecord};
-use scene_marks::{Fades, GlyphId, PlacedGlyph, Point, Presented, ShapedText, TextMeasure};
+use scene_marks::{Fades, GlyphId, PlacedGlyph, Point, Presented, ReconcileStats, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
 
 use crate::body::{Body, Subject};
 use crate::ctx::Ctx;
-use crate::family::{Family, Mods, Nav};
+use crate::family::{Button, Family, Mods, Nav};
 use crate::frame::FrameContent;
 use crate::panel::Panel;
 use crate::pose::Clock;
@@ -38,6 +38,7 @@ pub enum Poke {
     Move(Point),
     Leave,
     Wheel(Point),
+    Click(Point),
 }
 
 #[derive(Clone, Debug)]
@@ -83,10 +84,14 @@ fn poke<F: Family>(p: &mut Panel<F>, cx: &Ctx<'_>, poke: &Poke, time_ms: u64) {
         Poke::Wheel(delta) => {
             p.wheel(cx, Point::new(0.0, 0.0), *delta);
         }
+        Poke::Click(at) => {
+            p.press(cx, *at, Button::Primary);
+            p.release(cx, *at, Button::Primary);
+        }
     }
 }
 
-pub fn kept_matches_full<F>(kit: &KeptKit<'_, F>, steps: &[Step<F::Model>]) -> Result<(), String>
+pub fn kept_matches_full<F>(kit: &KeptKit<'_, F>, steps: &[Step<F::Model>]) -> Result<Vec<ReconcileStats>, String>
 where
     F: Family,
     F::Model: Clone + PartialEq,
@@ -100,6 +105,7 @@ where
     let (mut kept, mut full) = (start(first), start(first));
     let mut shown = Presented::default();
     let mut last: Option<(&(F::Model, Option<F::Model>), u64, (f32, f32))> = None;
+    let mut stats = Vec::with_capacity(steps.len());
     for (k, step) in steps.iter().enumerate() {
         let fail = |what: &str| Err(format!("step {k}: {what}"));
         let given = step.model.as_ref().or(last.map(|l| l.0));
@@ -118,6 +124,7 @@ where
         }
         let rebuilt = kept.rebuild(&kcx, Fades::NONE);
         full.rebuild(&fcx, Fades::NONE);
+        stats.push(if rebuilt { kept.scene().last_reconcile() } else { ReconcileStats::default() });
         if quiet && rebuilt && step.model.is_some() {
             let r = kept.scene().last_reconcile();
             if r.groups_kept != r.groups || r.records_built != 0 {
@@ -157,5 +164,5 @@ where
             last = Some((m, step.revision, step.size));
         }
     }
-    Ok(())
+    Ok(stats)
 }
