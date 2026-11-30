@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -45,14 +46,17 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             before = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
-            self.edit(root, "tokens.json", lambda t: next(s for s in t["space"] if s["role"] == "space-md").update(value=9))
+            tokens = json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8"))
+            old = next(s for s in tokens["space"] if s["role"] == "space-md")["value"]
+            new = old + 1
+            self.edit(root, "tokens.json", lambda t: next(s for s in t["space"] if s["role"] == "space-md").update(value=new))
             code, out = run(root, "check")
             self.assertEqual(code, 1)
             self.assertIn("run python tools/design.py generate", out)
             self.assertEqual(run(root, "generate")[0], 0)
             after = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
             changed = [l for l in difflib.unified_diff(before, after, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
-            self.assertEqual(changed, ["-            md: scale.px(8.0),", "+            md: scale.px(9.0),"])
+            self.assertEqual(changed, [f"-            md: scale.px({float(old)!r}),", f"+            md: scale.px({float(new)!r}),"])
             self.assertEqual(run(root, "check")[0], 0)
 
     def test_a_reference_to_a_missing_role_is_refused_by_name(self):
@@ -85,6 +89,39 @@ class Design(unittest.TestCase):
             code, out = run(root, "check")
             self.assertEqual(code, 1)
             self.assertIn("cycle", out)
+
+    def refused(self, root, name, change, *needles):
+        self.edit(root, name, change)
+        code, out = run(root, "check")
+        self.assertEqual(code, 1, out)
+        for needle in needles:
+            self.assertIn(needle, out)
+        shutil.copy(ROOT / "design" / name, root / "design" / name)
+
+    def test_no_opacity_changes_with_scale_and_a_unit_word_ends_its_key(self):
+        scaled = [l.strip() for l in design.render(ROOT).splitlines() if re.search(r"opacity\w*: .*scale", l)]
+        self.assertEqual(scaled, [])
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.refused(root, "family-styles.json", lambda s: s["flow"].update(edgeOpacityHover=0.5), "flow.edgeOpacityHover", "Opacity")
+
+    def test_a_size_that_must_take_up_space_is_refused_at_zero_or_below(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.refused(root, "family-styles.json", lambda s: s["bars"]["rowHeight"].update(normal=0), "bars.rowHeight")
+            self.refused(root, "family-styles.json", lambda s: s["frame"].update(headerHeight=-36), "frame.headerHeight")
+            self.refused(root, "family-styles.json", lambda s: s["frame"].update(chevronSize=[4, 0]), "frame.chevronSize")
+            self.refused(root, "tokens.json", lambda t: next(e for e in t["space"] if e["role"] == "space-md").update(value=0), "space.space-md")
+            self.refused(root, "tokens.json", lambda t: t["type"][0].update(line=0), "type.type-figure-hero")
+            self.edit(root, "tokens.json", lambda t: next(e for e in t["stroke"] if e["role"] == "stroke-axis").update(value=0))
+            self.assertEqual(run(root, "generate")[0], 0)
+
+    def test_an_alpha_outside_zero_to_one_and_a_translucent_theme_input_are_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            glow = lambda t: next(e for e in t["colour"] if e["role"] == "backdrop-glow-a")
+            self.refused(root, "tokens.json", lambda t: glow(t).update(dark="=accent/1.6"), "colour.backdrop-glow-a.dark", "1.6")
+            self.refused(root, "tokens.json", lambda t: t["themeInputs"]["dark"].update(accent="rgba(83,148,255,0.5)"), "themeInputs.dark.accent", "opaque")
 
 
 if __name__ == "__main__":

@@ -76,6 +76,66 @@ fn a_palette_with_neighbours_too_alike_is_refused_by_name() {
 }
 
 #[test]
+fn the_gate_measures_a_translucent_ink_as_drawn_over_the_panel() {
+    let mut colours = *Theme::dark().colour();
+    colours.text_tertiary = colours.text_tertiary.with_alpha(0.6);
+    let refused = crate::gate::check(&colours, Theme::dark().series(), Mode::Dark).unwrap_err();
+    assert!(matches!(refused, ThemeError::TextBelowGate { role: ColourRole::TextTertiary, .. }), "{refused}");
+    let calm = crate::gate::calm(|r| Theme::dark().colour().get(r));
+    let solved = crate::theme::solve_lightness(colours.text_tertiary.srgb, 0.6, &[calm], 4.5, true).unwrap();
+    assert!(crate::gate::ink_worst(solved, 0.6, &[calm]) >= 4.5);
+    assert!(crate::gate::ink_worst(solved, 1.0, &[calm]) > 4.6);
+}
+
+#[test]
+fn the_gate_bounds_contrast_over_each_backdrop_light_alone() {
+    let inputs = ThemeInputs { canvas: hex("#102030"), accent: hex("#000000"), glow: hex("#00ff00"), ..ThemeInputs::DARK };
+    let refused = Theme::custom(inputs).unwrap_err();
+    assert!(matches!(refused, ThemeError::MarkBelowGate { .. }), "{refused}");
+}
+
+#[test]
+fn the_gate_refuses_a_measure_fill_that_cannot_be_seen() {
+    let mut colours = *Theme::light().colour();
+    colours.data_measure = Colour::opaque(hex("#e0e4ea"));
+    let refused = crate::gate::check(&colours, Theme::light().series(), Mode::Light).unwrap_err();
+    assert!(refused.to_string().contains("data-measure"), "{refused}");
+    let inputs = ThemeInputs { accent: hex("#004455"), glow: hex("#ff00ff"), ..ThemeInputs::LIGHT };
+    let refused = Theme::custom(inputs).unwrap_err();
+    assert!(matches!(refused, ThemeError::MarkRoleBelowGate { role: ColourRole::DataMeasure, .. }), "{refused}");
+}
+
+#[test]
+fn negative_figures_drawn_as_text_clear_the_text_gate() {
+    for mode in [Mode::Dark, Mode::Light] {
+        let theme = Theme::built_in(mode);
+        assert!(ink(theme, ColourRole::TextNegative).worst >= 4.5, "{mode:?}");
+    }
+    let light = Theme::light().colour();
+    assert_eq!((light.negative.srgb, light.text_negative.srgb), (hex("#cf3a35"), hex("#cd3834")));
+    assert_eq!(Theme::dark().colour().text_negative.srgb, Theme::dark().colour().negative.srgb);
+}
+
+#[test]
+fn a_floor_out_of_reach_one_way_is_solved_the_other_way() {
+    let inputs = ThemeInputs { accent: hex("#aaaaaa"), ..ThemeInputs::LIGHT };
+    let theme = Theme::custom(inputs).unwrap();
+    let on_accent = theme.colour().text_on_accent.srgb;
+    assert!(on_accent.oklch().l < inputs.accent.oklch().l);
+    assert!(contrast_ratio(on_accent, inputs.accent) >= 4.5);
+}
+
+#[test]
+fn the_order_of_colours_in_the_design_source_never_matters() {
+    let early = [ColourRole::GlassPanel, ColourRole::SurfaceCanvas, ColourRole::TextPrimary];
+    let order: Vec<_> = early.into_iter().chain(crate::generated::RESOLVE_ORDER.into_iter().filter(|r| !early.contains(r))).collect();
+    for mode in [Mode::Dark, Mode::Light] {
+        let theme = crate::theme::Derivation::new(ThemeInputs::reference(mode)).run(&order).unwrap();
+        assert_eq!(theme.colour(), Theme::built_in(mode).colour(), "{mode:?}");
+    }
+}
+
+#[test]
 fn a_custom_theme_derives_from_its_inputs_and_clears_every_floor() {
     let inputs = ThemeInputs { canvas: hex("#14121b"), accent: hex("#f2a65a"), glow: hex("#d9826a"), ..ThemeInputs::DARK };
     let theme = Theme::custom(inputs).unwrap();
@@ -103,7 +163,10 @@ fn a_custom_theme_derives_from_its_inputs_and_clears_every_floor() {
 fn a_custom_theme_that_cannot_hold_contrast_is_refused_with_its_reason() {
     let glaring = ThemeInputs { canvas: hex("#f4f4f4"), ..ThemeInputs::DARK };
     let refused = Theme::custom(glaring).unwrap_err();
-    assert!(matches!(refused, ThemeError::FloorUnreachable { .. } | ThemeError::TextBelowGate { .. }), "{refused}");
+    assert!(
+        matches!(refused, ThemeError::FloorUnreachable { .. } | ThemeError::TextBelowGate { .. } | ThemeError::MarkBelowGate { .. }),
+        "{refused}"
+    );
     assert!(!refused.to_string().is_empty());
     let low = Theme::custom(ThemeInputs { contrast: 30.0, ..ThemeInputs::DARK }).unwrap_err();
     assert!(matches!(low, ThemeError::ContrastOutOfRange { .. }), "{low}");
@@ -121,6 +184,8 @@ fn lower_contrast_pulls_inks_and_hairlines_toward_the_canvas_but_keeps_text_read
         assert_eq!(h.hairline.alpha, f.hairline.alpha * 0.5);
         assert_eq!(h.fill_control, f.fill_control);
         assert_eq!(h.accent, f.accent);
+        assert_eq!(h.missing, h.text_tertiary, "{:?}", base.mode);
+        assert_eq!((h.playhead.srgb, h.playhead.alpha), (h.text_primary.srgb, f.playhead.alpha), "{:?}", base.mode);
         for i in &half.gate_report().text {
             assert!(i.worst >= 4.5, "{:?} {}", base.mode, i.role.name());
         }
@@ -129,22 +194,25 @@ fn lower_contrast_pulls_inks_and_hairlines_toward_the_canvas_but_keeps_text_read
 
 #[test]
 fn tokens_resolve_for_any_interface_scale_with_device_hairlines() {
+    let one = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let f1 = FamilyStyles::at(Scale::ONE);
+    assert_eq!(Scale::new(1.5).unwrap().px(8.0), 12.0);
     for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
         let scale = Scale::new(factor).unwrap();
         let t = Tokens::resolve(Theme::dark(), scale);
         assert_eq!(t.stroke.hairline, 1.0);
-        assert_eq!(t.stroke.series, 1.75 * factor);
-        assert_eq!(t.space.md, 8.0 * factor);
-        assert_eq!(t.radius.panel, 10.0 * factor);
-        assert_eq!(t.type_scale.body.size, 12.5 * factor);
-        assert_eq!(t.type_scale.body.line_height, 18.0 * factor);
+        assert_eq!(t.stroke.series, one.stroke.series * factor);
+        assert_eq!(t.space.md, one.space.md * factor);
+        assert_eq!(t.radius.panel, one.radius.panel * factor);
+        assert_eq!(t.type_scale.body.size, one.type_scale.body.size * factor);
+        assert_eq!(t.type_scale.body.line_height, one.type_scale.body.line_height * factor);
         assert!(TypeRole::ALL.iter().all(|&r| t.type_scale.get(r).size >= t.type_min_size));
         assert_eq!(t.focus_ring.width, t.stroke.focus);
         let f = FamilyStyles::at(scale);
-        assert_eq!(f.frame.header_height, 36.0 * factor);
+        assert_eq!(f.frame.header_height, f1.frame.header_height * factor);
         assert_eq!(f.frame.held_opacity, 0.55);
         assert_eq!(f.frame.held_badge_delay_ms, 400);
-        assert_eq!(f.table.row_height.get(Density::Comfortable), 44.0 * factor);
+        assert_eq!(f.table.row_height.get(Density::Comfortable), f1.table.row_height.get(Density::Comfortable) * factor);
         assert_eq!(f.time_chart.y_tick_count, 4);
         assert_eq!(f.breakdown.child_tint_ratios, [0.12, 0.3]);
         assert_eq!(t.motion.axis.duration_ms, 320);
@@ -228,3 +296,4 @@ fn colours_carry_srgb_and_linear_light() {
     assert_eq!(hex("#5394FF").to_hex(), "#5394ff");
     assert!(Srgb8::from_hex("#12345").is_err() && Srgb8::from_hex("#12345g").is_err());
 }
+

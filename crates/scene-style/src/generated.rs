@@ -42,6 +42,7 @@ pub enum ColourRole {
     FocusRing,
     Positive,
     Negative,
+    TextNegative,
     Warning,
     Missing,
     MissingHatch,
@@ -51,8 +52,8 @@ pub enum ColourRole {
 }
 
 impl ColourRole {
-    pub const COUNT: usize = 39;
-    pub const ALL: [Self; 39] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::Warning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing];
+    pub const COUNT: usize = 40;
+    pub const ALL: [Self; 40] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing];
     pub const fn name(self) -> &'static str {
         match self {
             Self::SurfaceCanvas => "surface-canvas",
@@ -88,6 +89,7 @@ impl ColourRole {
             Self::FocusRing => "focus-ring",
             Self::Positive => "positive",
             Self::Negative => "negative",
+            Self::TextNegative => "text-negative",
             Self::Warning => "warning",
             Self::Missing => "missing",
             Self::MissingHatch => "missing-hatch",
@@ -133,6 +135,7 @@ pub struct ColourRoles {
     pub focus_ring: Colour,
     pub positive: Colour,
     pub negative: Colour,
+    pub text_negative: Colour,
     pub warning: Colour,
     pub missing: Colour,
     pub missing_hatch: Colour,
@@ -177,6 +180,7 @@ impl ColourRoles {
             ColourRole::FocusRing => self.focus_ring,
             ColourRole::Positive => self.positive,
             ColourRole::Negative => self.negative,
+            ColourRole::TextNegative => self.text_negative,
             ColourRole::Warning => self.warning,
             ColourRole::Missing => self.missing,
             ColourRole::MissingHatch => self.missing_hatch,
@@ -186,7 +190,7 @@ impl ColourRoles {
         }
     }
 
-    pub(crate) const fn from_array(c: [Colour; 39]) -> Self {
+    pub(crate) const fn from_array(c: [Colour; 40]) -> Self {
         Self {
             surface_canvas: c[0],
             backdrop_glow_a: c[1],
@@ -221,12 +225,13 @@ impl ColourRoles {
             focus_ring: c[30],
             positive: c[31],
             negative: c[32],
-            warning: c[33],
-            missing: c[34],
-            missing_hatch: c[35],
-            missing_fill: c[36],
-            data_measure: c[37],
-            mark_ring: c[38],
+            text_negative: c[33],
+            warning: c[34],
+            missing: c[35],
+            missing_hatch: c[36],
+            missing_fill: c[37],
+            data_measure: c[38],
+            mark_ring: c[39],
         }
     }
 }
@@ -250,7 +255,7 @@ pub(crate) const LIGHT_INPUTS: ThemeInputs = ThemeInputs {
 pub(crate) const NEUTRAL_CHROMA_MIN: f64 = 0.012;
 pub(crate) const CONTRAST_RANGE: (f32, f32) = (50.0, 100.0);
 
-pub(crate) const COLOUR_SOURCES: [[Source; 39]; 2] = [
+pub(crate) const COLOUR_SOURCES: [[Source; 40]; 2] = [
     [
         Source::Input { input: Input::Canvas, alpha: None },
         Source::Input { input: Input::Accent, alpha: Some(0.16) },
@@ -285,6 +290,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 39]; 2] = [
         Source::Literal { srgb: Srgb8::new(122, 170, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(67, 195, 138), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(242, 102, 95), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(242, 102, 95), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(233, 173, 63), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
         Source::Literal { srgb: Srgb8::new(232, 236, 242), alpha: 0.2, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
@@ -326,6 +332,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 39]; 2] = [
         Source::Input { input: Input::Accent, alpha: None },
         Source::Literal { srgb: Srgb8::new(23, 138, 84), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(207, 58, 53), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(205, 56, 52), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(168, 108, 6), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
         Source::Literal { srgb: Srgb8::new(16, 22, 33), alpha: 0.2, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
@@ -335,7 +342,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 39]; 2] = [
     ],
 ];
 
-pub(crate) const RESOLVE_ORDER: [ColourRole; 39] = [
+pub(crate) const RESOLVE_ORDER: [ColourRole; 40] = [
     ColourRole::SurfaceCanvas,
     ColourRole::BackdropGlowA,
     ColourRole::BackdropGlowB,
@@ -369,6 +376,7 @@ pub(crate) const RESOLVE_ORDER: [ColourRole; 39] = [
     ColourRole::FocusRing,
     ColourRole::Positive,
     ColourRole::Negative,
+    ColourRole::TextNegative,
     ColourRole::Warning,
     ColourRole::Missing,
     ColourRole::MissingHatch,
@@ -396,8 +404,9 @@ pub(crate) const SEQUENTIAL_KEEP: Keep = Keep::Hue(Anchor::Input(Input::Accent))
 
 pub(crate) struct GateLimits {
     pub text: f64,
-    pub text_roles: [ColourRole; 3],
+    pub text_roles: [ColourRole; 4],
     pub marks: f64,
+    pub mark_roles: [ColourRole; 1],
     pub cvd_target: f64,
     pub normal_floor: f64,
     pub chroma_floor: f64,
@@ -406,8 +415,9 @@ pub(crate) struct GateLimits {
 
 pub(crate) const GATE: GateLimits = GateLimits {
     text: 4.5,
-    text_roles: [ColourRole::TextPrimary, ColourRole::TextSecondary, ColourRole::TextTertiary],
+    text_roles: [ColourRole::TextPrimary, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::TextNegative],
     marks: 3.0,
+    mark_roles: [ColourRole::DataMeasure],
     cvd_target: 8.0,
     normal_floor: 15.0,
     chroma_floor: 0.1,
@@ -1703,7 +1713,7 @@ pub struct FlowStyle {
     pub node_gap: f32,
     pub label_min: f32,
     pub ribbon_opacity: f32,
-    pub ribbon_opacity_hover: f32,
+    pub ribbon_hover_opacity: f32,
     pub others_opacity: f32,
     pub ribbon_curvature: f32,
 }
@@ -1717,7 +1727,7 @@ impl FlowStyle {
             node_gap: scale.px(10.0),
             label_min: scale.px(14.0),
             ribbon_opacity: 0.34,
-            ribbon_opacity_hover: scale.px(0.7),
+            ribbon_hover_opacity: 0.7,
             others_opacity: 0.45,
             ribbon_curvature: 0.5,
         }
