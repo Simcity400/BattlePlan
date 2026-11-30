@@ -300,7 +300,10 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
         Ok(()) => Finished::Done(writer.close().map_err(io).map(|_| Done::Baked)),
         Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => match writer.remove_file() {
             Ok(()) => Finished::Rebuild,
-            Err(Error::ReadersPresent) => Finished::Done(Ok(Done::Skipped(Skip::ReadersPresent))),
+            Err(Error::ReadersPresent) => {
+                lane.cost.damaged += 1;
+                Finished::Done(Ok(Done::Skipped(Skip::ReadersPresent)))
+            }
             Err(error) => Finished::Done(Err(io(error))),
         },
         Err(error) => Finished::Done(Err(io(error))),
@@ -351,4 +354,5 @@ pub(crate) fn add(into: &mut Cost, from: &Cost) {
     into.keyframes += from.keyframes;
     into.payload_bytes += from.payload_bytes;
     into.rebuilt += from.rebuilt;
+    into.damaged += from.damaged;
 }

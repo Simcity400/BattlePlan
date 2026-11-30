@@ -561,3 +561,28 @@ fn held_damaged_unit_is_not_reported_rebuilt() {
     assert_eq!(done, Done::Skipped(Skip::ReadersPresent), "a unit that could not be removed was not rebuilt");
     drop(reader);
 }
+
+#[test]
+fn healthy_sibling_cannot_publish_damaged_variant() {
+    let root = dir("damaged-sibling");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let variant = |content: u8| dataset::Manifest { recording: crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], Some(([content; 32], "english".into()))), span };
+    let (a, b) = (variant(1), variant(2));
+    for (manifest, instance) in [(&a, &factories), (&b, &factories)] {
+        let key = dataset::cache_key(&manifest.recording, instance, span);
+        let Ok(Ok(writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+        writer.close().unwrap();
+    }
+    crate::publish(&cache, &a, &dataset::cache_key(&a.recording, &factories, span), span, &AtomicBool::new(false), Done::Baked).unwrap();
+    let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
+    let damaged = crate::Cost { damaged: 1, ..crate::Cost::default() };
+    let outcomes = vec![
+        (dataset::cache_key(&b.recording, &army, span), (unit(1), damaged, Ok(Done::Skipped(Skip::ReadersPresent)))),
+        (dataset::cache_key(&b.recording, &factories, span), (unit(0), crate::Cost::default(), Ok(Done::Baked))),
+    ];
+    crate::publish_job(&cache, &b, outcomes, &AtomicBool::new(false), &AtomicBool::new(false));
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "B's manifest would point readers at its damaged army unit");
+}
