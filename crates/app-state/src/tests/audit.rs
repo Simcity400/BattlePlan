@@ -117,16 +117,6 @@ fn closes(app: &App) -> Result<(), String> {
     if resting(&app) { Ok(()) } else { Err(format!("{CLOSING_ROUNDS} rounds of the closing script left {:?}", app.snapshot())) }
 }
 
-fn placement_holds(placement: &Placement) -> Result<(), String> {
-    let cell = placement.cell;
-    let range = !matches!(placement.time, crate::layout::TimeMode::Range { from, to } if from > to);
-    let title = placement.title.as_ref().is_none_or(|title| !title.trim().is_empty() && title.trim() == title);
-    if cell.w == 0 || cell.h == 0 || cell.x + cell.w > crate::layout::COLUMNS || !crate::layout::ZOOMS.contains(&placement.zoom) || !range || !title {
-        return Err(format!("{placement:?} does not hold"));
-    }
-    Ok(())
-}
-
 fn documents_hold(app: &App, effects: &[AppEffect]) {
     let mut held: Vec<&Placement> = Vec::new();
     let written: Vec<&PagesDocument> = effects.iter().filter_map(|e| match e {
@@ -142,8 +132,8 @@ fn documents_hold(app: &App, effects: &[AppEffect]) {
         }
     }
     for placement in held {
-        if let Err(broken) = placement_holds(placement) {
-            panic!("I5: {broken}");
+        if let Err(broken) = placement.check() {
+            panic!("I5: {placement:?}: {broken}");
         }
     }
 }
