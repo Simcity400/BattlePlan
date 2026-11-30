@@ -836,8 +836,8 @@ impl History {
             return;
         }
         out.resize(count, Summary::EMPTY);
-        let lo = first << shift;
-        let hi = lo + ((count as u64) << shift);
+        let Some(lo) = u64::try_from(u128::from(first) << shift).ok().filter(|lo| *lo < self.filled()) else { return };
+        let hi = u64::try_from(u128::from(lo) + ((count as u128) << shift)).unwrap_or(u64::MAX);
         self.runs(lo, hi, |a, z, r| {
             let s = Summary::held(r);
             let (i0, i1) = ((a - lo) >> shift, (z - 1 - lo) >> shift);
