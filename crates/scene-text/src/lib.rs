@@ -467,57 +467,42 @@ impl Inner {
     fn lay(&mut self, text: &str, style: &Style) -> Laid {
         let size_dev = style.size;
         let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
-        let simple = style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c));
-        let mut done = false;
-        if simple {
-            let parts: Option<Vec<(u32, f32)>> = text.chars().map(|c| self.tabular_glyph(c, style.weight)).collect();
-            if let Some(parts) = parts {
-                for (gid, adv) in parts {
-                    let id = self.intern(0, gid, size_dev, style.weight);
-                    laid.glyphs.push(PlacedGlyph { id, x: laid.pen.round() as i32, y: 0 });
-                    laid.pen += adv * size_dev;
-                }
-                done = true;
+        let mut runs: Vec<(u16, usize, usize)> = Vec::new();
+        let ccc = CanonicalCombiningClassMapBorrowed::new();
+        let mut cluster: Vec<char> = Vec::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((a, c)) = chars.next() {
+            cluster.clear();
+            cluster.push(c);
+            let mut b = a + c.len_utf8();
+            while let Some(&(j, m)) = chars.peek().filter(|&&(_, m)| ccc.get_u8(m) != 0) {
+                cluster.push(m);
+                b = j + m.len_utf8();
+                chars.next();
             }
-        }
-        if !done {
-            let mut runs: Vec<(u16, usize, usize)> = Vec::new();
-            let ccc = CanonicalCombiningClassMapBorrowed::new();
-            let mut cluster: Vec<char> = Vec::new();
-            let mut chars = text.char_indices().peekable();
-            while let Some((a, c)) = chars.next() {
-                cluster.clear();
-                cluster.push(c);
-                let mut b = a + c.len_utf8();
-                while let Some(&(j, m)) = chars.peek().filter(|&&(_, m)| ccc.get_u8(m) != 0) {
-                    cluster.push(m);
-                    b = j + m.len_utf8();
-                    chars.next();
-                }
-                let current = runs.last().map(|r| r.0);
-                match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
-                    Some(face) => extend_run(&mut runs, face, a, b),
-                    None => {
-                        let mut at = a;
-                        for &ch in &cluster {
-                            let face = self.fonts.face_for(ch, runs.last().map(|r| r.0)).unwrap_or(0);
-                            extend_run(&mut runs, face, at, at + ch.len_utf8());
-                            at += ch.len_utf8();
-                        }
+            let current = runs.last().map(|r| r.0);
+            match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
+                Some(face) => extend_run(&mut runs, face, a, b),
+                None => {
+                    let mut at = a;
+                    for &ch in &cluster {
+                        let face = self.fonts.face_for(ch, runs.last().map(|r| r.0)).unwrap_or(0);
+                        extend_run(&mut runs, face, at, at + ch.len_utf8());
+                        at += ch.len_utf8();
                     }
                 }
             }
-            let n = runs.len();
-            for (k, (face, a, b)) in runs.into_iter().enumerate() {
-                let mut flags = BufferFlags::empty();
-                if k == 0 {
-                    flags |= BufferFlags::BEGINNING_OF_TEXT;
-                }
-                if k + 1 == n {
-                    flags |= BufferFlags::END_OF_TEXT;
-                }
-                self.shape_run(face, &text[a..b], flags, style, size_dev, &mut laid);
+        }
+        let n = runs.len();
+        for (k, (face, a, b)) in runs.into_iter().enumerate() {
+            let mut flags = BufferFlags::empty();
+            if k == 0 {
+                flags |= BufferFlags::BEGINNING_OF_TEXT;
             }
+            if k + 1 == n {
+                flags |= BufferFlags::END_OF_TEXT;
+            }
+            self.shape_run(face, &text[a..b], flags, style, size_dev, &mut laid);
         }
         laid
     }

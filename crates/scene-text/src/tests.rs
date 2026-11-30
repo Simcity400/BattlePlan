@@ -163,6 +163,15 @@ fn the_fallback_face_for_a_character_does_not_depend_on_what_was_shaped_before()
     assert_eq!(arrow(&after_cjk), alone, "faces loaded {:?} vs {:?}", after_cjk.face_names(), fresh.face_names());
 }
 
+fn whole_string(text: &TextSystem, s: &str, data: &TypeStyle) -> (Vec<scene_marks::PlacedGlyph>, f32) {
+    use harfrust::BufferFlags;
+    let st = crate::Style::of(data);
+    let mut inner = text.lock();
+    let mut laid = crate::Laid { glyphs: Vec::new(), pen: 0.0 };
+    inner.shape_run(0, s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, &st, st.size, &mut laid);
+    (laid.glyphs, laid.pen)
+}
+
 #[test]
 fn figures_compose_from_digit_advances_exactly_as_shaping_places_them_and_skip_the_cache() {
     let text = TextSystem::bundled_only();
@@ -175,9 +184,9 @@ fn figures_compose_from_digit_advances_exactly_as_shaping_places_them_and_skip_t
                 let after = text.stats();
                 assert_eq!(after.composed, before.composed + 1, "{figure} was composed");
                 assert_eq!(after.shaped, before.shaped, "{figure} was not shaped");
-                let shaped = text.lock().shape(figure, &crate::Style::of(&data), None);
-                assert_eq!(composed, shaped, "{figure} at {scale} weight {weight}");
-                assert_eq!(text.width(figure, &data), shaped.width);
+                let (glyphs, width) = whole_string(&text, figure, &data);
+                assert_eq!((&composed.glyphs, composed.width), (&glyphs, width), "{figure} at {scale} weight {weight}");
+                assert_eq!(text.width(figure, &data), width);
             }
         }
     }
@@ -187,32 +196,38 @@ fn figures_compose_from_digit_advances_exactly_as_shaping_places_them_and_skip_t
 
 #[test]
 fn composed_figures_match_shaping_the_whole_string_in_every_neighbouring_context() {
-    use harfrust::BufferFlags;
     let text = TextSystem::bundled_only();
-    let safe: Vec<char> = crate::TABULAR_SAFE.chars().collect();
-    let edges: Vec<Option<char>> = std::iter::once(None).chain(safe.iter().copied().map(Some)).collect();
-    let mut wrong = std::collections::BTreeSet::new();
-    for data in [style(12.0, 500, true), style(18.0, 400, true)] {
-        let st = crate::Style::of(&data);
-        for &c in &safe {
+    let primary = crate::fonts::Fonts::new(false);
+    let (covered, missing): (Vec<char>, Vec<char>) = crate::TABULAR_SAFE.chars().partition(|&c| primary.primary().covers(c));
+    assert!(covered.len() >= 14, "{covered:?}");
+    let edges: Vec<Option<char>> = std::iter::once(None).chain(covered.iter().copied().map(Some)).collect();
+    let (mut wrong, mut declined) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for data in [style(12.0, 500, true), style(15.0, 400, true), style(18.0, 400, true)] {
+        for &c in &covered {
             for &l in &edges {
                 for &r in &edges {
                     let s: String = l.into_iter().chain([c]).chain(r).collect();
                     let before = text.stats().composed;
                     let fast = text.shape(&s, &data, None);
                     if text.stats().composed == before {
+                        declined.insert(s);
                         continue;
                     }
-                    let mut inner = text.lock();
-                    let mut laid = crate::Laid { glyphs: Vec::new(), pen: 0.0 };
-                    inner.shape_run(0, &s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, &st, st.size, &mut laid);
-                    if fast.glyphs != laid.glyphs || fast.width != laid.pen {
+                    if (fast.glyphs, fast.width) != whole_string(&text, &s, &data) {
                         wrong.insert(s);
                     }
                 }
             }
         }
+        for &c in &missing {
+            let s: String = ['1', c, '2'].into_iter().collect();
+            let before = text.stats();
+            let _ = text.shape(&s, &data, None);
+            let after = text.stats();
+            assert_eq!((after.composed, after.shaped), (before.composed, before.shaped + 1), "{s:?} has a character the primary face lacks and is shaped");
+        }
     }
+    assert!(declined.is_empty(), "{} covered strings declined to compose, e.g. {:?}", declined.len(), declined.iter().take(40).collect::<Vec<_>>());
     assert!(wrong.is_empty(), "{} composed strings differ from shaping, e.g. {:?}", wrong.len(), wrong.iter().take(40).collect::<Vec<_>>());
 }
 
