@@ -268,19 +268,42 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
     let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new() });
-    let named: Vec<_> = app.notices().shown().iter().map(|n| n.document).collect();
-    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"]);
-    assert_eq!(app.notices().shown()[0].text(), "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
+    let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
+    assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
+    assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
     let mut writes = Vec::new();
     for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
         writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
     }
     assert!(writes.is_empty(), "nothing is written before the user changes something: {writes:?}");
-    app.step(AppEvent::Notice(NoticeEvent::Dismiss("settings")));
+    app.step(AppEvent::Notice(NoticeEvent::Dismiss(crate::notice::About::Document("settings".into()))));
     assert_eq!(app.notices().shown().len(), 2);
     let mut next = app.settings().value().clone();
     next.sidebar.shown = false;
     assert!(matches!(app.step(AppEvent::Settings(next)).effects()[..], [AppEffect::Settings(SaveEffect::Write { .. })]));
+}
+
+#[test]
+fn a_refusal_is_shown_by_the_app_until_dismissed_or_the_next_step_in_its_area_and_a_newer_one_replaces_it() {
+    use crate::notice::{About, Dismissal, NoticeEvent};
+    let mut app = start();
+    open(&mut app, 0);
+    let playback = About::Refusal("playback".into());
+    assert_eq!(app.step(AppEvent::Playback(PlaybackEvent::Seek(9000))), Outcome::refuse(crate::playback::OUTSIDE_BRANCH));
+    assert!(app.step(AppEvent::ExportOf(Target::Map)).applied());
+    let shown = app.notices().about(&playback).expect("the refusal waits in the notices");
+    assert_eq!((shown.text.as_str(), shown.dismissal), (crate::playback::OUTSIDE_BRANCH, Dismissal::ByUserOrNext));
+    app.step(AppEvent::Width(700));
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(-5)));
+    let areas: Vec<_> = app.notices().shown().iter().map(|notice| notice.about.clone()).collect();
+    assert_eq!(areas, [About::Refusal("pages".into()), playback.clone()], "one notice per area, the newest last");
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(120)));
+    assert!(app.notices().about(&playback).is_none(), "the next playback step carried out ends the playback refusal");
+    assert!(app.step(AppEvent::Notice(NoticeEvent::Dismiss(About::Refusal("pages".into())))).applied());
+    assert_eq!(app.notices().kind(), "clear");
+    let raised = crate::notice::Notice::refusal("pages", "x");
+    assert_eq!(app.step(AppEvent::Notice(NoticeEvent::Raise(raised))), Outcome::Ignored(Ignored::NotNow), "only the app raises a refusal");
 }
 
 #[test]
@@ -391,8 +414,14 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
                 let next = event(&app, choice, pick);
                 let before = app.clone();
                 let outcome = app.step(next.clone());
-                if !outcome.applied() {
-                    assert_eq!(app, before, "the refused or ignored {next:?} changed the app");
+                match &outcome {
+                    Outcome::Applied(_) => {}
+                    Outcome::Refused(refusal) => {
+                        let about = crate::notice::About::Refusal(next.area().into());
+                        assert_eq!(app.notices().shown().last().map(|notice| (&notice.about, &notice.text)), Some((&about, &refusal.0)), "the refused {next:?} is not the newest notice");
+                        assert_eq!(app.without_notices(), before.without_notices(), "the refused {next:?} changed more than the notices");
+                    }
+                    Outcome::Ignored(_) => assert_eq!(app, before, "the ignored {next:?} changed the app"),
                 }
                 if app.leaving().kind() == "going" {
                     break;
