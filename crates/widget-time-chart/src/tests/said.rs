@@ -136,7 +136,7 @@ fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String>
             if shown != widget_core::Shown::of(want.look) {
                 return Err(format!("{key:?} at {hour}: the point is drawn {shown:?} but the reading is {:?}", want.look));
             }
-            let tip = TimeChart::tooltip(m, l, &ChartTarget::Hour(hour)).ok_or("no tooltip at the hovered hour")?;
+            let tip = TimeChart::tooltip(m, l, &ChartTarget::Hour(hour), None).ok_or("no tooltip at the hovered hour")?;
             let row = row_for(&tip, name).ok_or_else(|| format!("{key:?} drawn at {hour} but not in the tooltip"))?;
             if row.value != TipValue::of(want) {
                 return Err(format!("{key:?} at {hour}: tooltip {:?}, reading {want:?}", row.value));
@@ -169,7 +169,7 @@ fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String>
         if l.legend.as_ref().is_some_and(|(_, _, hits)| hits.iter().any(|(t, _)| *t == ChartTarget::Legend(key.clone())))
             && let Some(want) = &last
         {
-            let tip = TimeChart::tooltip(m, l, &ChartTarget::Legend(key.clone())).ok_or("no legend tooltip")?;
+            let tip = TimeChart::tooltip(m, l, &ChartTarget::Legend(key.clone()), None).ok_or("no legend tooltip")?;
             if tip.rows.first().map(|r| &r.value) != Some(&TipValue::of(want)) {
                 return Err(format!("{key:?}: legend tooltip {:?}, reading {want:?}", tip.rows));
             }

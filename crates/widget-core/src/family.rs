@@ -51,7 +51,7 @@ pub trait Family {
 
     fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
-    fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target) -> Option<Tooltip>;
+    fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;
 }
 
 pub struct Previous<'a, F: Family + ?Sized> {
@@ -100,11 +100,18 @@ pub enum Nav {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Hit<T> {
+    pub target: T,
+    pub rect: Rect,
+    pub local: Point,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input<T> {
-    Move { at: Point, over: Option<T> },
+    Move { at: Point, over: Option<Hit<T>> },
     Leave,
-    Press { at: Point, over: Option<T>, button: Button },
-    Release { at: Point, over: Option<T>, button: Button },
+    Press { at: Point, over: Option<Hit<T>>, button: Button },
+    Release { at: Point, over: Option<Hit<T>>, button: Button },
     Wheel { at: Point, delta: Point },
     Key { nav: Nav, mods: Mods, time_ms: u64 },
     Focus { on: bool },

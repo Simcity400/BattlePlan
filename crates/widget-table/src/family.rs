@@ -49,7 +49,7 @@ impl Family for TableFamily {
         }
     }
 
-    fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
+    fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 

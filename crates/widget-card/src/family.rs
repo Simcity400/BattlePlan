@@ -91,7 +91,7 @@ impl Family for Card {
         all
     }
 
-    fn tooltip(model: &CardModel, layout: &CardLayout, target: &CardTarget) -> Option<Tooltip> {
+    fn tooltip(model: &CardModel, layout: &CardLayout, target: &CardTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 }

@@ -212,7 +212,7 @@ fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
         scene.reconcile(build, Fades::NONE);
         let r = read(&m, &l);
         let series = scene.semantics().into_iter().find(|n| n.role == Role::Series && n.name == "German Reich").and_then(|n| n.value).map(|v| v.spoken).unwrap_or_default();
-        let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("picture not available")))).unwrap_or(false);
+        let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t, None).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("picture not available")))).unwrap_or(false);
         (has(&r, "GER", "flag", Shown::Missing), series.contains("GER picture not available"), picture(ChartTarget::Label(RowKey::from("GER"))), has(&r, "m1", "icon", Shown::Missing), picture(ChartTarget::Marker(RowKey::from("m1"))))
     };
     assert_eq!(named(&kit.cx()), (true, true, true, true, true), "art with no picture is named in the reading, the series node and both tooltips");

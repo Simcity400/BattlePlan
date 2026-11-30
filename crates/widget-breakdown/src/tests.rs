@@ -269,10 +269,10 @@ fn a_lower_bound_whole_is_marked_hatches_the_ring_and_withholds_every_share_but_
         assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::AtLeast), "{form:?}");
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld), "{form:?}");
         assert!(reading(&m, &d.layout).iter().all(|(_, f, s)| f != "share" || *s == Shown::Withheld), "{form:?}: {:?}", reading(&m, &d.layout));
-        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("Repairs"))).unwrap();
+        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("Repairs")), None).unwrap();
         assert_eq!(tip.rows[0].value, TipValue::Exact("211".into()));
         assert!(tip.rows.iter().any(|r| r.label == "Share" && matches!(&r.value, TipValue::NotApplicable(w) if w == crate::AT_LEAST)));
-        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("New ships"))).unwrap();
+        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("New ships")), None).unwrap();
         assert!(matches!(&tip.rows[0].value, TipValue::NotRecorded(w) if w == "New ships was not recorded."), "{:?}", tip.rows);
     }
     let m = partly_known(Form::Ring);
@@ -314,7 +314,7 @@ fn a_negative_part_is_marked_alone_and_the_widget_still_draws_its_other_parts() 
         assert_eq!(shown_of(&m, &d.layout, "returned", area), Some(Shown::Withheld), "{form:?}: {r:?}");
         assert_eq!(shown_of(&m, &d.layout, "lost", area), Some(Shown::Exact), "{form:?}: {r:?}");
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld));
-        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("returned"))).unwrap();
+        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("returned")), None).unwrap();
         assert!(matches!(&tip.rows[0].value, TipValue::Exact(e) if e.contains("13")), "{:?}", tip.rows);
         assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(w) if w == crate::BELOW_ZERO)));
     }
@@ -330,7 +330,7 @@ fn a_declared_breakdown_with_no_parts_is_missing_not_empty() {
         let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Missing), "{form:?}");
         assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::Exact));
-        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Whole).unwrap();
+        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Whole, None).unwrap();
         assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotRecorded(w) if w == crate::UNSPLIT)));
     }
 }
@@ -442,7 +442,7 @@ fn a_name_the_recording_does_not_hold_keeps_its_reason() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
     assert_eq!(shown_of(&m, &d.layout, "group_a_cat", "name"), Some(Shown::Missing));
-    let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("group_a_cat"))).unwrap();
+    let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("group_a_cat")), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Name" && matches!(&r.value, TipValue::NotRecorded(w) if w.contains("holds no name"))), "{:?}", tip.rows);
 }
 
@@ -457,7 +457,7 @@ fn art_that_is_not_shown_is_named_in_speech_and_tooltip() {
     assert_eq!(shown_of(&m, &d.layout, "GER", "art"), Some(Shown::Missing));
     let row = d.layout.list_row(&Piece::Row(RowKey::from("GER"))).unwrap();
     assert!(row.spoken.spoken.contains("GER picture not available"), "{}", row.spoken.spoken);
-    let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("GER"))).unwrap();
+    let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("GER")), None).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Picture"));
 }
 
@@ -853,7 +853,7 @@ proptest! {
                     continue;
                 }
                 let p = Point::new(ring.centre.x + r * a.cos(), ring.centre.y + r * a.sin());
-                prop_assert_eq!(ring.at(p), Some(s.piece.clone()));
+                prop_assert_eq!(d.scene.hit(p).and_then(|k| d.picture.target(k)), Some(Target::Body(s.piece.clone())));
             }
         }
     }
@@ -940,8 +940,16 @@ fn a_press_on_one_slice_released_on_another_does_not_act() {
     let cx = kit.cx();
     let m = spent(Form::Ring);
     let narrow = Rect::new(0.0, 0.0, 320.0, 260.0);
-    let l = Breakdown::layout(&m, None, &BreakdownState::default(), narrow, &cx);
+    let d = draw(&kit, &m, None, &BreakdownState::default(), narrow);
+    let l = d.layout.clone();
     let ring = l.ring.clone().unwrap();
+    let over = |at: Point| {
+        let h = d.scene.pick(at)?;
+        match d.picture.target(h.key)? {
+            Target::Body(target) => Some(widget_core::Hit { target, rect: h.rect, local: h.local }),
+            _ => None,
+        }
+    };
     let mid = |p: &Piece| {
         let s = ring.slices.iter().find(|s| &s.piece == p && !s.outer).unwrap();
         let a = f32::midpoint(s.a0, s.a1);
@@ -949,15 +957,15 @@ fn a_press_on_one_slice_released_on_another_does_not_act() {
         Point::new(ring.centre.x + r * a.cos(), ring.centre.y + r * a.sin())
     };
     let (a, b) = (Piece::Row(RowKey::from("Decisions")), Piece::Row(RowKey::from("Daily costs")));
-    let press = widget_core::Input::Press { at: mid(&a), over: Some(Piece::Ring), button: widget_core::Button::Primary };
+    let press = widget_core::Input::Press { at: mid(&a), over: over(mid(&a)), button: widget_core::Button::Primary };
     let (s, _) = Breakdown::reduce(&m, &l, &BreakdownState::default(), &press, &cx);
-    let release = widget_core::Input::Release { at: mid(&b), over: Some(Piece::Ring), button: widget_core::Button::Primary };
+    let release = widget_core::Input::Release { at: mid(&b), over: over(mid(&b)), button: widget_core::Button::Primary };
     let (s, _) = Breakdown::reduce(&m, &l, &s, &release, &cx);
     assert!(s.toggled.is_empty() && s.list.focus.is_none(), "{s:?}");
-    let hover = widget_core::Input::Move { at: mid(&a), over: Some(Piece::Ring) };
+    let hover = widget_core::Input::Move { at: mid(&a), over: over(mid(&a)) };
     let (s, _) = Breakdown::reduce(&m, &l, &BreakdownState::default(), &hover, &cx);
-    assert_eq!(s.list.hover, Some(a.clone()), "the ring's one hit target resolves to the slice under the point");
-    let tip = Breakdown::tooltip(&m, &l, &a).unwrap();
+    assert_eq!(s.list.hover, Some(a.clone()), "the slice under the point is the slice hit");
+    let tip = Breakdown::tooltip(&m, &l, &a, None).unwrap();
     assert_eq!(tip.title, "Decisions");
     assert!(tip.rows.iter().filter(|r| r.indent).count() == 1 + 1, "the tooltip lists the sub-parts itself");
 }
@@ -967,13 +975,13 @@ fn the_whole_and_the_unaccounted_share_have_their_own_tooltips() {
     let kit = Kit::new();
     let m = unaccounted(Form::Ring);
     let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
-    let whole = Breakdown::tooltip(&m, &d.layout, &Piece::Whole).unwrap();
+    let whole = Breakdown::tooltip(&m, &d.layout, &Piece::Whole, None).unwrap();
     assert_eq!(whole.rows[0].value, TipValue::Exact("12".into()));
-    let rest = Breakdown::tooltip(&m, &d.layout, &Piece::Rest).unwrap();
+    let rest = Breakdown::tooltip(&m, &d.layout, &Piece::Rest, None).unwrap();
     assert!(matches!(&rest.rows[0].value, TipValue::Partial { exact, .. } if exact == "7"), "{:?}", rest.rows);
     let p = spent(Form::Ring);
     let d = draw(&kit, &p, None, &BreakdownState::default(), WIDE);
-    let whole = Breakdown::tooltip(&p, &d.layout, &Piece::Whole).unwrap();
+    let whole = Breakdown::tooltip(&p, &d.layout, &Piece::Whole, None).unwrap();
     assert!(whole.rows.iter().any(|r| r.label == "Spent" && matches!(&r.value, TipValue::Partial { reason, .. } if reason.contains("2 hours"))), "{:?}", whole.rows);
 }
 
@@ -990,7 +998,7 @@ fn a_note_the_hole_cannot_hold_is_not_drawn_cut_and_the_reading_still_carries_th
         assert!(cut.is_empty(), "at {body:?} the picture draws cut text {cut:?}");
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld));
         assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::AtLeast));
-        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Whole).unwrap();
+        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Whole, None).unwrap();
         assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(w) if w == crate::AT_LEAST)));
         let whole = d.layout.entries.iter().find(|e| e.piece == Piece::Whole).and_then(|e| e.node.as_ref()).unwrap();
         assert!(whole.1.spoken.contains(crate::AT_LEAST), "{}", whole.1.spoken);
@@ -1114,4 +1122,29 @@ fn reset_validates_following_edits() {
         other => panic!("a delta whose result breaks check is admitted: {other:?}"),
     }
     assert_eq!(*held, *start, "a refused delta changes nothing");
+}
+
+#[test]
+fn ring_hover_follows_visible_slice() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+        m.whole(known(100)).names_in_ring(false);
+        m.part("A", who("Arvenia", 0), known(a));
+        m.part("B", who("Belmar", 1), known(b));
+        m.build().unwrap()
+    };
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(with(25, 75), Some(with(75, 25)));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.5));
+    let ring = p.layout().unwrap().ring.clone().expect("a ring");
+    let r = f32::midpoint(ring.inner.0, ring.inner.1);
+    let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * 3.0 / 8.0;
+    let at = Point::new(ring.centre.x + r * angle.cos(), ring.centre.y + r * angle.sin());
+    let _ = p.pointer_move(&cx, at);
+    let tip = p.tooltip().map(|t| t.title);
+    assert_eq!(tip.as_deref(), Some("Arvenia"), "halfway from 25/75 to 75/25, three-eighths of a turn lies in A's visible slice");
 }

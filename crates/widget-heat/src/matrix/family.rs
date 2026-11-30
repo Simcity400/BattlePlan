@@ -125,7 +125,7 @@ impl Family for HeatMatrix {
         out
     }
 
-    fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget) -> Option<Tooltip> {
+    fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget, _: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target)
     }
 }
