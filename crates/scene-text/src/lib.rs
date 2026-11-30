@@ -4,9 +4,10 @@ mod fonts;
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
 
 use fonts::Fonts;
-use harfrust::{BufferFlags, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
+use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
 use icu_normalizer::ComposingNormalizerBorrowed;
-use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
+use unicode_bidi::BidiInfo;
+use unicode_segmentation::UnicodeSegmentation;
 use scene_marks::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
 use skrifa::instance::Size;
@@ -236,6 +237,7 @@ impl TextSystem {
     }
 
     fn shape_style(&self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
+        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let mut inner = self.lock();
         inner.stats.calls += 1;
         if let Some(composed) = inner.compose(text, style, max_width) {
@@ -246,6 +248,7 @@ impl TextSystem {
     }
 
     fn width_style(&self, text: &str, style: &Style) -> f32 {
+        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let mut inner = self.lock();
         inner.stats.calls += 1;
         if let Some(w) = inner.numeral_width(text, style) {
@@ -262,8 +265,8 @@ impl Default for TextSystem {
     }
 }
 
-fn extend_run(runs: &mut Vec<(u16, usize, usize)>, face: u16, at: usize, end: usize) {
-    match runs.last_mut() {
+fn extend_run(runs: &mut Vec<(u16, usize, usize)>, first: usize, face: u16, at: usize, end: usize) {
+    match runs[first..].last_mut() {
         Some(r) if r.0 == face => r.2 = end,
         _ => runs.push((face, at, end)),
     }
@@ -404,11 +407,13 @@ impl Inner {
         Some(key)
     }
 
-    fn shape_run(&mut self, face: u16, text: &str, flags: BufferFlags, style: &Style, size_dev: f32, laid: &mut Laid) {
+    fn shape_run(&mut self, face: u16, text: &str, flags: BufferFlags, rtl: bool, style: &Style, laid: &mut Laid) {
+        let size_dev = style.size;
         let mut buffer = self.buffer.take().unwrap_or_default();
         buffer.set_flags(flags);
         buffer.push_str(text);
         buffer.guess_segment_properties();
+        buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
         let features = if style.tabular { vec![Feature::new(Tag::new(b"tnum"), 1, ..)] } else { Vec::new() };
         let instance_key = self.ensure_instance(face, style.weight);
         let out = {
@@ -454,7 +459,7 @@ impl Inner {
         let mut s = [0u8; 4];
         let upem = self.fonts.primary().upem;
         let found = if self.fonts.faces[0].covers(c) {
-            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), &Style { size: upem, weight, tabular: true, tracking: 0.0 }, upem, &mut probe);
+            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), false, &Style { size: upem, weight, tabular: true, tracking: 0.0 }, &mut probe);
             (probe.glyphs.len() == 1).then(|| (self.keys[&probe.glyphs[0].id.0].glyph, probe.pen / upem))
         } else {
             None
@@ -464,7 +469,6 @@ impl Inner {
     }
 
     fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
-        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let mut laid = self.lay(text, style);
         let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
         if let Some(max) = max_width.filter(|_| truncated) {
@@ -477,69 +481,68 @@ impl Inner {
     }
 
     fn truncate(&mut self, text: &str, style: &Style, max: f32) -> Laid {
-        let ccc = CanonicalCombiningClassMapBorrowed::new();
-        let ends: Vec<usize> = text.char_indices().skip(1).filter(|&(_, c)| ccc.get_u8(c) == 0).map(|(i, _)| i).collect();
-        let mut best = self.lay("\u{2026}", style);
-        if best.pen > max {
-            return Laid { glyphs: Vec::new(), pen: 0.0 };
-        }
-        let (mut lo, mut hi) = (0, ends.len());
         let mut kept = String::with_capacity(text.len() + 3);
-        while lo < hi {
-            let mid = (lo + hi) / 2;
+        let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+        for &end in ends.iter().rev() {
             kept.clear();
-            kept.push_str(&text[..ends[mid]]);
+            kept.push_str(&text[..end]);
             kept.push('\u{2026}');
             let l = self.lay(&kept, style);
             if l.pen <= max {
-                best = l;
-                lo = mid + 1;
-            } else {
-                hi = mid;
+                return l;
             }
         }
-        best
+        Laid { glyphs: Vec::new(), pen: 0.0 }
     }
 
-    fn lay(&mut self, text: &str, style: &Style) -> Laid {
-        let size_dev = style.size;
-        let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
-        let mut runs: Vec<(u16, usize, usize)> = Vec::new();
-        let ccc = CanonicalCombiningClassMapBorrowed::new();
+    fn face_runs(&mut self, text: &str, offset: usize, runs: &mut Vec<(u16, usize, usize)>) {
+        let first = runs.len();
         let mut cluster: Vec<char> = Vec::new();
-        let mut chars = text.char_indices().peekable();
-        while let Some((a, c)) = chars.next() {
+        for (a, g) in text.grapheme_indices(true) {
+            let (a, b) = (offset + a, offset + a + g.len());
             cluster.clear();
-            cluster.push(c);
-            let mut b = a + c.len_utf8();
-            while let Some(&(j, m)) = chars.peek().filter(|&&(_, m)| ccc.get_u8(m) != 0) {
-                cluster.push(m);
-                b = j + m.len_utf8();
-                chars.next();
-            }
-            let current = runs.last().map(|r| r.0);
+            cluster.extend(g.chars());
+            let current = runs[first..].last().map(|r| r.0);
             match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
-                Some(face) => extend_run(&mut runs, face, a, b),
+                Some(face) => extend_run(runs, first, face, a, b),
                 None => {
                     let mut at = a;
                     for &ch in &cluster {
-                        let face = self.fonts.face_for(ch, runs.last().map(|r| r.0)).unwrap_or(0);
-                        extend_run(&mut runs, face, at, at + ch.len_utf8());
+                        let face = self.fonts.face_for(ch, runs[first..].last().map(|r| r.0)).unwrap_or(0);
+                        extend_run(runs, first, face, at, at + ch.len_utf8());
                         at += ch.len_utf8();
                     }
                 }
             }
         }
-        let n = runs.len();
-        for (k, (face, a, b)) in runs.into_iter().enumerate() {
+    }
+
+    fn lay(&mut self, text: &str, style: &Style) -> Laid {
+        let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
+        let bidi = BidiInfo::new(text, None);
+        let mut runs: Vec<(u16, usize, usize, bool)> = Vec::new();
+        let mut faces: Vec<(u16, usize, usize)> = Vec::new();
+        for para in &bidi.paragraphs {
+            let (levels, visual) = bidi.visual_runs(para, para.range.clone());
+            for r in visual {
+                let rtl = levels[r.start].is_rtl();
+                faces.clear();
+                self.face_runs(&text[r.clone()], r.start, &mut faces);
+                if rtl {
+                    faces.reverse();
+                }
+                runs.extend(faces.iter().map(|&(f, a, b)| (f, a, b, rtl)));
+            }
+        }
+        for (face, a, b, rtl) in runs {
             let mut flags = BufferFlags::empty();
-            if k == 0 {
+            if a == 0 {
                 flags |= BufferFlags::BEGINNING_OF_TEXT;
             }
-            if k + 1 == n {
+            if b == text.len() {
                 flags |= BufferFlags::END_OF_TEXT;
             }
-            self.shape_run(face, &text[a..b], flags, style, size_dev, &mut laid);
+            self.shape_run(face, &text[a..b], flags, rtl, style, &mut laid);
         }
         laid
     }
