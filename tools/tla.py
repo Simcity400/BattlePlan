@@ -1,7 +1,8 @@
 """Model-check the TLA+ specifications under formal/tla with a pinned TLC (Python 3.11+, Java 11+).
 
-Every `<Spec>*.cfg` beside `<Spec>.tla` runs. A configuration whose name contains `_Buggy` must
-fail, and with the invariant its `\\* Expect: <Invariant>` line names; every other one must pass.
+Every `<Spec>*.cfg` beside `<Spec>.tla` runs. A configuration whose name contains `_Buggy` (a mistake
+the model must catch) or `_Reach` (a witness that a behaviour is reachable) must fail, and with the
+invariant its `\\* Expect: <Invariant>` line names; every other one must pass.
 The jar is downloaded once into the cache folder and checked against its SHA-256.
 """
 
@@ -77,9 +78,9 @@ def check(jar, cache, config):
     states = STATES.findall(output)
     counted = f"{states[-1][0]} states, {states[-1][1]} distinct" if states else "no state count"
     expected = EXPECT.findall(config.read_text(encoding="utf-8"))
-    if "_Buggy" in config.name:
+    if "_Buggy" in config.name or "_Reach" in config.name:
         if not expected:
-            return False, f"{config.name}: a buggy configuration needs an Expect line"
+            return False, f"{config.name}: a failing configuration needs an Expect line"
         if violated == expected[:1]:
             return True, f"{config.name}: fails as intended, {violated[0]} violated ({counted})"
         return False, f"{config.name}: expected {expected[0]} to be violated, got {violated or 'no violation'}\n{output}"

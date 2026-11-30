@@ -175,7 +175,7 @@ impl Header {
         out
     }
 
-    pub(crate) fn decode(fixed: &[u8], key: impl FnOnce(u64, usize) -> Option<Vec<u8>>) -> Result<Self, Error> {
+    pub(crate) fn decode(fixed: &[u8], key: impl FnOnce(u64, usize) -> Result<Option<Vec<u8>>, Error>) -> Result<Self, Error> {
         if fixed.len() < FIXED_HEADER || fixed[..8] != MAGIC {
             return Err(Error::Mismatch("not a timeline file"));
         }
@@ -186,7 +186,7 @@ impl Header {
         if key_len > MAX_KEY_BYTES {
             return Err(Error::Corrupt("header key length"));
         }
-        let key = key(FIXED_HEADER as u64, key_len).ok_or(Error::Corrupt("header is truncated"))?;
+        let key = key(FIXED_HEADER as u64, key_len)?.ok_or(Error::Corrupt("header is truncated"))?;
         if crc(&[&fixed[..64], &fixed[192..252], &key]) != u32_at(fixed, 252) {
             return Err(Error::Corrupt("header checksum"));
         }

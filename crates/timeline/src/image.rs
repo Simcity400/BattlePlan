@@ -10,11 +10,12 @@ impl Image {
         if file.metadata()?.len() == 0 {
             return Ok(Self { map: None });
         }
-        // SAFETY: the map is read-only. While it lives, writers change only the two commit slots,
-        // which readers take with positional file reads rather than through this map, and bytes past
-        // the committed data end and directory slots past the committed frontier, which no reader
-        // dereferences; every other byte is immutable once committed, and truncation only ever
-        // removes uncommitted tail bytes.
+        // SAFETY: the map is read-only. Another process may write the file while it is mapped, but a
+        // reader trusts mapped bytes only where they were final before this map was made: a settled
+        // reader maps after reading a commit that completes the timeline, which nothing appends to
+        // and nothing rolls back while the reader holds presence; a following reader takes all
+        // metadata with positional reads and checks every mapped payload against the checksum that
+        // metadata names. No reference to mapped bytes outlives a read.
         let map = unsafe { Mmap::map(file)? };
         Ok(Self { map: Some(map) })
     }
