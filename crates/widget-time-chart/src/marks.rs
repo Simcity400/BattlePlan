@@ -689,6 +689,12 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
     for d in l.hover.iter().flat_map(|h| &h.dots) {
         add(d.key.as_str(), "point", d.shown);
     }
+    for e in l.labels.iter().filter(|e| e.unshown.is_some()) {
+        add(e.key.as_str(), "flag", Shown::Missing);
+    }
+    for m in l.markers.iter().filter(|m| m.unshown.is_some()) {
+        add(m.key.as_str(), "icon", Shown::Missing);
+    }
     out
 }
 
@@ -699,7 +705,11 @@ fn semantics(model: &TimeChartModel, l: &ChartLayout, out: &mut Out<ChartTarget>
     let name = format!("{}: {n} series, {range}", spec.measure);
     let chart = out.node(Node::new(Key::of(("tc", "chart")), Role::Chart, l.plot).name(name).hour(l.hour));
     for line in &l.lines {
-        let mut node = Node::new(Key::of(("tc", "series-node", line.key.as_str())), Role::Series, l.plot).parent(chart).name(line.spoken.name.clone()).value(line.spoken.printed.clone(), line.spoken.spoken.clone());
+        let spoken = match l.labels.iter().find(|e| e.key == line.key).and_then(|e| e.unshown.as_deref()) {
+            Some(short) => format!("{}, {}", line.spoken.spoken, crate::facts::unshown_said(short)),
+            None => line.spoken.spoken.clone(),
+        };
+        let mut node = Node::new(Key::of(("tc", "series-node", line.key.as_str())), Role::Series, l.plot).parent(chart).name(line.spoken.name.clone()).value(line.spoken.printed.clone(), spoken);
         if let Some(h) = line.spoken.hour {
             node = node.hour(h);
         }
