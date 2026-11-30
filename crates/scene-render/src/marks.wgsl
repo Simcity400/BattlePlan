@@ -443,7 +443,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
             if ((flags & 16u) != 0u) {
                 cx = select(0.0, 1.0, i.pos.x >= min(x0, x1) && i.pos.x < max(x0, x1));
             }
-            let cov = clamp(0.5 - max(d_top, d_bot), 0.0, 1.0) * cx;
+            let cov = clamp(clamp(0.5 - d_top, 0.0, 1.0) + clamp(0.5 - d_bot, 0.0, 1.0) - 1.0, 0.0, 1.0) * cx;
             if ((flags & 2u) != 0u) {
                 let pitch = max(i.g2.x, 1.0);
                 let local = i.px - i.g2.zw;
