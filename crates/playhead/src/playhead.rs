@@ -3983,7 +3983,7 @@ impl Stepper {
         held.hours = hours.into_iter().flatten().flatten().collect();
         (held.first, held.last, held.piece, held.reset) = (start, end, Some(piece), false);
         built.ns = started.elapsed().as_nanos() as u64;
-        built.cycles = replay_frame::cpu::thread_cycles().saturating_sub(cycles);
+        built.cycles = replay_frame::cpu::cycles_since(cycles);
         held.built = built;
         self.publish(step)?;
         Ok(())

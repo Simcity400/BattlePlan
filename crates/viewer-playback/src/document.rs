@@ -3440,7 +3440,7 @@ impl OverlayRows {
         let (started, cycles) = (std::time::Instant::now(), replay_frame::cpu::thread_cycles());
         let (value, missed) = replay_frame::frame::discovering(|| read(rows));
         if missed.is_empty() {
-            let spent = (started.elapsed().as_nanos() as u64, replay_frame::cpu::thread_cycles().saturating_sub(cycles));
+            let spent = (started.elapsed().as_nanos() as u64, replay_frame::cpu::cycles_since(cycles));
             self.spent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((name, spent.0, spent.1));
             return value;
         }
