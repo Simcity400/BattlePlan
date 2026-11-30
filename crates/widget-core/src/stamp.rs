@@ -1,8 +1,10 @@
 use scene_marks::Stamp;
 
-use crate::model::Table;
+use crate::model::{Log, Table};
 
 pub type At<'a, C> = (&'a Table<C>, usize);
+
+pub type InLog<'a, C> = (&'a Log<C>, usize);
 
 pub fn unchanged<C: PartialEq>(now: Option<At<'_, C>>, before: Option<At<'_, C>>, columns: Option<&[usize]>) -> bool {
     match (now, before) {
@@ -17,6 +19,13 @@ pub fn unchanged<C: PartialEq>(now: Option<At<'_, C>>, before: Option<At<'_, C>>
             }
             _ => false,
         },
+        _ => false,
+    }
+}
+
+pub fn logged_unchanged<C: PartialEq>(now: InLog<'_, C>, before: InLog<'_, C>) -> bool {
+    match (now.0.row_at(now.1), before.0.row_at(before.1)) {
+        (Some(x), Some(y)) => x.key == y.key && x.cells == y.cells,
         _ => false,
     }
 }
