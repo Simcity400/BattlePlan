@@ -1,15 +1,17 @@
+use serde::{Deserialize, Serialize};
+
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
 
 pub const FIRST_CHECK_SECONDS: f64 = 15.0;
 pub const CHECK_EVERY_SECONDS: f64 = 240.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Offer {
     Update,
     Downgrade,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Found {
     UpToDate { version: String },
     Available { version: String, offer: Offer },
@@ -38,11 +40,13 @@ pub struct Update {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UpdateEvent {
     Check,
     Download,
+    #[serde(skip)]
     Install,
+    #[serde(skip)]
     ChannelChanged,
     Tick(f64),
     Checked { token: Token, found: Found },

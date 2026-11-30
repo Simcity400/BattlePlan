@@ -344,7 +344,7 @@ pub enum ThemeEditor {
     Editing { base: Option<Theme>, draft: Theme },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeEvent {
     Begin { base: Option<Theme>, draft: Theme },
     Edit(Theme),

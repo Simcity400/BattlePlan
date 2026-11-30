@@ -486,7 +486,7 @@ fn the_app_keeps_playback_on_the_shown_branch_and_its_machines_apart_over_any_se
 
 const FOLDERS: [&str; 10] = [r"C:\Games\Hearts", "C:/Games", r"\\server\share\games", "/home/player/games", "games", r"C:games", r"\Games", r"\\server", "", "//server/share"];
 
-fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
+pub fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
     let mut settings = Settings::default();
     settings.folders = folders;
     App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths, grid: GRID })

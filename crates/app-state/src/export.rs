@@ -2,40 +2,42 @@ use std::path::PathBuf;
 
 use playback_clock::Extent;
 
+use serde::{Deserialize, Serialize};
+
 use crate::layout::{PageId, PlacementId};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
 use crate::session::RecordingId;
 
 pub const BUSY: &str = "Another video export is already running. Wait for it to finish or cancel it first.";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
     Map,
     Widget(PlacementId),
     Page(PageId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fps {
     Thirty,
     Sixty,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quality {
     Standard,
     High,
     Max,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Framing {
     FullPage,
     Viewport,
     Portrait,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExportConfig {
     pub from: i32,
     pub to: i32,
@@ -102,7 +104,7 @@ pub enum Preview {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     pub frame: u32,
     pub frames: u32,
@@ -125,8 +127,9 @@ pub struct Export {
     mint: Mint,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ExportEvent {
+    #[serde(skip)]
     Configure { recording: RecordingId, extent: Extent, target: Target },
     Edit(ExportConfig),
     Preview,
@@ -139,6 +142,7 @@ pub enum ExportEvent {
     Cancel,
     Retry,
     Dismiss,
+    #[serde(skip)]
     Closed(RecordingId),
 }
 
