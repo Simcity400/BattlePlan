@@ -5,6 +5,8 @@ use views::{Family, Program, View};
 
 use crate::{BATCHES, dataset, datasets, view, views};
 
+const AWAITING_PART_A: &[&str] = &["world.score", "diplomacy.subjects"];
+
 #[test]
 fn every_dataset_and_view_is_registered_once_and_every_view_reads_the_registered_descriptor() {
     let names: Vec<&str> = datasets().map(|d| d.descriptor().name).collect();
@@ -16,6 +18,10 @@ fn every_dataset_and_view_is_registered_once_and_every_view_reads_the_registered
     for v in views() {
         assert!(std::ptr::eq(view(v.kind, v.view).expect("a listed view is found by name"), v), "{}", v.id());
         for read in v.reads {
+            if AWAITING_PART_A.contains(&read.dataset.name) {
+                assert!(dataset(read.dataset.name).is_none(), "{} is registered now: delete it from AWAITING_PART_A and point {} at the registered descriptor", read.dataset.name, v.id());
+                continue;
+            }
             let registered = dataset(read.dataset.name).unwrap_or_else(|| panic!("{} reads {}, which no batch registers", v.id(), read.dataset.name));
             assert!(std::ptr::eq(registered.descriptor(), read.dataset), "{} reads a descriptor named {} that is not the registered one", v.id(), read.dataset.name);
         }

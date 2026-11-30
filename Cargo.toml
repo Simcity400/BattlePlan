@@ -94,6 +94,8 @@ timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
+native-world = { path = "crates/native-world" }
+native-diplomacy = { path = "crates/native-diplomacy" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 bake = { path = "crates/bake" }
 app-harness = { path = "crates/app-harness" }

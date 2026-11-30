@@ -11,6 +11,8 @@ doctest = false
 
 [dependencies]
 dataset.workspace = true
+native-diplomacy.workspace = true
+native-world.workspace = true
 views.workspace = true
 
 [lints]

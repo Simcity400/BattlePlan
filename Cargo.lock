@@ -996,6 +996,8 @@ name = "catalogue"
 version = "0.1.0"
 dependencies = [
  "dataset",
+ "native-diplomacy",
+ "native-world",
  "views",
 ]
 
@@ -5483,6 +5485,8 @@ version = "0.1.0"
 dependencies = [
  "catalogue",
  "dataset",
+ "native-diplomacy",
+ "native-world",
  "platform",
  "proptest",
  "recorder-derive-framework",
@@ -9407,6 +9411,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-diplomacy"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "views",
+ "widget-core",
+ "widget-timeline",
+]
+
+[[package]]
 name = "native-tls"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9421,6 +9435,16 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "tempfile",
+]
+
+[[package]]
+name = "native-world"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "views",
+ "widget-core",
+ "widget-time-chart",
 ]
 
 [[package]]
