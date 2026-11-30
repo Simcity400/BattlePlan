@@ -241,10 +241,23 @@ fn a_population_level_refusal_withholds_the_ranking_by_its_own_reason() {
     let mut known_all = contenders();
     known_all.set(1, 3, known(4));
     let bind = Bind { ranks: true, top: Some(1), ..Bind::race("battalions") };
-    let refused = Population { refused: Some(Reason::new("The population of armies was not read at this hour.").unwrap()), unplaced: 0 };
+    let refused = Population { refused: Some(Reason::new("The population of armies was not read at this hour.").unwrap()), ..Population::default() };
     let model = project_population(&bind, &known_all, &refused, 0).unwrap();
     assert_eq!(model.spec.0.unranked.as_deref(), Some("The population of armies was not read at this hour."));
-    let unplaced = Population { refused: None, unplaced: 3 };
+    let unplaced = Population { unplaced: 3, ..Population::default() };
     let model = project_population(&bind, &known_all, &unplaced, 0).unwrap();
     assert!(model.spec.0.unranked.as_deref().is_some_and(|w| w.contains('3')), "{:?}", model.spec.0.unranked);
+}
+
+#[test]
+fn a_declared_breakdown_with_no_part_columns_is_a_missing_breakdown() {
+    use crate::bind::{Population, project_population};
+    let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    t.push(RowKey::from("GER"), vec![name("German Reich"), Cell::Paint(Paint::Series(1)), Cell::Empty, known(12)]).unwrap();
+    let model = project(&Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), &t, 0).unwrap();
+    assert!(model.spec.0.unsplit.is_some(), "no part columns: the breakdown is missing, by name");
+    assert_eq!(value_at(&model, "GER", col::WHOLE).measured(), Some(Fixed::integer(12)), "the whole stays");
+    let refused = Population { breakdown: Some(Reason::new("The composition table is unavailable at this hour.").unwrap()), ..Population::default() };
+    let model = project_population(&Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), &army(), &refused, 0).unwrap();
+    assert_eq!(model.spec.0.unsplit.as_deref(), Some("The composition table is unavailable at this hour."), "a breakdown-level refusal arrives as data");
 }

@@ -83,6 +83,7 @@ pub enum Rank {
 }
 
 pub struct Facts<'a> {
+    pub unsplit: Option<Reason>,
     pub name: Option<&'a TextValue>,
     pub rank: Option<Rank>,
     pub art: Option<Arc<str>>,
@@ -135,13 +136,15 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
         Form::Shares | Form::Stacked => {
             let whole = required(cols.whole, &INTEGER);
             let mut parts = parts_of(t, cols, i);
-            if whole.value.measured().is_some_and(Fixed::is_negative) {
-                withheld = Some(fixed(NEGATIVE_WHOLE));
-            } else if exceeds(&parts, &whole.value) {
-                withheld = Some(fixed(PARTS_EXCEED));
-            } else {
-                for p in &mut parts {
-                    p.share = Some(Share::of(&p.count.value, &whole.value));
+            let negative = whole.value.measured().is_some_and(Fixed::is_negative);
+            match (spec.unsplit.is_some(), negative, exceeds(&parts, &whole.value)) {
+                (true, ..) => {}
+                (false, true, _) => withheld = Some(fixed(NEGATIVE_WHOLE)),
+                (false, false, true) => withheld = Some(fixed(PARTS_EXCEED)),
+                (false, false, false) => {
+                    for p in &mut parts {
+                        p.share = Some(Share::of(&p.count.value, &whole.value));
+                    }
                 }
             }
             Shape::Shares { whole, parts }
@@ -160,7 +163,8 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
         (None, Some(why)) if spec.ranks => Some(Rank::Withheld(why.clone())),
         _ => None,
     };
-    Facts { name: cell(t, i, cols.name).text(), rank, art: None, shape, withheld, readout }
+    let unsplit = spec.unsplit.as_ref().filter(|_| matches!(form, Form::Shares | Form::Stacked)).and_then(|w| Reason::new(w.clone()).ok());
+    Facts { unsplit, name: cell(t, i, cols.name).text(), rank, art: None, shape, withheld, readout }
 }
 
 fn part_said(p: &Part<'_>) -> String {
@@ -223,7 +227,7 @@ impl Facts<'_> {
                 said.extend(inflow.iter().chain(outflow).map(spoken_as));
             }
         }
-        if let Some(r) = &self.withheld {
+        if let Some(r) = self.withheld.as_ref().or(self.unsplit.as_ref()) {
             said.push(r.as_str().to_owned());
         }
         said.extend(self.readout.joined());
@@ -268,6 +272,9 @@ impl Facts<'_> {
         }
         if let Some(r) = &self.withheld {
             rows.push((About::Row, TipRow::new(SHARES, TipValue::NotApplicable(r.as_str().to_owned()))));
+        }
+        if let Some(r) = &self.unsplit {
+            rows.push((About::Row, TipRow::new(SHARES, TipValue::NotRecorded(r.as_str().to_owned()))));
         }
         if let Some(r) = self.readout.joined() {
             rows.push((About::Row, TipRow::new(readout_label, TipValue::Text(r))));
