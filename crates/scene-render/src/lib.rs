@@ -3,7 +3,7 @@ mod backdrop;
 mod gpu;
 
 pub use apply::{Buffer, PatchError};
-pub use backdrop::{BackdropSpec, Light};
+pub use backdrop::{BackdropSpec, Light, PassStats};
 pub use scene_style::GlassTier;
 
 use apply::{BLANK, Known, grown};
@@ -93,38 +93,86 @@ pub struct Target<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct UploadStats {
-    pub writes: u64,
+pub struct QueueWrites {
+    pub calls: u64,
     pub bytes: u64,
 }
 
+impl QueueWrites {
+    pub(crate) fn count(&mut self, bytes: u64) {
+        self.calls += 1;
+        self.bytes += bytes;
+    }
+
+    fn take(&mut self) -> QueueWrites {
+        std::mem::take(self)
+    }
+}
+
+impl std::ops::Add for QueueWrites {
+    type Output = QueueWrites;
+    fn add(self, o: QueueWrites) -> QueueWrites {
+        QueueWrites { calls: self.calls + o.calls, bytes: self.bytes + o.bytes }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct MemoryStats {
-    pub record_buffer: u64,
-    pub order_buffer: u64,
-    pub slot_buffer: u64,
-    pub clip_buffer: u64,
+pub struct BlurStats {
+    pub backdrop: PassStats,
+    pub live: PassStats,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct GpuMemory {
+    pub records: u64,
+    pub order: u64,
+    pub slots: u64,
+    pub clips: u64,
+    pub widget_table: u64,
     pub glyph_table: u64,
+    pub art_table: u64,
+    pub ramps: u64,
+    pub uniforms: u64,
     pub glyph_atlas: u64,
     pub art_atlas: u64,
     pub backdrop: u64,
     pub live_blur: u64,
-    pub mirrors: u64,
 }
 
-impl MemoryStats {
-    pub fn total(&self) -> u64 {
-        self.record_buffer
-            + self.order_buffer
-            + self.slot_buffer
-            + self.clip_buffer
+impl GpuMemory {
+    pub fn tracked_total(&self) -> u64 {
+        self.records
+            + self.order
+            + self.slots
+            + self.clips
+            + self.widget_table
             + self.glyph_table
+            + self.art_table
+            + self.ramps
+            + self.uniforms
             + self.glyph_atlas
             + self.art_atlas
             + self.backdrop
             + self.live_blur
-            + self.mirrors
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CpuMemory {
+    pub mirrors: u64,
+    pub shadows: u64,
+}
+
+impl CpuMemory {
+    pub fn total(&self) -> u64 {
+        self.mirrors + self.shadows
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MemoryStats {
+    pub gpu: GpuMemory,
+    pub cpu: CpuMemory,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -215,8 +263,9 @@ pub struct Renderer {
     live: LiveBlur,
     tier: GlassTier,
     text_gamma: [f32; 2],
-    upload: UploadStats,
+    writes: QueueWrites,
     shadow: Shadow,
+    sent_uniforms: Option<UniformGpu>,
 }
 
 #[derive(Default)]
@@ -229,7 +278,7 @@ struct Shadow {
 
 const MERGE_BYTES: usize = 4096;
 
-fn flush<T: bytemuck::Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, shadow: &[T], mut spans: Vec<(u32, u32)>, stats: &mut UploadStats) {
+fn flush<T: bytemuck::Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, shadow: &[T], mut spans: Vec<(u32, u32)>, stats: &mut QueueWrites) {
     if spans.is_empty() {
         return;
     }
@@ -239,8 +288,7 @@ fn flush<T: bytemuck::Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, shadow: &
     let mut emit = |a: u32, n: u32| {
         let data: &[T] = &shadow[a as usize..(a + n) as usize];
         queue.write_buffer(buffer, u64::from(a) * size_of::<T>() as u64, bytemuck::cast_slice(data));
-        stats.writes += 1;
-        stats.bytes += (n as usize * size_of::<T>()) as u64;
+        stats.count((n as usize * size_of::<T>()) as u64);
     };
     for &(a, n) in &spans[1..] {
         if a <= cur.0 + cur.1 + gap {
@@ -453,8 +501,9 @@ impl Renderer {
             bind: None,
             tier: GlassTier::Full,
             text_gamma: TEXT_GAMMA,
-            upload: UploadStats::default(),
+            writes: QueueWrites::default(),
             shadow: Shadow::default(),
+            sent_uniforms: None,
         }
     }
 
@@ -615,6 +664,7 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: None },
             wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
         );
+        self.writes.count(padded.len() as u64);
         if a.table.len() <= i {
             a.table.resize(i + 1, ArtGpu::default());
             a.places.resize(i + 1, None);
@@ -690,8 +740,12 @@ impl Renderer {
         self.atlas.stats()
     }
 
-    pub fn take_upload_stats(&mut self) -> UploadStats {
-        std::mem::take(&mut self.upload)
+    pub fn take_queue_writes(&mut self) -> QueueWrites {
+        self.writes.take() + self.backdrop.count.writes.take() + self.live.count.writes.take()
+    }
+
+    pub fn blur_stats(&self) -> BlurStats {
+        BlurStats { backdrop: self.backdrop.count.passes, live: self.live.count.passes }
     }
 
     pub fn instance_count(&self) -> usize {
@@ -700,26 +754,44 @@ impl Renderer {
 
     pub fn memory(&self) -> MemoryStats {
         let s = self.atlas.stats();
+        let bytes = |n: usize, size: usize| (n * size) as u64;
+        let sh = &self.shadow;
         MemoryStats {
-            record_buffer: self.records.capacity,
-            order_buffer: self.order.capacity,
-            slot_buffer: self.slots.capacity,
-            clip_buffer: self.clips.capacity,
-            glyph_table: self.glyph_table.capacity,
-            glyph_atlas: (s.max_pages.max(2) * s.page_bytes) as u64,
-            art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers.max(2)),
-            backdrop: self.backdrop.bytes(),
-            live_blur: self.live.bytes(),
-            mirrors: self
-                .live_widgets()
-                .map(|w| {
-                    (w.mirror.pool.capacity() * 64
-                        + w.mirror.order.capacity() * 4
-                        + w.mirror.slots.capacity() * 32
-                        + w.drawn.capacity() * 4
-                        + w.held.capacity() * size_of::<Option<InkedGlyph>>()) as u64
-                })
-                .sum(),
+            gpu: GpuMemory {
+                records: self.records.capacity,
+                order: self.order.capacity,
+                slots: self.slots.capacity,
+                clips: self.clips.capacity,
+                widget_table: self.widget_table.capacity,
+                glyph_table: self.glyph_table.capacity,
+                art_table: self.art_table.capacity,
+                ramps: self.ramps.size(),
+                uniforms: self.uniforms.size(),
+                glyph_atlas: (s.max_pages.max(2) * s.page_bytes) as u64,
+                art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers.max(2)),
+                backdrop: self.backdrop.bytes(),
+                live_blur: self.live.bytes(),
+            },
+            cpu: CpuMemory {
+                mirrors: self
+                    .live_widgets()
+                    .map(|w| {
+                        bytes(w.mirror.pool.capacity(), size_of::<Record>())
+                            + bytes(w.mirror.order.capacity(), 4)
+                            + bytes(w.mirror.slots.capacity(), size_of::<SlotRecord>())
+                            + bytes(w.mirror.clips.capacity(), size_of::<Rect>())
+                            + bytes(w.drawn.capacity(), 4)
+                            + bytes(w.held.capacity(), size_of::<Option<InkedGlyph>>())
+                    })
+                    .sum(),
+                shadows: bytes(sh.records.capacity(), size_of::<Record>())
+                    + bytes(sh.order.capacity(), 4)
+                    + bytes(sh.slots.capacity(), size_of::<SlotRecord>())
+                    + bytes(sh.clips.capacity(), 16)
+                    + bytes(self.glyph_cpu.capacity(), size_of::<GlyphGpu>())
+                    + bytes(self.art.table.capacity(), size_of::<ArtGpu>())
+                    + bytes(self.ramp_data.capacity(), 16),
+            },
         }
     }
 
@@ -728,8 +800,7 @@ impl Renderer {
             return;
         }
         queue.write_buffer(buffer, offset, data);
-        self.upload.writes += 1;
-        self.upload.bytes += data.len() as u64;
+        self.writes.count(data.len() as u64);
     }
 
     fn compact(&mut self, device: &wgpu::Device) {
@@ -818,13 +889,12 @@ impl Renderer {
             }
         }
         let [rs, os, ss, cs] = spans;
-        let mut stats = UploadStats::default();
+        let mut stats = QueueWrites::default();
         flush(queue, &self.records.buffer, &self.shadow.records, rs, &mut stats);
         flush(queue, &self.order.buffer, &self.shadow.order, os, &mut stats);
         flush(queue, &self.slots.buffer, &self.shadow.slots, ss, &mut stats);
         flush(queue, &self.clips.buffer, &self.shadow.clips, cs, &mut stats);
-        self.upload.writes += stats.writes;
-        self.upload.bytes += stats.bytes;
+        self.writes = self.writes + stats;
 
         if self.table_dirty {
             let table: Vec<WidgetGpu> = self
@@ -867,8 +937,7 @@ impl Renderer {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(up.w), rows_per_image: None },
                 wgpu::Extent3d { width: up.w, height: up.h, depth_or_array_layers: 1 },
             );
-            self.upload.writes += 1;
-            self.upload.bytes += up.data.len() as u64;
+            self.writes.count(up.data.len() as u64);
         }
         for (id, e) in self.atlas.take_table() {
             let i = id.index() as usize;
@@ -964,10 +1033,11 @@ impl Renderer {
         }
     }
 
-    fn overlay_region(&self, size: (u32, u32), margin: f32) -> Option<[u32; 4]> {
+    fn live_glass_region(&self, size: (u32, u32), margin: f32) -> Option<[u32; 4]> {
+        let live_glass = |r: &Record| r.kind == kind::GLASS && r.f[2] > 0.5;
         let mut r: Option<Rect> = None;
         for w in self.live_widgets() {
-            if w.placement.layer != Layer::Overlay || w.mirror.order.is_empty() {
+            if w.placement.layer != Layer::Overlay || !w.mirror.order.iter().any(|&o| o != BLANK && live_glass(&w.mirror.pool[o as usize])) {
                 continue;
             }
             let p = w.placement.rect;
@@ -988,11 +1058,11 @@ impl Renderer {
         if self.backdrop.bake(device, queue, encoder, target.size, self.tier == GlassTier::Full) {
             self.bind = None;
         }
-        let region = self.overlay_region(target.size, self.backdrop.live_margin());
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
-        let live = region.filter(|_| self.tier == GlassTier::Full && can_copy);
+        let live = if self.tier == GlassTier::Full && can_copy { self.live_glass_region(target.size, self.backdrop.live_margin()) } else { None };
         if let Some(r) = live {
-            if self.live.ensure(device, target.texture.map(wgpu::Texture::format).unwrap_or(self.format), r) {
+            let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
+            if self.live.ensure(device, queue, format, r, self.backdrop.saturation()) {
                 self.bind = None;
             }
         }
@@ -1007,7 +1077,10 @@ impl Renderer {
             pad: [0.0; 2],
             live_rect: live.map_or([0.0; 4], |r| r.map(|v| v as f32)),
         };
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        if self.sent_uniforms.is_none_or(|s| bytemuck::bytes_of(&s) != bytemuck::bytes_of(&uniforms)) {
+            self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
+            self.sent_uniforms = Some(uniforms);
+        }
         let bind = self.bind_group(device);
         {
             let mut pass = begin(encoder, target.view, if target.backdrop { None } else { Some(()) });
@@ -1022,7 +1095,7 @@ impl Renderer {
             }
         }
         if let (Some(_), Some(texture)) = (live, target.texture) {
-            self.live.capture(device, queue, encoder, texture, self.backdrop.saturation());
+            self.live.capture(queue, encoder, texture, self.backdrop.saturation());
             let mut pass = begin(encoder, target.view, Some(()));
             pass.set_pipeline(&self.marks);
             pass.set_bind_group(0, &bind, &[]);

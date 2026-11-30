@@ -3,6 +3,7 @@ pub mod family_charts;
 pub mod family_page;
 pub mod table_page;
 pub mod page;
+pub mod present;
 
 use scene_marks::{Build, Fades, Scene};
 use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, Target, WidgetId};

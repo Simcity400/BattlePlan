@@ -75,7 +75,7 @@ fn main() {
             let t = std::time::Instant::now();
             for _ in 0..60 {
                 let s = page.step(1.0 / 60.0, &text, &mut |_, _, _| {});
-                for (a, b) in phases.iter_mut().zip(s.seconds) {
+                for (a, b) in phases.iter_mut().zip(s.phases.unwrap_or_default()) {
                     *a += b;
                 }
             }
