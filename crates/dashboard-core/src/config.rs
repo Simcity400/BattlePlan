@@ -23,11 +23,19 @@ const MISSING_GAME: &str = if cfg!(windows) {
 
 impl Config {
     pub fn path() -> io::Result<PathBuf> {
-        Ok(platform::config_dir()?.join("content.json"))
+        Self::path_in(platform::process())
+    }
+
+    pub fn path_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+        Ok(folders.config()?.join("content.json"))
     }
 
     pub fn load() -> io::Result<Self> {
-        Self::load_from(&Self::path()?)
+        Self::load_in(platform::process())
+    }
+
+    pub fn load_in(folders: &platform::Folders) -> io::Result<Self> {
+        Self::load_from(&Self::path_in(folders)?)
     }
 
     fn load_from(path: &Path) -> io::Result<Self> {
@@ -54,6 +62,10 @@ impl Config {
     }
 
     pub fn resolve_options(&self) -> io::Result<ResolveOptions> {
+        self.resolve_options_in(platform::process())
+    }
+
+    pub fn resolve_options_in(&self, folders: &platform::Folders) -> io::Result<ResolveOptions> {
         if content_reader_layers::GameExecutable::find(&self.game_dir).is_none() {
             return Err(invalid(MISSING_GAME));
         }
@@ -63,12 +75,16 @@ impl Config {
         Ok(ResolveOptions {
             game_dir: self.game_dir.clone(),
             user_dir: self.user_dir.clone(),
-            cache_dir: Self::content_cache_dir()?,
+            cache_dir: Self::content_cache_dir_in(folders)?,
         })
     }
 
     pub fn content_cache_dir() -> io::Result<PathBuf> {
-        Ok(platform::cache_dir()?.join("viewer"))
+        Self::content_cache_dir_in(platform::process())
+    }
+
+    pub fn content_cache_dir_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+        Ok(folders.cache()?.join("viewer"))
     }
 
     pub fn recording_library() -> io::Result<PathBuf> {

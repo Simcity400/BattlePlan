@@ -22,7 +22,7 @@ fn derived_command_fails_on_wrong_current_witness_and_incomplete_comparison() {
                 "--nocapture",
             ])
             .env(CHILD, &sandbox.cache_dir)
-            .env("LOCALAPPDATA", &sandbox.cache_dir)
+            .envs(platform::redirect(&sandbox.cache_dir, &sandbox.cache_dir))
             .env("BATTLEPLAN_CACHE", sandbox.cache_dir.join("private"))
             .output()
             .unwrap();

@@ -207,17 +207,16 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     }
     fs::create_dir(&options.out)?;
     let out = fs::canonicalize(&options.out)?;
-    let config = dashboard_core::config::Config::load()?;
-    let mut resolve = config.resolve_options()?;
+    let user = platform::Folders::from_env();
+    let config = dashboard_core::config::Config::load_in(&user)?;
+    let mut resolve = config.resolve_options_in(&user)?;
     resolve.cache_dir = out.join("cache/content");
     fs::create_dir_all(&resolve.cache_dir)?;
     let (local, roaming) = (out.join("cache/local"), out.join("cache/roaming"));
     fs::create_dir_all(&local)?;
     fs::create_dir_all(&roaming)?;
-    unsafe {
-        std::env::set_var("LOCALAPPDATA", local);
-        std::env::set_var("APPDATA", roaming);
-    }
+    platform::enter(platform::Folders::under(&roaming, &local))?;
+    shader_pipeline::cache::persist_in(platform::process());
     replay_frame::cpu::enable();
     let hz = tsc_hz();
     let (units, branch) = units::at_path(&options.recording, None)?;
