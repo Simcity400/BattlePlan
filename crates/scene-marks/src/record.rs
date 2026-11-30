@@ -34,6 +34,7 @@ pub mod kind {
     pub const HATCH: u8 = 6;
     pub const SHADOW: u8 = 7;
     pub const GLASS: u8 = 8;
+    pub const BAND: u8 = 9;
 }
 
 pub mod flag {
@@ -46,6 +47,7 @@ pub mod flag {
     pub const SQUARE_BOTTOM_RIGHT: u8 = 64;
     pub const SQUARE_BOTTOM_LEFT: u8 = 128;
     pub const TILED: u8 = SQUARE_TOP_LEFT;
+    pub const HATCHED: u8 = GRADIENT;
 }
 
 #[repr(C)]

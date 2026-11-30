@@ -292,17 +292,19 @@ impl Dashboard {
         }
     }
 
-    pub fn progressed(&mut self, generation: u64, progress: Vec<(SourceId, Progress)>) {
+    pub fn progressed(&mut self, generation: u64, progress: Vec<(Instance, Progress)>) {
         let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return };
-        for (source, progress) in progress {
-            page.set_progress(source, progress);
+        let live: Vec<(SourceId, Instance)> = page.sources().map(|(source, instance)| (source, instance.clone())).collect();
+        for (instance, progress) in progress {
+            let Some((source, _)) = live.iter().find(|(_, held)| *held == instance) else { continue };
+            page.set_progress(*source, progress);
         }
     }
 
-    pub fn retry_source(&mut self, generation: u64, source: SourceId) -> usize {
-        let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return 0 };
-        let widgets: Vec<usize> = (0..page.len()).filter(|index| page.hosted(*index).source() == source).collect();
-        widgets.into_iter().map(|index| usize::from(page.retry(index))).sum()
+    pub fn repaired(&mut self, generation: u64, damage: &Damage) {
+        if let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) {
+            page.repaired(damage);
+        }
     }
 
     pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, renderer: &mut Renderer) -> Result<(), String> {

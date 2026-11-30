@@ -5,7 +5,7 @@ use widget_core::model::{Cell, Valid};
 use widget_core::{Direction, Reason, TextValue, Value};
 use widget_table::{TableBuilder, TableModel, Who};
 
-use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
+use crate::common::{COUNTRIES, FOLLOW, TOP, contenders, countries};
 use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, register};
 
 const COUNT_FOR: OptionSpec = OptionSpec {
@@ -47,12 +47,6 @@ register!(MIX);
 const NO_TOTALS: &str = "The dataset holds no battalion totals";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
-fn chosen(options: &Options, key: &str) -> bool {
-    let tag = key.split_once('#').map_or(key, |(tag, _)| tag);
-    let only = options.countries(COUNTRIES.name);
-    only.is_empty() || only.iter().any(|t| **t == *tag)
-}
-
 fn withheld(population: &crate::Population) -> Option<String> {
     match (&population.refused, population.unplaced) {
         (Some(why), _) => Some(why.as_str().to_owned()),
@@ -91,8 +85,9 @@ fn army_table(options: &Options, state: &State, population: &crate::Population, 
     if let Some(follow) = options.country(FOLLOW.name) {
         b.follow(follow);
     }
-    for (i, row) in t.rows().iter().enumerate().filter(|(_, row)| chosen(options, row.key.as_str())) {
-        let key = row.key.as_str();
+    let contenders = contenders(options, t);
+    for &i in &contenders.rows {
+        let key = t.rows()[i].key.as_str();
         let text = |c: Option<usize>| match c.map(|c| t.cell(i, c)) {
             Some(Cell::Text(text)) => Some(text.clone()),
             _ => None,
@@ -110,6 +105,14 @@ fn army_table(options: &Options, state: &State, population: &crate::Population, 
             r = r.value(col, value(c));
         }
         r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
+    }
+    for tag in &contenders.missing {
+        let none = Reason::new(format!("The recording holds no single row for {tag} at this hour.")).expect("a reason");
+        let mut r = b.row(tag).who(who, Who::new(TextValue::from_option(Some(&**tag), none.clone()))).value(sum, Value::NotRecorded(none.clone()));
+        for &(_, col) in &split {
+            r = r.value(col, Value::NotRecorded(none.clone()));
+        }
+        r.country(tag);
     }
     b.build().map_err(|e| e.to_string())
 }

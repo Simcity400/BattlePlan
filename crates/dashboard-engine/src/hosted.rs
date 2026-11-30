@@ -8,7 +8,7 @@ use views::{Options, Program, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
-use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip};
+use widget_core::{Body, Ctx, Family, FrameContent, Panel, TimeChip, Tooltip};
 
 use crate::core::{Decision, Progress, Reading, SourceId};
 use crate::page::{Handled, Input, Placement};
@@ -359,6 +359,10 @@ impl<P: Projection> Hosted for Widget<P> {
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
         let before = self.panel.state().clone();
+        let captured = match input {
+            Input::Press(at, button) | Input::Release(at, button) => button == widget_core::Button::Primary && self.panel.over(local(at)).is_some(),
+            _ => false,
+        };
         let intents = match input {
             Input::Move(at) => self.panel.pointer_move(cx, local(at)),
             Input::Leave => self.panel.pointer_leave(cx),
@@ -368,7 +372,7 @@ impl<P: Projection> Hosted for Widget<P> {
             Input::Key { nav, mods, time_ms } => self.panel.key(cx, nav, mods, time_ms),
             Input::Focus(on) => self.panel.focus(cx, on),
         };
-        let used = !intents.is_empty() || *self.panel.state() != before;
+        let used = captured || !intents.is_empty() || *self.panel.state() != before;
         Handled { intents, used }
     }
 

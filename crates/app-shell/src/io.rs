@@ -43,19 +43,12 @@ impl Reader {
                 }
             }
         };
-        let failed = |why: String| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
-        let mut skipped = None;
-        for _ in 0..REBAKE_TRIES {
-            match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(error.to_string()))? {
-                bake::Done::Baked => return Ok(()),
-                bake::Done::Stopped => return Err(failed(STOPPED.into())),
-                bake::Done::Skipped(skip) => {
-                    skipped = Some(skip);
-                    self.stores.lock().unwrap_or_else(PoisonError::into_inner).clear();
-                }
-            }
+        let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
+        match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
+            bake::Done::Baked => Ok(()),
+            bake::Done::Stopped => Err(failed(STOPPED)),
+            bake::Done::Skipped(skip) => Err(failed(skip.reason())),
         }
-        Err(failed(skipped.map_or(STOPPED, bake::Skip::reason).to_owned()))
     }
 
     pub fn store(&self, branch: u64) -> io::Result<Option<Arc<Mutex<Store>>>> {
@@ -73,7 +66,6 @@ impl Reader {
     }
 }
 
-pub const REBAKE_TRIES: u32 = 2;
 pub const STOPPED: &str = "the rebuild was stopped";
 pub const RECORD_MAGIC: &[u8] = b"BPTR";
 pub const BROKEN_MAGIC: &[u8] = b"BPTX";

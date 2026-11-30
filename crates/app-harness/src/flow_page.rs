@@ -246,7 +246,7 @@ impl FlowLive {
         let mut rebuilt = self.panel.rebuild(cx, fades);
         if let Some(t) = hovered(self.shape)
             && self.panel.state().list.hover.as_ref() != Some(&t)
-            && let Some(at) = self.panel.layout().and_then(|l| l.placed(&t).and_then(|p| p.hits.get(p.hits.len() / 2)).map(|r| Point::new(r.centre().x, r.centre().y + l.offset())))
+            && let Some(at) = self.panel.layout().and_then(|l| l.placed(&t).and_then(|p| p.hits.first()).map(|r| Point::new(r.inside().x, r.inside().y + l.offset())))
         {
             self.panel.pointer_move(cx, at);
             rebuilt |= self.panel.rebuild(cx, fades);
