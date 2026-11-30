@@ -799,7 +799,15 @@ impl Model for Store {
         }
     }
 
-    fn apply(&mut self, d: &StoreDelta) -> Result<(), DeltaError> {
+    fn check(&self) -> Result<(), widget_core::model::Refusal> {
+        Ok(())
+    }
+
+    fn admits(&self, _: &StoreDelta) -> Result<(), widget_core::model::Refusal> {
+        Ok(())
+    }
+
+    fn change(&mut self, d: &StoreDelta) -> Result<(), DeltaError> {
         match (self, d) {
             (Store::Keyed(a), StoreDelta::Keyed(d)) => a.apply(d),
             (Store::Tail(a), StoreDelta::Tail(d)) => a.apply(d),
@@ -930,10 +938,18 @@ impl Model for TableModel {
         TableModelDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: (!rows.is_empty()).then_some(rows) }
     }
 
-    fn apply(&mut self, d: &TableModelDelta) -> Result<(), DeltaError> {
+    fn check(&self) -> Result<(), widget_core::model::Refusal> {
+        crate::valid::validate(&self.spec.0, &self.rows).map_err(widget_core::model::Refusal::from)
+    }
+
+    fn admits(&self, _: &TableModelDelta) -> Result<(), widget_core::model::Refusal> {
+        Ok(())
+    }
+
+    fn change(&mut self, d: &TableModelDelta) -> Result<(), DeltaError> {
         match self.prepare(d) {
             Err(Refused::Delta(e)) => Err(e),
-            Err(Refused::Invalid(_)) => Err(DeltaError::Schema),
+            Err(Refused::Invalid(e)) => Err(DeltaError::Refused(e.into())),
             Ok(Some(rows)) => {
                 self.rows = rows;
                 self.commit(d)
@@ -1576,7 +1592,7 @@ impl Codec for TableModel {
         let hour = i32_of(r)?;
         let spec = TableSpec::decode(r)?;
         let rows = Store::decode(r)?;
-        crate::valid::validate(&spec, &rows).map_err(|_| CodecError::Schema)?;
+        crate::valid::validate(&spec, &rows).map_err(|e| CodecError::Refused(e.into()))?;
         Ok(TableModel::new(hour, spec, rows))
     }
 }

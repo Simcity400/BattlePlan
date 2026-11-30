@@ -1138,9 +1138,10 @@ fn a_delta_that_breaks_the_forms_schema_is_refused() {
     let mut race = m.clone();
     race.spec.0.form = Form::Race;
     let delta = m.diff(&race);
-    assert_eq!(m.apply(&delta), Err(widget_core::model::DeltaError::Schema));
+    let names = |r: &widget_core::Refusal| r.column.as_deref() == Some("value") && r.rule.contains("Race");
+    assert!(matches!(m.apply(&delta), Err(widget_core::model::DeltaError::Refused(r)) if names(&r)), "the refusal names the column the race lacks");
     assert_eq!(m, share_model(known(41)), "a refused delta changes nothing");
-    assert_eq!(BarsModel::from_bytes(&race.to_bytes()), Err(widget_core::model::CodecError::Schema));
+    assert!(matches!(BarsModel::from_bytes(&race.to_bytes()), Err(widget_core::model::CodecError::Refused(r)) if names(&r)), "decode names it too");
 }
 
 
@@ -1561,7 +1562,8 @@ fn one_rule_set_refuses_what_a_form_cannot_draw() {
     let a = broken.rows.column("part:a").unwrap();
     broken.rows.set(0, a, widget_core::model::Cell::Value(known(-1)));
     let before = m.clone();
-    assert_eq!(m.apply(&m.diff(&broken)), Err(widget_core::model::DeltaError::Schema), "a negative share part is refused");
+    let named = |r: &widget_core::Refusal| r.row.as_ref().map(|k| k.as_str()) == Some("r") && r.column.as_deref() == Some("part:a");
+    assert!(matches!(m.apply(&m.diff(&broken)), Err(widget_core::model::DeltaError::Refused(r)) if named(&r)), "a negative share part is refused by row and column");
     assert_eq!(m, before, "and changes nothing");
     assert!(BarsModel::from_bytes(&broken.to_bytes()).is_err(), "decode refuses it too");
     let dup = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("a", "Again", Paint::Series(1))];
@@ -1781,7 +1783,7 @@ fn a_negative_whole_with_withheld_parts_is_a_signed_fact_at_every_width() {
     broken.rows.set(0, a, widget_core::model::Cell::Value(known(3)));
     let before = ok.clone();
     let mut start = negative(known(-12)).unwrap();
-    assert_eq!(start.apply(&start.diff(&broken)), Err(widget_core::model::DeltaError::Schema), "a delta that gives a negative whole a measured part is refused");
+    assert!(matches!(start.apply(&start.diff(&broken)), Err(widget_core::model::DeltaError::Refused(r)) if r.column.as_deref() == Some("whole")), "a delta that gives a negative whole a measured part is refused");
     assert_eq!(ok.apply(&ok.diff(&before)), Ok(()));
 }
 

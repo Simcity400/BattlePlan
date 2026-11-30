@@ -3,6 +3,7 @@ use scene_marks::{Fades, GlyphId, PlacedGlyph, Point, Presented, ReconcileStats,
 use scene_style::TypeStyle;
 
 use crate::body::{Body, Subject};
+use crate::model::{Codec, Model};
 use crate::ctx::Ctx;
 use crate::family::{Button, Family, Intent, Mods, Nav};
 use crate::frame::FrameContent;
@@ -167,10 +168,30 @@ struct Pair<'k, 'a, F: Family> {
     pressed: Option<(Option<crate::out::Target<F::Target>>, F::State)>,
 }
 
+fn reached<M>(k: usize, m: &M, previous: Option<&M>) -> Result<(), String>
+where
+    M: Model + Codec + Clone + PartialEq,
+{
+    m.check().map_err(|r| format!("step {k}: the family's model fails its own check: {r}"))?;
+    let back = M::read(&m.to_bytes()).map_err(|e| format!("step {k}: the model does not decode back: {e}"))?;
+    if back != *m {
+        return Err(format!("step {k}: the model decodes to a different model"));
+    }
+    if let Some(p) = previous {
+        let mut q = p.clone();
+        q.apply(&p.diff(m)).map_err(|e| format!("step {k}: the delta from the previous model is refused: {e}"))?;
+        q.check().map_err(|r| format!("step {k}: the delta reaches a model that fails its check: {r}"))?;
+        if q != *m {
+            return Err(format!("step {k}: the delta reaches a different model"));
+        }
+    }
+    Ok(())
+}
+
 impl<'k, 'a, F> Pair<'k, 'a, F>
 where
     F: Family,
-    F::Model: Clone + PartialEq,
+    F::Model: Clone + PartialEq + Model + Codec,
 {
     fn new(kit: &'k KeptKit<'a, F>, size: (f32, f32)) -> Self {
         let start = || {
@@ -392,8 +413,16 @@ where
         let mut shown: Option<&(F::Model, Option<F::Model>)> = None;
         let mut previous: Option<(Option<&(F::Model, Option<F::Model>)>, u64, (f32, f32))> = None;
         let mut cleared = false;
+        let mut given: Option<&F::Model> = None;
         let seed = usize::try_from(self.kit.seed % u64::from(u32::MAX)).unwrap_or(0);
         for (k, step) in steps.iter().enumerate() {
+            if let Some((m, n)) = &step.model {
+                reached(k, m, given)?;
+                if let Some(n) = n {
+                    reached(k, n, Some(m))?;
+                }
+                given = Some(m);
+            }
             self.revision = step.revision;
             self.kept.resize(step.size);
             self.full.resize(step.size);
@@ -444,7 +473,7 @@ where
 pub fn kept_matches_full<F>(kit: &KeptKit<'_, F>, steps: &[Step<F::Model>]) -> Result<Vec<Report>, String>
 where
     F: Family,
-    F::Model: Clone + PartialEq,
+    F::Model: Clone + PartialEq + Model + Codec,
 {
     let first = steps.first().map_or((0.0, 0.0), |s| s.size);
     Pair::new(kit, first).drive(steps, true)
@@ -453,7 +482,7 @@ where
 pub fn expected_facts_hold<F>(kit: &KeptKit<'_, F>, expected: &[Expected<'_, F>]) -> Result<(), String>
 where
     F: Family,
-    F::Model: Clone + PartialEq,
+    F::Model: Clone + PartialEq + Model + Codec,
 {
     for e in expected {
         let first = e.steps.first().map_or((0.0, 0.0), |s| s.size);

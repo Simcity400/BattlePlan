@@ -777,3 +777,80 @@ fn a_release_names_only_the_target_it_was_pressed_on() {
     p.press(&cx, bottom, Button::Primary);
     assert_eq!(p.release(&cx, bottom, Button::Primary), vec![Intent::Seek { hour: 2 }], "a press and release on one target still acts");
 }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Count(u8, bool);
+
+impl crate::model::Codec for Count {
+    fn encode(&self, w: &mut crate::model::Writer) {
+        w.u8(self.0);
+        w.bool(self.1);
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
+        Ok(Count(r.u8()?, r.bool()?))
+    }
+}
+
+impl crate::model::Model for Count {
+    type Delta = Count;
+
+    fn diff(&self, next: &Count) -> Count {
+        next.clone()
+    }
+
+    fn change(&mut self, to: &Count) -> Result<(), crate::model::DeltaError> {
+        self.0 = if self.1 { to.0.saturating_add(1) } else { to.0 };
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), crate::model::Refusal> {
+        if self.0 > 200 { Err(crate::model::Refusal::new("a count above 200")) } else { Ok(()) }
+    }
+
+    fn admits(&self, _: &Count) -> Result<(), crate::model::Refusal> {
+        Ok(())
+    }
+}
+
+struct Counted;
+
+impl Family for Counted {
+    type Model = Count;
+    type State = ();
+    type Layout = ();
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &Count, _: Option<&Count>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &Count, _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &Count, _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &(), _: &u8) -> Option<Tooltip> {
+        None
+    }
+}
+
+#[test]
+fn the_kit_checks_every_model_it_reaches_by_decode_or_by_a_delta() {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Counted> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, seed: 0 };
+    let steps = |broken: bool, last: u8| vec![Step { model: Some((Count(1, broken), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }, Step { model: Some((Count(last, broken), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }];
+    assert_eq!(kept_matches_full(&check, &steps(false, 2)).map(|_| ()), Ok(()));
+    let e = kept_matches_full(&check, &steps(true, 2)).unwrap_err();
+    assert!(e.contains("the delta reaches a different model"), "{e}");
+    let e = kept_matches_full(&check, &steps(false, 250)).unwrap_err();
+    assert!(e.contains("fails its own check") && e.contains("a count above 200"), "{e}");
+}

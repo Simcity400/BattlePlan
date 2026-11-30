@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Row, RowKey, Spec, Table, TableDelta, TableError, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Writer};
 use widget_core::value::{Direction, Reason, Text, compare_rows};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -66,14 +66,34 @@ impl Model for BarsModel {
         BarsDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: self.rows.diff(&next.rows) }
     }
 
-    fn apply(&mut self, d: &BarsDelta) -> Result<(), DeltaError> {
-        let form = d.spec.as_ref().map_or(self.spec.0.form, |s| s.form);
-        admits(form, &self.rows, self.spec.0.form, &d.rows).map_err(|_| DeltaError::Schema)?;
+    fn change(&mut self, d: &BarsDelta) -> Result<(), DeltaError> {
         self.rows.apply(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
         self.spec.apply(&d.spec)
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        check(self.spec.0.form, &self.rows).map_err(Refusal::from)
+    }
+
+    fn admits(&self, d: &BarsDelta) -> Result<(), Refusal> {
+        let form = d.spec.as_ref().map_or(self.spec.0.form, |s| s.form);
+        admits(form, &self.rows, self.spec.0.form, &d.rows).map_err(Refusal::from)
+    }
+}
+
+impl From<BuildError> for Refusal {
+    fn from(e: BuildError) -> Refusal {
+        let said = Refusal::new(e.to_string());
+        match e {
+            BuildError::DuplicateKey(row) => said.row(row),
+            BuildError::Negative { row, column, .. } => said.row(row).column(column),
+            BuildError::DuplicateColumn(column) | BuildError::UnknownPart(column) => said.column(column),
+            BuildError::MissingColumn { column, .. } => said.column(column),
+            BuildError::WrongForm { .. } | BuildError::BlankLabel => said,
+        }
     }
 }
 
@@ -679,7 +699,7 @@ impl Codec for BarsModel {
         let hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
         let spec: Spec<BarsSpec> = Spec::decode(r)?;
         let rows = Table::decode(r)?;
-        check(spec.0.form, &rows).map_err(|_| CodecError::Schema)?;
+        check(spec.0.form, &rows).map_err(|e| CodecError::Refused(e.into()))?;
         Ok(BarsModel { hour, spec, rows })
     }
 }
