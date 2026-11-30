@@ -629,3 +629,28 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_and_a_pause(
     let (outstanding, readings) = held(&engine);
     assert!(outstanding <= 1 && readings <= 2 && engine.sources[source].ahead().is_empty(), "paused, a source keeps the window's hour and its picture, nothing ahead: {outstanding} outstanding, {readings} readings");
 }
+
+#[test]
+fn a_retry_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and_shown_only_when_reached() {
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 10_000).unwrap()).unwrap();
+    let unit = timeline::Span::new(4_320, 4_487).unwrap();
+    let first = clock(4_319.25, 15.0, true, 0);
+    for request in page.frame(&first).requests {
+        let found = if request.hour == 4_320 { Found::Damaged(unit) } else { exact(&request).found };
+        page.deliver(Delivery { request, found });
+    }
+    page.update(&kit.cx(), &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    let later = clock(4_319.5, 15.0, true, 0);
+    let frame = page.frame(&later);
+    page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(frame.damaged.len(), 1, "damage found ahead is reported at once");
+    assert_eq!(page.panel(0).body(), &Body::Picture, "and not shown before the clock reaches it");
+    assert!(page.retry(0), "the host's retry after its repair clears the failure, wherever the clock is");
+    let paused = clock(4_320.0, 0.0, false, 0);
+    for request in page.frame(&paused).requests {
+        page.deliver(exact(&request));
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(4_320)));
+}
