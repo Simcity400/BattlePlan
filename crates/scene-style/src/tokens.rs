@@ -2,7 +2,7 @@ use crate::colour::Colour;
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
     FocusRing, Followers, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_HIGHLIGHT, GLASS_SATURATION, GlassSurface,
-    MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
+    Grid, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
 };
 use crate::glass::{Backdrop, GlassRecipe, GlassTier};
 use crate::palette::{Palette, Ramp, RampKind};
@@ -20,6 +20,7 @@ pub struct Tokens {
     pub type_scale: TypeScale,
     pub type_min_size: f32,
     pub space: Space,
+    pub grid: Grid,
     pub radius: Radii,
     pub stroke: Strokes,
     pub blur: Blurs,
@@ -44,6 +45,7 @@ impl Tokens {
             type_scale: TypeScale::at(scale),
             type_min_size: scale.px(TYPE_MIN_SIZE),
             space: Space::at(scale),
+            grid: Grid::at(scale),
             focus_ring: FocusRing::at(scale, &stroke, &radius),
             radius,
             stroke,

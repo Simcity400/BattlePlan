@@ -22,10 +22,12 @@ use crate::update::{Found, Offer, UpdateEffect, UpdateEvent};
 use super::pages::{catalogue, view};
 use super::session::recording;
 
+pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 26.0, gap: 6.0 };
+
 fn start() -> App {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix });
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -267,7 +269,7 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
-    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths: PathSyntax::Unix });
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
     assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
     assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
@@ -448,7 +450,7 @@ const FOLDERS: [&str; 10] = [r"C:\Games\Hearts", "C:/Games", r"\\server\share\ga
 fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
     let mut settings = Settings::default();
     settings.folders = folders;
-    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths })
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: Vec::new(), paths, grid: GRID })
 }
 
 #[test]

@@ -434,10 +434,45 @@ impl Document for PagesDocument {
 pub const BREAKPOINTS: [(u32, u16); 4] = [(1280, 12), (850, 12), (520, 6), (0, 2)];
 pub const WIDEN_TO_EDIT: &str = "Widen the window to edit this layout. A narrow window shows it stacked.";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GridMetrics {
+    pub row: f32,
+    pub gap: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub fn cell_rect(cell: Cell, columns: u16, width: f32, metrics: GridMetrics) -> Rect {
+    let GridMetrics { row, gap } = metrics;
+    let columns = f32::from(columns.max(1));
+    let column = (width - gap * (columns - 1.0)) / columns;
+    let span = |cells: u16, size: f32| size * f32::from(cells) + gap * f32::from(cells.saturating_sub(1));
+    Rect {
+        x: ((column + gap) * f32::from(cell.x)).round(),
+        y: ((row + gap) * f32::from(cell.y)).round(),
+        w: span(cell.w, column).round(),
+        h: span(cell.h, row).round(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Arranged {
+    pub id: PlacementId,
+    pub cell: Cell,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
     pub columns: u16,
-    pub cells: Vec<(PlacementId, Cell)>,
+    pub widgets: Vec<Arranged>,
+    pub height: f32,
 }
 
 pub fn columns_at(width: u32) -> u16 {
@@ -448,23 +483,27 @@ pub fn narrow(width: u32) -> bool {
     columns_at(width) < COLUMNS
 }
 
-pub fn arranged(placements: &[Placement], width: u32) -> Arrangement {
+pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> Arrangement {
     let columns = columns_at(width);
-    if columns == COLUMNS {
-        return Arrangement { columns, cells: placements.iter().map(|placement| (placement.id, placement.cell)).collect() };
-    }
-    let mut order: Vec<&Placement> = placements.iter().collect();
-    order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
-    let mut y = 0;
-    let cells = order
-        .into_iter()
-        .map(|placement| {
-            let cell = Cell { x: 0, y, w: columns, h: placement.cell.h };
-            y += placement.cell.h;
-            (placement.id, cell)
-        })
-        .collect();
-    Arrangement { columns, cells }
+    let cells: Vec<(PlacementId, Cell)> = if columns == COLUMNS {
+        placements.iter().map(|placement| (placement.id, placement.cell)).collect()
+    } else {
+        let mut order: Vec<&Placement> = placements.iter().collect();
+        order.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
+        let mut y = 0;
+        order
+            .into_iter()
+            .map(|placement| {
+                let cell = Cell { x: 0, y, w: columns, h: placement.cell.h };
+                y += placement.cell.h;
+                (placement.id, cell)
+            })
+            .collect()
+    };
+    let rows = cells.iter().map(|(_, cell)| bottom(*cell)).max().unwrap_or(0);
+    let height = if rows == 0 { 0.0 } else { cell_rect(Cell { x: 0, y: 0, w: 1, h: rows }, columns, width as f32, metrics).h };
+    let widgets = cells.into_iter().map(|(id, cell)| Arranged { id, cell, rect: cell_rect(cell, columns, width as f32, metrics) }).collect();
+    Arrangement { columns, widgets, height }
 }
 
 pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
