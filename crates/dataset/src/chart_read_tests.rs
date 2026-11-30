@@ -124,3 +124,37 @@ proptest! {
         check(first, &hours, &cuts, a, b, shift)?;
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48), failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn an_hourly_window_reads_as_the_hours_themselves((first, hours) in plan(), cuts in proptest::collection::vec(0..1_400u16, 0..4), a in any::<u16>(), b in any::<u16>()) {
+        let (mut source, stream) = memory(first, &hours, &cuts);
+        let n = i32::try_from(hours.len()).unwrap_or(1);
+        let (lo, hi) = (first + i32::from(a) % n, first + i32::from(b) % n);
+        let (from, to) = (lo.min(hi), lo.max(hi));
+        let read = chart_read::read(&mut source, None, from, to, 0).map_err(TestCaseError::fail)?;
+        let hourly = read.hourly().ok_or_else(|| TestCaseError::fail("an hourly read gives its hours"))?;
+        let mut d = Decoder::default();
+        let mut replay = SeriesReplay::default();
+        let mut want: BTreeMap<u64, Vec<(i32, Held)>> = BTreeMap::new();
+        let mut was: BTreeMap<u64, Held> = BTreeMap::new();
+        for (hour, bytes) in stream.iter().filter(|(h, _)| *h < to) {
+            replay.hour(*hour, &d.hour(*hour, bytes).unwrap(), |_| {});
+            let now = oracle(&replay);
+            if *hour == from {
+                was.clear();
+            }
+            if *hour >= from {
+                for key in now.keys().chain(was.keys()).copied().collect::<BTreeSet<u64>>() {
+                    let (x, y) = (was.get(&key).cloned().unwrap_or_default(), now.get(&key).cloned().unwrap_or_default());
+                    if x != y || *hour == from && y != Held::Absent {
+                        want.entry(key).or_default().push((*hour, y));
+                    }
+                }
+            }
+            was = now;
+        }
+        prop_assert_eq!(&hourly, &want, "window {}..{}", from, to);
+    }
+}

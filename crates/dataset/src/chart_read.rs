@@ -50,6 +50,33 @@ pub enum Gain {
     Closed { bucket: i64 },
 }
 
+impl Read {
+    pub fn hourly(&self) -> Option<BTreeMap<u64, Vec<(i32, Held)>>> {
+        if self.shift != 0 {
+            return None;
+        }
+        let mut out: BTreeMap<u64, Vec<(i32, Held)>> = BTreeMap::new();
+        let mut was: BTreeMap<u64, Held> = BTreeMap::new();
+        for (i, hour) in self.closed.iter().enumerate() {
+            let at = i32::try_from(self.first + i as i64).ok()?;
+            let keys: BTreeSet<u64> = hour.keys().chain(was.keys()).copied().collect();
+            for key in keys {
+                let now = hour.get(&key).map_or(Held::Absent, |b| b.end.clone());
+                let before = was.get(&key).cloned().unwrap_or_default();
+                if now != before || i == 0 && now != Held::Absent {
+                    out.entry(key).or_default().push((at, now.clone()));
+                }
+                if now == Held::Absent {
+                    was.remove(&key);
+                } else {
+                    was.insert(key, now);
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
 pub fn level_for(shift: u32) -> Option<usize> {
     LEVELS.iter().rposition(|&l| l <= shift)
 }

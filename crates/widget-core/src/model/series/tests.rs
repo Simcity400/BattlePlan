@@ -635,3 +635,10 @@ proptest! {
         prop_assert!(a.diff(&moved).reset.is_some(), "a new window is sent whole");
     }
 }
+
+#[test]
+fn an_hourly_window_is_given_as_its_readings_so_the_picture_is_the_hourly_truth() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 100).unwrap();
+    assert_eq!(s.add_window(key(0), 0, ORIGIN, vec![Summary::EMPTY; 4], None), Err(SeriesError::Hourly { key: key(0) }));
+    assert!(s.add_window(key(0), 1, ORIGIN, vec![Summary::EMPTY; 4], None).is_ok(), "a window of two-hour buckets is held as summaries");
+}
