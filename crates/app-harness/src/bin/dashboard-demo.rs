@@ -8,6 +8,7 @@ use dashboard_engine::Clock;
 use scene_render::{Renderer, RendererOptions, Target, WidgetId};
 use scene_style::Mode;
 use scene_text::TextSystem;
+use timeline::Span;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -15,7 +16,13 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 const USAGE: &str = "dashboard-demo RECORDING --cache DIR [--size WxH] [--scale S] [--theme light|dark] [--country TAG] \
-[--at HOUR|--at-share F] [--speed H/S] [--shot OUT.png [--hours H,H,...]] [--seconds N] [--stats FILE] [--read-cost STEPS] [--simulate FRAMES]";
+[--at HOUR|--at-share F] [--speed H/S] [--shot OUT.png [--hours H,H,...|--shares F,F,...]] [--seconds N] [--stats FILE] [--read-cost STEPS] [--simulate FRAMES]";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Hour(f64),
+    Share(f64),
+}
 
 #[derive(Clone)]
 struct Opts {
@@ -25,11 +32,10 @@ struct Opts {
     scale: f32,
     mode: Mode,
     country: Option<String>,
-    at: Option<f64>,
-    at_share: Option<f64>,
+    at: Option<At>,
     speed: f64,
     shot: Option<PathBuf>,
-    hours: Vec<f64>,
+    hours: Vec<At>,
     seconds: Option<f64>,
     stats: Option<PathBuf>,
     read_cost: Option<u32>,
@@ -47,7 +53,6 @@ fn parse() -> Result<Opts, String> {
         mode: Mode::Dark,
         country: None,
         at: None,
-        at_share: None,
         speed: 24.0,
         shot: None,
         hours: Vec::new(),
@@ -68,11 +73,12 @@ fn parse() -> Result<Opts, String> {
             "--scale" => o.scale = v()?.parse().map_err(|_| "--scale takes a number")?,
             "--theme" => o.mode = if v()? == "light" { Mode::Light } else { Mode::Dark },
             "--country" => o.country = Some(v()?),
-            "--at" => o.at = Some(v()?.parse().map_err(|_| "--at takes an hour")?),
-            "--at-share" => o.at_share = Some(v()?.parse().map_err(|_| "--at-share takes a fraction")?),
+            "--at" => o.at = Some(At::Hour(v()?.parse().map_err(|_| "--at takes an hour")?)),
+            "--at-share" => o.at = Some(At::Share(share(&v()?).ok_or("--at-share takes a fraction from 0 to 1")?)),
             "--speed" => o.speed = v()?.parse().map_err(|_| "--speed takes hours per second")?,
             "--shot" => o.shot = Some(v()?.into()),
-            "--hours" => o.hours = v()?.split(',').map(|h| h.trim().parse::<f64>().map_err(|_| "--hours takes hours or shares")).collect::<Result<_, _>>()?,
+            "--hours" => o.hours = v()?.split(',').map(|h| h.trim().parse::<f64>().map(At::Hour).map_err(|_| "--hours takes hours")).collect::<Result<_, _>>()?,
+            "--shares" => o.hours = v()?.split(',').map(|h| share(h.trim()).map(At::Share).ok_or("--shares takes fractions from 0 to 1")).collect::<Result<_, _>>()?,
             "--seconds" => o.seconds = Some(v()?.parse().map_err(|_| "--seconds takes a number")?),
             "--stats" => o.stats = Some(v()?.into()),
             "--simulate" => o.simulate = Some(v()?.parse().map_err(|_| "--simulate takes a frame count")?),
@@ -89,11 +95,14 @@ fn parse() -> Result<Opts, String> {
     Ok(o)
 }
 
-fn hour_of(demo: &Demo, value: f64) -> f64 {
-    if (0.0..=1.0).contains(&value) {
-        f64::from(demo.span.first()) + value * (f64::from(demo.span.last()) - f64::from(demo.span.first()))
-    } else {
-        value
+fn share(text: &str) -> Option<f64> {
+    text.parse::<f64>().ok().filter(|f| (0.0..=1.0).contains(f))
+}
+
+fn hour_of(span: Span, at: At) -> f64 {
+    match at {
+        At::Hour(hour) => hour,
+        At::Share(share) => f64::from(span.first()) + share * (f64::from(span.last()) - f64::from(span.first())),
     }
 }
 
@@ -102,11 +111,11 @@ fn headless(opts: &Opts, out: &PathBuf) -> Result<(), String> {
     let text = TextSystem::new();
     let mut demo = Demo::open(&opts.recording, &opts.cache, opts.size, opts.scale, opts.mode, opts.country.clone()).map_err(|e| e.to_string())?;
     let (mut off, ids) = demo.offscreen(&gpu);
-    let hours = if opts.hours.is_empty() { vec![opts.at.or(opts.at_share).unwrap_or(0.5)] } else { opts.hours.clone() };
+    let hours = if opts.hours.is_empty() { vec![opts.at.unwrap_or(At::Share(0.5))] } else { opts.hours.clone() };
     let shots: Vec<(i32, PathBuf)> = hours
         .iter()
         .map(|h| {
-            let hour = hour_of(&demo, *h).floor() as i32;
+            let hour = hour_of(demo.span, *h).floor() as i32;
             let path = if hours.len() == 1 { out.clone() } else { out.with_file_name(format!("{}-{hour}.png", out.file_stem().and_then(|s| s.to_str()).unwrap_or("shot"))) };
             (hour, path)
         })
@@ -125,7 +134,7 @@ fn headless(opts: &Opts, out: &PathBuf) -> Result<(), String> {
 fn simulate(opts: &Opts, frames: u32) -> Result<(), String> {
     let text = TextSystem::new();
     let mut demo = Demo::open(&opts.recording, &opts.cache, opts.size, opts.scale, opts.mode, opts.country.clone()).map_err(|e| e.to_string())?;
-    let mut position = hour_of(&demo, opts.at.or(opts.at_share).unwrap_or(0.0));
+    let mut position = hour_of(demo.span, opts.at.unwrap_or(At::Share(0.0)));
     let dt = 1.0 / 60.0;
     let (mut cpu, mut worst, mut models, mut asked, mut bytes) = (0u64, 0u64, 0usize, 0usize, 0usize);
     let (mut model_ns, mut build_ns, mut read_ns, mut restamps) = (0u64, 0u64, 0u64, 0usize);
@@ -302,7 +311,7 @@ impl App {
         renderer.set_tier(look.tier);
         renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
         let ids = demo.slots.iter().map(|s| renderer.add_widget(*s)).collect();
-        let start = hour_of(&demo, self.opts.at.or(self.opts.at_share).unwrap_or(0.0));
+        let start = hour_of(demo.span, self.opts.at.unwrap_or(At::Share(0.0)));
         Ok(State {
             window,
             surface,
@@ -425,5 +434,20 @@ fn main() {
     if let Some(e) = app.failed {
         eprintln!("dashboard-demo: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{At, hour_of, share};
+
+    #[test]
+    fn an_absolute_hour_and_a_fractional_position_are_different_arguments() {
+        let span = timeline::Span::new(0, 4_319).unwrap();
+        assert_eq!(hour_of(span, At::Hour(1.0)), 1.0, "--at 1 is hour 1, not the end of the branch");
+        assert_eq!(hour_of(span, At::Hour(0.0)), 0.0);
+        assert_eq!(hour_of(span, At::Share(1.0)), 4_319.0);
+        assert_eq!(hour_of(span, At::Share(0.5)), 2_159.5);
+        assert_eq!(share("1.5"), None, "a share outside 0 to 1 is refused");
     }
 }
