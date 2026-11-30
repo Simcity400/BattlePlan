@@ -1534,13 +1534,7 @@ impl Codec for Store {
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let store = if r.bool()? { Store::Tail(Log::decode(r)?) } else { Store::Keyed(Table::decode(r)?) };
-        for i in 0..store.len() {
-            if store.cell(i, INFO).info().is_none() {
-                return Err(CodecError::BadNumber);
-            }
-        }
-        Ok(store)
+        Ok(if r.bool()? { Store::Tail(Log::decode(r)?) } else { Store::Keyed(Table::decode(r)?) })
     }
 }
 
