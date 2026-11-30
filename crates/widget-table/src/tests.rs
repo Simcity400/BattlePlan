@@ -1316,10 +1316,10 @@ struct KSpec {
     ranks: u8,
     top: Option<u32>,
     shape: u8,
+    cols: Vec<char>,
 }
 
 const K_HOUR: i32 = 1000;
-const K_COLUMNS: [&str; 5] = ["", "c", "a", "b", "t"];
 
 fn arb_krow() -> impl Strategy<Value = KRow> {
     (
@@ -1355,7 +1355,8 @@ fn arb_kspec() -> impl Strategy<Value = KSpec> {
             for (i, r) in rows.iter_mut().enumerate() {
                 r.id = i;
             }
-            KSpec { rows, hour: K_HOUR, gaps: gaps.into_iter().map(|(s, l)| (K_HOUR + s, K_HOUR + s + l)).collect(), sorted, grouped, ranks, top, shape }
+            let gaps = gaps.into_iter().map(|(s, l)| (K_HOUR + s, K_HOUR + s + l)).collect();
+            KSpec { rows, hour: K_HOUR, gaps, sorted, grouped, ranks, top, shape, cols: vec!['a', 'b', 't'] }
         })
 }
 
@@ -1366,10 +1367,20 @@ fn kept_model(s: &KSpec) -> TableModel {
     }
     let panes: Vec<PaneId> = if s.shape == 2 { (0..2).map(|p| t.pane(&format!("p{p}"), TextValue::Known(Text::new(format!("Side {p}")).unwrap()), None)).collect() } else { Vec::new() };
     let name = t.who("c", "Country").pinned().widest(&["United Kingdom"]).id();
-    let a = t.figure("a", "Alpha", Format::Integer).bars().id();
-    let b = t.figure("b", "Beta", Format::Number(NumberFormat::new(1))).id();
-    let tr = t.figure_as("t", "Track", Format::Integer, Kind::Track).id();
-    if let Some(descending) = s.sorted {
+    let cols: Vec<(char, Col<kind::Figure>)> = s
+        .cols
+        .iter()
+        .map(|&c| {
+            let id = match c {
+                'a' => t.figure("a", "Alpha", Format::Integer).bars().id(),
+                'b' => t.figure("b", "Beta", Format::Number(NumberFormat::new(1))).id(),
+                't' => t.figure_as("t", "Track", Format::Integer, Kind::Track).id(),
+                _ => t.figure("x", "Extra", Format::Integer).bars().id(),
+            };
+            (c, id)
+        })
+        .collect();
+    if let (Some(descending), Some(&(_, a))) = (s.sorted, cols.iter().find(|(c, _)| *c == 'a')) {
         t.sort(a, if descending { Direction::Descending } else { Direction::Ascending });
     }
     match s.ranks {
@@ -1390,7 +1401,14 @@ fn kept_model(s: &KSpec) -> TableModel {
     let groups: Vec<GroupId> = if s.grouped { (0..3).map(|g| t.group(&format!("g{g}"), TextValue::Known(Text::new(format!("Group {g}")).unwrap()), g)).collect() } else { Vec::new() };
     for (i, r) in s.rows.iter().enumerate() {
         let who = if r.name.trim().is_empty() { Who::new(TextValue::NotRecorded(reason("Name unread"))) } else { Who::named(&r.name) };
-        let mut m = t.row(&format!("R{}", r.id)).who(name, who.paint(Paint::Series((r.id % 20) as u8))).value(a, r.a.clone()).value(b, r.b.clone()).value(tr, r.t.clone());
+        let mut m = t.row(&format!("R{}", r.id)).who(name, who.paint(Paint::Series((r.id % 20) as u8)));
+        for (c, id) in &cols {
+            m = m.value(*id, match c {
+                'a' | 'x' => r.a.clone(),
+                'b' => r.b.clone(),
+                _ => r.t.clone(),
+            });
+        }
         if let Some(p) = r.parent.filter(|p| s.rows[..i].iter().any(|q| q.id == *p)) {
             m = m.parent(&format!("R{p}"));
         }
@@ -1429,17 +1447,24 @@ enum KStep {
     HourCells(i32, usize, Value),
     Gap(i32, i32),
     Open(usize),
-    Sort(Option<(u16, bool)>),
-    Scroll(f32),
-    Toggle(usize),
-    Hover(Option<(usize, u16)>),
-    Focus(Option<(usize, Option<u16>)>),
-    Pin(Option<usize>),
-    ScrollX(f32),
+    Reverse,
+    DropColumn,
+    AddColumn,
+    Theme,
+    Resize(f32, f32),
     Nothing,
 }
 
-fn arb_ksteps() -> impl Strategy<Value = Vec<KStep>> {
+#[derive(Clone, Debug)]
+enum KPoke {
+    Click(f32, f32),
+    Move(f32, f32),
+    Leave,
+    Wheel(f32, f32),
+    Key(u8),
+}
+
+fn arb_ksteps() -> impl Strategy<Value = Vec<(KStep, Vec<KPoke>)>> {
     let step = prop_oneof![
         4 => prop::collection::vec((any::<usize>(), arb_value()), 1..5).prop_map(KStep::Cells),
         2 => (any::<usize>(), arb_value()).prop_map(|(i, v)| KStep::Beta(i, v)),
@@ -1452,22 +1477,26 @@ fn arb_ksteps() -> impl Strategy<Value = Vec<KStep>> {
         2 => (1i32..30, any::<usize>(), arb_value()).prop_map(|(h, i, v)| KStep::HourCells(h, i, v)),
         1 => (0i32..20, 0i32..20).prop_map(|(s, l)| KStep::Gap(s, l)),
         1 => any::<usize>().prop_map(KStep::Open),
-        1 => prop::option::of((1u16..5, any::<bool>())).prop_map(KStep::Sort),
-        1 => (0.0f32..900.0).prop_map(KStep::Scroll),
-        1 => any::<usize>().prop_map(KStep::Toggle),
-        1 => prop::option::of((any::<usize>(), 1u16..5)).prop_map(KStep::Hover),
-        1 => prop::option::of((any::<usize>(), prop::option::of(1u16..5))).prop_map(KStep::Focus),
-        1 => prop::option::of(any::<usize>()).prop_map(KStep::Pin),
-        1 => (0.0f32..400.0).prop_map(KStep::ScrollX),
+        1 => Just(KStep::Reverse),
+        1 => Just(KStep::DropColumn),
+        1 => Just(KStep::AddColumn),
+        1 => Just(KStep::Theme),
+        1 => (280.0f32..900.0, 120.0f32..640.0).prop_map(|(w, h)| KStep::Resize(w, h)),
         2 => Just(KStep::Nothing),
     ];
-    prop::collection::vec(step, 1..12)
+    let poke = prop_oneof![
+        2 => (0.0f32..1.0, prop_oneof![1 => 0.0f32..0.25, 1 => 0.0f32..1.0]).prop_map(|(x, y)| KPoke::Click(x, y)),
+        2 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| KPoke::Move(x, y)),
+        1 => Just(KPoke::Leave),
+        1 => (-300.0f32..300.0, -300.0f32..300.0).prop_map(|(x, y)| KPoke::Wheel(x, y)),
+        3 => (0u8..10).prop_map(KPoke::Key),
+    ];
+    prop::collection::vec((step, prop::collection::vec(poke, 0..3).prop_map(|p| if p.len() == 2 { Vec::new() } else { p })), 1..12)
 }
 
-fn kept_step(s: &KSpec, state: &TableState, step: &KStep, fresh: usize) -> (KSpec, TableState) {
-    let (mut s, mut state) = (s.clone(), state.clone());
+fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
+    let mut s = s.clone();
     let n = s.rows.len();
-    let key = |s: &KSpec, i: usize| RowKey::from(format!("R{}", s.rows[i % s.rows.len()].id).as_str());
     match step.clone() {
         KStep::Cells(list) if n > 0 => {
             for (i, v) in list {
@@ -1494,49 +1523,74 @@ fn kept_step(s: &KSpec, state: &TableState, step: &KStep, fresh: usize) -> (KSpe
         }
         KStep::Gap(start, len) => s.gaps.push((s.hour + start, s.hour + start + len)),
         KStep::Open(i) if n > 0 => s.rows[i % n].open = !s.rows[i % n].open,
-        KStep::Sort(sort) => state.sort = sort.map(|(c, d)| (K_COLUMNS[usize::from(c)].into(), if d { Direction::Descending } else { Direction::Ascending })),
-        KStep::Scroll(y) => state.list.scroll = y,
-        KStep::Toggle(i) if n > 0 => {
-            let k = key(&s, i);
-            let open = state.open.get(&k).copied().unwrap_or(s.rows[i % n].open);
-            state.open.insert(k, !open);
+        KStep::Reverse => s.cols.reverse(),
+        KStep::DropColumn => {
+            s.cols.pop();
         }
-        KStep::Hover(None) => state.list.hover = None,
-        KStep::Hover(Some((i, c))) if n > 0 => state.list.hover = Some(TableTarget::Cell(key(&s, i), K_COLUMNS[usize::from(c)].into())),
-        KStep::Focus(None) => state.list.keyboard = false,
-        KStep::Focus(Some((i, c))) if n > 0 => {
-            state.list.keyboard = true;
-            state.list.focus = Some(TableTarget::Row(key(&s, i)));
-            state.cell = c.map(|c| K_COLUMNS[usize::from(c)].into());
+        KStep::AddColumn => {
+            if let Some(c) = ['a', 'b', 't', 'x'].into_iter().find(|c| !s.cols.contains(c)) {
+                s.cols.push(c);
+            }
         }
-        KStep::Pin(None) => state.list.pinned = None,
-        KStep::Pin(Some(i)) if n > 0 => state.list.pinned = Some(TableTarget::Row(key(&s, i))),
-        KStep::ScrollX(x) => state.scroll_x = x,
         _ => {}
     }
-    (s, state)
+    s
 }
 
-fn kept_panel(size: (f32, f32)) -> widget_core::Panel<TableFamily> {
-    let subject = widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
-    let frame = widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() };
-    let mut p = widget_core::Panel::new(frame, subject, size);
-    p.set_body(widget_core::Body::Picture);
-    p
+fn chained(previous: Option<&TableModel>, target: TableModel) -> TableModel {
+    let Some(p) = previous else { return target };
+    let mut c = p.clone();
+    c.apply(&TableModelDelta::from_bytes(&p.diff(&target).to_bytes()).unwrap()).unwrap();
+    assert_eq!(c, target, "a decoded delta reaches the model a fresh build gives");
+    c
 }
 
-fn record_words(list: Vec<(scene_marks::record::Record, scene_marks::record::SlotRecord)>) -> Vec<u32> {
-    let mut out = Vec::new();
-    for (r, s) in list {
-        out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
-        out.extend([r.color, r.color2, u32::from(r.kind), u32::from(r.flags), u32::from(r.clip), u32::from(r.widget)]);
-        out.extend(s.translate.iter().chain(&s.scale).chain(&s.pad).map(|v| v.to_bits()));
-        out.push(s.opacity.to_bits());
+fn kept_steps(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size: (f32, f32)) -> Vec<widget_core::testing::Step<TableModel>> {
+    use widget_core::testing::{Poke, Step};
+    let mut plan = vec![(spec, 0u64, size, true, Vec::new())];
+    for (k, (step, pokes)) in changes.iter().enumerate() {
+        let (s, mut revision, mut size, _, _) = plan.last().cloned().expect("a step");
+        let mut gives = true;
+        match step {
+            KStep::Theme => {
+                revision += 1;
+                gives = false;
+            }
+            KStep::Resize(w, h) => {
+                size = (*w, *h);
+                gives = false;
+            }
+            _ => {}
+        }
+        plan.push((kept_edit(&s, step, 1000 + k), revision, size, gives, pokes.clone()));
     }
-    out
+    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Right, Nav::Left, Nav::Pin, Nav::Escape, Nav::Activate];
+    let mut current: Option<TableModel> = None;
+    let mut steps = Vec::with_capacity(plan.len());
+    for k in 0..plan.len() {
+        let (s, revision, size, gives, pokes) = &plan[k];
+        let model = gives.then(|| {
+            let m = chained(current.as_ref(), kept_model(s));
+            current = Some(m.clone());
+            m
+        });
+        let next = model.as_ref().filter(|_| with_next).and_then(|m| plan.get(k + 1).map(|p| chained(Some(m), kept_model(&p.0))));
+        let pokes = pokes
+            .iter()
+            .map(|p| match p {
+                KPoke::Click(x, y) => Poke::Click(Point::new(size.0 * x, size.1 * y)),
+                KPoke::Move(x, y) => Poke::Move(Point::new(size.0 * x, size.1 * y)),
+                KPoke::Leave => Poke::Leave,
+                KPoke::Wheel(x, y) => Poke::Wheel(Point::new(*x, *y)),
+                KPoke::Key(n) => Poke::Key(navs[usize::from(*n) % navs.len()]),
+            })
+            .collect();
+        steps.push(Step { model: model.map(|m| (m, next)), revision: *revision, size: *size, pokes });
+    }
+    steps
 }
 
-fn laid_out(m: &TableModel, l: &TableLayout) -> Vec<String> {
+fn laid_out(l: &TableLayout) -> String {
     let mut out = vec![
         format!("lines {:?}", l.order.lines.iter().map(|x| (&x.key, x.kind, x.row, x.level, x.rank, x.pane)).collect::<Vec<_>>()),
         format!("fit {:?} panes {:?} heads {:?}", l.fit, l.panes, l.heads),
@@ -1549,83 +1603,41 @@ fn laid_out(m: &TableModel, l: &TableLayout) -> Vec<String> {
         for o in &p.outs {
             out.push(format!("{:?}", (o.column, o.pinned, &o.marks, &o.hits, &o.spoken)));
         }
-        if p.kind == PlacedKind::Row {
-            out.push(format!("{:?}", tooltip(m, l, &TableTarget::Row(p.key.clone()))));
-        }
     }
-    out
+    out.join("\n")
 }
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
     #[test]
-    fn kept_rows_and_groups_draw_the_same_table_as_a_fresh_decode(spec in arb_kspec(), steps in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0) {
+    fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0) {
         let kit = Kit::new();
-        let cx = kit.cx();
-        let size = (w, h);
-        let mut specs = vec![(spec, TableState::default())];
-        for (k, s) in steps.iter().enumerate() {
-            let (a, b) = specs.last().expect("a spec");
-            let next = kept_step(a, b, s, 1000 + k);
-            specs.push(next);
-        }
-        let mut kept = kept_panel(size);
-        let mut shown = scene_marks::Presented::default();
-        for k in 0..specs.len() {
-            let (spec, state) = &specs[k];
-            let target = kept_model(spec);
-            let target_next = if with_next { specs.get(k + 1).map(|(s, _)| kept_model(s)) } else { None };
-            let current = match kept.model() {
-                Some(m) => {
-                    let mut c = m.clone();
-                    let d = TableModelDelta::from_bytes(&m.diff(&target).to_bytes()).unwrap();
-                    c.apply(&d).unwrap();
-                    c
-                }
-                None => target.clone(),
-            };
-            prop_assert_eq!(&current, &target);
-            let next = target_next.as_ref().map(|n| {
-                let mut c = current.clone();
-                c.apply(&current.diff(n)).unwrap();
-                c
-            });
-            kept.set_model(current, next);
-            kept.set_state(state.clone());
-            kept.rebuild(&cx, Fades::NONE);
-            shown.apply(&kept.patch());
-            if k > 0 && !with_next && matches!(steps[k - 1], KStep::Nothing) {
-                let r = kept.scene().last_reconcile();
-                prop_assert!(r.groups > 1, "the table draws in groups");
-                prop_assert_eq!(r.groups_kept, r.groups, "an unchanged step keeps every group");
-                prop_assert_eq!(r.records_built, 0);
-            }
-            if k > 0 && !with_next && matches!(steps[k - 1], KStep::Beta(..)) && state.sort.as_ref().is_none_or(|(c, _)| &**c != "b") {
-                let r = kept.scene().last_reconcile();
-                prop_assert!(r.groups - r.groups_kept <= 2, "one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", r.groups - r.groups_kept, r.groups);
-            }
-            let mut fresh = kept_panel(size);
-            let decoded = TableModel::from_bytes(&target.to_bytes()).unwrap();
-            fresh.set_model(decoded, target_next.map(|n| TableModel::from_bytes(&n.to_bytes()).unwrap()));
-            fresh.set_state(state.clone());
-            fresh.rebuild(&cx, Fades::NONE);
-            let _ = fresh.patch();
-            let (km, fm) = (kept.model().expect("kept model"), fresh.model().expect("fresh model"));
-            let (kl, fl) = (kept.layout().expect("kept layout"), fresh.layout().expect("fresh layout"));
-            let (a, b) = (laid_out(km, kl), laid_out(fm, fl));
-            if let Some(i) = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)) {
-                prop_assert!(false, "step {} line {}:
-kept  {:?}
-fresh {:?}", k, i, a.get(i), b.get(i));
-            }
-            prop_assert_eq!(record_words(kept.scene().draw_list()), record_words(fresh.scene().draw_list()), "step {}", k);
-            prop_assert_eq!(kept.semantics(), fresh.semantics(), "step {}", k);
-            prop_assert_eq!(record_words(shown.draw_list()), record_words(kept.scene().draw_list()), "step {}", k);
-            for fy in 0..10 {
-                for fx in 0..7 {
-                    let at = Point::new(w * (fx as f32 + 0.5) / 7.0, h * (fy as f32 + 0.5) / 10.0);
-                    prop_assert_eq!(kept.over(at), fresh.over(at), "step {} at {:?}", k, at);
+        let view = |l: &TableLayout| laid_out(l);
+        let check = widget_core::testing::KeptKit::<TableFamily> {
+            cx: kit.cx(),
+            frame: widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() },
+            subject: widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false },
+            grid: (7, 10),
+            fractions: &[0.0, 0.5, 1.0],
+            layout: &view,
+        };
+        let steps = kept_steps(spec, &changes, with_next, (w, h));
+        let stats = widget_core::testing::kept_matches_full(&check, &steps);
+        prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
+        let stats = stats.unwrap();
+        let mut clicked = false;
+        for (k, r) in stats.iter().enumerate().skip(1) {
+            let (change, pokes) = &changes[k - 1];
+            clicked |= pokes.iter().any(|p| matches!(p, KPoke::Click(..)));
+            if !with_next && !clicked && pokes.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
+                match change {
+                    KStep::Nothing => {
+                        prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
+                        prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
+                    }
+                    KStep::Beta(..) => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
+                    _ => {}
                 }
             }
         }

@@ -88,12 +88,6 @@ impl<F: Family> Panel<F> {
         self.dirty = true;
     }
 
-    pub fn set_state(&mut self, state: F::State) {
-        if self.state != state {
-            self.state = state;
-            self.dirty = true;
-        }
-    }
 
     pub fn set_body(&mut self, body: Body) {
         if self.body != body {
