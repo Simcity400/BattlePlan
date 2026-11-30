@@ -26,7 +26,7 @@ pub(crate) struct GateDesign {
     pub chroma_floor: f64,
     pub lightness_band: [(f64, f64); 2],
     pub pairings: &'static [Pairing],
-    pub pending: &'static [&'static str],
+    pub pending: &'static [(&'static str, f64)],
 }
 
 impl GateDesign {
@@ -305,7 +305,7 @@ pub(crate) struct Gate<'a> {
     pub mark_floor: f64,
     pub series: &'a [Colour],
     pub palette: PaletteRules,
-    pub pending: Vec<&'static str>,
+    pub pending: Vec<(&'static str, f64)>,
 }
 
 impl<'a> Gate<'a> {
@@ -347,17 +347,18 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
         in_range(|| format!("series slot {}", slot + 1), c)?;
     }
     let mut pending = Vec::new();
-    let mut held = |name: &'static str, w: f64, floor: f64| {
-        let listed = gate.pending.contains(&name);
-        if listed {
-            pending.push(PendingFigure { name, worst: w as f32, min: floor as f32 });
+    let mut held = |name: &'static str, w: f64, floor: f64| -> Result<bool, ThemeError> {
+        let Some(&(_, at)) = gate.pending.iter().find(|(n, _)| *n == name) else { return Ok(false) };
+        if w < at {
+            return Err(ThemeError::PendingBelowRecord { name, ratio: w as f32, at: at as f32 });
         }
-        listed
+        pending.push(PendingFigure { name, worst: w as f32, min: floor as f32 });
+        Ok(true)
     };
     let mut text = Vec::with_capacity(gate.text.len());
     for ink in &gate.text {
         let [w, unsaturated, calm] = measure(&surfaces, ink);
-        if held(ink.name, w, gate.text_floor) {
+        if held(ink.name, w, gate.text_floor)? {
             continue;
         }
         if w < gate.text_floor {
@@ -371,7 +372,7 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
     for (mark, ink) in slots.chain(pairings) {
         let [w, unsaturated, calm] = measure(&surfaces, &ink);
         if let WeakestMark::Pairing(name) = mark
-            && held(name, w, gate.mark_floor)
+            && held(name, w, gate.mark_floor)?
         {
             continue;
         }

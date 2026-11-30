@@ -271,27 +271,69 @@
   },
   "primaryInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
+   ]
   },
   "secondaryInk": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
+   ]
   },
   "tertiaryInk": {
    "role": "text-tertiary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
+   ]
   },
   "accentInk": {
    "role": "accent-ink",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
+   ]
   },
   "positiveInk": {
    "role": "text-positive",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
+   ]
   },
   "negativeInk": {
    "role": "text-negative",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand",
+    "behindBarBand",
+    "hoverBand+behindBarBand",
+    "selectedBand+behindBarBand"
+   ]
   },
   "warningInk": "text-warning",
   "accentMark": {
@@ -310,9 +352,8 @@
    "role": "data-measure",
    "on": ["panel", "hoverBand", "selectedBand"]
   },
-  "behindBarMark": {
+  "behindBarBand": {
    "role": "data-measure",
-   "on": ["panel", "hoverBand", "selectedBand"],
    "opacity": "behindBarOpacity"
   },
   "tertiaryMark": {

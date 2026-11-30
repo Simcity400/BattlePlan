@@ -438,20 +438,39 @@ fn a_pending_pairing_is_measured_and_reported_but_not_refused() {
     let series = APPROVED_LIGHT.series();
     let gate = Gate { text: vec![Ink::on_panel("held", Colour::opaque(hex("#bbbbbb")))], ..white_gate(&series) };
     assert!(crate::gate::check(&gate).is_err());
-    let report = crate::gate::check(&Gate { pending: vec!["held"], ..gate }).unwrap();
+    let report = crate::gate::check(&Gate { pending: vec![("held", 1.0)], ..gate.clone() }).unwrap();
     assert_eq!(report.pending.len(), 1);
+    let refused = crate::gate::check(&Gate { pending: vec![("held", 4.0)], ..gate }).unwrap_err();
+    assert!(matches!(refused, ThemeError::PendingBelowRecord { name: "held", at: 4.0, .. }), "{refused}");
     let held = report.pending[0];
     assert!(held.name == "held" && held.worst < held.min && report.text.is_empty(), "{held:?}");
 }
 
 #[test]
-fn every_pending_pairing_fails_where_the_built_in_themes_draw_it() {
-    for &name in GATE.pending {
-        let failing = [Mode::Dark, Mode::Light].into_iter().flat_map(|mode| [100.0, least_contrast()].map(move |contrast| (mode, contrast))).any(|(mode, contrast)| {
-            let theme = Theme::custom(ThemeInputs { contrast, ..ThemeInputs::reference(mode) }).unwrap();
-            theme.gate_report().pending.iter().any(|p| p.name == name && p.worst < p.min)
-        });
-        assert!(failing, "{name} is pending but clears its floor in both themes at every contrast; take it off gate.pending");
+fn every_pending_pairing_fails_where_the_built_in_themes_draw_it_and_records_what_it_measures() {
+    let figures: Vec<PendingFigure> = [Mode::Dark, Mode::Light]
+        .into_iter()
+        .flat_map(|mode| [100.0, least_contrast()].map(move |contrast| (mode, contrast)))
+        .flat_map(|(mode, contrast)| Theme::custom(ThemeInputs { contrast, ..ThemeInputs::reference(mode) }).unwrap().gate_report().pending.clone())
+        .collect();
+    for &(name, at) in GATE.pending {
+        let mine: Vec<&PendingFigure> = figures.iter().filter(|p| p.name == name).collect();
+        assert!(mine.iter().any(|p| p.worst < p.min), "{name} is pending but clears its floor in both themes at every contrast; take it off gate.pending");
+        let worst = mine.iter().map(|p| f64::from(p.worst)).fold(f64::MAX, f64::min);
+        assert_eq!(at, (worst * 100.0).floor() / 100.0, "{name}: gate.pending records {at}; it measures {worst:.4} today");
+    }
+}
+
+#[test]
+fn a_pending_pairing_that_gets_worse_is_refused_by_name() {
+    let theme = Theme::dark();
+    for &(name, _) in GATE.pending {
+        let mut gate = Gate::of(&GATE, theme.colour(), theme.series().colours(), Mode::Dark);
+        for ink in gate.text.iter_mut().chain(gate.marks.iter_mut()).filter(|ink| ink.name == name) {
+            ink.colour = ink.colour.with_alpha(0.0);
+        }
+        let refused = crate::gate::check(&gate).unwrap_err();
+        assert!(matches!(refused, ThemeError::PendingBelowRecord { name: n, .. } if n == name), "{name}: {refused}");
     }
 }
 
@@ -534,7 +553,7 @@ fn a_family_checks_a_fill_it_derives_against_the_mark_floor() {
             Ok(ratio) | Err(ThemeError::FillBelowGate { ratio, .. }) => ratio,
             Err(other) => panic!("{other}"),
         };
-        for p in GATE.pairings.iter().filter(|p| !p.text && !GATE.pending.contains(&p.name) && p.on == [&[] as &[_]] && p.opacity == 1.0) {
+        for p in GATE.pairings.iter().filter(|p| !p.text && !GATE.pending.iter().any(|(n, _)| *n == p.name) && p.on == [&[] as &[_]] && p.opacity == 1.0) {
             let PairingInk::Role(role) = p.ink else { continue };
             let fill = theme.colour().get(role);
             assert!(theme.mark_contrast(fill).is_ok(), "{mode:?} {}", p.name);
@@ -618,7 +637,7 @@ fn the_order_of_colours_in_the_design_source_never_matters() {
 #[test]
 fn a_custom_theme_derives_from_its_inputs_and_clears_every_floor() {
     let inputs = ThemeInputs { canvas: hex("#14121b"), accent: hex("#f2a65a"), glow: hex("#d9826a"), ..ThemeInputs::DARK };
-    let theme = Theme::custom(inputs).unwrap();
+    let theme = crate::theme::Derivation::new(inputs).run(&crate::generated::RESOLVE_ORDER[inputs.mode.index()]).unwrap();
     let c = theme.colour();
     assert_eq!(c.surface_canvas.srgb, inputs.canvas);
     assert_eq!(c.accent.srgb, inputs.accent);
