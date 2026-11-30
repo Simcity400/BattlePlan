@@ -24,7 +24,13 @@ impl Offscreen {
     }
 
     pub fn shot(&self, gpu: &Gpu) -> Result<app_harness::Shot, String> {
-        let (width, height) = (self.texture.width(), self.texture.height());
+        read(gpu, &self.texture)
+    }
+}
+
+pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_harness::Shot, String> {
+    {
+        let (width, height) = (texture.width(), texture.height());
         let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("battleplan readback"),
@@ -34,16 +40,16 @@ impl Offscreen {
         });
         let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan readback") });
         encoder.copy_texture_to_buffer(
-            self.texture.as_image_copy(),
+            texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
-            self.texture.size(),
+            texture.size(),
         );
         gpu.queue().submit([encoder.finish()]);
         let (sent, mapped) = std::sync::mpsc::channel();
         buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sent.send(result)));
         gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
         mapped.recv().map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-        let bgra = matches!(self.texture.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let bgra = matches!(texture.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         {
             let data = buffer.slice(..).get_mapped_range().map_err(|error| error.to_string())?;
@@ -67,7 +73,7 @@ pub struct Run<'a> {
     pub pixels_per_point: f32,
 }
 
-fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
+pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
     std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
 }

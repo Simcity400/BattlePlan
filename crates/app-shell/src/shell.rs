@@ -188,6 +188,7 @@ pub struct Shell {
     search_focused: bool,
     pub(crate) last_lost: Option<String>,
     pub(crate) frame_cpu_ns: u64,
+    pub(crate) meter: BTreeMap<String, (u64, u64, u64)>,
     exit: bool,
 }
 
@@ -279,6 +280,7 @@ impl Shell {
             search_focused: false,
             last_lost: None,
             frame_cpu_ns: 0,
+            meter: BTreeMap::new(),
             exit: false,
             gpu,
         };
@@ -448,6 +450,9 @@ impl Shell {
         }
         self.draw(target, location == Location::Map, analytics);
         self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
+        let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
+        let entry = self.meter.entry(mode).or_default();
+        *entry = (entry.0 + 1, entry.1 + self.frame_cpu_ns, entry.2.max(self.frame_cpu_ns));
         FrameOutput { exit: self.exit, platform: Some(out) }
     }
 
@@ -867,6 +872,10 @@ impl Shell {
 
     pub fn frame_cpu_ns(&self) -> u64 {
         self.frame_cpu_ns
+    }
+
+    pub fn renderer_memory(&self) -> scene_render::MemoryStats {
+        self.renderer.memory()
     }
 
     pub fn widget_count(&self) -> usize {
