@@ -140,14 +140,21 @@ impl Timelines {
     }
 }
 
-pub fn choices_path(campaign: &[u8]) -> PathBuf {
-    let digest = blake3::hash(campaign);
-    replay_settings::recorder_settings::histories_folder()
-        .join(format!("{}.json", &digest.to_hex()[..32]))
+pub fn choices_path(campaign: &[u8]) -> io::Result<PathBuf> {
+    choices_path_in(platform::process(), campaign)
 }
 
-pub fn read_choices(campaign: &[u8]) -> Choices {
-    read_choices_at(&choices_path(campaign))
+pub fn choices_path_in(folders: &platform::Folders, campaign: &[u8]) -> io::Result<PathBuf> {
+    let digest = blake3::hash(campaign);
+    Ok(replay_settings::recorder_settings::histories_folder_in(folders)?.join(format!("{}.json", &digest.to_hex()[..32])))
+}
+
+pub fn read_choices(campaign: &[u8]) -> io::Result<Choices> {
+    read_choices_in(platform::process(), campaign)
+}
+
+pub fn read_choices_in(folders: &platform::Folders, campaign: &[u8]) -> io::Result<Choices> {
+    Ok(read_choices_at(&choices_path_in(folders, campaign)?))
 }
 
 fn read_choices_at(path: &Path) -> Choices {
@@ -162,23 +169,28 @@ fn read_choices_at(path: &Path) -> Choices {
         .unwrap_or_default()
 }
 
-pub fn write_choice(campaign: &[u8], segment: BranchId, parent: Option<BranchId>) -> io::Result<()> {
-    let path = choices_path(campaign);
-    let mut choices = read_choices_at(&path);
-    match parent {
-        Some(parent) => choices.insert(segment, parent),
-        None => choices.remove(&segment),
-    };
-    let held: BTreeMap<String, String> = choices
-        .into_iter()
-        .map(|(segment, parent)| (segment.to_string(), parent.to_string()))
-        .collect();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+pub fn write_choice(campaign: &[u8], segment: BranchId, parent: Option<BranchId>) -> io::Result<Option<String>> {
+    write_choice_in(platform::process(), campaign, segment, parent)
+}
+
+pub fn write_choice_in(folders: &platform::Folders, campaign: &[u8], segment: BranchId, parent: Option<BranchId>) -> io::Result<Option<String>> {
+    let path = choices_path_in(folders, campaign)?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
     }
-    let staged = path.with_extension("json.new");
-    std::fs::write(&staged, serde_json::to_vec(&held).map_err(io::Error::other)?)?;
-    std::fs::rename(staged, path)
+    replay_settings::exit::EXIT.under_lock(&path.with_extension("lock"), replay_settings::exit::What::Change, |receipt| {
+        let mut choices = read_choices_at(&path);
+        match parent {
+            Some(parent) => choices.insert(segment, parent),
+            None => choices.remove(&segment),
+        };
+        let held: BTreeMap<String, String> = choices
+            .into_iter()
+            .map(|(segment, parent)| (segment.to_string(), parent.to_string()))
+            .collect();
+        let bytes = serde_json::to_vec(&held).map_err(io::Error::other)?;
+        Ok(receipt.replace(&path, |out| io::Write::write_all(out, &bytes))?.warning)
+    })
 }
 
 type Counters = [Option<u32>; 13];
@@ -582,7 +594,7 @@ const UNRECORDED: &str = "Not recorded: this play happened while the recorder wa
 impl Replay {
     pub fn open_timelines(path: &Path) -> io::Result<Self> {
         let replay = Self::open_path(path)?;
-        let choices = read_choices(&replay.campaign_id);
+        let choices = read_choices(&replay.campaign_id)?;
         replay.into_timelines(&choices)
     }
 
@@ -764,6 +776,23 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_choices_live_in_a_located_folder_and_leave_other_writers_stages_alone() {
+        let root = std::env::temp_dir().join(format!("battleplan-histories-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folders = platform::Folders::under(&root, &root);
+        let path = choices_path_in(&folders, b"campaign").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path.with_extension("json.new"), b"another writer's").unwrap();
+        assert_eq!(write_choice_in(&folders, b"campaign", 7, Some(3)).unwrap(), None);
+        assert_eq!(read_choices_in(&folders, b"campaign").unwrap().get(&7), Some(&3));
+        assert_eq!(std::fs::read(path.with_extension("json.new")).unwrap(), b"another writer's");
+        let unplaced = platform::Folders::locate(platform::Layout::CURRENT, |_| None);
+        assert!(read_choices_in(&unplaced, b"campaign").is_err());
+        assert!(write_choice_in(&unplaced, b"campaign", 7, None).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn clock(count: u32, random: i32) -> Counters {
         let mut held = [Some(count); 13];

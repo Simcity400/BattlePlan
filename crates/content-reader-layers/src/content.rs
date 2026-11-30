@@ -1168,8 +1168,19 @@ fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Optio
         }
         return fs::canonicalize(path);
     }
-    let relative = normalize_relative(value)?;
-    fs::canonicalize(base.join(relative))
+    located(base, &normalize_relative(value)?, location)
+}
+
+pub(super) fn located(base: &Path, relative: &str, location: Location) -> io::Result<PathBuf> {
+    let exact = base.join(relative);
+    let wanted = |path: &Path| fs::metadata(path).is_ok_and(|kind| if location == Location::Folder { kind.is_dir() } else { kind.is_file() });
+    if wanted(&exact) {
+        return fs::canonicalize(exact);
+    }
+    match folded_candidates(base, relative, location == Location::Folder)?.into_iter().next() {
+        Some(found) => fs::canonicalize(found),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", exact.display()))),
+    }
 }
 
 fn windows_absolute(value: &str) -> bool {
@@ -1185,12 +1196,18 @@ pub(super) fn windows_parts(value: &str) -> Vec<&str> {
 fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: Option<&str>, location: Location) -> io::Result<PathBuf> {
     let parts = windows_parts(value);
     let same = |part: &str, name: &str| part.eq_ignore_ascii_case(name);
-    let under = |folder: &Path, rest: &[&str]| {
-        (!rest.is_empty() && !rest.contains(&"..")).then(|| rest.iter().fold(folder.to_path_buf(), |path, part| path.join(part)))
-    };
     let refused = |why: String| invalid(format!("its descriptor names the Windows path {value}, {why}"));
     let missing = || refused("and no mod of the same id is installed in this system's mod or Workshop folder".to_owned());
-    let installed = |path: Option<PathBuf>| path.and_then(|path| fs::canonicalize(path).ok()).ok_or_else(missing);
+    let find = |root: &Path, from: usize| -> io::Result<PathBuf> {
+        let rest = &parts[from..];
+        if rest.is_empty() || rest.contains(&"..") {
+            return Err(missing());
+        }
+        located(root, &rest.join("/"), location).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => missing(),
+            _ => refused(format!("and {error}")),
+        })
+    };
     let claimed = |folder: &Path, own: &str| -> io::Result<()> {
         match installed_mod_id(folder).map_err(|error| refused(format!("and {error}")))? {
             Some(installed) if !same_mod_id(&installed, own) => {
@@ -1213,7 +1230,7 @@ fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: 
         if let Some(remote) = remote.filter(|remote| !same_mod_id(remote, item)) {
             return Err(refused(format!("in Workshop item {item}, but its own id is {remote}")));
         }
-        let path = installed(under(root, &parts[at + 3..]))?;
+        let path = find(root, at + 3)?;
         claimed(&root.join(item), item)?;
         return Ok(path);
     }
@@ -1224,9 +1241,9 @@ fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: 
         _ => return Err(refused(format!("whose mod folder is ambiguous: {} of its folders are named mod", roots.len()))),
     };
     let mods = user_dir.join("mod");
-    let path = installed(under(&mods, &parts[at + 1..]))?;
+    let path = find(&mods, at + 1)?;
     if let (Some(remote), Location::Folder) = (remote, location) {
-        claimed(&mods.join(parts[at + 1]), remote)?;
+        claimed(&path, remote)?;
     }
     Ok(path)
 }
@@ -1240,18 +1257,7 @@ pub(super) fn installed_mod_id(folder: &Path) -> io::Result<Option<String>> {
     Ok(scalar(&document, b"remote_file_id").map_err(unreadable)?.filter(|id| !id.is_empty()))
 }
 
-pub(super) fn mod_id_key(id: &str) -> &str {
-    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
-        let trimmed = id.trim_start_matches('0');
-        if trimmed.is_empty() { "0" } else { trimmed }
-    } else {
-        id
-    }
-}
-
-pub(super) fn same_mod_id(left: &str, right: &str) -> bool {
-    mod_id_key(left) == mod_id_key(right)
-}
+pub(super) use replay_identity::{exact_id, mod_id_key, same_mod_id};
 
 fn descriptor_layer(
     id: String,
@@ -4778,7 +4784,7 @@ fn folded_candidates(root: &Path, relative: &str, folder: bool) -> io::Result<Ve
                     continue;
                 }
                 let kind = fs::metadata(&candidate)
-                    .map_err(|error| io::Error::new(error.kind(), format!("{} cannot be read: {error}", candidate.display())))?;
+                    .map_err(|error| io::Error::other(format!("{} cannot be read: {error}", candidate.display())))?;
                 if if wanted_folder { kind.is_dir() } else { kind.is_file() } {
                     found.push(name);
                 }
@@ -5290,12 +5296,13 @@ fn select_recorded_paths<'a>(
     kind: &str,
     ids: impl Iterator<Item = &'a str>,
     candidates: Vec<(String, PathBuf)>,
+    key: fn(&str) -> &str,
 ) -> io::Result<Vec<PathBuf>> {
     let mut available: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for (id, path) in candidates {
-        available.entry(id).or_default().push(path);
+        available.entry(key(&id).to_owned()).or_default().push(path);
     }
-    ids.map(|id| match available.remove(id).as_deref() {
+    ids.map(|id| match available.remove(key(id)).as_deref() {
         Some([path]) => Ok(path.clone()),
         Some(_) => Err(invalid(format!(
             "{kind} {id}: multiple installed descriptors match the recorded id"
@@ -5325,6 +5332,7 @@ fn recorded_dlc_paths(game_dir: &Path, recorded: &[Dlc]) -> io::Result<Vec<PathB
         "DLC",
         recorded.iter().map(|dlc| dlc.id.as_str()),
         candidates,
+        exact_id,
     )
 }
 
@@ -5357,6 +5365,7 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Strin
         "Mod",
         recorded.iter().map(|layer| layer.id.as_str()),
         candidates,
+        mod_id_key,
     )?
     .into_iter()
     .map(|path| {

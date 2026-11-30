@@ -26,6 +26,7 @@ replay-journal = { workspace = true, optional = true }
 replay-lanes.workspace = true
 replay-recording.workspace = true
 replay-settings.workspace = true
+platform.workspace = true
 
 serde_json.workspace = true
 
