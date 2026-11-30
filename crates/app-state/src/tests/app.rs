@@ -602,3 +602,22 @@ fn undo_cannot_overwrite_another_page() {
     assert_eq!(app.pages().placements()[0], before, "Land's widget keeps its own settings");
     assert_eq!(app.layouts().kind(), "saved", "and nothing is queued for disk");
 }
+
+#[test]
+fn closing_a_campaign_invalidates_its_header_request() {
+    use crate::country::{Followed, HeaderEffect, HeaderEvent};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
+    let moved = app.step(AppEvent::Playback(PlaybackEvent::Seek(120))).effects();
+    let Some(token) = moved.iter().find_map(|e| match e {
+        AppEffect::Header(_, HeaderEffect::Resolve { token, .. }) => Some(*token),
+        _ => None,
+    }) else { panic!("{moved:?}") };
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None })), Outcome::Ignored(Ignored::Stale), "the closed recording's answer is stale");
+    assert_eq!(app.followed(role), Followed::Player);
+    let again = open(&mut app, 1);
+    assert_eq!(again, role, "the role is reused for the next recording");
+    assert_eq!(app.followed(role), Followed::Player, "and starts from its player's country");
+}
