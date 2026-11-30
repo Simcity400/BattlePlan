@@ -626,3 +626,20 @@ fn checks_distinguish_damage_from_missing() {
     assert_eq!(damaged.damaged, 1, "a damaged initial payload is damage: {damaged:?}");
     assert!(damaged.first_difference.as_ref().is_some_and(|(_, why)| why.contains("damaged")), "and it is named, so the check fails: {damaged:?}");
 }
+
+#[test]
+fn a_stop_ends_verification_when_no_chunk_is_stored() {
+    let root = dir("verify-absent-stop");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let verified = crate::verify::verify_with(&recording, Span::new(0, 47).unwrap(), &cache, &instance, &AtomicBool::new(true), |_, _, _| Ok(false)).unwrap();
+    assert!(verified.stopped, "a stop is read before an absent chunk is passed over: {verified:?}");
+}
+
+#[test]
+fn the_seed_hour_of_the_first_hour_of_the_range_does_not_overflow() {
+    assert_eq!(drive::seed_hour(i32::MIN, i32::MIN, false), i32::MIN);
+    assert_eq!(drive::seed_hour(10, 15, false), 14);
+    assert_eq!(drive::seed_hour(10, 15, true), 10);
+}

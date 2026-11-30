@@ -114,7 +114,7 @@ impl Feed for Readers<'_> {
                 held
             }
             _ => {
-                let start = if self.from_start { first } else { first.max(hour - 1) };
+                let start = seed_hour(first, hour, self.from_start);
                 let ordinal = |hour: i32| u32::try_from(i64::from(hour) - i64::from(self.recording.run(run).map_or(first, |r| r.first_hour))).map_err(io::Error::other);
                 let (opened, spent) = timed(|| self.open(run, ordinal(start)?));
                 costs.iter_mut().for_each(|c| c.read_ns += spent / share);
@@ -140,6 +140,10 @@ impl Feed for Readers<'_> {
         self.held = Some(held);
         Ok(())
     }
+}
+
+pub(crate) fn seed_hour(first: i32, hour: i32, from_start: bool) -> i32 {
+    if from_start { first } else { first.max(hour.saturating_sub(1)) }
 }
 
 pub(crate) struct Lane {
