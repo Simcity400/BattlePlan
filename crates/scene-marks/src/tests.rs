@@ -1428,3 +1428,25 @@ fn removing_empty_labels_from_the_front_compacts_a_few_times() {
     assert!(sent <= 300 * 64 + 4 * 600, "{sent} patch bytes in 300 steps");
     assert!(most <= 600, "the order reached {most}");
 }
+
+#[test]
+fn the_axis_ceiling_comes_from_the_step_not_the_tick_list() {
+    use crate::motion::{nice_ceiling, nice_step};
+    assert_eq!(nice_ceiling(1500.0, 1500, true), 1500.0);
+    assert_eq!(nice_ceiling(1501.0, 1500, true), 1502.0);
+    assert_eq!(nice_step(3e38, 1, false), None, "a step of 5e38 does not fit the decimal");
+    assert_eq!(nice_step(1e-300, 1, false), None, "nor does one of 1e-300");
+    assert_eq!(nice_ceiling(3e38, 1, false), 3e38);
+}
+
+proptest! {
+    #[test]
+    fn the_axis_ceiling_is_the_first_step_at_or_above_the_value(value in 1e-300f64..1e300, count in 1u32..2000, whole in any::<bool>()) {
+        let ceiling = crate::motion::nice_ceiling(value, count, whole);
+        prop_assert!(ceiling >= value, "{ceiling} below {value}");
+        if let Some(step) = crate::motion::nice_step(value, count, whole) {
+            let step = step.to_f64();
+            prop_assert!(ceiling < value + step, "{ceiling} a whole step of {step} above {value}");
+        }
+    }
+}
