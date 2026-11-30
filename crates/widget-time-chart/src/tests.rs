@@ -1428,32 +1428,54 @@ fn a_gap_that_ends_before_it_starts_is_refused_on_both_paths() {
     assert!(matches!(st.finish(), Err(crate::BuildError::GapEndsBeforeStart { .. })));
 }
 
-#[test]
-fn decoding_refuses_a_chart_whose_own_columns_are_wrong() {
+pub(crate) fn refused_models() -> Vec<(&'static str, Option<&'static str>, TimeChartModel)> {
     let good = gappy();
-    let mut bad = good.clone();
-    bad.gaps = widget_core::model::Log::new(Vec::new());
-    bad.gaps.append(RowKey::from("g"), Vec::new()).unwrap();
-    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "a gap log without its columns");
-    let mut bad = good.clone();
-    bad.markers = widget_core::model::Log::new(Vec::new());
-    bad.markers.append(RowKey::from("m"), Vec::new()).unwrap();
-    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "a marker log without its columns");
-    let mut bad = good.clone();
+    let mut gaps = good.clone();
+    gaps.gaps = widget_core::model::Log::new(Vec::new());
+    gaps.gaps.append(RowKey::from("g"), Vec::new()).unwrap();
+    let mut markers = good.clone();
+    markers.markers = widget_core::model::Log::new(Vec::new());
+    markers.markers.append(RowKey::from("m"), Vec::new()).unwrap();
+    let mut looks = good.clone();
     let cols: Vec<widget_core::model::Column> = ["paint", "name", "art", "role"].into_iter().map(|k| widget_core::model::Column::new(k, k)).collect();
-    let mut looks = widget_core::model::Table::new(cols);
+    looks.looks = widget_core::model::Table::new(cols);
     for r in good.looks.rows() {
-        looks.push(r.key.clone(), vec![r.cells[1].clone(), r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()]).unwrap();
+        looks.looks.push(r.key.clone(), vec![r.cells[1].clone(), r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()]).unwrap();
     }
-    bad.looks = looks;
-    assert!(TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "look columns in another order");
-    let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
-    let mut w = Writer::default();
-    bad.encode_keyframe(&mut w, &mut |b| {
-        store.insert(b.id(), b.clone());
-    });
-    assert!(TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).is_err(), "the keyframe path checks the same");
-    assert_eq!(TimeChartModel::from_bytes(&good.to_bytes()).unwrap(), good);
+    let gap = |first: i32, last: i32| vec![widget_core::model::Cell::Int(i64::from(first)), widget_core::model::Cell::Int(i64::from(last)), widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()))];
+    let mut inside = good.clone();
+    inside.gaps.append(RowKey::from("g"), gap(H1936 + 60, H1936 + 61)).unwrap();
+    let mut backwards = good.clone();
+    backwards.gaps.append(RowKey::from("g"), gap(H1936 + 90, H1936 + 80)).unwrap();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "Stability", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(0)), (H1936 + 5, known(2))]);
+    let mut share = b.build().unwrap();
+    share.spec.0.format = Format::Share;
+    vec![
+        ("a gap log without its columns", None, gaps),
+        ("a marker log without its columns", None, markers),
+        ("look columns in another order", None, looks),
+        ("a reading inside a gap", Some("A"), inside),
+        ("a gap that ends before it starts", None, backwards),
+        ("a share format over a reading of two", Some("A"), share),
+    ]
+}
+
+#[test]
+fn decoding_refuses_a_chart_that_breaks_its_invariants_by_name() {
+    for (what, row, bad) in refused_models() {
+        let refusal = bad.check().expect_err(what);
+        assert!(!refusal.rule.is_empty() && refusal.row.as_ref().map(RowKey::as_str) == row, "{what}: {refusal:?}");
+        assert!(TimeChartModel::read(&bad.to_bytes()).is_err() && TimeChartModel::from_bytes(&bad.to_bytes()).is_err(), "{what}: decode");
+        let mut store: HashMap<u64, Arc<Block>> = HashMap::new();
+        let mut w = Writer::default();
+        bad.encode_keyframe(&mut w, &mut |b| {
+            store.insert(b.id(), b.clone());
+        });
+        assert!(TimeChartModel::decode_keyframe(&mut Reader::new(&w.bytes), &|id| store.get(&id).cloned()).is_err(), "{what}: the keyframe path checks the same");
+    }
+    let good = gappy();
+    assert_eq!(TimeChartModel::read(&good.to_bytes()).unwrap(), good);
 }
 
 fn hatches_in_data_hours(d: &Drawn) -> Vec<(f64, f64)> {
