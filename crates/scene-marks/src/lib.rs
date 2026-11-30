@@ -1,4 +1,5 @@
 mod builder;
+mod fault;
 mod geom;
 mod key;
 pub mod motion;
@@ -21,7 +22,6 @@ pub(crate) mod work {
         pub static SLOT_SCANS: Cell<usize> = const { Cell::new(0) };
         pub static PLACES: Cell<usize> = const { Cell::new(0) };
         pub static COMPACTIONS: Cell<usize> = const { Cell::new(0) };
-        pub static OWNER_VISITS: Cell<usize> = const { Cell::new(0) };
         pub static ANCESTORS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -35,9 +35,10 @@ pub(crate) mod work {
 }
 
 pub use builder::{
-    ArtId, Area, AreaPaint, Build, ClipId, Corners, Glass, GlassSource, Hatch, Paint, RectStyle, SceneBuilder, Shadow,
+    ArtId, Area, AreaPaint, Build, ClipId, Corners, Glass, GradientStyle, GlassSource, Hatch, Paint, RectStyle, SceneBuilder, Shadow,
     SlotId, Stamp, Stroke, RampId,
 };
+pub use fault::{Fault, FaultKind, Faults};
 pub use geom::{Color, Point, Rect, Transform, Tween};
 pub use key::{Key, KeyMap, StableHasher};
 pub use scene::{Fades, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
