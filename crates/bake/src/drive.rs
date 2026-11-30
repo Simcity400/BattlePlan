@@ -56,6 +56,16 @@ impl<'a> Readers<'a> {
         Self { recording, stretches, tables, maps, from_start, held: None }
     }
 
+    #[cfg(test)]
+    pub(crate) fn tables(&self) -> usize {
+        self.tables.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.held.as_ref().map_or(0, |held| held.readers.iter().map(TableReader::held_bytes).sum())
+    }
+
     fn open(&self, run: u32, ordinal: u32) -> io::Result<Vec<TableReader>> {
         self.tables
             .iter()
