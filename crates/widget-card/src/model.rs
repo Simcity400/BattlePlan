@@ -527,6 +527,7 @@ fn admits(m: &CardModel, d: &CardDelta) -> Result<(), Refusal> {
     m.rows.check(&d.rows).map_err(refused)?;
     m.meters.rows.check(&d.meters.rows).map_err(refused)?;
     let spec = &m.spec.0;
+    let hour = d.hour.unwrap_or(m.hour);
     for (k, c) in &d.head.set {
         check_scalar(spec, k, c)?;
     }
@@ -544,7 +545,7 @@ fn admits(m: &CardModel, d: &CardDelta) -> Result<(), Refusal> {
                 *slot = cell.clone();
             }
         }
-        check_row(spec, m.hour, m.rows.columns(), &r)?;
+        check_row(spec, hour, m.rows.columns(), &r)?;
     }
     Ok(())
 }
