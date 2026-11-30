@@ -674,17 +674,79 @@
   "ramp": "diverging"
  },
  "meter": {
-  "padX": 14,
   "padY": 10,
   "rowHeight": 30,
+  "subRowHeight": 36,
+  "compactRowHeight": 23,
+  "sectionHeight": 22,
+  "sectionGap": 10,
   "nameWidth": 120,
+  "nameRatio": 0.36,
+  "nameMax": 200,
+  "nameGap": 10,
+  "flagW": 20,
+  "flagH": 13,
+  "flagRadius": 2,
+  "artSize": 30,
+  "artRadius": 4,
+  "mediaGap": 8,
+  "pairGap": 5,
   "trackHeight": 6,
   "trackRadius": 3,
+  "trackMin": 40,
   "figureWidth": 52,
+  "figureGap": 10,
+  "noteWidth": 88,
+  "noteGap": 10,
+  "noteMinWidth": 460,
+  "thresholdTickHeight": 12,
+  "thresholdTickWidth": 1,
+  "endOverhang": 4,
+  "partialTabGap": 5,
+  "nameFont": "type-body",
+  "subFont": "type-label",
+  "figureFont": "type-data",
+  "noteFont": "type-label",
+  "sectionFont": "type-label",
   "track": "bar-track",
-  "fill": "data-measure",
   "thresholdTick": "axis",
-  "thresholdTickHeight": 12
+  "endRule": "axis",
+  "fill": {
+   "role": "data-measure",
+   "on": ["panel"]
+  },
+  "nameInk": {
+   "role": "text-primary",
+   "on": ["panel"]
+  },
+  "subInk": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
+  "figureInk": {
+   "role": "text-primary",
+   "on": ["panel"]
+  },
+  "boundInk": {
+   "role": "text-tertiary",
+   "on": ["panel"]
+  },
+  "noteInk": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
+  "sectionInk": {
+   "role": "text-primary",
+   "on": ["panel"]
+  },
+  "captionInk": {
+   "role": "text-secondary",
+   "on": ["panel"]
+  },
+  "missingInk": {
+   "role": "missing",
+   "on": ["panel"]
+  }
  },
  "timeline": {
   "laneHeight": 38,

@@ -341,6 +341,7 @@ widget-bars = { path = "crates/widget-bars" }
 widget-core = { path = "crates/widget-core" }
 widget-table = { path = "crates/widget-table" }
 widget-time-chart = { path = "crates/widget-time-chart" }
+widget-meter = { path = "crates/widget-meter" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }

@@ -36,6 +36,7 @@ widget-bars.workspace = true
 widget-table.workspace = true
 engine-heap.workspace = true
 widget-time-chart.workspace = true
+widget-meter.workspace = true
 wgpu = "30.0.1"
 winit = "=0.30.13"
 pollster.workspace = true
