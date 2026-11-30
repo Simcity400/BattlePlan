@@ -179,7 +179,7 @@ enum Tag {
     Pending,
 }
 
-const TAGS: [Tag; 6] = [Tag::Exact, Tag::Partial, Tag::AtLeast, Tag::NotRecorded, Tag::NotApplicable, Tag::Pending];
+const TAGS: &[Tag] = &[Tag::Exact, Tag::Partial, Tag::AtLeast, Tag::NotRecorded, Tag::NotApplicable, Tag::Pending];
 const SCALE_BITS: u32 = u8::BITS - MAX_SCALE.leading_zeros();
 const TAG_BITS: u32 = u8::BITS - SCALE_BITS;
 const TAG_MASK: u8 = (1 << TAG_BITS) - 1;

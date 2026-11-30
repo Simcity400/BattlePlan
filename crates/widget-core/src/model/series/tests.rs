@@ -170,10 +170,10 @@ fn reference(hs: &[Hour], lo: u64, hi: u64) -> Summary {
     if values.iter().any(|v| v.2) {
         flags |= flag::PARTIAL;
     }
-    if span.iter().any(|h| *h == Hour::Missing) {
+    if span.contains(&Hour::Missing) {
         flags |= flag::MISSING;
     }
-    if span.iter().any(|h| *h == Hour::Absent) {
+    if span.contains(&Hour::Absent) {
         flags |= flag::ABSENT;
     }
     let (first_i, last_i) = match (values.first(), values.last()) {
@@ -254,7 +254,7 @@ proptest! {
         let cut = cut % s.covered;
         let early = Spec { covered: cut + 1, lines: s.lines.iter().map(|l| l.iter().filter(|(at, _)| *at <= cut).cloned().collect()).collect() };
         let mut a = built(&early);
-        let mut b = full.clone();
+        let mut b = full;
         if drop && b.lines().len() > 1 {
             let mut step = b.step(b.hour()).unwrap();
             step.remove(&key(0));
@@ -271,11 +271,11 @@ proptest! {
     #[test]
     fn a_rewritten_history_travels_as_a_replacement(s in spec(6_000)) {
         let a = built(&s);
-        let mut other = s.clone();
+        let mut other = s;
         other.lines[0] = vec![(0, Gen::Value(7, 0))];
         let b = built(&other);
         let d = a.diff(&b);
-        let mut c = a.clone();
+        let mut c = a;
         c.apply(&SeriesDelta::from_bytes(&d.to_bytes()).unwrap());
         prop_assert_eq!(&c, &b);
     }

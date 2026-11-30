@@ -73,13 +73,21 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
             .collect(),
         Form::Stacked | Form::Share => vec![out.project(Projection { key: Key::of(("tc", "stack")), x: Some(window(l)), y: Some((axis_key(), ys2)), point: None, fade: None, opacity: 1.0 })],
     };
-    let (first, head_chunk) = chunks(l);
+    let n = l.lines.len().max(1) as u64;
+    let offsets: Vec<u64> = match l.form {
+        Form::Lines => (0..n).map(|i| i * l.chunk / n).collect(),
+        Form::Stacked | Form::Share => vec![0],
+    };
+    let ranges: Vec<(u64, u64)> = offsets.iter().map(|o| chunks(l, *o)).collect();
+    let (first, head_chunk) = (ranges.iter().map(|r| r.0).min().unwrap_or(0), ranges.iter().map(|r| r.1).max().unwrap_or(0));
     for c in first..head_chunk {
         match l.form {
             Form::Lines => {
-                for (line, slot) in l.lines.iter().zip(&slots) {
-                    out.b.set_slot(*slot);
-                    line_chunk(model, l, line, c, cx, out);
+                for ((line, slot), (r, off)) in l.lines.iter().zip(&slots).zip(ranges.iter().zip(&offsets)) {
+                    if c >= r.0 && c < r.1 {
+                        out.b.set_slot(*slot);
+                        line_chunk(model, l, line, c, *off, cx, out);
+                    }
                 }
             }
             Form::Stacked | Form::Share => {
@@ -94,9 +102,9 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
     out.b.set_clip(clip);
     match l.form {
         Form::Lines => {
-            for (line, slot) in l.lines.iter().zip(&slots) {
+            for ((line, slot), (r, off)) in l.lines.iter().zip(&slots).zip(ranges.iter().zip(&offsets)) {
                 out.b.set_slot(*slot);
-                line_chunk(model, l, line, head_chunk, cx, out);
+                line_chunk(model, l, line, r.1, *off, cx, out);
             }
             for (line, slot) in l.lines.iter().zip(&slots) {
                 head(l, line, *slot, cx, out);
@@ -132,10 +140,10 @@ fn line_key(line: &LinePlace) -> Key {
     Key::of(("tc", "line", line.key.as_str()))
 }
 
-fn chunks(l: &ChartLayout) -> (u64, u64) {
+fn chunks(l: &ChartLayout, offset: u64) -> (u64, u64) {
     let head = l.covered.saturating_sub(1);
-    let first = ((l.window.0.max(0.0) as u64) >> l.shift) / l.chunk;
-    (first - first % l.batch, (head >> l.shift) / l.chunk)
+    let first = (((l.window.0.max(0.0) as u64) >> l.shift) + offset) / l.chunk;
+    (first - first % l.batch, ((head >> l.shift) + offset) / l.chunk)
 }
 
 fn edge(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
@@ -145,7 +153,8 @@ fn edge(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<Cha
         let Some(text) = shaped else { continue };
         let at = (i64::from(t.hour) - i64::from(l.origin)) as f32;
         let k = Key::of(("tc", "tlabel", t.hour));
-        let fade = Fade { at: Point::new(at, 0.0), band: plot, px: st.edge_fade_px, top: false, sides: true };
+        let half = f32::midpoint(text.width, 0.0);
+        let fade = Fade { at: Point::new(at, 0.0), band: Rect::new(plot.x0 + half, plot.y0, plot.x1 - half, plot.y1), px: st.edge_fade_px, top: false, sides: true };
         out.project(Projection { x: Some(window(l)), point: Some(Tween::from(Point::new(at, 0.0))), fade: Some(fade), ..plain(k) });
         let ink = cx.ink(if t.major { ColourRole::TextPrimary } else { st.tick_ink });
         let y = baseline(l.axis_band.y0, l.axis_band.height(), text);
@@ -184,22 +193,26 @@ fn edge(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<Cha
     }
 }
 
-fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, offset: u64, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let Some(series) = model.series.line(&line.key) else { return };
     let h = &series.history;
     let (s, c) = (l.shift, l.chunk);
     let head = l.covered.saturating_sub(1);
     let last = head >> s;
-    let lo = chunk * c;
+    let lo = (chunk * c).saturating_sub(offset);
     if lo > last {
         return;
     }
     let step = model.spec().interpolation == Interpolation::Step;
     let area = line.area.then(|| line.colour.with_alpha(cx.styles.time_chart.focus_area_top_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX)));
     let style = Key::of((line.colour.0, line.width.to_bits(), step, area.map(|a| a.0))).0;
-    let hi = ((chunk + 1) * c - 1).min(last);
-    let sealed = ((chunk + 1) * c) << s <= l.covered;
-    let gk = line_key(line).child(("chunk", line.lineage, s, chunk, style, sealed));
+    let end = ((chunk + 1) * c).saturating_sub(offset);
+    if end == 0 {
+        return;
+    }
+    let hi = (end - 1).min(last);
+    let sealed = end << s <= l.covered;
+    let gk = line_key(line).child(("chunk", line.lineage, s, offset, chunk, style, sealed));
     if sealed && out.b.keep(gk) {
         return;
     }
@@ -221,7 +234,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
         let flat = sum.min == sum.max;
         if let Some(p) = prev.filter(|_| !sum.breaks_before()) {
             if let Some(fill) = area {
-                out.b.area(Key::default(), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { sum.first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
+                out.b.tiled_area(Key::default(), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { sum.first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
             }
             if flat && p.y == sum.first {
                 run = Some(run.map_or((p, x), |(a, _)| (a, x)));
@@ -305,20 +318,21 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, cx: &Ctx<'_>
         let emit = |out: &mut Out<ChartTarget>, i: usize, r: (f32, f32, f32, f32), edges: &mut Vec<(Point, Point, Color)>| {
             let colour = l.lines[i].colour;
             let fill = colour.with_alpha(st.stack_fill_opacity * l.lines[i].opacity);
-            out.b.rect(Key::default(), Rect::new(r.0, r.2, r.1, r.3), &RectStyle::fill(fill));
+            out.b.tiled_area(Key::default(), Area { x0: r.0, x1: r.1, top0: r.3, top1: r.3, bottom: r.2 }, &AreaPaint::Solid(fill));
             edges.push((Point::new(r.0, r.3), Point::new(r.1, r.3), colour.with_alpha(l.lines[i].opacity)));
         };
         for k in 0..n {
             let b = lo + k as u64;
             let x0 = (b << s) as f32;
             let x1 = (((b + 1) << s).min(l.covered)) as f32;
-            let gap = cols.iter().any(|col| col[k].is_missing());
-            let total: f32 = if share { cols.iter().filter(|col| col[k].has_value()).map(|col| col[k].last.max(0.0)).sum() } else { 1.0 };
-            let mut base = 0.0f32;
+            let negative_share = share && cols.iter().any(|col| col[k].has_value() && col[k].last < 0.0);
+            let gap = negative_share || cols.iter().any(|col| col[k].is_missing());
+            let total: f32 = if share { cols.iter().filter(|col| col[k].has_value()).map(|col| col[k].last).sum() } else { 1.0 };
+            let (mut up, mut down) = (0.0f32, 0.0f32);
             for (i, col) in cols.iter().enumerate() {
                 let sum = col[k];
-                let v = if gap || !sum.has_value() || total <= 0.0 { None } else { Some(if share { sum.last.max(0.0) / total } else { sum.last.max(0.0) }) };
-                let next = v.map(|v| (x0, x1, base, base + v)).filter(|r| r.3 > r.2);
+                let v = if gap || !sum.has_value() || total <= 0.0 { None } else { Some(if share { sum.last / total } else { sum.last }) };
+                let next = v.map(|v| if v >= 0.0 { (x0, x1, up, up + v) } else { (x0, x1, down + v, down) }).filter(|r| r.3 > r.2);
                 match (runs[i], next) {
                     (Some(r), Some(n)) if r.1 == n.0 && r.2 == n.2 && r.3 == n.3 => runs[i] = Some((r.0, n.1, r.2, r.3)),
                     (r, n) => {
@@ -328,8 +342,10 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, cx: &Ctx<'_>
                         runs[i] = n;
                     }
                 }
-                if let Some(v) = v {
-                    base += v;
+                match v {
+                    Some(v) if v >= 0.0 => up += v,
+                    Some(v) => down += v,
+                    None => {}
                 }
             }
         }

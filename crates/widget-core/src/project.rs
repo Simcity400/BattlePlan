@@ -76,13 +76,10 @@ impl Projection {
         let (sx, tx, sy, ty) = self.scales(fraction, domain);
         let fade = self.fade.map_or(1.0, |f| {
             let p = Point::new(f.at.x * sx + tx, f.at.y * sy + ty);
-            let ramp = |d: f32| if f.px > 0.0 { (d / f.px).clamp(0.0, 1.0) } else if d >= 0.0 { 1.0 } else { 0.0 };
+            let ramp = |d: f32| if f.px > 0.0 { (d / f.px + 1.0).clamp(0.0, 1.0) } else if d >= 0.0 { 1.0 } else { 0.0 };
             let mut o = 1.0f32;
             if f.top && self.y.is_some() {
-                o = o.min(ramp(p.y - f.band.y0));
-                if p.y > f.band.y1 {
-                    o = 0.0;
-                }
+                o = o.min(ramp(p.y - f.band.y0)).min(ramp(f.band.y1 - p.y));
             }
             if f.sides && self.x.is_some() {
                 o = o.min(ramp(p.x - f.band.x0)).min(ramp(f.band.x1 - p.x));
