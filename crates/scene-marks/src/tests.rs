@@ -717,39 +717,123 @@ fn a_kept_group_keeps_the_slots_it_declared_and_wrote() {
     assert_eq!(scene.transform(Key::of("earlier")), Some(Transform::translate(0.0, 9.0)));
 }
 
-#[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "duplicate mark key")]
-fn a_loose_mark_reusing_a_kept_groups_key_is_refused() {
-    let stamp = Stamp::fresh();
-    let mut scene = Scene::new();
+fn kept_and_fresh(draw: &dyn Fn(&mut SceneBuilder, usize), steps: usize) -> Vec<(Vec<u32>, usize)> {
+    let mut kept = Scene::new();
     let mut b = SceneBuilder::new();
-    assert!(!b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x111111);
-    b.end_group();
-    scene.reconcile_from(&mut b, Fades::NONE);
-    assert!(b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x222222);
-    scene.reconcile_from(&mut b, Fades::NONE);
+    let mut out = Vec::new();
+    for step in 0..steps {
+        draw(&mut b, step);
+        kept.reconcile_from(&mut b, Fades::NONE);
+        let mut fresh = SceneBuilder::new();
+        draw(&mut fresh, step);
+        let mut full = Scene::new();
+        full.reconcile(fresh.finish(), Fades::NONE);
+        assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())), "step {step}");
+        assert_eq!(kept.semantics(), full.semantics(), "step {step}");
+        assert_eq!(kept.faults(), full.faults(), "step {step}");
+        out.push((kept.draw_list().iter().map(|(r, _)| r.color).collect(), kept.faults()));
+    }
+    out
+}
+
+fn colours(hex: &[u32]) -> Vec<u32> {
+    hex.iter().map(|&h| Color::hex(h).0).collect()
 }
 
 #[test]
-#[cfg(not(debug_assertions))]
-fn a_loose_mark_reusing_a_kept_groups_key_never_takes_its_place() {
-    let stamp = Stamp::fresh();
+fn a_duplicate_mark_key_is_not_drawn_and_is_counted() {
+    let (red, green, blue) = (0xff0000, 0x00ff00, 0x0000ff);
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();
-    assert!(!b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x111111);
-    b.end_group();
+    rect_in(&mut b, "k", red);
+    rect_in(&mut b, "k", green);
+    b.rect(Key::of("k").child(2u32), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(Color::hex(blue)));
     scene.reconcile_from(&mut b, Fades::NONE);
-    assert!(b.group(Key::of("g"), stamp));
-    rect_in(&mut b, "k", 0x222222);
+    let drawn: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
+    assert_eq!(drawn, colours(&[red, blue]));
+    assert_eq!(scene.faults(), 1);
+    let _ = scene.patch();
+    rect_in(&mut b, "k", green);
     scene.reconcile_from(&mut b, Fades::NONE);
-    let colours: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
-    assert_eq!(colours, [Color::hex(0x111111).0, Color::hex(0x222222).0]);
+    assert_eq!(scene.faults(), 0);
+    let p = scene.patch();
+    assert_eq!(p.records.len(), 1, "the second key that now appears alone is the same mark");
+    assert!(p.order_runs.iter().all(|r| r.first == 0), "{p:?}");
     scene.reconcile_from(&mut b, Fades::NONE);
     assert!(scene.draw_list().is_empty());
+    assert_eq!(scene.faults(), 0);
+}
+
+#[test]
+fn a_loose_mark_reusing_a_kept_groups_key_is_not_drawn() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "k", 0x111111);
+            b.end_group();
+        }
+        if step == 1 || step == 2 {
+            rect_in(b, "k", 0x222222);
+        }
+    };
+    let steps = kept_and_fresh(&draw, 4);
+    assert_eq!(steps[1], (colours(&[0x111111]), 1));
+    assert_eq!(steps[2], (colours(&[0x111111]), 1));
+    assert_eq!(steps[3], (colours(&[0x111111]), 0));
+}
+
+#[test]
+fn a_loose_mark_before_a_kept_group_takes_its_key_and_the_group_is_rebuilt_next() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if step == 1 {
+            rect_in(b, "k", 0x222222);
+        }
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "k", 0x111111);
+            rect_in(b, "other", 0x333333);
+            b.end_group();
+        }
+    };
+    let steps = kept_and_fresh(&draw, 4);
+    assert_eq!(steps[1], (colours(&[0x222222, 0x333333]), 1));
+    assert_eq!(steps[2], (colours(&[0x111111, 0x333333]), 0));
+    assert_eq!(steps[3], (colours(&[0x111111, 0x333333]), 0));
+}
+
+#[test]
+fn a_group_whose_duplicate_was_dropped_draws_it_once_the_first_copy_leaves() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if step == 0 {
+            rect_in(b, "k", 0x222222);
+        }
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "k", 0x111111);
+            b.end_group();
+        }
+    };
+    let steps = kept_and_fresh(&draw, 3);
+    assert_eq!(steps[0], (colours(&[0x222222]), 1));
+    assert_eq!(steps[1], (colours(&[0x111111]), 0));
+    assert_eq!(steps[2], (colours(&[0x111111]), 0));
+}
+
+#[test]
+fn a_duplicate_group_key_is_not_drawn_and_is_counted() {
+    let (one, two) = (Stamp::fresh(), Stamp::fresh());
+    let draw = |b: &mut SceneBuilder, _: usize| {
+        if !b.group(Key::of("g"), one) {
+            rect_in(b, "a", 0x111111);
+            b.end_group();
+        }
+        if !b.group(Key::of("g"), two) {
+            rect_in(b, "b", 0x222222);
+            b.end_group();
+        }
+    };
+    let steps = kept_and_fresh(&draw, 3);
+    assert!(steps.iter().all(|s| *s == (colours(&[0x111111]), 1)), "{steps:?}");
 }
 
 #[test]

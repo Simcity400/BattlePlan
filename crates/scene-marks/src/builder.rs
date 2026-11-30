@@ -146,6 +146,7 @@ pub(crate) struct BuiltMark {
     pub key: Key,
     pub slot: u16,
     pub text: bool,
+    pub dropped: bool,
     pub start: u32,
     pub len: u32,
 }
@@ -184,6 +185,8 @@ pub struct Build {
     pub(crate) hits: Vec<BuiltHit>,
     pub(crate) nodes: Vec<BuiltNode>,
     pub(crate) items: Vec<BuiltItem>,
+    pub(crate) faults: usize,
+    pub(crate) spoiled: Vec<Key>,
 }
 
 pub(crate) struct ItemRanges {
@@ -214,6 +217,10 @@ impl Build {
         self.items.iter().filter(|i| i.kept).count()
     }
 
+    pub fn faults(&self) -> usize {
+        self.faults
+    }
+
     pub(crate) fn ends(&self) -> (usize, usize, usize) {
         (self.marks.len(), self.hits.len(), self.nodes.len())
     }
@@ -226,6 +233,8 @@ impl Build {
         self.hits.clear();
         self.nodes.clear();
         self.items.clear();
+        self.faults = 0;
+        self.spoiled.clear();
     }
 }
 
@@ -247,6 +256,7 @@ struct Committed {
     clips: (u16, u16),
     slots: (u32, u32),
     selected: (u32, u32),
+    keepable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -260,13 +270,15 @@ struct Open {
     slots: u32,
     outside: u16,
     selected: u32,
+    faults: usize,
 }
 
 #[derive(Default)]
 pub struct SceneBuilder {
     build: Build,
     slot_keys: KeyMap<u16>,
-    mark_keys: KeyMap<u32>,
+    mark_keys: KeyMap<()>,
+    skipping: bool,
     slot: u16,
     clip: u16,
     open: Option<Open>,
@@ -357,10 +369,14 @@ impl SceneBuilder {
     pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
         assert!(self.open.is_none(), "scene groups do not nest");
         self.loose = false;
+        if self.pending.contains_key(&key) {
+            self.build.faults += 1;
+            return true;
+        }
         let clips = self.build.clips.len();
         let context = self.context();
         let kept = match self.committed.get(&key).copied() {
-            Some(c) if c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.selections_hold(&c) && self.prefix_holds(clips) => Some(c),
+            Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && self.selections_hold(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
         let b = &mut self.build;
@@ -384,15 +400,15 @@ impl SceneBuilder {
                 let first = self.selected.len() as u32;
                 self.selected.extend_from_slice(&self.committed_selected[c.selected.0 as usize..c.selected.1 as usize]);
                 let selected = (first, self.selected.len() as u32);
-                let previous = self.pending.insert(key, Committed { slots, selected, ..c });
-                debug_assert!(previous.is_none(), "duplicate scene group {key:?}");
+                self.pending.insert(key, Committed { slots, selected, ..c });
                 true
             }
             None => {
                 let slots = self.declared.len() as u32;
                 let outside = self.build.slots.len() as u16;
                 let selected = self.selected.len() as u32;
-                self.open = Some(Open { key, stamp, slot: self.slot, clip: self.clip, context, clips: clips as u16, slots, outside, selected });
+                let faults = self.build.faults;
+                self.open = Some(Open { key, stamp, slot: self.slot, clip: self.clip, context, clips: clips as u16, slots, outside, selected, faults });
                 false
             }
         }
@@ -409,9 +425,9 @@ impl SceneBuilder {
             clips: (open.clips, end),
             slots: (open.slots, self.declared.len() as u32),
             selected: (open.selected, self.selected.len() as u32),
+            keepable: self.build.faults == open.faults,
         };
-        let previous = self.pending.insert(open.key, record);
-        debug_assert!(previous.is_none(), "duplicate scene group {:?}", open.key);
+        self.pending.insert(open.key, record);
     }
 
     pub fn forget(&mut self) {
@@ -432,6 +448,7 @@ impl SceneBuilder {
         self.clip = 0;
         self.open = None;
         self.loose = false;
+        self.skipping = false;
         self.verified = 0;
         self.broken = false;
     }
@@ -442,6 +459,11 @@ impl SceneBuilder {
     }
 
     pub(crate) fn commit(&mut self) {
+        for key in &self.build.spoiled {
+            if let Some(c) = self.pending.get_mut(key) {
+                c.keepable = false;
+            }
+        }
         std::mem::swap(&mut self.committed, &mut self.pending);
         self.committed_clips.clear();
         self.committed_clips.extend_from_slice(&self.build.clips);
@@ -458,21 +480,24 @@ impl SceneBuilder {
         }
     }
 
-    fn begin(&mut self, key: Key) -> Key {
-        self.begin_mark(key, false)
+    fn begin(&mut self, key: Key) {
+        self.begin_mark(key, false);
     }
 
-    fn begin_mark(&mut self, key: Key, text: bool) -> Key {
+    fn begin_mark(&mut self, key: Key, text: bool) {
         self.item();
-        let n = self.mark_keys.entry(key).or_insert(0);
-        *n += 1;
-        debug_assert!(*n == 1, "duplicate mark key {key:?}");
-        let key = if *n == 1 { key } else { key.child(*n) };
-        self.build.marks.push(BuiltMark { key, slot: self.slot, text, start: self.build.records.len() as u32, len: 0 });
-        key
+        self.skipping = self.mark_keys.insert(key, ()).is_some();
+        if self.skipping {
+            self.build.faults += 1;
+            return;
+        }
+        self.build.marks.push(BuiltMark { key, slot: self.slot, text, dropped: false, start: self.build.records.len() as u32, len: 0 });
     }
 
     fn push(&mut self, mut r: Record) {
+        if self.skipping {
+            return;
+        }
         r.slot = self.slot;
         r.clip = self.clip;
         self.build.records.push(r);

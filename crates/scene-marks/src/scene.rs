@@ -1,4 +1,4 @@
-use crate::builder::{Build, BuiltHit, BuiltNode, ItemRanges, SceneBuilder, Stamp, ranges};
+use crate::builder::{Build, BuiltHit, BuiltItem, BuiltNode, ItemRanges, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
@@ -146,6 +146,7 @@ pub struct Scene {
     opacity: f32,
     generation: u32,
     stats: ReconcileStats,
+    faults: usize,
     dirty_records: Vec<u32>,
     dirty_order: Vec<u32>,
     dirty_slots: Vec<u16>,
@@ -219,6 +220,7 @@ impl Scene {
             opacity: 1.0,
             generation: 0,
             stats: ReconcileStats::default(),
+            faults: 0,
             dirty_records: vec![BLANK],
             dirty_order: Vec::new(),
             dirty_slots: vec![0],
@@ -250,6 +252,10 @@ impl Scene {
         self.stats
     }
 
+    pub fn faults(&self) -> usize {
+        self.faults
+    }
+
     pub fn reconcile(&mut self, build: Build, fades: Fades) {
         let mut build = build;
         self.apply(&mut build, fades);
@@ -274,7 +280,10 @@ impl Scene {
 
         let mut in_place = true;
         let ends = build.ends();
-        let Build { marks: built, records, items: built_items, .. } = &mut *build;
+        self.faults = build.faults;
+        let kept = self.stats.groups_kept;
+        let mut kept_at: Option<KeyMap<usize>> = None;
+        let Build { marks: built, records, items: built_items, spoiled, .. } = &mut *build;
         for (ii, it) in built_items.iter().enumerate() {
             if it.kept {
                 continue;
@@ -283,13 +292,20 @@ impl Scene {
             for m in &mut built[ranges(built_items, ends, ii).marks] {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
-            let fresh = || MarkState { pool: Vec::new(), owner, slot, text: m.text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0 };
-            let mut st = self.marks.entry(m.key).or_insert_with(fresh);
-            let taken = st.owner.filter(|g| Some(*g) != owner);
-            if taken.is_some_and(|g| built_items.iter().any(|i| i.kept && i.group.map(|x| x.0) == Some(g))) {
-                debug_assert!(false, "duplicate mark key {:?}: it is kept in its group and drawn again", m.key);
-                m.key = m.key.child(2u32);
-                st = self.marks.entry(m.key).or_insert_with(fresh);
+            let text = m.text;
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), owner, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0 });
+            if let Some(rival) = st.owner.filter(|g| kept > 0 && Some(*g) != owner) {
+                let at = kept_at.get_or_insert_with(|| kept_items(built_items)).get(&rival).copied();
+                if let Some(at) = at {
+                    self.faults += 1;
+                    in_place = false;
+                    if at < ii {
+                        m.dropped = true;
+                        spoiled.extend(owner);
+                        continue;
+                    }
+                    spoiled.push(rival);
+                }
             }
             self.live = self.live + recs.len() - st.pool.len();
             st.owner = owner;
@@ -423,19 +439,23 @@ impl Scene {
             let r = ranges(built_items, ends, i);
             if it.kept {
                 let (key, _) = it.group.expect("a kept item is a group");
-                let old = old_items.remove(&key).filter(|o| o.group == it.group).expect("a kept group must be the one this scene received last");
-                for k in &old.marks {
+                let mut old = old_items.remove(&key).filter(|o| o.group == it.group).expect("a kept group must be the one this scene received last");
+                old.marks.retain(|k| {
                     let st = self.marks.get_mut(k).expect("kept mark");
+                    if st.owner != Some(key) {
+                        return false;
+                    }
                     st.seen = generation;
                     st.exiting = false;
-                }
+                    true
+                });
                 present.extend_from_slice(&old.marks);
                 items.push(old);
             } else {
                 let mut item = it.group.and_then(|(k, _)| old_items.remove(&k)).unwrap_or_default();
                 item.group = it.group;
                 item.marks.clear();
-                item.marks.extend(built[r.marks.clone()].iter().map(|m| m.key));
+                item.marks.extend(built[r.marks.clone()].iter().filter(|m| !m.dropped).map(|m| m.key));
                 present.extend_from_slice(&item.marks);
                 fill(&mut item, hits, &mut nodes, &r, &self.slot_map);
                 items.push(item);
@@ -877,6 +897,10 @@ impl Scene {
             (r, self.slot_record(r.slot))
         }).collect()
     }
+}
+
+fn kept_items(items: &[BuiltItem]) -> KeyMap<usize> {
+    items.iter().enumerate().filter(|(_, it)| it.kept).filter_map(|(i, it)| it.group.map(|g| (g.0, i))).collect()
 }
 
 fn fill(item: &mut ItemState, hits: &[BuiltHit], nodes: &mut impl Iterator<Item = BuiltNode>, r: &ItemRanges, map: &[u16]) {
