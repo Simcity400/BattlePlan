@@ -515,7 +515,7 @@ pub fn whole_spoken(c: &Ctx2<'_, '_>) -> Spoken {
 pub fn item_spoken(c: &Ctx2<'_, '_>, it: &Item<'_>) -> Spoken {
     let mut printed = it.value.text().drawn.clone();
     if let Some(s) = &it.share
-        && it.value.value.measured().is_some()
+        && it.value.value().measured().is_some()
         && !s.text().look.is_missing()
     {
         printed = format!("{printed} {}", s.text().drawn);

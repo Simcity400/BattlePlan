@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 use scene_marks::{Fades, Point, Rect, Role, Scene};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
-use widget_core::model::{Codec, Model, Paint, RowKey};
+use widget_core::model::{Codec, Model, Paint, Refusal, RowKey, Valid};
 use widget_core::testing::{Expected, KeptKit, MonoMeasure, Poke, Step};
 use widget_core::tooltip::TipValue;
 use widget_core::value::{Bound, Reason};
@@ -84,7 +84,7 @@ fn shown_of(m: &BreakdownModel, l: &BreakdownLayout, subject: &str, fact: &str) 
     reading(m, l).into_iter().find(|(s, f, _)| s == subject && f == fact).map(|(_, _, s)| s)
 }
 
-fn spent(form: Form) -> BreakdownModel {
+fn spent(form: Form) -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::new(10, form, "Spent", Format::Integer);
     b.whole(partial(5972, "Spending was not recorded for 2 hours.")).unit("PP").unrecorded("2 hours not recorded");
     b.part("Daily costs", who("Daily costs", 3), known(2071));
@@ -95,7 +95,7 @@ fn spent(form: Form) -> BreakdownModel {
     b.build().unwrap()
 }
 
-fn exact_world(form: Form) -> BreakdownModel {
+fn exact_world(form: Form) -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::new(10, form, "Controlled", Format::Integer);
     b.whole(known(8)).unit("states");
     b.part("A", who("Arvenia", 0), known(1));
@@ -104,7 +104,7 @@ fn exact_world(form: Form) -> BreakdownModel {
     b.build().unwrap()
 }
 
-fn partly_known(form: Form) -> BreakdownModel {
+fn partly_known(form: Form) -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::new(10, form, "Used", Format::Integer);
     b.whole(at_least(211, "New ships were not recorded.")).unit("IC");
     b.part("Repairs", who("Repairs", 2), known(211));
@@ -113,7 +113,7 @@ fn partly_known(form: Form) -> BreakdownModel {
     b.build().unwrap()
 }
 
-fn corrected(form: Form) -> BreakdownModel {
+fn corrected(form: Form) -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::new(10, form, "Lost", Format::Integer);
     b.whole(known(87));
     b.part("lost", who("Lost", 1), known(100));
@@ -122,7 +122,7 @@ fn corrected(form: Form) -> BreakdownModel {
     b.build().unwrap()
 }
 
-fn unaccounted(form: Form) -> BreakdownModel {
+fn unaccounted(form: Form) -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::new(10, form, "Controlled", Format::Integer);
     b.whole(known(12)).unit("states");
     b.part("GER", who("German Reich", 0), known(5));
@@ -137,14 +137,15 @@ const WIDE: Rect = Rect { x0: 0.0, y0: 0.0, x1: 1100.0, y1: 340.0 };
 fn the_builder_keeps_declared_order_and_refuses_bad_structure_by_name() {
     let m = spent(Form::Parts);
     let keys: Vec<&str> = m.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["Daily costs", "Decisions", &child_key("Decisions", "Plan A"), &child_key("Decisions", "Plan B"), "Other"]);
+    assert_eq!(keys, ["Daily costs", "Decisions", PLAN_A, PLAN_B, "Other"]);
     let mut b = BreakdownBuilder::parts(1, "Spent", Format::Integer);
     b.part("a", who("A", 0), known(1));
     b.part("a", who("A", 0), known(2));
-    assert_eq!(b.build().unwrap_err(), BuildError::DuplicateKey(RowKey::from("a")));
+    assert_eq!(b.build().unwrap_err(), Refusal::from(BuildError::DuplicateKey(RowKey::from("a"))));
     let mut b = BreakdownBuilder::parts(1, "Spent", Format::Integer);
     b.child("nobody", "x", kid("x"), Tint::Of(0), known(1));
-    assert!(matches!(b.build().unwrap_err(), BuildError::UnknownParent { .. }));
+    let nx = child_key("nobody", "x");
+    assert_eq!(b.build().unwrap_err(), Refusal::from(BuildError::UnknownParent { row: RowKey::from(nx.as_str()), parent: RowKey::from("nobody") }));
     let mut b = BreakdownBuilder::parts(1, "Spent", Format::Integer);
     b.part("a", who("A", 0), known(3));
     let ax = child_key("a", "x");
@@ -152,47 +153,84 @@ fn the_builder_keeps_declared_order_and_refuses_bad_structure_by_name() {
     let axy = child_key(&ax, "y");
     b.child(&ax, "y", kid("y"), Tint::Of(0), known(1));
     b.child(&axy, "z", kid("z"), Tint::Of(0), known(1));
-    assert!(matches!(b.build().unwrap_err(), BuildError::TooDeep(_)));
-    assert_eq!(BreakdownBuilder::parts(1, " ", Format::Integer).build().unwrap_err(), BuildError::BlankLabel);
+    assert_eq!(b.build().unwrap_err(), Refusal::from(BuildError::TooDeep(RowKey::from(DEEP_Z))));
+    assert_eq!(BreakdownBuilder::parts(1, " ", Format::Integer).build().unwrap_err(), Refusal::from(BuildError::BlankLabel));
 }
 
-pub fn refused() -> (Vec<(&'static str, Vec<u8>)>, Vec<(&'static str, crate::BreakdownDelta)>) {
-    let good = spent(Form::Ring);
-    let mut bytes = Vec::new();
-    let mut swapped = good.clone();
-    swapped.rows.sort_by(|a, b| b.key.cmp(&a.key));
-    bytes.push(("a child listed before its parent", swapped.to_bytes()));
+const PLAN_A: &str = "Decisions\u{1f}Plan A";
+const PLAN_B: &str = "Decisions\u{1f}Plan B";
+const DEEP_Y: &str = "a\u{1f}x\u{1f}y";
+const DEEP_Z: &str = "a\u{1f}x\u{1f}y\u{1f}z";
+
+fn deep() -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::parts(1, "Spent", Format::Integer);
-    b.part("a", who("A", 0), known(1));
-    let mut bad = b.build().unwrap();
-    let name = bad.rows.column(crate::col::NAME).unwrap();
-    bad.rows.set(0, name, widget_core::Cell::Int(4));
-    bytes.push(("a name cell that holds a number", bad.to_bytes()));
-    let mut deltas = Vec::new();
-    deltas.push(("a delta that lists a child before its parent", good.diff(&swapped)));
-    let parent = good.rows.column(crate::col::PARENT).unwrap();
-    let mut orphan = good.clone();
-    orphan.rows.set(0, parent, widget_core::Cell::Key(RowKey::from("nobody")));
-    deltas.push(("a delta that gives a part a parent the breakdown does not hold", good.diff(&orphan)));
-    (bytes, deltas)
+    b.whole(known(3));
+    b.part("a", who("A", 0), known(3));
+    b.child("a", "x", kid("x"), Tint::Of(0), known(2));
+    b.child(&child_key("a", "x"), "y", kid("y"), Tint::Of(0), known(1));
+    b.build().unwrap()
+}
+
+pub fn refused() -> Vec<widget_core::testing::Refused<BreakdownModel>> {
+    use widget_core::model::{Cell, TableDelta, table};
+    use widget_core::testing::{Names, Refused};
+    let good = spent(Form::Ring);
+    let col = |k: &str| u32::try_from(good.rows.column(k).unwrap()).unwrap();
+    let cells = |row: &str, c: &str, cell: Cell| crate::BreakdownDelta { rows: TableDelta { cells: vec![(RowKey::from(row), col(c), cell)], ..TableDelta::default() }, ..crate::BreakdownDelta::default() };
+    let mut swapped = good.clone().into_model();
+    swapped.rows.sort_by(|a, b| b.key.cmp(&a.key));
+    let mut moved = good.clone().into_model();
+    moved.rows.sort_by(|a, b| (b.key.as_str() == PLAN_A).cmp(&(a.key.as_str() == PLAN_A)));
+    let mut blank = good.clone().into_model();
+    blank.spec.0.label = " ".into();
+    let mut misnamed = good.clone().into_model();
+    let name = misnamed.rows.column(crate::col::NAME).unwrap();
+    misnamed.rows.set(0, name, Cell::Int(4));
+    let mut short = good.clone().into_model();
+    let keep: Vec<widget_core::model::Column> = short.rows.columns().iter().filter(|c| &*c.key != crate::col::NOTE).cloned().collect();
+    short.rows = widget_core::model::Table::new(keep);
+    let d = deep();
+    let mut deeper = d.clone().into_model();
+    let width = deeper.rows.columns().len();
+    let mut row = vec![Cell::Empty; width];
+    row[deeper.rows.column(crate::col::NAME).unwrap()] = Cell::Text(TextValue::Known(widget_core::Text::new("z").unwrap()));
+    row[deeper.rows.column(crate::col::PARENT).unwrap()] = Cell::Key(RowKey::from(DEEP_Y));
+    deeper.rows.push(RowKey::from(DEEP_Z), row).unwrap();
+    let wrong = "of the wrong kind";
+    vec![
+        Refused::Bytes { bytes: swapped.to_bytes(), names: Names { row: Some(PLAN_B), column: Some("parent"), rule: "is not listed under" } },
+        Refused::Bytes { bytes: misnamed.to_bytes(), names: Names { row: Some("Daily costs"), column: Some("name"), rule: wrong } },
+        Refused::Bytes { bytes: blank.to_bytes(), names: Names { row: None, column: None, rule: "blank" } },
+        Refused::Delta { from: good.clone(), delta: cells("Daily costs", crate::col::VALUE, Cell::Int(3)), names: Names { row: Some("Daily costs"), column: Some("value"), rule: wrong } },
+        Refused::Delta { from: good.clone(), delta: cells("Other", crate::col::TINT, Cell::Int(999)), names: Names { row: Some("Other"), column: Some("tint"), rule: wrong } },
+        Refused::Delta { from: good.clone(), delta: cells("Other", crate::col::PARENT, Cell::Key(RowKey::from("nobody"))), names: Names { row: Some("Other"), column: Some("parent"), rule: "does not hold" } },
+        Refused::Delta { from: good.clone(), delta: good.diff(&moved), names: Names { row: Some(PLAN_A), column: Some("parent"), rule: "is not listed under" } },
+        Refused::Delta { from: d.clone(), delta: d.diff(&deeper), names: Names { row: Some(DEEP_Z), column: None, rule: "nested deeper" } },
+        Refused::Delta { from: good.clone(), delta: good.diff(&blank), names: Names { row: None, column: None, rule: "blank" } },
+        Refused::Delta { from: good.clone(), delta: good.diff(&short), names: Names { row: None, column: Some("note"), rule: "needs the column" } },
+        Refused::Delta { from: good.clone(), delta: cells("ghost", crate::col::VALUE, Cell::Value(known(1))), names: Names { row: Some("ghost"), column: None, rule: table::UNKNOWN_ROW } },
+    ]
 }
 
 #[test]
-fn refused_bytes_and_deltas_are_refused_by_name_on_the_public_paths() {
-    let (bytes, deltas) = refused();
-    for (what, b) in bytes {
-        match BreakdownModel::read(&b) {
-            Err(widget_core::model::CodecError::Refused(r)) => assert!(r.row.is_some(), "{what}: the refusal names no row: {r}"),
-            other => panic!("{what}: read gave {other:?}"),
+fn refused_bytes_and_deltas_are_refused_by_name_and_leave_the_model_unchanged() {
+    use widget_core::testing::Refused;
+    let named = |r: &Refusal, n: &widget_core::testing::Names| r.row.as_ref().map(|k| k.as_str()) == n.row && r.column.as_deref() == n.column && r.rule.contains(n.rule);
+    for (i, r) in refused().into_iter().enumerate() {
+        match r {
+            Refused::Bytes { bytes, names } => match Valid::<BreakdownModel>::read(&bytes) {
+                Err(widget_core::model::CodecError::Refused(r)) => assert!(named(&r, &names), "bytes {i}: {r:?}"),
+                other => panic!("bytes {i}: read gave {other:?}"),
+            },
+            Refused::Delta { from, delta, names } => {
+                let mut m = from.clone();
+                match m.apply(&delta) {
+                    Err(widget_core::model::DeltaError::Refused(r)) => assert!(named(&r, &names), "delta {i}: {r:?}"),
+                    other => panic!("delta {i}: apply gave {other:?}"),
+                }
+                assert_eq!(*m, *from, "delta {i}: a refused delta changes nothing");
+            }
         }
-    }
-    for (what, d) in deltas {
-        let mut m = spent(Form::Ring);
-        match m.apply(&d) {
-            Err(widget_core::model::DeltaError::Refused(r)) => assert!(r.row.is_some() && r.column.is_some(), "{what}: {r}"),
-            other => panic!("{what}: apply gave {other:?}"),
-        }
-        assert_eq!(m, spent(Form::Ring), "{what}: a refused delta changes nothing");
     }
 }
 
@@ -204,8 +242,8 @@ fn a_delta_round_trips_through_bytes_and_rebuilds_the_next_model() {
     assert_eq!(back, d);
     let mut m = a;
     m.apply(&back).unwrap();
-    assert_eq!(m, b);
-    assert_eq!(BreakdownModel::read(&b.to_bytes()).unwrap(), b);
+    assert_eq!(*m, *b);
+    assert_eq!(*Valid::<BreakdownModel>::read(&b.to_bytes()).unwrap(), *b);
 }
 
 #[test]
@@ -452,7 +490,7 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     let body = WIDE;
     for form in FORMS {
         let exact = draw(&kit, &exact_world(form), None, &BreakdownState::default(), body);
-        let cases: [(&str, BreakdownModel); 4] = [("partial whole", spent(form)), ("lower bound", partly_known(form)), ("missing part", unaccounted(form)), ("withheld", corrected(form))];
+        let cases: [(&str, Valid<BreakdownModel>); 4] = [("partial whole", spent(form)), ("lower bound", partly_known(form)), ("missing part", unaccounted(form)), ("withheld", corrected(form))];
         for (what, m) in cases {
             let d = draw(&kit, &m, None, &BreakdownState::default(), body);
             assert_ne!(scene_digest(&exact.scene), scene_digest(&d.scene), "{form:?}: {what} draws the same scene as the exact one");
@@ -519,7 +557,7 @@ fn arb_gen() -> impl Strategy<Value = Gen> {
     })
 }
 
-fn model_of(g: &Gen) -> BreakdownModel {
+fn model_of(g: &Gen) -> Valid<BreakdownModel> {
     let mut b = BreakdownBuilder::new(1, FORMS[g.form % FORMS.len()], "Spent", Format::Integer);
     let sum: i64 = g.parts.iter().map(|p| match p.1 { V::K(x) | V::P(x) | V::A(x) => x, _ => 0 }).sum();
     b.whole(g.whole.as_ref().map_or_else(|| known(sum + g.extra), val)).unit("PP");
@@ -636,7 +674,7 @@ fn summary(l: &BreakdownLayout) -> String {
     format!("{:?}\n{:?}\n{:?}\n{:?}", l.entries, l.picture, rows, (&l.open, &l.expandable))
 }
 
-fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&BreakdownLayout) -> String, seed: u64) -> KeptKit<'a, Breakdown> {
+fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&BreakdownLayout) -> String, refused: &'a [widget_core::testing::Refused<BreakdownModel>], seed: u64) -> KeptKit<'a, Breakdown> {
     KeptKit {
         cx: kit.cx(),
         frame: widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() },
@@ -645,11 +683,12 @@ fn kit_of<'a>(kit: &'a Kit, view: &'a dyn Fn(&BreakdownLayout) -> String, seed: 
         layout: view,
         targets: &target_rects,
         acted: &acted,
+        refused,
         seed,
     }
 }
 
-fn step(model: BreakdownModel, next: Option<BreakdownModel>, size: (f32, f32), pokes: Vec<Poke>) -> Step<BreakdownModel> {
+fn step(model: Valid<BreakdownModel>, next: Option<Valid<BreakdownModel>>, size: (f32, f32), pokes: Vec<Poke>) -> Step<BreakdownModel> {
     Step { model: Some((model, next)), revision: 0, size, pokes }
 }
 
@@ -661,7 +700,8 @@ fn panel_reading(p: &Panel<Breakdown>, subject: &str, fact: &str) -> Option<Show
 fn independent_facts_hold_on_a_kept_and_a_rebuilt_panel() {
     let kit = Kit::new();
     let view = summary;
-    let check = kit_of(&kit, &view, 7);
+    let refused = refused();
+    let check = kit_of(&kit, &view, &refused, 7);
     let size = (900.0, 360.0);
     let spoken_exact = |p: &Panel<Breakdown>| {
         let nodes = p.semantics();
@@ -687,8 +727,9 @@ fn independent_facts_hold_on_a_kept_and_a_rebuilt_panel() {
         Some(t) if t.title == "Cordia" => Ok(()),
         other => Err(format!("the pinned part's tooltip is {:?}", other.map(|t| t.title))),
     };
-    let mut reversed = exact_world(Form::Parts);
+    let mut reversed = exact_world(Form::Parts).into_model();
     reversed.rows.sort_by(|a, b| b.key.cmp(&a.key));
+    let reversed = Valid::new(reversed).unwrap();
     let cordia_row = |l: f32| Point::new(30.0, 38.0 + l);
     let expected = [
         Expected { name: "a known 1 of 8 is spoken as an exact 12.5%", steps: vec![step(exact_world(Form::Parts), None, size, Vec::new())], holds: &spoken_exact },
@@ -716,7 +757,8 @@ proptest! {
     fn kept_panels_draw_the_same_scene_as_a_full_rebuild(g in arb_gen(), changes in arb_changes(), with_next in any::<bool>(), w in 200.0f32..1000.0, h in 150.0f32..500.0, seed in any::<u64>()) {
         let kit = Kit::new();
         let view = summary;
-        let check = kit_of(&kit, &view, seed);
+        let refused = refused();
+        let check = kit_of(&kit, &view, &refused, seed);
         let steps = steps_of(g, &changes, with_next, (w, h));
         let result = widget_core::testing::kept_matches_full(&check, &steps);
         prop_assert!(result.is_ok(), "{}", result.unwrap_err());
@@ -933,4 +975,24 @@ fn the_whole_and_the_unaccounted_share_have_their_own_tooltips() {
     let d = draw(&kit, &p, None, &BreakdownState::default(), WIDE);
     let whole = Breakdown::tooltip(&p, &d.layout, &Piece::Whole).unwrap();
     assert!(whole.rows.iter().any(|r| r.label == "Spent" && matches!(&r.value, TipValue::Partial { reason, .. } if reason.contains("2 hours"))), "{:?}", whole.rows);
+}
+
+#[test]
+fn a_note_the_hole_cannot_hold_is_not_drawn_cut_and_the_reading_still_carries_the_withheld_shares() {
+    let kit = Kit::new();
+    let m = partly_known(Form::Ring);
+    for body in [WIDE, Rect::new(0.0, 0.0, 300.0, 240.0)] {
+        let d = draw(&kit, &m, None, &BreakdownState::default(), body);
+        let cut: Vec<String> = d.layout.picture.iter().filter_map(|mk| match mk {
+            Mark::Text { text, .. } if text.truncated => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        }).collect();
+        assert!(cut.is_empty(), "at {body:?} the picture draws cut text {cut:?}");
+        assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld));
+        assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::AtLeast));
+        let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Whole).unwrap();
+        assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(w) if w == crate::AT_LEAST)));
+        let whole = d.layout.entries.iter().find(|e| e.piece == Piece::Whole).and_then(|e| e.node.as_ref()).unwrap();
+        assert!(whole.1.spoken.contains(crate::AT_LEAST), "{}", whole.1.spoken);
+    }
 }

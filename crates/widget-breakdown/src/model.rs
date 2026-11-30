@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Valid, Writer};
 use widget_core::value::{Reason, Text};
 use widget_core::{Art, Format, TextValue, Value};
 
@@ -156,28 +156,34 @@ pub fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
     }
 }
 
-fn check_cells(columns: &[Column], row: &Row) -> Result<(), BuildError> {
-    for (c, cell) in columns.iter().zip(&row.cells) {
-        let kind = match &*c.key {
-            col::NAME => Some((col::NAME, matches!(cell, Cell::Text(_)))),
-            col::ART => Some((col::ART, matches!(cell, Cell::Empty | Cell::Art(_)))),
-            col::PAINT => Some((col::PAINT, matches!(cell, Cell::Empty | Cell::Paint(_)))),
-            col::PARENT => Some((col::PARENT, matches!(cell, Cell::Empty | Cell::Key(_)))),
-            col::TINT => Some((col::TINT, match cell {
-                Cell::Empty => true,
-                Cell::Int(i) => u8::try_from(*i).is_ok(),
-                _ => false,
-            })),
-            col::VALUE => Some((col::VALUE, matches!(cell, Cell::Empty | Cell::Value(_)))),
-            col::COUNT => Some((col::COUNT, matches!(cell, Cell::Empty | Cell::Value(_)))),
-            col::NOTE => Some((col::NOTE, matches!(cell, Cell::Empty | Cell::Text(_)))),
-            _ => None,
-        };
-        if let Some((column, false)) = kind {
-            return Err(BuildError::BadCell { row: row.key.clone(), column });
-        }
+fn check_cell(column: &Column, row: &RowKey, cell: &Cell) -> Result<(), BuildError> {
+    let kind = match &*column.key {
+        col::NAME => Some((col::NAME, matches!(cell, Cell::Text(_)))),
+        col::ART => Some((col::ART, matches!(cell, Cell::Empty | Cell::Art(_)))),
+        col::PAINT => Some((col::PAINT, matches!(cell, Cell::Empty | Cell::Paint(_)))),
+        col::PARENT => Some((col::PARENT, matches!(cell, Cell::Empty | Cell::Key(_)))),
+        col::TINT => Some((col::TINT, match cell {
+            Cell::Empty => true,
+            Cell::Int(i) => u8::try_from(*i).is_ok(),
+            _ => false,
+        })),
+        col::VALUE => Some((col::VALUE, matches!(cell, Cell::Empty | Cell::Value(_)))),
+        col::COUNT => Some((col::COUNT, matches!(cell, Cell::Empty | Cell::Value(_)))),
+        col::NOTE => Some((col::NOTE, matches!(cell, Cell::Empty | Cell::Text(_)))),
+        _ => None,
+    };
+    match kind {
+        Some((column, false)) => Err(BuildError::BadCell { row: row.clone(), column }),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+fn check_cells(columns: &[Column], row: &Row) -> Result<(), BuildError> {
+    columns.iter().zip(&row.cells).try_for_each(|(c, cell)| check_cell(c, &row.key, cell))
+}
+
+pub fn check_spec(spec: &BreakdownSpec) -> Result<(), BuildError> {
+    if spec.label.trim().is_empty() { Err(BuildError::BlankLabel) } else { Ok(()) }
 }
 
 pub fn check(t: &Table) -> Result<(), BuildError> {
@@ -210,20 +216,31 @@ pub fn check(t: &Table) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn table_refusal(e: DeltaError) -> Refusal {
+    match e {
+        DeltaError::Refused(r) => r,
+        other => Refusal::new(other.to_string()),
+    }
+}
+
 fn admits(t: &Table, d: &TableDelta) -> Result<(), Refusal> {
     if let Some(reset) = &d.reset {
         return check(reset).map_err(Refusal::from);
     }
-    let structural = [col::NAME, col::ART, col::PAINT, col::PARENT, col::TINT, col::VALUE, col::COUNT, col::NOTE];
-    let touches = d.cells.iter().any(|(_, c, _)| usize::try_from(*c).ok().and_then(|c| t.columns().get(c)).is_some_and(|c| structural.contains(&&*c.key)));
-    if !d.reorders() && !touches {
-        return Ok(());
+    t.check(d).map_err(table_refusal)?;
+    let parent = t.column(col::PARENT);
+    let structural = d.reorders() || d.cells.iter().any(|(_, c, _)| usize::try_from(*c).ok() == parent);
+    if structural {
+        let mut after = t.clone();
+        after.change(d).map_err(table_refusal)?;
+        return check(&after).map_err(Refusal::from);
     }
-    let mut after = t.clone();
-    if after.apply(d).is_err() {
-        return Ok(());
+    for (row, c, cell) in &d.cells {
+        if let Some(column) = usize::try_from(*c).ok().and_then(|c| t.columns().get(c)) {
+            check_cell(column, row, cell).map_err(Refusal::from)?;
+        }
     }
-    check(&after).map_err(Refusal::from)
+    Ok(())
 }
 
 impl Model for BreakdownModel {
@@ -234,18 +251,22 @@ impl Model for BreakdownModel {
     }
 
     fn change(&mut self, d: &BreakdownDelta) -> Result<(), DeltaError> {
-        self.rows.apply(&d.rows)?;
+        self.rows.change(&d.rows)?;
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.apply(&d.spec)
+        self.spec.change(&d.spec)
     }
 
     fn check(&self) -> Result<(), Refusal> {
+        check_spec(&self.spec.0).map_err(Refusal::from)?;
         check(&self.rows).map_err(Refusal::from)
     }
 
     fn admits(&self, d: &BreakdownDelta) -> Result<(), Refusal> {
+        if let Some(spec) = &d.spec {
+            check_spec(spec).map_err(Refusal::from)?;
+        }
         admits(&self.rows, &d.rows)
     }
 }
@@ -406,12 +427,11 @@ impl BreakdownBuilder {
         RowMut { b: self, row }
     }
 
-    pub fn build(self) -> Result<BreakdownModel, BuildError> {
+    pub fn build(self) -> Result<Valid<BreakdownModel>, Refusal> {
         if let Some(e) = self.error {
-            return Err(e);
+            return Err(e.into());
         }
-        check(&self.table)?;
-        Ok(BreakdownModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
+        Valid::new(BreakdownModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
     }
 }
 
