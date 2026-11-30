@@ -325,7 +325,7 @@ fn capture_alive(viewer: &Viewer) -> io::Result<()> {
 #[test]
 fn the_playback_harness_keeps_the_named_capture_refusal() {
     let mut viewer = Viewer::create(super::Config::default(), Options::default(), None,
-        Arc::new(std::sync::Mutex::new(None)), None, None);
+        Arc::new(std::sync::Mutex::new(None)), None);
     viewer.capture_note = Some("The Buildings inputs did not cover the requested hour".to_owned());
     assert_eq!(capture_alive(&viewer).unwrap_err().to_string(), viewer.capture_note.as_deref().unwrap());
 }
@@ -629,7 +629,6 @@ pub(crate) fn measure(
         options.clone(),
         None,
         Arc::new(Mutex::new(None)),
-        None,
         Some((state.device.clone(), state.queue.clone())),
     );
     viewer.campaign_tab = schedule.campaign_tab;
@@ -682,7 +681,6 @@ pub(crate) fn measure(
         frames: 1,
         index: 0,
         paced: schedule.paced.is_some(),
-        export: None,
         video: None,
     });
     let ctx = egui::Context::default();
@@ -791,7 +789,7 @@ pub(crate) fn measure(
                 && sought_back.is_none()
                 && reached_end
             {
-                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, true, speed, true, None, Instant::now(), last);
+                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, true, speed, true, Duration::ZERO, Instant::now(), last);
                 layered.seek(index, back, start_us);
                 sought_back = Some(paced::seek_back_end(back, speed, SEEK_BACK_SECONDS, last));
             }
@@ -1037,7 +1035,7 @@ pub(crate) fn measure(
         let hour = match schedule.seek_back.filter(|_| index == hours) {
             Some(back) => {
                 let speed = f64::from(schedule.step.max(1)) * crate::playhead_host::settings().rate;
-                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, false, speed, true, None, Instant::now(), last);
+                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, false, speed, true, Duration::ZERO, Instant::now(), last);
                 back
             }
             None => i32::try_from(i64::from(start) + offset).map_err(io::Error::other)?,
@@ -1244,9 +1242,10 @@ pub(crate) fn measure(
         "vertical_sync": false,
         "present_mode": schedule.windowed.then(|| format!("{:?}", state.surface_config.present_mode)),
         "desired_maximum_frame_latency": schedule.windowed.then_some(state.surface_config.desired_maximum_frame_latency),
-        "attached_display_hz": content_reader_settings::settings::display_refresh_hz(
-            window.as_ref().map(|window| window.hwnd()),
-        ),
+        "attached_display_hz": match &window {
+            Some(window) => window.refresh_hz(),
+            None => content_reader_settings::settings::display_refresh_hz(None),
+        },
         "frame_limit_hz": viewer_runtime::frame_limit::limit(),
         "scope": "The harness renders to offscreen textures with no surface, so no frame waits for vertical sync or a swap chain. gpu_wait_us is the harness's own drain after each submission, which a window does not pay: there the next frame's CPU work overlaps the GPU's, and a frame waits only when the GPU is a whole frame behind (the swap chain's queue is full). A frame's GPU work by pass is each frame's view record `gpu_passes` (microseconds, read back frames later: `frames_ago`), or `not_recorded` on an adapter without timestamps.",
     });

@@ -19,18 +19,16 @@ mod controls;
 mod corpus;
 #[cfg(test)]
 mod counter_integration_tests;
-mod battle_view;
-mod dashboard_maps;
 use viewer_playback::document;
 mod dump_head;
 use viewer_runtime::errors::invalid;
-mod embedded;
+pub mod embed;
+pub mod follow;
 use viewer_playback::engaged_index;
 pub mod game_windows;
 pub mod host;
 mod map;
 use viewer_playback::map_views;
-pub mod page_clock;
 use viewer_playback::perf_log;
 #[cfg(test)]
 use viewer_playback::playback;
@@ -95,8 +93,9 @@ use std::{
 use viewer_map_text::name_pass::{LayerFade, StrategicNames};
 use viewer_world::scene::{Overlay, Request};
 
-const USAGE: &str = "viewer is the development harness and tooling around BattlePlan's map; the desktop
-app (replay-desktop.exe) shows maps itself. It runs:
+const USAGE: &str = "viewer is BattlePlan's map on its own and the development harness and tooling around it. It runs:
+viewer <replay.battleplan>, the map in its own window; Ctrl+Space plays and pauses,
+         Ctrl+PageUp and Ctrl+PageDown double and halve the speed
 viewer --playback-cost <replay> --from-hour H --hours N --speed max --out <directory>
          with --paced S, --flight <x,z[,height]> flies the camera: tilted, east, a turn, a climb
          with --paced S, --walk <x,z,heading[,scale]> walks the viewing country's infantry, with
@@ -1159,9 +1158,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         run_compare(&options, paths)?;
         return Ok(());
     }
-    if !options.headless_dump && !options.window_dump {
+    if !options.headless_dump && !options.window_dump && options.replay.is_none() {
         return Err(invalid(
-            "BattlePlan (replay-desktop.exe) shows maps itself. The viewer runs --dump, --window-dump, --compare, --mod-corpus and --mod-corpus-diff; see --help.",
+            "The viewer opens a recording in its own window, or runs --dump, --window-dump, --compare, --mod-corpus and --mod-corpus-diff; see --help.",
         )
         .into());
     }
@@ -1174,6 +1173,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(path) = &options.user_dir {
         config.user_dir = path.clone();
+    }
+    if !options.headless_dump && !options.window_dump {
+        host::interactive(config, options, config_error)?;
+        return Ok(());
     }
     if let (Some(output), true) = (&options.out, options.headless_dump) {
         if let Some(error) = config_error {

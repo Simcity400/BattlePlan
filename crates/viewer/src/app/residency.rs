@@ -209,23 +209,7 @@ fn reconcile<C, S>(
 
 impl Viewer {
     pub(super) fn shown_maps(&self) -> Shown {
-        let host_visible = self
-            .embedded
-            .as_ref()
-            .is_none_or(crate::embedded::Controller::visible);
-        Shown {
-            campaign: !self.dashboard_active && host_visible,
-            widgets: self.dashboard_active
-                && host_visible
-                && self
-                    .dashboard
-                    .as_deref()
-                    .is_some_and(crate::dashboard_maps::DashboardMaps::holds_views),
-            exporting: self
-                .capture
-                .as_ref()
-                .is_some_and(|capture| capture.export.is_some()),
-        }
+        Shown { campaign: true, widgets: false, exporting: false }
     }
 
     pub(super) fn document_fallback_current(&self) -> bool {
@@ -325,14 +309,6 @@ impl Viewer {
     fn release_scene(&mut self, frame: Option<&eframe::Frame>) {
         if let Some(frame) = frame {
             self.free_scene_target(frame);
-        }
-        if self.dashboard_active
-            && !self.popout_open
-            && self.dashboard.as_deref().is_none_or(|maps| !maps.holds_views())
-            && let Some(document) = &self.document
-            && let Some(display) = document.products.release_display()
-        {
-            self.retire(display);
         }
         let Some(mut scene) = self.scene.take() else {
             return;
@@ -713,22 +689,18 @@ mod tests {
     }
 
     #[test]
-    fn unloading_clears_scene_build_error_and_playhead_while_seek_errors_do_not_block_scene_builds() {
-        let path = std::path::PathBuf::from("unloaded-during-build.battleplan");
+    fn a_new_graphics_setting_clears_a_scene_build_error() {
         let mut viewer = super::Viewer::create(
             crate::Config::default(),
             crate::Options {
-                replay: Some(path.clone()),
+                replay: Some(std::path::PathBuf::from("unloaded-during-build.battleplan")),
                 ..Default::default()
             },
             None,
             Arc::new(std::sync::Mutex::new(None)),
             None,
-            None,
         );
         assert_eq!(viewer.shown_maps(), shown(true, false, false));
-        viewer.dashboard_active = true;
-        assert_eq!(viewer.shown_maps(), shown(false, false, false));
 
         viewer.error = Some("Hour 99 is outside branch 0".into());
         assert!(viewer.scene_error.is_none());
@@ -743,28 +715,5 @@ mod tests {
         viewer.set_embedded_graphics(&settings);
         assert!(viewer.scene_error.is_none());
         assert_eq!(viewer.reported_error(), None);
-
-        viewer.scene_error = Some("scene build failed".into());
-        viewer.retry_map();
-        assert!(viewer.scene_error.is_none());
-        assert_eq!(viewer.reported_error(), None);
-
-        let (_sender, result) = mpsc::sync_channel(1);
-        let keep = Arc::new(AtomicBool::new(true));
-        viewer.scene_build = Some(super::SceneBuild {
-            content: std::sync::Weak::new(),
-            samples: 4,
-            result,
-            keep: Arc::clone(&keep),
-            was_hidden: false,
-        });
-        viewer.scene_error = Some("stale scene failure".into());
-        viewer.playhead_opened = true;
-        assert!(viewer.building_scene());
-        assert!(viewer.unload_recording(&path));
-        assert!(!viewer.building_scene());
-        assert!(viewer.scene_error.is_none());
-        assert!(!viewer.playhead_opened);
-        assert!(!keep.load(Ordering::Acquire));
     }
 }

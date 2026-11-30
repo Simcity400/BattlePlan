@@ -59,7 +59,6 @@ pub(super) fn viewer(
         options.clone(),
         None,
         Arc::new(Mutex::new(None)),
-        None,
         Some((state.device.clone(), state.queue.clone())),
     );
     let pool = crate::worker_pool::WorkerPool::new()?;
@@ -78,7 +77,6 @@ pub(super) fn viewer(
         frames: 1,
         index: 0,
         paced: true,
-        export: None,
         video: None,
     });
     Ok(viewer)
@@ -105,7 +103,7 @@ pub(super) fn frame(
     seconds: f64,
 ) -> io::Result<Option<Vec<Choice>>> {
     viewer.follow_campaign_preferences(service, ctx);
-    viewer.follow_visual_checks(ctx, None);
+    viewer.follow_visual_checks(ctx);
     viewer.poll(ctx);
     viewer.follow_shown_maps(ctx, None);
     if let Some(capture) = viewer.capture.as_mut() {
@@ -336,7 +334,7 @@ fn open(
     viewer_runtime::load_record::begin(requested);
     shader_pipeline::gpu::stats::take();
     let before = Totals::now();
-    viewer.open(path.to_path_buf(), &ctx, Some(source.key().revision.clone()), None);
+    viewer.open(path.to_path_buf(), &ctx, Some(source.key().revision.clone()));
     let record = until_correct(&mut viewer, &ctx, state, &service, run, set, requested, before, output, name)?;
     Ok((record, viewer, service, ctx, key))
 }
