@@ -216,3 +216,21 @@ fn composed_figures_match_shaping_the_whole_string_in_every_neighbouring_context
     assert!(wrong.is_empty(), "{} composed strings differ from shaping, e.g. {:?}", wrong.len(), wrong.iter().take(40).collect::<Vec<_>>());
 }
 
+#[test]
+fn canonically_equivalent_text_shapes_the_same() {
+    let text = TextSystem::bundled_only();
+    let body = style(12.5, 400, false);
+    let precomposed = text.shape("\u{1eaf}", &body, None);
+    let decomposed = text.shape("a\u{306}\u{301}", &body, None);
+    assert_eq!(decomposed, precomposed);
+    assert!(text.raster(precomposed.glyphs[0].id, Ink::Dark).width > 0);
+}
+
+#[test]
+fn a_combining_cluster_that_needs_a_fallback_face_stays_in_one_face() {
+    let text = TextSystem::new();
+    let shaped = text.shape("q\u{306}",&style(12.5, 400, false), None);
+    let inner = text.lock();
+    let faces: Vec<u16> = shaped.glyphs.iter().map(|g| inner.keys[g.id.0 as usize].face).collect();
+    assert!(!faces.is_empty() && faces.iter().all(|&f| f == faces[0]), "the cluster was split across faces {faces:?}");
+}

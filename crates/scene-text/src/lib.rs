@@ -5,6 +5,8 @@ pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
 
 use fonts::Fonts;
 use harfrust::{BufferFlags, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
+use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
 use scene_marks::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};
 use scene_style::TypeStyle;
 use skrifa::instance::Size;
@@ -224,6 +226,13 @@ impl Default for TextSystem {
     }
 }
 
+fn extend_run(runs: &mut Vec<(u16, usize, usize)>, face: u16, at: usize, end: usize) {
+    match runs.last_mut() {
+        Some(r) if r.0 == face => r.2 = end,
+        _ => runs.push((face, at, end)),
+    }
+}
+
 struct Pen<'a>(&'a mut kurbo::BezPath);
 
 impl OutlinePen for Pen<'_> {
@@ -420,6 +429,7 @@ impl Inner {
     }
 
     fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>) -> ShapedText {
+        let text = &*ComposingNormalizerBorrowed::new_nfc().normalize(text);
         let size_dev = style.size;
         let mut laid = Laid { glyphs: Vec::new(), ends: Vec::new(), pen: 0.0 };
         let simple = style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c));
@@ -440,14 +450,30 @@ impl Inner {
         }
         if !done {
             let mut runs: Vec<(u16, usize, usize)> = Vec::new();
-            let mut current = None;
-            for (i, c) in text.char_indices() {
-                let face = self.fonts.face_for(c, current).unwrap_or(0);
-                match runs.last_mut() {
-                    Some(r) if r.0 == face => r.2 = i + c.len_utf8(),
-                    _ => runs.push((face, i, i + c.len_utf8())),
+            let ccc = CanonicalCombiningClassMapBorrowed::new();
+            let mut cluster: Vec<char> = Vec::new();
+            let mut chars = text.char_indices().peekable();
+            while let Some((a, c)) = chars.next() {
+                cluster.clear();
+                cluster.push(c);
+                let mut b = a + c.len_utf8();
+                while let Some(&(j, m)) = chars.peek().filter(|&&(_, m)| ccc.get_u8(m) != 0) {
+                    cluster.push(m);
+                    b = j + m.len_utf8();
+                    chars.next();
                 }
-                current = Some(face);
+                let current = runs.last().map(|r| r.0);
+                match (cluster.len() > 1).then(|| self.fonts.face_for_cluster(&cluster, current)).flatten() {
+                    Some(face) => extend_run(&mut runs, face, a, b),
+                    None => {
+                        let mut at = a;
+                        for &ch in &cluster {
+                            let face = self.fonts.face_for(ch, runs.last().map(|r| r.0)).unwrap_or(0);
+                            extend_run(&mut runs, face, at, at + ch.len_utf8());
+                            at += ch.len_utf8();
+                        }
+                    }
+                }
             }
             let n = runs.len();
             for (k, (face, a, b)) in runs.into_iter().enumerate() {
