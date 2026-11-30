@@ -1,6 +1,6 @@
 use crate::gate::{Against, Gate, PaletteRules, Panel, PanelSurfaces};
 use crate::generated::{
-    BACKDROP_BAKE_BLUR, BACKDROP_LIGHTS, COLOUR_SOURCES, CONTRAST_RANGE, FOCUS_RING_WIDTH, GATE, GLASS_BLEND, GLASS_EDGE,
+    BACKDROP_BAKE_BLUR, BACKDROP_LIGHTS, COLOUR_SOURCES, CONTRAST_RANGE, FOCUS_RING_WIDTH, GATE, GLASS_EDGE,
     GLASS_EDGE_WIDTH, GLASS_HIGHLIGHT, GLASS_SATURATION, SPRING_OMEGA_SETTLE,
 };
 use crate::theme::{Source, reference_value};
@@ -43,7 +43,7 @@ fn with(text: &str, alpha: f32) -> Colour {
 }
 
 fn measured(ink: Colour, panel: &Panel, cover: &[f64]) -> f64 {
-    Against::new(panel.blend, &panel.drawn(|i| cover[i]).map(|s| [s; 2])).worst(ink)
+    Against::new(&panel.drawn(|i| cover[i]).map(|s| [s; 2])).worst(ink)
 }
 
 fn bound(panel: &Panel, ink: Colour) -> f64 {
@@ -96,7 +96,6 @@ impl Approved {
             lights: self.lights.map(pair).to_vec(),
             tint: pair(self.tint),
             flat_tint: pair(self.flat_tint),
-            blend: Blend::Srgb,
             saturation: 1.35,
         }
     }
@@ -120,7 +119,7 @@ impl Approved {
 
 fn white_panel() -> Panel {
     let white = Colour::opaque(hex("#ffffff"));
-    Panel { canvas: white, lights: vec![white], tint: white, flat_tint: white, blend: Blend::Srgb, saturation: 1.35 }
+    Panel { canvas: white, lights: vec![white], tint: white, flat_tint: white, saturation: 1.35 }
 }
 
 fn white_gate(series: &[Colour]) -> Gate<'_> {
@@ -236,7 +235,7 @@ fn the_gate_measures_a_translucent_ink_as_drawn_over_the_panel() {
     let refused = crate::gate::check(&gate).unwrap_err();
     assert!(matches!(refused, ThemeError::TextBelowGate { role, .. } if role == tertiary), "{refused}");
     let calm = [[PanelSurfaces::over(&gate.panel).unwrap().calm; 2]];
-    let on_calm = Against::new(gate.panel.blend, &calm);
+    let on_calm = Against::new(&calm);
     let solved = crate::theme::solve_lightness(ink.srgb, 0.6, on_calm, gate.text_floor, true).unwrap();
     assert!(on_calm.worst(Colour::new(solved, 0.6)) >= gate.text_floor);
     assert!(on_calm.worst(Colour::opaque(solved)) > on_calm.worst(Colour::new(solved, 0.6)));
@@ -249,7 +248,6 @@ fn the_gate_bounds_contrast_over_each_backdrop_light_alone() {
         lights: vec![with("#00ff00", 0.6), with("#ff00ff", 0.6)],
         tint: with("#171b22", 0.3),
         flat_tint: with("#15191f", 0.97),
-        blend: Blend::Srgb,
         saturation: 1.35,
     };
     let mark = Colour::opaque(hex("#5aa050"));
@@ -263,15 +261,14 @@ fn the_gate_bounds_contrast_over_each_backdrop_light_alone() {
 fn the_light_fold_equals_every_on_off_corner() {
     let mut rng = Rng(0x5eed_f01d);
     for lights in 0..=8 {
-        for blend in [Blend::Srgb, Blend::Linear] {
-            for _ in 0..20 {
+        {
+            for _ in 0..40 {
                 let random = |rng: &mut Rng| Colour::new(rng.colour(), rng.next() as f32);
                 let panel = Panel {
                     canvas: Colour::opaque(rng.colour()),
                     lights: (0..lights).map(|_| random(&mut rng)).collect(),
                     tint: random(&mut rng),
                     flat_tint: random(&mut rng),
-                    blend,
                     saturation: 2.0 * rng.next() as f32,
                 };
                 let mut corners = [[[f64::MAX; 3], [f64::MIN; 3]]; 3];
@@ -285,7 +282,7 @@ fn the_light_fold_equals_every_on_off_corner() {
                 }
                 let fold = *PanelSurfaces::over(&panel).unwrap().spans();
                 let apart = fold.iter().flatten().flatten().zip(corners.iter().flatten().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-                assert!(apart < 1e-12, "{apart} with {lights} lights in {blend:?}");
+                assert!(apart < 1e-12, "{apart} with {lights} lights");
             }
         }
     }
@@ -295,7 +292,7 @@ fn the_light_fold_equals_every_on_off_corner() {
 fn a_panel_whose_light_is_its_tint_draws_the_tint_with_the_light_off() {
     let shared = with("#171b22", 0.72);
     let canvas = Colour::opaque(hex("#0b0d11"));
-    let panel = Panel { canvas, lights: vec![shared], tint: shared, flat_tint: shared, blend: Blend::Srgb, saturation: 1.35 };
+    let panel = Panel { canvas, lights: vec![shared], tint: shared, flat_tint: shared, saturation: 1.35 };
     let alpha = f64::from(shared.alpha);
     let by_hand = [0, 1, 2].map(|i| shared.srgb.encoded()[i] * alpha + canvas.srgb.encoded()[i] * (1.0 - alpha));
     assert_eq!(panel.drawn(|_| 0.0)[0], by_hand);
@@ -309,7 +306,6 @@ fn a_floor_solved_on_the_panel_holds_for_partly_covered_lights() {
         lights: vec![with("#9c0c6f", 0.11), with("#91fb19", 0.07)],
         tint: with("#ffffff", 0.66),
         flat_tint: with("#fafbfc", 0.97),
-        blend: Blend::Srgb,
         saturation: 1.35,
     };
     let surfaces = PanelSurfaces::over(&panel).unwrap();
@@ -329,7 +325,6 @@ fn a_translucent_ink_never_measures_below_the_gate_bound_at_any_coverage() {
         lights: vec![with("#357ab0", 0.16), with("#3a7bd5", 0.0)],
         tint: with("#171b22", 0.5),
         flat_tint: with("#15191f", 0.97),
-        blend: Blend::Srgb,
         saturation: 1.35,
     };
     let focus = with("#9ef433", 0.4);
@@ -354,7 +349,6 @@ fn no_ink_measures_below_the_gate_bound_at_any_coverage() {
                 lights: (0..lights).map(|_| random(&mut rng)).collect(),
                 tint: random(&mut rng),
                 flat_tint: random(&mut rng),
-                blend: Blend::Srgb,
                 saturation: 1.0 + rng.next() as f32,
             };
             let surfaces = PanelSurfaces::over(&panel).unwrap();
@@ -548,7 +542,7 @@ fn a_ramp_colour_draws_the_colour_the_gate_measures() {
 #[test]
 fn a_floor_out_of_reach_one_way_is_solved_the_other_way() {
     let target = [[hex("#888888").encoded(); 2]];
-    let on_grey = Against::new(Blend::Srgb, &target);
+    let on_grey = Against::new(&target);
     let white = hex("#ffffff");
     assert!(on_grey.worst(Colour::opaque(white)) < 4.5);
     let solved = crate::theme::solve_lightness(white, 1.0, on_grey, 4.5, true).unwrap();
@@ -720,7 +714,7 @@ fn glass_tiers_give_the_renderer_its_recipe() {
     }
     let backdrop = t.backdrop();
     assert_eq!(backdrop.lights.map(|c| c.alpha), BACKDROP_LIGHTS.map(|r| reference_value(r, &ThemeInputs::LIGHT).alpha));
-    assert_eq!((backdrop.bake_blur, backdrop.blend), (one.blur.get(BACKDROP_BAKE_BLUR) * 2.0, GLASS_BLEND));
+    assert_eq!(backdrop.bake_blur, one.blur.get(BACKDROP_BAKE_BLUR) * 2.0);
 }
 
 #[test]
