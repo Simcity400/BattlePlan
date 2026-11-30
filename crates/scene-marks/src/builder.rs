@@ -383,6 +383,7 @@ struct Join {
     slot: Option<SlotId>,
     started: bool,
     at: Mark,
+    pick: Pick,
     fault: bool,
 }
 
@@ -942,6 +943,18 @@ impl SceneBuilder {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    fn reselect(&mut self, at: Pick) {
+        if self.slot_handle(self.pick.slot) == Handle::Stale {
+            self.pick.slot = at.slot;
+        }
+        if self.clip_handle(self.pick.clip) == Handle::Stale {
+            self.pick.clip = at.clip;
+        }
+        if self.pick.parent.is_some_and(|n| self.node_handle(n) == NodeUse::Stale) {
+            self.pick.parent = at.parent;
+        }
+    }
+
     fn discard(&mut self, o: &Open) {
         self.rollback(o.at);
         self.declared.truncate(o.declared as usize);
@@ -955,7 +968,7 @@ impl SceneBuilder {
 
     pub fn join(&mut self, key: Key) {
         assert!(self.join.is_none(), "joined marks do not nest");
-        self.join = Some(Join { key, slot: None, started: false, at: self.checkpoint(), fault: false });
+        self.join = Some(Join { key, slot: None, started: false, at: self.checkpoint(), pick: self.pick, fault: false });
     }
 
     pub fn end_join(&mut self) {
@@ -963,6 +976,7 @@ impl SceneBuilder {
         let Some(j) = self.join.take() else { return };
         if j.fault {
             self.rollback(j.at);
+            self.reselect(j.pick);
         } else if self.open.is_none() {
             self.undo.truncate(j.at.undo as usize);
             self.claimed_new.truncate(j.at.claimed as usize);
