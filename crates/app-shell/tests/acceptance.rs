@@ -1037,9 +1037,12 @@ fn reopening_an_incomplete_campaign_restarts_its_bake() {
     let open = vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(2), json!("settle"), frames(2)];
     let steps = script([open.clone(), vec![json!({ "snapshot": run.path("first.json") }), app(json!({ "Campaign": [0, "Close"] })), frames(1), json!("settle"), frames(1)], open]);
     let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
-    let running = |snapshot: &Value| snapshot["bakes"].as_array().unwrap().iter().filter(|bake| bake["bake"]["state"] == "running").count();
-    assert_eq!(running(&run.snapshot("first.json")), 1, "the first open bakes: {:#}", run.snapshot("first.json")["bakes"]);
-    assert_eq!(running(&end), 1, "reopening the incomplete campaign bakes again: {:#}", end["bakes"]);
+    let running = |snapshot: &Value| snapshot["bakes"].as_array().unwrap().iter().filter(|bake| bake["bake"]["state"] == "running").filter_map(|bake| bake["bake"]["pid"].as_u64()).collect::<Vec<_>>();
+    let first = running(&run.snapshot("first.json"));
+    assert_eq!(first.len(), 1, "the first open bakes: {:#}", run.snapshot("first.json")["bakes"]);
+    let again = running(&end);
+    assert_eq!(again.len(), 1, "reopening the incomplete campaign bakes again: {:#}", end["bakes"]);
+    assert_ne!(again, first, "with a new child, not the stopped one's record: {:#}", end["bakes"]);
 }
 
 #[test]
