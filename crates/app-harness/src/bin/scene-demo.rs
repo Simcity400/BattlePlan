@@ -239,12 +239,12 @@ fn advance(st: &mut State, dt: f64) -> (usize, usize) {
     (s.marks, s.records)
 }
 
-fn render(st: &mut State) {
+fn render(st: &mut State) -> bool {
     let frame = match st.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
         other => {
             eprintln!("surface: {other:?}");
-            return;
+            return false;
         }
     };
     st.renderer.prepare(&st.device, &st.queue);
@@ -258,6 +258,7 @@ fn render(st: &mut State) {
     let u = st.renderer.take_upload_stats();
     st.stats.upload_bytes.push(u.bytes as f64);
     st.stats.upload_writes.push(u.writes as f64);
+    true
 }
 
 fn redraw(st: &mut State, opts: &Opts) -> bool {
@@ -302,7 +303,7 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
             }
             let tw = Instant::now();
             let (marks, records) = advance(st, frames as f64 / 60.0);
-            render(st);
+            let reached_screen = render(st);
             st.shown = if opts.fifo { due } else { st.shown + 1 };
             st.stats.work_ms.push(tw.elapsed().as_secs_f64() * 1000.0);
             let now = Instant::now();
@@ -310,7 +311,11 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
                 st.stats.intervals.push((now - l).as_secs_f64() * 1000.0);
             }
             st.stats.last = Some(now);
-            st.stats.presented += 1;
+            if reached_screen {
+                st.stats.presented += 1;
+            } else {
+                st.stats.skipped += 1;
+            }
             if opts.fifo && (t0.elapsed().as_secs_f64() - (st.shown - 1) as f64 / 60.0) * 1000.0 > 12.0 {
                 st.stats.late += 1;
             }
