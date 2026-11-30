@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Key, Node, Point, Rect, RectStyle, Role, Tween};
+use scene_marks::{ClipId, Key, Node, NodeId, Point, Rect, RectStyle, Role, SlotId, Tween};
 use scene_style::{ColourRole, TypeRole};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
@@ -13,15 +13,57 @@ pub fn axis_key(i: usize) -> AxisKey {
 }
 
 pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
-    let st = &cx.styles.bars;
     let spec = &model.spec.0;
-    let ink = cx.ink(ColourRole::TextPrimary);
-    let muted = cx.ink(ColourRole::TextSecondary);
     for (i, a) in l.axes.iter().enumerate() {
         out.axis(Axis { key: axis_key(i), span: a.span, target: a.target, data: a.data });
     }
     let rows_bottom = l.rows_top + l.viewport;
+    out.group(Key::of(("bars", "chrome")), l.chrome, |out| chrome(model, l, cx, out));
 
+    let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
+    out.b.set_clip(clip);
+    if matches!(spec.form, Form::Net | Form::Paired) {
+        let role = if spec.form == Form::Net { ColourRole::Axis } else { ColourRole::HairlineStrong };
+        let x = l.geo.centre;
+        out.group(Key::of(("bars", "centre-group")), l.chrome, |out| {
+            out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), rows_bottom), &RectStyle::fill(cx.ink(role)));
+        });
+    }
+    let list = out.node(Node::new(Key::of(("bars", "list")), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).hour(model.hour));
+    let offset = l.rows_top - l.scroll;
+    for p in &l.visible {
+        let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+        let mut bars = [SlotId::NONE, SlotId::NONE];
+        for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
+            if p.axes & (1 << ai) != 0 {
+                bars[ai] = out.moving(Moving { key: p.ids.bar.child(ai), x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+            }
+        }
+        out.b.set_slot(row_slot);
+        if p.head > 0 {
+            out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
+        }
+        out.group(p.ids.group, p.stamp, |out| row(l, p, list, &bars, cx, out));
+    }
+    out.still();
+    out.b.set_clip(ClipId::WIDGET);
+
+    if let Some((rect, entries)) = &l.legend {
+        out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, spec.unit.as_deref(), cx));
+    }
+    if let (Some(first), Some(last)) = (l.visible.first(), l.visible.last()) {
+        let first = u32::try_from(first.index).unwrap_or(u32::MAX);
+        let last = u32::try_from(last.index).unwrap_or(u32::MAX);
+        out.want_rows(RowWindow { first, count: last - first + 1 });
+    }
+}
+
+fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+    let st = &cx.styles.bars;
+    let spec = &model.spec.0;
+    let ink = cx.ink(ColourRole::TextPrimary);
+    let muted = cx.ink(ColourRole::TextSecondary);
+    let rows_bottom = l.rows_top + l.viewport;
     if let Some(c) = l.caption {
         let row = (c.y0, c.height());
         match spec.form {
@@ -93,68 +135,41 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         }
         out.still();
     }
+}
 
-    let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
-    out.b.set_clip(clip);
-    if matches!(spec.form, Form::Net | Form::Paired) {
-        let role = if spec.form == Form::Net { ColourRole::Axis } else { ColourRole::HairlineStrong };
-        let x = l.geo.centre;
-        out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), rows_bottom), &RectStyle::fill(cx.ink(role)));
-    }
-    let list = out.node(Node::new(Key::of(("bars", "list")), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)));
-    let offset = l.rows_top - l.scroll;
-    let mut labels = Vec::new();
-    for p in &l.visible {
-        row(model, l, p, offset, list, cx, out, &mut labels);
-    }
-    for (slot, key, m) in labels {
-        if let Mark::Text { origin, text, ink, .. } = m {
-            out.b.set_slot(slot);
-            out.b.text(key, *origin, text, *ink);
-        }
-    }
-    out.still();
-    out.b.set_clip(ClipId::WIDGET);
-
-    if let Some((rect, entries)) = &l.legend {
-        legend(out, Key::of(("bars", "legend")), *rect, entries, spec.unit.as_deref(), cx);
-    }
-    if let (Some(first), Some(last)) = (l.visible.first(), l.visible.last()) {
-        let first = u32::try_from(first.index).unwrap_or(u32::MAX);
-        let last = u32::try_from(last.index).unwrap_or(u32::MAX);
-        out.want_rows(RowWindow { first, count: last - first + 1 });
+fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>) {
+    let mut next_key = |kind: &'static str| {
+        *n += 1;
+        Key::of(("bars", rk, kind, *n))
+    };
+    match m {
+        Mark::Band { rect, role } => band(out, next_key("band"), *rect, *role, cx),
+        Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
+        Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
+        Mark::Art { rect, art: a } => art(out, next_key("art"), *rect, a, cx.styles.bars.flag_radius, cx),
+        Mark::Hatch { axis: None, rect } => out.b.hatch(next_key("hatch"), *rect, &hatch(cx, cx.radius(scene_style::RadiusRole::Mark))),
+        Mark::Text { axis: None, origin, text, ink } => out.b.text(next_key("text"), *origin, text, *ink),
+        _ => {}
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "a row writes into the shared output and defers its moving labels")]
-fn row<'a>(
-    model: &BarsModel,
-    l: &BarsLayout,
-    p: &'a Placed,
-    offset: f32,
-    list: scene_marks::NodeId,
-    cx: &Ctx<'_>,
-    out: &mut Out<BarTarget>,
-    labels: &mut Vec<(scene_marks::SlotId, Key, &'a Mark)>,
-) {
-    let rk = p.key.as_str();
-    out.moving(Moving { key: Key::of(("bars", "row", rk)), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+fn head(p: &Placed, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let mut n = 0u32;
+    for m in &p.marks[..p.head] {
+        plain(out, p.key.as_str(), &mut n, m, cx);
+    }
+}
+
+fn row(l: &BarsLayout, p: &Placed, list: NodeId, bars: &[SlotId], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+    let rk = p.key.as_str();
+    let mut n = p.head as u32;
+    for m in &p.marks[p.head..] {
+        plain(out, rk, &mut n, m, cx);
+    }
     let mut next_key = |kind: &'static str| {
         n += 1;
         Key::of(("bars", rk, kind, n))
     };
-    for m in &p.marks {
-        match m {
-            Mark::Band { rect, role } => band(out, next_key("band"), *rect, *role, cx),
-            Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
-            Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
-            Mark::Art { rect, art: a } => art(out, next_key("art"), *rect, a, cx.styles.bars.flag_radius, cx),
-            Mark::Hatch { axis: None, rect } => out.b.hatch(next_key("hatch"), *rect, &hatch(cx, cx.radius(scene_style::RadiusRole::Mark))),
-            Mark::Text { axis: None, origin, text, ink } => out.b.text(next_key("text"), *origin, text, *ink),
-            _ => {}
-        }
-    }
     for (target, axis, rect) in &p.hits {
         if axis.is_none() {
             out.hit(target.clone(), *rect);
@@ -162,20 +177,17 @@ fn row<'a>(
     }
     let rect = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
     let role = if p.section { Role::Label } else { Role::ListItem };
-    let mut node = Node::new(Key::of(("bars", "node", rk)), role, rect).parent(list).name(p.spoken.name.clone()).hour(model.hour);
+    let mut node = Node::new(Key::of(("bars", "node", rk)), role, rect).parent(list).name(p.spoken.name.clone());
     if !p.section {
         node = node.value(p.spoken.printed.clone(), p.spoken.spoken.clone());
     }
     out.node(node);
 
-    for (ai, a) in l.axes.iter().enumerate() {
-        let used = p.marks.iter().any(|m| matches!(m, Mark::Bar { axis, .. } | Mark::Outline { axis, .. } | Mark::Tick { axis, .. } if *axis == ai)
-            || matches!(m, Mark::Text { axis: Some(x), .. } | Mark::Hatch { axis: Some(x), .. } if *x == ai))
-            || p.hits.iter().any(|(_, x, _)| *x == Some(ai));
-        if !used {
+    for (ai, &slot) in bars.iter().enumerate().take(l.axes.len()) {
+        if p.axes & (1 << ai) == 0 {
             continue;
         }
-        let slot = out.moving(Moving { key: Key::of(("bars", "bar", rk, ai)), x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+        out.b.set_slot(slot);
         for m in &p.marks {
             match m {
                 Mark::Bar { axis, rect, colour, corners, radius } if *axis == ai => {
@@ -191,7 +203,7 @@ fn row<'a>(
                 Mark::Hatch { axis: Some(x), rect } if *x == ai => {
                     out.b.hatch(next_key("hatch"), *rect, &hatch(cx, cx.radius(scene_style::RadiusRole::Mark)));
                 }
-                Mark::Text { axis: Some(x), .. } if *x == ai => labels.push((slot, next_key("label"), m)),
+                Mark::Text { axis: Some(x), origin, text, ink } if *x == ai => out.b.text(next_key("label"), *origin, text, *ink),
                 _ => {}
             }
         }

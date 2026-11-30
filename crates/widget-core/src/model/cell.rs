@@ -68,6 +68,19 @@ pub enum Cell {
 }
 
 impl Cell {
+    pub fn same_storage(&self, other: &Cell) -> bool {
+        match (self, other) {
+            (Cell::Text(a), Cell::Text(b)) => a.same_storage(b),
+            (Cell::Art(a), Cell::Art(b)) => Arc::ptr_eq(&a.handle, &b.handle) && Arc::ptr_eq(&a.short, &b.short),
+            (Cell::Key(a), Cell::Key(b)) => Arc::ptr_eq(&a.0, &b.0),
+            (Cell::Empty, Cell::Empty) => true,
+            (Cell::Value(a), Cell::Value(b)) => a == b,
+            (Cell::Paint(a), Cell::Paint(b)) => a == b,
+            (Cell::Int(a), Cell::Int(b)) => a == b,
+            _ => false,
+        }
+    }
+
     pub fn value(&self) -> Option<&Value> {
         match self {
             Cell::Value(v) => Some(v),

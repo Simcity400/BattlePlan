@@ -234,23 +234,26 @@ fn an_exiting_row_fades_through_its_slot_and_keeps_its_place_until_gone() {
     scene.advance(0.1);
     let p = scene.patch();
     shown.apply(&p);
-    assert_eq!(p.order_len, Some(2));
+    assert!(p.records.is_empty() && p.order.len() <= 1, "{p:?}");
     assert_eq!(shown.draw_list().len(), 2);
     assert!(scene.is_settled());
 }
 
 #[test]
 fn an_entering_row_fades_in_and_a_returning_row_revives() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
     let mut scene = Scene::new();
     let mut shown = Presented::default();
     let mut a = SceneBuilder::new();
     row(&mut a, 0, 0.0);
     scene.reconcile(a.finish(), Fades::NONE);
-    let _ = scene.patch();
+    shown.apply(&scene.patch());
+    assert_eq!((shown.opacity, shown.fraction), (1.0, 1.0));
+    assert_eq!(shown.draw_list().len(), 1);
     let mut b = SceneBuilder::new();
     row(&mut b, 0, 0.0);
     row(&mut b, 1, 20.0);
-    scene.reconcile(b.finish(), Fades { enter: 0.25, exit: 0.25 });
+    scene.reconcile(b.finish(), fades);
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list()[1].1.opacity, 0.0);
     scene.advance(0.125);
@@ -258,16 +261,112 @@ fn an_entering_row_fades_in_and_a_returning_row_revives() {
     assert!((shown.draw_list()[1].1.opacity - 0.5).abs() < 1e-6);
     let mut c = SceneBuilder::new();
     row(&mut c, 0, 0.0);
-    scene.reconcile(c.finish(), Fades { enter: 0.25, exit: 0.25 });
+    scene.reconcile(c.finish(), fades);
     scene.advance(0.0625);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list().len(), 2, "the exiting row stays while it fades");
+    assert!((shown.draw_list()[1].1.opacity - 0.25).abs() < 1e-6);
     let mut d = SceneBuilder::new();
     row(&mut d, 0, 0.0);
     row(&mut d, 1, 20.0);
-    scene.reconcile(d.finish(), Fades { enter: 0.25, exit: 0.25 });
+    scene.reconcile(d.finish(), fades);
     scene.advance(0.0625);
     shown.apply(&scene.patch());
     assert_eq!(shown.draw_list().len(), 2);
     assert!((shown.draw_list()[1].1.opacity - 0.5).abs() < 1e-6);
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.opacity, 1.0);
+    assert!(shown.draw_list().iter().all(|(_, s)| s.opacity == 1.0));
+    assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
+}
+
+fn clipped(b: &mut SceneBuilder, key: u32, y: f32, clip: Rect, colour: u32) {
+    let s = b.slot(Key::of(("row", key)), Transform::translate(0.0, y));
+    b.set_slot(s);
+    let c = b.clip(clip);
+    b.set_clip(c);
+    b.rect(Key::of(("bar", key)), Rect::new(0.0, 0.0, 50.0, 10.0), &RectStyle::fill(Color::hex(colour)));
+    b.hit(Key::of(("row", key)), Rect::new(0.0, 0.0, 100.0, 20.0));
+    b.node(Node::new(Key::of(("row", key)), Role::Row, Rect::new(0.0, 0.0, 100.0, 20.0)));
+    b.set_clip(ClipId::WIDGET);
+    b.set_slot(SlotId::NONE);
+}
+
+#[test]
+fn a_fading_record_keeps_the_clip_it_was_drawn_with() {
+    let (first, second) = (Rect::new(0.0, 0.0, 100.0, 50.0), Rect::new(0.0, 60.0, 100.0, 200.0));
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut a = SceneBuilder::new();
+    clipped(&mut a, 1, 0.0, first, 0x111111);
+    scene.reconcile(a.finish(), Fades::NONE);
+    shown.apply(&scene.patch());
+    let mut b = SceneBuilder::new();
+    clipped(&mut b, 2, 70.0, second, 0x222222);
+    scene.reconcile(b.finish(), Fades { enter: 0.2, exit: 0.2 });
+    shown.apply(&scene.patch());
+    let fading = shown.draw_list().into_iter().find(|(r, _)| r.color == Color::hex(0x111111).0).expect("the fading record is still drawn");
+    assert!(fading.0.clip != 0);
+    assert_eq!(shown.clips.get(usize::from(fading.0.clip) - 1), Some(&first));
+    let entering = shown.draw_list().into_iter().find(|(r, _)| r.color == Color::hex(0x222222).0).expect("the new record");
+    assert_eq!(shown.clips.get(usize::from(entering.0.clip) - 1), Some(&second));
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list().len(), 1);
+}
+
+#[test]
+fn hits_and_nodes_stop_at_the_clip_they_were_drawn_in() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    clipped(&mut b, 1, -15.0, Rect::new(0.0, 0.0, 400.0, 100.0), 0x333333);
+    scene.reconcile(b.finish(), Fades::NONE);
+    assert_eq!(scene.hit(Point::new(5.0, -10.0)), None, "the scrolled-off part of the row takes no click");
+    assert_eq!(scene.hit(Point::new(5.0, 2.0)), Some(Key::of(("row", 1u32))));
+    let node = &scene.semantics()[0];
+    assert_eq!(node.bounds, Rect::new(0.0, 0.0, 100.0, 5.0));
+}
+
+#[test]
+fn a_zero_time_step_leaves_a_fade_running() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut a = SceneBuilder::new();
+    row(&mut a, 0, 0.0);
+    scene.reconcile(a.finish(), fades);
+    scene.advance(0.0);
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list()[0].1.opacity, 1.0, "the entering row arrives");
+    scene.reconcile(SceneBuilder::new().finish(), fades);
+    scene.advance(0.0);
+    scene.advance(1.0);
+    shown.apply(&scene.patch());
+    assert!(shown.draw_list().is_empty(), "the exiting row leaves");
+    assert!(scene.is_settled());
+}
+
+#[test]
+fn a_huge_axis_jump_snaps_instead_of_overflowing() {
+    let rules = AxisRules { settle: 0.32, grow: 0.4, shrink_ratio: 0.18, shrink_delay: 0.4 };
+    let mut axis = AxisFollower::at(0.0);
+    for _ in 0..30 {
+        let v = axis.step(3.0e38, 0.0, &rules, 1.0 / 60.0);
+        assert!(v.is_finite(), "{v}");
+    }
+    let v = axis.step(10.0, 0.0, &rules, 1.0 / 60.0);
+    assert!(v.is_finite(), "{v}");
+}
+
+#[test]
+#[should_panic(expected = "fixed baseline")]
+fn an_area_tween_refuses_a_moving_baseline() {
+    let mut b = SceneBuilder::new();
+    let from = Area { x0: 0.0, x1: 10.0, top0: 0.0, top1: 0.0, bottom: 20.0 };
+    let to = Area { bottom: 30.0, ..from };
+    b.area(Key::of("area"), Tween::new(from, to), &AreaPaint::Solid(Color::hex(0x3d8bf0)));
 }
 
 #[test]
@@ -334,55 +433,144 @@ fn the_axis_never_clips_data_and_shrinks_only_after_its_delay() {
 }
 
 
-fn grouped(b: &mut SceneBuilder, keep: &[bool], groups: &[(u8, Vec<i16>)], slot: SlotId) {
-    b.set_slot(slot);
-    for ((g, ys), &k) in groups.iter().zip(keep) {
-        let key = Key::of(("group", *g));
-        if k && b.keep(key) {
-            continue;
+
+fn emit(b: &mut SceneBuilder, space: u8, m: &MarkSpec) {
+    let g = m.geom.map(f32::from);
+    let c = Color::rgba(m.color, 255 - m.color, 7, 255);
+    let key = Key::of(("mark", space, m.key));
+    match m.kind {
+        0 => b.rect(key, Rect::new(g[0], g[1], g[2], g[3]), &RectStyle::fill(c).radius(3.0)),
+        1 => b.rect(key, Tween::new(Rect::new(g[0], g[1], g[2], g[3]), Rect::new(g[0], g[1], g[2] + 5.0, g[3])), &RectStyle::fill(c)),
+        2 => {
+            let text = ShapedText {
+                glyphs: m.glyphs.iter().enumerate().map(|(i, &id)| PlacedGlyph { id: GlyphId(u32::from(id)), x: i as i32 * 7, y: 0 }).collect(),
+                width: m.glyphs.len() as f32 * 7.0,
+                ..ShapedText::default()
+            };
+            b.text(key, Point::new(g[0], g[1]), &text, c);
         }
-        b.group(key);
-        for (i, y) in ys.iter().enumerate() {
-            let x = i as f32;
-            b.line(Key::default(), (Point::new(x, f32::from(*y)), Point::new(x + 1.0, f32::from(*y))), 1.5, Color::rgba(*g, 9, 9, 255));
+        3 => b.line(key, (Point::new(g[0], g[1]), Point::new(g[2], g[3])), 1.75, c),
+        _ => b.sector(key, Point::new(g[0], g[1]), (10.0, 20.0), (0.0, f32::from(m.color) / 40.0), 1.5, c),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GroupSpec {
+    variants: [Vec<MarkSpec>; 2],
+}
+
+#[derive(Clone, Debug)]
+struct StepSpec {
+    groups: Vec<(usize, usize, i16)>,
+    loose: Vec<MarkSpec>,
+}
+
+fn unique(marks: Vec<MarkSpec>) -> Vec<MarkSpec> {
+    let mut seen = std::collections::HashSet::new();
+    marks.into_iter().filter(|m| seen.insert(m.key)).collect()
+}
+
+fn group_specs() -> impl Strategy<Value = Vec<GroupSpec>> {
+    let marks = || proptest::collection::vec(mark_spec(), 0..6).prop_map(unique);
+    proptest::collection::vec((marks(), marks()).prop_map(|(a, b)| GroupSpec { variants: [a, b] }), 1..8)
+}
+
+fn step_specs() -> impl Strategy<Value = Vec<StepSpec>> {
+    let step = (
+        proptest::collection::vec((0usize..8, 0usize..2, any::<i16>()), 0..8),
+        proptest::collection::vec(mark_spec(), 0..4).prop_map(unique),
+    )
+        .prop_map(|(mut groups, loose)| {
+            let mut seen = std::collections::HashSet::new();
+            groups.retain(|g| seen.insert(g.0));
+            StepSpec { groups, loose }
+        });
+    proptest::collection::vec(step, 1..6)
+}
+
+fn grouped(b: &mut SceneBuilder, groups: &[GroupSpec], stamps: &[[Stamp; 2]], step: &StepSpec) {
+    let list = b.node(Node::new(Key::of("list"), Role::List, Rect::new(0.0, 0.0, 400.0, 300.0)).hour(9));
+    for m in &step.loose {
+        emit(b, 255, m);
+    }
+    for &(g, v, y) in &step.groups {
+        let Some(spec) = groups.get(g) else { continue };
+        let slot = b.slot(Key::of(("row", g)), Transform::translate(0.0, f32::from(y)));
+        b.set_slot(slot);
+        let space = g as u8;
+        if !b.group(Key::of(("group", g)), stamps[g][v]) {
+            let clip = b.clip(Rect::new(0.0, f32::from(space), 300.0, 200.0));
+            for (k, m) in spec.variants[v].iter().enumerate() {
+                b.set_clip(if k % 2 == 0 { clip } else { ClipId::WIDGET });
+                emit(b, space, m);
+            }
+            b.hit(Key::of(("hit", g)), Rect::new(0.0, 0.0, 100.0, 20.0));
+            b.node(Node::new(Key::of(("node", g)), Role::ListItem, Rect::new(0.0, 0.0, 100.0, 20.0)).parent(list).name(format!("g{g} v{v}")));
+            b.end_group();
         }
-        b.end_group();
+        b.set_slot(SlotId::NONE);
     }
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
     #[test]
-    fn a_kept_group_presents_exactly_what_re_emitting_it_would(
-        groups in proptest::collection::vec((0u8..12, proptest::collection::vec(any::<i16>(), 0..6)), 1..8),
-        keep in proptest::collection::vec(any::<bool>(), 8),
-        shift in any::<i16>(),
-        drop_first in any::<bool>(),
-    ) {
-        let mut seen = std::collections::HashSet::new();
-        let groups: Vec<_> = groups.into_iter().filter(|(g, _)| seen.insert(*g)).collect();
-        let later: Vec<_> = if drop_first { groups[1..].to_vec() } else { groups.clone() };
-        let frame = |scene: &Scene, keep: &[bool], gs: &[(u8, Vec<i16>)], held: bool| {
-            let mut b = SceneBuilder::new();
-            if held {
-                b.holding(scene.held());
+    fn kept_groups_give_the_same_scene_as_a_full_rebuild(groups in group_specs(), steps in step_specs(), fade in any::<bool>()) {
+        let stamps: Vec<[Stamp; 2]> = groups.iter().map(|_| [Stamp::fresh(), Stamp::fresh()]).collect();
+        let fades = if fade { Fades { enter: 0.2, exit: 0.15 } } else { Fades::NONE };
+        let (mut kept, mut full) = (Scene::new(), Scene::new());
+        let mut shown = Presented::default();
+        let mut builder = SceneBuilder::new();
+        let mut before: Vec<(usize, usize)> = Vec::new();
+        for step in &steps {
+            let now: Vec<(usize, usize)> = step.groups.iter().filter(|g| g.0 < groups.len()).map(|g| (g.0, g.1)).collect();
+            let same_clips = |i: usize| before.len() > i && before[..i].iter().map(|g| g.0).eq(now[..i].iter().map(|g| g.0));
+            let expect_kept = now.iter().enumerate().filter(|(i, g)| same_clips(*i) && before[*i] == **g).count();
+            before = now;
+            grouped(&mut builder, &groups, &stamps, step);
+            kept.reconcile_from(&mut builder, fades);
+            prop_assert_eq!(kept.last_reconcile().groups_kept, expect_kept);
+            let mut fresh = SceneBuilder::new();
+            grouped(&mut fresh, &groups, &stamps, step);
+            prop_assert_eq!(fresh.finish().kept_groups(), 0);
+            let mut fresh = SceneBuilder::new();
+            grouped(&mut fresh, &groups, &stamps, step);
+            full.reconcile(fresh.finish(), fades);
+            shown.apply(&kept.patch());
+            let _ = full.patch();
+            prop_assert_eq!(bytes(&resolved(kept.draw_list())), bytes(&resolved(full.draw_list())));
+            prop_assert_eq!(bytes(&shown.draw_list()), bytes(&kept.draw_list()));
+            prop_assert_eq!(kept.semantics(), full.semantics());
+            for y in [-30_000.0f32, -10.0, 5.0, 15.0, 120.0, 30_000.0] {
+                prop_assert_eq!(kept.hit(Point::new(50.0, y)), full.hit(Point::new(50.0, y)));
             }
-            let slot = b.slot(Key::of("projection"), Transform::translate(f32::from(shift), 0.0));
-            grouped(&mut b, keep, gs, slot);
-            b.finish()
-        };
-        let mut a = Scene::new();
-        let mut z = Scene::new();
-        let (mut pa, mut pz) = (Presented::default(), Presented::default());
-        a.reconcile(frame(&a, &keep, &groups, true), Fades::NONE);
-        z.reconcile(frame(&z, &[false; 8], &groups, false), Fades::NONE);
-        pa.apply(&a.patch());
-        pz.apply(&z.patch());
-        let kept = frame(&a, &keep, &later, true);
-        a.reconcile(kept, Fades::NONE);
-        z.reconcile(frame(&z, &[false; 8], &later, false), Fades::NONE);
-        pa.apply(&a.patch());
-        pz.apply(&z.patch());
-        prop_assert_eq!(pa.draw_list(), pz.draw_list());
-        prop_assert_eq!(a.held().len(), later.len());
+            kept.advance(0.1);
+            full.advance(0.1);
+        }
+    }
+
+    #[test]
+    fn a_text_length_change_within_its_reserve_patches_a_bounded_amount_wherever_it_sits(a in scene_spec(), pick in any::<prop::sample::Index>(), grow in any::<prop::sample::Index>(), glyph in 0u8..12) {
+        let texts: Vec<usize> = (0..a.marks.len()).filter(|&i| a.marks[i].kind == 2).collect();
+        prop_assume!(!texts.is_empty());
+        let i = texts[pick.index(texts.len())];
+        let len = a.marks[i].glyphs.len();
+        let reserve = len + len / 4 + 2;
+        let new_len = grow.index(reserve + 1);
+        let mut b = a.clone();
+        b.marks[i].glyphs.resize(new_len, glyph);
+        let mut scene = Scene::new();
+        let mut shown = Presented::default();
+        scene.reconcile(build(&a), Fades::NONE);
+        shown.apply(&scene.patch());
+        scene.reconcile(build(&b), Fades::NONE);
+        let p = scene.patch();
+        prop_assert!(p.records.len() <= new_len, "{} records for {} glyphs", p.records.len(), new_len);
+        prop_assert!(p.order.len() <= reserve, "{} order entries for a reserve of {}", p.order.len(), reserve);
+        prop_assert!(p.order_len.is_none(), "the order kept its length");
+        prop_assert!(p.bytes() <= new_len * 64 + reserve * 4 + 64, "{} bytes", p.bytes());
+        shown.apply(&p);
+        prop_assert_eq!(bytes(&resolved(shown.draw_list())), bytes(&expected(&build(&b))));
     }
 }

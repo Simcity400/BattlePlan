@@ -1202,6 +1202,64 @@ impl FrameStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LegendStyle {
+    pub row_height: f32,
+    pub entry_gap: f32,
+    pub swatch: f32,
+    pub swatch_gap: f32,
+    pub swatch_radius: RadiusRole,
+    pub swatch_radius_max: f32,
+    pub wrap_min_height: f32,
+    pub unit_max_ratio: f32,
+    pub font: TypeRole,
+    pub ink: ColourRole,
+}
+
+impl LegendStyle {
+    pub(crate) fn at(scale: Scale) -> Self {
+        Self {
+            row_height: scale.px(22.0),
+            entry_gap: scale.px(14.0),
+            swatch: scale.px(8.0),
+            swatch_gap: scale.px(6.0),
+            swatch_radius: RadiusRole::Mark,
+            swatch_radius_max: scale.px(2.0),
+            wrap_min_height: scale.px(240.0),
+            unit_max_ratio: 0.3,
+            font: TypeRole::Label,
+            ink: ColourRole::TextSecondary,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MissingStyle {
+    pub stub_width: f32,
+    pub stub_height: f32,
+    pub stub_radius: RadiusRole,
+    pub gap: f32,
+    pub words_font: TypeRole,
+    pub words_ink: ColourRole,
+    pub not_applicable_font: TypeRole,
+    pub not_applicable_ink: ColourRole,
+}
+
+impl MissingStyle {
+    pub(crate) fn at(scale: Scale) -> Self {
+        Self {
+            stub_width: scale.px(56.0),
+            stub_height: scale.px(10.0),
+            stub_radius: RadiusRole::Mark,
+            gap: scale.px(6.0),
+            words_font: TypeRole::Label,
+            words_ink: ColourRole::Missing,
+            not_applicable_font: TypeRole::Data,
+            not_applicable_ink: ColourRole::TextTertiary,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TableStyle {
     pub row_height: ByDensity,
     pub column_head_height: f32,
@@ -1558,12 +1616,6 @@ pub struct BarsStyle {
     pub axis_height: f32,
     pub axis_min_height: f32,
     pub axis_min_width: f32,
-    pub legend_row_height: f32,
-    pub legend_entry_gap: f32,
-    pub legend_swatch: f32,
-    pub legend_swatch_gap: f32,
-    pub legend_wrap_min_height: f32,
-    pub legend_unit_max_ratio: f32,
     pub section_height: f32,
     pub name_gap: f32,
     pub min_plot: f32,
@@ -1693,12 +1745,6 @@ impl BarsStyle {
             axis_height: scale.px(20.0),
             axis_min_height: scale.px(140.0),
             axis_min_width: scale.px(240.0),
-            legend_row_height: scale.px(22.0),
-            legend_entry_gap: scale.px(14.0),
-            legend_swatch: scale.px(8.0),
-            legend_swatch_gap: scale.px(6.0),
-            legend_wrap_min_height: scale.px(240.0),
-            legend_unit_max_ratio: 0.3,
             section_height: scale.px(20.0),
             name_gap: scale.px(10.0),
             min_plot: scale.px(40.0),
@@ -2056,6 +2102,8 @@ impl CardStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FamilyStyles {
     pub frame: FrameStyle,
+    pub legend: LegendStyle,
+    pub missing: MissingStyle,
     pub table: TableStyle,
     pub time_chart: TimeChartStyle,
     pub bars: BarsStyle,
@@ -2072,6 +2120,8 @@ impl FamilyStyles {
     pub fn at(scale: Scale) -> Self {
         Self {
             frame: FrameStyle::at(scale),
+            legend: LegendStyle::at(scale),
+            missing: MissingStyle::at(scale),
             table: TableStyle::at(scale),
             time_chart: TimeChartStyle::at(scale),
             bars: BarsStyle::at(scale),

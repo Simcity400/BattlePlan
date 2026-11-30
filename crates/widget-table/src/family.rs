@@ -35,7 +35,7 @@ impl Family for TableFamily {
         reduce(model, layout, state, input, cx)
     }
 
-    fn pointed(state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
+    fn pointed(_: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
         state.list.pointed(layout)
     }
 

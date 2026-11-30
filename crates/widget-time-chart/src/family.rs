@@ -32,7 +32,7 @@ impl Family for TimeChart {
         reduce(model, layout, state, input, cx)
     }
 
-    fn pointed(state: &ChartState, _: &ChartLayout) -> Option<ChartTarget> {
+    fn pointed(_: &TimeChartModel, state: &ChartState, _: &ChartLayout) -> Option<ChartTarget> {
         state.shown_hour().map(ChartTarget::Hour).or_else(|| state.over.clone().filter(|t| !matches!(t, ChartTarget::Hour(_))))
     }
 

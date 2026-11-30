@@ -332,6 +332,161 @@ fn a_model_delta_round_trips_through_bytes_and_rebuilds_the_next_model() {
     assert_eq!(BarsModel::from_bytes(&a.to_bytes()).unwrap(), a);
 }
 
+fn layout_of(kit: &Kit, m: &BarsModel, next: Option<&BarsModel>, w: f32, h: f32) -> BarsLayout {
+    Bars::layout(m, next, &BarsState::default(), canvas(kit, w, h), &kit.cx())
+}
+
+fn bar_rects(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {
+    p.marks.iter().filter_map(|m| if let Mark::Bar { rect, .. } = m { Some(*rect) } else { None }).collect()
+}
+
+#[test]
+fn a_model_whose_columns_do_not_fit_its_form_is_refused_and_a_missing_cell_is_not_drawn_as_zero() {
+    let mut m = share_model(known(41));
+    m.spec.0.form = Form::Race;
+    assert!(BarsModel::from_bytes(&m.to_bytes()).is_err(), "a shares table retagged as a race is refused");
+    let kit = Kit::new();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = l.placed(&RowKey::from("reg:poland")).expect("row placed");
+    assert_ne!(p.spoken.printed, "0");
+    assert_ne!(p.spoken.spoken, "0");
+    assert!(!texts(&l, "reg:poland").contains(&"0".to_owned()), "{:?}", texts(&l, "reg:poland"));
+}
+
+#[test]
+fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_hatches_the_unaccounted_rest() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &parts);
+    b.scale_max(Fixed::integer(100));
+    b.row("r", who("Region", 1), known(100)).parts([(Arc::from("a"), known(40)), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    let bars = bar_rects(p);
+    assert_eq!(bars.len(), 1);
+    assert!((bars[0].to.x1 - 40.0).abs() < 0.5, "{:?}", bars[0]);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.x0 - 40.0).abs() < 0.5 && (rect.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
+}
+
+#[test]
+fn tooltips_call_only_exact_figures_exact() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Decimal1);
+    b.row("r", who("Region", 1), Value::partial(Fixed::new(29237, 2).unwrap(), reason("1 state unread"), Bound::Partial));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
+    assert!(tip.rows.iter().all(|r| r.label != widget_core::tooltip::EXACT_VALUE), "a partial figure gets no exact row: {:?}", tip.rows);
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
+    b.share_row("r", who("Region", 1), Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), [(Arc::from("a"), known(40)), (Arc::from("b"), known(60))]);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
+    let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("part row");
+    assert!(!matches!(alpha.value, TipValue::Exact(_)), "a share of a partial whole is not exact: {:?}", alpha.value);
+}
+
+#[test]
+fn a_share_row_speaks_each_share_with_its_qualification_and_names_missing_parts() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
+    b.share_row("r", who("Region", 1), Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), [(Arc::from("a"), known(40)), (Arc::from("b"), Value::NotRecorded(reason("unread")))]);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    assert!(p.spoken.spoken.contains("Beta"), "{}", p.spoken.spoken);
+    assert_ne!(p.spoken.spoken, p.spoken.printed, "the share of a partial whole is spoken with its qualification");
+}
+
+#[test]
+fn an_unformattable_value_is_unavailable_with_a_reason_not_a_bare_figure() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Share", Format::Share);
+    b.row("r", who("Region", 1), Value::partial(Fixed::new(12, 1).unwrap(), reason("1 state unread"), Bound::Partial));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    let p = &l.visible[0];
+    assert_ne!(p.spoken.printed, "1.2");
+    assert!(!texts(&l, "r").contains(&"1.2".to_owned()), "{:?}", texts(&l, "r"));
+    assert!(p.spoken.spoken.contains("share"), "{}", p.spoken.spoken);
+}
+
+#[test]
+fn tween_ends_come_from_each_readings_own_amounts_resolved_by_key() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
+    let race = |a: i64, b: i64| {
+        let mut x = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &parts);
+        x.scale_max(Fixed::integer(100));
+        x.row("r", who("Region", 1), known(a + b)).parts([(Arc::from("a"), known(a)), (Arc::from("b"), known(b))]);
+        x.build().unwrap()
+    };
+    let (now, next) = (race(50, 50), race(80, 20));
+    let l = layout_of(&kit, &now, Some(&next), 600.0, 200.0);
+    let first = bar_rects(&l.visible[0])[0];
+    assert!(first.from.x1 < 55.0 && first.to.x1 > 70.0, "{first:?}");
+    let reversed = [PartSpec::new("b", "Beta", Paint::Series(1)), PartSpec::new("a", "Alpha", Paint::Series(0))];
+    let shares = |spec: &[PartSpec], a: i64, b: i64| {
+        let mut x = BarsBuilder::shares(1, "Total", Format::Integer, spec);
+        x.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(a)), (Arc::from("b"), known(b))]);
+        x.build().unwrap()
+    };
+    let (now, next) = (shares(&parts, 30, 70), shares(&reversed, 60, 40));
+    let l = layout_of(&kit, &now, Some(&next), 600.0, 200.0);
+    let first = bar_rects(&l.visible[0])[0];
+    assert!(first.from.x1 < 0.35 && first.to.x1 > 0.5, "{first:?}");
+}
+
+#[test]
+fn an_all_zero_butterfly_has_a_finite_axis() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
+    b.sides_row("r", who("Region", 1), Value::Zero, Value::Zero);
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 600.0, 200.0);
+    assert!(l.axes.iter().all(|a| a.scale().is_finite()), "{:?}", l.axes);
+    assert!(l.visible[0].labels.iter().all(|r| r.x0.is_finite() && r.x1.is_finite()), "{:?}", l.visible[0].labels);
+}
+
+#[test]
+fn a_readout_is_spoken_and_rows_without_one_keep_their_figure() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
+    b.scale_max(Fixed::integer(191)).axis(AxisChoice::Off);
+    b.row("navy", who("Navy", 4), known(31)).target(known(42)).readout(Readout { primary: "31 / 42 a day".into(), note: None, shortfall: Some("\u{2212}11".into()) });
+    b.row("army", who("Army", 5), known(57));
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 560.0, 140.0);
+    let navy = l.placed(&RowKey::from("navy")).expect("navy");
+    assert!(navy.spoken.spoken.contains("31 / 42 a day") && navy.spoken.spoken.contains("\u{2212}11"), "{}", navy.spoken.spoken);
+    assert!(navy.spoken.printed.contains("31 / 42 a day"), "{}", navy.spoken.printed);
+    assert!(texts(&l, "army").contains(&"57".to_owned()), "{:?}", texts(&l, "army"));
+}
+
+#[test]
+fn sorting_keeps_rows_under_their_section_and_ranks_only_when_asked() {
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("a", who("A", 1), known(10));
+    b.section("s", "Group");
+    b.row("b", who("B", 2), known(50));
+    b.row("c", who("C", 3), known(70));
+    b.sorted(Direction::Descending);
+    let m = b.build().unwrap();
+    let keys: Vec<&str> = m.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["a", "s", "c", "b"]);
+    let rank = m.rows.column(crate::col::RANK).unwrap();
+    assert!(m.rows.rows().iter().all(|r| r.cells[rank] == widget_core::model::Cell::Empty), "ranks are not filled unless asked");
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("a", who("A", 1), known(10));
+    b.row("b", who("B", 2), known(50));
+    b.sorted(Direction::Descending).ranked();
+    let m = b.build().unwrap();
+    assert_eq!(m.rows.cell(0, rank).int(), Some(1));
+}
+
 fn arb_value() -> impl Strategy<Value = Value> {
     prop_oneof![
         4 => (0i64..5_000_000).prop_map(known),
@@ -343,8 +498,29 @@ fn arb_value() -> impl Strategy<Value = Value> {
     ]
 }
 
-fn arb_model() -> impl Strategy<Value = BarsModel> {
+#[derive(Clone, Debug)]
+struct ModelSpec {
+    form: usize,
+    rows: Vec<(usize, Value, Value, String)>,
+    ranked: bool,
+    sorted: bool,
+}
+
+fn arb_spec() -> impl Strategy<Value = ModelSpec> {
     (0usize..5, prop::collection::vec((arb_value(), arb_value(), "[A-Za-zÀ-ÿ ]{0,24}"), 0..40), any::<bool>(), any::<bool>()).prop_map(|(form, rows, ranked, sorted)| {
+        let rows = rows.into_iter().enumerate().map(|(i, (v, w, name))| (i, v, w, name)).collect();
+        ModelSpec { form, rows, ranked, sorted }
+    })
+}
+
+fn arb_model() -> impl Strategy<Value = BarsModel> {
+    arb_spec().prop_map(|s| model_of(&s))
+}
+
+fn model_of(spec: &ModelSpec) -> BarsModel {
+    let ModelSpec { form, ranked, sorted, .. } = *spec;
+    {
+        let rows = spec.rows.iter().cloned();
         let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
         let mut b = match form {
             0 => BarsBuilder::race(3, "Value", Format::Integer),
@@ -353,7 +529,7 @@ fn arb_model() -> impl Strategy<Value = BarsModel> {
             3 => BarsBuilder::butterfly(3, "Left", "Right", Format::Integer),
             _ => BarsBuilder::opponents(3, "Value", Format::Integer),
         };
-        for (i, (v, w, name)) in rows.into_iter().enumerate() {
+        for (i, v, w, name) in rows {
             let key = format!("R{i}");
             let person = Who::named(&name, Paint::Series((i % 20) as u8)).art(Art::new(format!("flag:{i}"), "XX"));
             match form {
@@ -386,10 +562,121 @@ fn arb_model() -> impl Strategy<Value = BarsModel> {
             b.sorted(Direction::Descending);
         }
         b.build().unwrap()
-    })
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Value(usize, Value),
+    Other(usize, Value),
+    Name(usize, String),
+    Swap(usize),
+    Remove(usize),
+    Insert(usize, Value),
+    Nothing,
+}
+
+fn arb_edits() -> impl Strategy<Value = Vec<Edit>> {
+    let edit = prop_oneof![
+        4 => (any::<usize>(), arb_value()).prop_map(|(i, v)| Edit::Value(i, v)),
+        1 => (any::<usize>(), arb_value()).prop_map(|(i, v)| Edit::Other(i, v)),
+        1 => (any::<usize>(), "[A-Za-z ]{0,30}").prop_map(|(i, n)| Edit::Name(i, n)),
+        1 => any::<usize>().prop_map(Edit::Swap),
+        1 => any::<usize>().prop_map(Edit::Remove),
+        1 => (any::<usize>(), arb_value()).prop_map(|(i, v)| Edit::Insert(i, v)),
+        2 => Just(Edit::Nothing),
+    ];
+    prop::collection::vec(edit, 1..10)
+}
+
+fn edited(spec: &ModelSpec, edit: &Edit, fresh: usize) -> ModelSpec {
+    let mut s = spec.clone();
+    let n = s.rows.len();
+    match edit.clone() {
+        Edit::Value(i, v) if n > 0 => s.rows[i % n].1 = v,
+        Edit::Other(i, v) if n > 0 => s.rows[i % n].2 = v,
+        Edit::Name(i, name) if n > 0 => s.rows[i % n].3 = name,
+        Edit::Swap(i) if n > 1 => s.rows.swap(i % (n - 1), i % (n - 1) + 1),
+        Edit::Remove(i) if n > 0 => {
+            s.rows.remove(i % n);
+        }
+        Edit::Insert(i, v) => s.rows.insert(i % (n + 1), (fresh, v.clone(), v, format!("Fresh {fresh}"))),
+        _ => {}
+    }
+    s
+}
+
+fn panel(kit: &Kit, size: (f32, f32)) -> widget_core::Panel<Bars> {
+    let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "Army size".into(), ..widget_core::FrameContent::default() };
+    let mut p = widget_core::Panel::new(frame, subject, size);
+    p.set_body(widget_core::Body::Picture);
+    let _ = kit;
+    p
+}
+
+fn words(list: Vec<(scene_marks::record::Record, scene_marks::record::SlotRecord)>, keep_slot: bool) -> Vec<u32> {
+    let mut out = Vec::new();
+    for (r, s) in list {
+        out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
+        out.extend([r.color, r.color2, u32::from(r.kind), u32::from(r.flags), u32::from(if keep_slot { r.slot } else { 0 }), u32::from(r.clip), u32::from(r.widget)]);
+        out.extend(s.translate.iter().chain(&s.scale).chain(&s.pad).map(|v| v.to_bits()));
+        out.push(s.opacity.to_bits());
+    }
+    out
+}
+
+fn placed(visible: &[crate::Placed]) -> Vec<String> {
+    visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.top, p.height, &p.marks, &p.labels), (&p.hits, &p.spoken, p.section, p.axes, p.head, p.name_missing, p.ids))).collect()
+}
+
+fn scene_bytes(scene: &Scene) -> Vec<u32> {
+    words(scene.draw_list(), false)
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(160))]
+
+    #[test]
+    fn kept_rows_and_groups_draw_the_same_scene_as_a_full_rebuild(spec in arb_spec(), edits in arb_edits(), with_next in any::<bool>(), w in 200.0f32..900.0, h in 90.0f32..700.0) {
+        let kit = Kit::new();
+        let cx = kit.cx();
+        let size = (w, h);
+        let mut specs = vec![spec];
+        for (k, e) in edits.iter().enumerate() {
+            let next = edited(specs.last().expect("a spec"), e, 1000 + k);
+            specs.push(next);
+        }
+        let mut kept = panel(&kit, size);
+        let mut shown = scene_marks::Presented::default();
+        for k in 0..specs.len() {
+            let model = model_of(&specs[k]);
+            let next = if with_next { specs.get(k + 1).map(model_of) } else { None };
+            kept.set_model(model.clone(), next.clone());
+            kept.rebuild(&cx, Fades::NONE);
+            shown.apply(&kept.patch());
+            if k > 0 && !with_next && matches!(edits[k - 1], Edit::Nothing) {
+                let r = kept.scene().last_reconcile();
+                prop_assert_eq!(r.groups_kept, r.groups, "an unchanged step keeps every group");
+                prop_assert_eq!(r.records_built, 0);
+            }
+            let mut full = panel(&kit, size);
+            full.set_model(model, next);
+            full.rebuild(&cx, Fades::NONE);
+            let _ = full.patch();
+            prop_assert_eq!(scene_bytes(kept.scene()), scene_bytes(full.scene()), "step {}", k);
+            prop_assert_eq!(kept.semantics(), full.semantics(), "step {}", k);
+            prop_assert_eq!(placed(&kept.layout().expect("kept layout").visible), placed(&full.layout().expect("full layout").visible), "step {}", k);
+            prop_assert_eq!(words(shown.draw_list(), true), words(kept.scene().draw_list(), true), "step {}", k);
+            for fy in 0..8 {
+                for fx in 0..6 {
+                    let at = Point::new(w * (fx as f32 + 0.5) / 6.0, h * (fy as f32 + 0.5) / 8.0);
+                    prop_assert_eq!(kept.over(at), full.over(at), "step {} at {:?}", k, at);
+                }
+            }
+        }
+    }
+
     #[test]
     fn any_model_at_any_size_lays_out_and_draws_deterministically(m in arb_model(), w in 1.0f32..1600.0, h in 1.0f32..1200.0, scroll in 0.0f32..2000.0) {
         let kit = Kit::new();
@@ -405,7 +692,7 @@ proptest! {
     fn value_labels_never_overlap(m in arb_model(), w in 120.0f32..1600.0, h in 60.0f32..1200.0) {
         let kit = Kit::new();
         let d = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, w, h));
-        let labels: Vec<Rect> = d.layout.visible.iter().flat_map(|p| p.labels.iter().copied()).collect();
+        let labels: Vec<Rect> = d.layout.visible.iter().flat_map(|p| p.labels.iter().map(|r| r.translate(0.0, p.top))).collect();
         for (i, a) in labels.iter().enumerate() {
             for b in &labels[i + 1..] {
                 prop_assert!(!a.intersects(b), "{a:?} overlaps {b:?}");

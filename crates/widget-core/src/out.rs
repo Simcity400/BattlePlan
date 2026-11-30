@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Build, Held, Key, Node, NodeId, Point, Rect, SceneBuilder, SlotId, Transform, Tween};
+use scene_marks::{Build, Key, KeyMap, Node, NodeId, Point, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -98,12 +98,25 @@ impl<T: Clone> Picture<T> {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct Replay {
+    moving: Vec<Moving>,
+    pulses: Vec<Pulse>,
+    art: Vec<Arc<str>>,
+    wake_ms: Option<u32>,
+    seen: u32,
+}
+
 pub struct Out<T> {
     pub b: SceneBuilder,
     picture: Picture<T>,
-    root: Option<NodeId>,
+    root: Option<Key>,
     body: Option<SlotId>,
     dim: f32,
+    groups: KeyMap<Replay>,
+    capture: Option<Replay>,
+    step: u32,
+    touched: usize,
 }
 
 impl<T: Hash + Clone> Default for Out<T> {
@@ -114,23 +127,107 @@ impl<T: Hash + Clone> Default for Out<T> {
 
 impl<T: Hash + Clone> Out<T> {
     pub fn new() -> Self {
-        Self { b: SceneBuilder::new(), picture: Picture::default(), root: None, body: None, dim: 1.0 }
+        Self {
+            b: SceneBuilder::new(),
+            picture: Picture::default(),
+            root: None,
+            body: None,
+            dim: 1.0,
+            groups: KeyMap::default(),
+            capture: None,
+            step: 0,
+            touched: 0,
+        }
     }
 
-    pub fn root(&self) -> Option<NodeId> {
+    pub fn begin(&mut self) {
+        self.b.clear();
+        let p = &mut self.picture;
+        p.moving.clear();
+        p.axes.clear();
+        p.pulses.clear();
+        p.domains.clear();
+        p.projections.clear();
+        p.stacks.clear();
+        p.wants.art.clear();
+        p.wants.rows = None;
+        p.wants.wake_ms = None;
+        self.body = None;
+        self.dim = 1.0;
+        self.capture = None;
+        if self.groups.len() > self.touched + self.touched {
+            let step = self.step;
+            self.groups.retain(|_, r| r.seen == step);
+        }
+        self.step = self.step.wrapping_add(1);
+        self.touched = 0;
+    }
+
+    pub fn forget(&mut self) {
+        self.b.forget();
+        self.groups.clear();
+        self.root = None;
+    }
+
+    pub fn group(&mut self, key: Key, stamp: Stamp, draw: impl FnOnce(&mut Self)) {
+        self.touched += 1;
+        if self.b.group(key, stamp) {
+            let mut replay = self.groups.remove(&key).expect("a kept group was drawn through Out::group last step");
+            for m in &replay.moving {
+                self.declare(*m);
+            }
+            for p in &replay.pulses {
+                self.picture.pulses.push(*p);
+                self.b.slot(p.key, Transform::IDENTITY.with_opacity(p.high));
+            }
+            for a in &replay.art {
+                self.want(a);
+            }
+            if let Some(ms) = replay.wake_ms {
+                self.wake(ms);
+            }
+            replay.seen = self.step;
+            self.groups.insert(key, replay);
+            return;
+        }
+        let mut replay = self.groups.remove(&key).unwrap_or_default();
+        replay.moving.clear();
+        replay.pulses.clear();
+        replay.art.clear();
+        replay.wake_ms = None;
+        self.capture = Some(replay);
+        draw(self);
+        self.b.end_group();
+        let mut replay = self.capture.take().expect("group capture");
+        replay.seen = self.step;
+        self.groups.insert(key, replay);
+    }
+
+    pub fn picture(&self) -> &Picture<T> {
+        &self.picture
+    }
+
+    pub fn retain_targets(&mut self, live: impl Fn(&Key) -> bool) {
+        self.picture.targets.retain(|k, _| live(k));
+    }
+
+    pub fn target_count(&self) -> usize {
+        self.picture.targets.len()
+    }
+
+    pub fn root(&self) -> Option<Key> {
         self.root
     }
 
-    pub(crate) fn set_root(&mut self, root: NodeId) {
+    pub(crate) fn set_root(&mut self, root: Key) {
         self.root = Some(root);
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {
-        let node = match (node.parent, self.root) {
-            (None, Some(root)) => node.parent(root),
-            _ => node,
-        };
-        self.b.node(node)
+        match (node.parent, self.root) {
+            (None, Some(root)) => self.b.node_in(node, root),
+            _ => self.b.node(node),
+        }
     }
 
     fn hit_any(&mut self, target: Target<T>, rect: Rect) -> Key {
@@ -165,6 +262,15 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn moving(&mut self, moving: Moving) -> SlotId {
+        if let Some(c) = &mut self.capture {
+            c.moving.push(moving);
+        }
+        let slot = self.declare(moving);
+        self.b.set_slot(slot);
+        slot
+    }
+
+    fn declare(&mut self, moving: Moving) -> SlotId {
         let moving = Moving { opacity: moving.opacity * self.dim, ..moving };
         let scale = match moving.axis {
             Some((key, sign)) => {
@@ -179,14 +285,7 @@ impl<T: Hash + Clone> Out<T> {
             opacity: moving.opacity,
         };
         self.picture.moving.push(moving);
-        let slot = self.b.slot(moving.key, transform);
-        self.b.set_slot(slot);
-        slot
-    }
-
-    pub fn holding(mut self, held: Held) -> Self {
-        self.b.holding(held);
-        self
+        self.b.slot(moving.key, transform)
     }
 
     pub fn domain(&mut self, domain: Domain) {
@@ -221,6 +320,9 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn pulse(&mut self, pulse: Pulse) -> SlotId {
+        if let Some(c) = &mut self.capture {
+            c.pulses.push(pulse);
+        }
         let slot = self.b.slot(pulse.key, Transform::IDENTITY.with_opacity(pulse.high));
         self.picture.pulses.push(pulse);
         self.b.set_slot(slot);
@@ -232,6 +334,13 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn want_art(&mut self, handle: &Arc<str>) {
+        if let Some(c) = &mut self.capture {
+            c.art.push(handle.clone());
+        }
+        self.want(handle);
+    }
+
+    fn want(&mut self, handle: &Arc<str>) {
         if !self.picture.wants.art.contains(handle) {
             self.picture.wants.art.push(handle.clone());
         }
@@ -242,6 +351,13 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn wake_after(&mut self, ms: u32) {
+        if let Some(c) = &mut self.capture {
+            c.wake_ms = Some(c.wake_ms.map_or(ms, |m| m.min(ms)));
+        }
+        self.wake(ms);
+    }
+
+    fn wake(&mut self, ms: u32) {
         let w = &mut self.picture.wants.wake_ms;
         *w = Some(w.map_or(ms, |m| m.min(ms)));
     }
