@@ -1595,3 +1595,96 @@ fn a_clip_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
     assert_eq!(scene.faults().len(), 1);
     assert_eq!(scene.faults()[0].kind, FaultKind::ClipLimit);
 }
+
+#[test]
+fn two_rectangles_with_colliding_hashes_are_two_clips() {
+    let (p, q) = (Rect::new(0.0, 1.0, 262_144.0, 10.0), Rect::new(0.0, -1.0, 262_144.5, 10.0));
+    assert_eq!(Key::of(crate::builder::clip_bits(p)), Key::of(crate::builder::clip_bits(q)), "the two share a 64-bit key");
+    let mut b = SceneBuilder::new();
+    let ids: Vec<ClipId> = (0..70_000).map(|i| b.clip(if i % 2 == 0 { p } else { q })).collect();
+    assert_ne!(ids[0], ids[1]);
+    assert!(ids.iter().step_by(2).all(|&id| id == ids[0]) && ids.iter().skip(1).step_by(2).all(|&id| id == ids[1]));
+    let build = b.finish();
+    assert_eq!(build.clips, [p, q]);
+    assert!(build.faults().is_empty());
+}
+
+#[test]
+fn every_slot_index_retired_early_reaches_the_presented_copy() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let draw = |b: &mut SceneBuilder, with_pair: bool, extra: bool| {
+        for k in 0..u32::from(u16::MAX) - 2 {
+            b.slot(Key::of(("slot", k)), Transform::IDENTITY);
+        }
+        for (name, y) in [("a", 10.0), ("b", 20.0)] {
+            if with_pair {
+                let s = b.slot(Key::of(name), Transform::translate(0.0, y));
+                b.set_slot(s);
+                rect_in(b, name, 0x123456);
+            }
+        }
+        b.set_slot(SlotId::NONE);
+        if extra {
+            b.slot(Key::of("c"), Transform::translate(0.0, 30.0));
+        }
+    };
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    for (pair, extra) in [(true, false), (false, false), (false, true)] {
+        let mut b = SceneBuilder::new();
+        draw(&mut b, pair, extra);
+        scene.reconcile_from(&mut b, fades);
+        shown.apply(&scene.patch());
+    }
+    for (i, s) in shown.slots.iter().enumerate() {
+        assert_eq!(bytemuck::bytes_of(s), bytemuck::bytes_of(&scene.slot_record(i)), "slot {i}");
+    }
+}
+
+#[test]
+fn a_shrunk_label_keeps_its_mark_through_unrelated_compactions() {
+    let (compactions, _, _) = compaction_run(150, |b, step| {
+        let (cycle, phase) = (step / 3, step % 3);
+        let (a, other) = [(1000, 100), (1, 100), (1, 1)][phase as usize];
+        b.text(Key::of("a"), Point::new(0.0, 0.0), &glyphs(a), Color::hex(0x123456));
+        b.text(Key::of(("b", cycle)), Point::new(0.0, 0.0), &glyphs(other), Color::hex(0x654321));
+    });
+    assert!(compactions <= 4, "{compactions} compactions in 50 cycles");
+}
+
+#[test]
+fn a_group_redeclaring_an_existing_slot_is_kept_in_a_full_slot_table() {
+    let stamp = Stamp::fresh();
+    let draw = |b: &mut SceneBuilder| {
+        for k in 0..u32::from(u16::MAX) {
+            b.slot(Key::of(("slot", k)), Transform::IDENTITY);
+        }
+        if !b.group(Key::of("g"), stamp) {
+            let s = b.slot(Key::of(("slot", 7u32)), Transform::translate(0.0, 5.0));
+            b.set_slot(s);
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for step in 0..2 {
+        draw(&mut b);
+        scene.reconcile_from(&mut b, Fades::NONE);
+        assert_eq!(scene.last_reconcile().groups_kept, step, "step {step}");
+        assert!(scene.faults().is_empty());
+    }
+}
+
+#[test]
+fn a_record_with_a_nan_pattern_equals_its_own_copy() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let glass = Glass { tint: Color::hex(0x101010), flat_tint: Color::hex(0x202020), highlight: Color(0xffff_ffff), edge: Color(0xffff_ffff), edge_width: 1.0, source: GlassSource::Backdrop };
+    b.glass(Key::of("glass"), Rect::new(0.0, 0.0, 10.0, 10.0), 2.0, &glass);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let p = scene.patch();
+    assert_eq!(p.records[0], p.records[0]);
+    assert_eq!(p, p.clone());
+    assert_eq!(scene.draw_list(), scene.draw_list());
+}

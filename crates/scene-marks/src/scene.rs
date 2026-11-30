@@ -565,7 +565,7 @@ impl Scene {
             crate::work::add(&crate::work::COMPACTIONS, 1);
             keep.iter_mut().for_each(|k| *k = false);
             for st in self.marks.values_mut() {
-                st.shrunk = st.cap > st.need();
+                st.shrunk |= st.cap > st.need();
                 st.at = UNPLACED;
             }
             for (p, k) in preferred.iter_mut().zip(&self.seq) {
@@ -720,6 +720,7 @@ impl Scene {
             let st = self.slots[i].take().expect("dead slot");
             self.slot_index.remove(&st.key);
             self.slot_free.push(i as u16);
+            self.dirty_slots.push(i as u32);
             released = true;
         }
         if !released {
@@ -811,7 +812,7 @@ impl Scene {
         self.slots.iter().flatten().all(|s| s.rate == 0.0)
     }
 
-    fn slot_record(&self, i: usize) -> SlotRecord {
+    pub(crate) fn slot_record(&self, i: usize) -> SlotRecord {
         match self.slots.get(i).and_then(Option::as_ref) {
             Some(st) => SlotRecord {
                 translate: [st.base.translate.x, st.base.translate.y],
