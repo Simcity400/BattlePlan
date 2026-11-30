@@ -307,8 +307,9 @@ Recoverable ==
 
 (* When both slots survive a crash intact, they still hold two consecutive *)
 (* commits, each in its own slot: a crash preserves their order. A crash   *)
-(* during a slot write leaves that slot damaged, and resume refuses the    *)
-(* file.                                                                   *)
+(* during a slot write may leave that slot damaged, and resume then        *)
+(* refuses the file; it may also leave the old slot whole, and the file    *)
+(* resumes.                                                                *)
 UndamagedInOrder == (wpc = "dead" /\ \A s \in Slots : Valid(s)) => InOrder
 
 (* A resumed writer's frontier only names readings that are present. *)

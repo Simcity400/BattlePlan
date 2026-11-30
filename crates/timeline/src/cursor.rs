@@ -59,9 +59,12 @@ pub(crate) fn read_header(file: &File) -> Result<Header, Error> {
 pub(crate) fn read_slots(file: &File, header: &Header) -> Result<Vec<Commit>, Error> {
     let mut bytes = [0u8; 2 * SLOT_LEN];
     sys::read_exact_at(file, &mut bytes, SLOT_OFFSETS[0] as u64)?;
-    Ok(bytes
-        .chunks_exact(SLOT_LEN)
-        .filter_map(|slot| Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes"), header.creation))
+    Ok(SLOT_OFFSETS
+        .into_iter()
+        .zip(bytes.chunks_exact(SLOT_LEN))
+        .filter_map(|(at, slot)| {
+            Commit::decode(slot.try_into().expect("a slot is SLOT_LEN bytes"), header.creation).filter(|commit| commit.slot() == at)
+        })
         .collect())
 }
 
@@ -711,6 +714,34 @@ mod tests {
             let resumed = Writer::resume(target, &key(), Raw).map(|writer| writer.frontier());
             assert!(matches!(resumed, Err(Error::Corrupt(_))), "{}: {resumed:?}", target.display());
         }
+    }
+
+    #[test]
+    fn a_reader_takes_a_commit_only_from_the_slot_its_sequence_names() {
+        let dir = Dir::new("misplaced-slot");
+        let span = Span::new(0, 47).expect("span");
+        let path = dir.file("t.bptl");
+        let even = |path: &std::path::Path| std::fs::read(path).expect("read")[SLOT_OFFSETS[0]..SLOT_OFFSETS[0] + SLOT_LEN].to_vec();
+        let mut writer = Writer::create(&path, &key(), span, Raw, &salted(0, 0)).expect("create");
+        writer.append_hour(1, Some(&salted(1, 0))).expect("hour 1");
+        writer.close().expect("sequence 2");
+        let second = even(&path);
+        for hour in [2, 3] {
+            let mut writer = Writer::resume(&path, &key(), Raw).expect("resume");
+            writer.append_hour(hour, Some(&salted(hour, 0))).expect("append");
+            writer.close().expect("close");
+        }
+        let fourth = even(&path);
+        assert_ne!(second, fourth, "the even slot was written again by sequence 4");
+        let cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        assert_eq!(cursor.frontier().fine_through, 3, "the file is at hour 3 before anything is misplaced");
+        drop(cursor);
+        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open for write");
+        sys::write_all_at(&file, &fourth, SLOT_OFFSETS[1] as u64).expect("sequence 4 lands in the odd slot");
+        sys::write_all_at(&file, &second, SLOT_OFFSETS[0] as u64).expect("the even slot keeps sequence 2");
+        drop(file);
+        let cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
+        assert_eq!(cursor.frontier().fine_through, 1, "a commit in the slot of the other parity is not selected");
     }
 
     #[test]

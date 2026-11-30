@@ -172,7 +172,6 @@ impl Header {
         put(&mut out, 56, &self.initial.len.to_le_bytes());
         put(&mut out, 60, &self.initial.crc.to_le_bytes());
         put(&mut out, 192, &(self.key.len() as u32).to_le_bytes());
-        put(&mut out, 196, blake3::hash(&self.key).as_bytes());
         put(&mut out, CREATION_AT as usize, &self.creation.to_le_bytes());
         put(&mut out, FIXED_HEADER, &self.key);
         let sum = crc(&[&out[..64], &out[192..252], &self.key]);

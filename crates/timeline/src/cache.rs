@@ -121,7 +121,12 @@ impl Cache {
                     total = total - file.listed.len + len;
                     report.busy_files += 1;
                 }
-                Removal::Kept(_) => report.busy_files += 1,
+                Removal::Kept(_) => {
+                    if let Ok(now) = fs::metadata(&file.path) {
+                        total = total - file.listed.len + now.len();
+                    }
+                    report.busy_files += 1;
+                }
             }
         }
         report.kept_bytes = total;
@@ -239,7 +244,7 @@ pub(crate) fn remove_locked(path: &Path, file: File, listed: Option<&Listed>) ->
     }
     if let Some(listed) = listed {
         let held = Listed::of(&file)?;
-        if held.creation != listed.creation {
+        if held.creation != listed.creation && listed.creation.is_some() {
             return Ok(Removal::Gone);
         }
         if held != *listed {
@@ -394,6 +399,44 @@ mod tests {
         let report = Cache::new(&dir.0, a_len + b_len).expect("cache").evict().expect("evict");
         assert!(b.exists(), "b fits the budget once a shrank");
         assert_eq!((report.removed_files, report.busy_files, report.kept_bytes), (0, 1, a_len + b_len));
+    }
+
+    #[test]
+    fn eviction_counts_a_busy_file_at_the_size_it_has_now() {
+        let dir = Dir::new("evict-busy-shrunk");
+        let folder = Cache::new(&dir.0, 0).expect("cache").path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let (a, b) = (folder.join("a.bptl"), folder.join("b.bptl"));
+        bake(&a, 10, 1);
+        bake(&b, 10, 2);
+        let (a_len, b_len) = (fs::metadata(&a).expect("a").len(), fs::metadata(&b).expect("b").len());
+        let file = OpenOptions::new().write(true).open(&a).expect("open a");
+        file.set_len(a_len + 65_536).expect("an uncommitted tail");
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).expect("a is older");
+        drop(file);
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let keep = held.clone();
+        sys::PAUSE.set(Some(Box::new(move |_| {
+            *keep.borrow_mut() = Some(Writer::resume(&a, &key(), Raw).expect("a baker resumes a, cuts its tail and stays"));
+        })));
+        let report = Cache::new(&dir.0, a_len + b_len).expect("cache").evict().expect("evict");
+        assert!(b.exists(), "b fits the budget at the size a has now");
+        assert_eq!((report.removed_files, report.busy_files, report.kept_bytes), (0, 1, a_len + b_len));
+        drop(held.borrow_mut().take());
+    }
+
+    #[test]
+    fn a_temporary_file_that_gains_its_header_since_listing_is_still_there() {
+        let dir = Dir::new("evict-growing-temporary");
+        let folder = Cache::new(&dir.0, 0).expect("cache").path(&key()).parent().expect("parent").to_owned();
+        fs::create_dir_all(&folder).expect("dir");
+        let temporary = folder.join("a.bptl.1.tmp");
+        fs::write(&temporary, []).expect("a temporary file its creator has only opened");
+        let grows = temporary.clone();
+        sys::PAUSE.set(Some(Box::new(move |_| fs::write(&grows, vec![7u8; 4096]).expect("the creator writes on"))));
+        let report = Cache::new(&dir.0, 0).expect("cache").evict().expect("evict");
+        assert!(temporary.exists());
+        assert_eq!((report.removed_files, report.gone_files, report.busy_files, report.kept_bytes), (0, 0, 1, 4096));
     }
 
     #[test]
