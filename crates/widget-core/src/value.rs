@@ -548,6 +548,19 @@ pub enum TextValue {
 }
 
 impl TextValue {
+    pub fn same_storage(&self, other: &TextValue) -> bool {
+        match (self, other) {
+            (TextValue::Known(a), TextValue::Known(b)) => Arc::ptr_eq(&a.0, &b.0),
+            (TextValue::Partial { text: a, reason: r, bound: x }, TextValue::Partial { text: b, reason: s, bound: y }) => {
+                Arc::ptr_eq(&a.0, &b.0) && Arc::ptr_eq(&r.0, &s.0) && x == y
+            }
+            (TextValue::NotRecorded(a), TextValue::NotRecorded(b))
+            | (TextValue::NotApplicable(a), TextValue::NotApplicable(b))
+            | (TextValue::Pending(a), TextValue::Pending(b)) => Arc::ptr_eq(&a.0, &b.0),
+            _ => false,
+        }
+    }
+
     pub fn from_option(raw: Option<&str>, reason: Reason) -> TextValue {
         match raw.and_then(|text| Text::new(text).ok()) {
             Some(text) => TextValue::Known(text),

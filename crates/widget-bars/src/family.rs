@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
 use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone, Tooltip};
-use widget_core::{Ctx, Family, Input, Intent, Out, Skeleton, TextValue};
+use widget_core::{Ctx, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
 
 use crate::layout::{self, BarTarget, BarsLayout, BarsState, Side, cell, formatted, name_of, share_text, value_at};
 use crate::marks;
@@ -24,12 +24,16 @@ impl Family for Bars {
         layout::layout(model, next, state, body, cx)
     }
 
+    fn relayout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Bars>) -> BarsLayout {
+        layout::relayout(model, next, state, body, cx, previous)
+    }
+
     fn marks(model: &BarsModel, layout: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         marks::marks(model, layout, state, cx, out);
     }
 
     fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
-        let (list, events) = state.list.reduce(input, layout, &ListRules::of(cx));
+        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         let mut intents = Vec::new();
         for e in events {
             match e {
@@ -69,7 +73,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     let fmt = |col: Option<usize>| col.map(|k| t.columns()[k].format.clone()).unwrap_or_default();
     let mut rows = Vec::new();
     let mut title = cell(t, i, c.name).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
-    let anchor = l.index_of(target.row()).map_or(l.body, |r| l.row_rect(r));
+    let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
     let figure = |col: Option<usize>| value_at(t, i, col).map(|v| formatted(v, &fmt(col)));
     match (model.spec.0.form, target) {
         (Form::Split, BarTarget::Opponent(_)) => {

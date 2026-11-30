@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::key::KeyMap;
 use crate::record::{flag, kind, Record};
 use crate::semantics::{Node, NodeId};
@@ -129,10 +131,21 @@ pub struct Glass {
     pub source: GlassSource,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct Stamp(u64);
+
+impl Stamp {
+    pub fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Stamp(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct BuiltMark {
     pub key: Key,
     pub slot: u16,
+    pub text: bool,
     pub start: u32,
     pub len: u32,
 }
@@ -144,6 +157,22 @@ pub(crate) struct BuiltHit {
     pub rect: Rect,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct BuiltNode {
+    pub node: Node,
+    pub slot: u16,
+    pub parent: Option<Key>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct BuiltItem {
+    pub group: Option<(Key, Stamp)>,
+    pub kept: bool,
+    pub marks: u32,
+    pub hits: u32,
+    pub nodes: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Build {
     pub(crate) marks: Vec<BuiltMark>,
@@ -151,7 +180,23 @@ pub struct Build {
     pub(crate) slots: Vec<(Key, Transform)>,
     pub(crate) clips: Vec<Rect>,
     pub(crate) hits: Vec<BuiltHit>,
-    pub(crate) nodes: Vec<(Node, u16)>,
+    pub(crate) nodes: Vec<BuiltNode>,
+    pub(crate) items: Vec<BuiltItem>,
+}
+
+pub(crate) struct ItemRanges {
+    pub marks: std::ops::Range<usize>,
+    pub hits: std::ops::Range<usize>,
+    pub nodes: std::ops::Range<usize>,
+}
+
+pub(crate) fn ranges(items: &[BuiltItem], ends: (usize, usize, usize), i: usize) -> ItemRanges {
+    let a = items[i];
+    let (m, h, n) = match items.get(i + 1) {
+        Some(b) => (b.marks as usize, b.hits as usize, b.nodes as usize),
+        None => ends,
+    };
+    ItemRanges { marks: a.marks as usize..m, hits: a.hits as usize..h, nodes: a.nodes as usize..n }
 }
 
 impl Build {
@@ -162,6 +207,33 @@ impl Build {
     pub fn record_count(&self) -> usize {
         self.records.len()
     }
+
+    pub fn kept_groups(&self) -> usize {
+        self.items.iter().filter(|i| i.kept).count()
+    }
+
+    pub(crate) fn ends(&self) -> (usize, usize, usize) {
+        (self.marks.len(), self.hits.len(), self.nodes.len())
+    }
+
+    fn clear(&mut self) {
+        self.marks.clear();
+        self.records.clear();
+        self.slots.clear();
+        self.clips.clear();
+        self.hits.clear();
+        self.nodes.clear();
+        self.items.clear();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Open {
+    key: Key,
+    stamp: Stamp,
+    slot: u16,
+    clip: u16,
+    clips: u16,
 }
 
 #[derive(Default)]
@@ -171,6 +243,11 @@ pub struct SceneBuilder {
     mark_keys: KeyMap<u32>,
     slot: u16,
     clip: u16,
+    open: Option<Open>,
+    loose: bool,
+    committed: KeyMap<(Stamp, u16, u16)>,
+    pending: KeyMap<(Stamp, u16, u16)>,
+    committed_clips: Vec<Rect>,
 }
 
 impl SceneBuilder {
@@ -205,12 +282,91 @@ impl SceneBuilder {
         self.clip = clip.0;
     }
 
+    pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
+        assert!(self.open.is_none(), "scene groups do not nest");
+        self.loose = false;
+        let clips = self.build.clips.len();
+        let kept = self.committed.get(&key).copied().filter(|&(s, start, _)| {
+            s == stamp && clips == usize::from(start) && self.committed_clips.get(..clips) == Some(&self.build.clips[..])
+        });
+        let b = &mut self.build;
+        b.items.push(BuiltItem {
+            group: Some((key, stamp)),
+            kept: kept.is_some(),
+            marks: b.marks.len() as u32,
+            hits: b.hits.len() as u32,
+            nodes: b.nodes.len() as u32,
+        });
+        match kept {
+            Some((_, start, end)) => {
+                b.clips.extend_from_slice(&self.committed_clips[clips..usize::from(end)]);
+                let previous = self.pending.insert(key, (stamp, start, end));
+                debug_assert!(previous.is_none(), "duplicate scene group {key:?}");
+                true
+            }
+            None => {
+                self.open = Some(Open { key, stamp, slot: self.slot, clip: self.clip, clips: clips as u16 });
+                false
+            }
+        }
+    }
+
+    pub fn end_group(&mut self) {
+        let open = self.open.take().expect("end_group without an open group");
+        self.slot = open.slot;
+        self.clip = open.clip;
+        let end = u16::try_from(self.build.clips.len()).expect("more than 65535 clips in one widget");
+        let previous = self.pending.insert(open.key, (open.stamp, open.clips, end));
+        debug_assert!(previous.is_none(), "duplicate scene group {:?}", open.key);
+    }
+
+    pub fn forget(&mut self) {
+        self.committed.clear();
+        self.committed_clips.clear();
+    }
+
+    pub fn clear(&mut self) {
+        self.build.clear();
+        self.slot_keys.clear();
+        self.mark_keys.clear();
+        self.pending.clear();
+        self.slot = 0;
+        self.clip = 0;
+        self.open = None;
+        self.loose = false;
+    }
+
+    pub(crate) fn build_mut(&mut self) -> &mut Build {
+        assert!(self.open.is_none(), "a scene group is still open");
+        &mut self.build
+    }
+
+    pub(crate) fn commit(&mut self) {
+        std::mem::swap(&mut self.committed, &mut self.pending);
+        self.committed_clips.clear();
+        self.committed_clips.extend_from_slice(&self.build.clips);
+        self.clear();
+    }
+
+    fn item(&mut self) {
+        if self.open.is_none() && !self.loose {
+            self.loose = true;
+            let b = &mut self.build;
+            b.items.push(BuiltItem { group: None, kept: false, marks: b.marks.len() as u32, hits: b.hits.len() as u32, nodes: b.nodes.len() as u32 });
+        }
+    }
+
     fn begin(&mut self, key: Key) -> Key {
+        self.begin_mark(key, false)
+    }
+
+    fn begin_mark(&mut self, key: Key, text: bool) -> Key {
+        self.item();
         let n = self.mark_keys.entry(key).or_insert(0);
         *n += 1;
         debug_assert!(*n == 1, "duplicate mark key {key:?}");
         let key = if *n == 1 { key } else { key.child(*n) };
-        self.build.marks.push(BuiltMark { key, slot: self.slot, start: self.build.records.len() as u32, len: 0 });
+        self.build.marks.push(BuiltMark { key, slot: self.slot, text, start: self.build.records.len() as u32, len: 0 });
         key
     }
 
@@ -259,7 +415,7 @@ impl SceneBuilder {
 
     pub fn text(&mut self, key: Key, origin: impl Into<Tween<Point>>, text: &ShapedText, color: Color) {
         let o = origin.into();
-        self.begin(key);
+        self.begin_mark(key, true);
         for g in &text.glyphs {
             let (dx, dy) = (g.x as f32, g.y as f32);
             let (a, f, two) = Self::two([o.to.x, o.to.y, dx, dy], [o.from.x, o.from.y, dx, dy]);
@@ -358,15 +514,27 @@ impl SceneBuilder {
     }
 
     pub fn hit(&mut self, key: Key, rect: Rect) {
+        self.item();
         self.build.hits.push(BuiltHit { key, slot: self.slot, rect });
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {
-        self.build.nodes.push((node, self.slot));
+        let parent = node.parent.and_then(|p| self.build.nodes.get(p.0 as usize)).map(|p| p.node.key);
+        self.push_node(node, parent)
+    }
+
+    pub fn node_in(&mut self, node: Node, parent: Key) -> NodeId {
+        self.push_node(node, Some(parent))
+    }
+
+    fn push_node(&mut self, node: Node, parent: Option<Key>) -> NodeId {
+        self.item();
+        self.build.nodes.push(BuiltNode { node: Node { parent: None, ..node }, slot: self.slot, parent });
         NodeId(self.build.nodes.len() as u32 - 1)
     }
 
     pub fn finish(self) -> Build {
+        assert!(self.open.is_none(), "a scene group is still open");
         self.build
     }
 }

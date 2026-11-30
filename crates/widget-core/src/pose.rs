@@ -27,6 +27,8 @@ pub struct Pose {
     glides: HashMap<Key, Follower>,
     axes: HashMap<AxisKey, AxisFollower>,
     time: f32,
+    shown: HashMap<AxisKey, f32>,
+    seen: HashSet<Key>,
 }
 
 impl Pose {
@@ -54,7 +56,8 @@ impl Pose {
             shrink_delay: seconds(axis_tokens.shrink_delay_ms),
         };
 
-        let mut shown: HashMap<AxisKey, f32> = HashMap::with_capacity(picture.axes.len());
+        let mut shown = std::mem::take(&mut self.shown);
+        shown.clear();
         for axis in &picture.axes {
             let data = axis.data.at(clock.fraction);
             let target = axis.target.max(data);
@@ -68,7 +71,8 @@ impl Pose {
         }
         self.axes.retain(|k, _| shown.contains_key(k));
 
-        let mut seen = HashSet::with_capacity(picture.moving.len());
+        let mut seen = std::mem::take(&mut self.seen);
+        seen.clear();
         for m in &picture.moving {
             let y = if m.glide {
                 let f = self.glides.entry(m.key).or_insert(Follower { position: m.y, velocity: 0.0 });
@@ -94,6 +98,8 @@ impl Pose {
             );
         }
         self.glides.retain(|k, _| seen.contains(k));
+        self.shown = shown;
+        self.seen = seen;
 
         for p in &picture.pulses {
             let live = !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0;

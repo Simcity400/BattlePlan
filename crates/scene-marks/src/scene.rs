@@ -1,8 +1,11 @@
-use crate::builder::{Build, BuiltHit};
+use crate::builder::{Build, BuiltHit, BuiltNode, ItemRanges, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
-use crate::semantics::Node;
+use crate::semantics::{Node, NodeId};
 use crate::{Key, Point, Rect, Transform};
+
+pub(crate) const BLANK: u32 = 0;
+const UNPLACED: u32 = u32::MAX;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Fades {
@@ -65,6 +68,15 @@ impl Patch {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ReconcileStats {
+    pub marks_built: usize,
+    pub records_built: usize,
+    pub groups: usize,
+    pub groups_kept: usize,
+    pub restructured: bool,
+}
+
 #[derive(Clone, Debug)]
 struct SlotState {
     key: Key,
@@ -79,8 +91,39 @@ struct SlotState {
 struct MarkState {
     pool: Vec<u32>,
     slot: u16,
+    text: bool,
     exiting: bool,
     seen: u32,
+    at: u32,
+    cap: u32,
+    shown: u32,
+}
+
+impl MarkState {
+    fn len(&self) -> u32 {
+        self.pool.len() as u32
+    }
+
+    fn fits(&self) -> bool {
+        self.at != UNPLACED && self.len() <= self.cap
+    }
+
+    fn preferred(&self) -> u32 {
+        if self.fits() {
+            self.cap
+        } else {
+            let len = self.len();
+            len + if self.text { len / 4 + 2 } else { 0 }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ItemState {
+    group: Option<(Key, Stamp)>,
+    marks: Vec<Key>,
+    hits: Vec<BuiltHit>,
+    nodes: Vec<BuiltNode>,
 }
 
 #[derive(Clone, Debug)]
@@ -90,22 +133,24 @@ pub struct Scene {
     marks: KeyMap<MarkState>,
     seq: Vec<Key>,
     order: Vec<u32>,
-    sent_order: Vec<u32>,
+    items: Vec<ItemState>,
+    present: usize,
     slots: Vec<Option<SlotState>>,
     slot_index: KeyMap<u16>,
     slot_free: Vec<u16>,
+    slot_map: Vec<u16>,
     clips: Vec<Rect>,
-    hits: Vec<BuiltHit>,
-    nodes: Vec<(Node, u16)>,
     fraction: f32,
     opacity: f32,
     generation: u32,
+    stats: ReconcileStats,
     dirty_records: Vec<u32>,
+    dirty_order: Vec<u32>,
     dirty_slots: Vec<u16>,
-    order_dirty: bool,
     clips_dirty: bool,
     widget_dirty: bool,
     sent_pool_len: u32,
+    sent_order_len: u32,
     sent_slot_len: u32,
 }
 
@@ -115,30 +160,69 @@ impl Default for Scene {
     }
 }
 
+fn put(order: &mut Vec<u32>, dirty: &mut Vec<u32>, at: u32, value: u32) {
+    let i = at as usize;
+    if i == order.len() {
+        order.push(value);
+        dirty.push(at);
+    } else if order[i] != value {
+        order[i] = value;
+        dirty.push(at);
+    }
+}
+
+fn increasing(starts: &[u32]) -> Vec<bool> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev = vec![usize::MAX; starts.len()];
+    for (i, &v) in starts.iter().enumerate() {
+        if v == UNPLACED {
+            continue;
+        }
+        let at = tails.partition_point(|&t| starts[t] < v);
+        if at > 0 {
+            prev[i] = tails[at - 1];
+        }
+        if at == tails.len() {
+            tails.push(i);
+        } else {
+            tails[at] = i;
+        }
+    }
+    let mut keep = vec![false; starts.len()];
+    let mut at = tails.last().copied();
+    while let Some(i) = at {
+        keep[i] = true;
+        at = (prev[i] != usize::MAX).then_some(prev[i]);
+    }
+    keep
+}
+
 impl Scene {
     pub fn new() -> Self {
         Self {
-            pool: Vec::new(),
+            pool: vec![Record::default()],
             free: Vec::new(),
             marks: KeyMap::default(),
             seq: Vec::new(),
             order: Vec::new(),
-            sent_order: Vec::new(),
+            items: Vec::new(),
+            present: 0,
             slots: vec![None],
             slot_index: KeyMap::default(),
             slot_free: Vec::new(),
+            slot_map: Vec::new(),
             clips: Vec::new(),
-            hits: Vec::new(),
-            nodes: Vec::new(),
             fraction: 1.0,
             opacity: 1.0,
             generation: 0,
-            dirty_records: Vec::new(),
+            stats: ReconcileStats::default(),
+            dirty_records: vec![BLANK],
+            dirty_order: Vec::new(),
             dirty_slots: vec![0],
-            order_dirty: true,
             clips_dirty: true,
             widget_dirty: true,
             sent_pool_len: u32::MAX,
+            sent_order_len: 0,
             sent_slot_len: u32::MAX,
         }
     }
@@ -148,28 +232,57 @@ impl Scene {
     }
 
     pub fn record_count(&self) -> usize {
-        self.order.len()
+        self.order.iter().filter(|&&i| i != BLANK).count()
     }
 
     pub fn pool_len(&self) -> usize {
         self.pool.len()
     }
 
+    pub fn order_len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn last_reconcile(&self) -> ReconcileStats {
+        self.stats
+    }
+
     pub fn reconcile(&mut self, build: Build, fades: Fades) {
+        let mut build = build;
+        self.apply(&mut build, fades);
+    }
+
+    pub fn reconcile_from(&mut self, builder: &mut SceneBuilder, fades: Fades) {
+        self.apply(builder.build_mut(), fades);
+        builder.commit();
+    }
+
+    fn apply(&mut self, build: &mut Build, fades: Fades) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let map = self.reconcile_slots(&build, fades);
+        self.reconcile_slots(build, fades);
+        self.stats = ReconcileStats {
+            marks_built: build.marks.len(),
+            records_built: build.records.len(),
+            groups: build.items.iter().filter(|i| i.group.is_some()).count(),
+            groups_kept: build.kept_groups(),
+            restructured: false,
+        };
 
-        let mut new_seq = Vec::with_capacity(build.marks.len() + 8);
-        let mut fresh_order = std::mem::take(&mut self.order);
-        fresh_order.clear();
+        let mut in_place = true;
         for m in &build.marks {
-            let slot = map[usize::from(m.slot)];
+            let slot = self.slot_map[usize::from(m.slot)];
             let recs = &build.records[m.start as usize..(m.start + m.len) as usize];
-            let st = match self.marks.get_mut(&m.key) {
-                Some(st) => st,
-                None => self.marks.entry(m.key).or_insert(MarkState { pool: Vec::new(), slot, exiting: false, seen: 0 }),
-            };
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState {
+                pool: Vec::new(),
+                slot,
+                text: m.text,
+                exiting: false,
+                seen: 0,
+                at: UNPLACED,
+                cap: 0,
+                shown: 0,
+            });
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
                 self.free.push(i);
@@ -186,7 +299,7 @@ impl Scene {
             }
             for (&i, r) in st.pool.iter().zip(recs) {
                 let mut r = *r;
-                r.slot = map[usize::from(r.slot)];
+                r.slot = self.slot_map[usize::from(r.slot)];
                 let cur = &mut self.pool[i as usize];
                 if bytemuck::bytes_of(cur) != bytemuck::bytes_of(&r) {
                     *cur = r;
@@ -194,11 +307,96 @@ impl Scene {
                 }
             }
             st.slot = slot;
+            st.text = m.text;
             st.exiting = false;
             st.seen = generation;
-            fresh_order.extend_from_slice(&st.pool);
-            new_seq.push(m.key);
+            if st.fits() {
+                for (j, &p) in st.pool.iter().enumerate() {
+                    put(&mut self.order, &mut self.dirty_order, st.at + j as u32, p);
+                }
+                for j in st.len()..st.shown {
+                    put(&mut self.order, &mut self.dirty_order, st.at + j, BLANK);
+                }
+                st.shown = st.len();
+            } else {
+                in_place = false;
+            }
         }
+
+        let same = in_place && self.seq.len() == self.present && self.same_items(build);
+        if same {
+            let ends = build.ends();
+            let Build { hits, nodes, items, .. } = build;
+            let mut nodes = nodes.drain(..);
+            for (i, it) in items.iter().enumerate() {
+                let r = ranges(items, ends, i);
+                if it.kept {
+                    continue;
+                }
+                let item = &mut self.items[i];
+                item.group = it.group;
+                fill(item, hits, &mut nodes, &r, &self.slot_map);
+            }
+        } else {
+            self.stats.restructured = true;
+            self.restructure(build, generation);
+        }
+
+        if build.clips != self.clips {
+            self.clips.clone_from(&build.clips);
+            self.clips_dirty = true;
+        }
+    }
+
+    fn same_items(&self, build: &Build) -> bool {
+        let ends = build.ends();
+        build.items.len() == self.items.len()
+            && build.items.iter().zip(&self.items).enumerate().all(|(i, (it, old))| {
+                if it.group.map(|g| g.0) != old.group.map(|g| g.0) {
+                    return false;
+                }
+                if it.kept {
+                    assert!(it.group == old.group, "a kept group must be the one this scene received last");
+                    return true;
+                }
+                let r = ranges(&build.items, ends, i).marks;
+                r.len() == old.marks.len() && build.marks[r].iter().zip(&old.marks).all(|(m, k)| m.key == *k)
+            })
+    }
+
+    fn restructure(&mut self, build: &mut Build, generation: u32) {
+        let mut old_items: KeyMap<ItemState> =
+            std::mem::take(&mut self.items).into_iter().filter_map(|it| it.group.map(|(k, _)| (k, it))).collect();
+        let ends = build.ends();
+        let Build { marks: built, hits, nodes, items: built_items, .. } = build;
+        let mut items = Vec::with_capacity(built_items.len());
+        let mut present = Vec::with_capacity(self.seq.len() + built.len());
+        let mut nodes = nodes.drain(..);
+        for (i, it) in built_items.iter().enumerate() {
+            let r = ranges(built_items, ends, i);
+            if it.kept {
+                let (key, _) = it.group.expect("a kept item is a group");
+                let old = old_items.remove(&key).filter(|o| o.group == it.group).expect("a kept group must be the one this scene received last");
+                for k in &old.marks {
+                    let st = self.marks.get_mut(k).expect("kept mark");
+                    st.seen = generation;
+                    st.exiting = false;
+                }
+                present.extend_from_slice(&old.marks);
+                items.push(old);
+            } else {
+                let mut item = it.group.and_then(|(k, _)| old_items.remove(&k)).unwrap_or_default();
+                item.group = it.group;
+                item.marks.clear();
+                item.marks.extend(built[r.marks.clone()].iter().map(|m| m.key));
+                present.extend_from_slice(&item.marks);
+                fill(&mut item, hits, &mut nodes, &r, &self.slot_map);
+                items.push(item);
+            }
+        }
+        drop(nodes);
+        self.items = items;
+        self.present = present.len();
 
         let mut anchors: KeyMap<Vec<Key>> = KeyMap::default();
         let mut head = Vec::new();
@@ -222,37 +420,115 @@ impl Scene {
             }
         }
         if head.is_empty() && anchors.is_empty() {
-            self.seq = new_seq;
-            self.order = fresh_order;
-            if self.release_dead_slots() || self.order != self.sent_order {
-                self.rebuild_order();
-            }
+            self.seq = present;
         } else {
             let mut seq = head;
-            seq.reserve(new_seq.len());
-            for key in new_seq {
+            seq.reserve(present.len());
+            for key in present {
                 seq.push(key);
                 if let Some(tail) = anchors.remove(&key) {
                     seq.extend(tail);
                 }
             }
             self.seq = seq;
-            self.order = fresh_order;
-            self.release_dead_slots();
-            self.rebuild_order();
         }
-
-        if build.clips != self.clips {
-            self.clips = build.clips;
-            self.clips_dirty = true;
-        }
-        self.hits = build.hits.into_iter().map(|h| BuiltHit { slot: map[usize::from(h.slot)], ..h }).collect();
-        self.nodes = build.nodes.into_iter().map(|(n, s)| (n, map[usize::from(s)])).collect();
+        self.release_dead_slots();
+        self.place();
     }
 
-    fn reconcile_slots(&mut self, build: &Build, fades: Fades) -> Vec<u16> {
+    fn place(&mut self) {
+        let n = self.seq.len();
+        let starts: Vec<u32> = self.seq.iter().map(|k| {
+            let st = &self.marks[k];
+            if st.fits() { st.at } else { UNPLACED }
+        }).collect();
+        let mut keep = increasing(&starts);
+        let mut cursor = 0u32;
+        let mut lens = Vec::with_capacity(n);
+        let mut preferred = Vec::with_capacity(n);
+        let mut live = 0u32;
+        for (i, k) in self.seq.iter().enumerate() {
+            let st = &self.marks[k];
+            let len = st.len();
+            lens.push(len);
+            preferred.push(st.preferred());
+            live += len;
+            if keep[i] && st.at >= cursor {
+                cursor = st.at + st.cap;
+            } else {
+                keep[i] = false;
+                cursor += len;
+            }
+        }
+        let total: u32 = preferred.iter().sum();
+        let limit = total.max(self.order.len() as u32);
+        let mut tail = total;
+        let mut last = None;
+        for (i, k) in self.seq.iter().enumerate() {
+            tail -= preferred[i];
+            if keep[i] {
+                let st = &self.marks[k];
+                if st.at + st.cap + tail <= limit {
+                    last = Some(i);
+                }
+            }
+        }
+        for flag in keep.iter_mut().skip(last.map_or(0, |l| l + 1)) {
+            *flag = false;
+        }
+        let bloated = cursor > 2 * (live + n as u32) + 64;
+        if bloated {
+            keep.iter_mut().for_each(|k| *k = false);
+            for st in self.marks.values_mut() {
+                st.at = UNPLACED;
+            }
+            for (p, k) in preferred.iter_mut().zip(&self.seq) {
+                *p = self.marks[k].preferred();
+            }
+        }
+        let mut rest = vec![0u32; n];
+        let mut until = vec![UNPLACED; n];
+        let (mut sum, mut next) = (0u32, UNPLACED);
+        for i in (0..n).rev() {
+            rest[i] = sum;
+            until[i] = next;
+            if keep[i] {
+                sum = 0;
+                next = self.marks[&self.seq[i]].at;
+            } else {
+                sum += lens[i];
+            }
+        }
+        let mut cursor = 0u32;
+        for (i, k) in self.seq.iter().enumerate() {
+            let st = self.marks.get_mut(k).expect("placed mark");
+            let len = lens[i];
+            if keep[i] && st.at >= cursor {
+                for p in cursor..st.at {
+                    put(&mut self.order, &mut self.dirty_order, p, BLANK);
+                }
+            } else {
+                let room = until[i].saturating_sub(cursor).saturating_sub(rest[i]);
+                let cap = if until[i] == UNPLACED { preferred[i] } else { preferred[i].min(room).max(len) };
+                st.at = cursor;
+                st.cap = cap;
+            }
+            for (j, &p) in st.pool.iter().enumerate() {
+                put(&mut self.order, &mut self.dirty_order, st.at + j as u32, p);
+            }
+            for p in st.at + len..st.at + st.cap {
+                put(&mut self.order, &mut self.dirty_order, p, BLANK);
+            }
+            st.shown = len;
+            cursor = st.at + st.cap;
+        }
+        self.order.truncate(cursor as usize);
+    }
+
+    fn reconcile_slots(&mut self, build: &Build, fades: Fades) {
         let generation = self.generation;
-        let mut map = Vec::with_capacity(build.slots.len() + 1);
+        let map = &mut self.slot_map;
+        map.clear();
         map.push(0u16);
         for (key, t) in &build.slots {
             let idx = match self.slot_index.get(key) {
@@ -309,10 +585,9 @@ impl Scene {
             }
             self.dirty_slots.push(i as u16);
         }
-        map
     }
 
-    fn release_dead_slots(&mut self) -> bool {
+    fn release_dead_slots(&mut self) {
         let mut released = false;
         for i in 1..self.slots.len() {
             let dead = self.slots[i].as_ref().is_some_and(|s| s.exiting && s.fade <= 0.0);
@@ -325,33 +600,27 @@ impl Scene {
             released = true;
         }
         if !released {
-            return false;
+            return;
         }
         let slots = &self.slots;
         let marks = &mut self.marks;
         let free = &mut self.free;
+        let order = &mut self.order;
+        let dirty = &mut self.dirty_order;
         self.seq.retain(|key| {
             let st = &marks[key];
             let alive = st.slot == 0 || slots[usize::from(st.slot)].is_some();
             if !alive {
                 let st = marks.remove(key).expect("retained mark");
+                if st.at != UNPLACED {
+                    for p in st.at..(st.at + st.cap).min(order.len() as u32) {
+                        put(order, dirty, p, BLANK);
+                    }
+                }
                 free.extend(st.pool);
             }
             alive
         });
-        true
-    }
-
-    fn rebuild_order(&mut self) {
-        let mut order = std::mem::take(&mut self.order);
-        order.clear();
-        for key in &self.seq {
-            order.extend_from_slice(&self.marks[key].pool);
-        }
-        if order != self.sent_order {
-            self.order_dirty = true;
-        }
-        self.order = order;
     }
 
     pub fn advance(&mut self, dt: f32) {
@@ -370,7 +639,8 @@ impl Scene {
         }
         if any_dead {
             self.release_dead_slots();
-            self.rebuild_order();
+            let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
+            self.order.truncate(end as usize);
         }
     }
 
@@ -425,6 +695,22 @@ impl Scene {
 
     pub fn patch(&mut self) -> Patch {
         let mut p = Patch::default();
+        self.patch_into(&mut p);
+        p
+    }
+
+    pub fn patch_into(&mut self, p: &mut Patch) {
+        p.pool_len = None;
+        p.record_runs.clear();
+        p.records.clear();
+        p.order_len = None;
+        p.order_runs.clear();
+        p.order.clear();
+        p.slot_len = None;
+        p.slot_runs.clear();
+        p.slots.clear();
+        p.clips = None;
+        p.widget = None;
         let pool_len = self.pool.len() as u32;
         if pool_len != self.sent_pool_len {
             p.pool_len = Some(pool_len);
@@ -440,43 +726,45 @@ impl Scene {
         dirty.clear();
         self.dirty_records = dirty;
 
-        if self.order_dirty {
-            let n = self.order.len();
-            if n as u32 != self.sent_order.len() as u32 {
-                p.order_len = Some(n as u32);
-            }
-            let mut i = 0;
-            while i < n {
-                if self.sent_order.get(i) == Some(&self.order[i]) {
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                while i < n && self.sent_order.get(i) != Some(&self.order[i]) {
-                    i += 1;
-                }
-                p.order_runs.push(Run { first: start as u32, count: (i - start) as u32 });
-                p.order.extend_from_slice(&self.order[start..i]);
-            }
-            self.sent_order.clear();
-            self.sent_order.extend_from_slice(&self.order);
-            self.order_dirty = false;
+        let order_len = self.order.len() as u32;
+        if order_len != self.sent_order_len {
+            p.order_len = Some(order_len);
+            self.sent_order_len = order_len;
         }
+        let mut dirty = std::mem::take(&mut self.dirty_order);
+        dirty.sort_unstable();
+        dirty.dedup();
+        dirty.retain(|&i| i < order_len);
+        for_runs(&dirty, |first, count| {
+            p.order_runs.push(Run { first, count });
+            p.order.extend_from_slice(&self.order[first as usize..(first + count) as usize]);
+        });
+        dirty.clear();
+        self.dirty_order = dirty;
 
         let slot_len = self.slots.len() as u32;
         if slot_len != self.sent_slot_len {
             p.slot_len = Some(slot_len);
             self.sent_slot_len = slot_len;
         }
-        let mut ds: Vec<u32> = self.dirty_slots.drain(..).map(u32::from).collect();
+        let mut ds = std::mem::take(&mut self.dirty_slots);
         ds.sort_unstable();
         ds.dedup();
-        for_runs(&ds, |first, count| {
-            p.slot_runs.push(Run { first, count });
-            for i in first..first + count {
-                p.slots.push(self.slot_record(i as u16));
+        let mut i = 0;
+        while i < ds.len() {
+            let first = ds[i];
+            let mut count = 1u16;
+            while i + usize::from(count) < ds.len() && ds[i + usize::from(count)] == first + count {
+                count += 1;
             }
-        });
+            p.slot_runs.push(Run { first: u32::from(first), count: u32::from(count) });
+            for s in first..first + count {
+                p.slots.push(self.slot_record(s));
+            }
+            i += usize::from(count);
+        }
+        ds.clear();
+        self.dirty_slots = ds;
 
         if self.clips_dirty {
             p.clips = Some(self.clips.clone());
@@ -486,26 +774,47 @@ impl Scene {
             p.widget = Some(WidgetState { fraction: self.fraction, opacity: self.opacity });
             self.widget_dirty = false;
         }
-        p
     }
 
     pub fn hit(&self, point: Point) -> Option<Key> {
-        self.hits.iter().rev().find(|h| transform_rect(&self.slot_transform(h.slot), h.rect).contains(point)).map(|h| h.key)
+        self.items
+            .iter()
+            .rev()
+            .flat_map(|it| it.hits.iter().rev())
+            .find(|h| transform_rect(&self.slot_transform(h.slot), h.rect).contains(point))
+            .map(|h| h.key)
+    }
+
+    pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key))
     }
 
     pub fn semantics(&self) -> Vec<Node> {
-        self.nodes
-            .iter()
-            .map(|(n, s)| Node { bounds: transform_rect(&self.slot_transform(*s), n.bounds), ..n.clone() })
-            .collect()
+        let mut out: Vec<Node> = Vec::new();
+        let mut index: KeyMap<u32> = KeyMap::default();
+        for n in self.items.iter().flat_map(|it| &it.nodes) {
+            let parent = n.parent.and_then(|k| index.get(&k).copied());
+            let hour = n.node.hour.or_else(|| parent.and_then(|p| out[p as usize].hour));
+            let bounds = transform_rect(&self.slot_transform(n.slot), n.node.bounds);
+            index.insert(n.node.key, out.len() as u32);
+            out.push(Node { bounds, parent: parent.map(NodeId), hour, ..n.node.clone() });
+        }
+        out
     }
 
     pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
-        self.order.iter().map(|&i| {
+        self.order.iter().filter(|&&i| i != BLANK).map(|&i| {
             let r = self.pool[i as usize];
             (r, self.slot_record(r.slot))
         }).collect()
     }
+}
+
+fn fill(item: &mut ItemState, hits: &[BuiltHit], nodes: &mut impl Iterator<Item = BuiltNode>, r: &ItemRanges, map: &[u16]) {
+    item.hits.clear();
+    item.hits.extend(hits[r.hits.clone()].iter().map(|h| BuiltHit { slot: map[usize::from(h.slot)], ..*h }));
+    item.nodes.clear();
+    item.nodes.extend(nodes.by_ref().take(r.nodes.len()).map(|n| BuiltNode { slot: map[usize::from(n.slot)], ..n }));
 }
 
 fn for_runs(sorted: &[u32], mut f: impl FnMut(u32, u32)) {
@@ -549,7 +858,7 @@ impl Presented {
             k += n;
         }
         if let Some(n) = p.order_len {
-            self.order.resize(n as usize, 0);
+            self.order.resize(n as usize, BLANK);
         }
         let mut k = 0;
         for run in &p.order_runs {
@@ -578,6 +887,7 @@ impl Presented {
     pub fn draw_list(&self) -> Vec<(Record, SlotRecord)> {
         self.order
             .iter()
+            .filter(|&&i| i != BLANK)
             .map(|&i| {
                 let r = self.pool[i as usize];
                 (r, self.slots.get(usize::from(r.slot)).copied().unwrap_or(SlotRecord::IDENTITY))

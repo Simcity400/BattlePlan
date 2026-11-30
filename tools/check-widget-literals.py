@@ -1,10 +1,17 @@
-"""Refuse colour, pixel and duration literals in the widget family crates (Python 3.11+).
+"""Refuse colour, pixel and duration literals in the code that lays out and draws widgets (Python 3.11+).
 
 usage: python tools/check-widget-literals.py [--write] [--root DIR]
 
 Widget code takes every colour, size and duration from scene-style's Tokens and FamilyStyle or
-from the data, so a restyle edits design/*.json and nothing else. In the Rust sources of each
-crates/widget-* crate, outside tests, a numeric literal other than 0 or 1 and a colour written
+from the data, so a restyle edits design/*.json and nothing else. The rule covers the code that
+produces layout and marks: every crates/widget-* crate, which in widget-core means the frame, the
+body-state drawing, pose, paint and the rest. It does not cover the few widget-core modules that
+hold no geometry at all, only value semantics, number formatting, calendar arithmetic and the
+body-state decision table: NON_VISUAL names each with its reason. Such a module may not name a
+drawing type (Out, SceneBuilder, Ctx, Rect, RectStyle); once it does, it is checked again, and a
+listed path that no longer exists fails until it is removed from the list.
+
+In the checked Rust sources, outside tests, a numeric literal other than 0 or 1 and a colour written
 in a string (`#rrggbb`, `rgb(`, `rgba(`, `hsl(`, `oklch(`...) are counted per file. Test code is
 left out: files under tests/ or benches/, files named tests.rs or *_tests.rs, and items behind
 `#[cfg(test)]`. Comments, tuple fields (`pair.1`) and lifetimes are not literals.
@@ -31,6 +38,14 @@ COLOUR = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|\b(?
 CHAR = re.compile(r"'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n])'")
 RAW = re.compile(r'b?r(#*)"')
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+DRAWS = re.compile(r"\b(?:Out|SceneBuilder|Ctx|Rect|RectStyle)\b")
+NON_VISUAL = {
+    "crates/widget-core/src/body.rs": "the body-state decision table and its sentences; drawing them is states.rs",
+    "crates/widget-core/src/date.rs": "calendar arithmetic and date text",
+    "crates/widget-core/src/fixed.rs": "fixed-point decimal arithmetic",
+    "crates/widget-core/src/format.rs": "number and text formatting rules: digits, rounding, separators, suffixes",
+    "crates/widget-core/src/value.rs": "value semantics: known, partial, missing and their comparisons",
+}
 
 
 def tokens(text):
@@ -145,14 +160,34 @@ def checked(relative):
     return not (relative.name == "tests.rs" or relative.name.endswith("_tests.rs"))
 
 
-def scan(root):
+def exempt(name, text, problems):
+    if name not in NON_VISUAL:
+        return False
+    skip = test_spans(text)
+    drawing = [m for m in DRAWS.finditer(text) if not any(a <= m.start() < b for a, b in skip)]
+    if drawing:
+        line = text.count("\n", 0, drawing[0].start()) + 1
+        problems.append(f"{name}:{line}: names {drawing[0][0]}, so it draws and is checked; remove it from NON_VISUAL")
+        return False
+    return True
+
+
+def scan(root, problems=None):
+    problems = [] if problems is None else problems
     counts, lines = {}, []
     crates = root / "crates"
+    for name in sorted(NON_VISUAL):
+        crate = root / Path(name).parents[1]
+        if crate.is_dir() and not (root / name).is_file():
+            problems.append(f"{name}: listed in NON_VISUAL but missing; remove it from the list")
     for path in sorted(crates.glob("widget-*/**/*.rs")) if crates.is_dir() else []:
         relative = path.relative_to(root)
         if not checked(relative):
             continue
-        found = findings(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if exempt(relative.as_posix(), text, problems):
+            continue
+        found = findings(text)
         if found:
             name = relative.as_posix()
             counts[name] = len(found)
@@ -168,9 +203,14 @@ def main(argv=None):
     root = args.root
     ratchet_path = root / RATCHET
     listed = json.loads(ratchet_path.read_text(encoding="utf-8")) if ratchet_path.is_file() else {}
-    counts, lines = scan(root)
+    problems = []
+    counts, lines = scan(root, problems)
     raised = sorted(name for name, count in counts.items() if count > listed.get(name, 0))
     if args.write:
+        if problems:
+            for problem in problems:
+                print(problem)
+            return 1
         if raised:
             for name in raised:
                 print(f"{name}: {counts[name]} literal(s), above the ratchet's {listed.get(name, 0)}; it only falls")
@@ -178,7 +218,7 @@ def main(argv=None):
         ratchet_path.write_text(json.dumps(dict(sorted(counts.items())), indent=2) + "\n", encoding="utf-8", newline="\n")
         print(f"widget-literals: wrote {len(counts)} file(s)")
         return 0
-    errors = []
+    errors = list(problems)
     for name in raised:
         errors += [line for line in lines if line.startswith(name + ":")]
         errors.append(f"{name}: {counts[name]} literal(s), the ratchet allows {listed.get(name, 0)}: {HELP}")

@@ -53,6 +53,28 @@
   "hatchPitch": 5,
   "stateDiscOpacity": 0.16
  },
+ "legend": {
+  "rowHeight": 22,
+  "entryGap": 14,
+  "swatch": 8,
+  "swatchGap": 6,
+  "swatchRadius": "radius-mark",
+  "swatchRadiusMax": 2,
+  "wrapMinHeight": 240,
+  "unitMaxRatio": 0.3,
+  "font": "type-label",
+  "ink": "text-secondary"
+ },
+ "missing": {
+  "stubWidth": 56,
+  "stubHeight": 10,
+  "stubRadius": "radius-mark",
+  "gap": 6,
+  "wordsFont": "type-label",
+  "wordsInk": "missing",
+  "notApplicableFont": "type-data",
+  "notApplicableInk": "text-tertiary"
+ },
  "table": {
   "rowHeight": {
    "compact": 28,
@@ -144,12 +166,6 @@
   "axisHeight": 20,
   "axisMinHeight": 140,
   "axisMinWidth": 240,
-  "legendRowHeight": 22,
-  "legendEntryGap": 14,
-  "legendSwatch": 8,
-  "legendSwatchGap": 6,
-  "legendWrapMinHeight": 240,
-  "legendUnitMaxRatio": 0.3,
   "sectionHeight": 20,
   "nameGap": 10,
   "minPlot": 40,
