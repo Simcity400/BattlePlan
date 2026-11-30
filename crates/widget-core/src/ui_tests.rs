@@ -386,23 +386,65 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
     assert_eq!(scene.transform(key).unwrap().translate.y, 10.0, "a seek snaps");
 }
 
-#[test]
-fn a_kept_group_brings_back_everything_declared_inside_it() {
-    use crate::out::Pulse;
+type Declare = fn(&mut Out<u8>);
+
+fn declarations() -> Vec<(&'static str, Declare)> {
+    use crate::out::{Pulse, RowWindow};
     use crate::project::{Domain, Projection, Stack, StackItem};
-    use scene_marks::{Key, RectStyle, Stamp, Color};
+    use scene_marks::Key;
     use std::sync::Arc;
-    let axis = AxisKey(Key::of("y"));
+    vec![
+        ("moving", |out| {
+            out.moving(Moving { key: Key::of("m"), x: 1.0, y: 2.0, offset: 0.0, glide: true, axis: Some((AxisKey(Key::of("x")), 1.0)), opacity: 1.0 });
+        }),
+        ("pulse", |out| {
+            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, only_playing: true });
+        }),
+        ("axis", |out| out.axis(Axis { key: AxisKey(Key::of("x")), span: 200.0, target: 50.0, data: Tween::new(40.0, 45.0) })),
+        ("domain", |out| out.domain(Domain { key: AxisKey(Key::of("y")), target: (0.0, 10.0), data: Tween::new((0.0, 8.0), (0.0, 9.0)) })),
+        ("project", |out| {
+            out.project(Projection { key: Key::of("series"), x: None, y: Some((AxisKey(Key::of("y")), (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
+        }),
+        ("stack", |out| {
+            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+        }),
+        ("want_art", |out| out.want_art(&Arc::from("flag:1"))),
+        ("want_rows", |out| out.want_rows(RowWindow { first: 3, count: 7 })),
+        ("wake_after", |out| out.wake_after(250)),
+    ]
+}
+
+const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "hit", "still"];
+
+#[test]
+fn every_declaration_through_out_survives_a_kept_group() {
+    use scene_marks::{Color, Key, RectStyle, Stamp};
+    let source = include_str!("out.rs");
+    let mut methods = Vec::new();
+    for line in source.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("pub fn ")
+            && let Some((name, args)) = rest.split_once('(')
+            && args.starts_with("&mut self")
+        {
+            methods.push(name.split('<').next().unwrap_or(name).to_owned());
+        }
+    }
+    let listed = declarations();
+    for m in &methods {
+        assert!(
+            listed.iter().any(|(n, _)| n == m) || NOT_DECLARING.contains(&m.as_str()),
+            "Out::{m} is not listed: add it to declarations() if it declares into the picture, or to NOT_DECLARING"
+        );
+    }
+    for (name, _) in &listed {
+        assert!(methods.iter().any(|m| m == name), "{name} is listed but Out has no such method");
+    }
     let draw = |out: &mut Out<u8>, stamp: Stamp| {
         out.begin();
         out.group(Key::of("g"), stamp, |out| {
-            out.moving(Moving { key: Key::of("m"), x: 1.0, y: 2.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
-            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, only_playing: true });
-            out.want_art(&Arc::from("flag:1"));
-            out.wake_after(250);
-            out.domain(Domain { key: axis, target: (0.0, 10.0), data: Tween::new((0.0, 8.0), (0.0, 9.0)) });
-            out.project(Projection { key: Key::of("series"), x: None, y: Some((axis, (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
-            out.stack(Stack { axis, px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+            for (_, declare) in declarations() {
+                declare(out);
+            }
             out.b.rect(Key::of("r"), Rect::new(0.0, 0.0, 5.0, 5.0), &RectStyle::fill(Color::hex(0x123456)));
         });
     };
@@ -415,18 +457,24 @@ fn a_kept_group_brings_back_everything_declared_inside_it() {
     let mut fresh: Out<u8> = Out::new();
     draw(&mut fresh, stamp);
     let (a, b) = (kept.picture(), fresh.picture());
-    assert_eq!(a.moving, b.moving);
-    assert_eq!(a.pulses, b.pulses);
-    assert_eq!(a.wants, b.wants);
-    assert_eq!(a.domains, b.domains);
-    assert_eq!(a.projections, b.projections);
-    assert_eq!(a.stacks, b.stacks);
+    assert_eq!(a.moving, b.moving, "moving");
+    assert_eq!(a.axes, b.axes, "axis");
+    assert_eq!(a.pulses, b.pulses, "pulse");
+    assert_eq!(a.domains, b.domains, "domain");
+    assert_eq!(a.projections, b.projections, "project");
+    assert_eq!(a.stacks, b.stacks, "stack");
+    assert_eq!(a.wants, b.wants, "want_art, want_rows, wake_after");
     scene.reconcile_from(&mut kept.b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, 1);
     let mut full = Scene::new();
     full.reconcile_from(&mut fresh.b, Fades::NONE);
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let (mut pk, mut pf) = (Pose::new(), Pose::new());
+    pk.apply(kept.picture(), &Clock::still(1.0), &tokens, &mut scene);
+    pf.apply(fresh.picture(), &Clock::still(1.0), &tokens, &mut full);
     for key in ["m", "p", "series", "label"] {
         assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
     }
+    assert!(scene.transform(Key::of("m")).is_some_and(|t| t.scale.x > 0.0), "the axis-scaled slot keeps its scale");
     assert_eq!(scene.draw_list(), full.draw_list());
 }

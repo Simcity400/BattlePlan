@@ -98,15 +98,48 @@ impl<T: Clone> Picture<T> {
     }
 }
 
+#[derive(Clone, Debug)]
+enum Declaration {
+    Moving(Moving),
+    Pulse(Pulse),
+    Axis(Axis),
+    Domain(Domain),
+    Projection(Projection),
+    Stack(Stack),
+    Art(Arc<str>),
+    Rows(RowWindow),
+    Wake(u32),
+}
+
+impl<T> Picture<T> {
+    fn land(&mut self, dim: f32, d: Declaration) {
+        match d {
+            Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
+            Declaration::Pulse(p) => self.pulses.push(p),
+            Declaration::Axis(a) => {
+                self.axes.retain(|x| x.key != a.key);
+                self.axes.push(a);
+            }
+            Declaration::Domain(d) => {
+                self.domains.retain(|x| x.key != d.key);
+                self.domains.push(d);
+            }
+            Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
+            Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
+            Declaration::Art(h) => {
+                if !self.wants.art.contains(&h) {
+                    self.wants.art.push(h);
+                }
+            }
+            Declaration::Rows(w) => self.wants.rows = Some(w),
+            Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Replay {
-    moving: Vec<Moving>,
-    pulses: Vec<Pulse>,
-    art: Vec<Arc<str>>,
-    wake_ms: Option<u32>,
-    domains: Vec<Domain>,
-    projections: Vec<Projection>,
-    stacks: Vec<Stack>,
+    declared: Vec<Declaration>,
     seen: u32,
 }
 
@@ -176,34 +209,15 @@ impl<T: Hash + Clone> Out<T> {
         self.touched += 1;
         if self.b.group(key, stamp) {
             let mut replay = self.groups.remove(&key).expect("a kept group was drawn through Out::group last step");
-            let dim = self.dim;
-            let p = &mut self.picture;
-            p.moving.extend(replay.moving.iter().map(|m| Moving { opacity: m.opacity * dim, ..*m }));
-            p.pulses.extend_from_slice(&replay.pulses);
-            for d in &replay.domains {
-                p.domains.retain(|x| x.key != d.key);
-                p.domains.push(*d);
-            }
-            p.projections.extend(replay.projections.iter().map(|x| Projection { opacity: x.opacity * dim, ..*x }));
-            p.stacks.extend(replay.stacks.iter().map(|x| Stack { opacity: x.opacity * dim, ..x.clone() }));
-            for a in &replay.art {
-                self.want(a);
-            }
-            if let Some(ms) = replay.wake_ms {
-                self.wake(ms);
+            for d in &replay.declared {
+                self.picture.land(self.dim, d.clone());
             }
             replay.seen = self.step;
             self.groups.insert(key, replay);
             return;
         }
         let mut replay = self.groups.remove(&key).unwrap_or_default();
-        replay.moving.clear();
-        replay.pulses.clear();
-        replay.art.clear();
-        replay.wake_ms = None;
-        replay.domains.clear();
-        replay.projections.clear();
-        replay.stacks.clear();
+        replay.declared.clear();
         self.capture = Some(replay);
         draw(self);
         self.b.end_group();
@@ -258,9 +272,15 @@ impl<T: Hash + Clone> Out<T> {
         self.hit_any(Target::Action(action), rect)
     }
 
+    fn record(&mut self, d: Declaration) {
+        if let Some(c) = &mut self.capture {
+            c.declared.push(d.clone());
+        }
+        self.picture.land(self.dim, d);
+    }
+
     pub fn axis(&mut self, axis: Axis) {
-        self.picture.axes.retain(|a| a.key != axis.key);
-        self.picture.axes.push(axis);
+        self.record(Declaration::Axis(axis));
     }
 
     pub(crate) fn begin_body(&mut self, dim: f32) {
@@ -271,15 +291,7 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn moving(&mut self, moving: Moving) -> SlotId {
-        if let Some(c) = &mut self.capture {
-            c.moving.push(moving);
-        }
-        let slot = self.declare(moving);
-        self.b.set_slot(slot);
-        slot
-    }
-
-    fn declare(&mut self, moving: Moving) -> SlotId {
+        self.record(Declaration::Moving(moving));
         let moving = Moving { opacity: moving.opacity * self.dim, ..moving };
         let scale = match moving.axis {
             Some((key, sign)) => {
@@ -293,16 +305,13 @@ impl<T: Hash + Clone> Out<T> {
             scale: Point::new(scale, 1.0),
             opacity: moving.opacity,
         };
-        self.picture.moving.push(moving);
-        self.b.slot(moving.key, transform)
+        let slot = self.b.slot(moving.key, transform);
+        self.b.set_slot(slot);
+        slot
     }
 
     pub fn domain(&mut self, domain: Domain) {
-        if let Some(c) = &mut self.capture {
-            c.domains.push(domain);
-        }
-        self.picture.domains.retain(|d| d.key != domain.key);
-        self.picture.domains.push(domain);
+        self.record(Declaration::Domain(domain));
     }
 
     fn rest(&self, key: AxisKey) -> Option<(f32, f32)> {
@@ -310,21 +319,16 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn project(&mut self, p: Projection) -> SlotId {
-        if let Some(c) = &mut self.capture {
-            c.projections.push(p);
-        }
+        self.record(Declaration::Projection(p));
         let p = Projection { opacity: p.opacity * self.dim, ..p };
         let domain = p.y.and_then(|(k, _)| self.rest(k));
         let slot = self.b.slot(p.key, p.transform(0.0, domain));
-        self.picture.projections.push(p);
         self.b.set_slot(slot);
         slot
     }
 
     pub fn stack(&mut self, stack: Stack) -> Vec<SlotId> {
-        if let Some(c) = &mut self.capture {
-            c.stacks.push(stack.clone());
-        }
+        self.record(Declaration::Stack(stack.clone()));
         let stack = Stack { opacity: stack.opacity * self.dim, ..stack };
         let ys = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.place(0.0, d));
         let slots = stack
@@ -333,16 +337,12 @@ impl<T: Hash + Clone> Out<T> {
             .zip(ys)
             .map(|(i, y)| self.b.slot(i.key, Transform { translate: Point::new(i.x, y), scale: Point::new(1.0, 1.0), opacity: stack.opacity }))
             .collect();
-        self.picture.stacks.push(stack);
         slots
     }
 
     pub fn pulse(&mut self, pulse: Pulse) -> SlotId {
-        if let Some(c) = &mut self.capture {
-            c.pulses.push(pulse);
-        }
+        self.record(Declaration::Pulse(pulse));
         let slot = self.b.slot(pulse.key, Transform::IDENTITY.with_opacity(pulse.high));
-        self.picture.pulses.push(pulse);
         self.b.set_slot(slot);
         slot
     }
@@ -352,32 +352,15 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn want_art(&mut self, handle: &Arc<str>) {
-        if let Some(c) = &mut self.capture {
-            c.art.push(handle.clone());
-        }
-        self.want(handle);
-    }
-
-    fn want(&mut self, handle: &Arc<str>) {
-        if !self.picture.wants.art.contains(handle) {
-            self.picture.wants.art.push(handle.clone());
-        }
+        self.record(Declaration::Art(handle.clone()));
     }
 
     pub fn want_rows(&mut self, window: RowWindow) {
-        self.picture.wants.rows = Some(window);
+        self.record(Declaration::Rows(window));
     }
 
     pub fn wake_after(&mut self, ms: u32) {
-        if let Some(c) = &mut self.capture {
-            c.wake_ms = Some(c.wake_ms.map_or(ms, |m| m.min(ms)));
-        }
-        self.wake(ms);
-    }
-
-    fn wake(&mut self, ms: u32) {
-        let w = &mut self.picture.wants.wake_ms;
-        *w = Some(w.map_or(ms, |m| m.min(ms)));
+        self.record(Declaration::Wake(ms));
     }
 
     pub fn finish(self) -> (Build, Picture<T>) {
