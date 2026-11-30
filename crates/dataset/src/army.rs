@@ -50,7 +50,7 @@ pub static DATASET: Dataset = Dataset {
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
-    series: false,
+    series: true,
     open: |instance, facts| Box::new(Army::new(facts.clone(), instance.params.get("count") == Some("host"))),
 };
 
@@ -130,6 +130,16 @@ pub struct Army {
     unplaced: Option<(u32, Option<Reason>)>,
     incomplete: BTreeMap<u32, Arc<str>>,
     last: Option<i32>,
+    series: crate::stream_out::SeriesOut,
+}
+
+pub const ABSENT: &str = "ArmyTotals holds no row for this slot at this hour";
+
+fn series_reading(total: Option<i64>) -> crate::stream::Reading {
+    match total {
+        Some(value) => crate::stream::Reading::Value(value),
+        None => crate::stream::Reading::Missing(Arc::from(NO_TOTAL)),
+    }
 }
 
 impl Army {
@@ -155,6 +165,34 @@ impl Army {
             unplaced: None,
             incomplete: BTreeMap::new(),
             last: None,
+            series: crate::stream_out::SeriesOut::new(ABSENT),
+        }
+    }
+
+    fn series_hour(&mut self, totals: &fold::In<'_>, changed: &[u32], gone: &[u32]) {
+        if !totals.complete() {
+            self.series.dark(crate::stream::Dark::Blind(Arc::from(totals.refusal(TableId::ArmyTotals))));
+            return;
+        }
+        if self.series.lit() || totals.whole || totals.moved {
+            let held: Vec<u64> = self.series.keys().filter(|key| u32::try_from(*key).is_ok_and(|slot| !self.totals.contains_key(&slot))).collect();
+            for key in held {
+                self.series.gone(key);
+            }
+            let mut listed: Vec<(u32, Option<i64>)> = self.totals.iter().map(|(&slot, &total)| (slot, total)).collect();
+            listed.sort_unstable_by_key(|&(slot, _)| slot);
+            for (slot, total) in listed {
+                self.series.set(u64::from(slot), series_reading(total));
+            }
+            return;
+        }
+        for &slot in gone {
+            self.series.gone(u64::from(slot));
+        }
+        for &slot in changed {
+            if let Some(&total) = self.totals.get(&slot) {
+                self.series.set(u64::from(slot), series_reading(total));
+            }
         }
     }
 
@@ -247,7 +285,10 @@ impl Army {
 
 impl Fold for Army {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.series.begin(at.hour);
         let (holders, names, totals, mix, tokens) = (at.input(0), at.input(1), at.input(2), at.input(3), at.input(4));
+        let mut changed_slots: Vec<u32> = Vec::new();
+        let mut gone_slots: Vec<u32> = Vec::new();
         let mut touched = self.holding.update(&holders, &names);
         let holders_moved = self.holding.version() != self.seen;
         self.seen = self.holding.version();
@@ -261,6 +302,7 @@ impl Fold for Army {
         } else {
             for &(_, key) in totals.deleted() {
                 self.totals.remove(&(key as u32));
+                gone_slots.push(key as u32);
                 touched.insert(key as u32);
                 shape = true;
             }
@@ -271,9 +313,11 @@ impl Fold for Army {
                     None => shape = true,
                     Some(_) => {}
                 }
+                changed_slots.push(key as u32);
                 touched.insert(key as u32);
             }
         }
+        self.series_hour(&totals, &changed_slots, &gone_slots);
         let code = u128::from(self.host);
         let ours = |key: u128| (key >> 32) & 0xff == code;
         if mix.whole {
@@ -359,6 +403,18 @@ impl Fold for Army {
         }
         let population = self.population();
         self.shown.populate(population);
+    }
+
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        let mut series = std::mem::replace(&mut self.series, crate::stream_out::SeriesOut::new(ABSENT));
+        self.gap(why);
+        series.begin(hour);
+        series.dark(crate::stream::Dark::Gap(Arc::from(why)));
+        self.series = series;
+    }
+
+    fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
+        Some(&mut self.series)
     }
 
     fn gap(&mut self, why: &str) {

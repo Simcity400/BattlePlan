@@ -58,7 +58,7 @@ pub static DATASET: Dataset = Dataset {
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryFactories, columns: &FIELDS, keyed: false }],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
-    series: false,
+    series: true,
     open: |_, facts| Box::new(Factories::new(facts.clone())),
 };
 
@@ -149,6 +149,18 @@ pub struct Factories {
     unplaced: Option<(u32, Option<Reason>)>,
     last: Option<i32>,
     seen: u64,
+    series: crate::stream_out::SeriesOut,
+}
+
+pub const ABSENT: &str = "CountryFactories holds no row for this country at this hour";
+
+const TOP_BAR: usize = 14;
+
+fn series_reading(counts: &Counts) -> crate::stream::Reading {
+    match counts[TOP_BAR] {
+        Ok(value) => crate::stream::Reading::Value(value),
+        Err(missing) => crate::stream::Reading::Missing(Arc::from(missing.reason())),
+    }
 }
 
 impl Factories {
@@ -164,6 +176,34 @@ impl Factories {
             unplaced: None,
             last: None,
             seen: u64::MAX,
+            series: crate::stream_out::SeriesOut::new(ABSENT),
+        }
+    }
+
+    fn series_hour(&mut self, table: &fold::In<'_>, changed: &[u32], gone: &[u32]) {
+        if !table.complete() {
+            self.series.dark(crate::stream::Dark::Blind(Arc::from(table.refusal(TableId::CountryFactories))));
+            return;
+        }
+        if self.series.lit() || table.whole || table.moved {
+            let held: Vec<u64> = self.series.keys().filter(|key| u32::try_from(*key).is_ok_and(|id| !self.readings.contains_key(&id))).collect();
+            for key in held {
+                self.series.gone(key);
+            }
+            let mut listed: Vec<(u32, crate::stream::Reading)> = self.readings.iter().map(|(&id, counts)| (id, series_reading(counts))).collect();
+            listed.sort_unstable_by_key(|&(id, _)| id);
+            for (id, reading) in listed {
+                self.series.set(u64::from(id), reading);
+            }
+            return;
+        }
+        for &id in gone {
+            self.series.gone(u64::from(id));
+        }
+        for &id in changed {
+            if let Some(counts) = self.readings.get(&id) {
+                self.series.set(u64::from(id), series_reading(counts));
+            }
         }
     }
 
@@ -206,8 +246,11 @@ impl Factories {
 
 impl Fold for Factories {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.series.begin(at.hour);
         let (holders, names, table) = (at.input(0), at.input(1), at.input(2));
         let mut touched = self.holding.update(&holders, &names);
+        let mut changed_ids: Vec<u32> = Vec::new();
+        let mut gone_ids: Vec<u32> = Vec::new();
         let mut counted = self.holding.version() != self.seen;
         self.seen = self.holding.version();
         let renamed = self.last.is_none_or(|last| self.facts.identities.changes_in(last, at.hour));
@@ -221,6 +264,7 @@ impl Fold for Factories {
             for &(_, key) in table.deleted() {
                 let id = key as u32;
                 counted |= self.readings.remove(&id).is_some();
+                gone_ids.push(id);
                 touched.extend(self.holding.slots_of_id(id));
             }
             for (slot, key) in table.touched() {
@@ -231,9 +275,11 @@ impl Fold for Factories {
                     None => counted = true,
                     Some(_) => {}
                 }
+                changed_ids.push(id);
                 touched.extend(self.holding.slots_of_id(id));
             }
         }
+        self.series_hour(&table, &changed_ids, &gone_ids);
         let why = self.holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories))));
         if let Some(why) = why {
             if !self.refused || table.moved || holders.moved {
@@ -264,6 +310,18 @@ impl Fold for Factories {
         for slot in touched {
             self.row(slot, at.hour);
         }
+    }
+
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        let mut series = std::mem::replace(&mut self.series, crate::stream_out::SeriesOut::new(ABSENT));
+        self.gap(why);
+        series.begin(hour);
+        series.dark(crate::stream::Dark::Gap(Arc::from(why)));
+        self.series = series;
+    }
+
+    fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
+        Some(&mut self.series)
     }
 
     fn gap(&mut self, why: &str) {
