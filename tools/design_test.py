@@ -189,5 +189,42 @@ class Design(unittest.TestCase):
             self.assertLess(light.index("CrossA"), light.index("CrossB"))
             self.refused(root, "tokens.json", lambda t: next(e for e in t["colour"] if e["role"] == "cross-a").update(light="=cross-b", derive=None), "cycle in light", "cross-a", "cross-b")
 
+    def test_a_value_of_the_wrong_shape_is_refused_by_the_schema_by_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            follower = lambda t, name: next(e for e in t["followers"] if e["role"] == name)
+            motion = lambda t, name: next(e for e in t["motion"] if e["role"] == name)
+            cases = [
+                ("family-styles.json", lambda s: s["legend"].update(ink=12), ("legend.ink", "ColourRole")),
+                ("family-styles.json", lambda s: s["frame"].update(heldOpacity=[0.5]), ("frame.heldOpacity",)),
+                ("family-styles.json", lambda s: s["bars"].update(colour="self"), ("bars.colour", "self")),
+                ("family-styles.json", lambda s: s["frame"].update(headerHieght=36), ("frame.headerHieght", "not a key")),
+                ("family-styles.json", lambda s: s["table"].update(textMinWidth=s["table"]["textMaxWidth"] + 1), ("table.textMinWidth", "table.textMaxWidth")),
+                ("family-styles.json", lambda s: s["timeChart"].update(yearStepRatios=[0.1, 2, 5, 10, 20, 50]), ("timeChart.yearStepRatios",)),
+                ("family-styles.json", lambda s: s["timeChart"].update(dayStepRatios=[1, 2, 3, 5, 7]), ("timeChart.dayStepRatios", "6")),
+                ("family-styles.json", lambda s: s["frame"].update(headerHeight=1e-46), ("frame.headerHeight",)),
+                ("tokens.json", lambda t: t["stroke"][0].update(device="true"), ("stroke.stroke-hairline.device", "true or false")),
+                ("tokens.json", lambda t: follower(t, "rank-follower").update(bogus=1), ("followers.rank-follower.bogus", "not a key")),
+                ("tokens.json", lambda t: t["spring"].update(omegaSettle=-1), ("spring.omegaSettle",)),
+                ("tokens.json", lambda t: follower(t, "rank-follower").update(minMs=500, maxMs=400), ("followers.rank-follower.minMs", "maxMs")),
+                ("tokens.json", lambda t: motion(t, "motion-hover").update(easing="cubic-bezier(1.5, 0, 0, 1)"), ("motion.motion-hover", "0 to 1")),
+                ("tokens.json", lambda t: t["colour"][0].update(role="self"), ("self", "reserved")),
+            ]
+            for name, change, needles in cases:
+                with self.subTest(needles[0]):
+                    self.refused(root, name, change, *needles)
+
+    def test_a_valid_value_is_accepted_and_written_as_authored(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.edit(root, "tokens.json", lambda t: t["type"][0].update(weight=600.0))
+            path = root / "design" / "tokens.json"
+            path.write_text(re.sub(r'"saturation": [0-9.]+', '"saturation": 1.00000005960464477539062500001', path.read_text(encoding="utf-8")), encoding="utf-8")
+            code, out = run(root, "generate")
+            self.assertEqual(code, 0, out)
+            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
+            self.assertIn("1.00000005960464477539062500001", generated)
+            self.assertIn(", 600, ", generated)
+
 if __name__ == "__main__":
     unittest.main()

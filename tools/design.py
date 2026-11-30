@@ -13,19 +13,19 @@ and names, and writes data; the derivation and the gate are Rust.
 Colour values are `#rrggbb`, `rgba(r,g,b,a)`, or a reference: `=canvas`, `=accent`, `=glow`
 (theme inputs), `=<role>` (another colour role), `=sequential.<step>` (a ramp step, from 1), each
 optionally followed by `/<alpha>`. A literal role carries a `derive` rule, or one per mode.
-Numbers are read as written, as decimals, and must fit the Rust type they become.
-Family-style numbers are logical pixels unless the key ends in Opacity (0 to 1), Ratio,
-Ratios, Curvature (unitless), Count (a count) or Ms (milliseconds), and those words appear
-nowhere else in a key; a radius, stroke or blur token, and a pixel key ending in Radius or
-Stroke, is 0 or above, every other pixel size and space is above 0; a `{compact, normal,
-comfortable}` object is a per-density size. A string under a key whose last word is in
-ROLE_KEYS names an existing role of that kind; a role bound under Ink is gated as text and
-one under Fill as a mark. Any other string is a keyword that becomes a variant of an enum
-named for its family and key.
+Numbers are read as written, as decimals, and are written into Rust as authored; each must fit
+the Rust type it becomes, and a size must stay above 0 as that type holds it.
+
+design/schema.json declares both files: every key, its kind and its range, so a Rust type is
+never inferred from a value. A family-style key takes the kind its last word's rule gives, or the
+kind its explicit entry gives; families and followers list their keys, and a key not listed, a
+listed key missing, or a value of the wrong shape is refused by name. A key holding Min may not
+be above its partner holding Max. A role bound under a colour:text kind is gated as text and one
+under colour:mark as a mark. Emitted names may not be Rust's reserved words or collide.
 """
 import argparse
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, localcontext
 import re
 import sys
 from pathlib import Path
@@ -33,38 +33,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOKENS = Path("design") / "tokens.json"
 STYLES = Path("design") / "family-styles.json"
+SCHEMA = Path("design") / "schema.json"
 OUTPUT = Path("crates") / "scene-style" / "src" / "generated.rs"
 MODES = ("dark", "light")
 INPUTS = ("canvas", "accent", "glow")
 DENSITIES = ("compact", "normal", "comfortable")
-ROLE_PREFIXES = ("type-", "space-", "radius-", "stroke-", "blur-", "elevation-", "motion-", "glass-", "text-", "fill-")
-UNITLESS = ("Opacity", "Ratio", "Ratios", "Curvature")
-UNIT_WORDS = (*UNITLESS, "Count", "Ms")
-MAY_BE_ZERO = ("Radius", "Stroke")
-FLOAT_MAX = {"f32": Decimal("3.4028234663852886e38"), "f64": Decimal("1.7976931348623157e308")}
+UNIT_WORDS = ("Opacity", "Ratio", "Ratios", "Curvature", "Count", "Ms")
+with localcontext(Context(prec=400)):
+    ROUNDS_TO_ZERO = {"f32": Decimal(2) ** -150, "f64": Decimal(2) ** -1075}
+    OVERFLOWS = {"f32": Decimal(2) ** 128 - Decimal(2) ** 103, "f64": Decimal(2) ** 1024 - Decimal(2) ** 970}
 WHOLE_MAX = {"u16": 2**16 - 1, "u32": 2**32 - 1}
-ROLE_KEYS = {
-    "Ink": (("ColourRole",), "text"),
-    "Fill": (("ColourRole",), "mark"),
-    "Tint": (("ColourRole",), None),
-    "Band": (("ColourRole",), None),
-    "Baseline": (("ColourRole",), None),
-    "Divider": (("ColourRole",), None),
-    "Grid": (("ColourRole",), None),
-    "Hatch": (("ColourRole",), None),
-    "Rule": (("ColourRole",), None),
-    "Tick": (("ColourRole",), None),
-    "Track": (("ColourRole",), None),
-    "Playhead": (("ColourRole",), None),
-    "Font": (("TypeRole",), None),
-    "Figure": (("TypeRole",), None),
-    "Label": (("TypeRole",), None),
-    "Radius": (("RadiusRole",), None),
-    "Stroke": (("StrokeRole",), None),
-    "Motion": (("MotionRole", "FollowerRole"), None),
-    "Enter": (("MotionRole",), None),
-    "Exit": (("MotionRole",), None),
-    "Ramp": (("RampKind",), None),
+ROLE_KINDS = {"colour": "ColourRole", "type": "TypeRole", "radius": "RadiusRole", "stroke": "StrokeRole", "motion": "MotionRole", "follower": "FollowerRole"}
+RUST_RESERVED = {
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for",
+    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static",
+    "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do",
+    "final", "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
 }
 HEX = re.compile(r"#([0-9a-fA-F]{6})")
 RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)")
@@ -87,6 +71,8 @@ def pascal(name):
     out = "".join(w[:1].upper() + w[1:] for w in words if w)
     if not out or not out[0].isalpha():
         fail(f"{name!r} does not make a Rust name")
+    if out in RUST_RESERVED:
+        fail(f"{name!r} makes {out!r}, a reserved word in Rust")
     return out
 
 
@@ -97,7 +83,9 @@ def snake(name):
     out = "_".join(w.lower() for w in words if w)
     if not re.fullmatch(r"[a-z][a-z0-9_]*", out):
         fail(f"{name!r} does not make a Rust name")
-    return {"type": "r#type", "move": "r#move", "ref": "r#ref"}.get(out, out)
+    if out in RUST_RESERVED:
+        fail(f"{name!r} makes {out!r}, a reserved word in Rust")
+    return out
 
 
 def decimal(value, where):
@@ -119,22 +107,31 @@ def decimal(value, where):
     return d
 
 
+def shown(value):
+    if isinstance(value, list):
+        return "[" + ", ".join(shown(v) for v in value) + "]"
+    return str(value) if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) else repr(value)
+
+
 def is_number(value):
     return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
 def real(value, where, ty="f32"):
     d = decimal(value, where)
-    if abs(d) > FLOAT_MAX[ty]:
+    if abs(d) >= OVERFLOWS[ty]:
         fail(f"{where}: {value} is too large for an {ty}")
-    text = format(d.normalize(), "f")
+    text = format(d, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
     return text if "." in text else text + ".0"
 
 
-def whole(value, where, ty="u32"):
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= WHOLE_MAX[ty]:
-        fail(f"{where}: {value!r} is not a whole number from 0 to {WHOLE_MAX[ty]} ({ty})")
-    return str(value)
+def whole(value, where, ty="u32", low=0):
+    d = decimal(value, where) if is_number(value) else None
+    if d is None or d != d.to_integral_value() or not low <= d <= WHOLE_MAX[ty]:
+        fail(f"{where}: {shown(value)} is not a whole number from {low} to {WHOLE_MAX[ty]} ({ty})")
+    return str(int(d))
 
 
 def strip_prefix(role, prefix, where):
@@ -176,11 +173,65 @@ def alpha_opt(text, where):
     return f"Some({real(alpha, where)})"
 
 
-def size(value, where, zero=False):
-    text = real(value, where)
-    if decimal(value, where) < 0 or (decimal(value, where) == 0 and not zero):
-        fail(f"{where}: {value} is below the floor; a radius, stroke or blur is 0 or above, any other size is above 0")
+def size(value, where, zero=False, ty="f32"):
+    text = real(value, where, ty)
+    d = decimal(value, where)
+    if d < 0:
+        fail(f"{where}: {value} is below 0; a size is 0 or above")
+    if not zero and d <= ROUNDS_TO_ZERO[ty]:
+        fail(f"{where}: {value} is 0 as an {ty}; this size is above 0")
     return text
+
+
+def positive(value, where, ty="f32"):
+    text = real(value, where, ty)
+    if decimal(value, where) <= ROUNDS_TO_ZERO[ty]:
+        fail(f"{where}: {shown(value)} is not above 0 as an {ty}")
+    return text
+
+
+def bounded(value, where, low=None, high=None, ty="f32"):
+    text = real(value, where, ty)
+    d = decimal(value, where)
+    if low is not None and d < low or high is not None and d > high:
+        fail(f"{where}: {value} is outside {low if low is not None else '-inf'} to {high if high is not None else 'inf'}")
+    return text
+
+
+def check_shape(value, spec, where):
+    if spec == "any":
+        return
+    if spec == "text":
+        if not isinstance(value, str):
+            fail(f"{where}: {value!r} is not text")
+        return
+    if spec == "number":
+        if not is_number(value):
+            fail(f"{where}: {value!r} is not a number")
+        return
+    if spec == "bool":
+        if not isinstance(value, bool):
+            fail(f"{where}: {value!r} is not true or false")
+        return
+    if isinstance(spec, list):
+        if not isinstance(value, list):
+            fail(f"{where}: {value!r} is not a list")
+        if len(spec) > 1 and len(value) != spec[1]:
+            fail(f"{where}: holds {len(value)} values; the schema gives {spec[1]}")
+        for i, item in enumerate(value):
+            name = item.get("role") if isinstance(item, dict) else None
+            check_shape(item, spec[0], f"{where}.{name}" if isinstance(name, str) else f"{where}[{i}]")
+        return
+    if not isinstance(value, dict):
+        fail(f"{where}: {value!r} is not an object")
+    for key, item in value.items():
+        rule = spec.get(key, spec.get(key + "?", spec.get("*")))
+        if rule is None:
+            fail(f"{where}.{key}: not a key of {where}")
+        check_shape(item, rule, f"{where}.{key}")
+    for key in spec:
+        if key != "*" and not key.endswith("?") and key not in value:
+            fail(f"{where}.{key}: missing")
 
 
 def key_words(key):
@@ -188,9 +239,11 @@ def key_words(key):
 
 
 class Gen:
-    def __init__(self, tokens, styles):
+    def __init__(self, tokens, styles, schema):
         self.t = tokens
         self.s = styles
+        self.schema = schema
+        self.types = set()
         self.out = []
         self.enums = {}
         self.sources = {m: {} for m in MODES}
@@ -203,6 +256,7 @@ class Gen:
         variants = [pascal(r) for r in names]
         if len(set(variants)) != len(variants):
             fail(f"{name}: two roles make the same name")
+        self.typename(name)
         self.enums[name] = dict(zip(roles, variants))
         self.w("#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]")
         self.w(f"pub enum {name} {{")
@@ -230,10 +284,27 @@ class Gen:
             return source[2] if source[2] is not None else self.alpha_of(source[1], mode, (*seen, role))
         return source[1]
 
-    def bindings(self):
-        rows = [(f"{family}.{k}", k, v) for family, table in self.s.items() for k, v in table.items()]
-        rows += [(f"followers.{e['role']}.{k}", k, v) for e in self.t["followers"] for k, v in e.items() if k not in ("role", "use")]
-        return [(where, key, value) for where, key, value in rows if isinstance(value, str)]
+    def typename(self, name):
+        if name in self.types:
+            fail(f"two declarations make the Rust type {name}")
+        self.types.add(name)
+        return name
+
+    def kind_of(self, owner, key):
+        words = key_words(key)
+        if misplaced := [w for w in words[:-1] if w in UNIT_WORDS]:
+            fail(f"{owner}.{key}: the unit word {misplaced[0]} must end the key")
+        explicit = self.schema["explicit"].get(f"{owner}.{key}")
+        if explicit is not None:
+            return explicit
+        return self.schema["rules"].get(words[-1] if words else "", self.schema["default"])
+
+    def gated_bindings(self):
+        for family, table in self.s.items():
+            for key, value in table.items():
+                kind = self.kind_of(family, key)
+                if isinstance(kind, str) and kind.startswith("colour:"):
+                    yield kind.split(":", 1)[1], value
 
     def role(self, enum, name, where):
         if name not in self.enums[enum]:
@@ -242,6 +313,7 @@ class Gen:
 
     def table_struct(self, struct, enum, roles, fields, ty):
         names = [snake(f) for f in fields]
+        self.typename(struct)
         self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
         self.w(f"pub struct {struct} {{")
         for n in names:
@@ -505,10 +577,13 @@ class Gen:
     def gate(self):
         g, glass = self.t["gate"], self.t["glass"]
         gated = {"text": list(g["textRoles"]), "mark": list(g["markRoles"])}
-        for where, key, value in self.bindings():
-            kinds, gate = ROLE_KEYS.get(key_words(key)[-1], ((), None))
-            if gate and value in self.enums["ColourRole"] and value not in gated[gate]:
+        for gate, value in self.gated_bindings():
+            if value in self.enums["ColourRole"] and value not in gated[gate]:
                 gated[gate].append(value)
+        for m in MODES:
+            low, high = g["lightnessBand"][m]
+            if not 0 <= decimal(low, "gate.lightnessBand") <= decimal(high, "gate.lightnessBand") <= 1:
+                fail(f"gate.lightnessBand.{m}: give a band from 0 to 1, lowest first")
         roles = [self.role("ColourRole", r, "gate.textRoles") for r in gated["text"]]
         marks = [self.role("ColourRole", r, "gate.markRoles") for r in gated["mark"]]
         panel = glass["surfaces"].get(glass["gatedSurface"]) or fail(f"glass.gatedSurface: {glass['gatedSurface']!r} is not a glass surface")
@@ -529,9 +604,9 @@ class Gen:
         self.w(f"    flat_tint: {self.role('ColourRole', panel['flatTint'], 'glass.surfaces.flatTint')},")
         self.w(f"    blend: Blend::{pascal(glass['blend'])},")
         self.w(f"    saturation: {real(glass['saturation'], 'glass.saturation')},")
-        self.w(f"    text: {real(g['text'], 'gate.text', 'f64')},")
+        self.w(f"    text: {positive(g['text'], 'gate.text', 'f64')},")
         self.w(f"    text_roles: &[{', '.join(roles)}],")
-        self.w(f"    marks: {real(g['marks'], 'gate.marks', 'f64')},")
+        self.w(f"    marks: {positive(g['marks'], 'gate.marks', 'f64')},")
         self.w(f"    mark_roles: &[{', '.join(marks)}],")
         self.w(f"    cvd_target: {real(g['cvdTarget'], 'gate.cvdTarget', 'f64')},")
         self.w(f"    normal_floor: {real(g['normalFloor'], 'gate.normalFloor', 'f64')},")
@@ -558,7 +633,7 @@ class Gen:
                 fail(f"{where}: {e['size']} is below the {floor} px floor")
             tracking = e["tracking"]
             em = 0 if tracking == "0" else decimal(strip_suffix(tracking, "em", where), where)
-            tabular = "true" if e["tabular"] is True else "false"
+            tabular = "true" if e["tabular"] else "false"
             self.w(f"            {n}: TypeStyle::new({size(e['size'], where)}, {size(e['line'], where)}, {whole(e['weight'], where, 'u16')}, {real(em, where)}, {tabular}, scale),")
         self.w("        }")
         self.w("    }")
@@ -592,7 +667,7 @@ class Gen:
         self.w("        Self {")
         for e, n in zip(entries, fields):
             value = size(e["value"], "stroke." + e["role"], zero=True)
-            if e["device"] is True:
+            if e["device"]:
                 self.w(f"            {n}: scale.device({value}),")
             else:
                 self.w(f"            {n}: scale.px({value}),")
@@ -728,18 +803,23 @@ class Gen:
             elif easing == "spring(critical)":
                 ez = "Easing::Spring"
             elif m := BEZIER.fullmatch(easing):
+                if not all(0 <= decimal(m[i], where) <= 1 for i in (1, 3)):
+                    fail(f"{where}: a cubic-bezier's x controls are from 0 to 1")
                 ez = "Easing::CubicBezier(CubicBezier { x1: %s, y1: %s, x2: %s, y2: %s })" % tuple(real(m[i], where) for i in range(1, 5))
             else:
                 fail(f"{where}: easing is none, spring(critical) or cubic-bezier(x1, y1, x2, y2)")
             self.w(f"    {n}: Motion {{ duration_ms: {whole(e['ms'], where)}, easing: {ez} }},")
         self.w("};")
         self.w()
-        self.w(f"pub(crate) const SPRING_OMEGA_SETTLE: f32 = {real(self.t['spring']['omegaSettle'], 'spring.omegaSettle')};")
+        self.w(f"pub(crate) const SPRING_OMEGA_SETTLE: f32 = {positive(self.t['spring']['omegaSettle'], 'spring.omegaSettle')};")
         self.w()
 
     def followers(self):
         entries = self.t["followers"]
+        declared = self.schema["followers"]
         roles = [e["role"] for e in entries]
+        if set(roles) != set(declared):
+            fail(f"followers: give exactly {', '.join(declared)}")
         self.role_enum("FollowerRole", roles)
         self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
         self.w("pub struct Followers {")
@@ -747,124 +827,130 @@ class Gen:
             self.w(f"    pub {snake(e['role'])}: {pascal(e['role'])},")
         self.w("}")
         self.w()
+        bodies = {}
+        for e in entries:
+            owner = f"followers.{e['role']}"
+            table = {k: v for k, v in e.items() if k not in ("role", "use")}
+            fields = self.fields(owner, table, declared[e["role"]], pascal(e["role"]), scaled=False)
+            bodies[e["role"]] = fields
         self.w("pub(crate) const FOLLOWERS: Followers = Followers {")
         for e in entries:
-            body = ", ".join(f"{snake(k)}: {self.style_value(v, k, 'followers.' + e['role'], scaled=False)}" for k, v in e.items() if k not in ("role", "use"))
+            body = ", ".join(f"{name}: {expr}" for name, _, expr, _ in bodies[e["role"]])
             self.w(f"    {snake(e['role'])}: {pascal(e['role'])} {{ {body} }},")
         self.w("};")
         self.w()
         for e in entries:
             self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
-            self.w(f"pub struct {pascal(e['role'])} {{")
-            for k, v in e.items():
-                if k not in ("role", "use"):
-                    self.w(f"    pub {snake(k)}: {self.style_type(v, k, 'followers', e['role'])},")
+            self.w(f"pub struct {self.typename(pascal(e['role']))} {{")
+            for name, ty, _, _ in bodies[e["role"]]:
+                self.w(f"    pub {name}: {ty},")
             self.w("}")
             self.w()
+            self.keyword_enums(bodies[e["role"]])
 
-    def kind(self, key, value, where):
-        if isinstance(value, bool):
-            fail(f"{where}: booleans are not style values")
-        words = key_words(key)
-        if misplaced := [w for w in words[:-1] if w in UNIT_WORDS]:
-            fail(f"{where}: the unit word {misplaced[0]} must end the key")
-        last = words[-1] if words else ""
-        if is_number(value):
-            if last == "Ms":
-                return "ms"
-            if last == "Count":
-                return "count"
-            if last in UNITLESS:
-                return "unitless"
-            return "px"
-        if isinstance(value, list):
-            if not value or not all(is_number(v) for v in value):
-                fail(f"{where}: a list holds numbers")
-            return "list-unitless" if last in UNITLESS else "list-px"
-        if isinstance(value, dict):
-            if set(value) != set(DENSITIES):
-                fail(f"{where}: an object is a per-density size with keys {', '.join(DENSITIES)}")
-            return "density"
-        if isinstance(value, str):
-            if last in ROLE_KEYS:
-                kinds = ROLE_KEYS[last][0]
-                for enum in kinds:
-                    if enum == "RampKind" and value in ("sequential", "diverging") or value in self.enums.get(enum, {}):
-                        return enum
-                fail(f"{where}: {value!r} is not a {' or '.join(kinds)}; a key ending in {last} names an existing role")
-            if value.startswith(ROLE_PREFIXES):
-                fail(f"{where}: {value!r} names no token role")
-            return "keyword"
-        fail(f"{where}: {value!r} is not a style value")
+    def fields(self, owner, table, declared, type_prefix, scaled=True):
+        unknown = [k for k in table if k not in declared]
+        if unknown:
+            fail(f"{owner}.{unknown[0]}: not a key of {owner}")
+        missing = [k for k in declared if k not in table]
+        if missing:
+            fail(f"{owner}.{missing[0]}: missing")
+        out, names = [], set()
+        for key in declared:
+            name = snake(key)
+            if name in names:
+                fail(f"{owner}.{key}: makes the field {name}, which another key makes too")
+            names.add(name)
+            ty, expr, variants = self.field(owner, key, table[key], type_prefix, scaled)
+            out.append((name, ty, expr, variants))
+        for key in declared:
+            words = key_words(key)
+            if "Min" in words and is_number(table[key]):
+                partner = "".join(words[:words.index("Min")] + ["Max"] + words[words.index("Min") + 1:])
+                partner = partner[:1].lower() + partner[1:]
+                if partner in table and is_number(table[partner]) and decimal(table[key], owner) > decimal(table[partner], owner):
+                    fail(f"{owner}.{key}: {table[key]} is above {owner}.{partner} ({table[partner]})")
+        return out
 
-    def style_type(self, value, key, family, owner=None):
-        kind = self.kind(key, value, f"{family}.{key}")
-        return {"ms": "u32", "count": "u32", "unitless": "f32", "px": "f32", "density": "ByDensity",
-                "list-unitless": f"[f32; {len(value) if isinstance(value, list) else 0}]",
-                "list-px": f"[f32; {len(value) if isinstance(value, list) else 0}]",
-                "keyword": pascal((owner or family) + "-" + snake(key))}.get(kind, kind)
+    def field(self, owner, key, value, type_prefix, scaled):
+        where = f"{owner}.{key}"
+        kind = self.kind_of(owner, key)
+        if isinstance(kind, dict) and "list" in kind:
+            if not isinstance(value, list):
+                fail(f"{where}: {value!r} is not a list")
+            if len(value) != kind["length"]:
+                fail(f"{where}: holds {len(value)} values; the schema gives {kind['length']}")
+            items = [self.scalar(kind["list"], v, where, False)[1] for v in value]
+            return f"[f32; {kind['length']}]", "[" + ", ".join(items) + "]", None
+        if isinstance(kind, dict) and "keyword" in kind:
+            ty = pascal(type_prefix + "-" + snake(key))
+            if not isinstance(value, str) or value not in kind["keyword"]:
+                fail(f"{where}: {value!r} is not one of {', '.join(kind['keyword'])}")
+            return ty, f"{ty}::{pascal(value)}", kind["keyword"]
+        ty, expr = self.scalar(kind, value, where, scaled)
+        return ty, expr, None
 
-    def style_value(self, value, key, where, scaled=True):
-        kind = self.kind(key, value, where)
-        zero = key_words(key)[-1] in MAY_BE_ZERO
-        if kind in ("ms", "count"):
-            return whole(value, where)
-        if kind == "unitless":
-            if key_words(key)[-1] == "Opacity" and not 0 <= decimal(value, where) <= 1:
-                fail(f"{where}: an opacity is from 0 to 1, not {value}")
-            return real(value, where)
-        if kind == "px":
-            return size(value, where, zero)
-        if kind == "list-unitless":
-            return "[" + ", ".join(real(v, where) for v in value) + "]"
-        if kind == "list-px":
-            return "[" + ", ".join(size(v, where, zero) for v in value) + "]"
-        if kind == "density":
-            return "ByDensity { " + ", ".join(f"{d}: {size(value[d], f'{where}.{d}', zero)}" for d in DENSITIES) + " }"
-        if kind == "RampKind":
-            return f"RampKind::{pascal(value)}"
-        if kind == "keyword":
-            return None
-        return self.role(kind, value, where)
+    def scalar(self, kind, value, where, scaled):
+        base, _, _ = kind.partition(":")
+        if base in ROLE_KINDS or base == "ramp":
+            enum = ROLE_KINDS.get(base, "RampKind")
+            names = ("sequential", "diverging") if base == "ramp" else self.enums[enum]
+            if not isinstance(value, str) or value not in names:
+                fail(f"{where}: {shown(value)} is not a {enum}")
+            return enum, f"RampKind::{pascal(value)}" if base == "ramp" else self.role(enum, value, where)
+        if base == "density":
+            if not isinstance(value, dict) or set(value) != set(DENSITIES):
+                fail(f"{where}: {value!r} is not a per-density size with keys {', '.join(DENSITIES)}")
+            body = "ByDensity { " + ", ".join(f"{d}: {size(value[d], f'{where}.{d}')}" for d in DENSITIES) + " }"
+            return "ByDensity", f"{body}.at(scale)" if scaled else body
+        if not is_number(value):
+            fail(f"{where}: {shown(value)} is not a number")
+        if base in ("ms", "count"):
+            return "u32", whole(value, where)
+        if base == "step":
+            return "f32", real(whole(value, where, low=1), where)
+        if base == "opacity":
+            return "f32", bounded(value, where, 0, 1)
+        if base == "ratio":
+            return "f32", bounded(value, where, 0)
+        if base in ("size", "size0"):
+            text = size(value, where, zero=base == "size0")
+            return "f32", f"scale.px({text})" if scaled else text
+        fail(f"{where}: the schema kind {kind!r} is unknown")
 
-    def families(self):
-        s = self.s
-        structs = []
-        for family, table in s.items():
-            struct = pascal(family) + "Style"
-            structs.append((family, struct))
-            keyword_enums = []
-            self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
-            self.w(f"pub struct {struct} {{")
-            for key, value in table.items():
-                ty = self.style_type(value, key, family)
-                if self.kind(key, value, f"{family}.{key}") == "keyword":
-                    keyword_enums.append((ty, value))
-                self.w(f"    pub {snake(key)}: {ty},")
-            self.w("}")
-            self.w()
-            for ty, value in keyword_enums:
+    def keyword_enums(self, fields):
+        for _, ty, _, variants in fields:
+            if variants:
+                self.typename(ty)
                 self.w("#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]")
                 self.w(f"pub enum {ty} {{")
-                self.w(f"    {pascal(value)},")
+                for v in variants:
+                    self.w(f"    {pascal(v)},")
                 self.w("}")
                 self.w()
+
+    def families(self):
+        declared = self.schema["families"]
+        if list(self.s) != list(declared):
+            unknown = [f for f in self.s if f not in declared] or [f for f in declared if f not in self.s]
+            fail(f"family-styles.{unknown[0] if unknown else ''}: the families are {', '.join(declared)}, in that order")
+        structs = []
+        for family, table in self.s.items():
+            struct = self.typename(pascal(family) + "Style")
+            structs.append((family, struct))
+            fields = self.fields(family, table, declared[family], family)
+            self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
+            self.w(f"pub struct {struct} {{")
+            for name, ty, _, _ in fields:
+                self.w(f"    pub {name}: {ty},")
+            self.w("}")
+            self.w()
+            self.keyword_enums(fields)
             self.w(f"impl {struct} {{")
             self.w("    pub(crate) fn at(scale: Scale) -> Self {")
             self.w("        Self {")
-            for key, value in table.items():
-                where = f"{family}.{key}"
-                kind = self.kind(key, value, where)
-                v = self.style_value(value, key, where)
-                if kind == "keyword":
-                    v = f"{self.style_type(value, key, family)}::{pascal(value)}"
-                elif kind == "px":
-                    v = f"scale.px({v})"
-                elif kind == "list-px":
-                    v = f"{v}.map(|v| scale.px(v))"
-                elif kind == "density":
-                    v = f"{v}.at(scale)"
-                self.w(f"            {snake(key)}: {v},")
+            for name, _, expr, _ in fields:
+                self.w(f"            {name}: {expr},")
             self.w("        }")
             self.w("    }")
             self.w("}")
@@ -908,7 +994,9 @@ def split_top(text):
 def render(root=ROOT):
     tokens = json.loads((root / TOKENS).read_text(encoding="utf-8"), parse_float=Decimal)
     styles = json.loads((root / STYLES).read_text(encoding="utf-8"), parse_float=Decimal)
-    return Gen(tokens, styles).generate()
+    schema = json.loads((root / SCHEMA).read_text(encoding="utf-8"))
+    check_shape(tokens, schema["tokens"], "tokens")
+    return Gen(tokens, styles, schema).generate()
 
 
 def main(argv):
