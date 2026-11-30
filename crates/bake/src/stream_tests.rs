@@ -125,3 +125,57 @@ fn one_pass_writes_a_chain_and_a_stream_with_its_levels_and_a_killed_run_resumes
     assert_eq!(job(&cache2, chunk, None), Some((Done::Baked, Done::Baked)), "the resumed run finishes both units");
     assert_eq!(read_back(&cache2, &keys("ramp", chunk), chunk), stored, "a killed and resumed run stores the same bytes as a straight one");
 }
+
+fn damage(path: &std::path::Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = bytes.len() - 3;
+    bytes[at] ^= 0x55;
+    std::fs::write(path, &bytes).unwrap();
+}
+
+#[test]
+fn a_damaged_level_is_rebuilt_from_its_hour_file_without_folding_again() {
+    let chunk = Span::new(4_100, 5_300).unwrap();
+    let root = crate::test_fold::temp_dir("stream-level-damage");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    job(&cache, chunk, None).unwrap();
+    let keys = keys("ramp", chunk);
+    let stored = read_back(&cache, &keys, chunk);
+    damage(&cache.stream_path(&keys[2].1));
+    assert_eq!(streams::verify_unit(&cache, &keys, chunk).unwrap(), vec![true, true, false, true], "the damaged level is found by its checksum");
+    assert!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), "a whole hour file rebuilds its levels");
+    assert_eq!(read_back(&cache, &keys, chunk), stored, "and the rebuilt levels are the ones the bake wrote");
+    damage(&cache.stream_path(&keys[0].1));
+    assert!(!streams::rebuild_levels(&cache, &keys, chunk).unwrap(), "a damaged hour file cannot rebuild its levels: the unit is folded again");
+}
+
+#[test]
+fn a_stream_unit_is_whole_only_when_its_hour_file_and_every_level_are() {
+    let chunk = Span::new(4_100, 5_300).unwrap();
+    let root = crate::test_fold::temp_dir("stream-whole");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    job(&cache, chunk, None).unwrap();
+    let keys = keys("ramp", chunk);
+    assert_eq!(streams::stream_frontier(&cache, &keys, chunk), Some(chunk.last()), "a whole unit shows through its last hour");
+    std::fs::remove_file(cache.stream_path(&keys[3].1)).unwrap();
+    assert_eq!(streams::stream_frontier(&cache, &keys, chunk), None, "a unit missing one level is not whole");
+    assert!(streams::discard(&cache, &keys, chunk).unwrap());
+    assert!(keys.iter().all(|(_, k)| !cache.stream_path(k).exists()), "a discard removes every file of the unit");
+}
+
+#[test]
+fn a_stream_unit_publishes_and_its_damage_takes_the_manifest_back() {
+    let chunk = Span::new(0, 47).unwrap();
+    let root = crate::test_fold::temp_dir("stream-publish");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let manifest = dataset::Manifest { recording: crate::open::recording(vec![7; 8], 1, &[(1, 0, 47)], None), span: chunk };
+    let keys = keys("ramp", chunk);
+    let publication = crate::Publication::default();
+    publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Baked), damaged: false, stream: true }]).unwrap();
+    assert!(dataset::read_manifests(&cache, &[7; 8]).unwrap().is_empty(), "nothing is published before the stream unit exists");
+    job(&cache, chunk, None).unwrap();
+    publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Baked), damaged: false, stream: true }]).unwrap();
+    assert_eq!(dataset::read_manifests(&cache, &[7; 8]).unwrap(), [manifest.clone()], "a baked stream unit publishes the manifest");
+    publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Skipped(crate::Skip::ReadersPresent)), damaged: true, stream: true }]).unwrap();
+    assert!(dataset::read_manifests(&cache, &[7; 8]).unwrap().iter().all(|m| *m != manifest), "a damaged stream unit takes its manifest back");
+}
