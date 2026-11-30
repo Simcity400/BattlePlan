@@ -1819,3 +1819,15 @@ fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
     assert_eq!(shown_as(&m, &placed, "GER", "art"), None, "placed art needs no name");
     assert!(!placed.placed(&RowKey::from("GER")).unwrap().spoken.spoken.contains("picture"));
 }
+
+#[test]
+fn a_row_with_no_recorded_paint_takes_the_missing_mark_binding() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("r", Who::unpainted(TextValue::Known(widget_core::Text::new("Region").unwrap())), known(5));
+    let m = b.build().unwrap();
+    assert_eq!(m.rows.cell(0, m.rows.column(crate::col::PAINT).unwrap()), &widget_core::model::Cell::Empty, "no colour is written into the model");
+    let p = &layout_of(&kit, &m, None, 500.0, 200.0).visible[0];
+    let missing = kit.cx().ink(kit.styles.bars.missing_mark);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "{:?}", p.marks);
+}

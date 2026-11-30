@@ -2,7 +2,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use scene_marks::{ArtId, Color, Key, Point, Rect, RectStyle};
-use scene_style::{ColourRole, TypeRole};
+use scene_style::TypeRole;
 
 use crate::ctx::{Ctx, baseline};
 use crate::out::Out;
@@ -57,13 +57,13 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
         }
         None => {
             out.want_art(&art.handle);
-            out.b.rect(key, rect, &RectStyle::fill(cx.ink(ColourRole::FillControlHover)).radius(radius));
+            out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(radius));
             let label = cx.shape(&art.short, TypeRole::Micro, Some(rect.width()));
             if !label.truncated && label.width <= rect.width() {
                 let x = (rect.centre().x - f32::midpoint(label.width, 0.0)).round();
-                out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(ColourRole::TextSecondary));
+                out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(cx.styles.frame.art_label_ink));
             }
         }
     }
-    out.b.rect(key.child("edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(edge, cx.ink(ColourRole::GlassEdge)));
+    out.b.rect(key.child("edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(edge, cx.ink(cx.styles.frame.art_edge)));
 }

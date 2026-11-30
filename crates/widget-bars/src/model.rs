@@ -106,7 +106,7 @@ pub mod col {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Who {
     pub name: TextValue,
-    pub paint: Paint,
+    pub paint: Option<Paint>,
     pub art: Option<Art>,
 }
 
@@ -114,7 +114,11 @@ pub const NO_NAME: &str = "The recording holds no name for this row.";
 
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
-        Self { name, paint, art: None }
+        Self { name, paint: Some(paint), art: None }
+    }
+
+    pub fn unpainted(name: TextValue) -> Self {
+        Self { name, paint: None, art: None }
     }
 
     pub fn named(name: &str, paint: Paint) -> Self {
@@ -465,7 +469,7 @@ impl BarsBuilder {
         let at = |k: &str| self.table.column(k).expect("base column");
         cells[at(col::NAME)] = Cell::Text(who.name.clone());
         cells[at(col::ART)] = who.art.clone().map_or(Cell::Empty, Cell::Art);
-        cells[at(col::PAINT)] = Cell::Paint(who.paint);
+        cells[at(col::PAINT)] = who.paint.map_or(Cell::Empty, Cell::Paint);
         match self.table.push(RowKey::from(key), cells) {
             Ok(i) => Some(i),
             Err(TableError::DuplicateKey) => {
@@ -514,7 +518,7 @@ impl BarsBuilder {
                 .set(col::OPP, Cell::Key(RowKey::from(k)), "pair_row")
                 .set(col::OPP_NAME, Cell::Text(w.name), "pair_row")
                 .set(col::OPP_ART, w.art.map_or(Cell::Empty, Cell::Art), "pair_row")
-                .set(col::OPP_PAINT, Cell::Paint(w.paint), "pair_row")
+                .set(col::OPP_PAINT, w.paint.map_or(Cell::Empty, Cell::Paint), "pair_row")
                 .set(col::OPP_VALUE, Cell::Value(v), "pair_row");
         }
         r

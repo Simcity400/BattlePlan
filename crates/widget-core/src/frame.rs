@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::Hash;
 
 use scene_marks::{Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText};
-use scene_style::{ColourRole, GlassSurface, GlassTier, RadiusRole, SpaceRole, TypeRole};
+use scene_style::{GlassSurface, GlassTier, RadiusRole, SpaceRole, TypeRole};
 
 use crate::art::{Art, art};
 use crate::ctx::{Ctx, baseline};
@@ -428,7 +428,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     let header = (0.0, f.header_height);
     let node_of = |control: FrameControl| Key::of(("hit", crate::out::Target::<T>::Frame(control)));
     if let Some(g) = l.grip {
-        dots(out, Key::of(("frame", "grip")), g, true, cx.ink(ColourRole::TextTertiary), cx);
+        dots(out, Key::of(("frame", "grip")), g, true, cx.ink(cx.styles.frame.grip_mark), cx);
         out.hit_frame(FrameControl::Grip, hit_of(g, f.hit_target, f.header_height));
         out.node(Node::new(node_of(FrameControl::Grip), Role::Button, g).name(format!("Move {}", content.title)));
     }
@@ -438,7 +438,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         out.node(Node::new(node_of(FrameControl::Icon), Role::Image, r).name(content.title.clone()));
     }
     if let Some((x, t)) = &l.title {
-        out.b.text(Key::of(("frame", "title")), Point::new(*x, baseline(header.0, header.1, t)), t, cx.ink(ColourRole::TextPrimary));
+        out.b.text(Key::of(("frame", "title")), Point::new(*x, baseline(header.0, header.1, t)), t, cx.ink(cx.styles.frame.title_ink));
         if t.truncated {
             let r = Rect::new(*x, 0.0, x + t.width, f.header_height);
             out.hit_frame(FrameControl::Title, r);
@@ -446,7 +446,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         }
     }
     if let (Some((x, t)), Some(text)) = (&l.subtitle, &content.subtitle) {
-        out.b.text(Key::of(("frame", "subtitle")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(ColourRole::TextTertiary));
+        out.b.text(Key::of(("frame", "subtitle")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(cx.styles.frame.subtitle_ink));
         out.node(Node::new(Key::of(("frame", "subtitle")), Role::Label, Rect::new(*x, 0.0, x + t.width, f.header_height)).name(text.clone()));
     }
     if let (Some((x, t)), Some(text)) = (&l.summary, &content.summary) {
@@ -460,19 +460,19 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         match &p.look {
             Look::Segments(segs) => {
                 let v = content.views.as_ref().expect("view switch");
-                out.b.rect(Key::of(("frame", "views")), p.rect, &RectStyle::fill(cx.ink(ColourRole::FillControl)).radius(chip_radius));
+                out.b.rect(Key::of(("frame", "views")), p.rect, &RectStyle::fill(cx.ink(cx.styles.frame.chip_band)).radius(chip_radius));
                 for (i, (r, label)) in segs.iter().zip(&v.choices).enumerate() {
                     let index = u16::try_from(i).unwrap_or(u16::MAX);
                     let control = FrameControl::View(index);
                     let k = Key::of(("frame", control));
                     let selected = index == v.current;
                     if selected {
-                        out.b.rect(k.child("wash"), *r, &RectStyle::fill(cx.ink(ColourRole::AccentSoft)).radius(chip_radius));
+                        out.b.rect(k.child("wash"), *r, &RectStyle::fill(cx.ink(cx.styles.frame.chip_selected_band)).radius(chip_radius));
                     } else if hover == Some(control) {
-                        out.b.rect(k.child("wash"), *r, &RectStyle::fill(cx.ink(ColourRole::FillControlHover)).radius(chip_radius));
+                        out.b.rect(k.child("wash"), *r, &RectStyle::fill(cx.ink(cx.styles.frame.chip_hover_band)).radius(chip_radius));
                     }
                     let t = cx.shape(label, TypeRole::Label, None);
-                    let ink = if selected { ColourRole::AccentInk } else { ColourRole::TextSecondary };
+                    let ink = if selected { cx.styles.frame.view_selected_ink } else { cx.styles.frame.view_ink };
                     out.b.text(k, Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), &t)), &t, cx.ink(ink));
                     out.hit_frame(control, hit_of(*r, f.hit_target, f.header_height));
                     out.node(Node::new(Key::of(("hit", crate::out::Target::<T>::Frame(control))), Role::Button, *r).name(label.clone()).value(
@@ -484,7 +484,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             }
             Look::Chip { text, flag, chevron, mark } => {
                 let held = matches!((p.control, content.time), (FrameControl::Time, Some(TimeChip::Held { .. })));
-                let fill = if hovered || held { ColourRole::FillControlHover } else { ColourRole::FillControl };
+                let fill = if hovered || held { cx.styles.frame.chip_hover_band } else { cx.styles.frame.chip_band };
                 out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(chip_radius));
                 let pad = cx.space(SpaceRole::Md);
                 let gap = cx.space(SpaceRole::Xs);
@@ -499,20 +499,20 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     match content.time.map(|t| t.mark()) {
                         Some(Mark::Dot) => {
                             out.pulse(Pulse { key: key.child("pulse"), low: f.pulse_low_opacity, high: 1.0, period: crate::pose::seconds(f.pulse_ms), only_playing: true });
-                            out.b.rect(key.child("dot"), *r, &RectStyle::fill(cx.ink(ColourRole::Accent)).radius(r.width()));
+                            out.b.rect(key.child("dot"), *r, &RectStyle::fill(cx.ink(cx.styles.frame.live_mark)).radius(r.width()));
                             out.still();
                         }
                         Some(Mark::Spinner) => {
                             let c = r.centre();
                             let outer = f32::midpoint(r.width(), 0.0);
-                            out.b.sector(key.child("spinner"), c, (outer - f.spinner_stroke, outer), (0.0, PI + FRAC_PI_2), 0.0, cx.ink(ColourRole::TextSecondary));
+                            out.b.sector(key.child("spinner"), c, (outer - f.spinner_stroke, outer), (0.0, PI + FRAC_PI_2), 0.0, cx.ink(cx.styles.frame.spinner_mark));
                         }
                         _ => {}
                     }
                     x = r.x1 + gap;
                 }
                 if let Some(t) = text {
-                    let ink = if held { ColourRole::TextPrimary } else { ColourRole::TextSecondary };
+                    let ink = if held { cx.styles.frame.chip_held_ink } else { cx.styles.frame.chip_ink };
                     out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
                     x += t.width + gap;
                 }
@@ -522,9 +522,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 }
             }
             Look::Menu => {
-                let ink = if hovered { ColourRole::TextPrimary } else { ColourRole::TextTertiary };
+                let ink = if hovered { cx.styles.frame.menu_hover_mark } else { cx.styles.frame.menu_mark };
                 if hovered {
-                    out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(ColourRole::FillControlHover)).radius(chip_radius));
+                    out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(cx.styles.frame.chip_hover_band)).radius(chip_radius));
                 }
                 dots(out, key, p.rect, false, cx.ink(ink), cx);
             }
@@ -558,7 +558,7 @@ fn dots<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, grid: bool, ink
 
 fn chevron_mark<T: Hash + Clone>(out: &mut Out<T>, key: Key, r: Rect, cx: &Ctx<'_>) {
     let f = &cx.styles.frame;
-    let ink = cx.ink(ColourRole::TextTertiary);
+    let ink = cx.ink(cx.styles.frame.chevron_mark);
     let mid = r.centre();
     let (top, bottom) = (r.y0, r.y1);
     out.b.line(key, (Point::new(r.x0, top), Point::new(mid.x, bottom)), f.chevron_stroke, ink);
