@@ -74,7 +74,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
 
     for (i, (rect, text)) in l.warnings.iter().enumerate() {
         let key = Key::of(("table", "warning", i));
-        out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(ColourRole::Warning));
+        out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(ColourRole::TextWarning));
         let words = spec.warnings.get(i).map_or_else(String::new, ToString::to_string);
         out.node(Node::new(key, Role::Alert, *rect).parent(table).name(words));
     }

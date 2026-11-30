@@ -44,6 +44,8 @@ pub enum ColourRole {
     Negative,
     TextNegative,
     Warning,
+    TextPositive,
+    TextWarning,
     Missing,
     MissingHatch,
     MissingFill,
@@ -52,8 +54,8 @@ pub enum ColourRole {
 }
 
 impl ColourRole {
-    pub const COUNT: usize = 40;
-    pub const ALL: [Self; 40] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing];
+    pub const COUNT: usize = 42;
+    pub const ALL: [Self; 42] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing];
     pub const fn name(self) -> &'static str {
         match self {
             Self::SurfaceCanvas => "surface-canvas",
@@ -91,6 +93,8 @@ impl ColourRole {
             Self::Negative => "negative",
             Self::TextNegative => "text-negative",
             Self::Warning => "warning",
+            Self::TextPositive => "text-positive",
+            Self::TextWarning => "text-warning",
             Self::Missing => "missing",
             Self::MissingHatch => "missing-hatch",
             Self::MissingFill => "missing-fill",
@@ -137,6 +141,8 @@ pub struct ColourRoles {
     pub negative: Colour,
     pub text_negative: Colour,
     pub warning: Colour,
+    pub text_positive: Colour,
+    pub text_warning: Colour,
     pub missing: Colour,
     pub missing_hatch: Colour,
     pub missing_fill: Colour,
@@ -182,6 +188,8 @@ impl ColourRoles {
             ColourRole::Negative => self.negative,
             ColourRole::TextNegative => self.text_negative,
             ColourRole::Warning => self.warning,
+            ColourRole::TextPositive => self.text_positive,
+            ColourRole::TextWarning => self.text_warning,
             ColourRole::Missing => self.missing,
             ColourRole::MissingHatch => self.missing_hatch,
             ColourRole::MissingFill => self.missing_fill,
@@ -190,7 +198,7 @@ impl ColourRoles {
         }
     }
 
-    pub(crate) const fn from_array(c: [Colour; 40]) -> Self {
+    pub(crate) const fn from_array(c: [Colour; 42]) -> Self {
         Self {
             surface_canvas: c[0],
             backdrop_glow_a: c[1],
@@ -227,11 +235,13 @@ impl ColourRoles {
             negative: c[32],
             text_negative: c[33],
             warning: c[34],
-            missing: c[35],
-            missing_hatch: c[36],
-            missing_fill: c[37],
-            data_measure: c[38],
-            mark_ring: c[39],
+            text_positive: c[35],
+            text_warning: c[36],
+            missing: c[37],
+            missing_hatch: c[38],
+            missing_fill: c[39],
+            data_measure: c[40],
+            mark_ring: c[41],
         }
     }
 }
@@ -255,7 +265,7 @@ pub(crate) const LIGHT_INPUTS: ThemeInputs = ThemeInputs {
 pub(crate) const NEUTRAL_CHROMA_MIN: f64 = 0.012;
 pub(crate) const CONTRAST_RANGE: (f32, f32) = (50.0, 100.0);
 
-pub(crate) const COLOUR_SOURCES: [[Source; 40]; 2] = [
+pub(crate) const COLOUR_SOURCES: [[Source; 42]; 2] = [
     [
         Source::Input { input: Input::Canvas, alpha: None },
         Source::Input { input: Input::Accent, alpha: Some(0.16) },
@@ -292,6 +302,8 @@ pub(crate) const COLOUR_SOURCES: [[Source; 40]; 2] = [
         Source::Literal { srgb: Srgb8::new(242, 102, 95), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(242, 102, 95), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(233, 173, 63), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(67, 195, 138), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(233, 173, 63), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Warning)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
         Source::Literal { srgb: Srgb8::new(232, 236, 242), alpha: 0.2, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(232, 236, 242), alpha: 0.03, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
@@ -332,8 +344,10 @@ pub(crate) const COLOUR_SOURCES: [[Source; 40]; 2] = [
         Source::Input { input: Input::Accent, alpha: None },
         Source::Literal { srgb: Srgb8::new(23, 138, 84), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(207, 58, 53), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(205, 56, 52), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(205, 55, 52), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(168, 108, 6), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(0, 128, 75), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(158, 98, 0), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Warning)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
         Source::Literal { srgb: Srgb8::new(16, 22, 33), alpha: 0.2, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(16, 22, 33), alpha: 0.025, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
@@ -342,7 +356,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 40]; 2] = [
     ],
 ];
 
-pub(crate) const RESOLVE_ORDER: [ColourRole; 40] = [
+pub(crate) const RESOLVE_ORDER: [ColourRole; 42] = [
     ColourRole::SurfaceCanvas,
     ColourRole::BackdropGlowA,
     ColourRole::BackdropGlowB,
@@ -378,11 +392,59 @@ pub(crate) const RESOLVE_ORDER: [ColourRole; 40] = [
     ColourRole::Negative,
     ColourRole::TextNegative,
     ColourRole::Warning,
+    ColourRole::TextPositive,
+    ColourRole::TextWarning,
     ColourRole::Missing,
     ColourRole::MissingHatch,
     ColourRole::MissingFill,
     ColourRole::DataMeasure,
     ColourRole::MarkRing,
+];
+
+#[cfg(test)]
+pub(crate) const RESOLVE_ORDER_REVERSED: [ColourRole; 42] = [
+    ColourRole::MarkRing,
+    ColourRole::DataMeasure,
+    ColourRole::GlassPanel,
+    ColourRole::SurfaceCanvas,
+    ColourRole::TextPrimary,
+    ColourRole::MissingFill,
+    ColourRole::MissingHatch,
+    ColourRole::BackdropGlowA,
+    ColourRole::BackdropGlowB,
+    ColourRole::GlassPanelFlat,
+    ColourRole::TextTertiary,
+    ColourRole::Missing,
+    ColourRole::Warning,
+    ColourRole::TextWarning,
+    ColourRole::Positive,
+    ColourRole::TextPositive,
+    ColourRole::Negative,
+    ColourRole::TextNegative,
+    ColourRole::FocusRing,
+    ColourRole::AccentSoft,
+    ColourRole::AccentInk,
+    ColourRole::Accent,
+    ColourRole::TextOnAccent,
+    ColourRole::TextSecondary,
+    ColourRole::Crosshair,
+    ColourRole::Playhead,
+    ColourRole::BarTrack,
+    ColourRole::Axis,
+    ColourRole::Grid,
+    ColourRole::HairlineStrong,
+    ColourRole::Hairline,
+    ColourRole::RowSelected,
+    ColourRole::RowHover,
+    ColourRole::FillPress,
+    ColourRole::FillControlHover,
+    ColourRole::FillControl,
+    ColourRole::GlassEdge,
+    ColourRole::GlassHighlight,
+    ColourRole::GlassOverlayFlat,
+    ColourRole::GlassOverlay,
+    ColourRole::GlassChromeFlat,
+    ColourRole::GlassChrome,
 ];
 
 pub(crate) const SERIES: [[Srgb8; 20]; 2] = [
@@ -404,9 +466,9 @@ pub(crate) const SEQUENTIAL_KEEP: Keep = Keep::Hue(Anchor::Input(Input::Accent))
 
 pub(crate) struct GateLimits {
     pub text: f64,
-    pub text_roles: [ColourRole; 4],
+    pub text_roles: [ColourRole; 8],
     pub marks: f64,
-    pub mark_roles: [ColourRole; 1],
+    pub mark_roles: [ColourRole; 7],
     pub cvd_target: f64,
     pub normal_floor: f64,
     pub chroma_floor: f64,
@@ -415,9 +477,9 @@ pub(crate) struct GateLimits {
 
 pub(crate) const GATE: GateLimits = GateLimits {
     text: 4.5,
-    text_roles: [ColourRole::TextPrimary, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::TextNegative],
+    text_roles: [ColourRole::TextPrimary, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::TextNegative, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::AccentInk, ColourRole::Missing],
     marks: 3.0,
-    mark_roles: [ColourRole::DataMeasure],
+    mark_roles: [ColourRole::DataMeasure, ColourRole::Negative, ColourRole::Positive, ColourRole::Warning, ColourRole::Accent, ColourRole::FocusRing, ColourRole::Missing],
     cvd_target: 8.0,
     normal_floor: 15.0,
     chroma_floor: 0.1,
