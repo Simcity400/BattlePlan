@@ -7,7 +7,6 @@ use std::{
 use content_reader_layers::content::{ResolveOptions, facts, proof};
 use replay::campaign::{Replay, writer};
 
-const SHARING_VIOLATION: i32 = 32;
 
 #[derive(Clone, Debug)]
 pub struct Folders {
@@ -118,8 +117,8 @@ fn add_facts(replay: &Replay, path: &Path, folders: &Folders) -> io::Result<Stri
         facts: Some(&pack),
         ..writer::Addition::default()
     };
-    writer::revise(path, replay.recording(), &addition, true, level).map_err(|error| match error.raw_os_error() {
-        Some(SHARING_VIOLATION) => io::Error::new(
+    writer::revise(path, replay.recording(), &addition, true, level).map_err(|error| match error.kind() {
+        io::ErrorKind::ResourceBusy => io::Error::new(
             io::ErrorKind::WouldBlock,
             "a recorder is writing it; it is upgraded once the game has left it",
         ),
@@ -214,6 +213,15 @@ mod tests {
         let path = root.join("recordings/synthetic.battleplan");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[records]).unwrap().write_atomic(&path).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            let held = fs::OpenOptions::new().read(true).write(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+            let deferred = upgrade(&path, &folders).expect_err("a recording another writer holds is not upgraded now");
+            drop(held);
+            assert_eq!(deferred.kind(), io::ErrorKind::WouldBlock, "{deferred}");
+        }
         let recorded = Replay::open_newest(&path).unwrap();
         let addition = writer::Addition { facts: Some(&older), ..writer::Addition::default() };
         let level = replay_settings::compression::Compression::default().level();
