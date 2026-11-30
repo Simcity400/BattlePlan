@@ -445,7 +445,14 @@ impl ListFacts<'_> {
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
-        let mut rows: Vec<TipRow> = self.items.iter().map(|t| TipRow::new(text_of(t, "Item").drawn, TipValue::Text(String::new()))).collect();
+        let mut rows: Vec<TipRow> = self
+            .items
+            .iter()
+            .map(|t| match t {
+                TextValue::Known(known) => TipRow::new(known.as_str(), TipValue::Text(String::new())),
+                _ => TipRow::new(self.label(), TipValue::of(&text_of(t, "Item"))),
+            })
+            .collect();
         match self.missing() {
             Some(m) => rows.push(TipRow::new(self.label(), TipValue::of(&m))),
             None if self.items.is_empty() => rows.push(TipRow::new(self.label(), shown_text(self.none, "None"))),

@@ -1275,3 +1275,17 @@ fn next_meter_schema_invalidates_tween() {
     assert!(fill(&fresh).is_some_and(|f| f.to.x1 > f.from.x1), "a fresh panel tweens toward the swapped next reading: {:?}", fill(&fresh));
     assert_eq!(fill(&kept), fill(&fresh), "the kept row tweens as a fresh one does");
 }
+
+#[test]
+fn list_tooltip_preserves_item_bound() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    let bound = TextValue::Partial { text: Text::new("12 divisions").unwrap(), reason: reason("Western front unread"), bound: Bound::AtLeast };
+    b.list("l", Some(text("Committed")), vec![bound], text("None committed"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let said = &placed(&d.layout, "l").spoken.spoken;
+    assert!(said.contains("Western front unread"), "{said}");
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::AtLeast { exact, reason } if exact == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the bound and its reason: {:?}", tip.rows);
+}
