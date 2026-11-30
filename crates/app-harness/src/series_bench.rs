@@ -13,7 +13,9 @@ use widget_core::value::Reason;
 use widget_core::{Ctx, Family, Fixed, Format, Value};
 use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, TimeChartModel, Who};
 
-use super::thread_cpu_ns;
+fn thread_cpu_ns() -> u64 {
+    platform::meter::precise_thread_ns()
+}
 
 const YEAR: i32 = 8_760;
 const ABSENT: &str = "The bench holds no row for this country at this hour";
@@ -174,16 +176,14 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, u64) {
     (out, thread_cpu_ns() - t0)
 }
 
-fn best<T>(times: usize, mut f: impl FnMut() -> T) -> (T, u64) {
-    let (mut out, mut ns) = timed(&mut f);
-    for _ in 1..times {
-        let (o, n) = timed(&mut f);
-        if n < ns {
-            ns = n;
-            out = o;
-        }
+fn per_call<T>(mut f: impl FnMut() -> T) -> u64 {
+    let t0 = thread_cpu_ns();
+    let mut n = 0u64;
+    while thread_cpu_ns() - t0 < 200_000_000 || n < 3 {
+        std::hint::black_box(f());
+        n += 1;
     }
-    (out, ns)
+    (thread_cpu_ns() - t0) / n
 }
 
 fn ms(ns: u64) -> f64 {
@@ -216,47 +216,38 @@ pub fn run(cx: &Ctx<'_>) {
     println!("--- series window: a ten-year window at {px} px");
     println!("{:<44} {:>10} {:>10} {:>11} {:>10} {:>11} {:>11} {:>12} {:>12}", "case", "records", "read ms", "project ms", "model KiB", "step us", "zoom ms", "pan ms", "before");
     for (lines, hourly) in [(20usize, false), (20, true), (200, false), (200, true)] {
-        let (mut source, span) = recording(lines, hourly, 15);
-        let last = span.last();
+        let (mut source, span) = recording(lines, hourly, 16);
+        let last = span.last() - 2_000;
         let first = last - 10 * YEAR + 1;
         let shift = shift_for(10 * YEAR, px);
         for stacked in [false, true] {
-            let ((read, model), _) = best(1, || {
-                let read = chart_read::read(&mut source, None, first, last, shift).expect("a window reads");
-                let model = project(&read, last, stacked);
-                (read, model)
-            });
+            let read = chart_read::read(&mut source, None, first, last, shift).expect("a window reads");
+            let model = project(&read, last, stacked);
             let small = lines * if hourly { 24 } else { 1 } <= 480;
             let per = small.then(|| readings_of(&source, first, last));
             let (mut read_ns, mut project_ns, mut before_ns, mut before_bytes) = (u64::MAX, u64::MAX, u64::MAX, 0usize);
             for _ in 0..3 {
-                read_ns = read_ns.min(timed(|| chart_read::read(&mut source, None, first, last, shift).expect("a window reads")).1);
-                project_ns = project_ns.min(timed(|| project(&read, last, stacked)).1);
+                read_ns = read_ns.min(per_call(|| chart_read::read(&mut source, None, first, last, shift).expect("a window reads")));
+                project_ns = project_ns.min(per_call(|| project(&read, last, stacked)));
                 if let Some(per) = &per {
-                    let (m, ns) = timed(|| readings_model(per, first, last, stacked));
-                    before_ns = before_ns.min(ns);
-                    before_bytes = m.memory();
+                    before_ns = before_ns.min(per_call(|| readings_model(per, first, last, stacked)));
+                    before_bytes = readings_model(per, first, last, stacked).memory();
                 }
             }
             let layout = TimeChart::layout(&model, None, &state, body, cx);
             assert!(layout.shift >= shift, "the layout draws no finer than the window");
             let mut held = model.clone();
             let mut edge = read.edge.clone();
-            let mut stepped = 0u64;
-            let steps = 200;
+            let steps = 1_500;
             let (_, step_ns) = timed(|| {
                 for h in last + 1..=last + steps {
-                    if h > span.last() {
-                        break;
-                    }
-                    stepped += step_once(&mut held, &mut edge, &mut source, h);
+                    step_once(&mut held, &mut edge, &mut source, h);
                 }
             });
-            let step_count = stepped.max(1);
             let month = shift_for(720, px);
-            let (_, zoom_ns) = best(5, || project(&chart_read::read(&mut source, None, last - 719, last, month).expect("a month reads"), last, stacked));
-            let (_, pan_ns) = best(5, || project(&chart_read::read(&mut source, None, first - 5 * YEAR, last - 5 * YEAR, shift).expect("a pan reads"), last - 5 * YEAR, stacked));
-            let before = if small { format!("{:.0} ms {:.0} KiB", ms(before_ns), kib(before_bytes)) } else { "not built".to_owned() };
+            let zoom_ns = per_call(|| project(&chart_read::read(&mut source, None, last - 719, last, month).expect("a month reads"), last, stacked));
+            let pan_ns = per_call(|| project(&chart_read::read(&mut source, None, first - 5 * YEAR, last - 5 * YEAR, shift).expect("a pan reads"), last - 5 * YEAR, stacked));
+            let before = if small { format!("{:.1} ms {:.0} KiB", ms(before_ns), kib(before_bytes)) } else { "not built".to_owned() };
             let case = format!("{lines} lines, {} change, {}", if hourly { "hourly" } else { "daily" }, if stacked { "stacked" } else { "lines" });
             println!(
                 "{:<44} {:>10} {:>10.2} {:>11.2} {:>10.1} {:>11.2} {:>11.2} {:>12.2} {:>12}",
@@ -270,7 +261,6 @@ pub fn run(cx: &Ctx<'_>) {
                 ms(pan_ns),
                 before
             );
-            let _ = step_count;
         }
         drop(source);
     }
