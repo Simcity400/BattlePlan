@@ -3,7 +3,7 @@ mod support;
 use proptest::prelude::*;
 use std::{fs, io::Write};
 use support::{Keyed, Profile, Rng, Scratch, Table, bake_coarse, bake_fine, key, table_states};
-use timeline::{Cursor, Error, Quality, Span, Writer};
+use timeline::{Codec, Cursor, Error, Quality, Span, Writer};
 
 const EPOCH: i32 = 43_800_000;
 
@@ -116,6 +116,90 @@ proptest! {
         prop_assert_eq!(cursor.frontier(), expected);
         drop(cursor);
         verify(&path, span, &states)?;
+    }
+}
+
+fn append_hour(writer: &mut Writer<Keyed>, states: &[Table], hour: i32, deltas: bool) {
+    let at = (hour - writer.span().first()) as usize;
+    if !deltas {
+        writer.append_hour(hour, Some(&states[at])).expect("append hour");
+        return;
+    }
+    let delta = (states[at] != states[at - 1]).then(|| {
+        let mut out = Vec::new();
+        Keyed.encode_delta(&states[at - 1], &states[at], &mut out);
+        out
+    });
+    writer.append_hour_delta(hour, delta.as_deref(), || states[at].clone()).expect("append hour delta");
+}
+
+fn append_day(writer: &mut Writer<Keyed>, states: &[Table], day: u32, deltas: bool) {
+    let span = writer.span();
+    let state = &states[(span.day_end(day) - span.first()) as usize];
+    if !deltas {
+        writer.append_day(day, Some(state)).expect("append day");
+        return;
+    }
+    let previous = &states[day.checked_sub(1).map_or(0, |day| (span.day_end(day) - span.first()) as usize)];
+    let delta = (state != previous).then(|| {
+        let mut out = Vec::new();
+        Keyed.encode_delta(previous, state, &mut out);
+        out
+    });
+    writer.append_day_delta(day, delta.as_deref(), || state.clone()).expect("append day delta");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+
+    #[test]
+    fn a_resume_from_any_commit_finishes_a_file_that_reads_back_on_both_paths(
+        seed in any::<u64>(),
+        hours in 2usize..500,
+        profile in (1usize..40, 1usize..5, 0u64..1000).prop_map(|(rows, columns, change)| Profile {
+            rows, columns, change_per_mille: change, rows_per_change: 3, churn_per_mille: 100,
+        }),
+        coarse_share in 0u32..=100,
+        deltas in any::<bool>(),
+    ) {
+        let scratch = Scratch::new("resume-cuts");
+        let path = scratch.file("full.bptl");
+        let first = EPOCH + 24 * 3 + (seed % 24) as i32;
+        let span = Span::new(first, first + hours as i32 - 1).expect("span");
+        let states = table_states(seed, profile, hours);
+        let mut rng = Rng(seed);
+        let mut writer = Writer::create(&path, &key("crash"), span, Keyed, &states[0]).expect("create");
+        let mut cuts = Vec::new();
+        let coarse_days = span.day_count() * coarse_share / 100;
+        loop {
+            match (writer.next_day().filter(|&day| day < coarse_days), writer.next_hour()) {
+                (Some(day), _) => append_day(&mut writer, &states, day, deltas),
+                (None, Some(hour)) => append_hour(&mut writer, &states, hour, deltas),
+                (None, None) => break,
+            }
+            if rng.chance(40) {
+                let frontier = writer.commit().expect("commit");
+                let cut = scratch.file(&format!("cut-{}.bptl", cuts.len()));
+                fs::copy(&path, &cut).expect("the file as a crash after this commit leaves it");
+                cuts.push((cut, frontier));
+            }
+        }
+        writer.close().expect("close");
+        verify(&path, span, &states)?;
+        for (cut, frontier) in cuts {
+            let mut resumed = Writer::resume(&cut, &key("crash"), Keyed).expect("resume");
+            prop_assert_eq!(resumed.frontier(), frontier);
+            while let Some(day) = resumed.next_day() {
+                append_day(&mut resumed, &states, day, deltas);
+            }
+            while let Some(hour) = resumed.next_hour() {
+                append_hour(&mut resumed, &states, hour, deltas);
+            }
+            resumed.close().expect("close");
+            verify(&cut, span, &states)?;
+            let mut cursor = Cursor::open(&cut, &key("crash"), span, Keyed).expect("open");
+            prop_assert!(cursor.verify_chain().is_ok());
+        }
     }
 }
 

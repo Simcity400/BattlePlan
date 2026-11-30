@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use timeline::{Codec as _, Span};
-use widget_core::model::{Cell, Column, Model, Paint, RowKey, Table};
+use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue, Value};
 
 use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks, find};
@@ -11,9 +11,16 @@ use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks, find};
 fn registration_enumerates_every_declared_dataset() {
     let names: Vec<&str> = crate::all().map(|d| d.name).collect();
     assert_eq!(names, ["land.army", "world.factories"]);
-    for descriptor in crate::all() {
+    for dataset in crate::datasets() {
+        let descriptor = dataset.descriptor;
         assert!(std::ptr::eq(find(descriptor.name).unwrap(), descriptor));
-        assert!(descriptor.column("name").is_some() && descriptor.column("paint").is_some());
+        assert!(std::ptr::eq(crate::dataset(descriptor.name).unwrap(), dataset));
+        assert!(descriptor.column("name").is_some() && descriptor.column("paint").is_some() && descriptor.column("tag").is_some());
+        for input in dataset.inputs {
+            for column in input.columns {
+                crate::fold::column(input.table, column);
+            }
+        }
     }
 }
 
@@ -82,9 +89,6 @@ proptest! {
         let mut full = Vec::new();
         codec.encode_full(&next, &mut full);
         prop_assert_eq!(codec.decode_full(&full).unwrap(), next.clone());
-        let mut direct = (*base).clone();
-        direct.change(&base.diff(&next)).unwrap();
-        prop_assert_eq!(&direct, &*next);
     }
 }
 

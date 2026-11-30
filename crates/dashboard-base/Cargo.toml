@@ -59,7 +59,6 @@ job-priority.workspace = true
 blake3.workspace = true
 dashboard-core.workspace = true
 dataset.workspace = true
-linkme = "0.3.33"
 widget-core.workspace = true
 dashboard-effects.workspace = true
 dashboard-text.workspace = true

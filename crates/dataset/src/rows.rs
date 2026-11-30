@@ -4,7 +4,7 @@ use std::sync::Arc;
 use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Bound, Fixed, Format, Reason, Value};
 
-use crate::{Descriptor, Identities};
+use crate::{Descriptor, Identities, State};
 
 const NOT_RECORDED: &str = "not recorded";
 
@@ -112,4 +112,34 @@ pub fn holder(table: &Table, tag: &str) -> Result<Option<usize>, String> {
         [one] => Ok(table.position(one)),
         many => Err(format!("{tag} is held by {} countries at this hour ({}); choose one of them", many.len(), many.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "))),
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Population {
+    pub refused: Option<Reason>,
+    pub unplaced: u32,
+    pub breakdown: Option<Reason>,
+}
+
+pub fn population(state: &State) -> Population {
+    let table = &state.table;
+    let mut out = Population::default();
+    if let (Some(column), Some(_)) = (table.column(crate::UNPLACED.key), table.rows().first()) {
+        match table.cell(0, column) {
+            Cell::Value(Value::Known(n)) => out.unplaced = u32::try_from(n.get().trunc()).unwrap_or(u32::MAX),
+            Cell::Value(Value::Partial { value, reason, .. }) => {
+                out.unplaced = u32::try_from(value.trunc()).unwrap_or(u32::MAX);
+                out.refused = Some(reason.clone());
+            }
+            _ => {}
+        }
+    }
+    let parts = table.columns().iter().any(|c| c.key.starts_with(crate::army::PART));
+    if let (Some(column), false) = (table.column(crate::COMPOSITION.key), parts) {
+        out.breakdown = (0..table.len()).find_map(|row| match table.cell(row, column) {
+            Cell::Text(widget_core::TextValue::NotRecorded(why)) => Some(why.clone()),
+            _ => None,
+        });
+    }
+    out
 }
