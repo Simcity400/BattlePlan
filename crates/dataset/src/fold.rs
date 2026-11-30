@@ -54,6 +54,8 @@ pub trait Fold: Send {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool;
 
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
+
     fn shown(&self) -> &State;
 
     fn state(&self) -> Arc<State> {

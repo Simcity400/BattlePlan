@@ -54,10 +54,8 @@ pub fn units_of(span: Span, plan: &Plan) -> Vec<Unit> {
     let start = plan.from.and_then(|hour| dataset::chunk_of(&chunks, hour)).unwrap_or(0);
     let order = outward(chunks.len(), start);
     let mut out = Vec::new();
-    for (pass, wanted) in [(Pass::Coarse, plan.coarse), (Pass::Fine, plan.fine)] {
-        if !wanted {
-            continue;
-        }
+    let pass = if plan.fine { Pass::Fine } else { Pass::Coarse };
+    if plan.coarse || plan.fine {
         for &chunk in &order {
             for (instance, held) in plan.instances.iter().enumerate() {
                 out.push(Unit { instance, chunk: chunks[chunk], pass, label: held.to_string() });
