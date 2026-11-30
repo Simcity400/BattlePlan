@@ -30,6 +30,10 @@ pub fn name_of(t: &TextValue) -> Formatted {
     text_of(t, "Name")
 }
 
+pub fn glides(now: &Value, then: &Value) -> bool {
+    matches!(now, Value::Known(_) | Value::Zero) && matches!(then, Value::Known(_) | Value::Zero)
+}
+
 pub fn shown_of(v: &Value) -> Shown {
     match v {
         Value::Known(_) | Value::Zero => Shown::Exact,

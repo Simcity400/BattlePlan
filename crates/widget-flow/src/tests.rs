@@ -367,9 +367,12 @@ fn every_state_the_reading_can_report_changes_the_scene() {
         b.edge("USA", "ENG", known(40));
         b.build().unwrap().into_model()
     };
-    let patch = |m: &FlowModel| draw(&kit, m, 640.0, 240.0).patch;
     let exact = one(known(26), Some(known(26)), text("Netherlands"));
-    let plain = patch(&exact);
+    let twin = draw(&kit, &exact, 640.0, 240.0);
+    let drawing = |l: &FlowLayout, subject: &str| {
+        let p = l.links.iter().chain(&l.nodes).find(|p| &*p.subject == subject).unwrap_or_else(|| panic!("{subject} is placed"));
+        p.marks.iter().filter(|m| !matches!(m, Mark::Shown { .. })).cloned().collect::<Vec<_>>()
+    };
     let partly = TextValue::Partial { text: Text::new("Nether").unwrap(), reason: reason("name cut"), bound: Bound::Partial };
     let cases: Vec<(&str, FlowModel, &str, &str, Shown)> = vec![
         ("partial ribbon", one(partial(26), Some(known(30)), text("Netherlands")), "HOL>USA", "amount", Shown::Partial),
@@ -388,8 +391,23 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     for (what, m, subject, fact, shown) in cases {
         let d = draw(&kit, &m, 640.0, 240.0);
         assert_eq!(shown_as(&d.layout, subject, fact), Some(shown), "{what}");
-        assert_ne!(d.patch, plain, "{what}: the reading says {shown:?}, so the picture differs from the exact one");
+        assert_ne!(drawing(&d.layout, subject), drawing(&twin.layout, subject), "{what}: the reading says {shown:?}, so the row draws differently from its exact twin");
     }
+    let split = |steel: i64| {
+        let mut b = trade();
+        b.part("oil", text("Oil"), Some(Paint::Series(0)));
+        b.part("steel", text("Steel"), Some(Paint::Series(1)));
+        b.node("USA", Side::Centre, Who::named("United States"));
+        b.node("HOL", Side::Left, Who::named("Netherlands"));
+        b.edge("HOL", "USA", known(26)).part("oil", known(20)).part("steel", known(steel));
+        b.build().unwrap().into_model()
+    };
+    let (fits, over) = (draw(&kit, &split(6), 640.0, 240.0), draw(&kit, &split(16), 640.0, 240.0));
+    assert_eq!(shown_as(&over.layout, "HOL>USA", "split"), Some(Shown::Withheld));
+    assert_ne!(drawing(&over.layout, "HOL>USA"), drawing(&fits.layout, "HOL>USA"), "a withheld split draws differently from a drawn one");
+    let (known_fold, unsure_fold) = (draw(&kit, &many(40, None), 846.0, 360.0), draw(&kit, &many(40, Some(3)), 846.0, 360.0));
+    assert_eq!(shown_as(&unsure_fold.layout, "others:left", "membership"), Some(Shown::Withheld));
+    assert_ne!(known_fold.layout.fixed.legend, unsure_fold.layout.fixed.legend, "the unknown membership draws its notice");
     struct Missing;
     impl ArtAtlas for Missing {
         fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
@@ -467,6 +485,31 @@ fn an_unread_sender_is_never_folded_and_sits_after_others() {
 }
 
 #[test]
+fn an_unread_or_at_least_contender_leaves_the_fold_unknown_and_says_so() {
+    let kit = Kit::new();
+    let d = draw(&kit, &many(40, None), 846.0, 360.0);
+    assert!(d.layout.plan.unsure.is_empty(), "a fold over exact figures is known");
+    let unread_one = many(40, Some(3));
+    let d = draw(&kit, &unread_one, 846.0, 360.0);
+    assert_eq!(d.layout.plan.unsure, vec![(Side::Left, reason(UNREAD))]);
+    let others = FlowTarget::Node(End::Others(Side::Left));
+    assert!(placed(&d.layout, &others).sem.spoken.contains(crate::layout::MEMBERSHIP));
+    let tip = Flow::tooltip(&unread_one, &d.layout, &others).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(UNREAD.into())), "{:?}", tip.rows);
+    assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.2.as_deref() == Some(crate::layout::MEMBERSHIP)));
+    let mut b = trade();
+    b.node("USA", Side::Centre, Who::named("United States"));
+    for i in 0..40 {
+        let k = format!("C{i:04}");
+        b.node(&k, Side::Left, Who::named(&k));
+        b.edge(&k, "USA", if i == 39 { at_least(1) } else { known(100 - i) });
+    }
+    let bounded = b.build().unwrap().into_model();
+    let d = draw(&kit, &bounded, 846.0, 360.0);
+    assert_eq!(d.layout.plan.unsure, vec![(Side::Left, reason("3 days unread"))], "an at-least figure below the cut could belong above it");
+}
+
+#[test]
 fn ties_keep_their_order_between_hours() {
     let mut b = trade();
     b.node("USA", Side::Centre, Who::named("United States"));
@@ -535,6 +578,10 @@ fn ribbon_ends_glide_between_readings_and_a_vanishing_ribbon_narrows_to_nothing(
         Mark::Area { area, .. } => (area.to.top0 - area.to.bottom).abs() < 1e-3 && (area.to.top1 - area.to.bottom).abs() < 1e-3,
         _ => true,
     }), "a ribbon gone at the next reading narrows to nothing");
+    let bound = centred(partial(20), known(14), known(74));
+    let bound_next = centred(partial(30), known(14), known(74));
+    let d = draw_with(&kit, &bound, Some(&bound_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
+    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Area { area, .. } if area.from != area.to)), "a partial ribbon keeps its extent until the reading switches");
     let unread_next = centred(unread(), known(14), known(74));
     let d = draw_with(&kit, &now, Some(&unread_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
     assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Area { area, .. } if area.from != area.to)), "a ribbon whose next reading is unread changes at the reading");
