@@ -1,4 +1,4 @@
-import { canvasMeasureText, type MeasureText } from '../../charts/textWidth.ts';
+import { canvasMeasureText, type Canvas2D, type MeasureText } from '../../charts/textWidth.ts';
 import { TILE_ROSTER_FIELD } from '../../dashboard/tiles/view.ts';
 import type { FamilyNavTuple } from '../host/keyboard.ts';
 import type { LaneFamily, LaneFrame } from '../laneRuntime.ts';
@@ -8,6 +8,7 @@ import { deriveTimeChartTooltip, hitTestTimeChart, parseChartInspect } from './h
 import { hoverTimeChartLayout, layoutTimeChart, type TimeChartLayout } from './layout.ts';
 import type { TimeChartModel } from './model.ts';
 import { clearTimeChartBackdrop, collectVisibleChartArt, drawTimeChart, fitTimeChartLegend } from './painter.ts';
+import { paintedHitsOf } from './paintedHits.ts';
 import { playbackLineFrame, prepareLinePlayback, recordedLineGeometry, sameTimeChartHit, type LinePlayback } from './playback.ts';
 import { rowMonthInspectKey } from './rows.ts';
 import type { LegendFit, TimeAxisTick } from '../../draw/kit.ts';
@@ -165,6 +166,17 @@ export function chartNavStops(model: TimeChartModel, layout: TimeChartLayout): r
 
 export const LOG_REFUSED = 'Log scale needs every value shown above zero, so the value axis is linear.';
 
+const silentCanvas = new Proxy({}, {
+  get: (_target, key) => {
+    if (key === 'measureText') return () => ({ width: 0, actualBoundingBoxAscent: 0, actualBoundingBoxDescent: 0 });
+    if (key === 'getLineDash') return () => [];
+    if (key === 'createLinearGradient' || key === 'createRadialGradient' || key === 'createPattern') return () => ({ addColorStop: () => {} });
+    if (key === 'canvas' || typeof key === 'symbol') return undefined;
+    return () => {};
+  },
+  set: () => true,
+}) as Canvas2D;
+
 const hovered = new WeakMap<ChartLayout, { readonly seriesId: string; readonly layout: TimeChartLayout }>();
 
 function shownLayout(layout: ChartLayout, inspect: string | null): TimeChartLayout | null {
@@ -236,7 +248,12 @@ export const timeChartLane: LaneFamily<TimeChartBinding, TimeChartModel, ChartLa
   },
   hit(frame: ChartFrame, point) {
     const shown = shownOf(frame);
-    return shown ? hitTestTimeChart(frame.layout.model, shown, point, frame.moving) : null;
+    if (!shown || !frame.moving) return shown ? hitTestTimeChart(frame.layout.model, shown, point) : null;
+    if (!paintedHitsOf(frame.moving)) {
+      drawTimeChart(silentCanvas, frame.layout.model, shown, frame.theme, frame.inspect, frame.surface.dpr > 0 ? frame.surface.dpr : 1,
+        frame.layout.legend, frame.art, { playback: frame.moving });
+    }
+    return hitTestTimeChart(frame.layout.model, { ...shown, endLabels: frame.layout.base?.endLabels ?? shown.endLabels }, point, frame.moving);
   },
   tooltip(frame, key, focus) {
     const shown = focus ? frame.layout.base : shownOf(frame);

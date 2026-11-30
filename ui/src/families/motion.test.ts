@@ -36,6 +36,7 @@ import type { TimeChartBinding } from './time-chart/declaration.ts';
 import { timeChartLane } from './time-chart/laneView.ts';
 import { layoutTimeChart } from './time-chart/layout.ts';
 import { deriveTimeChartTooltip, hitTestTimeChart, sampleSeriesValueAt } from './time-chart/hitTest.ts';
+import { paintedHitsOf } from './time-chart/paintedHits.ts';
 import { commandPowerProjection } from '../widgets/command-power/commandPowerProjection.ts';
 import { drawTimeChart } from './time-chart/painter.ts';
 import { DEFAULT_POWER_SETTINGS } from './time-chart/settings.ts';
@@ -4625,8 +4626,9 @@ describe('bounded line playback', () => {
     };
     assert.equal(edge(base), base.toX(50));
     assert.equal(edge(moving.layout, moving), moving.layout.toX(50));
+    drawTimeChart(makeRecordingCanvas().canvas.getContext('2d')!, current, moving.layout, TEST_THEME, null, 1, null, undefined, { playback: moving });
     assert.equal(hitTestTimeChart(current, moving.layout, [moving.layout.toX(60), base.toY(5)], moving), 'plot:60');
-    assert.equal(hitTestTimeChart(current, moving.layout, [moving.layout.toX(45), base.toY(5)], moving), 'line:A@45');
+    assert.equal(hitTestTimeChart(current, moving.layout, [moving.layout.toX(45), base.toY(5)], moving), 'line:A@45', 'a step band is keyed to the recorded hour it holds under the pointer');
   });
 
   it('holds columns whose scale depends on an incomplete month or changes between readings', () => {
@@ -4942,7 +4944,7 @@ describe('bounded line playback', () => {
       assert.equal(shown.lines[0]?.tipY, base.toY(80));
       const binding = { family: 'time-chart', kind: first.kind, options: {}, sources: {}, scrollTop: 0, extent: first.extent, width: 720, height: 270 } satisfies TimeChartBinding;
       const cold = timeChartLane.layout(first, binding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, 100, { previous: null, now: 0, speed: 1 });
-      const frame = { model: first, layout: cold, moving: shown } as never;
+      const frame = { model: first, layout: cold, moving: shown, surface: { width: 720, height: 270, dpr: 1 }, theme: TEST_THEME } as never;
       const key = timeChartLane.hit(frame, [shown.layout.toX(100.71), base.toY(30 + 50 * .71)]);
       assert.equal(key, 'line:A@100');
       const tip = timeChartLane.tooltip(frame, key!, false);
@@ -4963,14 +4965,21 @@ describe('bounded line playback', () => {
       const key = timeChartLane.hit(frame, [x, base.toY(value)]);
       return { key, tip: key === null ? null : JSON.stringify(timeChartLane.tooltip(frame, key, false)) };
     };
-    const playing = { model: first, layout: cold, moving } as never;
+    const playing = { model: first, layout: cold, moving, surface: { width: 720, height: 270, dpr: 1 }, theme: TEST_THEME } as never;
     const paused = { model: first, layout: cold } as never;
     return {
-      base, moving,
+      base, moving, playingFrame: playing,
       playing: (hour: number, value: number) => at(playing, hour, value),
       paused: (hour: number, value: number) => at(paused, hour, value, base.toX(hour)),
     };
   };
+
+  const paintMoving = <T extends NonNullable<ReturnType<typeof playbackLineFrame>>>(model: TimeChartModel, moving: T): T => {
+    drawTimeChart(makeRecordingCanvas().canvas.getContext('2d')!, model, moving.layout, TEST_THEME, null, 1, null, undefined, { playback: moving });
+    return moving;
+  };
+  const paintedHit = (model: TimeChartModel, moving: NonNullable<ReturnType<typeof playbackLineFrame>>, point: readonly [number, number]) =>
+    hitTestTimeChart(model, paintMoving(model, moving).layout, point, moving);
 
   it('hits a moving line tail where it is painted and the recorded height when paused', () => {
     const windowed = hitFrames(motionChart(100, [motionLine(runs, 1)], 10), motionChart(101, [motionLine(runs)], 10), .5);
@@ -5000,7 +5009,7 @@ describe('bounded line playback', () => {
     const minimum = withCoarse.playing(92, 5);
     assert.equal(minimum.key, 'line:C@92', 'a coarse line is hit at the minimum it draws');
     assert.match(minimum.tip!, /"label":"C","value":"5–20"/);
-    assert.equal(withCoarse.playing(92.5, 12.5).key, 'line:C@93', 'a joined historical stroke is hit where it passes between recorded hours');
+    assert.equal(withCoarse.playing(92.6, 14).key, 'line:C@93', 'a joined historical stroke is hit where it passes between recorded hours');
     const dot = withCoarse.playing(95, 35);
     assert.equal(dot.key, 'line:C@95', 'a labelled end dot stays a hover target');
     assert.match(dot.tip!, /"label":"C","value":"35"/);
@@ -5056,7 +5065,7 @@ describe('bounded line playback', () => {
     assert.equal(joined.playing(100.4, 45).key, 'line:A@100');
     assert.equal(joined.paused(100, 65).key, 'plot:100');
     assert.equal(joined.paused(100, 45).key, 'line:B@100');
-    assert.equal(joined.playing(99, 23).key, 'line:A@99', 'the band is located on the painted edge between recorded hours');
+    assert.equal(joined.playing(99.4, 23).key, 'line:A@100', 'the band is located on the painted edge between recorded hours');
   });
 
   it('hits nothing past the playhead on the first hour of a branch', () => {
@@ -5080,8 +5089,13 @@ describe('bounded line playback', () => {
     const off = (back: number, side: number) => [tipX - back * ux - side * uy, tipY - back * uy + side * ux] as const;
     const [farX, farY] = off(6, 7);
     assert.ok(farX > tipX, 'the probe lies past the playhead');
-    assert.equal(hitTestTimeChart(steepStart(100), steep.moving.layout, [farX, farY], steep.moving), 'plot:100', 'a steep tail is not hit past the playhead away from its tip');
-    assert.equal(hitTestTimeChart(steepStart(100), steep.moving.layout, [tipX + 2, tipY + 2], steep.moving), 'line:A@100');
+    assert.equal(paintedHit(steepStart(100), steep.moving, [farX, farY]), 'line:A@100', 'a steep tail within 9 px of its stroke is hit past the playhead');
+    const [awayX, awayY] = off(6, 12);
+    assert.equal(paintedHit(steepStart(100), steep.moving, [awayX, awayY]), 'plot:100', 'nothing farther than 9 px from a stroke is hit');
+    const reach = steepStart(100);
+    paintMoving(reach, steep.moving);
+    assert.equal(hitTestTimeChart(reach, steep.moving.layout, [tipX + 30, tipY], steep.moving), 'plot:100');
+    assert.equal(paintedHitsOf(steep.moving)?.indexed, false, 'a pointer past the horizontal reach builds no index');
 
     const pair = (hour: number) => {
       const base = layout(motionChart(hour, [], 12));
@@ -5104,6 +5118,15 @@ describe('bounded line playback', () => {
     }
   });
 
+  it('hits an end label from the base label geometry whichever series is hovered', () => {
+    const chart = (hour: number) => motionChart(hour, [motionLine(runs, hour - 99), motionLine(runs.map(run => ({ ...run, value: run.value + 30 })), hour - 99, false, 'B')], 10);
+    const frames = hitFrames(chart(100), chart(101));
+    const label = frames.base.endLabels[0]!;
+    const point = [label.x + 2, label.y] as const;
+    const hit = (inspect: string | null) => timeChartLane.hit({ ...frames.playingFrame as object, inspect } as never, point);
+    for (const inspect of [null, 'line:A@100', 'line:B@100']) assert.equal(hit(inspect), `label:${label.seriesId}`, `${inspect}`);
+  });
+
   it('hits a growing resource month where it is painted', () => {
     const lagging = (hour: number, lastHour: number): TimeChartModel => {
       const model = shapeMotionChart('rows', hour);
@@ -5116,7 +5139,7 @@ describe('bounded line playback', () => {
     const cellAt = (frame: 'moving' | 'base', hour: number) => {
       const rowsFrame = frame === 'moving' ? rows.moving.layout.rows! : rows.base.rows!;
       const cold = timeChartLane.layout(lagging(100, 96), hitBinding, { width: 720, height: 270, dpr: 1 }, TEST_THEME, measure, 100, { previous: null, now: 0, speed: 1 });
-      return timeChartLane.hit({ model: lagging(100, 96), layout: cold, ...(frame === 'moving' ? { moving: rows.moving } : {}) } as never, [rowsFrame.toX(hour), middle]);
+      return timeChartLane.hit({ model: lagging(100, 96), layout: cold, surface: { width: 720, height: 270, dpr: 1 }, theme: TEST_THEME, ...(frame === 'moving' ? { moving: rows.moving } : {}) } as never, [rowsFrame.toX(hour), middle]);
     };
     assert.equal(cellAt('moving', 98.5), 'cell:0:1@24', 'the growing month is hit where it is painted');
     assert.equal(cellAt('moving', 99.6), 'row:0');
@@ -5124,125 +5147,58 @@ describe('bounded line playback', () => {
     assert.equal(cellAt('base', 96.5), 'cell:0:1@24');
   });
 
-  it('does bounded work for a stationary pointer while a moving line crosses it', () => {
-    const crowd = (hour: number) => motionChart(hour, [
-      ...Array.from({ length: 300 }, (_, i) => ({ ...motionLine([{ firstHour: 0, lastHour: 100, value: 50 }], 1, false, `H${i}`), headProof: undefined })),
+  it('queries only the painted geometry near a still pointer while a moving line crosses it', () => {
+    const roster = (hour: number) => motionChart(hour, [
+      ...Array.from({ length: 300 }, (_, i) => ({ ...motionLine([{ firstHour: 0, lastHour: 100, value: 50 + i / 2 }], 1, false, `H${i}`), headProof: undefined })),
       motionLine(runs, hour - 99),
     ], 10);
-    const first = crowd(100);
-    const next = crowd(101);
+    const first = roster(100);
+    const next = roster(101);
     const base = layout(first);
-    let projections = 0;
-    let rosterReads = 0;
-    const toY = (value: number) => {
-      projections++;
-      return base.toY(value);
-    };
     const px = base.left + .99 * base.plotWidth;
     const hover = (fraction: number, py = base.toY(50)) => {
       const moving = playbackLineFrame(first, next, base, fraction)!;
-      const dots = new Proxy(moving.dots, {
-        get(target, key, receiver) {
-          if (typeof key === 'string' && /^\d+$/.test(key)) rosterReads++;
-          return Reflect.get(target, key, receiver);
-        },
-      });
-      const counted = { ...moving, dots };
-      projections = 0;
-      rosterReads = 0;
-      const key = hitTestTimeChart(first, { ...moving.layout, toY }, [px, py], counted);
-      return { key, projections, rosterReads, tip: key && JSON.stringify(deriveTimeChartTooltip(first, moving.layout, key)) };
+      const key = paintedHit(first, moving, [px, py]);
+      const examined = paintedHitsOf(moving)!.examined;
+      const again = hitTestTimeChart(first, moving.layout, [px, py], moving);
+      return { key, examined, again, cached: paintedHitsOf(moving)!.examined, tip: key && JSON.stringify(deriveTimeChartTooltip(first, moving.layout, key)) };
     };
     const held = hover(.2);
-    assert.equal(held.key, 'line:H299@100');
-    assert.ok(held.rosterReads >= 300);
-    assert.deepEqual(hover(.22), { ...held, projections: 0, rosterReads: 0 });
+    assert.equal(held.key, 'line:H0@100');
+    assert.ok(held.examined > 0 && held.examined < 60, `${held.examined} strokes examined of ${first.series.length} series`);
+    assert.deepEqual([held.again, held.cached], [held.key, 0], 'a still pointer on the same painted frame does not query again');
     const crossed = hover(.5);
     assert.equal(crossed.key, 'line:A@100', 'the moving tail now crosses the pointer');
-    assert.deepEqual([crossed.projections, crossed.rosterReads], [0, 0]);
     assert.match(crossed.tip!, /"label":"A","value":"30"/);
-    assert.equal(hover(.52).projections, 0);
-    const moved = hover(.52, base.toY(51));
-    assert.equal(moved.key, 'line:A@100', 'a moved pointer finds the tail under it');
-    assert.deepEqual([hover(.54, base.toY(51)).projections, hover(.56, base.toY(51)).rosterReads], [0, 0]);
+    assert.ok(crossed.examined < 60);
   });
 
-  it('does bounded work for a still pointer over many crossing tails and a growing joined stack', () => {
-    const hypot = Math.hypot;
-    let distances = 0;
-    const counted = <T,>(work: () => T): T => {
-      distances = 0;
-      Math.hypot = (...values: number[]) => { distances++; return hypot(...values); };
-      try {
-        return work();
-      } finally {
-        Math.hypot = hypot;
-      }
-    };
+  it('finds the nearest painted tail and the topmost painted band among hundreds near a still pointer', () => {
     const crossing = (hour: number) => motionChart(hour, Array.from({ length: 300 }, (_, i) =>
-      motionLine([{ firstHour: 90, lastHour: 100, value: 40 }, { firstHour: 101, lastHour: 101, value: 60 + i / 10 }], hour - 99, false, `T${i}`)), 10);
+      motionLine([{ firstHour: 90, lastHour: 100, value: 40 }, { firstHour: 101, lastHour: 101, value: 60 + i }], hour - 99, false, `T${i}`)), 10);
     const first = crossing(100);
     const next = crossing(101);
     const base = layout(first);
     const px = base.left + .99 * base.plotWidth;
     const py = base.toY(50);
-    const lineHover = (fraction: number) => {
+    for (const fraction of [.7, .76, .8]) {
       const moving = playbackLineFrame(first, next, base, fraction)!;
-      const key = counted(() => hitTestTimeChart(first, moving.layout, [px, py], moving));
-      const hour = moving.layout.fromX(px);
-      return { key, distances, hour };
-    };
-    lineHover(.3);
-    for (const fraction of [.32, .36, .4]) {
-      const { key, distances: work, hour } = lineHover(fraction);
-      const id = /^line:T(\d+)@100$/.exec(key ?? '');
-      assert.ok(id, `${fraction}: ${key}`);
-      const painted = 40 + (hour - 100) * (20 + Number(id[1]) / 10);
-      assert.ok(Math.abs(base.toY(painted) - py) <= 1, 'the chosen tail passes under the pointer');
-      assert.ok(work <= 6, `${fraction}: ${work} distance evaluations`);
+      const key = paintedHit(first, moving, [px, py]);
+      const startX = moving.layout.toX(100);
+      const tipX = moving.layout.toX(moving.hour);
+      const distance = (i: number) => {
+        const y0 = base.toY(40);
+        const y1 = base.toY(40 + fraction * (20 + i));
+        const along = Math.max(0, Math.min(1, ((px - startX) * (tipX - startX) + (py - y0) * (y1 - y0)) / ((tipX - startX) ** 2 + (y1 - y0) ** 2)));
+        return Math.hypot(px - startX - along * (tipX - startX), py - y0 - along * (y1 - y0));
+      };
+      const nearest = first.series.reduce((best, _, i) => distance(i) <= distance(best) ? i : best, 0);
+      assert.equal(key, `line:T${nearest}@100`, `${fraction}`);
+      assert.ok(paintedHitsOf(moving)!.examined < 100, `${fraction}: ${paintedHitsOf(moving)!.examined} strokes examined`);
     }
 
-    const stack = (hour: number): TimeChartModel => {
-      const hours = [98, 100, 101].slice(0, hour - 98);
-      const bands = Array.from({ length: 300 }, (_, i) => ({
-        id: `S${i}`, key: `S${i}`, name: `S${i}`, color: '#14b878', values: [.2, .2, i === 0 ? 20 : .2].slice(0, hours.length),
-      }));
-      const lines = bands.map(band => ({
-        series: { ...motionLine(hours.map((at, i) => ({ firstHour: at, lastHour: at, value: band.values[i]! })), hours.length, false, band.id), headHolder: 'recorded-holder' },
-        recorded: band.values.at(-1)!,
-      }));
-      return { ...motionChart(hour, []), playbackHolder: 'recorded-holder', mode: 'stack', stack: { hours, bands, step: false, playbackHead: { hour, holder: 'recorded-holder', lines } } };
-    };
-    const stackFirst = stack(100);
-    const stackNext = stack(101);
-    const stackBase = layout(stackFirst);
-    let projections = 0;
-    const toY = (value: number) => {
-      projections++;
-      return stackBase.toY(value);
-    };
-    const stackPx = stackBase.left + .999 * stackBase.plotWidth;
-    const stackPy = stackBase.toY(40);
-    const stackHover = (fraction: number) => {
-      const moving = playbackLineFrame(stackFirst, stackNext, stackBase, fraction)!;
-      projections = 0;
-      const key = hitTestTimeChart(stackFirst, { ...moving.layout, toY }, [stackPx, stackPy], moving);
-      return { key, projections, hour: moving.layout.fromX(stackPx) };
-    };
-    stackHover(.5);
-    for (const fraction of [.52, .56, .6]) {
-      const { key, projections: work, hour } = stackHover(fraction);
-      const id = /^line:S(\d+)@100$/.exec(key ?? '');
-      assert.ok(id, `${fraction}: ${key}`);
-      const lower = .2 + (hour - 100) * 19.8;
-      const band = Number(id[1]);
-      const bottom = band === 0 ? 0 : lower + (band - 1) * .2;
-      assert.ok(bottom <= 40 + 1e-9 && 40 <= lower + band * .2 + 1e-9, 'the chosen band is painted under the pointer');
-      assert.ok(work <= 24, `${fraction}: ${work} projections`);
-    }
-
-    const signedStack = (hour: number, hours: readonly number[], values: (band: number) => readonly (number | null)[], count: number): TimeChartModel => {
-      const shown = hours.slice(0, hours.length - (hour === 100 ? 1 : 0));
+    const stack = (hour: number, hours: readonly number[], values: (band: number) => readonly (number | null)[], count: number): TimeChartModel => {
+      const shown = hours.slice(0, hours.length - (hour === hours.at(-2) ? 1 : 0));
       const bands = Array.from({ length: count }, (_, i) => ({
         id: `S${i}`, key: `S${i}`, name: `S${i}`, color: '#14b878', values: values(i).slice(0, shown.length),
       }));
@@ -5253,32 +5209,76 @@ describe('bounded line playback', () => {
       }));
       return { ...motionChart(hour, []), playbackHolder: 'recorded-holder', mode: 'stack', stack: { hours: shown, bands, step: false, playbackHead: { hour, holder: 'recorded-holder', lines } } };
     };
-    const signedValues = (band: number) => band === 0 ? [1, 1, 100] : [.1, .1, .1].map(v => band % 2 ? v : -v);
-    const signedFirst = signedStack(100, [98, 100, 101], signedValues, 300);
-    const signedNext = signedStack(101, [98, 100, 101], signedValues, 300);
-    const signedBase = layout(signedFirst);
-    const signedToY = (value: number) => {
-      projections++;
-      return signedBase.toY(value);
+    type Moving = NonNullable<ReturnType<typeof playbackLineFrame>>;
+    const stackHit = (model: TimeChartModel, nextModel: TimeChartModel, fraction: number, x: (moving: Moving) => number, value: number) => {
+      const stackBase = layout(model);
+      const moving = playbackLineFrame(model, nextModel, stackBase, fraction)!;
+      const key = paintedHit(model, moving, [x(moving), stackBase.toY(value)]);
+      return { key, examined: paintedHitsOf(moving)!.examined, hour: moving.layout.fromX(x(moving)) };
     };
-    const signedHover = (fraction: number) => {
-      const moving = playbackLineFrame(signedFirst, signedNext, signedBase, fraction)!;
-      projections = 0;
-      const key = hitTestTimeChart(signedFirst, { ...moving.layout, toY: signedToY }, [signedBase.left + .999 * signedBase.plotWidth, signedBase.toY(50)], moving);
-      return { key, projections };
-    };
-    signedHover(.2);
-    for (const fraction of [.22, .26]) assert.deepEqual(signedHover(fraction), { key: 'plot:100', projections: 0 }, `${fraction}`);
-    signedHover(.7);
-    assert.deepEqual(signedHover(.72), { key: 'line:S0@100', projections: 0 });
+    const right = (moving: Moving) => moving.layout.left + .999 * moving.layout.plotWidth;
+    const growing = (band: number) => [.2, .2, band === 0 ? 20 : .2];
+    for (const fraction of [.52, .56, .6]) {
+      const { key, examined, hour } = stackHit(stack(100, [98, 100, 101], growing, 300), stack(101, [98, 100, 101], growing, 300), fraction, right, 40);
+      const id = /^line:S(\d+)@100$/.exec(key ?? '');
+      assert.ok(id, `${fraction}: ${key}`);
+      const lower = .2 + (hour - 100) * 19.8;
+      const band = Number(id[1]);
+      assert.ok((band === 0 ? 0 : lower + (band - 1) * .2) <= 40 + 1e-9 && 40 <= lower + band * .2 + 1e-9, 'the chosen band is painted under the pointer');
+      assert.ok(examined < 120, `${fraction}: ${examined} band pieces examined`);
+    }
+
+    const signed = (band: number) => band === 0 ? [1, 1, 100] : [.1, .1, .1].map(v => band % 2 ? v : -v);
+    assert.equal(stackHit(stack(100, [98, 100, 101], signed, 300), stack(101, [98, 100, 101], signed, 300), .22, right, 50).key, 'plot:100');
+    assert.equal(stackHit(stack(100, [98, 100, 101], signed, 300), stack(101, [98, 100, 101], signed, 300), .72, right, 50).key, 'line:S0@100');
+
+    const overlap = (band: number) => band === 0 ? [10, 10, 10] : [-6, -6, -6];
+    const overlapped = stackHit(stack(100, [98, 100, 101], overlap, 2), stack(101, [98, 100, 101], overlap, 2), .5, moving => moving.layout.toX(99.4), 7);
+    assert.equal(overlapped.key, 'line:S1@99', 'the topmost painted band wins where a signed band overlaps another');
 
     const isolatedValues = (band: number) => band === 0 ? [null, 20, null, 30, 80] : [null, 20, null, 30, 10];
-    const isolated = signedStack(100, [94, 96, 98, 100, 101], isolatedValues, 2);
-    const isolatedBase = layout(isolated);
-    const isolatedMoving = playbackLineFrame(isolated, signedStack(101, [94, 96, 98, 100, 101], isolatedValues, 2), isolatedBase, .5)!;
-    const x = isolatedMoving.layout.toX(96) + .5;
-    assert.equal(hitTestTimeChart(isolated, isolatedMoving.layout, [x, isolatedBase.toY(10)], isolatedMoving), 'line:S0@96', 'an isolated sample is hit across its painted pixel');
-    assert.equal(hitTestTimeChart(isolated, isolatedMoving.layout, [x + 2, isolatedBase.toY(10)], isolatedMoving), 'plot:96');
+    const hours = [594, 596, 598, 600, 601];
+    const sparse = stack(600, hours, isolatedValues, 2);
+    const sparseNext = stack(601, hours, isolatedValues, 2);
+    const one = layout(sparse);
+    assert.ok(one.toX(597) - one.toX(596) < 1.5, 'about one pixel per hour');
+    const isolated = (offset: number) => stackHit(sparse, sparseNext, .5, moving => moving.layout.toX(596) + offset, 10).key;
+    assert.equal(isolated(.5), 'line:S0@596', 'an isolated sample is hit across its painted pixel');
+    assert.match(isolated(1.6) ?? '', /^plot:/);
+    assert.equal(stackHit(sparse, sparseNext, .5, moving => moving.layout.toX(600.2), 10).key, 'line:S0@600', 'the revealed cross-section is hit');
+  });
+
+  it('hits a step riser and the one painted tail within reach among three', () => {
+    const riser = [{ firstHour: 90, lastHour: 95, value: 30 }, { firstHour: 96, lastHour: 100, value: 60 }, { firstHour: 101, lastHour: 101, value: 60 }];
+    const step = hitFrames(motionChart(100, [motionLine(riser, 2, true)], 10), motionChart(101, [motionLine(riser, 3, true)], 10));
+    assert.equal(step.playing(96, 45).key, 'line:A@96', 'the painted riser of a step line is a hover target');
+    assert.equal(step.playing(97.5, 45).key, 'plot:98');
+
+    const trio = (hour: number) => {
+      const base = layout(motionChart(hour, [], 12));
+      const perHour = base.plotWidth / 12;
+      const unit = base.toY(0) - base.toY(1);
+      const value = (offset: number) => 50 - offset * perHour / 50 / unit;
+      const line = (from: number, to: number, id: string) =>
+        motionLine([{ firstHour: 90, lastHour: 100, value: value(from) }, { firstHour: 101, lastHour: 101, value: value(to) }], hour - 99, false, id);
+      return { model: motionChart(hour, [line(60, -56, 'A'), line(18, 8, 'B'), line(-30, -20, 'C')], 12), perHour };
+    };
+    const three = hitFrames(trio(100).model, trio(101).model, .5);
+    const near = three.moving.layout.fromX(three.moving.layout.toX(100) + 18 * trio(100).perHour / 50);
+    assert.equal(three.playing(near, 50).key, 'line:A@100', 'the only stroke within reach is found');
+
+    const nulls = (hour: number): TimeChartModel => {
+      const model = shapeMotionChart('step-stack', hour);
+      const stack = model.stack!;
+      return { ...model, gaps: [{ firstHour: 30, lastHour: 34, reason: 'Gap' }], stack: { ...stack,
+        hours: [10, 40, 70, ...stack.hours],
+        bands: stack.bands.map(band => ({ ...band, values: [10, null, 15, ...band.values] })),
+        total: { ...stack.total, values: [20, null, 30, ...stack.total!.values] } } };
+    };
+    const gapped = hitFrames(nulls(100), nulls(101));
+    assert.equal(gapped.playing(20, 5).key, 'line:A@20');
+    assert.equal(gapped.playing(36, 5).key, 'line:A@36', 'a band followed by an all-null sample is painted, and hit, up to that sample');
+    assert.equal(gapped.playing(45, 5).key, 'plot:45', 'an all-null sample paints nothing');
   });
 
   it('keeps a head-only faction dot in the moving crosshair until its reading is missing or replaced', () => {
@@ -5427,7 +5427,7 @@ describe('bounded line playback', () => {
     const surface = { width: 720, height: 270, dpr: 1 };
     const canvas = makeRecordingCanvas();
     const ctx = canvas.canvas.getContext('2d')!;
-    const frame = { layout: timeChartLane.layout(first, binding, surface, TEST_THEME, ctx, 100, { previous: null, now: 0, speed: 1 }), moving };
+    const frame = { layout: timeChartLane.layout(first, binding, surface, TEST_THEME, ctx, 100, { previous: null, now: 0, speed: 1 }), moving, surface, theme: TEST_THEME };
     const x = moving.layout.toX(92);
     const key = timeChartLane.hit(frame as never, [x, base.baseY + 1]);
     assert.equal(key, 'marker:1@92');
