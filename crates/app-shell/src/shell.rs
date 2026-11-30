@@ -34,6 +34,7 @@ pub const FILES_NOT_BUILT: &str = "Theme files and stored images aren’t built 
 pub const HEADER_NOT_BUILT: &str = "Choosing a header country isn’t built in the native app yet.";
 pub const JOINS_NOT_APPLIED: &str = "Saved history choices aren’t applied in the native app yet; the recording’s own joins are shown.";
 pub const PROGRESS_FRAMES: u64 = 30;
+pub const PROGRESS_SECONDS: f64 = 1.0;
 
 pub struct Folders {
     pub data: PathBuf,
@@ -116,10 +117,13 @@ pub enum Done {
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<Progress>, baked: bool },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<Child, String> },
+    Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
+    Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
 }
 
 pub struct FrameInput {
     pub dt: f64,
+    pub redraw: bool,
     pub pixels_per_point: f32,
     pub events: Vec<egui::Event>,
     pub app: Vec<AppEvent>,
@@ -139,12 +143,14 @@ pub struct Counts {
     pub readers_stale: u64,
     pub frames: u64,
     pub hidden_turns: u64,
+    pub idle_turns: u64,
     pub device_losses: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
     Drawn,
+    Idle,
     Hidden,
     DeviceLost,
 }
@@ -189,6 +195,19 @@ pub struct Shell {
     pub(crate) last_lost: Option<String>,
     pub(crate) frame_cpu_ns: u64,
     pub(crate) meter: BTreeMap<String, (u64, u64, u64)>,
+    time: f64,
+    deadline: f64,
+    redraw: bool,
+    resting: f64,
+    window: Option<Window>,
+    pub(crate) because: Vec<&'static str>,
+    system_dark: bool,
+    watcher: Option<crate::watch::Watcher>,
+    watching: Option<PathBuf>,
+    pub(crate) refreshes: u64,
+    pub(crate) watched: u64,
+    pub(crate) lists: u64,
+    wake: Arc<dyn Fn() + Send + Sync>,
     exit: bool,
 }
 
@@ -241,7 +260,7 @@ impl Shell {
             built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         };
         let (app, effects) = App::new(start);
-        let mode = crate::style::theme_mode(app.settings().value());
+        let mode = crate::style::theme_mode(app.settings().value(), true);
         let scale = Scale::new(pixels_per_point).map_err(|_| "The window reports no usable scale.")?;
         let tokens = Tokens::resolve(Theme::built_in(mode), scale);
         let styles = FamilyStyles::at(scale);
@@ -250,6 +269,7 @@ impl Shell {
         let text = Arc::new(TextSystem::new());
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| error.to_string())?;
         let map_wake = Arc::clone(&wake);
+        let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
         let mut shell = Self {
             app,
@@ -262,7 +282,7 @@ impl Shell {
             chrome,
             map: crate::map::MapView::new(Arc::new(move |_: Duration| map_wake())),
             dashboard: Dashboard::default(),
-            pool: Pool::new(threads, wake).map_err(|error| error.to_string())?,
+            pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
             held: Vec::new(),
             readers: BTreeMap::new(),
             bakes: crate::bake::Bakes::default(),
@@ -281,6 +301,19 @@ impl Shell {
             last_lost: None,
             frame_cpu_ns: 0,
             meter: BTreeMap::new(),
+            time: 0.0,
+            deadline: f64::INFINITY,
+            redraw: true,
+            resting: 0.0,
+            window: None,
+            because: Vec::new(),
+            system_dark: true,
+            watcher: None,
+            watching: None,
+            refreshes: 0,
+            watched: 0,
+            lists: 0,
+            wake: Arc::clone(&wake),
             exit: false,
             gpu,
         };
@@ -338,7 +371,11 @@ impl Shell {
             self.hidden(input);
             return (Turn::Hidden, FrameOutput { exit: self.exit, platform: None }, None);
         }
-        self.size = window.size;
+        self.saw(window);
+        if !self.wants_frame(&input) {
+            self.rest(input);
+            return (Turn::Idle, FrameOutput { exit: self.exit, platform: None }, None);
+        }
         let Some(texture) = target(&self.gpu) else {
             return (Turn::Hidden, FrameOutput { exit: self.exit, platform: None }, None);
         };
@@ -355,13 +392,67 @@ impl Shell {
             self.hidden(input);
             return (Turn::Hidden, FrameOutput { exit: self.exit, platform: None });
         }
-        self.size = window.size;
+        self.saw(window);
+        if !self.wants_frame(&input) {
+            self.rest(input);
+            return (Turn::Idle, FrameOutput { exit: self.exit, platform: None });
+        }
         (Turn::Drawn, self.frame(input, texture))
+    }
+
+    fn saw(&mut self, window: &Window) {
+        if self.window != Some(*window) {
+            self.window = Some(*window);
+            self.redraw = true;
+        }
+        self.size = window.size;
+    }
+
+    pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
+        self.held.extend(self.pool.finished());
+        self.bakes.poll();
+        let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
+        let timing = matches!(self.app.frames(), app_state::frame::Frames::Undoable { .. });
+        if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
+            self.refreshes += 1;
+        }
+        let reasons = [
+            (self.refreshes > 0, "folder changed"),
+            (input.redraw, "window asked"),
+            (!input.events.is_empty(), "input"),
+            (!input.app.is_empty(), "app event"),
+            (self.redraw, "picture changing"),
+            (!self.held.is_empty(), "pool reply"),
+            (self.dashboard.waiting(), "readings waiting"),
+            (playing, "clock playing"),
+            (timing, "timer running"),
+            (self.time + input.dt >= self.deadline, "deadline"),
+            (self.bakes.changed(), "bake changed"),
+        ];
+        let because: Vec<&'static str> = reasons.iter().filter(|(on, _)| *on).map(|(_, why)| *why).collect();
+        if because.is_empty() {
+            return false;
+        }
+        self.because = because;
+        true
+    }
+
+    pub fn next_due(&self) -> Option<f64> {
+        self.deadline.is_finite().then(|| (self.deadline - self.time).max(0.0))
+    }
+
+    fn rest(&mut self, input: FrameInput) {
+        self.counts.idle_turns += 1;
+        self.time += input.dt;
+        self.resting += input.dt;
     }
 
     fn hidden(&mut self, input: FrameInput) {
         let _in = InFrame::enter();
         self.counts.hidden_turns += 1;
+        self.time += input.dt;
+        self.resting += input.dt;
+        self.redraw = true;
         let mut queue: VecDeque<AppEvent> = input.app.into();
         if self.visible {
             self.visible = false;
@@ -369,6 +460,13 @@ impl Shell {
         }
         self.drain(queue);
         self.replies();
+    }
+
+    pub fn system_theme(&mut self, dark: bool) {
+        if self.system_dark != dark {
+            self.system_dark = dark;
+            self.redraw = true;
+        }
     }
 
     pub fn gpu(&self) -> &Gpu {
@@ -385,6 +483,7 @@ impl Shell {
 
     fn lose_device(&mut self, why: String) {
         self.counts.device_losses += 1;
+        self.redraw = true;
         self.last_lost = Some(why.clone());
         self.dashboard.forget();
         let stopped = self.map.lose_device();
@@ -405,7 +504,7 @@ impl Shell {
     }
 
     fn restyle(&mut self, pixels_per_point: f32) {
-        let mode = crate::style::theme_mode(self.app.settings().value());
+        let mode = crate::style::theme_mode(self.app.settings().value(), self.system_dark);
         if self.look == (mode, pixels_per_point.to_bits()) {
             return;
         }
@@ -424,6 +523,10 @@ impl Shell {
         let cpu = cpu_now();
         let _in = InFrame::enter();
         self.counts.frames += 1;
+        let dt = std::mem::take(&mut self.resting) + input.dt;
+        self.time += input.dt;
+        self.redraw = false;
+        self.deadline = f64::INFINITY;
         self.pixels_per_point = input.pixels_per_point;
         self.restyle(input.pixels_per_point);
         if !self.visible {
@@ -436,8 +539,12 @@ impl Shell {
         for event in input.events {
             self.route(event);
         }
-        self.drain([AppEvent::Tick(input.dt)].into());
-        let out = self.chrome_pass(input.dt, input.focused);
+        if std::mem::take(&mut self.refreshes) > 0 {
+            self.watched += 1;
+            self.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
+        }
+        self.drain([AppEvent::Tick(dt)].into());
+        let out = self.chrome_pass(dt, input.focused);
         self.follow_resources();
         let sample = self.app.sample();
         let location = self.app.location();
@@ -446,7 +553,14 @@ impl Shell {
         }
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
-            self.dashboard_pass(&sample, input.dt);
+            self.dashboard_pass(&sample, dt);
+            self.redraw |= self.dashboard.patched;
+            if self.dashboard.timed() {
+                self.due_in(f64::from(self.styles.frame.loading_label_delay_ms.min(self.styles.frame.held_badge_delay_ms)) / 1000.0);
+            }
+        }
+        if self.bakes.running() {
+            self.due_in(PROGRESS_SECONDS);
         }
         self.draw(target, location == Location::Map, analytics);
         self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
@@ -456,14 +570,24 @@ impl Shell {
         FrameOutput { exit: self.exit, platform: Some(out) }
     }
 
+    fn due_in(&mut self, seconds: f64) {
+        self.deadline = self.deadline.min(self.time + seconds);
+    }
+
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
         let bake = self.app.campaigns().shown().and_then(|(recording, _)| self.bakes.of(&recording.id)).map(|(_, state)| state.clone());
         let progress = self.progress.as_ref().map(|(_, _, progress)| *progress);
-        let shown = crate::chrome::Shown { app: &self.app, notices: &self.notices, map: map.as_ref(), bake: bake.as_ref(), progress, map_refused: self.map.refused.as_deref() };
+        let grid_height = self.dashboard.bottom / self.pixels_per_point;
+        let semantics = self.semantics();
+        let shown = crate::chrome::Shown { grid_height, semantics: &semantics, app: &self.app, notices: &self.notices, map: map.as_ref(), bake: bake.as_ref(), progress, map_refused: self.map.refused.as_deref() };
         let out = self.chrome.run(&shown, events, self.size, self.pixels_per_point, dt, focused);
         self.central = out.central;
+        self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
+        if let Some(delay) = out.repaint {
+            self.due_in(delay);
+        }
         let mut queue = VecDeque::new();
         if out.search_focused != self.search_focused {
             self.search_focused = out.search_focused;
@@ -482,12 +606,37 @@ impl Shell {
                     }
                 }
                 Act::RetryMap => queue.push_back(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
+                Act::PickFolder(folder) => {
+                    let start = folder.get(self.app.settings().value()).cloned();
+                    self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) });
+                }
             }
         }
         let width = (out.central.width().max(0.0)).round() as u32;
         queue.push_back(AppEvent::Width(width));
         self.drain(queue);
         out.platform
+    }
+
+    fn semantics(&self) -> Vec<crate::access::Frame> {
+        let mut frames: Vec<crate::access::Frame> = self
+            .dashboard
+            .widgets()
+            .iter()
+            .enumerate()
+            .map(|(at, widget)| {
+                let rect = self.dashboard.shown_rect(widget);
+                let ppp = self.pixels_per_point;
+                crate::access::Frame {
+                    placement: widget.placement.0,
+                    title: widget.title.clone(),
+                    rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp)),
+                    nodes: crate::access::nodes(&self.dashboard.semantics(at)),
+                }
+            })
+            .collect();
+        crate::access::reading_order(&mut frames);
+        frames
     }
 
     fn shown_recording(&self) -> Option<(RecordingId, PathBuf)> {
@@ -499,7 +648,24 @@ impl Shell {
         crate::map::Folders { game: folders.game.clone(), user: folders.user.clone() }
     }
 
+    fn follow_library(&mut self) {
+        let folder = match self.app.library().state() {
+            app_state::library::Listing::NoFolder => None,
+            app_state::library::Listing::Reading { folder, .. } | app_state::library::Listing::Listed { folder, .. } | app_state::library::Listing::Failed { folder, .. } => Some(folder.clone()),
+        };
+        if folder == self.watching {
+            return;
+        }
+        self.watcher = None;
+        self.watching = folder.clone();
+        if let Some(folder) = folder {
+            let wake = Arc::clone(&self.wake);
+            self.pool.run(move || Done::Watching { result: crate::watch::watch(&folder, wake), folder });
+        }
+    }
+
     fn follow_resources(&mut self) {
+        self.follow_library();
         let shown = self.shown_recording();
         let folders = self.map_folders();
         if let Some((token, why)) = self.map.follow(shown.as_ref().map(|(id, path)| (id, path.as_path())), &self.gpu.map, self.gpu.format, &folders) {
@@ -515,7 +681,12 @@ impl Shell {
         let area = pixels(self.central, self.pixels_per_point);
         let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
         let focused = matches!(self.app.input().focus(), Surface::Map(_));
-        if let Some((token, why)) = self.map.frame(embed::View { area, pixels_per_point: self.pixels_per_point, focused, sample }) {
+        self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
+        let (failed, repaint) = self.map.frame(embed::View { area, pixels_per_point: self.pixels_per_point, focused, sample });
+        if let Some(delay) = repaint {
+            self.due_in(delay.as_secs_f64());
+        }
+        if let Some((token, why)) = failed {
             self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
         }
     }
@@ -571,7 +742,8 @@ impl Shell {
             });
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
-        let fades = if dt > 0.0 { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
+        let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
+        let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
         if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, &mut self.renderer) {
             self.notices.push(why);
@@ -640,7 +812,8 @@ impl Shell {
     }
 
     fn surface_at(&self, at: egui::Pos2) -> Surface {
-        if !self.central.contains(at) {
+        let overlay = self.chrome.context().layer_id_at(at).is_some_and(|layer| layer.order != egui::Order::Background);
+        if overlay || !self.central.contains(at) {
             return Surface::Chrome;
         }
         match self.app.location() {
@@ -667,6 +840,26 @@ impl Shell {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
             Surface::Map(_) => self.map.input(event),
             Surface::Dashboard | Surface::Widget(_) => {
+                if let egui::Event::MouseWheel { .. } = event {
+                    self.routing.chrome.push(event.clone());
+                }
+                if let egui::Event::Key { key, pressed: true, .. } = event {
+                    let page = self.central.height();
+                    let step = self.tokens.space.get(scene_style::SpaceRole::Xxl) / self.pixels_per_point;
+                    let by = match key {
+                        egui::Key::PageDown => page,
+                        egui::Key::PageUp => -page,
+                        egui::Key::ArrowDown => step,
+                        egui::Key::ArrowUp => -step,
+                        egui::Key::End => self.dashboard.bottom,
+                        egui::Key::Home => -self.dashboard.bottom,
+                        _ => 0.0,
+                    };
+                    if by != 0.0 {
+                        self.chrome.scroll_by(by);
+                        self.redraw = true;
+                    }
+                }
                 if let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = event {
                     let px = [pos.x * self.pixels_per_point, pos.y * self.pixels_per_point];
                     if let Some(index) = self.dashboard.widget_at(px) {
@@ -679,6 +872,23 @@ impl Shell {
                 }
             }
         }
+    }
+
+    fn lists_run(&mut self, token: Token, folder: PathBuf) {
+        self.lists += 1;
+        self.pool.run(move || Done::Listed { token, result: io::list(&folder) });
+    }
+
+    pub fn watched_folder(&self) -> Option<&Path> {
+        self.watcher.as_ref().map(|watcher| watcher.folder.as_path())
+    }
+
+    pub fn visible_widgets(&self) -> usize {
+        self.dashboard.visible(pixels(self.central, self.pixels_per_point))
+    }
+
+    pub fn find(&self, label: &str) -> Option<egui::Pos2> {
+        self.chrome.find(label)
     }
 
     pub fn retry_widget(&mut self, index: usize) -> bool {
@@ -756,7 +966,7 @@ impl Shell {
             AppEffect::Files(FilesEffect::Import { token, .. } | FilesEffect::Export { token, .. } | FilesEffect::Store { token, .. }) => {
                 queue.push_back(AppEvent::Files(FilesEvent::NotDone { token, why: FILES_NOT_BUILT.into() }));
             }
-            AppEffect::Library(LibraryEffect::List { token, folder }) => self.pool.run(move || Done::Listed { token, result: io::list(&folder) }),
+            AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, document),
             AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, document),
@@ -840,6 +1050,16 @@ impl Shell {
                     }
                 }
             }
+            Done::Picked { folder, path: Some(path) } => {
+                let next = folder.with(self.app.settings().value(), Some(path));
+                self.step(AppEvent::Settings(next), &mut queue);
+            }
+            Done::Picked { path: None, .. } => {}
+            Done::Watching { folder, result } => match result {
+                Ok(watcher) if self.watching.as_ref() == Some(&folder) => self.watcher = Some(watcher),
+                Ok(_) => {}
+                Err(why) => self.notices.push(why),
+            },
             Done::BakeStarted { recording, branch, child } => {
                 let wanted = self.readers.values().any(|reader| reader.id == recording);
                 self.bakes.started(&recording, branch, child, wanted);

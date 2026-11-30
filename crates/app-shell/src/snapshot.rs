@@ -68,10 +68,12 @@ pub fn snapshot(shell: &Shell) -> Value {
         .enumerate()
         .map(|(at, widget)| {
             let body = shell.dashboard.body(at);
+            let shown = shell.dashboard.shown_rect(widget);
             json!({
                 "placement": widget.placement.0,
                 "title": widget.title,
                 "rect": [widget.rect.x0, widget.rect.y0, widget.rect.x1, widget.rect.y1],
+                "shown": [shown.x0, shown.y0, shown.x1, shown.y1],
                 "body": body.map(|body| body.kind().name()),
                 "lookahead": shell.dashboard.lookahead(at),
                 "reason": body.and_then(|body| match body {
@@ -128,8 +130,15 @@ pub fn snapshot(shell: &Shell) -> Value {
             "readersDroppedStale": counts.readers_stale,
             "inFlight": shell.in_flight(),
         },
-        "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns() },
+        "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "idle": counts.idle_turns, "lastDrawnBecause": shell.because, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns() },
         "exit": shell.exiting(),
+        "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null),
+        "leaving": app.leaving().kind(),
+        "prompt": app.prompt().map(|prompt| json!({ "title": prompt.title, "detail": prompt.detail, "discard": prompt.discard, "keep": prompt.keep, "save": prompt.save })),
+        "watching": shell.watched_folder().map(|folder| folder.display().to_string()),
+        "libraryLists": shell.lists,
+        "libraryRefreshesFromWatcher": shell.watched,
+        "visibleWidgets": shell.visible_widgets(),
         "meter": shell.meter.iter().map(|(mode, (frames, cpu, worst))| (mode.clone(), json!({ "frames": frames, "cpuNsPerFrame": cpu.checked_div(*frames).unwrap_or(0), "worstCpuNs": worst }))).collect::<serde_json::Map<String, Value>>(),
         "memory": {
             "privateBytes": platform::meter::memory().private,
@@ -140,6 +149,6 @@ pub fn snapshot(shell: &Shell) -> Value {
         "export": { "state": app.export().kind(), "detail": format!("{:?}", app.export().state()) },
         "update": { "state": app.update().kind(), "detail": format!("{:?}", app.update().state()) },
         "files": format!("{:?}", app.files().state()),
-        "accessibility": shell.chrome.tree().iter().map(|node| json!({ "role": node.role, "label": node.label, "value": node.value })).collect::<Vec<_>>(),
+        "accessibility": shell.chrome.tree().iter().map(|node| json!({ "depth": node.depth, "role": node.role, "label": node.label, "value": node.value })).collect::<Vec<_>>(),
     })
 }

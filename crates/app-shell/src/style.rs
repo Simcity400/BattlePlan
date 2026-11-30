@@ -98,6 +98,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles) -> egui::Style {
     spacing.icon_width = styles.frame.icon_size;
     spacing.slider_width = styles.frame.menu_width;
     style.animation_time = tokens.motion.hover.seconds();
+    style.spacing.scroll = egui::style::ScrollStyle { bar_width: tokens.space.get(SpaceRole::Sm), ..egui::style::ScrollStyle::floating() };
     style
 }
 
@@ -120,9 +121,11 @@ impl Metrics {
     }
 }
 
-pub fn theme_mode(settings: &app_state::settings::Settings) -> Mode {
+pub fn theme_mode(settings: &app_state::settings::Settings, system_dark: bool) -> Mode {
     match settings.appearance.scheme {
         app_state::settings::Scheme::Light => Mode::Light,
-        app_state::settings::Scheme::Dark | app_state::settings::Scheme::System => Mode::Dark,
+        app_state::settings::Scheme::Dark => Mode::Dark,
+        app_state::settings::Scheme::System if system_dark => Mode::Dark,
+        app_state::settings::Scheme::System => Mode::Light,
     }
 }

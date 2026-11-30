@@ -168,3 +168,13 @@ impl Documents {
         Self { settings: config.join("settings.json"), layouts: config.join("pages.json"), notes: config.join("campaign-notes.json") }
     }
 }
+
+pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
+    off_frame();
+    let dialog = rfd::FileDialog::new().set_title(title);
+    let dialog = match start.filter(|path| path.is_dir()) {
+        Some(start) => dialog.set_directory(start),
+        None => dialog,
+    };
+    dialog.pick_folder()
+}
