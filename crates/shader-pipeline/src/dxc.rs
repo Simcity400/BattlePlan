@@ -209,18 +209,18 @@ impl Library {
     pub(crate) fn version(&self) -> Result<String, String> {
         const MISSING: &str = "DXC reports no version";
         let info = self.compiler()?.query::<VersionInfo2Vtbl>(&IID_VERSION_INFO2).ok_or(MISSING)?;
-        let (mut major, mut minor, mut commits, mut hash) = (0, 0, 0, ptr::null_mut());
+        let (mut major, mut minor, mut _commits, mut hash) = (0, 0, 0, ptr::null_mut());
         // SAFETY: the out pointers are valid; a returned hash is a NUL-terminated task-allocated string.
         unsafe {
             if (info.vtbl().version)(info.this(), &raw mut major, &raw mut minor) < 0
-                || (info.vtbl().commit)(info.this(), &raw mut commits, &raw mut hash) < 0
+                || (info.vtbl().commit)(info.this(), &raw mut _commits, &raw mut hash) < 0
                 || hash.is_null()
             {
                 return Err(MISSING.into());
             }
             let text = std::ffi::CStr::from_ptr(hash).to_string_lossy().into_owned();
             free_task_memory(hash);
-            Ok(format!("{major}.{minor} {commits} {text}"))
+            Ok(format!("{major}.{minor} {text}"))
         }
     }
 
