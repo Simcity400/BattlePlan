@@ -800,3 +800,82 @@ fn a_joined_mark_draws_what_its_primitives_draw_and_grows_in_place() {
     assert!(!grown.last_reconcile().restructured, "a joined mark grows within its reserve");
     assert_eq!(grown.draw_list(), scene(draw(false, true)).draw_list());
 }
+
+fn joined_run(b: &mut SceneBuilder, key: &str, ys: &[f32]) {
+    b.join(Key::of(key));
+    for (i, y) in ys.iter().enumerate() {
+        b.line(Key::of((key, i)), (Point::new(i as f32, *y), Point::new(i as f32 + 1.0, *y)), 2.0, Color::hex(0x336699));
+    }
+    b.end_join();
+}
+
+fn joined_scene(ys: &[f32], stamp: Stamp) -> Build {
+    let mut b = SceneBuilder::new();
+    b.group(Key::of("g"), stamp);
+    joined_run(&mut b, "run", ys);
+    b.end_group();
+    rect_in(&mut b, "after", 0x654321);
+    b.finish()
+}
+
+#[test]
+fn a_joined_mark_in_a_kept_group_builds_nothing_and_one_changed_member_patches_one_record() {
+    let stamp = Stamp::fresh();
+    let mut b = SceneBuilder::new();
+    let mut scene = Scene::new();
+    let build = |b: &mut SceneBuilder, ys: &[f32], stamp: Stamp| {
+        if !b.group(Key::of("g"), stamp) {
+            joined_run(b, "run", ys);
+            b.end_group();
+        }
+        rect_in(b, "after", 0x654321);
+    };
+    let ys = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    build(&mut b, &ys, stamp);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let _ = scene.patch();
+    build(&mut b, &ys, stamp);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let r = scene.last_reconcile();
+    assert_eq!((r.groups_kept, r.records_built - 1), (1, 0), "{r:?}");
+    assert!(scene.patch().records.is_empty());
+    let mut changed = ys;
+    changed[3] = 9.0;
+    build(&mut b, &changed, Stamp::fresh());
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let p = scene.patch();
+    assert!(!scene.last_reconcile().restructured);
+    assert_eq!(p.records.len(), 1, "only the changed member's record is sent");
+    same_as_fresh(&scene, joined_scene(&changed, Stamp::fresh()));
+}
+
+#[test]
+fn a_joined_mark_shrinks_in_place_and_grows_past_its_reserve_by_restructuring() {
+    let mut scene = Scene::new();
+    let ys: Vec<f32> = (0..8).map(|i| i as f32).collect();
+    scene.reconcile(joined_scene(&ys, Stamp::fresh()), Fades::NONE);
+    let _ = scene.patch();
+    scene.reconcile(joined_scene(&ys[..3], Stamp::fresh()), Fades::NONE);
+    assert!(!scene.last_reconcile().restructured, "a joined mark that shrinks keeps its range");
+    let _ = scene.patch();
+    same_as_fresh(&scene, joined_scene(&ys[..3], Stamp::fresh()));
+    let long: Vec<f32> = (0..40).map(|i| i as f32).collect();
+    scene.reconcile(joined_scene(&long, Stamp::fresh()), Fades::NONE);
+    assert!(scene.last_reconcile().restructured, "growing past the reserve moves the mark");
+    same_as_fresh(&scene, joined_scene(&long, Stamp::fresh()));
+    let mut empty = SceneBuilder::new();
+    empty.join(Key::of("nothing"));
+    empty.end_join();
+    let mut s = Scene::new();
+    s.reconcile(empty.finish(), Fades::NONE);
+    assert_eq!(s.mark_count(), 0, "a join with no primitive makes no mark");
+}
+
+#[test]
+#[should_panic(expected = "a joined mark does not cross a group boundary")]
+fn a_joined_mark_does_not_cross_a_group_boundary() {
+    let mut b = SceneBuilder::new();
+    b.join(Key::of("run"));
+    rect_in(&mut b, "a", 1);
+    b.group(Key::of("g"), Stamp::fresh());
+}
