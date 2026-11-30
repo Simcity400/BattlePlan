@@ -109,7 +109,7 @@ pub struct Placed {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveBasis {
-    pub first: i32,
+    pub origin: i32,
     pub hour: i32,
     pub next_hour: Option<i32>,
     pub bucket: i32,
@@ -122,7 +122,7 @@ pub struct LiveBasis {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Basis {
     pub bucket: i32,
-    pub first: i32,
+    pub origin: i32,
     pub height: f32,
     pub kind: Kind,
     pub fits: Vec<bool>,
@@ -196,7 +196,7 @@ pub struct TimelineLayout {
     pub body: Rect,
     pub geo: Geometry,
     pub hour: i32,
-    pub first: i32,
+    pub origin: i32,
     pub window: Span,
     pub next_window: Option<Span>,
     pub next_hour: Option<i32>,
@@ -249,7 +249,7 @@ impl TimelineLayout {
             return Rect::new(r.x0, r.y0 + y, r.x1, r.y1 + y);
         }
         let per = crate::window::hours_px(self.window, self.geo.plot);
-        let origin = i64::from(self.window.start) - i64::from(self.first);
+        let origin = i64::from(self.window.start) - i64::from(self.origin);
         let x = |d: f32| self.geo.plot.0 + ((f64::from(d) - origin as f64) * per) as f32;
         Rect::new(x(r.x0), r.y0 + y, x(r.x1), r.y1 + y)
     }
@@ -441,12 +441,13 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let window = shown(model, state.zoom.as_ref());
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
     let scale = Scale::of(window, geo.plot.1 - geo.plot.0);
+    let origin = crate::window::origin(window);
     let scroll = state.list.scroll.clamp(0.0, (extent - geo.viewport).max(0.0));
     let first = lines.partition_point(|l| l.top + l.height <= scroll);
     let last = first + lines[first..].partition_point(|l| l.top < scroll + geo.viewport);
     let mut kept: HashMap<RowKey, Placed> = prior.as_mut().map(|p| std::mem::take(&mut p.layout.placed).into_iter().map(|x| (x.key.clone(), x)).collect()).unwrap_or_default();
     let mut placed = Vec::with_capacity(last - first);
-    let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, index: &index, cx };
+    let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, origin, index: &index, cx };
     for line in &lines[first..last] {
         let key = &model.lanes.rows()[line.index].key;
         let before = kept.remove(key);
@@ -473,7 +474,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         }
     });
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(&ctx), empty_b));
-    TimelineLayout { body, hour: model.hour, first: model.spec.0.first, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, placed, index, axis, gaps, legend, playhead, empty, geo }
+    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, placed, index, axis, gaps, legend, playhead, empty, geo }
 }
 
 struct Context<'a, 'c> {
@@ -484,13 +485,14 @@ struct Context<'a, 'c> {
     window: Span,
     next_window: Option<Span>,
     scale: Option<Scale>,
+    origin: i32,
     index: &'a Index,
     cx: &'a Ctx<'c>,
 }
 
 impl Context<'_, '_> {
     fn data(&self, hour: i32) -> f32 {
-        (i64::from(hour) - i64::from(self.model.spec.0.first)) as f32
+        (i64::from(hour) - i64::from(self.origin)) as f32
     }
 }
 
@@ -538,7 +540,7 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         spoken: (String::new(), String::new(), String::new()),
         runs: Vec::new(),
         runs_stamp: Stamp::fresh(),
-        runs_basis: Basis { bucket: 0, first: 0, height: 0.0, kind: lane.kind, fits: Vec::new(), inside: Vec::new() },
+        runs_basis: Basis { bucket: 0, origin: 0, height: 0.0, kind: lane.kind, fits: Vec::new(), inside: Vec::new() },
         live: Vec::new(),
         live_stamp: Stamp::fresh(),
         edges: Vec::new(),
@@ -803,7 +805,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
     let inside: Vec<bool> = items.iter().map(|it| inside(c, extent(c, scale, it))).collect();
     let basis = Basis {
         bucket: scale.bucket,
-        first: m.spec.0.first,
+        origin: c.origin,
         height: line.height,
         kind: lane.kind,
         fits: items.iter().zip(&fits).filter(|(it, _)| !it.open).map(|(_, f)| *f).collect(),
@@ -830,7 +832,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         }
     }
     let live_basis = LiveBasis {
-        first: m.spec.0.first,
+        origin: c.origin,
         hour: m.hour,
         next_hour: c.next.map(|n| n.hour),
         bucket: scale.bucket,
