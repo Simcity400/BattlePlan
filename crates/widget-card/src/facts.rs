@@ -369,7 +369,7 @@ impl ItemFacts<'_> {
         said.extend(self.place.map(|p| text_of(p, "Place").spoken));
         if let Some(m) = &self.meter {
             said.push(m.printed().spoken);
-            said.extend(m.fill_reason().map(|r| r.as_str().to_owned()));
+            said.extend(m.fill_text().map(|f| f.spoken));
         }
         said.extend(self.figure_text().map(|f| f.spoken));
         said.extend(self.state_text().map(|s| s.spoken));
