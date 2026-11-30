@@ -148,6 +148,7 @@ pub struct Scene {
     generation: u64,
     stats: ReconcileStats,
     faults: usize,
+    semantic_faults: std::cell::Cell<usize>,
     dirty_records: Vec<u32>,
     dirty_order: Vec<u32>,
     dirty_slots: Vec<u32>,
@@ -225,6 +226,7 @@ impl Scene {
             generation: 0,
             stats: ReconcileStats::default(),
             faults: 0,
+            semantic_faults: std::cell::Cell::new(0),
             dirty_records: vec![BLANK],
             dirty_order: Vec::new(),
             dirty_slots: vec![0],
@@ -257,7 +259,7 @@ impl Scene {
     }
 
     pub fn faults(&self) -> usize {
-        self.faults
+        self.faults + self.semantic_faults.get()
     }
 
     pub fn reconcile(&mut self, build: Build, fades: Fades) {
@@ -285,6 +287,7 @@ impl Scene {
         let mut in_place = true;
         let ends = build.ends();
         self.faults = build.faults;
+        self.semantic_faults.set(0);
         let kept = self.stats.groups_kept;
         let mut kept_at: Option<KeyMap<usize>> = None;
         let Build { marks: built, records, items: built_items, spoiled, .. } = &mut *build;
@@ -906,16 +909,10 @@ impl Scene {
         for (i, n) in nodes.iter().enumerate() {
             index.entry(n.node.key).or_insert(i as u32);
         }
-        let parents: Vec<Option<u32>> = nodes.iter().map(|n| n.parent.and_then(|k| index.get(&k).copied())).collect();
-        let hour = |mut i: usize| {
-            for _ in 0..nodes.len() {
-                if let Some(h) = nodes[i].node.hour {
-                    return Some(h);
-                }
-                i = parents[i]? as usize;
-            }
-            None
-        };
+        let mut parents: Vec<Option<u32>> = nodes.iter().map(|n| n.parent.and_then(|k| index.get(&k).copied())).collect();
+        let cycles = cut_cycles(&mut parents);
+        self.semantic_faults.set(cycles);
+        let hours = inherited_hours(&nodes, &parents);
         nodes
             .iter()
             .enumerate()
@@ -925,7 +922,7 @@ impl Scene {
                     let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
                     bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
                 }
-                Node { bounds, parent: parents[i].map(NodeId), hour: hour(i), ..n.node.clone() }
+                Node { bounds, parent: parents[i].map(NodeId), hour: hours[i], ..n.node.clone() }
             })
             .collect()
     }
@@ -936,6 +933,71 @@ impl Scene {
             (r, self.slot_record(usize::from(r.slot)))
         }).collect()
     }
+}
+
+fn cut_cycles(parents: &mut [Option<u32>]) -> usize {
+    const NEW: u8 = 0;
+    const WALKING: u8 = 1;
+    const DONE: u8 = 2;
+    let mut state = vec![NEW; parents.len()];
+    let mut path = Vec::new();
+    let mut cycles = 0;
+    for start in 0..parents.len() {
+        if state[start] != NEW {
+            continue;
+        }
+        let mut i = start;
+        loop {
+            #[cfg(test)]
+            crate::work::add(&crate::work::ANCESTORS, 1);
+            state[i] = WALKING;
+            path.push(i);
+            let Some(p) = parents[i].map(|p| p as usize) else { break };
+            match state[p] {
+                NEW => i = p,
+                WALKING => {
+                    let from = path.iter().rposition(|&q| q == p).expect("a walking node is on the path");
+                    let cut = path[from..].iter().copied().max().expect("a cycle has a node");
+                    parents[cut] = None;
+                    cycles += 1;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        for q in path.drain(..) {
+            state[q] = DONE;
+        }
+    }
+    cycles
+}
+
+fn inherited_hours(nodes: &[&BuiltNode], parents: &[Option<u32>]) -> Vec<Option<i32>> {
+    let mut hours: Vec<Option<Option<i32>>> = vec![None; nodes.len()];
+    let mut path = Vec::new();
+    for start in 0..nodes.len() {
+        let mut i = start;
+        let hour = loop {
+            if let Some(h) = hours[i] {
+                break h;
+            }
+            #[cfg(test)]
+            crate::work::add(&crate::work::ANCESTORS, 1);
+            if let Some(h) = nodes[i].node.hour {
+                hours[i] = Some(Some(h));
+                break Some(h);
+            }
+            path.push(i);
+            match parents[i] {
+                Some(p) => i = p as usize,
+                None => break None,
+            }
+        };
+        for q in path.drain(..) {
+            hours[q] = Some(hour);
+        }
+    }
+    hours.into_iter().map(Option::flatten).collect()
 }
 
 fn kept_items(items: &[BuiltItem]) -> KeyMap<usize> {

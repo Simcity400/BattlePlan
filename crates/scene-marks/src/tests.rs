@@ -1125,3 +1125,37 @@ fn moving_marks_between_rebuilt_groups_checks_owners_without_scanning_items() {
         assert!(visits <= if kept == 0 { 0 } else { 201 }, "step {step}: {visits} item visits");
     }
 }
+
+#[test]
+fn semantics_resolve_each_inherited_hour_once() {
+    use crate::work::{ANCESTORS, take};
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let mut parent = b.node(Node::new(Key::of(("n", 0u32)), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).hour(3));
+    for k in 1..1500u32 {
+        parent = b.node(Node::new(Key::of(("n", k)), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).parent(parent));
+    }
+    scene.reconcile_from(&mut b, Fades::NONE);
+    take(&ANCESTORS);
+    let nodes = scene.semantics();
+    let visits = take(&ANCESTORS);
+    assert!(nodes.iter().all(|n| n.hour == Some(3)));
+    assert!(visits <= 2 * nodes.len(), "{visits} ancestor visits for {} nodes", nodes.len());
+}
+
+#[test]
+fn a_parent_cycle_is_refused_and_counted() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.node_in(Node::new(Key::of("a"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)).hour(5), Key::of("b"));
+    b.node_in(Node::new(Key::of("b"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("a"));
+    b.node_in(Node::new(Key::of("c"), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0)), Key::of("b"));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.faults(), 0);
+    let nodes = scene.semantics();
+    assert_eq!(nodes[0].parent, Some(NodeId(1)));
+    assert_eq!(nodes[1].parent, None, "the later node in the cycle keeps no parent");
+    assert_eq!(nodes[2].parent, Some(NodeId(1)));
+    assert_eq!(nodes.iter().map(|n| n.hour).collect::<Vec<_>>(), [Some(5), None, None]);
+    assert_eq!(scene.faults(), 1);
+}
