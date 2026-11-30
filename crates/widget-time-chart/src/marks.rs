@@ -6,7 +6,7 @@ use widget_core::model::series::Summary;
 use widget_core::paint::{hatch, legend};
 use widget_core::{Fade, Out, Projection, Stack, StackItem, Window};
 
-use crate::layout::{ChartLayout, ChartState, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, split, uneven};
+use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, split, uneven};
 use crate::model::{Form, TimeChartModel};
 
 fn window(l: &ChartLayout, origin: f32) -> Window {
@@ -171,13 +171,12 @@ fn tlabel_key(hour: i32) -> Key {
     Key::of(("tc", "tlabel", hour))
 }
 
-pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let slots = declare_all(l, cx, out);
     let plot = l.plot;
     let stamps = &l.stamps;
     out.group(Key::of(("tc", "g", "ticks")), stamps.ticks, |out| ticks(l, &slots, cx, out));
-    let hovered = state.shown_hour().unwrap_or(l.hour);
-    out.hit(ChartTarget::Hour(hovered), plot);
+    out.hit(ChartTarget::Plot, plot);
     out.b.set_clip(slots.clip);
     out.group(Key::of(("tc", "g", "time")), stamps.time, |out| time(l, &slots, cx, out));
     let mut scratch = Scratch::default();
