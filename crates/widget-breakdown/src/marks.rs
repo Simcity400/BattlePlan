@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Color, Key, Node, Rect, RectStyle, Role};
+use scene_marks::{ClipId, Color, Key, Node, Rect, RectStyle, Role, Tween};
 use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
@@ -39,6 +39,12 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
         }
         for (piece, rect) in &l.picture_hits {
             out.hit(piece.clone(), *rect);
+        }
+        if let Some(ring) = &l.ring {
+            for s in &ring.slices {
+                let radii = if s.outer { ring.outer } else { ring.inner };
+                out.hit_sector(s.piece.clone(), ring.centre, radii, Tween::new((s.a0, s.a1), s.then));
+            }
         }
         for e in &l.entries {
             if let Some((rect, spoken)) = &e.node {

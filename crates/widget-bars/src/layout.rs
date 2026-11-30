@@ -261,7 +261,7 @@ pub struct Placed {
     pub height: f32,
     pub marks: Vec<Mark>,
     pub labels: Vec<Rect>,
-    pub hits: Vec<(BarTarget, Option<usize>, Rect)>,
+    pub hits: Vec<(BarTarget, Option<usize>, Tween<Rect>)>,
     pub spoken: Spoken,
     pub section: bool,
     pub axes: u32,
@@ -286,7 +286,7 @@ impl PartialEq for Placed {
     }
 }
 
-fn axes_of(marks: &[Mark], hits: &[(BarTarget, Option<usize>, Rect)]) -> u32 {
+fn axes_of(marks: &[Mark], hits: &[(BarTarget, Option<usize>, Tween<Rect>)]) -> u32 {
     let mut used = 0u32;
     for m in marks {
         match m {
@@ -995,7 +995,7 @@ struct Row<'a, 'b> {
     mid: f32,
     marks: Vec<Mark>,
     labels: Vec<Rect>,
-    hits: Vec<(BarTarget, Option<usize>, Rect)>,
+    hits: Vec<(BarTarget, Option<usize>, Tween<Rect>)>,
 }
 
 impl Row<'_, '_> {
@@ -1356,13 +1356,13 @@ fn place(
                 }
                 r.shows(Field::Value, f.look);
             }
-            r.hits.push((BarTarget::Row(key.clone()), None, band));
+            r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
         }
         Shape::Shares { whole, parts } => {
             let wf = whole.text();
             let by = r.bar_y(bar_h);
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
-            r.hits.push((BarTarget::Row(key.clone()), None, band));
+            r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
             let wn = whole.amount().filter(|w| *w > 0.0);
             if wf.look.is_missing() || facts.withheld.is_some() || facts.unsplit.is_some() {
                 let signed = !wf.look.is_missing();
@@ -1441,7 +1441,8 @@ fn place(
                         }
                         r.shows(Field::Share(p.key.clone()), st_.look);
                     }
-                    r.hits.push((BarTarget::Part(key.clone(), p.key.clone()), Some(0), Rect::new(x0, 0.0, x1, height)));
+                    let then = Rect::new(s.to.0 as f32, 0.0, s.to.1 as f32, height);
+                    r.hits.push((BarTarget::Part(key.clone(), p.key.clone()), Some(0), Tween::new(Rect::new(x0, 0.0, x1, height), then)));
                 }
                 if rest {
                     r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::new(Rect::new(end.0 as f32, by, 1.0, by + bar_h), Rect::new(end.1 as f32, by, 1.0, by + bar_h)) });
@@ -1505,8 +1506,8 @@ fn place(
                         r.shows(field, f.look);
                     }
                 }
-                r.hits.push((BarTarget::Side(key.clone(), Side::Left), None, Rect::new(g.left, 0.0, g.centre, height)));
-                r.hits.push((BarTarget::Side(key.clone(), Side::Right), None, Rect::new(g.centre, 0.0, g.right, height)));
+                r.hits.push((BarTarget::Side(key.clone(), Side::Left), None, Rect::new(g.left, 0.0, g.centre, height).into()));
+                r.hits.push((BarTarget::Side(key.clone(), Side::Right), None, Rect::new(g.centre, 0.0, g.right, height).into()));
             } else {
                 let a = axes[0];
                 let gap = st.stacked_pair_gap;
@@ -1542,7 +1543,7 @@ fn place(
                         r.shows(field, f.look);
                     }
                 }
-                r.hits.push((BarTarget::Row(key.clone()), None, band));
+                r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
             }
             if g.show_readout {
                 r.side_readout(&facts.readout, g, TypeRole::Data, ink);
@@ -1573,7 +1574,7 @@ fn place(
                     }
                     r.shows(Field::Ours, lf.look);
                 }
-                r.hits.push((BarTarget::Row(key.clone()), None, Rect::new(g.left, 0.0, g.centre, height)));
+                r.hits.push((BarTarget::Row(key.clone()), None, Rect::new(g.left, 0.0, g.centre, height).into()));
             }
             if let Some((oname, v)) = theirs {
                 let of = v.text();
@@ -1607,7 +1608,7 @@ fn place(
                         r.shows_as(Field::OpponentArt, Shown::Missing);
                     }
                 }
-                r.hits.push((BarTarget::Opponent(key.clone(), opponent.cloned()), None, Rect::new(g.centre, 0.0, g.right, height)));
+                r.hits.push((BarTarget::Opponent(key.clone(), opponent.cloned()), None, Rect::new(g.centre, 0.0, g.right, height).into()));
             }
         }
         Shape::Net { value, inflow, outflow, caption } => {
@@ -1683,7 +1684,7 @@ fn place(
                     }
                 }
             }
-            r.hits.push((BarTarget::Row(key.clone()), None, band));
+            r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
         }
     }
     spoken.printed = printed(&facts, g.show_readout);
@@ -1691,7 +1692,7 @@ fn place(
     if !drawable(&r.marks[head..], &r.labels, &r.hits) {
         r.marks.truncate(head);
         r.labels.clear();
-        r.hits.retain(|(_, axis, rect)| axis.is_none() && rect_finite(rect));
+        r.hits.retain(|(_, axis, rect)| axis.is_none() && rect_finite(&rect.from) && rect_finite(&rect.to));
         let reason = Reason::new(UNDRAWABLE).expect("a fixed reason");
         let words = formatted(&Value::NotApplicable(reason), &Format::Integer);
         r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), &words, false);
@@ -1791,7 +1792,7 @@ fn rect_finite(r: &Rect) -> bool {
     [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())
 }
 
-pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], hits: &[(BarTarget, Option<usize>, Rect)]) -> bool {
+pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], hits: &[(BarTarget, Option<usize>, Tween<Rect>)]) -> bool {
     let tween = |t: &Tween<Rect>| rect_finite(&t.from) && rect_finite(&t.to);
     let mark = |m: &Mark| match m {
         Mark::Bar { rect, .. } | Mark::Outline { rect, .. } | Mark::Hatch { rect, .. } => tween(rect),
@@ -1800,5 +1801,5 @@ pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], hits: &[(BarTarget, Opti
         Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } => rect_finite(rect),
         Mark::Shown { .. } => true,
     };
-    marks.iter().all(mark) && labels.iter().all(rect_finite) && hits.iter().all(|(_, _, r)| rect_finite(r))
+    marks.iter().all(mark) && labels.iter().all(rect_finite) && hits.iter().all(|(_, _, r)| tween(r))
 }
