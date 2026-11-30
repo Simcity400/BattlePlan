@@ -15,13 +15,14 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Panel, Reason, TextValue, TimeChip, Value};
 
-use crate::cadence::{Clock, stride};
+use crate::cadence::{Clock, on_grid, stride};
 use crate::core::{Delivery, Found, Progress, Request};
 use crate::page::{BuiltProgram, Page, Placement, model};
 use crate::store::Read;
 
 const FIRST: i32 = 1_000;
-const LAST: i32 = 1_191;
+const LAST: i32 = 1_599;
+const LATE: u64 = 3;
 const SPEEDS: [f64; 7] = [0.0, 15.0, 30.0, 60.0, 240.0, 720.0, 1_440.0];
 const FAILURE: &str = "the store could not read this hour";
 const WIDGETS: usize = 2;
@@ -176,6 +177,7 @@ struct Told {
     found: Found,
     issued: u64,
     retried: bool,
+    kept: bool,
 }
 
 impl Told {
@@ -209,6 +211,10 @@ impl Kit {
 
 struct Expected {
     hour: i32,
+    grid: i32,
+    slot: i32,
+    stride: i32,
+    playing: bool,
     generation: u64,
     next: Option<i32>,
     fraction: f32,
@@ -218,16 +224,20 @@ struct Expected {
 fn expected(clock: &Clock) -> Expected {
     let hour = clock.position.floor() as i32;
     let generation = clock.generation;
-    let moving = clock.playing && clock.speed > 0.0;
+    let playing = clock.playing;
+    let moving = playing && clock.speed > 0.0;
     let interval = |stride: i32| if moving { (f64::from(stride) / clock.speed) as f32 } else { f32::INFINITY };
-    if clock.playing && hour >= LAST {
-        return Expected { hour: LAST, generation, next: None, fraction: 0.0, interval: interval(1) };
+    if playing && hour >= LAST {
+        return Expected { hour: LAST, grid: LAST, slot: LAST, stride: 1, playing, generation, next: None, fraction: 0.0, interval: interval(1) };
     }
-    let interval = interval(if clock.playing { stride(clock.speed, clock.frame_rate) } else { 1 });
-    if clock.playing && clock.speed < clock.frame_rate {
-        return Expected { hour, generation, next: Some(hour + 1), fraction: (clock.position - f64::from(hour)) as f32, interval };
+    let stride = if playing { stride(clock.speed, clock.frame_rate) } else { 1 };
+    let grid = on_grid(hour, stride);
+    let slot = grid.max(FIRST).min(hour);
+    let interval = interval(stride);
+    if playing && clock.speed < clock.frame_rate {
+        return Expected { hour, grid, slot, stride, playing, generation, next: Some(hour + 1), fraction: (clock.position - f64::from(hour)) as f32, interval };
     }
-    Expected { hour, generation, next: None, fraction: 0.0, interval }
+    Expected { hour, grid, slot, stride, playing, generation, next: None, fraction: 0.0, interval }
 }
 
 struct Shown {
@@ -287,6 +297,23 @@ impl Run {
         self.told.get(&(hour, self.clock.generation)).filter(|t| !t.retried)
     }
 
+    fn at(&self, at: &Expected) -> i32 {
+        let g = self.clock.generation;
+        let within = |h: &i32| (at.slot..=at.hour).contains(h);
+        let answered = self.told.iter().filter(|((_, generation), t)| *generation == g && t.kept).map(|((h, _), _)| *h).filter(within).max();
+        answered.or_else(|| self.outstanding.keys().filter(|(_, generation)| *generation == g).map(|(h, _)| *h).filter(within).max()).unwrap_or(at.hour)
+    }
+
+    fn asked(&mut self) -> Result<Vec<Request>, String> {
+        let requests = self.page.requests(&self.clock);
+        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
+        let kept = expected(&self.clock).slot.min(LAST);
+        for ((hour, _), t) in &mut self.told {
+            t.kept &= *hour >= kept;
+        }
+        Ok(requests)
+    }
+
     fn project(&self, widget: usize, state: &State, hour: i32) -> Result<widget_bars::BarsModel, String> {
         let (view, options) = &self.views[widget];
         model(&BuiltProgram::of(view, options), options, state, hour)
@@ -309,8 +336,7 @@ impl Run {
     }
 
     fn frame(&mut self) -> Result<(), String> {
-        let requests = self.page.requests(&self.clock);
-        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
+        let requests = self.asked()?;
         let snapshot = self.world.now;
         self.pending.extend(requests.into_iter().map(|r| (r, snapshot)));
         self.check()
@@ -319,6 +345,12 @@ impl Run {
     fn deliver(&mut self, at: usize, how: How) -> Result<(), String> {
         self.hand(at, how);
         self.check()
+    }
+
+    fn hand_request(&mut self, request: Request) {
+        if let Some(at) = self.pending.iter().position(|(r, _)| *r == request) {
+            self.hand(at, How::Now);
+        }
     }
 
     fn hand(&mut self, at: usize, how: How) {
@@ -337,7 +369,7 @@ impl Run {
             {
                 self.delivered.push(Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) });
             }
-            self.told.insert(key, Told { found: found.clone(), issued, retried: false });
+            self.told.insert(key, Told { found: found.clone(), issued, retried: false, kept: true });
         }
         self.page.deliver(Delivery { request, found });
     }
@@ -347,7 +379,7 @@ impl Run {
         if !self.page.retry(widget) {
             return Err("the retry the failure advertises does nothing".into());
         }
-        let key = (expected(&self.clock).hour, self.clock.generation);
+        let key = (self.at(&expected(&self.clock)), self.clock.generation);
         self.told.get_mut(&key).ok_or("a retry for an hour never answered")?.retried = true;
         self.check()
     }
@@ -358,8 +390,9 @@ impl Run {
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
         let fades = if self.fades { Fades { enter: self.kit.tokens.motion.enter.seconds(), exit: self.kit.tokens.motion.exit.seconds() } } else { Fades::NONE };
         self.page.update(&cx, &self.clock, DT, fades, |_, _| {});
-        if decision.at != at.hour {
-            return Err(format!("the decision is for hour {} at clock hour {}", decision.at, at.hour));
+        let read = self.at(&at);
+        if decision.at != read {
+            return Err(format!("the decision is for hour {} where the stride {}..={} is read at {read}", decision.at, at.slot, at.hour));
         }
         if matches!(decision.body, Body::Failed { .. }) && decision.generation != Some(at.generation) {
             return Err(format!("a failure in generation {} names {:?}", at.generation, decision.generation));
@@ -396,7 +429,7 @@ impl Run {
 }
 
 fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
-    let (hour, g) = (at.hour, at.generation);
+    let (clock, hour, g) = (at.hour, run.at(at), at.generation);
     let told = run.told(hour);
     let playing = run.clock.playing;
     if !matches!(s.body, Body::Picture) && (s.lookahead.is_some() || s.fraction != 0.0) {
@@ -426,8 +459,8 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             if d.generation > g || !run.delivered.contains(&d) || !drawable(widget, *since) {
                 return Err(format!("held from {since} draws {d:?}, which was never delivered drawable to this widget"));
             }
-            if d.generation == g && *since > hour {
-                return Err(format!("held from {since}, after the clock hour {hour}"));
+            if d.generation == g && *since > clock {
+                return Err(format!("held from {since}, after the clock hour {clock}"));
             }
         }
         Body::NotRecorded { reason, .. } => {
@@ -468,13 +501,15 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
 }
 
 fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
-    let (hour, g) = (at.hour, at.generation);
+    let (clock, hour, g) = (at.hour, run.at(at), at.generation);
     if let Some(t) = run.told(hour) {
+        let outranked = run.delivered.iter().any(|d| d.generation == g && d.shows <= clock && d.rank() > (hour, 2));
+        let refused = t.exact(hour).is_some_and(|state| state.missing.is_some());
         let instead = match &t.found {
             Found::Outside => Some(matches!(s.body, Body::OutsideRecording { .. })),
             Found::Failed(_) => Some(matches!(s.body, Body::Failed { .. })),
-            _ if t.is_final(hour) && !t.drawable_exact(widget, hour) => Some(matches!(s.body, Body::NotRecorded { .. })),
-            _ if t.drawable_exact(widget, hour) && !matches!(s.body, Body::Picture) => return Err(format!("the exact reading for {hour} is presented as {:?}", s.body)),
+            _ if refused || t.exact(hour).is_some() && !outranked && !drawable(widget, hour) => Some(matches!(s.body, Body::NotRecorded { .. })),
+            _ if t.drawable_exact(widget, hour) && !outranked && !matches!(s.body, Body::Picture) => return Err(format!("the exact reading for {hour} is presented as {:?}", s.body)),
             _ => None,
         };
         match instead {
@@ -493,11 +528,11 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
         return Err(format!("the picture got worse: generation and rank {best:?} then {:?} drawing {:?}", s.body, s.drawn));
     }
     let presented = drawn.filter(|(generation, _)| *generation == g).map(|(_, rank)| rank);
-    let due = run.delivered.iter().filter(|d| d.generation == g && d.shows <= hour && drawable(widget, d.shows)).map(|d| d.rank()).max();
+    let due = run.delivered.iter().filter(|d| d.generation == g && d.shows <= clock && drawable(widget, d.shows)).map(|d| d.rank()).max();
     if let Some(due) = due
         && presented.is_none_or(|p| p < due)
     {
-        return Err(format!("a completed reading {due:?} this widget can draw at or before hour {hour} is not shown; presented {:?} drawing {:?}", s.body, s.drawn));
+        return Err(format!("a completed reading {due:?} this widget can draw at or before hour {clock} is not shown; presented {:?} drawing {:?}", s.body, s.drawn));
     }
     if drawn.is_some() {
         run.best[widget] = drawn;
@@ -580,6 +615,78 @@ fn invariant_5_ends_exact(run: &mut Run, then: bool, fail: bool) -> Result<(), S
     Ok(())
 }
 
+fn ahead(case: &Case, at: &Expected) -> Vec<i32> {
+    let count = if at.playing { case.late.max(u64::from(at.next.is_some())) } else { 0 };
+    (1..=i32::try_from(count).unwrap()).map(|j| at.grid + j * at.stride).filter(|&h| h <= LAST).collect()
+}
+
+fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), String> {
+    run.world.now = Frontiers { fine: LAST, coarse: LAST };
+    run.report();
+    let speed = SPEEDS[case.pace];
+    run.clock = Clock { position: f64::from(case.from) + 0.25, speed, playing: true, generation: run.clock.generation + 1, ..run.clock };
+    let step = speed / run.clock.frame_rate;
+    let warm = 2 * case.late;
+    let mut due: Vec<(u64, Request)> = Vec::new();
+    let mut first: Vec<usize> = Vec::new();
+    let mut seed = case.seed | 1;
+    let mut reach: Option<i32> = None;
+    for frame in 0..warm + 16 {
+        if frame > 0 {
+            run.clock.position += step;
+        }
+        let at = expected(&run.clock);
+        if at.hour >= LAST {
+            break;
+        }
+        let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _)| *at <= frame);
+        due = later;
+        for (_, request) in now {
+            run.hand_request(request);
+        }
+        let requests = run.asked()?;
+        let top = ahead(case, &at).last().copied().unwrap_or(at.grid);
+        if frame > warm
+            && let Some(before) = reach
+        {
+            let new = usize::try_from((top - before).max(0) / at.stride).unwrap();
+            let asked = requests.iter().filter(|r| r.source == 0).count();
+            if asked > new {
+                return Err(format!("frame {frame} after the warm-up asks {asked} hours where the lookahead reaches {new} new ones: {requests:?}"));
+            }
+        }
+        reach = Some(top);
+        let snapshot = run.world.now;
+        for request in requests {
+            let delay = if first.contains(&request.source) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % (case.late + 1)
+            } else {
+                first.push(request.source);
+                case.late
+            };
+            run.pending.push((request, snapshot));
+            if delay == 0 {
+                run.hand_request(request);
+            } else {
+                due.push((frame + delay, request));
+            }
+        }
+        run.check()?;
+        if frame >= warm {
+            for widget in 0..WIDGETS {
+                let body = run.page.panel(widget).body();
+                if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
+                    return Err(format!("widget {widget}: playing at {speed} h/s with answers at most {} frames late, frame {frame} after a warm-up of {warm} presents {body:?} at hour {}", case.late, at.hour));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 struct Case {
     start: i32,
@@ -588,6 +695,10 @@ struct Case {
     then: bool,
     fail: bool,
     fades: bool,
+    late: u64,
+    pace: usize,
+    from: i32,
+    seed: u64,
 }
 
 fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
@@ -630,15 +741,26 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
             Op::Retry => run.retry()?,
         }
     }
+    invariant_6_ahead_of_the_clock(&mut run, case)?;
     invariant_5_ends_exact(&mut run, case.then, case.fail)
 }
 
 fn case() -> impl Strategy<Value = Case> {
-    (FIRST - 30..LAST + 30, FIRST - 50..LAST, FIRST - 50..LAST + 1, any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(start, fine, coarse, then, fail, fades)| Case { start, fine, coarse, then, fail, fades })
+    let position = (FIRST - 30..LAST + 30, FIRST - 50..LAST, FIRST - 50..LAST + 1, any::<bool>(), any::<bool>(), any::<bool>());
+    let late = (0..=LATE, 1..SPEEDS.len(), FIRST..FIRST + 60, any::<u64>());
+    (position, late).prop_map(|((start, fine, coarse, then, fail, fades), (late, pace, from, seed))| Case { start, fine, coarse, then, fail, fades, late, pace, from, seed })
 }
 
 fn quiet(start: i32, fine: i32, coarse: i32) -> Case {
-    Case { start, fine, coarse, then: false, fail: false, fades: true }
+    Case { start, fine, coarse, then: false, fail: false, fades: true, late: 0, pace: 1, from: FIRST, seed: 1 }
+}
+
+#[test]
+fn every_frame_at_top_speed_shows_the_slots_picture_when_answers_come_a_frame_late() {
+    for (late, pace) in [(1, SPEEDS.len() - 1), (1, SPEEDS.len() - 2), (2, 3), (3, 2), (1, 1)] {
+        let case = Case { late, pace, from: FIRST + 7, ..quiet(1_010, LAST, LAST) };
+        assert_eq!(play(&case, &[]), Ok(()), "{late} frames late at {} h/s", SPEEDS[pace]);
+    }
 }
 
 #[test]

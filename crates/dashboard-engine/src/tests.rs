@@ -157,7 +157,7 @@ fn placements_reading_one_dataset_share_its_source() {
 
 proptest! {
     #[test]
-    fn every_request_is_for_the_clock_hour_or_the_next_and_each_new_hour_is_read_once(
+    fn every_request_is_for_the_clock_hour_or_the_next_each_new_hour_is_read_once_and_every_frame_shows_its_stride(
         steps in proptest::collection::vec((0.0f64..48.0, prop_oneof![Just(0.0), Just(1.0), Just(30.0), Just(60.0), Just(240.0), Just(500.0), Just(1_440.0), Just(5_000.0)], any::<bool>(), 0u64..3), 1..60)
     ) {
         let mut engine = Engine::new();
@@ -194,13 +194,9 @@ proptest! {
                 prop_assert!(engine.deliver(exact(r)).accepted());
             }
             let decision = engine.decide(source, c.playing);
-            if reading_frame {
-                prop_assert_eq!(decision.body, Body::Picture);
-                prop_assert_eq!(decision.hour, hour);
-                prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
-            } else {
-                prop_assert!(decision.body == Body::Picture && decision.hour == hour || matches!(decision.body, Body::Held { since } if since < hour), "{:?}", decision.body);
-            }
+            prop_assert_eq!(decision.body, Body::Picture);
+            prop_assert!((cadence.slot..=hour).contains(&decision.hour), "a picture of {} outside the stride {}..={hour}", decision.hour, cadence.slot);
+            prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
         }
     }
 
