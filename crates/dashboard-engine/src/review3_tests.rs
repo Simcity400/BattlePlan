@@ -207,18 +207,30 @@ fn factories(tags: &[&str]) -> Arc<State> {
 }
 
 #[test]
-fn r3_6_the_chip_says_what_is_presented_when_a_held_reading_cannot_be_drawn() {
-    let kit = Kit::new();
-    let view = views::find("factories", "country").unwrap();
-    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
-    let mut page = page_of(view, options);
-    let c = clock(48.0, 0.0, false, 0);
-    for r in page.requests(&c) {
-        page.deliver(Delivery { request: r, found: Found::Reading { shows: 47, quality: Quality::Coarse, state: factories(&["AAA"]) } });
+fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_says_so() {
+    for drawn in [false, true] {
+        let kit = Kit::new();
+        let view = views::find("factories", "country").unwrap();
+        let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap();
+        let mut page = page_of(view, options);
+        let before = clock(23.0, 0.0, false, 0);
+        for r in page.requests(&before).into_iter().filter(|_| drawn) {
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: 23, quality: Quality::Exact, state: factories(&["AAA"]) } });
+        }
+        page.update(&kit.cx(), &before, 0.0, Fades::NONE, |_, _| {});
+        let c = clock(48.0, 0.0, false, 0);
+        for r in page.requests(&c) {
+            page.deliver(Delivery { request: r, found: Found::Reading { shows: 47, quality: Quality::Coarse, state: factories(&["BBB"]) } });
+        }
+        page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
+        let panel = page.panel(0);
+        let shown = (panel.body.clone(), panel.frame.time, panel.model().map(|m| m.hour));
+        if drawn {
+            assert_eq!(shown, (Body::Held { since: 23 }, Some(TimeChip::Held { hour: 23 }), Some(23)), "the hour-23 model is lost to a tentative reading");
+        } else {
+            assert_eq!(shown, (Body::Waiting, Some(TimeChip::Reading { hour: 48, spinner: true }), None), "the chip still says Held from hour 47 over an empty widget");
+        }
     }
-    page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body, Body::Waiting);
-    assert_eq!(page.panel(0).frame.time, Some(TimeChip::Reading { hour: 48, spinner: true }), "the chip still says Held from hour 47 over an empty widget");
 }
 
 #[test]
