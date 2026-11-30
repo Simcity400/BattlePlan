@@ -228,16 +228,22 @@ fn a_row_leaving_the_front_and_one_arriving_at_the_back_rewrite_only_their_own_o
     let mut shown = Presented::default();
     scene.reconcile(window(0..40), Fades::NONE);
     shown.apply(&scene.patch());
+    let (live, marks) = (40 * 6, 40 * 6);
+    let mut compactions = 0;
     for s in 1..400u32 {
+        let before = scene.order_len();
         scene.reconcile(window(s..s + 40), Fades::NONE);
         let p = scene.patch();
-        if s == 1 {
-            assert!(p.order.len() <= 2 * 6, "{} order entries rewritten for one row out and one in", p.order.len());
+        if scene.order_len() < before {
+            compactions += 1;
+        } else {
+            assert!(p.order.len() <= 2 * 6, "step {s}: {} order entries rewritten for one row out and one in", p.order.len());
         }
         shown.apply(&p);
         assert_eq!(bytes(&resolved(shown.draw_list())), bytes(&expected(&window(s..s + 40))), "step {s}");
-        assert!(scene.order_len() <= 2 * (40 * 6 + 40 * 6) + 64, "step {s}: the order holds {} entries for {} live records", scene.order_len(), 40 * 6);
+        assert!(scene.order_len() <= 2 * (live + marks) + 64 + 6, "step {s}: the order holds {} entries for {live} live records", scene.order_len());
     }
+    assert!((1..=8).contains(&compactions), "a steadily sliding window grows by its new rows and compacts now and then, not every step: {compactions} compactions in 399 steps");
 }
 
 #[test]
