@@ -1041,13 +1041,7 @@ impl Scene {
         let t = self.slot_transform(h.slot);
         match &h.band {
             None => transform_rect(&t, h.rect).contains(point),
-            Some(band) => {
-                if t.scale.x == 0.0 || t.scale.y == 0.0 {
-                    return false;
-                }
-                let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
-                band.contains(local, self.fraction)
-            }
+            Some(band) => band.posed(&t).contains(point, self.fraction),
         }
     }
 

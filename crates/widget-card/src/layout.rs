@@ -403,7 +403,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let next_meters = next.zip(next_cols.as_ref()).map(|(n, c)| Meters { model: &n.meters, cols: c });
 
     let (mut kept, before) = match prior {
-        Some(p) if p.geo == geo => (p.rows, Some((p.model, p.next))),
+        Some(p) if p.geo == geo && next.map(|n| n.meters.rows.columns()) == p.next.map(|n| n.meters.rows.columns()) => (p.rows, Some((p.model, p.next))),
         _ => (Vec::new(), None),
     };
     let mut visible = Vec::with_capacity(last - first);

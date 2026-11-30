@@ -996,3 +996,122 @@ fn a_note_the_hole_cannot_hold_is_not_drawn_cut_and_the_reading_still_carries_th
         assert!(whole.1.spoken.contains(crate::AT_LEAST), "{}", whole.1.spoken);
     }
 }
+
+fn fills(l: &BreakdownLayout) -> Vec<(scene_marks::Key, Rect)> {
+    l.picture.iter().filter_map(|m| if let Mark::Fill { key, rect, .. } = m { Some((*key, rect.from)) } else { None }).collect()
+}
+
+#[test]
+fn pending_part_preserves_mosaic_scale() {
+    let kit = Kit::new();
+    let mut b = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("A", who("Arvenia", 0), known(25));
+    b.part("B", who("Belmar", 1), Value::Pending(reason("Loading hour 12")));
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let tiles = fills(&d.layout);
+    let area = |r: &Rect| r.width() * r.height();
+    let a_key = scene_marks::Key::of(("breakdown", "tile", format!("{:?}", Piece::Row(RowKey::from("A"))).as_str()));
+    let a = tiles.iter().find(|(k, _)| *k == a_key).map(|(_, r)| area(r)).expect("A has a tile");
+    let all = tiles.iter().fold(None::<Rect>, |u, (_, r)| Some(u.map_or(*r, |u| Rect::new(u.x0.min(r.x0), u.y0.min(r.y0), u.x1.max(r.x1), u.y1.max(r.y1))))).unwrap();
+    let ratio = a / area(&all);
+    assert!((0.2..0.3).contains(&ratio), "A is 25 of a whole of 100 and covers {ratio} of the mosaic");
+    let it = crate::facts::item(&m.rows, &crate::facts::Cols::of(&m.rows), &crate::facts::Tree::of(&m.rows, &crate::facts::Cols::of(&m.rows)), &m.spec.0, &crate::facts::whole(&m.rows, &crate::facts::Cols::of(&m.rows), &crate::facts::Tree::of(&m.rows, &crate::facts::Cols::of(&m.rows)), &m.spec.0), 0);
+    assert_eq!(it.share.as_ref().map(|s| s.text().drawn.clone()), Some("25%".to_owned()));
+    let unknown = reading(&m, &d.layout).into_iter().filter(|(s, _, shown)| s.is_empty() && *shown == Shown::Missing).count();
+    assert!(unknown > 0, "the rest of the whole is drawn and read as not known yet: {:?}", reading(&m, &d.layout));
+}
+
+#[test]
+fn sibling_edit_invalidates_spoken_share() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |b_value: i64| {
+        let mut b = BreakdownBuilder::parts(10, "Spent", Format::Integer);
+        b.whole(known(200));
+        b.part("P", who("Plans", 0), known(100));
+        b.child("P", "A", kid("Alpha"), Tint::Of(0), known(40));
+        b.child("P", "B", kid("Beta"), Tint::Of(1), known(b_value));
+        b.part("Q", who("Quarters", 1), known(20));
+        b.build().unwrap()
+    };
+    let (before, after) = (with(60), with(70));
+    let body = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let mut state = BreakdownState::default();
+    state.toggled = vec![(RowKey::from("P"), true)];
+    let first = Breakdown::layout(&before, None, &state, body, &cx);
+    let kept = Breakdown::relayout(&after, None, &state, body, &cx, widget_core::Previous { model: &before, next: None, state: &state, body, layout: first });
+    let fresh = Breakdown::layout(&after, None, &state, body, &cx);
+    let a = Piece::Row(RowKey::from(child_key("P", "A").as_str()));
+    let said = |l: &BreakdownLayout| l.list_row(&a).expect("A is listed").spoken.spoken.clone();
+    assert!(!said(&fresh).contains("of Plans"), "the children now exceed P, so no share within it is given: {}", said(&fresh));
+    assert_eq!(said(&kept), said(&fresh), "the kept row of A says what a fresh one says");
+    let tip = crate::tooltip(&after, &fresh, &a).unwrap();
+    assert!(!tip.rows.iter().any(|r| r.label.contains("of Plans")), "{:?}", tip.rows);
+}
+
+#[test]
+fn remainder_fits_parts_scale() {
+    let kit = Kit::new();
+    let mut b = BreakdownBuilder::parts(10, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("p", who("Ports", 0), known(10));
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
+    let mark = |piece: &Piece, name: &str| {
+        let (group, _) = crate::list::group_key(piece);
+        d.layout.list_row(piece).expect("a listed row").marks.iter().find_map(|mk| match mk {
+            Mark::Fill { key, rect, .. } | Mark::Hatch { key, rect, .. } if *key == group.child(name) => Some(rect.from),
+            _ => None,
+        })
+    };
+    let part = Piece::Row(RowKey::from("p"));
+    let track = mark(&part, "track").expect("the part's track");
+    let part_bar = mark(&part, "bar").expect("the part's bar");
+    let rest_bar = mark(&Piece::Rest, "bar").expect("the rest's bar");
+    assert!(rest_bar.x1 <= track.x1 + 0.5, "the rest's bar ends at {} beyond the track's end at {}", rest_bar.x1, track.x1);
+    let ratio = rest_bar.width() / part_bar.width();
+    assert!((ratio - 9.0).abs() < 0.2, "90 is drawn {ratio} times as long as 10");
+}
+
+#[test]
+fn part_named_rest_keeps_remainder() {
+    let kit = Kit::new();
+    for form in FORMS {
+        for key in ["Rest", "Whole", "Ring"] {
+            let mut b = BreakdownBuilder::new(10, form, "Spent", Format::Integer);
+            b.whole(known(100));
+            b.part(key, who("Reserve", 0), known(75));
+            let m = b.build().unwrap();
+            let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
+            assert!(d.scene.faults().is_empty(), "{form:?} {key}: {:?}", d.scene.faults());
+            let nodes = d.scene.semantics();
+            assert!(nodes.iter().any(|n| n.name == crate::facts::REST), "{form:?}: a part keyed {key} hides the remainder: {:?}", nodes.iter().map(|n| &n.name).collect::<Vec<_>>());
+            assert!(nodes.iter().any(|n| n.name == "Reserve"), "{form:?}: a part keyed {key} is itself drawn");
+            assert_eq!(shown_of(&m, &d.layout, "", "unaccounted"), Some(Shown::Missing), "{form:?} {key}");
+        }
+    }
+}
+
+#[test]
+fn reset_validates_following_edits() {
+    let mut b = BreakdownBuilder::parts(10, "Spent", Format::Integer);
+    b.whole(known(100));
+    b.part("P", who("Plans", 0), known(100));
+    b.child("P", "C", kid("Coast"), Tint::Of(0), known(30));
+    let start = b.build().unwrap();
+    let delta = crate::BreakdownDelta { rows: widget_core::model::TableDelta { reset: Some(start.rows.clone()), removed: vec![RowKey::from("P")], ..widget_core::model::TableDelta::default() }, ..crate::BreakdownDelta::default() };
+    let mut after = start.clone().into_model();
+    after.change(&delta).unwrap();
+    assert!(after.check().is_err(), "the delta's result leaves C under an absent parent");
+    let mut held = start.clone();
+    match held.apply(&delta) {
+        Err(widget_core::model::DeltaError::Refused(r)) => {
+            assert_eq!(r.row.as_ref().map(RowKey::as_str), Some(child_key("P", "C").as_str()), "{r}");
+            assert_eq!(r.column.as_deref(), Some(crate::col::PARENT), "{r}");
+        }
+        other => panic!("a delta whose result breaks check is admitted: {other:?}"),
+    }
+    assert_eq!(*held, *start, "a refused delta changes nothing");
+}

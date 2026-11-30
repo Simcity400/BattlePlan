@@ -8,6 +8,7 @@ pub mod datasets;
 pub mod latest;
 pub mod content;
 pub mod facts;
+pub mod flags;
 pub mod presentation;
 pub mod products;
 pub mod queries;

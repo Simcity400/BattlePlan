@@ -32,7 +32,7 @@ impl FlowTarget {
     pub fn id(&self) -> Arc<str> {
         match self {
             FlowTarget::Node(e) => Arc::from(e.id()),
-            FlowTarget::Ribbon(a, b) => Arc::from(format!("{}>{}", a.id(), b.id())),
+            FlowTarget::Ribbon(a, b) => Arc::from(crate::model::joined(&a.id(), &b.id())),
         }
     }
 
@@ -362,7 +362,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         (_, Side::Centre) => (cx.ink(st.centre_mark), false),
         _ => (cx.ink(st.node_mark), false),
     };
-    let accounted = |g: &NodeGeo, u: &Unaccounted| if matches!(u, Unaccounted::Some(_)) { g.flows.min(g.solid) } else { g.solid };
+    let accounted = |g: &NodeGeo, u: &Unaccounted| if matches!(u, Unaccounted::Some(_)) { g.known.min(g.solid) } else { g.solid };
     let then = c.then.filter(|(_, r)| glides(&read.figure, &r.entries[i].figure) && matches!(r.entries[i].unaccounted, Unaccounted::Some(_)) == matches!(read.unaccounted, Unaccounted::Some(_))).map(|(t, r)| (t.nodes[i], &r.entries[i].unaccounted));
     let bar_state = shown_of(&read.figure);
     if read.figure.measured().is_some() {
@@ -382,7 +382,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     pen.shows("bar", bar_state);
     match &read.unaccounted {
         Unaccounted::Some(v) => {
-            let top = g.bar.0 + g.flows;
+            let top = g.bar.0 + accounted(&g, &read.unaccounted);
             let end = g.bar.0 + g.bar.1;
             let y0 = if end - top < st.missing_ribbon_height { (end - st.missing_ribbon_height).max(g.bar.0) } else { top };
             pen.hatch(Rect::new(x, y0, x + w, (y0 + st.missing_ribbon_height).max(end)));
@@ -517,36 +517,38 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let x = curve.x();
     let k = curve.curvature;
     if g.band > 0.0 {
-        let mut band = |n: &Ends, t: Option<&Ends>, ink: Color| pen.marks.push(Mark::Band { x, edges: curve.tween(n, t), curvature: k, ink });
         match split {
             Some(f) => {
-                let known: f64 = f.parts.iter().filter_map(|p| p.amount.amount()).sum();
-                let next_parts: Option<Vec<f64>> = next.zip(then.as_ref()).and_then(|((nm, nc), _)| {
+                let whole = f.amount.amount().unwrap_or(0.0);
+                let next_parts: Option<(f64, Vec<f64>)> = next.zip(then.as_ref()).and_then(|((nm, nc), _)| {
                     let e = nm.edges.position(&link.edges[0])?;
                     let nf = compose_edge(nm, nc, e);
-                    let same = nf.parts.len() == f.parts.len() && nf.parts.iter().zip(&f.parts).all(|(a, b)| a.key == b.key) && nf.split_drawn();
-                    same.then(|| nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect())
+                    let same = nf.parts.len() == f.parts.len() && nf.parts.iter().zip(&f.parts).all(|(a, b)| a.key == b.key && a.amount.amount().is_some() == b.amount.amount().is_some()) && nf.split_drawn();
+                    same.then(|| (nf.amount.amount().unwrap_or(0.0), nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect()))
                 });
-                let next_known: f64 = next_parts.as_ref().map_or(0.0, |v| v.iter().sum());
+                let share = |v: f64, of: f64| if of > 0.0 { (v / of) as f32 } else { 0.0 };
                 let (mut off_now, mut off_then) = (0.0f32, 0.0f32);
+                let moving = then.as_ref().zip(next_parts.as_ref());
                 for (n, p) in f.parts.iter().enumerate() {
-                    let share = if known > 0.0 { (p.amount.amount().unwrap_or(0.0) / known) as f32 } else { 0.0 };
-                    let part_now = Ends { a: now.a + off_now, b: now.b + off_now, width: now.width * share };
+                    let Some(v) = p.amount.amount() else { continue };
+                    let part_now = Ends { a: now.a + off_now, b: now.b + off_now, width: now.width * share(v, whole) };
                     off_now += part_now.width;
-                    let part_then = match (&then, &next_parts) {
-                        (Some(t), Some(v)) => {
-                            let s = if next_known > 0.0 { (v[n] / next_known) as f32 } else { 0.0 };
-                            let e = Ends { a: t.a + off_then, b: t.b + off_then, width: t.width * s };
-                            off_then += e.width;
-                            Some(e)
-                        }
-                        _ => None,
-                    };
+                    let part_then = moving.map(|(t, (of, vs))| {
+                        let e = Ends { a: t.a + off_then, b: t.b + off_then, width: t.width * share(vs[n], *of) };
+                        off_then += e.width;
+                        e
+                    });
                     let ink = p.paint.map_or_else(|| cx.ink(st.ribbon_mark), |pt| pt.resolve(cx.tokens));
-                    band(&part_now, part_then.as_ref(), alpha(ink, opacity));
+                    pen.marks.push(Mark::Band { x, edges: curve.tween(&part_now, part_then.as_ref()), curvature: k, ink: alpha(ink, opacity) });
+                }
+                if f.unattributed() {
+                    let rest_now = Ends { a: now.a + off_now, b: now.b + off_now, width: (now.width - off_now).max(0.0) };
+                    let rest_then = moving.map(|(t, _)| Ends { a: t.a + off_then, b: t.b + off_then, width: (t.width - off_then).max(0.0) });
+                    pen.marks.push(Mark::BandHatch { x, edges: curve.tween(&rest_now, rest_then.as_ref()), curvature: k });
+                    pen.shows("split", Shown::Partial);
                 }
             }
-            None => band(&now, then.as_ref(), alpha(band_ink(c, &link.from), opacity)),
+            None => pen.marks.push(Mark::Band { x, edges: curve.tween(&now, then.as_ref()), curvature: k, ink: alpha(band_ink(c, &link.from), opacity) }),
         }
     }
     let unread = st.missing_ribbon_height;
@@ -611,7 +613,7 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
     if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
         entries.push(LegendEntry { label: NOT_RECORDED.into(), colour: Color::TRANSPARENT, hatched: true });
     }
-    if shown(&["bar", "amount", "figure", "name", "unaccounted"], &[Shown::Partial, Shown::AtLeast]) {
+    if shown(&["bar", "amount", "figure", "name", "unaccounted", "split"], &[Shown::Partial, Shown::AtLeast]) {
         entries.push(LegendEntry { label: PARTLY.into(), colour: Color::TRANSPARENT, hatched: true });
     }
     if shown(&["unaccounted"], &[Shown::Exact]) {

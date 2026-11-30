@@ -331,10 +331,10 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
     for field in ["Game folder", "Paradox user folder", "Recordings folder", app_shell::settings_page::CHOOSE] {
         assert!(find(&folders, field).is_some(), "the folders page offers {field}");
     }
-    assert_eq!(end["settings"]["folders"]["recordings"].as_str().map(|p| p.replace('\\', "/")), Some(typed.replace('\\', "/")));
+    assert_eq!(end["app"]["settings"]["folders"]["recordings"].as_str().map(|p| p.replace('\\', "/")), Some(typed.replace('\\', "/")));
     assert_eq!(end["app"]["library"]["state"], "listed", "{:#}", end["app"]["library"]);
     assert_eq!(end["app"]["library"]["entries"][0]["name"], "first");
-    assert_eq!(end["settings"]["appearance"]["scheme"], "Light");
+    assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light");
     assert_eq!(end["app"]["writes"]["settings"]["state"], "saved");
     let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
     assert_eq!(written["document"]["appearance"]["scheme"], "Light", "the change is in the file, written atomically");
@@ -346,7 +346,7 @@ fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
     let run = Run::new("relative");
     let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
     let end = run.play(steps, &[]);
-    assert_eq!(end["settings"]["folders"]["recordings"], Value::Null, "nothing was kept: {:#}", end["settings"]["folders"]);
+    assert_eq!(end["app"]["settings"]["folders"]["recordings"], Value::Null, "nothing was kept: {:#}", end["app"]["settings"]["folders"]);
     assert!(notices(&end).iter().any(|text| text.contains("recordings")), "the refusal names the path: {:#}", end["app"]["notices"]);
 }
 
@@ -358,7 +358,7 @@ fn a_failed_settings_write_shows_the_failure_and_its_retry() {
     let end = run.play(steps, &[]);
     assert_eq!(end["app"]["writes"]["settings"]["state"], "failed", "{:#}", end["app"]["writes"]);
     assert!(find(&end, app_shell::chrome::TRY_AGAIN).is_some(), "the failed write offers its retry");
-    assert_eq!(end["settings"]["appearance"]["scheme"], "Light", "the change still applies for this session");
+    assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light", "the change still applies for this session");
 }
 
 #[test]
@@ -535,4 +535,348 @@ fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
     let hovered = end["hovered"].as_str().unwrap_or("");
     assert!(hovered.starts_with("Widget"), "the pointer is over a widget surface: {hovered}");
     assert!(end["app"]["input"]["focus"].to_string().contains("Widget"), "the press gave the widget the keyboard: {:#}", end["app"]["input"]);
+}
+
+fn pages_file(run: &Run, document: &app_state::layout::PagesDocument) {
+    std::fs::write(config(run).join("pages.json"), serde_json::to_vec(&app_state::document::Stored(document.clone())).unwrap()).unwrap();
+}
+
+fn written_pages(run: &Run) -> Value {
+    serde_json::from_slice::<Value>(&std::fs::read(config(run).join("pages.json")).unwrap()).unwrap()["document"].clone()
+}
+
+fn widget(snapshot: &Value, placement: u64) -> &Value {
+    snapshot["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["placement"] == placement).unwrap_or_else(|| panic!("placement {placement} is drawn: {:#}", snapshot["dashboard"]["widgets"]))
+}
+
+fn entry(snapshot: &Value, placement: u64) -> Value {
+    snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().find(|w| w["placement"] == placement).cloned().unwrap_or(Value::Null)
+}
+
+fn stacked() -> app_state::layout::PagesDocument {
+    use app_state::layout::{Cell, PlacementId};
+    let catalogue = app_shell::catalogue::build();
+    let mut document = catalogue.document();
+    let placements = catalogue.views.iter().enumerate().map(|(at, entry)| {
+        let at = u16::try_from(at).unwrap();
+        catalogue.placement(&entry.view, PlacementId(u32::from(at) + 1), Some(Cell { x: 0, y: at * 10, w: 12, h: 10 })).unwrap()
+    });
+    document.pages[0].layouts[0].placements = placements.collect();
+    document
+}
+
+#[test]
+fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
+    let run = Run::new("layouts-unwritten");
+    std::fs::create_dir_all(config(&run).join("pages.json")).unwrap();
+    let steps = script([vec![
+        frames(1),
+        app(json!({ "Pages": "AddPage" })),
+        frames(1),
+        app(json!({ "Pages": "Back" })),
+        frames(1),
+        json!("settle"),
+        frames(2),
+        json!({ "snapshot": run.path("failed.json") }),
+        json!({ "press": app_shell::chrome::TRY_AGAIN }),
+        frames(1),
+        json!("settle"),
+        frames(2),
+    ]]);
+    let end = run.play(steps, &[]);
+    let failed = run.snapshot("failed.json");
+    assert_eq!(failed["app"]["writes"]["layouts"]["state"], "failed", "{:#}", failed["app"]["writes"]);
+    let text = format!("Couldn’t save your pages and layouts: {}", failed["app"]["writes"]["layouts"]["why"].as_str().unwrap());
+    assert!(find(&failed, &text).is_some(), "the failure is drawn by name");
+    let started = |snapshot: &Value| snapshot["files"]["started"].as_array().unwrap().len();
+    assert!(started(&end) > started(&failed), "Try again writes the document again: {:#}", end["files"]);
+    assert_eq!(end["app"]["writes"]["layouts"]["state"], "failed", "the folder is still in the way, and it says so");
+}
+
+#[test]
+fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() {
+    use app_state::layout::{Cell, PageId, PlacementId};
+    let run = Run::new("switch");
+    let recording = run.recording("campaign");
+    let catalogue = app_shell::catalogue::build();
+    let mut document = catalogue.document();
+    let first = document.pages[0].clone();
+    let mut second = first.clone();
+    second.id = PageId("second".into());
+    second.label = "Second".into();
+    let shared = first.layouts[0].placements[0].clone();
+    let other = catalogue.placement(&catalogue.views.last().unwrap().view, PlacementId(90), Some(Cell { x: 6, y: 0, w: 6, h: 10 })).unwrap();
+    second.layouts[0].placements = vec![shared.clone(), other];
+    document.pages = vec![first, second];
+    pages_file(&run, &document);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    let before = run.snapshot("before.json");
+    assert_eq!(end["app"]["page"]["id"], "second");
+    assert_eq!(end["dashboard"]["generation"], before["dashboard"]["generation"], "a page switch keeps the page: it is arranged, never built anew");
+    assert!(end["dashboard"]["arranged"].as_u64().unwrap() > before["dashboard"]["arranged"].as_u64().unwrap());
+    let id = u64::from(shared.id.0);
+    assert_eq!(widget(&end, id)["source"], widget(&before, id)["source"], "the shared widget keeps its source");
+    assert_eq!(widget(&end, id)["body"], widget(&before, id)["body"], "and its reading");
+    assert_eq!(widget(&end, id)["requests"], widget(&before, id)["requests"], "nothing was asked again for the shared source");
+    assert!(widget(&end, 90)["body"].is_string());
+}
+
+#[test]
+fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
+    let run = Run::new("offscreen");
+    let recording = run.recording("campaign");
+    pages_file(&run, &stacked());
+    let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("top.json") }), json!({ "wheel": { "x": 700.0, "y": 400.0, "dy": -100000.0 } }), frames(3), json!("settle"), frames(3)]]);
+    let end = run.play(steps, &[]);
+    let top = run.snapshot("top.json");
+    let widgets = top["dashboard"]["widgets"].as_array().unwrap();
+    let shown: Vec<&Value> = widgets.iter().filter(|w| w["hidden"] == false).map(|w| &w["source"]).collect();
+    let alone: Vec<&Value> = widgets.iter().filter(|w| w["hidden"] == true && !shown.contains(&&w["source"])).collect();
+    assert!(!alone.is_empty(), "some widget below the fold reads a source no shown widget reads: {widgets:#?}");
+    for widget in &alone {
+        assert_eq!(widget["requests"], 0, "a hidden widget makes no request: {widget:#}");
+        assert_eq!(widget["patches"], 0, "a hidden widget makes no patch: {widget:#}");
+    }
+    let last = alone.last().unwrap()["placement"].as_u64().unwrap();
+    let revealed = widget(&end, last);
+    assert_eq!(revealed["hidden"], false, "scrolled into the area, it is shown: {revealed:#}");
+    assert!(revealed["requests"].as_u64().unwrap() > 0 || revealed["patches"].as_u64().unwrap() > 0, "and asks and draws: {revealed:#}");
+}
+
+#[test]
+fn hovering_a_widget_draws_its_tooltip_from_the_data() {
+    let run = Run::new("tooltip");
+    let recording = run.recording("campaign");
+    if !run.baked(&recording) {
+        return;
+    }
+    let probe = run.play(script([opened(&recording), vec![frames(3), json!("settle"), frames(3)]]), &[]);
+    let mut points = Vec::new();
+    for widget in probe["dashboard"]["widgets"].as_array().unwrap() {
+        let rect: Vec<f64> = widget["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        points.push(((rect[0] + rect[2]) / 2.0, rect[1] + (rect[3] - rect[1]) * 0.3));
+    }
+    let mut moves = vec![opened(&recording), vec![frames(3), json!("settle"), frames(3)]];
+    for (at, (x, y)) in points.iter().enumerate() {
+        moves.push(vec![json!({ "wheel": { "x": x, "y": y, "dy": 0.0 } }), frames(2), json!({ "snapshot": run.path(&format!("point{at}.json")) })]);
+    }
+    run.play(script(moves), &[]);
+    let found = (0..points.len()).map(|at| run.snapshot(&format!("point{at}.json"))).find_map(|end| end["tooltips"].as_array().unwrap().first().cloned().map(|tip| (end.clone(), tip)));
+    let (end, tip) = found.expect("pointing into a widget with rows shows a tooltip");
+    let title = tip["title"].as_str().unwrap();
+    assert!(find(&end, title).is_some(), "the chrome draws the tooltip's title: {title}");
+    assert!(!tip["rows"].as_array().unwrap().is_empty(), "with its rows: {tip:#}");
+}
+
+#[test]
+fn a_damaged_unit_is_named_rebaked_on_the_pool_and_read_again() {
+    let run = Run::new("damage");
+    let recording = run.recording("campaign");
+    if !run.baked(&recording) {
+        return;
+    }
+    let settle: Vec<Value> = (0..4).flat_map(|_| [frames(10), json!("settle")]).chain([frames(10)]).collect();
+    let steps = script([vec![json!({ "damage": recording })], opened(&recording), settle, vec![json!({ "shot": run.path("repaired.png") })]]);
+    let end = run.play(steps, &[]);
+    assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
+    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#}", end["rebakes"]);
+    let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
+    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget reads again: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
+}
+
+#[test]
+fn page_tabs_add_rename_and_delete_a_page_through_the_pages_machine() {
+    use app_shell::arrange::*;
+    let run = Run::new("tabs");
+    let recording = run.recording("campaign");
+    let select_all = json!({ "key": { "name": "A", "ctrl": true } });
+    let steps = script([
+        opened(&recording),
+        vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Logistics" }), frames(1), json!({ "press": SAVE }), frames(2), json!({ "snapshot": run.path("added.json") })],
+        vec![json!({ "press": PAGE_MENU }), frames(2), json!({ "press": DELETE_PAGE }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DELETE }), frames(2), json!("settle"), frames(1)],
+    ]);
+    let end = run.play(steps, &[]);
+    let added = run.snapshot("added.json");
+    let labels: Vec<&str> = added["app"]["pages"].as_array().unwrap().iter().map(|p| p["label"].as_str().unwrap()).collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(labels.contains(&"Logistics"), "{labels:?}");
+    assert!(find(&added, "Logistics").is_some(), "the new tab is drawn");
+    let asking = run.snapshot("asking.json");
+    assert!(find(&asking, "Delete “Logistics”?").is_some(), "deleting asks first");
+    assert_eq!(end["app"]["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(written_pages(&run)["pages"].as_array().unwrap().len(), 1, "the deletion is saved");
+}
+
+#[test]
+fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switches_back() {
+    use app_shell::arrange::*;
+    let run = Run::new("edit");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let moved_widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| entry(&probe, w["placement"].as_u64().unwrap())["cell"]["x"].as_u64().unwrap() > 0).last().unwrap().clone();
+    let placement = moved_widget["placement"].as_u64().unwrap();
+    let title = moved_widget["name"].as_str().unwrap().to_owned();
+    let select_all = json!({ "key": { "name": "A", "ctrl": true } });
+    let steps = script([
+        opened(&recording),
+        vec![json!({ "press": EDIT }), frames(2), json!({ "snapshot": run.path("editing.json") }), json!({ "shot": run.path("editing.png") })],
+        vec![json!({ "press": format!("Move “{title}” left") }), frames(2), json!({ "press": format!("{TALLER}: “{title}”") }), frames(2), json!({ "snapshot": run.path("moved.json") })],
+        vec![json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
+        vec![json!({ "press": "Layout: Tall" }), frames(2), json!({ "press": "Default" }), frames(2), json!("settle"), frames(1)],
+    ]);
+    let end = run.play(steps, &[]);
+    let editing = run.snapshot("editing.json");
+    assert_eq!(editing["app"]["page"]["state"], "editing");
+    let moved = run.snapshot("moved.json");
+    let cell = |snapshot: &Value| entry(snapshot, placement)["cell"].clone();
+    assert_eq!(cell(&moved)["x"].as_u64().unwrap() + 1, cell(&probe)["x"].as_u64().unwrap(), "moved one cell left");
+    assert_eq!(cell(&moved)["h"].as_u64().unwrap(), cell(&probe)["h"].as_u64().unwrap() + 1, "one cell taller");
+    let saved = run.snapshot("saved.json");
+    assert_eq!(saved["app"]["page"]["state"], "viewing");
+    assert_eq!(saved["app"]["page"]["layout"], "Tall");
+    let layouts: Vec<String> = written_pages(&run)["pages"][0]["layouts"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(layouts, ["Default", "Tall"], "the new layout is saved beside the old one");
+    assert_eq!(end["app"]["page"]["layout"], "Default", "the layout menu switches back");
+    assert_eq!(cell(&end), cell(&probe));
+}
+
+#[test]
+fn discarding_and_resetting_an_edited_layout_ask_first() {
+    use app_shell::arrange::*;
+    let run = Run::new("discard");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let title = probe["dashboard"]["widgets"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_owned();
+    let steps = script([
+        opened(&recording),
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{TALLER}: “{title}”") }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2)],
+    ]);
+    let end = run.play(steps, &[]);
+    assert_eq!(run.snapshot("asking.json")["app"]["page"]["state"], "confirming-discard");
+    let discarded = run.snapshot("discarded.json");
+    assert_eq!(discarded["app"]["page"]["state"], "viewing");
+    assert_eq!(discarded["app"]["page"]["widgets"], probe["app"]["page"]["widgets"], "nothing moved");
+    assert_eq!(run.snapshot("reset.json")["app"]["page"]["state"], "confirming-reset");
+    assert_ne!(end["app"]["page"]["state"], "editing", "{:#}", end["app"]["page"]["state"]);
+}
+
+#[test]
+fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
+    use app_shell::arrange::*;
+    let run = Run::new("popover");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
+    let title = widget(&probe, placement)["name"].as_str().unwrap().to_owned();
+    let open = app(json!({ "Frames": { "Open": [placement, "Settings"] } }));
+    let steps = script([
+        opened(&recording),
+        vec![open, frames(2), json!({ "snapshot": run.path("open.json") }), json!({ "shot": run.path("popover.png") })],
+        vec![json!({ "press": TITLE }), frames(1), json!({ "text": "Mine" }), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("titled.json") })],
+        vec![json!({ "press": RESET_WIDGET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": UNDO }), frames(2), json!("settle"), frames(1)],
+    ]);
+    let end = run.play(steps, &[]);
+    let open = run.snapshot("open.json");
+    assert_eq!(entry(&open, placement)["popover"], "Settings");
+    assert!(find(&open, &format!("{title} · Widget settings")).is_some(), "the popover is drawn");
+    let titled = run.snapshot("titled.json");
+    assert_eq!(entry(&titled, placement)["title"], "Mine");
+    let reset = run.snapshot("reset.json");
+    assert!(entry(&reset, placement)["undo_seconds"].as_f64().unwrap() > 5.0, "{:#}", entry(&reset, placement));
+    assert_eq!(entry(&reset, placement)["title"], Value::Null, "the reset took the default title");
+    assert!(find(&reset, UNDO).is_some(), "the toast offers its undo");
+    assert_eq!(entry(&end, placement)["title"], "Mine", "Undo restored it");
+}
+
+#[test]
+fn a_view_changes_through_the_popover() {
+    let run = Run::new("view");
+    let recording = run.recording("campaign");
+    let catalogue = app_shell::catalogue::build();
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let first = entry(&probe, probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap());
+    let placement = first["placement"].as_u64().unwrap();
+    let current = catalogue.views.iter().find(|e| e.view.kind == first["kind"].as_str().unwrap() && e.view.view == first["view"].as_str().unwrap()).unwrap();
+    let other = catalogue.views.iter().find(|e| e.category == current.category && e.view != current.view).expect("a second view in the group");
+    let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": app_shell::arrange::view_name(other) }), frames(2), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(entry(&end, placement)["view"], other.view.view.as_str(), "{:#}", entry(&end, placement));
+}
+
+#[test]
+fn the_picker_lists_every_view_grouped_and_searchable_and_adds_the_chosen_one() {
+    use app_shell::arrange::*;
+    let run = Run::new("picker");
+    let recording = run.recording("campaign");
+    let catalogue = app_shell::catalogue::build();
+    let pick = catalogue.views.last().unwrap();
+    let steps = script([
+        opened(&recording),
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
+        vec![json!({ "press": FIND_VIEW }), frames(1), json!({ "text": view_name(pick) }), frames(2), json!({ "snapshot": run.path("found.json") }), json!({ "press": view_name(pick) }), frames(1), json!({ "press": ADD }), frames(2), json!({ "press": CLOSE_PICKER }), frames(2)],
+    ]);
+    let end = run.play(steps, &[]);
+    let all = run.snapshot("all.json");
+    let unavailable = app_shell::catalogue::unavailable();
+    let groups: std::collections::BTreeSet<&str> = catalogue.views.iter().map(|e| e.category.as_str()).collect();
+    for group in groups {
+        assert!(find(&all, group).is_some(), "the picker shows the group {group}");
+    }
+    let listed = |snapshot: &Value| catalogue.views.iter().filter(|e| find(snapshot, &view_name(e)).is_some() || find(snapshot, &format!("{} · {NOT_AVAILABLE}", view_name(e))).is_some()).count();
+    assert!(listed(&all) > 0);
+    for view in unavailable.keys() {
+        let title = view_name(catalogue.view(view).unwrap());
+        assert!(find(&all, &format!("{title} · {NOT_AVAILABLE}")).is_some(), "{title} is listed as not available");
+    }
+    let found = run.snapshot("found.json");
+    assert!(listed(&found) < listed(&all) && find(&found, &view_name(pick)).is_some(), "the search narrows the list and keeps the match");
+    let before = all["app"]["page"]["widgets"].as_array().unwrap().len();
+    assert_eq!(end["app"]["page"]["widgets"].as_array().unwrap().len(), before + 1, "the chosen view was added");
+    assert!(end["app"]["page"]["widgets"].as_array().unwrap().iter().any(|w| w["view"] == pick.view.view.as_str()));
+}
+
+#[test]
+fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() {
+    use app_shell::arrange::*;
+    let run = Run::new("keyboard");
+    let recording = run.recording("campaign");
+    let tabs = 40;
+    let mut steps = vec![opened(&recording)];
+    for at in 0..tabs {
+        steps.push(vec![json!({ "key": { "name": "Tab" } }), frames(1), json!({ "snapshot": run.path(&format!("tab{at}.json")) })]);
+    }
+    let end = run.play(script(steps), &[]);
+    for node in end["accessibility"].as_array().unwrap() {
+        if ["Button", "TextInput", "CheckBox", "Slider", "ComboBox", "Tab"].contains(&node["role"].as_str().unwrap()) {
+            assert!(node["label"].as_str().is_some_and(|l| !l.is_empty()) || node["value"].as_str().is_some_and(|v| !v.is_empty()), "every control has a name: {node:#}");
+        }
+    }
+    let focused: Vec<Option<String>> = (0..tabs)
+        .map(|at| run.snapshot(&format!("tab{at}.json"))["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).and_then(|n| n["label"].as_str().map(str::to_owned)))
+        .collect();
+    assert!(focused.iter().filter(|l| l.is_some()).count() > tabs / 2, "Tab moves the focus through named controls: {focused:?}");
+    let at = focused.iter().position(|l| l.as_deref() == Some(EDIT)).unwrap_or_else(|| panic!("Tab reaches {EDIT}: {focused:?}"));
+    let mut steps = vec![opened(&recording)];
+    steps.extend((0..=at).map(|_| vec![json!({ "key": { "name": "Tab" } }), frames(1)]));
+    steps.push(vec![json!({ "shot": run.path("focus.png") }), json!({ "key": { "name": "Space" } }), frames(2)]);
+    let end = run.play(script(steps), &[]);
+    assert_eq!(end["app"]["page"]["state"], "editing", "Space on the focused {EDIT} enters edit mode");
+}
+
+#[test]
+fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() {
+    let run = Run::new("flags");
+    let recording = run.recording("campaign");
+    if !run.baked(&recording) {
+        return;
+    }
+    let end = run.play(script([opened(&recording), vec![frames(10), json!("settle"), frames(10), json!("settle"), frames(5)]]), &[]);
+    let flags = &end["flags"];
+    assert!(flags["placeholders"].as_u64().unwrap() > 0, "rows carry flags: {flags:#}");
+    assert_eq!(flags["loaded"], 0, "{flags:#}");
+    assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| reason == app_shell::flags::NO_GAME_FOLDER), "{flags:#}");
+    assert!(!notices(&end).iter().any(|text| text.contains("Art")), "the renderer refused no art: {:?}", notices(&end));
+    assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].is_null()));
 }

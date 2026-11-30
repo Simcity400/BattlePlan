@@ -491,6 +491,48 @@ pub fn cell_rect(cell: Cell, columns: u16, width: f32, metrics: GridMetrics) -> 
     }
 }
 
+fn stride(columns: u16, width: f32, metrics: GridMetrics) -> Option<(f32, f32)> {
+    let columns = f32::from(columns.max(1));
+    let column = (width - metrics.gap * (columns - 1.0)) / columns;
+    let (across, down) = (column + metrics.gap, metrics.row + metrics.gap);
+    (column.is_finite() && column > 0.0 && across.is_finite() && down.is_finite() && across > 0.0 && down > 0.0).then_some((across, down))
+}
+
+fn index_at(at: f32, stride: f32, last: u16) -> u16 {
+    if !(at > 0.0) {
+        return 0;
+    }
+    let origin = |index: u16| (stride * f32::from(index)).round();
+    let mut index = (at / stride).min(f32::from(last)) as u16;
+    while index < last && origin(index + 1) <= at {
+        index += 1;
+    }
+    while index > 0 && origin(index) > at {
+        index -= 1;
+    }
+    index
+}
+
+pub fn cell_at(point: (f32, f32), columns: u16, width: f32, metrics: GridMetrics) -> (u16, u16) {
+    let Some((across, down)) = stride(columns, width, metrics) else { return (0, 0) };
+    (index_at(point.0, across, columns.max(1) - 1), index_at(point.1, down, u16::MAX - 1))
+}
+
+pub fn span_at(size: (f32, f32), columns: u16, width: f32, metrics: GridMetrics) -> (u16, u16) {
+    let Some((across, down)) = stride(columns, width, metrics) else { return (1, 1) };
+    let cells = |size: f32, stride: f32, most: u16| {
+        let cells = ((size + metrics.gap) / stride).round();
+        if cells >= f32::from(most) {
+            most
+        } else if cells >= 1.0 {
+            cells as u16
+        } else {
+            1
+        }
+    };
+    (cells(size.0, across, columns.max(1)), cells(size.1, down, u16::MAX))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arranged {
     pub id: PlacementId,
