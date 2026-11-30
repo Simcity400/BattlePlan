@@ -321,10 +321,14 @@ struct Frame<'a> {
     census: &'a Census,
 }
 
-fn tile_rect(geo: &Geo, track: Rect, first: i32, last: i32, cx: &Ctx<'_>) -> Rect {
+fn tile_rect(geo: &Geo, track: Rect, (first, last): (i32, i32), edge: i32, cx: &Ctx<'_>) -> Rect {
     let x0 = geo.x(first);
-    let x1 = geo.x(last + 1).max(x0 + cx.hairline());
-    Rect::new(x0, track.y0, x1, track.y1)
+    let x1 = geo.x(last + 1).max(x0 + cx.hairline()).min(geo.x(edge));
+    Rect::new(x0.min(x1 - cx.hairline()), track.y0, x1, track.y1)
+}
+
+fn edge_after(m: &LanesModel, last: i32) -> i32 {
+    if facts::gap_at(m, last + 1).is_some() { last + 1 } else { m.hour + 1 }
 }
 
 fn readout(f: &Frame<'_>, runs: &[&Run], rect: Rect, cx: &Ctx<'_>) -> PlacedReadout {
@@ -417,20 +421,20 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         let parts = facts::pieces(m, r);
         if r.end.is_some() {
             for (part, (a, b)) in parts.into_iter().enumerate() {
-                done.push(PlacedTile { target: target.clone(), part, rect: tile_rect(g, track, a, b, cx).into(), look: look.clone(), shown });
+                done.push(PlacedTile { target: target.clone(), part, rect: tile_rect(g, track, (a, b), edge_after(m, b), cx).into(), look: look.clone(), shown });
             }
         } else {
-            let then = f.next.zip(next_runs.iter().find(|n| n.start == r.start && n.tile == r.tile)).map(|(n, nr)| facts::pieces(n, nr)).filter(|p| p.len() == parts.len());
+            let then = f.next.zip(next_runs.iter().find(|n| n.start == r.start && n.tile == r.tile)).map(|(n, nr)| (n, facts::pieces(n, nr))).filter(|(_, p)| p.len() == parts.len());
             for (part, (a, b)) in parts.iter().copied().enumerate() {
-                let rect = tile_rect(g, track, a, b, cx);
-                let to = then.as_ref().map_or(rect, |p| tile_rect(g, track, p[part].0, p[part].1, cx));
+                let rect = tile_rect(g, track, (a, b), edge_after(m, b), cx);
+                let to = then.as_ref().map_or(rect, |(n, p)| tile_rect(g, track, p[part], edge_after(n, p[part].1), cx));
                 live.push(PlacedTile { target: target.clone(), part, rect: Tween::new(rect, to), look: look.clone(), shown });
             }
         }
     }
     let settled = runs.iter().filter(|r| r.end.is_some()).map(|r| r.last(m.hour)).max();
     for (a, b, why) in facts::uncovered(m, &runs) {
-        let rect = tile_rect(g, track, a, b, cx);
+        let rect = tile_rect(g, track, (a, b), m.hour + 1, cx);
         let tile = PlacedTile { target: LaneTarget::Hole(key.clone(), a), part: 0, rect: rect.into(), look: TileLook::Hatch, shown: Shown::Missing };
         let _ = why;
         match settled {

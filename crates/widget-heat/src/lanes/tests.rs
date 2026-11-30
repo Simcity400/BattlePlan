@@ -248,6 +248,26 @@ fn gap_hours_have_no_run_target() {
 }
 
 #[test]
+fn subpixel_tile_stops_at_playhead() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s, (s, s + 438_000 - 1), Scale::sequential(Format::Integer));
+    b.lane("a", LaneHead::named("A")).run("a", s, None, level(known(71)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let g = d.layout.geo;
+    let playhead = g.x(s + 1);
+    let lane = &d.layout.visible[0];
+    for t in lane.done.iter().chain(&lane.live) {
+        assert!(t.rect.from.x1 <= playhead && t.rect.to.x1 <= playhead, "{:?} is drawn past the playhead at {playhead}", t.rect);
+        assert!(t.rect.from.width() >= kit.cx().hairline(), "a tile still has area");
+    }
+    let y = g.rows_top - d.layout.scroll + lane.track.centre().y;
+    let got = d.scene.hit(Point::new(playhead + 0.5, y)).and_then(|k| d.picture.target(k));
+    assert!(!matches!(got, Some(Target::Body(LaneTarget::Run(..) | LaneTarget::Hole(..)))), "half a pixel after the playhead hit {got:?}");
+}
+
+#[test]
 fn parts_readout_names_the_swatch() {
     let kit = Kit::new();
     let s = jan_1936();
