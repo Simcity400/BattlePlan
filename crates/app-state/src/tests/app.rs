@@ -189,7 +189,7 @@ fn a_single_country_widget_closes_its_countries_popover_on_choose() {
     app.step(AppEvent::Frames(FramesEvent::Open(id, crate::frame::Popover::Countries)));
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Chosen(id, germany.clone()))), Outcome::Ignored(Ignored::NotNow), "only the app decides a choice is final");
     app.step(AppEvent::Frames(FramesEvent::Set(id, germany)));
-    assert_eq!(*app.frames(), crate::frame::Frames::Resting);
+    assert_eq!(app.frames().kind(), "resting");
     let overview = crate::layout::PageId("overview".into());
     app.step(AppEvent::Pages(PagesEvent::Show(overview)));
     let many = app.pages().placements()[0].id;
@@ -580,4 +580,25 @@ fn failed_layout_retry_writes_the_current_draft() {
     assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"), "the discarded draft is no longer what a retry would write");
     assert_eq!(app.layouts().value(), app.pages().document());
     assert_eq!(app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)), Outcome::Ignored(Ignored::NotNow), "nothing failed is left to retry");
+}
+
+#[test]
+fn undo_cannot_overwrite_another_page() {
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Zoom(150)))).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    let token = layout_write(&app.step(AppEvent::ResetWidget(id)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    assert_eq!(app.frames().kind(), "undoable");
+    let land = crate::layout::PageId("land".into());
+    if let Some(token) = writes(&app.step(AppEvent::Pages(PagesEvent::Show(land.clone()))).effects()).first() {
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(*token)));
+    }
+    assert_eq!(app.pages().placements()[0].id, id, "Land has a widget with the same id");
+    let before = app.pages().placements()[0].clone();
+    assert_eq!(app.frames().kind(), "resting", "leaving the page ends its undo");
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(app.pages().placements()[0], before, "Land's widget keeps its own settings");
+    assert_eq!(app.layouts().kind(), "saved", "and nothing is queued for disk");
 }
