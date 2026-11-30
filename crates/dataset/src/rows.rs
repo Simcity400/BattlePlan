@@ -22,7 +22,7 @@ pub fn count(value: Option<i64>, missing: Option<&str>, partial: Option<&str>) -
 
 pub struct CountryRows<'a> {
     columns: Vec<Column>,
-    rows: BTreeMap<RowKey, Vec<Cell>>,
+    rows: BTreeMap<(Arc<str>, Option<u32>, u32), Vec<Cell>>,
     identities: &'a Identities,
     hour: i32,
 }
@@ -64,11 +64,10 @@ impl<'a> CountryRows<'a> {
     }
 
     pub fn row(&mut self, tag: &str, slot: Option<u32>) -> &mut Vec<Cell> {
-        let mut key = RowKey::from(tag);
-        if self.rows.contains_key(&key) {
-            key = RowKey::new(format!("{tag}#{}", slot.map_or_else(|| "?".to_owned(), |s| s.to_string())));
-        }
-        let identity = self.identities.at(tag, self.hour);
+        let tag: Arc<str> = Arc::from(tag);
+        let held = self.rows.range((Arc::clone(&tag), slot, 0)..=(Arc::clone(&tag), slot, u32::MAX)).count();
+        let key = (Arc::clone(&tag), slot, u32::try_from(held).unwrap_or(u32::MAX));
+        let identity = self.identities.at(&tag, self.hour);
         let mut cells = vec![Cell::Empty; self.columns.len()];
         for (key, cell) in ["name", "paint", "art"].into_iter().zip(identity.cells()) {
             if let Some(at) = self.columns.iter().position(|c| &*c.key == key) {
@@ -81,10 +80,36 @@ impl<'a> CountryRows<'a> {
     pub fn finish(self) -> Table {
         let mut table = Table::new(self.columns);
         let width = table.columns().len();
-        for (key, mut cells) in self.rows {
+        let mut holders: BTreeMap<Arc<str>, usize> = BTreeMap::new();
+        for (tag, _, _) in self.rows.keys() {
+            *holders.entry(Arc::clone(tag)).or_default() += 1;
+        }
+        for ((tag, slot, again), mut cells) in self.rows {
+            let key = match (holders[&tag], again) {
+                (1, _) => RowKey::new(tag),
+                (_, 0) => RowKey::new(format!("{tag}#{}", slot.map_or_else(|| "?".to_owned(), |s| s.to_string()))),
+                (_, again) => RowKey::new(format!("{tag}#{}.{}", slot.map_or_else(|| "?".to_owned(), |s| s.to_string()), again + 1)),
+            };
             cells.resize(width, Cell::Empty);
             let _ = table.push(key, cells);
         }
         table
+    }
+}
+
+pub fn holders<'t>(table: &'t Table, tag: &str) -> impl Iterator<Item = &'t RowKey> {
+    let qualified = format!("{tag}#");
+    table.rows().iter().map(|row| &row.key).filter(move |key| key.as_str() == tag || key.as_str().starts_with(&qualified))
+}
+
+pub fn holder(table: &Table, tag: &str) -> Result<Option<usize>, String> {
+    if let Some(at) = table.position(&RowKey::from(tag)) {
+        return Ok(Some(at));
+    }
+    let held: Vec<&RowKey> = holders(table, tag).collect();
+    match held.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(table.position(one)),
+        many => Err(format!("{tag} is held by {} countries at this hour ({}); choose one of them", many.len(), many.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "))),
     }
 }

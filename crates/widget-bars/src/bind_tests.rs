@@ -134,3 +134,68 @@ fn a_mix_splits_the_whole_into_its_recorded_parts_and_withholds_unsplit_rows() {
 fn a_missing_column_is_refused_by_name() {
     assert_eq!(project(&Bind::race("manpower"), &army(), 0).unwrap_err(), BindError::Column(Arc::from("manpower")));
 }
+
+fn value_at<'a>(model: &'a crate::model::BarsModel, key: &str, column: &str) -> &'a Value {
+    let row = model.rows.position(&RowKey::from(key)).unwrap();
+    model.rows.cell(row, model.rows.column(column).unwrap()).value().unwrap()
+}
+
+#[test]
+fn item_r3_13_an_unqualified_selection_of_a_shared_tag_is_refused_by_name() {
+    let mut t = army();
+    for (key, total) in [("AAA#3", 40), ("AAA#7", 60), ("BBB#2", 30)] {
+        t.push(RowKey::from(key), vec![name(key), Cell::Paint(Paint::Series(2)), Cell::Empty, known(total), known(total), known(0)]).unwrap();
+    }
+    let bind = Bind { only: Some(vec![RowKey::from("AAA"), RowKey::from("BBB")]), ..Bind::race("battalions") };
+    let model = project(&bind, &t, 0).unwrap();
+    assert_eq!(keys(&model), ["BBB#2", "AAA"], "a tag with one holder resolves to it; a tag with two is not silently given either");
+    let refused = value_at(&model, "AAA", col::VALUE);
+    assert_eq!(refused.kind(), ValueKind::NotApplicable);
+    let why = refused.reason().unwrap().as_str().to_owned();
+    assert!(why.contains("AAA#3") && why.contains("AAA#7"), "the refusal names the holders: {why}");
+}
+
+#[test]
+fn item_r3_14_the_followed_country_is_part_of_the_requested_set() {
+    let mut bind = Bind::race("battalions");
+    bind.followed = Some(RowKey::from("JAP"));
+    let all = project(&bind, &army(), 0).unwrap();
+    assert_eq!(kind(&all, "JAP", col::VALUE), ValueKind::NotRecorded, "an always-shown country with no row is shown as not recorded");
+    bind.top = Some(2);
+    assert_eq!(keys(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA", "JAP"]);
+    let chosen = Bind { only: Some(vec![RowKey::from("GER")]), followed: Some(RowKey::from("SOV")), ..Bind::race("battalions") };
+    let model = project(&chosen, &army(), 0).unwrap();
+    assert_eq!(keys(&model), ["GER", "SOV"], "a followed country outside the chosen ones stays");
+    assert_eq!(kind(&model, "SOV", col::VALUE), ValueKind::Known);
+}
+
+#[test]
+fn item_r3_15_a_negative_total_keeps_its_number_and_its_partial_reason() {
+    let mut t = army();
+    let (ger, fra) = (t.position(&RowKey::from("GER")).unwrap(), t.position(&RowKey::from("FRA")).unwrap());
+    let total = t.column("battalions").unwrap();
+    t.set(ger, total, known(-2));
+    t.set(fra, total, Cell::Value(Value::partial(Fixed::integer(-2), Reason::new("two divisions were unreadable").unwrap(), widget_core::Bound::Partial)));
+    for bind in [Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), Bind::stacked("battalions", "part:")] {
+        let model = project(&bind, &t, 0).unwrap();
+        let readout = model.rows.column(col::READOUT).unwrap();
+        for key in ["GER", "FRA"] {
+            let row = model.rows.position(&RowKey::from(key)).unwrap();
+            let shown = model.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+            assert!(shown.as_deref().is_some_and(|s| s.contains('2')), "{key}: the signed total stays in the readout: {shown:?}");
+            let parts: Vec<usize> = model.rows.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(col::PART)).map(|(i, _)| i).collect();
+            assert!(parts.iter().all(|&p| model.rows.cell(row, p).value().unwrap().kind() == ValueKind::NotApplicable), "{key}: only the breakdown is withheld");
+        }
+        let why = value_at(&model, "FRA", col::WHOLE).reason().unwrap().as_str().to_owned();
+        assert!(why.contains("two divisions were unreadable"), "the partial total keeps its reason: {why}");
+        assert_eq!(keys(&model).last(), Some(&"ITA"), "rows order by their signed totals");
+    }
+}
+
+#[test]
+fn item_r3_16_placeholder_rows_take_part_in_the_ordering() {
+    let mut t = army();
+    t.push(RowKey::from("ZZZ"), vec![name("Zeta"), Cell::Paint(Paint::Series(2)), Cell::Empty, not_recorded("Battalions not recorded at this hour"), not_recorded("x"), not_recorded("x")]).unwrap();
+    let bind = Bind { only: Some(vec![RowKey::from("ZZZ"), RowKey::from("AAA")]), ..Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))) };
+    assert_eq!(keys(&project(&bind, &t, 0).unwrap()), ["AAA", "ZZZ"], "two equally missing rows order by display name, then key");
+}
