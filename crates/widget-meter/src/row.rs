@@ -12,7 +12,7 @@ use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 use crate::facts::{Facts, Heading, fraction, name_of, shown_of, text_of};
 use crate::model::{Media, MeterModel, MeterSpec};
 
-const ARROW: &str = "\u{2192}";
+const PAIRED: &str = "\u{203a}";
 const AT_LEAST: &str = "\u{2265}";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -62,7 +62,7 @@ impl Columns {
             (true, Media::Flag) => (st.flag_w, st.flag_h),
             (true, Media::Picture) => (st.art_size, st.art_size),
         };
-        let pair = if presence.pair { st.pair_gap + cx.text.width(ARROW, &cx.ty(st.name_font)) + st.pair_gap + media.0 } else { 0.0 };
+        let pair = if presence.pair { st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + media.0 } else { 0.0 };
         let note = if presence.note && width >= st.note_min_width { st.note_width } else { 0.0 };
         let figure = st.figure_width.max(widest_figure.ceil()) + st.partial_tab_gap + tab.partial_tab_w;
         let media_room = if media.0 > 0.0 { media.0 + st.media_gap } else { 0.0 };
@@ -215,7 +215,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     }
     if columns.pair > 0.0 {
         if facts.pair.is_some() {
-            let arrow = cx.shape(ARROW, st.name_font, None);
+            let arrow = cx.shape(PAIRED, st.name_font, None);
             pen.text(x, 0.0, arrow, cx.ink(st.sub_ink));
             if let Some(a) = facts.pair_picture {
                 pen.picture(x + columns.pair - columns.media.0, columns.media, a, art_radius, &mut unshown_names, Field::PairArt);
