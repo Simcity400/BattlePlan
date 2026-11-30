@@ -929,18 +929,25 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let tick_hours = f64::from(st.min_run) * scale.grain;
     let half_tick = (tick_hours * f64::from(f32::midpoint(0.0, 1.0))) as f32;
     let hit_rect;
+    let uncertain = first.since != Since::Seen || (!it.open && last.until == Until::Unseen);
     match it.shape {
         Shape::Event => {
             let x = x0 + f32::midpoint(0.0, 1.0);
             out.push(Mark::Line { ends: Tween::from((Point::new(x, mid), Point::new(x, mid))), width: st.event_size, ink });
             let half = (f64::from(f32::midpoint(0.0, st.event_size)) * scale.coarse()) as f32;
             hit_rect = Rect::new(x - half, mid - f32::midpoint(0.0, st.event_size), x + half, mid + f32::midpoint(0.0, st.event_size));
+            if uncertain {
+                out.push(Mark::Hatch { rect: Tween::from(hit_rect), radius: 0.0 });
+            }
         }
         Shape::Bar if hours < tick_hours => {
             let x = Tween::new(f32::midpoint(x0, xe0), f32::midpoint(x0, xe1));
             let inset = f32::midpoint(0.0, st.min_run);
             out.push(Mark::Line { ends: x.map(|x| (Point::new(x, y0 + inset), Point::new(x, y1 - inset))), width: st.min_run, ink });
             hit_rect = Rect::new(x.from - half_tick, y0, x.from + half_tick, y1);
+            if uncertain {
+                out.push(Mark::Hatch { rect: x.map(|x| Rect::new(x - half_tick, y0, x + half_tick, y1)), radius: 0.0 });
+            }
         }
         Shape::Bar => {
             let radius = cx.radius(st.bar_radius).min(bar_h);
