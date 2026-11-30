@@ -692,7 +692,7 @@ impl SceneBuilder {
             if let Some((n, explicit, NodeUse::Live(_) | NodeUse::Alias(_))) = node
                 && !matches!(self.node_handle(n), NodeUse::Live(i) if i >= o.at.nodes as usize)
             {
-                if Some(n) != o.entry.parent {
+                if self.node_key(n) != o.entry.parent.and_then(|e| self.node_key(e)) {
                     self.fault(FaultKind::OutsideSelection, self.node_key(n).unwrap_or_default());
                     return None;
                 }

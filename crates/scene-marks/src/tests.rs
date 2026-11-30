@@ -2410,3 +2410,27 @@ fn a_group_entered_under_a_stale_parent_is_not_kept() {
     assert!(steps[0].1.is_empty());
     assert_eq!(&*steps[1].1, [fault(FaultKind::OutsideSelection, Key::default(), Some(Key::of("g")))]);
 }
+
+#[test]
+fn two_duplicates_of_a_kept_node_are_one_parent() {
+    let (g, h) = (Stamp::fresh(), Stamp::fresh());
+    let p = || Node::new(Key::of("p"), Role::List, Rect::new(0.0, 0.0, 9.0, 9.0));
+    let draw = |b: &mut SceneBuilder, _: usize| {
+        if !b.group(Key::of("g"), g) {
+            b.node(p().hour(4));
+            b.end_group();
+        }
+        let first = b.node(p());
+        let second = b.node(p());
+        b.set_parent(Some(first));
+        if !b.group(Key::of("h"), h) {
+            b.node(Node::new(Key::of("c"), Role::ListItem, Rect::new(0.0, 0.0, 5.0, 5.0)).parent(second));
+            b.end_group();
+        }
+    };
+    let steps = kept_against_fresh(&draw, 2);
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+    for (_, faults) in &steps {
+        assert_eq!(&**faults, [fault(FaultKind::DuplicateNode, Key::of("p"), None); 2]);
+    }
+}
