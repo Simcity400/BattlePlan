@@ -9,7 +9,7 @@ use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
-use crate::frame::{Frames, FramesEffect, FramesEvent, Place};
+use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
@@ -190,7 +190,7 @@ impl App {
             notices.push(Notice::refusal("settings", dropped.join(" ")));
         }
         let notes = restore(start.notes, &mut notices).unwrap_or_default();
-        let on = Place { page: pages.shown().clone(), layout: pages.document().shown().current };
+        let on = pages.place();
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
             campaigns: Campaigns::default(),
@@ -916,8 +916,7 @@ impl App {
     }
 
     fn follow_frames(&mut self) {
-        let on = Place { page: self.pages.shown().clone(), layout: self.pages.document().shown().current };
-        self.frames.step(FramesEvent::Shown(on));
+        self.frames.step(FramesEvent::Shown(self.pages.place()));
         if let Some(id) = self.frames.about() {
             if self.pages.placement(id).is_none() {
                 self.frames.step(FramesEvent::Gone(id));

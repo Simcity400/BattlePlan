@@ -136,6 +136,7 @@ pub fn taken(name: &str) -> String {
 pub struct Pages {
     doc: PagesDocument,
     edits: BTreeMap<PageId, Edit>,
+    drafts: BTreeMap<PageId, u32>,
     task: PageTask,
     catalogue: Catalogue,
 }
@@ -143,7 +144,7 @@ pub struct Pages {
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
         let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
-        Pages { doc: document, edits: BTreeMap::new(), task: PageTask::Idle, catalogue }
+        Pages { doc: document, edits: BTreeMap::new(), drafts: BTreeMap::new(), task: PageTask::Idle, catalogue }
     }
 
     pub fn document(&self) -> &PagesDocument {
@@ -156,6 +157,17 @@ impl Pages {
 
     pub fn shown(&self) -> &PageId {
         &self.document().shown
+    }
+
+    pub fn place(&self) -> crate::frame::Place {
+        let page = self.shown().clone();
+        let draft = matches!(self.edit(&page), Edit::Editing { .. }).then(|| self.drafts.get(&page).copied().unwrap_or(0));
+        crate::frame::Place { layout: self.document().shown().current, draft, page }
+    }
+
+    fn new_draft(&mut self, edit: Edit) -> Outcome<PagesEffect> {
+        *self.drafts.entry(self.shown().clone()).or_default() += 1;
+        self.set_edit(edit)
     }
 
     pub fn task(&self) -> &PageTask {
@@ -526,7 +538,7 @@ impl Machine for Pages {
             (_, PagesEvent::AddBelow { source, view }) => self.added_below(source, view),
             (_, event @ (PagesEvent::ChooseLayout(_) | PagesEvent::DeleteLayout(_))) => self.layout_event(event),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
-            (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
+            (Edit::Viewing, PagesEvent::Edit) => self.new_draft(Edit::Editing { draft: saved, panel: Panel::Closed }),
             (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Done) if dirty => {
                 let name = self.document().shown().layout().name.clone();
                 self.set_edit(Edit::Editing { draft, panel: Panel::Naming { name } })
@@ -538,7 +550,7 @@ impl Machine for Pages {
             (Edit::Editing { panel: Panel::ConfirmDiscard, .. }, PagesEvent::Confirm) => self.set_edit(Edit::Viewing),
             (Edit::Editing { panel: Panel::ConfirmReset, .. }, PagesEvent::Confirm) => {
                 let draft = self.catalogue.defaults(&page);
-                self.set_edit(Edit::Editing { draft, panel: Panel::Closed })
+                self.new_draft(Edit::Editing { draft, panel: Panel::Closed })
             }
             (Edit::Editing { draft, panel }, PagesEvent::Back) if panel != Panel::Closed => self.set_edit(Edit::Editing { draft, panel: Panel::Closed }),
             (Edit::Editing { draft, panel: Panel::Closed }, PagesEvent::Picker) => self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query: String::new(), chosen: None } }),

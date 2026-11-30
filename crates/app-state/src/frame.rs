@@ -17,6 +17,7 @@ pub enum Popover {
 pub struct Place {
     pub page: PageId,
     pub layout: LayoutId,
+    pub draft: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
