@@ -34,6 +34,9 @@ pub enum Act {
     App(AppEvent),
     RetryMap,
     PickFolder(crate::settings_page::Folder),
+    PickTheme,
+    PickImage,
+    PickExport(app_state::settings::Theme),
 }
 
 pub struct Shown<'a> {

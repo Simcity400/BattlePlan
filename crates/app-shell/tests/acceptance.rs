@@ -498,8 +498,8 @@ fn file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_sta
     let skipped = end["files"]["skipped"].as_array().unwrap();
     assert_eq!(skipped.len(), 1, "the cancelled export is never started: {:#}", end["files"]);
     assert_eq!(started.len(), 1, "{:#}", end["files"]);
-    assert!(notices(&end).iter().chain(std::iter::once(&end["app"]["files"].to_string())).any(|text| text.contains("aren’t built") || text.contains("failed")), "the started job is answered: {:#}", end["app"]);
-    assert!(!Path::new(&to).exists(), "nothing was written by a job this slice does not build");
+    let written: Value = serde_json::from_slice(&std::fs::read(&to).unwrap()).unwrap();
+    assert_eq!(written["name"], "second", "only the job that was not cancelled wrote its theme");
 }
 
 #[test]
@@ -1099,7 +1099,7 @@ fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> 
     let mut random = Lcg(seed);
     let mut steps = vec![frames(1)];
     for _ in 0..length {
-        let event = match random.below(14) {
+        let event = match random.below(15) {
             0 => app(json!({ "Load": recordings[random.below(recordings.len() as u64) as usize] })),
             1 => app(json!({ "Campaign": [random.below(2), "Close"] })),
             2 => app(json!({ "Go": "Analytics" })),
@@ -1118,7 +1118,8 @@ fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> 
             10 => app(json!({ "Playback": { "Seek": random.below(48) } })),
             11 => json!({ "resize": [900 + random.below(800), 600 + random.below(400)] }),
             12 => json!({ "fail-jobs": 1 + random.below(2) }),
-            _ => json!({ "scramble": random.next() }),
+            13 => json!({ "scramble": random.next() }),
+            _ => app(json!({ "Files": { "Start": { "ImportTheme": { "from": format!("{}.missing-theme.json", recordings[0]) } } } })),
         };
         steps.push(event);
         steps.push(frames(1 + random.below(3) as u32));
@@ -1309,4 +1310,82 @@ fn in_edit_mode_only_a_small_remove_in_the_header_covers_a_widget() {
             assert!(!inside_body, "no control sits over {name}'s rows: {control:?}");
         }
     }
+}
+
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+fn theme_file(name: &str, dark_canvas: &str) -> Value {
+    json!({ "name": name, "themeInputs": {
+        "dark": { "mode": "dark", "canvas": dark_canvas, "accent": "#5394ff", "glow": "#3a7bd5" },
+        "light": { "mode": "light", "canvas": "#eceef2", "accent": "#1f66e0", "glow": "#7aa7f0" },
+    } })
+}
+
+fn start(job: Value) -> Value {
+    app(json!({ "Files": { "Start": job } }))
+}
+
+#[test]
+fn themes_import_export_and_images_store_with_every_failure_named() {
+    let run = Run::new("themes");
+    let good = run.dir.join("dusk.json");
+    std::fs::write(&good, serde_json::to_vec(&theme_file("Dusk", "#0b0d11")).unwrap()).unwrap();
+    let wrong = run.dir.join("wrong.json");
+    std::fs::write(&wrong, br#"{"colours": []}"#).unwrap();
+    let image = run.dir.join("backdrop.png");
+    std::fs::write(&image, PNG_1X1).unwrap();
+    let not_image = run.dir.join("not.png");
+    std::fs::write(&not_image, b"not a picture").unwrap();
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let refused = library.join("export.battleplan");
+    let exported = run.dir.join("out.json");
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let step = |job: Value, name: &str| vec![frames(1), start(job), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Files": "Dismiss" })), frames(1)];
+    let end = run.play(script([
+        step(json!({ "ImportTheme": { "from": path(&run.dir.join("missing.json")) } }), "missing.json"),
+        step(json!({ "ImportTheme": { "from": path(&wrong) } }), "wrong.json"),
+        step(json!({ "ImportTheme": { "from": path(&good) } }), "imported.json"),
+        vec![app(json!({ "Theme": "Save" })), frames(1), json!("settle"), frames(1)],
+        step(json!({ "StoreImage": { "from": path(&not_image), "use_for": "Backdrop" } }), "not-image.json"),
+        step(json!({ "StoreImage": { "from": path(&image), "use_for": "Backdrop" } }), "stored.json"),
+    ]), &["--library", library.to_str().unwrap()]);
+    let failed = |name: &str| run.snapshot(name)["fileFailure"].as_str().unwrap_or("").to_owned();
+    assert!(failed("missing.json").contains("Couldn’t read"), "{}", failed("missing.json"));
+    assert!(failed("wrong.json").contains(app_shell::theme_file::NOT_A_THEME), "{}", failed("wrong.json"));
+    assert!(failed("not-image.json").contains(app_shell::theme_file::NOT_A_PNG), "{}", failed("not-image.json"));
+    let themes = end["documents"]["settings"]["themes"].as_array().unwrap().clone();
+    let imported = run.snapshot("imported.json");
+    let theme = themes.iter().find(|t| t["name"] == "Dusk").unwrap_or_else(|| panic!("the imported theme is the user's: editor {} files {} failure {} notices {:?} themes {themes:?}", imported["app"]["theme_editor"], imported["app"]["files"], imported["fileFailure"], notices(&end))).clone();
+    assert_eq!(theme["dark"]["canvas"], "#0b0d11");
+    let backdrop = end["documents"]["settings"]["appearance"]["backdrop"]["kind"]["Image"].as_str().expect("the stored image is the backdrop").to_owned();
+    assert!(config(&run).join("images").join(&backdrop).exists() || run.data().join(platform::Layout::CURRENT.app_folder()).join("images").join(&backdrop).exists(), "stored under the app's images, named by content: {backdrop}");
+    assert!(notices(&end).iter().any(|n| n.contains(&backdrop) || n == app_shell::shell::NO_IMAGE_BACKDROP), "the image backdrop is a named state, never a blank: {:?}", notices(&end));
+    let export = |to: &Path, name: &str| step(json!({ "ExportTheme": { "theme": theme, "to": path(to) } }), name);
+    run.play(script([export(&refused, "refused.json"), export(&exported, "exported.json")]), &["--library", library.to_str().unwrap()]);
+    assert!(failed("refused.json").contains(app_shell::io::RECORDING_DESTINATION), "{}", failed("refused.json"));
+    assert!(!refused.exists());
+    let back: Value = serde_json::from_slice(&std::fs::read(&exported).unwrap()).unwrap();
+    assert_eq!(back["themeInputs"]["dark"]["canvas"], "#0b0d11", "the export is the design tool's themeInputs: {back:#}");
+}
+
+#[test]
+fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
+    let run = Run::new("theme-gate");
+    let glaring = run.dir.join("glaring.json");
+    std::fs::write(&glaring, serde_json::to_vec(&theme_file("Glaring", "#ffffff")).unwrap()).unwrap();
+    let draft = json!({ "id": "theme-9", "name": "Draft", "dark": { "canvas": "#101820", "accent": "#5394ff", "glow": "#3a7bd5" }, "light": {} });
+    let end = run.play(script([vec![
+        frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
+        app(json!({ "Theme": { "Begin": { "base": null, "draft": draft } } })), frames(2), json!({ "snapshot": run.path("draft.json") }),
+        app(json!({ "Theme": "Cancel" })), frames(2),
+    ]]), &[]);
+    let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
+    assert!(files.contains("can’t be used"), "a dark theme on a white canvas is refused by the gate's own reason: {files}");
+    assert_eq!(run.snapshot("draft.json")["themeInUse"]["dark"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
+    assert_eq!(end["themeInUse"]["dark"], "battleplan", "and the chosen theme again after Cancel");
 }

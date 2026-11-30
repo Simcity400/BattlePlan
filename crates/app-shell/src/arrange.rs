@@ -617,7 +617,7 @@ fn count_option(ui: &mut Ui, label: &str, min: u32, max: u32, default: Option<u3
     (changed && next != current).then_some(OptionValue::Count(next))
 }
 
-fn drafted(ui: &Ui, id: Id, saved: String) -> String {
+pub fn drafted(ui: &Ui, id: Id, saved: String) -> String {
     if ui.memory(|memory| memory.has_focus(id)) {
         ui.data(|data| data.get_temp::<String>(id)).unwrap_or(saved)
     } else {
@@ -625,7 +625,7 @@ fn drafted(ui: &Ui, id: Id, saved: String) -> String {
     }
 }
 
-fn keep(ui: &Ui, id: Id, text: &str) {
+pub fn keep(ui: &Ui, id: Id, text: &str) {
     ui.data_mut(|data| data.insert_temp(id, text.to_owned()));
 }
 

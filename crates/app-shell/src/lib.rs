@@ -18,5 +18,6 @@ pub mod settings_page;
 pub mod shell;
 pub mod snapshot;
 pub mod style;
+pub mod theme_file;
 pub mod watch;
 pub mod window;
