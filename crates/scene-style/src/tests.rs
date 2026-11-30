@@ -29,6 +29,11 @@ fn ink(theme: &Theme, role: ColourRole) -> InkContrast {
     *theme.gate_report().text.iter().find(|i| i.role == role).unwrap()
 }
 
+fn least_contrast() -> f32 {
+    let lo = CONTRAST_RANGE.0 as f32;
+    if f64::from(lo) < CONTRAST_RANGE.0 { f32::from_bits(lo.to_bits() + 1) } else { lo }
+}
+
 fn labels<const N: usize>() -> [ColourRole; N] {
     std::array::from_fn(|i| ColourRole::ALL[i])
 }
@@ -500,7 +505,7 @@ fn a_floor_measured_on_a_translucent_colour_is_refused_by_name() {
 #[test]
 fn a_ramp_colour_draws_the_colour_the_gate_measures() {
     let steps = ["#f2805a", "#b86243", "#764737", "#2a2f37", "#36587b", "#3f81c1", "#59aaf8"].map(hex);
-    let ramp = crate::palette::Ramp::new(steps);
+    let ramp = crate::palette::Ramp::new(&steps);
     for t in [0.0, 0.23716667, 0.5, 0.731, 1.0] {
         let c = ramp.at(t);
         let [r, g, b, _] = c.premultiplied_linear();
@@ -562,7 +567,7 @@ fn a_custom_theme_that_cannot_hold_contrast_is_refused_with_its_reason() {
         "{refused}"
     );
     assert!(!refused.to_string().is_empty());
-    let low = Theme::custom(ThemeInputs { contrast: CONTRAST_RANGE.0 - 1.0, ..ThemeInputs::DARK }).unwrap_err();
+    let low = Theme::custom(ThemeInputs { contrast: (CONTRAST_RANGE.0 - 1.0) as f32, ..ThemeInputs::DARK }).unwrap_err();
     assert!(matches!(low, ThemeError::ContrastOutOfRange { .. }), "{low}");
     assert!(Theme::custom(ThemeInputs { contrast: f32::NAN, ..ThemeInputs::LIGHT }).is_err());
 }
@@ -571,7 +576,7 @@ fn a_custom_theme_that_cannot_hold_contrast_is_refused_with_its_reason() {
 fn lower_contrast_pulls_inks_and_hairlines_toward_the_canvas() {
     for base in [ThemeInputs::DARK, ThemeInputs::LIGHT] {
         let full = Theme::custom(base).unwrap();
-        let least = CONTRAST_RANGE.0;
+        let least = least_contrast();
         let half = Theme::custom(ThemeInputs { contrast: least, ..base }).unwrap();
         let (f, h) = (full.colour(), half.colour());
         let canvas = base.canvas;
@@ -617,20 +622,22 @@ fn tokens_resolve_for_any_interface_scale_with_device_hairlines() {
 
 #[test]
 fn ramps_interpolate_through_their_steps_in_oklab() {
-    let ramp = Theme::dark().sequential();
-    let steps = ramp.steps();
-    for (i, step) in steps.iter().enumerate() {
-        assert_eq!(ramp.at(i as f32 / (RAMP_STEPS - 1) as f32).srgb, step.srgb);
+    for steps in [&["#202c3d", "#293e5c", "#325384", "#3a69ad", "#4a83d6", "#659ff4", "#8dbfff"][..], &["#c2460d", "#da8061", "#aecef1", "#0074ca"]] {
+        let steps: Vec<Srgb8> = steps.iter().map(|s| hex(s)).collect();
+        let ramp = crate::palette::Ramp::new(&steps);
+        let last = (steps.len() - 1) as f32;
+        for (i, step) in ramp.steps().iter().enumerate() {
+            assert_eq!(ramp.at(i as f32 / last).srgb, step.srgb);
+        }
+        assert_eq!(ramp.at(-1.0).srgb, steps[0]);
+        assert_eq!(ramp.at(f32::NAN).srgb, steps[0]);
+        let half = ramp.at(0.5 / last).oklab();
+        let (a, b) = (ramp.steps()[0].oklab(), ramp.steps()[1].oklab());
+        for k in 0..3 {
+            assert!((half[k] - (a[k] + b[k]) / 2.0).abs() < 0.004);
+        }
+        assert_eq!(ramp.at_signed(0.0), ramp.at(0.5));
     }
-    assert_eq!(ramp.at(-1.0).srgb, steps[0].srgb);
-    assert_eq!(ramp.at(f32::NAN).srgb, steps[0].srgb);
-    let half = ramp.at(0.5 / (RAMP_STEPS - 1) as f32).oklab();
-    let (a, b) = (steps[0].oklab(), steps[1].oklab());
-    for k in 0..3 {
-        assert!((half[k] - (a[k] + b[k]) / 2.0).abs() < 0.004);
-    }
-    let div = Theme::light().diverging();
-    assert_eq!(div.at_signed(0.0).srgb, div.steps()[(RAMP_STEPS - 1) / 2].srgb);
 }
 
 #[test]
