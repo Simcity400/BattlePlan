@@ -37,6 +37,9 @@ pub fn identities(source: &Source, load: &LoadContext, branch: u64) -> Identitie
         Err(error) => return Identities::unavailable(format!("Country identities are not known: {error}")),
     };
     let mut out = Identities::default();
+    for &[first, last] in &reply.known {
+        out.known(first, last);
+    }
     for country in &reply.countries {
         for &run in &country.runs {
             out.push(&country.tag, run[0], identity(&reply, &country.tag, run));

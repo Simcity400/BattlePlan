@@ -38,11 +38,15 @@ fn load(content: Option<&Content>) -> LoadContext {
     }
 }
 
-fn content_key(source: &Source, load: &LoadContext) -> Option<([u8; 32], String)> {
-    let options = load.content.as_ref()?;
-    let resolved = source.content(&options.options).ok()?;
+pub(crate) fn content_key(load: &LoadContext, resolve: impl FnOnce(&content_reader_layers::ResolveOptions) -> io::Result<([u8; 32], String)>) -> io::Result<Option<([u8; 32], String)>> {
+    let Some(options) = load.content.as_ref() else { return Ok(None) };
+    resolve(&options.options).map(Some).map_err(|why| io::Error::other(format!("the configured game content ({}) cannot be resolved, so the bake cannot be keyed for it: {why}", options.options.game_dir.display())))
+}
+
+fn resolved_key(source: &Source, options: &content_reader_layers::ResolveOptions) -> io::Result<([u8; 32], String)> {
+    let resolved = source.content(options)?;
     let language = resolved.layers.recorded_language().unwrap_or("unknown").to_owned();
-    Some((resolved.layers.context_digest(), language))
+    Ok((resolved.layers.context_digest(), language))
 }
 
 pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::Result<Opened> {
@@ -53,7 +57,7 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
     let chosen = match branch {
         Some(id) => metadata.branches.iter().find(|b| b.id.parse::<u64>().ok() == Some(id)),
-        None => metadata.branches.iter().max_by_key(|b| b.last_hour - b.first_hour),
+        None => metadata.branches.iter().max_by_key(|b| i64::from(b.last_hour) - i64::from(b.first_hour)),
     }
     .ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
     let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;
@@ -69,7 +73,8 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
     let (span, _coverage) = extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     drop(query);
     let identity = snapshot_identity(&source)?;
-    let recording = recording(identity, branch, &stretches, content_key(&source, &load));
+    let content = content_key(&load, |options| resolved_key(&source, options))?;
+    let recording = recording(identity, branch, &stretches, content);
     let identities = Arc::new(dashboard_world::datasets::identities(&source, &load, branch));
     Ok(Opened { source, load, branch, span, pieces, pages, recording, identities })
 }
@@ -108,16 +113,11 @@ fn snapshot_identity(source: &Source) -> io::Result<Vec<u8>> {
     let revision = recording.revision();
     let held = Held { extents: recording.extents(), length: revision.length };
     replay_columnar::container::root_at(&held, revision).map_err(|_| io::Error::other("the opened recording does not hold the snapshot it names"))?;
-    snapshot_identity_of(recording.extents(), revision.length)
+    snapshot_identity_of(held.extents, held.length)
 }
 
-pub fn snapshot_identity_of(held: &dyn replay_columnar::unit::reader::Extents, length: u64) -> io::Result<Vec<u8>> {
-    let mut buffer = Vec::new();
-    dataset::recording_identity_with(length, |at, out| {
-        held.read_at(at, out.len(), &mut buffer)?;
-        out.copy_from_slice(&buffer);
-        Ok(())
-    })
+pub fn snapshot_identity_of(extents: &dyn replay_columnar::unit::reader::Extents, length: u64) -> io::Result<Vec<u8>> {
+    dataset::committed_identity(&Held { extents, length })
 }
 
 impl Opened {

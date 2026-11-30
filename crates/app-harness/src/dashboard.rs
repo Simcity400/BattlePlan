@@ -52,7 +52,7 @@ impl Demo {
         let manifest: Manifest = dataset::read_manifests(&cache, &identity)?.into_iter().next().ok_or_else(|| io::Error::other("nothing is baked for this recording yet: run battleplan-bake on it"))?;
         let span = manifest.span;
         let mut store = Store::new(cache, manifest.recording, span);
-        let country = country.or_else(|| leader(&mut store, span.first() + (span.last() - span.first()) / 3));
+        let country = country.or_else(|| leader(&mut store, i32::try_from(i64::from(span.first()) + (dataset::hours(span) - 1) / 3).unwrap_or(span.first())));
         let tag = country.clone().map(Arc::from);
         let grid = [
             (view("army-size", "race")?, vec![]),
@@ -162,10 +162,10 @@ impl Demo {
                 }
                 (platform::meter::precise_thread_ns().saturating_sub(start) as f64 / 1e3 / hours.len().max(1) as f64, changed)
             };
-            let start = first + next(i64::from(last - first) / 2);
+            let start = first + next((dataset::hours(self.span) - 1) / 2);
             let hourly: Vec<i32> = (0..steps as i32).map(|i| (start + i).min(last)).collect();
             let daily: Vec<i32> = (0..steps as i32).map(|i| dashboard_engine::on_grid((start + 24 * i).min(last), 24)).filter(|h| *h >= first).collect();
-            let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(i64::from(last - first))).collect();
+            let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(dataset::hours(self.span) - 1)).collect();
             let (hour_us, hour_changes) = timed(&mut self.store, &hourly);
             let (day_us, day_changes) = timed(&mut self.store, &daily);
             let (seek_us, _) = timed(&mut self.store, &seeks);
@@ -199,7 +199,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let recording = dir.join("campaign.battleplan");
-        std::fs::write(&recording, b"not a real recording, only its key matters here").unwrap();
+        let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
+        let mut writer = replay_columnar::container::ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
+        writer.commit(None, true, |_| Ok(())).unwrap();
+        std::fs::write(&recording, writer.file_mut().get_ref()).unwrap();
         let cache = timeline::Cache::new(dir.join("cache"), u64::MAX).unwrap();
         let identity = dataset::recording_identity(&recording).unwrap();
         let span = timeline::Span::new(0, 4_319).unwrap();
