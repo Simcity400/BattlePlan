@@ -689,9 +689,9 @@ fn place_line(g: &LineCx<'_, '_>, line: usize, local: usize, top: f32, height: f
     let pinned = g.state.list.pinned.as_ref().and_then(TableTarget::row) == Some(&l.key);
     let focused = g.state.list.keyboard && g.state.list.focus.as_ref().and_then(TableTarget::row) == Some(&l.key);
     if followed || pinned {
-        p.marks.push((ROW, Mark::Band { rect: band, role: st.selected_fill }));
+        p.marks.push((ROW, Mark::Band { rect: band, role: st.selected_band }));
     } else if hovered {
-        p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_fill }));
+        p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
     }
     if followed {
         p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(ColourRole::Accent), radius: 0.0 }));
