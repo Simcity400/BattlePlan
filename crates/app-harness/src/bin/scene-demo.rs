@@ -99,6 +99,7 @@ enum Phase {
 struct State {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
     surface_copy: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -144,20 +145,18 @@ impl ApplicationHandler for App {
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).expect("a non-sRGB surface format");
         let surface_copy = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
         let usage = if surface_copy { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
-        surface.configure(
-            &device,
-            &wgpu::SurfaceConfiguration {
-                usage,
-                format,
-                width: w,
-                height: h,
-                present_mode: if self.opts.fifo { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::Immediate },
-                desired_maximum_frame_latency: 2,
-                alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                view_formats: vec![],
-                color_space: Default::default(),
-            },
-        );
+        let config = wgpu::SurfaceConfiguration {
+            usage,
+            format,
+            width: w,
+            height: h,
+            present_mode: if self.opts.fifo { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::Immediate },
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            color_space: Default::default(),
+        };
+        surface.configure(&device, &config);
         let text = TextSystem::new();
         let page = app_harness::open_page(self.opts.page);
         let mut renderer = Renderer::new(&device, format, RendererOptions::default());
@@ -174,6 +173,7 @@ impl ApplicationHandler for App {
         self.state = Some(State {
             window,
             surface,
+            config,
             surface_copy,
             device,
             queue,
@@ -196,6 +196,12 @@ impl ApplicationHandler for App {
         let Some(st) = self.state.as_mut() else { return };
         match ev {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                st.config.width = size.width;
+                st.config.height = size.height;
+                st.surface.configure(&st.device, &st.config);
+                st.size = (size.width, size.height);
+            }
             WindowEvent::RedrawRequested => {
                 if redraw(st, &self.opts) {
                     el.exit();

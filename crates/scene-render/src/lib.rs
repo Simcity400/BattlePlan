@@ -104,6 +104,8 @@ struct Widget {
     slots: Range,
     clips: Range,
     dirty: Dirty,
+    drawn: Vec<u32>,
+    held: Vec<Option<InkedGlyph>>,
 }
 
 struct ArtAtlas {
@@ -137,6 +139,10 @@ pub struct Renderer {
     glyph_texture: wgpu::Texture,
     art: ArtAtlas,
     widgets: Vec<Option<Widget>>,
+    paint: Vec<u32>,
+    touched: Vec<u32>,
+    outgoing: Vec<InkedGlyph>,
+    incoming: Vec<InkedGlyph>,
     next: [u32; 4],
     compact: bool,
     table_dirty: bool,
@@ -369,6 +375,10 @@ impl Renderer {
             glyph_texture,
             art,
             widgets: Vec::new(),
+            paint: Vec::new(),
+            touched: Vec::new(),
+            outgoing: Vec::new(),
+            incoming: Vec::new(),
             next: [0; 4],
             compact: false,
             table_dirty: true,
@@ -393,17 +403,28 @@ impl Renderer {
             slots: Range::default(),
             clips: Range::default(),
             dirty: Dirty { full: true, ..Dirty::default() },
+            drawn: Vec::new(),
+            held: Vec::new(),
         };
         self.table_dirty = true;
-        match self.widgets.iter().position(Option::is_none) {
+        let i = match self.widgets.iter().position(Option::is_none) {
             Some(i) => {
                 self.widgets[i] = Some(w);
-                WidgetId(i as u32)
+                i
             }
             None => {
                 self.widgets.push(Some(w));
-                WidgetId(self.widgets.len() as u32 - 1)
+                self.widgets.len() - 1
             }
+        };
+        self.paint.push(i as u32);
+        WidgetId(i as u32)
+    }
+
+    pub fn raise(&mut self, id: WidgetId) {
+        if let Some(k) = self.paint.iter().position(|&i| i == id.0) {
+            self.paint.remove(k);
+            self.paint.push(id.0);
         }
     }
 
@@ -420,11 +441,10 @@ impl Renderer {
         if let Some(slot) = self.widgets.get_mut(id.0 as usize)
             && let Some(w) = slot.take()
         {
-            for r in &w.mirror.pool {
-                if r.kind == kind::GLYPH {
-                    self.atlas.release(inked(r));
-                }
+            for g in w.held.into_iter().flatten() {
+                self.atlas.release(g);
             }
+            self.paint.retain(|&i| i != id.0);
             self.table_dirty = true;
         }
     }
@@ -511,23 +531,57 @@ impl Renderer {
 
     pub fn apply(&mut self, id: WidgetId, patch: &Patch, text: &TextSystem) {
         let Some(Some(w)) = self.widgets.get_mut(id.0 as usize) else { return };
+        let (touched, outgoing, incoming) = (&mut self.touched, &mut self.outgoing, &mut self.incoming);
+        let new_order = patch.order_len.map_or(w.mirror.order.len(), |n| n as usize);
+        let pool = patch.pool_len.map_or(w.mirror.pool.len(), |n| n as usize);
+        w.drawn.resize(w.drawn.len().max(pool), 0);
         let mut k = 0;
-        for run in &patch.record_runs {
-            for j in 0..run.count as usize {
-                let new = patch.records[k + j];
-                let old = w.mirror.pool.get(run.first as usize + j).copied();
-                if new.kind == kind::GLYPH {
-                    self.atlas.acquire(inked(&new), text);
+        for run in &patch.order_runs {
+            for (p, &new) in (run.first as usize..).zip(&patch.order[k..k + run.count as usize]) {
+                let old = w.mirror.order.get(p).copied();
+                if old == Some(new) {
+                    continue;
                 }
-                if let Some(old) = old
-                    && old.kind == kind::GLYPH
-                {
-                    self.atlas.release(inked(&old));
+                if let Some(n) = old.and_then(|o| w.drawn.get_mut(o as usize)) {
+                    *n = n.saturating_sub(1);
+                    touched.extend(old);
+                }
+                if let Some(n) = w.drawn.get_mut(new as usize) {
+                    *n += 1;
+                    touched.push(new);
                 }
             }
             k += run.count as usize;
         }
+        for &o in w.mirror.order.get(new_order..).unwrap_or_default() {
+            if let Some(n) = w.drawn.get_mut(o as usize) {
+                *n = n.saturating_sub(1);
+                touched.push(o);
+            }
+        }
         w.mirror.apply(patch);
+        if pool < w.held.len() {
+            outgoing.extend(w.held.drain(pool..).flatten());
+        }
+        w.held.resize(pool, None);
+        w.drawn.truncate(pool);
+        touched.extend(patch.record_runs.iter().flat_map(|r| r.first..r.first + r.count));
+        for r in touched.drain(..) {
+            let i = r as usize;
+            let Some(rec) = w.mirror.pool.get(i) else { continue };
+            let want = (w.drawn[i] > 0 && rec.kind == kind::GLYPH).then(|| inked(rec));
+            if w.held[i] != want {
+                outgoing.extend(w.held[i]);
+                incoming.extend(want);
+                w.held[i] = want;
+            }
+        }
+        for g in outgoing.drain(..) {
+            self.atlas.release(g);
+        }
+        for g in incoming.drain(..) {
+            self.atlas.acquire(g, text);
+        }
         let need = |len: usize, r: Range| len as u32 > r.cap;
         if need(w.mirror.pool.len(), w.records)
             || need(w.mirror.order.len(), w.order)
@@ -543,7 +597,7 @@ impl Renderer {
             w.dirty.slots.extend(patch.slot_runs.iter().map(|r| (r.first, r.count)));
             w.dirty.clips |= patch.clips.is_some();
         }
-        if patch.widget.is_some() || patch.order_len.is_some() {
+        if patch.widget.is_some() || patch.order_len.is_some() || patch.clips.is_some() {
             self.table_dirty = true;
         }
     }
@@ -577,7 +631,11 @@ impl Renderer {
                 .iter()
                 .flatten()
                 .map(|w| {
-                    (w.mirror.pool.capacity() * 64 + w.mirror.order.capacity() * 4 + w.mirror.slots.capacity() * 32) as u64
+                    (w.mirror.pool.capacity() * 64
+                        + w.mirror.order.capacity() * 4
+                        + w.mirror.slots.capacity() * 32
+                        + w.drawn.capacity() * 4
+                        + w.held.capacity() * size_of::<Option<InkedGlyph>>()) as u64
                 })
                 .sum(),
         }
@@ -699,12 +757,14 @@ impl Renderer {
                             opacity: w.mirror.opacity,
                             slot_base: w.slots.base,
                             clip_base: w.clips.base,
+                            clip_count: w.mirror.clips.len() as u32,
+                            pad: [0; 3],
                         }
                     }
                     None => WidgetGpu::default(),
                 })
                 .collect();
-            if self.widget_table.ensure(device, (table.len() * 32) as u64) {
+            if self.widget_table.ensure(device, (table.len() * size_of::<WidgetGpu>()) as u64) {
                 self.bind = None;
             }
             let buf = self.widget_table.buffer.clone();
@@ -812,7 +872,7 @@ impl Renderer {
     }
 
     fn draw_layer(&self, pass: &mut wgpu::RenderPass<'_>, layer: Layer) {
-        for w in self.widgets.iter().flatten() {
+        for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].as_ref()) {
             if w.placement.layer != layer || w.mirror.order.is_empty() {
                 continue;
             }
@@ -842,7 +902,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        if self.backdrop.bake(device, queue, encoder, target.size) {
+        if self.backdrop.bake(device, queue, encoder, target.size, self.tier == GlassTier::Full) {
             self.bind = None;
         }
         let region = self.overlay_region(target.size, self.backdrop.live_margin());
