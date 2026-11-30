@@ -3,13 +3,15 @@ use scene_marks::{Color, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, TimeChartStyle, TypeRole};
 use widget_core::ctx::Ctx;
 use widget_core::format::{FormatOptions, format_text};
-use widget_core::model::series::{BLOCK_HOURS, History, MAX_SHIFT, Point as Reading, Summary};
+use widget_core::model::series::{BLOCK_HOURS, MAX_SHIFT, Point as Reading};
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_rows, tick_label};
 use widget_core::{Art, AxisKey, Domain, Formatted, Look, Previous, TextValue, Value, capacity, format_value};
 
 use crate::axis::{TimeTick, ValueAxis, time_ticks, value_axis};
+use crate::facts::{bands_at, data_extent, end_piece, glides, stepped};
 use crate::family::TimeChart;
+pub use crate::facts::{Piece, Raw, split, uneven};
 use crate::model::{Form, Interpolation, Role, Span, TimeChartModel, col};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -257,70 +259,6 @@ fn window_of(model: &TimeChartModel, zoom: Option<Zoom>) -> (f32, f32) {
     (a, if z > a { z } else { a + 1.0 })
 }
 
-fn end_piece(h: &History, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> {
-    let sum = h.bucket(shift, b);
-    if sum.is_empty() {
-        return None;
-    }
-    if shift == 0 || !uneven(&sum, false) {
-        return Some(Piece { x: centre(b, shift, head), lo: b << shift, hi: (b + 1) << shift, sum });
-    }
-    let all = pieces_of(h, shift, b, head);
-    if last { all.last().copied() } else { all.first().copied() }
-}
-
-fn edge(h: &History, shift: u32, b: u64, at: f32, head: f32, step: bool) -> Option<f32> {
-    let a = end_piece(h, shift, b, head, true)?;
-    let z = end_piece(h, shift, b + 1, head, false)?;
-    let joined = a.sum.has_value() && !a.sum.breaks_after() && z.sum.has_value() && !z.sum.breaks_before();
-    (joined && a.x < at && at <= z.x).then(|| if step { a.sum.last } else { a.sum.last + (z.sum.first - a.sum.last) * (at - a.x) / (z.x - a.x) })
-}
-
-fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
-    let s = &model.series;
-    let head = s.covered().checked_sub(1)?;
-    let headf = head as f32;
-    let (w0, w1) = (window.0.max(0.0), window.1.min(headf).max(window.0.max(0.0)));
-    let b0 = (w0.floor() as u64).min(head) >> shift;
-    let b1 = (w1.floor() as u64).min(head) >> shift;
-    let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(s.covered()));
-    let ranges: Vec<Summary> = s.lines().iter().map(|l| l.history.range(lo, hi, shift)).collect();
-    let valued = || ranges.iter().filter(|r| r.has_value());
-    match model.spec().form {
-        Form::Lines => {
-            let step = model.spec().interpolation == Interpolation::Step;
-            let mut ext: Option<(f64, f64)> = None;
-            let mut add = |a: f32, z: f32| {
-                let (a, z) = (f64::from(a), f64::from(z));
-                ext = Some(ext.map_or((a, z), |(x, y)| (x.min(a), y.max(z))));
-            };
-            for r in valued() {
-                add(r.drawn_min(), r.drawn_max());
-            }
-            for line in s.lines() {
-                let h = &line.history;
-                if b0 > 0
-                    && let Some(y) = edge(h, shift, b0 - 1, w0, headf, step)
-                {
-                    add(y, y);
-                }
-                if b1 < head >> shift
-                    && let Some(y) = edge(h, shift, b1, w1, headf, step)
-                {
-                    add(y, y);
-                }
-            }
-            ext
-        }
-        Form::Stacked => {
-            let up: f64 = valued().map(|r| f64::from(r.drawn_max().max(0.0))).sum();
-            let down: f64 = valued().map(|r| f64::from(r.drawn_min().min(0.0))).sum();
-            valued().next().map(|_| (down, up))
-        }
-        Form::Share => valued().next().map(|_| (0.0, 1.0)),
-    }
-}
-
 fn positive((lo, hi): (f32, f32)) -> (f32, f32) {
     (lo, if hi > lo { hi } else { lo.next_up() })
 }
@@ -331,76 +269,6 @@ fn shift_for(hours_per_px: f32) -> u32 {
         s += 1;
     }
     s
-}
-
-pub fn centre(b: u64, shift: u32, head: f32) -> f32 {
-    let lo = (b << shift) as f32;
-    let span = ((1u64 << shift) - 1) as f32;
-    (lo + f32::midpoint(span, 0.0)).min(head)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Piece {
-    pub x: f32,
-    pub lo: u64,
-    pub hi: u64,
-    pub sum: Summary,
-}
-
-pub struct Raw<'a> {
-    history: &'a History,
-    lo: u64,
-    hi: u64,
-    hours: Option<Vec<Summary>>,
-}
-
-impl<'a> Raw<'a> {
-    pub fn new(history: &'a History, lo: u64, hi: u64) -> Self {
-        Raw { history, lo, hi, hours: None }
-    }
-
-    pub fn sum(&mut self, at: u64, n: u64) -> Summary {
-        let (h, lo, hi) = (self.history, self.lo, self.hi);
-        let hours = self.hours.get_or_insert_with(|| {
-            let mut v = Vec::new();
-            h.buckets(0, lo, usize::try_from(hi.saturating_sub(lo)).unwrap_or_default(), &mut v);
-            v
-        });
-        let i = usize::try_from(at.saturating_sub(lo)).unwrap_or(usize::MAX).min(hours.len());
-        let j = usize::try_from((at + n).saturating_sub(lo)).unwrap_or(usize::MAX).min(hours.len());
-        hours[i..j].iter().fold(Summary::EMPTY, |acc, x| acc.then(*x))
-    }
-}
-
-pub fn uneven(s: &Summary, share: bool) -> bool {
-    if s.has_value() {
-        !s.whole() || (s.is_exact() && s.is_partial()) || (share && s.drawn_min() < 0.0 && s.drawn_max() >= 0.0)
-    } else {
-        s.is_missing() && s.is_absent()
-    }
-}
-
-pub fn split(raw: &mut Raw<'_>, shift: u32, b: u64, sum: Summary, head: f32, out: &mut Vec<Piece>) {
-    if sum.is_empty() {
-        return;
-    }
-    if shift == 0 || !uneven(&sum, false) {
-        out.push(Piece { x: centre(b, shift, head), lo: b << shift, hi: (b + 1) << shift, sum });
-        return;
-    }
-    let k = shift - 1;
-    let n = 1u64 << k;
-    let start = b << shift;
-    let (l, r) = (raw.sum(start, n), raw.sum(start + n, n));
-    split(raw, k, b << 1, l, head, out);
-    split(raw, k, (b << 1) + 1, r, head, out);
-}
-
-pub fn pieces_of(h: &History, shift: u32, b: u64, head: f32) -> Vec<Piece> {
-    let mut out = Vec::new();
-    let mut raw = Raw::new(h, b << shift, (b + 1) << shift);
-    split(&mut raw, shift, b, h.bucket(shift, b), head, &mut out);
-    out
 }
 
 fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<'_>) -> (Color, f32, f32, bool) {
@@ -431,20 +299,6 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
         }
         None => Spoken { name, printed: String::new(), spoken: "No readings".into(), hour: None },
     }
-}
-
-fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bool {
-    let (Some(a), Some(b)) = (model.series.line(key), next.series.line(key)) else { return false };
-    let (Some(at), Some(na)) = (model.series.covered().checked_sub(1), next.series.covered().checked_sub(1)) else { return false };
-    let Some(here) = a.history.at(at) else { return false };
-    let Some(v) = here.reading.drawn() else { return false };
-    if na <= at || next.series.origin() != model.series.origin() {
-        return false;
-    }
-    let span = b.history.range(at, na + 1, 0);
-    let between = b.history.range(at + 1, na, 0);
-    let partial = matches!(here.reading, widget_core::model::Reading::Value { bound: Some(_), .. });
-    span.whole() && (na == at + 1 || (between.whole() && between.drawn_min() == v && between.drawn_max() == v && between.is_partial() == partial))
 }
 
 fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32) -> Option<Head> {
@@ -491,54 +345,12 @@ fn legend_hits(entries: &[LegendEntry], keys: &[ChartTarget], rect: Rect, note: 
     out
 }
 
-fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
-    let s = &model.series;
-    let none = vec![None; s.lines().len()];
-    let Some(head) = s.covered().checked_sub(1) else { return none };
-    let readings: Vec<Option<widget_core::model::Reading>> = s.lines().iter().map(|l| l.history.at(head).map(|p| p.reading)).collect();
-    let unknown = readings.iter().flatten().any(|r| match r {
-        widget_core::model::Reading::Value { bound, .. } => bound.is_some(),
-        widget_core::model::Reading::Gap { kind, .. } => *kind != widget_core::model::series::GapKind::NotApplicable,
-    });
-    let values: Vec<Option<f64>> = readings.iter().map(|r| r.and_then(|r| r.drawn()).map(f64::from)).collect();
-    let share = model.spec().form == Form::Share;
-    if unknown || (share && values.iter().flatten().any(|v| *v < 0.0)) {
-        return none;
-    }
-    let total: f64 = if share { values.iter().flatten().sum() } else { 1.0 };
-    if share && total <= 0.0 {
-        return none;
-    }
-    let (mut up, mut down) = (0.0f64, 0.0f64);
-    values
-        .iter()
-        .map(|v| {
-            let v = (*v)? / total;
-            Some(if v >= 0.0 {
-                up += v;
-                ((up - v) as f32, up as f32)
-            } else {
-                down += v;
-                (down as f32, (down - v) as f32)
-            })
-        })
-        .collect()
-}
-
 pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
     layout_from(model, next, state, body, cx, None)
 }
 
 pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TimeChart>) -> ChartLayout {
     layout_from(model, next, state, body, cx, Some(previous))
-}
-
-fn stepped(before: &TimeChartModel, now: &TimeChartModel) -> (bool, bool) {
-    let (a, b) = (&before.series, &now.series);
-    let same_lines = a.origin() == b.origin() && a.lines().len() == b.lines().len() && b.reasons().starts_with(a.reasons());
-    let extends = same_lines && a.lines().iter().zip(b.lines()).all(|(x, y)| x.key == y.key && x.lineage == y.lineage && y.history.extends(&x.history));
-    let still = extends && a.covered() == b.covered() && a.lines().iter().zip(b.lines()).all(|(x, y)| x.history.count() == y.history.count());
-    (extends, still)
 }
 
 struct Prior {
