@@ -269,8 +269,7 @@ impl Engine {
     }
 
     pub fn source(&mut self, instance: Instance) -> SourceId {
-        if let Some(at) = self.sources.iter().position(|s| s.instance == instance) {
-            self.sources[at].live = true;
+        if let Some(at) = self.sources.iter().position(|s| s.live && s.instance == instance) {
             return at;
         }
         self.sources.push(Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late: self.floor, live: true });

@@ -368,7 +368,7 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
     page.arrange(vec![hosted(small)]).unwrap();
-    assert_eq!(page.requests(&later), [Request { source: 1, hour: 800, generation: 0 }], "a source shown again reads again");
+    assert_eq!(page.requests(&later), [Request { source: 2, hour: 800, generation: 0 }], "a source shown again reads again, as a new source");
 }
 
 fn find(panel: &widget_core::Panel<widget_bars::Bars>, wanted: impl Fn(&widget_core::Target<widget_bars::BarTarget>) -> bool) -> scene_marks::Point {
@@ -672,4 +672,23 @@ fn a_damaged_unit_is_reported_once_per_generation_even_across_its_widgets_remova
     page.arrange(Vec::new()).unwrap();
     page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
     assert_eq!(damage(&mut page), 0, "the unit was reported in this generation already");
+}
+
+#[test]
+fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_released() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    let before = page.frame(&paused).requests;
+    page.arrange(Vec::new()).unwrap();
+    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
+    let (source, _) = page.sources().next().unwrap();
+    page.set_progress(source, Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208 });
+    let after = page.frame(&paused).requests;
+    assert_eq!(after.len(), 1);
+    assert!(!page.deliver(Delivery { request: before[0], found: Found::Nothing }), "the reply to a request made before the release is obsolete");
+    assert!(page.deliver(exact(&after[0])));
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).body(), &Body::Picture);
 }
