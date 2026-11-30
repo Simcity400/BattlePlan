@@ -6,7 +6,7 @@ use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, p
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::Value;
-use dataset::{Dataset, Facts, Fold, Instance, State, StateCodec};
+use dataset::{Dataset, Fold, Instance, State, StateCodec};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 use timeline::{Cache, CacheKey, Quality, Span, ViewKey};
@@ -26,12 +26,12 @@ pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
     ]
 }
 
-fn open(dataset: &'static Dataset, instance: &Instance) -> Box<dyn Fold> {
-    (dataset.open)(instance, &Facts::default())
+fn open(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Box<dyn Fold> {
+    (dataset.open)(instance, &campaign.facts)
 }
 
 pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
-    let mut folds = vec![open(dataset, instance)];
+    let mut folds = vec![open(campaign, dataset, instance)];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     let mut costs = [Cost::default()];
     let mut bytes = Vec::new();
@@ -47,7 +47,7 @@ pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &
 }
 
 pub(crate) fn seeded(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance, hour: i32) -> State {
-    let mut folds = vec![open(dataset, instance)];
+    let mut folds = vec![open(campaign, dataset, instance)];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     feed.hour(hour, &mut folds, &mut [Cost::default()]).unwrap();
     folds[0].take(&mut Vec::new());
@@ -59,7 +59,7 @@ fn day_end(span: Span, hour: i32) -> bool {
 }
 
 fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<(i32, State)> {
-    let mut folds = vec![open(dataset, instance)];
+    let mut folds = vec![open(campaign, dataset, instance)];
     let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
     let mut costs = [Cost::default()];
     let mut out = Vec::new();
@@ -130,7 +130,7 @@ pub(crate) struct Chunking<'a> {
 fn job(cache: &Cache, campaign: &Campaign, chunk: Span, pass: Pass, kill: Option<i32>, commit: i32) -> Result<(), TestCaseError> {
     let units = instances();
     let datasets: Vec<&'static Dataset> = units.iter().map(|(d, _)| *d).collect();
-    let mut folds: Vec<Box<dyn Fold>> = units.iter().map(|(d, i)| open(d, i)).collect();
+    let mut folds: Vec<Box<dyn Fold>> = units.iter().map(|(d, i)| open(campaign, d, i)).collect();
     let mut lanes: Vec<Lane> = units
         .iter()
         .map(|(_, i)| {

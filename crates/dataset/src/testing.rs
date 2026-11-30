@@ -72,13 +72,20 @@ impl RunPlan {
 pub struct Plan {
     pub start: u8,
     pub begin: Begin,
+    pub content: Option<Content>,
     pub runs: Vec<RunPlan>,
 }
 
 impl Plan {
     pub fn new(runs: Vec<RunPlan>) -> Self {
-        Self { start: 0, begin: Begin::Held, runs }
+        Self { start: 0, begin: Begin::Held, content: None, runs }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Content {
+    pub renamed: u8,
+    pub unknown: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +195,7 @@ fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Cov
 }
 
 pub struct Campaign {
+    pub facts: crate::Facts,
     pub recording: Recording,
     pub stretches: Vec<(u32, i32, i32)>,
     pub span: Span,
@@ -241,7 +249,35 @@ impl Plan {
             let coverage = if (ordinal as usize) < hours.len() { *coverage } else { [Coverage::Complete; 4] };
             write(synthetic, plan, world, coverage);
         });
-        Campaign { recording: Recording::open(bytes).unwrap(), stretches, span: Span::new(self.first_hour(), last.max(self.first_hour())).unwrap() }
+        let span = Span::new(self.first_hour(), last.max(self.first_hour())).unwrap();
+        Campaign { facts: self.facts(span), recording: Recording::open(bytes).unwrap(), stretches, span }
+    }
+
+    pub fn facts(&self, span: Span) -> crate::Facts {
+        let Some(content) = self.content else { return crate::Facts::default() };
+        let (first, last) = (span.first(), span.last());
+        let within = |offset: u8| first + i32::from(offset) % (last - first + 1);
+        let mut identities = crate::Identities::default();
+        match content.unknown.map(within) {
+            Some(at) => {
+                identities.known(first, at - 1);
+                identities.known(at + 2, last);
+            }
+            None => identities.known(first, last),
+        }
+        let name = |text: String| widget_core::TextValue::Known(widget_core::Text::new(text.as_str()).expect("a made-up name"));
+        for (number, tag) in (0u8..).zip(TAGS) {
+            let paint = widget_core::model::Paint::Series(number);
+            identities.push(tag, first, crate::Identity { name: name(format!("{tag} land")), paint, art: None });
+            identities.push(tag, within(content.renamed), crate::Identity { name: name(format!("{tag} union")), paint, art: None });
+        }
+        let mut groups = crate::army::Groups::default();
+        for (ordinal, literal) in (0u32..).zip(&LITERALS[..2]) {
+            let key = format!("group:{literal}");
+            groups.parts.insert((*literal).to_owned(), crate::army::Part { key: key.clone(), label: format!("{literal} group") });
+            groups.order.insert(key, ordinal);
+        }
+        crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(groups) }
     }
 }
 
@@ -271,7 +307,8 @@ fn run() -> impl Strategy<Value = RunPlan> {
 
 pub fn plans() -> impl Strategy<Value = Plan> {
     let begin = prop_oneof![8 => Just(Begin::Held), 1 => Just(Begin::Empty), 1 => Just(Begin::Unheld)];
-    (0..24u8, begin, proptest::collection::vec(run(), 1..4)).prop_map(|(start, begin, runs)| Plan { start, begin, runs })
+    let content = proptest::option::weighted(0.6, (any::<u8>(), proptest::option::of(any::<u8>())).prop_map(|(renamed, unknown)| Content { renamed, unknown }));
+    (0..24u8, begin, content, proptest::collection::vec(run(), 1..4)).prop_map(|(start, begin, content, runs)| Plan { start, begin, content, runs })
 }
 
 pub fn snapshot<R: replay_data::rows::RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R]) {

@@ -2,14 +2,14 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use bake::{Content, Done, Ended, Pass, Plan, Progress};
+use bake::{Done, Ended, Pass, Plan, Progress};
 use dataset::Instance;
 use serde_json::json;
 
 #[global_allocator]
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
-const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--game DIR --user DIR --content-cache DIR] [--dataset NAME[?k=v&...]]... \
+const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... \
 [--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
 
 exit status: 0 done; 1 failed; 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, which wins over 3";
@@ -125,18 +125,14 @@ fn run() -> io::Result<i32> {
     }
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     platform::refuse_overwriting(&recording, &cache_dir)?;
-    let content = match (value(&args, "--game"), value(&args, "--user"), value(&args, "--content-cache")) {
-        (Some(game), Some(user), Some(cache)) => Some(Content { game: game.into(), user: user.into(), cache: cache.into() }),
-        (None, None, None) => None,
-        _ => return Err(io::Error::other("--game, --user and --content-cache go together")),
-    };
+    let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
     let mut instances: Vec<Instance> = values(&args, "--dataset").iter().map(|t| instance(t)).collect::<io::Result<_>>()?;
     if instances.is_empty() {
         instances = dataset::all().map(|d| d.instance(d.defaults())).collect();
     }
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
-    let opened = bake::open(&recording, content.as_ref(), parse(&args, "--branch")?)?;
+    let opened = bake::open_with(&recording, &inputs)?;
     let open_ns = platform::meter::process_cpu_ns() - opened_at;
     eprintln!("branch {} hours {}..{} ({} chunks), identities for {} tags", opened.branch, opened.span.first(), opened.span.last(), dataset::chunks(opened.span).len(), opened.facts.identities.len());
     let cache = timeline::Cache::new(&cache_dir, u64::MAX)?;
