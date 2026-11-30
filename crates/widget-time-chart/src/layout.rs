@@ -657,7 +657,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             };
             let (mut lo, mut hi) = (1usize, n - 1);
             while lo < hi {
-                let mid = (lo + hi).div_ceil(2);
+                let mid = lo.midpoint(hi + 1);
                 if fits(mid) { lo = mid } else { hi = mid - 1 }
             }
             entries.truncate(lo);
