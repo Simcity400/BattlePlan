@@ -75,6 +75,11 @@ fn skips(total: &bake::Cost) {
     }
 }
 
+fn interrupted_check() -> i32 {
+    eprintln!("battleplan-bake: interrupted during verification; nothing was concluded");
+    INTERRUPTED
+}
+
 fn run() -> io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
@@ -145,7 +150,10 @@ fn run() -> io::Result<i32> {
     if let Some(samples) = parse::<u32>(&args, "--verify")? {
         let seed = parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed);
         for instance in &plan.instances {
-            let v = bake::verify(&opened, &cache, instance, samples, seed)?;
+            let v = bake::verify(&opened, &cache, instance, samples, seed, &STOP)?;
+            if v.stopped {
+                return Ok(interrupted_check());
+            }
             verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "firstDifference": v.first_difference }));
         }
     }
@@ -153,13 +161,19 @@ fn run() -> io::Result<i32> {
     if let Some(other) = value(&args, "--compare") {
         let other = bake::other_cache_root(&PathBuf::from(other));
         for instance in &plan.instances {
-            let v = bake::compare(&opened, &cache, &other, instance)?;
+            let v = bake::compare(&opened, &cache, &other, instance, &STOP)?;
+            if v.stopped {
+                return Ok(interrupted_check());
+            }
             compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "firstDifference": v.first_difference }));
         }
     }
     let mut pictures = None;
     if let Some(samples) = parse::<u32>(&args, "--verify-pictures")? {
-        let p = bake::verify_pictures(&opened, &cache, samples, parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed))?;
+        let p = bake::verify_pictures(&opened, &cache, samples, parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed), &STOP)?;
+        if p.stopped {
+            return Ok(interrupted_check());
+        }
         pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
     }
     let hours = dataset::hours(opened.span);

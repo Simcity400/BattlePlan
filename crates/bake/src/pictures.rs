@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dashboard_engine::{BuiltProgram, Clock, Page, Placement, Store};
 use dataset::{Instance, State};
@@ -21,6 +22,7 @@ pub struct Pictures {
     pub compared: u32,
     pub equal: u32,
     pub first_difference: Option<(i32, String, String)>,
+    pub stopped: bool,
 }
 
 fn leader(state: &State) -> Option<Arc<str>> {
@@ -59,11 +61,11 @@ pub(crate) fn difference(shown: &Panel<Bars>, direct: &Panel<Bars>) -> Option<St
     (!same).then(|| "marks differ".to_owned())
 }
 
-pub fn verify_pictures(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::Result<Pictures> {
-    opened.source.in_scope(|| pictures_in(opened, cache, samples, seed))
+pub fn verify_pictures(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Pictures> {
+    opened.source.in_scope(|| pictures_in(opened, cache, samples, seed, stop))
 }
 
-fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::Result<Pictures> {
+fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Pictures> {
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
@@ -82,6 +84,10 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64) -> io::R
     let rect = Rect::new(0.0, 0.0, 520.0, 340.0);
     let mut out = Pictures::default();
     for (i, hour) in sample_hours(opened.span.first(), opened.span.last(), samples, seed).into_iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            out.stopped = true;
+            break;
+        }
         let fresh: HashMap<Instance, Arc<State>> = evaluators.iter().map(|(instance, e)| (instance.clone(), e.cold(hour))).collect();
         let factories = fresh.iter().find(|(k, _)| k.name() == "world.factories").map(|(_, s)| Arc::clone(s));
         let country = factories.as_deref().and_then(leader);

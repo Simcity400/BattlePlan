@@ -1,7 +1,9 @@
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use dataset::{Instance, State, StateCodec};
-use timeline::{Cache, Quality};
+use dataset::{Instance, Recording, State, StateCodec};
+use timeline::{Cache, Quality, Span};
 
 use crate::{Opened, evaluator};
 
@@ -11,6 +13,7 @@ pub struct Verified {
     pub equal: u32,
     pub not_exact: u32,
     pub first_difference: Option<(i32, String)>,
+    pub stopped: bool,
 }
 
 pub fn sample_hours(first: i32, last: i32, count: u32, seed: u64) -> Vec<i32> {
@@ -46,19 +49,25 @@ fn describe(baked: &State, fresh: &State) -> String {
     format!("rows: baked {}, fresh {} (order or extra rows)", baked.table.len(), fresh.table.len())
 }
 
-pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, seed: u64) -> io::Result<Verified> {
-    opened.source.in_scope(|| verify_in(opened, cache, instance, samples, seed))
+pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Verified> {
+    opened.source.in_scope(|| {
+        let evaluator = evaluator(opened, instance)?;
+        let hours = sample_hours(opened.span.first(), opened.span.last(), samples, seed);
+        sampled(&opened.recording, opened.span, cache, instance, hours, |hour| evaluator.cold(hour), stop)
+    })
 }
 
-fn verify_in(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, seed: u64) -> io::Result<Verified> {
-    let evaluator = evaluator(opened, instance)?;
-    let chunks = dataset::chunks(opened.span);
+pub(crate) fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, mut hours: Vec<i32>, cold: impl Fn(i32) -> Arc<State>, stop: &AtomicBool) -> io::Result<Verified> {
+    let chunks = dataset::chunks(span);
     let mut out = Verified::default();
-    let mut hours = sample_hours(opened.span.first(), opened.span.last(), samples, seed);
     hours.sort_unstable();
     for hour in hours {
+        if stop.load(Ordering::Relaxed) {
+            out.stopped = true;
+            break;
+        }
         let Some(at) = dataset::chunk_of(&chunks, hour) else { continue };
-        let key = dataset::cache_key(&opened.recording, instance, chunks[at]);
+        let key = dataset::cache_key(recording, instance, chunks[at]);
         let Some(mut cursor) = cache.open(&key, chunks[at], StateCodec).map_err(|e| io::Error::other(e.to_string()))? else {
             out.not_exact += 1;
             continue;
@@ -69,7 +78,7 @@ fn verify_in(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, 
             continue;
         }
         let Some(baked) = cursor.state().cloned() else { continue };
-        let fresh = evaluator.cold(hour);
+        let fresh = cold(hour);
         out.compared += 1;
         if *baked == *fresh {
             out.equal += 1;
@@ -80,16 +89,24 @@ fn verify_in(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, 
     Ok(out)
 }
 
-pub fn compare(opened: &Opened, cache: &Cache, other: &ReadOnly, instance: &Instance) -> io::Result<Verified> {
+pub fn compare(opened: &Opened, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
+    compare_in(&opened.recording, opened.span, cache, other, instance, stop)
+}
+
+pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
     let mut out = Verified::default();
-    for chunk in dataset::chunks(opened.span) {
-        let key = dataset::cache_key(&opened.recording, instance, chunk);
+    for chunk in dataset::chunks(span) {
+        let key = dataset::cache_key(recording, instance, chunk);
         let mine = cache.open(&key, chunk, StateCodec).map_err(|e| io::Error::other(e.to_string()))?;
         let (Some(mut a), Some(mut b)) = (mine, read_only(other, &key, chunk)?) else {
             out.not_exact += 1;
             continue;
         };
         for hour in chunk.first()..=chunk.last() {
+            if stop.load(Ordering::Relaxed) {
+                out.stopped = true;
+                return Ok(out);
+            }
             let (pa, pb) = (a.step_to(hour).map_err(|e| io::Error::other(e.to_string()))?, b.step_to(hour).map_err(|e| io::Error::other(e.to_string()))?);
             out.compared += 1;
             if pa == pb && a.state() == b.state() {
