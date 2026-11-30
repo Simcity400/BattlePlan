@@ -31,7 +31,7 @@ impl Pacer {
             }
             let skipped = due - self.shown - 1;
             self.shown = due;
-            (due as f64 / 60.0, skipped)
+            ((due - 1) as f64 / 60.0, skipped)
         } else {
             self.shown += 1;
             (elapsed, 0)
@@ -84,7 +84,12 @@ pub struct SurfaceState {
 
 impl SurfaceState {
     pub fn after(&mut self, a: Acquired) -> SurfaceAction {
-        let lost = std::mem::replace(&mut self.lost, a == Acquired::Lost);
+        let lost = self.lost;
+        match a {
+            Acquired::Frame | Acquired::Suboptimal => self.lost = false,
+            Acquired::Lost => self.lost = true,
+            _ => {}
+        }
         match a {
             Acquired::Frame => SurfaceAction::Draw,
             Acquired::Suboptimal => SurfaceAction::DrawThenReconfigure,
@@ -95,4 +100,9 @@ impl SurfaceState {
             Acquired::Validation => SurfaceAction::End("surface validation error"),
         }
     }
+}
+
+pub fn present_mode(fifo: bool, offered: &[wgpu::PresentMode]) -> Result<wgpu::PresentMode, String> {
+    let want = if fifo { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::Immediate };
+    if offered.contains(&want) { Ok(want) } else { Err(format!("present mode {want:?} is unsupported by this surface, which offers {offered:?}")) }
 }

@@ -176,7 +176,7 @@ pub struct CpuMemory {
 }
 
 impl CpuMemory {
-    pub fn total(&self) -> u64 {
+    pub fn tracked_total(&self) -> u64 {
         self.mirrors + self.shadows
     }
 }
