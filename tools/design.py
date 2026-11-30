@@ -41,7 +41,6 @@ ROLE_PREFIXES = ("type-", "space-", "radius-", "stroke-", "blur-", "elevation-",
 UNITLESS = ("Opacity", "Ratio", "Ratios", "Curvature")
 UNIT_WORDS = (*UNITLESS, "Count", "Ms")
 MAY_BE_ZERO = ("Radius", "Stroke")
-MAX_LIGHTS = 8
 FLOAT_MAX = {"f32": Decimal("3.4028234663852886e38"), "f64": Decimal("1.7976931348623157e308")}
 WHOLE_MAX = {"u16": 2**16 - 1, "u32": 2**32 - 1}
 ROLE_KEYS = {
@@ -527,12 +526,8 @@ class Gen:
                 fail(f"glass.backdrop.canvas: {canvas} is translucent in {mode} (alpha {a}); the backdrop canvas is opaque")
         if glass["blend"] not in ("srgb", "linear"):
             fail("glass.blend is srgb or linear")
-        if len(backdrop["lights"]) > MAX_LIGHTS:
-            fail(f"glass.backdrop.lights: {len(backdrop['lights'])} lights; the gate measures every on/off corner of the lights and takes at most {MAX_LIGHTS}")
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in backdrop["lights"])
         bands = ", ".join(f"({real(g['lightnessBand'][m][0], 'gate.lightnessBand', 'f64')}, {real(g['lightnessBand'][m][1], 'gate.lightnessBand', 'f64')})" for m in MODES)
-        self.w(f"pub(crate) const MAX_LIGHTS: usize = {MAX_LIGHTS};")
-        self.w()
         self.w("pub(crate) const GATE: GateDesign = GateDesign {")
         self.w(f"    canvas: {self.role('ColourRole', backdrop['canvas'], 'glass.backdrop.canvas')},")
         self.w(f"    lights: &[{lights}],")

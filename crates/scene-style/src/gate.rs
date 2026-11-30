@@ -68,6 +68,30 @@ impl Panel {
         compose(self.blend, c.srgb.encoded(), f64::from(c.alpha), bottom)
     }
 
+    fn to_space(&self, c: Colour) -> Rgb {
+        let encoded = c.srgb.encoded();
+        match self.blend {
+            Blend::Srgb => encoded,
+            Blend::Linear => encoded.map(decode),
+        }
+    }
+
+    fn from_space(&self, c: Rgb) -> Rgb {
+        match self.blend {
+            Blend::Srgb => c,
+            Blend::Linear => c.map(encode),
+        }
+    }
+
+    fn fold(&self, row: Rgb) -> [f64; 2] {
+        let dot = |c: Rgb| row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
+        let start = dot(self.to_space(self.canvas));
+        self.lights.iter().fold([start, start], |[low, high], light| {
+            let (a, z) = (f64::from(light.alpha), dot(self.to_space(*light)));
+            [low.min((1.0 - a) * low + a * z), high.max((1.0 - a) * high + a * z)]
+        })
+    }
+
     pub fn drawn(&self, cover: impl Fn(usize) -> f64) -> [Rgb; 3] {
         let backdrop = self.lights.iter().enumerate().fold(self.canvas.srgb.encoded(), |acc, (i, light)| {
             let c = cover(i);
@@ -134,22 +158,16 @@ impl PanelSurfaces {
         }
         in_range(|| "the panel tint".to_owned(), panel.tint)?;
         in_range(|| "the flat panel tint".to_owned(), panel.flat_tint)?;
-        if panel.lights.len() > crate::generated::MAX_LIGHTS {
-            return Err(ThemeError::TooManyLights { count: panel.lights.len(), max: crate::generated::MAX_LIGHTS });
-        }
-        let corner = |lit: usize| panel.drawn(|i| if lit >> i & 1 == 1 { 1.0 } else { 0.0 });
-        let corners = 1usize << panel.lights.len();
-        let mut spans = [[[f64::MAX; 3], [f64::MIN; 3]]; 3];
-        for lit in 0..corners {
-            for (span, surface) in spans.iter_mut().zip(corner(lit)) {
-                for i in 0..3 {
-                    span[0][i] = span[0][i].min(surface[i]);
-                    span[1][i] = span[1][i].max(surface[i]);
-                }
-            }
-        }
-        let [plain, sat, flat] = spans;
-        let (none, all) = (corner(0), corner(corners - 1));
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let backdrop = |rows: [Rgb; 3], clip: bool| {
+            let ends = rows.map(|row| panel.fold(row).map(|v| if clip { v.clamp(0.0, 1.0) } else { v }));
+            [0, 1].map(|end| panel.from_space([ends[0][end], ends[1][end], ends[2][end]]))
+        };
+        let [low, high] = backdrop(identity, false);
+        let [sat_low, sat_high] = backdrop(colour::saturation_rows(f64::from(panel.saturation)), true);
+        let over = |tint: Colour, [low, high]: [Rgb; 2]| [panel.layer(tint, low), panel.layer(tint, high)];
+        let (plain, sat, flat) = (over(panel.tint, [low, high]), over(panel.tint, [sat_low, sat_high]), over(panel.flat_tint, [low, high]));
+        let (none, all) = (panel.drawn(|_| 0.0), panel.drawn(|_| 1.0));
         Ok(Self {
             calm: none[0],
             lit: all[0],
@@ -164,6 +182,11 @@ impl PanelSurfaces {
 
     pub fn all(&self) -> Against<'_> {
         Against::new(self.blend, &self.every)
+    }
+
+    #[cfg(test)]
+    pub fn spans(&self) -> &[Span; 3] {
+        &self.every
     }
 
     fn unsaturated(&self) -> Against<'_> {

@@ -201,12 +201,14 @@ pub(crate) fn over_linear(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
     [0, 1, 2].map(|i| encode(decode(top[i]) * alpha + decode(bottom[i]) * (1.0 - alpha)))
 }
 
-pub(crate) fn saturate(rgb: Rgb, amount: f64) -> Rgb {
-    let s = amount;
-    let rows = [
+pub(crate) fn saturation_rows(s: f64) -> [Rgb; 3] {
+    [
         [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
         [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
         [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
-    ];
-    rows.map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0.0, 1.0))
+    ]
+}
+
+pub(crate) fn saturate(rgb: Rgb, amount: f64) -> Rgb {
+    saturation_rows(amount).map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0.0, 1.0))
 }
