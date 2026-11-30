@@ -399,12 +399,21 @@ fn a_huge_axis_jump_snaps_instead_of_overflowing() {
 }
 
 #[test]
-#[should_panic(expected = "fixed baseline")]
-fn an_area_tween_refuses_a_moving_baseline() {
-    let mut b = SceneBuilder::new();
+fn an_area_tween_with_a_moving_baseline_is_refused_by_name() {
     let from = Area { x0: 0.0, x1: 10.0, top0: 0.0, top1: 0.0, bottom: 20.0 };
     let to = Area { bottom: 30.0, ..from };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
     b.area(Key::of("area"), Tween::new(from, to), &AreaPaint::Solid(Color::hex(0x3d8bf0)));
+    rect_in(&mut b, "after", 0x111111);
+    if !b.group(Key::of("g"), Stamp::fresh()) {
+        rect_in(&mut b, "inside", 0x222222);
+        b.tiled_area(Key::of("tiled"), Tween::new(from, to), &AreaPaint::Solid(Color::hex(0x3d8bf0)));
+        assert_eq!(b.end_group(), GroupEnd::Dropped);
+    }
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.draw_list().iter().map(|(r, _)| r.color).collect::<Vec<_>>(), colours(&[0x111111]));
+    assert_eq!(&*scene.faults(), [fault(FaultKind::MovingBaseline, Key::of("area"), None), fault(FaultKind::MovingBaseline, Key::of("tiled"), Some(Key::of("g")))]);
 }
 
 #[test]
@@ -1241,12 +1250,59 @@ fn a_joined_mark_shrinks_in_place_and_grows_past_its_reserve_by_restructuring() 
 }
 
 #[test]
-#[should_panic(expected = "a joined mark does not cross a group boundary")]
-fn a_joined_mark_does_not_cross_a_group_boundary() {
+fn a_joined_mark_across_a_group_boundary_is_a_named_fault_and_the_join_is_rolled_back() {
+    let stamp = Stamp::fresh();
+    let opened = |b: &mut SceneBuilder, _: usize| {
+        b.join(Key::of("run"));
+        rect_in(b, "a", 0x111111);
+        if !b.group(Key::of("g"), stamp) {
+            rect_in(b, "b", 0x222222);
+            assert_eq!(b.end_group(), GroupEnd::Built);
+        }
+        b.end_join();
+    };
+    let steps = kept_against_fresh(&opened, 3);
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 1]);
+    for (_, faults) in &steps {
+        assert_eq!(&**faults, [fault(FaultKind::JoinAcrossGroup, Key::of("g"), Some(Key::of("run")))]);
+    }
+    let left_open = |b: &mut SceneBuilder, _: usize| {
+        rect_in(b, "before", 0x333333);
+        if !b.group(Key::of("g"), stamp) {
+            b.join(Key::of("run"));
+            rect_in(b, "a", 0x111111);
+            assert_eq!(b.end_group(), GroupEnd::Dropped);
+        }
+        b.end_join();
+        rect_in(b, "after", 0x444444);
+    };
+    let steps = kept_against_fresh(&left_open, 2);
+    for (_, faults) in &steps {
+        assert_eq!(&**faults, [fault(FaultKind::JoinAcrossGroup, Key::of("run"), Some(Key::of("g")))]);
+    }
+}
+
+#[test]
+fn a_group_tells_its_caller_whether_it_was_built_kept_or_dropped() {
+    let stamp = Stamp::fresh();
+    let mut scene = Scene::new();
     let mut b = SceneBuilder::new();
-    b.join(Key::of("run"));
-    rect_in(&mut b, "a", 1);
-    b.group(Key::of("g"), Stamp::fresh());
+    let outside = b.slot(Key::of("outside"), Transform::IDENTITY);
+    assert!(!b.group(Key::of("g"), stamp));
+    rect_in(&mut b, "r", 0x111111);
+    assert_eq!(b.end_group(), GroupEnd::Built);
+    assert!(!b.group(Key::of("h"), stamp));
+    b.set_slot(outside);
+    rect_in(&mut b, "q", 0x222222);
+    assert_eq!(b.end_group(), GroupEnd::Dropped);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(b.group(Key::of("g"), stamp), "an unchanged group is kept and its body is not run");
+    assert!(!b.group(Key::of("g"), stamp), "a duplicate's body runs and draws nothing");
+    rect_in(&mut b, "dup", 0x333333);
+    assert_eq!(b.end_group(), GroupEnd::Dropped);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.draw_list().iter().map(|(r, _)| r.color).collect::<Vec<_>>(), colours(&[0x111111]));
+    assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateGroup, Key::of("g"), Some(Key::of("g")))]);
 }
 
 #[test]
@@ -2071,4 +2127,111 @@ fn a_group_selecting_its_own_slot_by_key_is_kept() {
     let steps = kept_against_fresh(&draw, 3);
     assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 1]);
     assert!(steps.iter().all(|s| s.1.is_empty()), "{steps:?}");
+}
+
+#[test]
+fn a_join_hit_or_node_off_the_join_slot_drops_the_join() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let a = b.slot(Key::of("a"), Transform::IDENTITY);
+    let s = b.slot(Key::of("b"), Transform::translate(100.0, 0.0));
+    b.join(Key::of("j"));
+    b.set_slot(a);
+    rect_in(&mut b, "m", 0x111111);
+    b.set_slot(s);
+    b.hit(Key::of("h"), Rect::new(0.0, 0.0, 20.0, 10.0));
+    b.node(Node::new(Key::of("n"), Role::Button, Rect::new(0.0, 0.0, 20.0, 10.0)));
+    b.end_join();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(scene.draw_list().is_empty());
+    assert_eq!(scene.hit(Point::new(101.0, 5.0)), None);
+    assert!(scene.semantics().is_empty(), "{:?}", scene.semantics());
+    assert_eq!(&*scene.faults(), [fault(FaultKind::JoinOffSlot, Key::of("h"), Some(Key::of("j")))]);
+}
+
+#[test]
+fn a_dropped_loose_join_gives_back_the_slots_and_clips_it_declared() {
+    let mut scene = Scene::new();
+    let mut shown = Presented::default();
+    let mut b = SceneBuilder::new();
+    let s = b.slot(Key::of("s"), Transform::IDENTITY);
+    b.set_slot(s);
+    rect_in(&mut b, "loose", 0x111111);
+    b.join(Key::of("j"));
+    let moved = b.slot(Key::of("s"), Transform::translate(20.0, 0.0));
+    b.set_slot(moved);
+    let c = b.clip(Rect::new(0.0, 0.0, 5.0, 5.0));
+    b.set_clip(c);
+    rect_in(&mut b, "m1", 0x222222);
+    let t = b.slot(Key::of("t"), Transform::IDENTITY);
+    b.set_slot(t);
+    rect_in(&mut b, "m2", 0x333333);
+    b.end_join();
+    b.set_slot(SlotId::NONE);
+    b.set_clip(ClipId::WIDGET);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    shown.apply(&scene.patch());
+    let drawn = shown.draw_list();
+    assert_eq!(drawn.iter().map(|(r, s)| (r.color, s.translate)).collect::<Vec<_>>(), [(Color::hex(0x111111).0, [0.0, 0.0])]);
+    assert!(shown.clips.is_empty(), "{:?}", shown.clips);
+    assert_eq!(scene.transform(Key::of("t")), None);
+    assert_eq!(&*scene.faults(), [fault(FaultKind::JoinOffSlot, Key::of("m2"), Some(Key::of("j")))]);
+}
+
+#[test]
+fn a_dropped_groups_earlier_marks_are_retired_at_once() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    for (step, stamp) in [Stamp::fresh(), Stamp::fresh()].into_iter().enumerate() {
+        if !b.group(Key::of("g"), stamp) {
+            let own = b.slot(Key::of("own"), Transform::translate(0.0, 10.0));
+            b.set_slot(own);
+            for _ in 0..=step {
+                rect_in(&mut b, "m", 0x111111);
+            }
+            b.end_group();
+        }
+        scene.reconcile_from(&mut b, fades);
+    }
+    assert!(scene.draw_list().is_empty(), "{:?}", scene.draw_list());
+    assert_eq!(&*scene.faults(), [fault(FaultKind::DuplicateMark, Key::of("m"), Some(Key::of("g")))]);
+}
+
+#[test]
+fn a_parent_cycle_is_cut_at_one_node_named_and_reported_again_while_its_group_is_kept() {
+    let stamp = Stamp::fresh();
+    let leaf = |key: &str| Node::new(Key::of(key), Role::Group, Rect::new(0.0, 0.0, 1.0, 1.0));
+    let draw = |b: &mut SceneBuilder, step: usize| {
+        if !b.group(Key::of("g"), stamp) {
+            let a = leaf("a");
+            b.node_in(a, Key::of("b"));
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+        let n = leaf("b");
+        if step == 1 {
+            b.node_in(n, Key::of("a"));
+        } else {
+            b.node(n);
+        }
+    };
+    let steps = kept_against_fresh(&draw, 4);
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 1, 1]);
+    assert!(steps[0].1.is_empty() && steps[2].1.is_empty() && steps[3].1.is_empty(), "{steps:?}");
+    assert_eq!(&*steps[1].1, [fault(FaultKind::ParentCycle, Key::of("b"), None)]);
+    let inside = |b: &mut SceneBuilder, _: usize| {
+        if !b.group(Key::of("g"), stamp) {
+            b.node_in(leaf("a"), Key::of("b"));
+            b.node_in(leaf("b"), Key::of("a"));
+            rect_in(b, "r", 0x123456);
+            b.end_group();
+        }
+    };
+    let steps = kept_against_fresh(&inside, 3);
+    assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 1]);
+    for (_, faults) in &steps {
+        assert_eq!(&**faults, [fault(FaultKind::ParentCycle, Key::of("b"), None)], "the cut edge is named and nothing is dropped");
+    }
+    assert_eq!(FaultKind::ParentCycle.name(), "a parent cycle, cut at the named node, which keeps everything but its parent");
 }

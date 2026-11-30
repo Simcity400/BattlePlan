@@ -37,6 +37,12 @@ impl ClipId {
     pub const WIDGET: ClipId = ClipId { id: 0, epoch: 0 };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GroupEnd {
+    Built,
+    Dropped,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Handle {
     None,
@@ -243,6 +249,7 @@ pub struct Build {
     pub(crate) fresh: Vec<u32>,
     pub(crate) groups: u32,
     pub(crate) kept: u32,
+    pub(crate) dropped: Vec<Key>,
     refused_slots: Vec<(Key, FaultKind)>,
     refused_clips: Vec<[u32; 4]>,
     aliases: Vec<Key>,
@@ -296,6 +303,7 @@ impl Build {
         self.fresh.clear();
         self.groups = 0;
         self.kept = 0;
+        self.dropped.clear();
         self.refused_slots.clear();
         self.refused_clips.clear();
         self.aliases.clear();
@@ -365,12 +373,14 @@ struct Open {
     owned: u32,
     fault: bool,
     raw: bool,
+    duplicate: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Join {
     key: Key,
     slot: Option<SlotId>,
+    started: bool,
     at: Mark,
     fault: bool,
 }
@@ -441,7 +451,7 @@ impl SceneBuilder {
         let body = self.open.map_or(0, |o| o.body);
         if let Some(&id) = self.slot_keys.get(&key) {
             let i = usize::from(id) - 1;
-            if body != 0 {
+            if self.contained() {
                 self.undo.push((id, self.build.slots[i].1, self.slot_body[i]));
             }
             self.build.slots[i].1 = transform;
@@ -785,15 +795,15 @@ impl SceneBuilder {
 
     pub fn group(&mut self, key: Key, stamp: Stamp) -> bool {
         assert!(self.open.is_none(), "scene groups do not nest");
-        assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
-        self.loose = false;
-        if self.pending.contains_key(&key) {
-            self.build.faults.push(Fault { kind: FaultKind::DuplicateGroup, key, dropped: Some(key) });
-            return true;
+        if self.join.is_some() {
+            self.fault(FaultKind::JoinAcrossGroup, key);
+            self.end_join();
         }
+        self.loose = false;
+        let duplicate = self.pending.contains_key(&key);
         let clips = self.build.clips.len();
         let context = self.context();
-        let kept = match self.committed.get(&key).copied() {
+        let kept = match self.committed.get(&key).copied().filter(|_| !duplicate) {
             Some(c) if c.keepable && c.stamp == stamp && c.context == context && clips == usize::from(c.clips.0) && !self.claimed.contains_key(&key) && self.uses_hold(&c) && self.replay_fits(&c) && self.prefix_holds(clips) => Some(c),
             _ => None,
         };
@@ -848,14 +858,21 @@ impl SceneBuilder {
             writes: self.owner_writes.len() as u32,
             item,
             owned: 0,
-            fault: false,
+            fault: duplicate,
             raw: false,
+            duplicate,
         });
+        if duplicate {
+            self.build.faults.push(Fault { kind: FaultKind::DuplicateGroup, key, dropped: Some(key) });
+        }
         false
     }
 
-    pub fn end_group(&mut self) {
-        assert!(self.join.is_none(), "a joined mark does not cross a group boundary");
+    pub fn end_group(&mut self) -> GroupEnd {
+        if let Some(j) = self.join.take() {
+            self.skipping = false;
+            self.fault(FaultKind::JoinAcrossGroup, j.key);
+        }
         let open = self.open.take().expect("end_group without an open group");
         self.pick = open.entry;
         if open.fault {
@@ -863,6 +880,9 @@ impl SceneBuilder {
         } else {
             self.undo.truncate(open.at.undo as usize);
             self.claimed_new.truncate(open.at.claimed as usize);
+        }
+        if open.duplicate {
+            return GroupEnd::Dropped;
         }
         let end = self.build.clips.len() as u16;
         let record = Committed {
@@ -877,9 +897,12 @@ impl SceneBuilder {
             owned: open.owned,
         };
         self.pending.insert(open.key, record);
-        if !open.fault {
-            self.owned += open.owned as usize;
+        if open.fault {
+            self.build.dropped.push(open.key);
+            return GroupEnd::Dropped;
         }
+        self.owned += open.owned as usize;
+        GroupEnd::Built
     }
 
     fn rollback(&mut self, at: Mark) {
@@ -929,17 +952,34 @@ impl SceneBuilder {
 
     pub fn join(&mut self, key: Key) {
         assert!(self.join.is_none(), "joined marks do not nest");
-        self.join = Some(Join { key, slot: None, at: self.checkpoint(), fault: false });
+        self.join = Some(Join { key, slot: None, started: false, at: self.checkpoint(), fault: false });
     }
 
     pub fn end_join(&mut self) {
         self.skipping = false;
         let Some(j) = self.join.take() else { return };
-        if !j.fault {
-            return;
+        if j.fault {
+            self.rollback(j.at);
+        } else if self.open.is_none() {
+            self.undo.truncate(j.at.undo as usize);
+            self.claimed_new.truncate(j.at.claimed as usize);
         }
-        let at = Mark { clips: self.build.clips.len() as u32, slots: self.build.slots.len() as u32, undo: self.undo.len() as u32, claimed: self.claimed_new.len() as u32, ..j.at };
-        self.rollback(at);
+    }
+
+    fn join_member(&mut self, key: Key) -> bool {
+        let Some(j) = &mut self.join else { return true };
+        let slot = j.slot;
+        match slot {
+            None => {
+                j.slot = Some(self.pick.slot);
+                true
+            }
+            Some(s) if s == self.pick.slot => true,
+            Some(_) => {
+                self.fault(FaultKind::JoinOffSlot, key);
+                false
+            }
+        }
     }
 
     pub fn forget(&mut self) {
@@ -1022,29 +1062,24 @@ impl SceneBuilder {
     }
 
     fn begin_mark(&mut self, key: Key, text: bool) {
-        let (key, text) = match self.join {
-            Some(Join { slot: Some(slot), .. }) => {
-                self.skipping = self.admit(None).is_none();
-                if !self.skipping && self.pick.slot != slot {
-                    self.fault(FaultKind::JoinOffSlot, key);
-                    self.skipping = true;
-                }
+        self.skipping = true;
+        self.item();
+        if self.admit(None).is_none() || !self.join_member(key) {
+            return;
+        }
+        let (key, text) = match &mut self.join {
+            Some(j) if j.started => {
+                self.skipping = false;
                 return;
             }
             Some(j) => {
-                self.join = Some(Join { slot: Some(self.pick.slot), ..j });
+                j.started = true;
                 (j.key, true)
             }
             None => (key, text),
         };
-        self.item();
-        if self.admit(None).is_none() {
-            self.skipping = true;
-            return;
-        }
         if !self.claim_mark(key) {
             self.fault(FaultKind::DuplicateMark, key);
-            self.skipping = true;
             return;
         }
         self.skipping = false;
@@ -1146,7 +1181,11 @@ impl SceneBuilder {
     }
 
     fn trapezoid(&mut self, key: Key, t: Tween<Area>, paint: &AreaPaint, extra: u8) {
-        assert!(t.from.bottom == t.to.bottom, "an area tween has a fixed baseline: tween its tops, not its bottom");
+        if t.from.bottom != t.to.bottom && t.from.bottom.to_bits() != t.to.bottom.to_bits() {
+            self.skipping = true;
+            self.fault(FaultKind::MovingBaseline, key);
+            return;
+        }
         self.begin(key);
         let arr = |a: Area| [a.x0, a.x1, a.top0, a.top1];
         let (a, f, two) = Self::two(arr(t.to), arr(t.from));
@@ -1221,7 +1260,7 @@ impl SceneBuilder {
 
     pub fn hit(&mut self, key: Key, rect: Rect) {
         self.item();
-        if self.admit(None).is_none() {
+        if self.admit(None).is_none() || !self.join_member(key) {
             return;
         }
         self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect });
@@ -1243,7 +1282,7 @@ impl SceneBuilder {
             Parent::Index(p) => Some((p, true)),
             Parent::Key(_) => None,
         };
-        let Some(resolved) = self.admit(handle) else { return NodeId(NO_NODE, self.epoch) };
+        let Some(resolved) = self.admit(handle).filter(|_| self.join_member(node.key)) else { return NodeId(NO_NODE, self.epoch) };
         if let Err(winner) = self.claim_node(node.key) {
             self.fault(FaultKind::DuplicateNode, node.key);
             return winner;
