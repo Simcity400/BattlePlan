@@ -167,8 +167,8 @@ fn work(app: &App) -> Work {
 }
 
 fn holds(app: &App, effects: &[AppEffect]) {
-    let (on, editing) = (app.frames().on(), matches!(app.pages().edit(app.pages().shown()), Edit::Editing { .. }));
-    assert_eq!((&on.page, on.layout, on.draft.is_some()), (app.pages().shown(), app.pages().document().shown().current, editing), "I1: the frames are not on the page, layout and draft shown");
+    let on = app.frames().on();
+    assert_eq!((&on.page, on.layout), (app.pages().shown(), app.pages().document().shown().current), "I1: the frames are not on the page and layout shown");
     let open = |recording: &RecordingId| app.campaigns().roles().any(|(_, slot)| slot.shown().is_some_and(|(held, _)| held.id == *recording));
     let job = match app.export().state() {
         Exporting::Configuring { job, .. } => Some((job, true)),
