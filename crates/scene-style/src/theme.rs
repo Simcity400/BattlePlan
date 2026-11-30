@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 use crate::colour::{Colour, Oklch, Srgb8};
-use crate::gate::{self, Against, Gate, GateReport, Panel, PanelSurfaces};
+use crate::gate::{self, Against, Gate, GateDesign, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
     COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, LIGHT_INPUTS,
     NEUTRAL_CHROMA_MIN, RESOLVE_ORDER, SEQUENTIAL, SEQUENTIAL_KEEP, SERIES,
@@ -117,6 +117,7 @@ pub enum ThemeError {
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
     MarkRoleBelowGate { name: &'static str, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
+    PendingBelowRecord { name: &'static str, ratio: f32, at: f32 },
     CanvasTranslucent { alpha: f32 },
     AlphaOutOfRange { colour: String, alpha: f32 },
     FloorOnTranslucent { role: ColourRole, on: ColourRole, alpha: f32 },
@@ -147,6 +148,9 @@ impl fmt::Display for ThemeError {
             }
             Self::MarkRoleBelowGate { name, ratio, min } => {
                 write!(f, "{name} is {ratio:.2}:1 at its worst where it is drawn, below {min}:1 for a mark")
+            }
+            Self::PendingBelowRecord { name, ratio, at } => {
+                write!(f, "{name} is pending at {at}, now {ratio:.2}:1; a pending pairing may not get worse")
             }
             Self::FillBelowGate { ratio, min } => {
                 write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")
@@ -189,6 +193,57 @@ pub struct Theme {
     sequential: Ramp,
     diverging: Ramp,
     report: GateReport,
+    panel: Panel,
+    mark_floor: f64,
+}
+
+pub(crate) struct ModeDesign<'a> {
+    pub sources: &'a [Source; ColourRole::COUNT],
+    pub order: &'a [ColourRole],
+    pub reference: ThemeInputs,
+    pub series: &'a [Srgb8],
+    pub sequential: &'a [Srgb8],
+    pub sequential_keep: Keep,
+    pub diverging: &'a [Srgb8],
+    pub neutral_chroma_min: f64,
+    pub contrast_range: (f64, f64),
+    pub gate: &'a GateDesign,
+}
+
+impl ModeDesign<'static> {
+    pub(crate) fn live(mode: Mode) -> Self {
+        let i = mode.index();
+        Self {
+            sources: &COLOUR_SOURCES[i],
+            order: &RESOLVE_ORDER[i],
+            reference: ThemeInputs::reference(mode),
+            series: &SERIES[i],
+            sequential: &SEQUENTIAL[i],
+            sequential_keep: SEQUENTIAL_KEEP,
+            diverging: &DIVERGING[i],
+            neutral_chroma_min: NEUTRAL_CHROMA_MIN,
+            contrast_range: CONTRAST_RANGE,
+            gate: &GATE,
+        }
+    }
+}
+
+impl ModeDesign<'_> {
+    pub(crate) fn reference_value(&self, role: ColourRole) -> Colour {
+        let inputs = &self.reference;
+        match self.sources[role as usize] {
+            Source::Literal { srgb, alpha, .. } => Colour::new(srgb, alpha),
+            Source::Input { input, alpha } => Colour::new(inputs.input(input), alpha.unwrap_or(1.0)),
+            Source::Role { role, alpha } => {
+                let c = self.reference_value(role);
+                alpha.map_or(c, |a| c.with_alpha(a))
+            }
+            Source::Ramp { ramp, step } => Colour::opaque(match ramp {
+                RampKind::Sequential => self.sequential[step],
+                RampKind::Diverging => self.diverging[step],
+            }),
+        }
+    }
 }
 
 static DARK: LazyLock<Theme> = LazyLock::new(|| Theme::custom(ThemeInputs::DARK).expect("the dark theme passes its gate"));
@@ -212,13 +267,17 @@ impl Theme {
     }
 
     pub fn custom(inputs: ThemeInputs) -> Result<Theme, ThemeError> {
-        let (min, max) = CONTRAST_RANGE;
+        Self::derive(inputs, &ModeDesign::live(inputs.mode))
+    }
+
+    pub(crate) fn derive(inputs: ThemeInputs, design: &ModeDesign) -> Result<Theme, ThemeError> {
+        let (min, max) = design.contrast_range;
         let contrast = f64::from(inputs.contrast);
         if !(contrast >= min && contrast <= max) {
             return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min, max });
         }
-        let derived = Derivation::new(inputs).run(&RESOLVE_ORDER[inputs.mode.index()])?;
-        let report = gate::check(&Gate::of(&GATE, &derived.colour, derived.series.colours(), inputs.mode))?;
+        let derived = Derivation::new(inputs, design).run(design.order)?;
+        let report = gate::check(&Gate::of(design.gate, &derived.colour, derived.series.colours(), inputs.mode))?;
         Ok(Theme { inputs, report, ..derived })
     }
 
@@ -258,34 +317,21 @@ impl Theme {
     }
 
     pub fn mark_contrast(&self, fill: Colour) -> Result<f32, ThemeError> {
-        gate::fill_contrast(&Panel::of(&GATE, |role| self.colour.get(role)), GATE.marks, fill)
+        gate::fill_contrast(&self.panel, self.mark_floor, fill)
     }
 }
 
-pub(crate) struct Derivation {
+pub(crate) struct Derivation<'a> {
     inputs: ThemeInputs,
-    reference: ThemeInputs,
-    sources: &'static [Source; ColourRole::COUNT],
+    design: &'a ModeDesign<'a>,
     resolved: [Option<Colour>; ColourRole::COUNT],
     sequential: Ramp,
 }
 
-impl Derivation {
-    pub(crate) fn new(inputs: ThemeInputs) -> Self {
-        Self::from_sources(inputs, &COLOUR_SOURCES[inputs.mode.index()])
-    }
-
-    pub(crate) fn from_sources(inputs: ThemeInputs, sources: &'static [Source; ColourRole::COUNT]) -> Self {
-        let mode = inputs.mode.index();
-        let reference = ThemeInputs::reference(inputs.mode);
-        let mut this = Self {
-            inputs,
-            reference,
-            sources,
-            resolved: [None; ColourRole::COUNT],
-            sequential: Ramp::new(&SEQUENTIAL[mode]),
-        };
-        let steps = SEQUENTIAL[mode].map(|step| this.keep(step, SEQUENTIAL_KEEP));
+impl<'a> Derivation<'a> {
+    pub(crate) fn new(inputs: ThemeInputs, design: &'a ModeDesign<'a>) -> Self {
+        let mut this = Self { inputs, design, resolved: [None; ColourRole::COUNT], sequential: Ramp::new(design.sequential) };
+        let steps: Vec<Srgb8> = design.sequential.iter().map(|&step| this.keep(step, design.sequential_keep)).collect();
         this.sequential = Ramp::new(&steps);
         this
     }
@@ -296,26 +342,21 @@ impl Derivation {
             self.resolved[role as usize] = Some(colour);
         }
         let mut colours = self.resolved.map(|c| c.expect("every role resolves in order"));
-        self.fade(&mut colours)?;
+        self.fade(order, &mut colours)?;
         for role in ColourRole::ALL {
-            if let Source::Literal { rule: Rule { floor: Some(Floor { on: FloorOn::Role(on), .. }), .. }, .. } = self.sources[role as usize] {
+            if let Source::Literal { rule: Rule { floor: Some(Floor { on: FloorOn::Role(on), .. }), .. }, .. } = self.design.sources[role as usize] {
                 opaque_target(role, on, colours[on as usize])?;
             }
         }
-        for &role in order {
-            if let Source::Role { role: from, alpha } = self.sources[role as usize] {
-                let c = colours[from as usize];
-                colours[role as usize] = alpha.map_or(c, |a| c.with_alpha(a));
-            }
-        }
-        let mode = self.inputs.mode.index();
         Ok(Theme {
             inputs: self.inputs,
             colour: ColourRoles::from_array(colours),
-            series: Palette::new(SERIES[mode].map(Colour::opaque)),
+            series: Palette::new(self.design.series.iter().map(|&s| Colour::opaque(s)).collect()),
             sequential: self.sequential,
-            diverging: Ramp::new(&DIVERGING[mode]),
+            diverging: Ramp::new(self.design.diverging),
             report: GateReport::default(),
+            panel: Panel::of(self.design.gate, |role| colours[role as usize]),
+            mark_floor: self.design.gate.marks,
         })
     }
 
@@ -324,7 +365,7 @@ impl Derivation {
     }
 
     fn resolve(&self, role: ColourRole) -> Result<Colour, ThemeError> {
-        Ok(match self.sources[role as usize] {
+        Ok(match self.design.sources[role as usize] {
             Source::Input { input, alpha } => Colour::new(self.inputs.input(input), alpha.unwrap_or(1.0)),
             Source::Role { role, alpha } => {
                 let c = self.get(role);
@@ -332,7 +373,7 @@ impl Derivation {
             }
             Source::Ramp { ramp, step } => match ramp {
                 RampKind::Sequential => self.sequential.steps()[step],
-                RampKind::Diverging => Colour::opaque(DIVERGING[self.inputs.mode.index()][step]),
+                RampKind::Diverging => Colour::opaque(self.design.diverging[step]),
             },
             Source::Literal { srgb, alpha, rule } => {
                 let kept = self.keep(srgb, rule.keep);
@@ -352,7 +393,7 @@ impl Derivation {
             Keep::Hue(anchor) => (anchor, true),
         };
         let now = self.anchor(anchor, &self.inputs);
-        let then = self.anchor(anchor, &self.reference);
+        let then = self.anchor(anchor, &self.design.reference);
         if now == then {
             return literal;
         }
@@ -367,15 +408,15 @@ impl Derivation {
     }
 
     fn anchor(&self, anchor: Anchor, inputs: &ThemeInputs) -> Oklch {
-        let reference = inputs == &self.reference;
+        let reference = inputs == &self.design.reference;
         match anchor {
             Anchor::Input(input) => inputs.input(input).oklch(),
             Anchor::Neutral => {
                 let canvas = inputs.canvas.oklch();
-                let hue = if canvas.c < NEUTRAL_CHROMA_MIN { inputs.accent.oklch().h } else { canvas.h };
+                let hue = if canvas.c < self.design.neutral_chroma_min { inputs.accent.oklch().h } else { canvas.h };
                 Oklch { h: hue, ..canvas }
             }
-            Anchor::Role(role) if reference => reference_value(role, inputs).srgb.oklch(),
+            Anchor::Role(role) if reference => self.design.reference_value(role).srgb.oklch(),
             Anchor::Role(role) => self.get(role).srgb.oklch(),
         }
     }
@@ -385,11 +426,11 @@ impl Derivation {
         let point;
         let (against, target) = match floor.on {
             FloorOn::Calm => {
-                point = [[gate::calm(&GATE, |role| self.get(role)); 2]];
+                point = [[gate::calm(self.design.gate, |role| self.get(role)); 2]];
                 (Against::new(&point), FloorTarget::CalmPanel)
             }
             FloorOn::Panels => {
-                panels = PanelSurfaces::over(&Panel::of(&GATE, |role| self.get(role)))?;
+                panels = PanelSurfaces::over(&Panel::of(self.design.gate, |role| self.get(role)))?;
                 (panels.all(), FloorTarget::EveryPanel)
             }
             FloorOn::Role(on) => {
@@ -409,31 +450,76 @@ impl Derivation {
         })
     }
 
-    fn fade(&self, colours: &mut [Colour; ColourRole::COUNT]) -> Result<(), ThemeError> {
+    fn fade(&self, order: &[ColourRole], colours: &mut [Colour; ColourRole::COUNT]) -> Result<(), ThemeError> {
         let amount = f64::from(self.inputs.contrast) / 100.0;
         if amount >= 1.0 {
             return Ok(());
         }
-        let canvas = self.inputs.canvas.oklab();
-        let surfaces = PanelSurfaces::over(&Panel::of(&GATE, |role| colours[role as usize]))?;
-        let lighter = self.inputs.mode == Mode::Dark;
-        for role in ColourRole::ALL {
-            let Source::Literal { rule, .. } = self.sources[role as usize] else { continue };
-            if !rule.fade {
-                continue;
+        let realias = |colours: &mut [Colour; ColourRole::COUNT]| {
+            for &role in order {
+                if let Source::Role { role: from, alpha } = self.design.sources[role as usize] {
+                    let c = colours[from as usize];
+                    colours[role as usize] = alpha.map_or(c, |a| c.with_alpha(a));
+                }
             }
+        };
+        for &role in order {
+            if let Source::Literal { rule: Rule { fade: true, floor: None, .. }, .. } = self.design.sources[role as usize] {
+                let c = colours[role as usize];
+                colours[role as usize] = c.with_alpha(c.alpha * amount as f32);
+            }
+        }
+        realias(colours);
+        let canvas = self.inputs.canvas.oklab();
+        for &role in order {
+            let Source::Literal { rule: Rule { fade: true, floor: Some(floor), .. }, .. } = self.design.sources[role as usize] else { continue };
             let c = colours[role as usize];
-            colours[role as usize] = if rule.floor.is_some() {
-                let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
-                let floored = solve_lightness(mixed, c.alpha, surfaces.all(), GATE.text, lighter).ok_or(
-                    ThemeError::FloorUnreachable { role, ratio: GATE.text as f32, on: FloorTarget::EveryPanel },
-                )?;
-                Colour::new(floored, c.alpha)
-            } else {
-                c.with_alpha(c.alpha * amount as f32)
-            };
+            let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
+            colours[role as usize] = Colour::new(self.refloor(role, mixed, c.alpha, floor, colours)?, c.alpha);
+            realias(colours);
         }
         Ok(())
+    }
+
+    fn drawn_as(&self, ink: ColourRole, role: ColourRole, alpha: f32) -> Option<f32> {
+        let (mut at, mut own) = (ink, None);
+        while at != role {
+            let Source::Role { role: from, alpha } = self.design.sources[at as usize] else { return None };
+            own = own.or(alpha);
+            at = from;
+        }
+        Some(own.unwrap_or(alpha))
+    }
+
+    fn refloor(&self, role: ColourRole, start: Srgb8, alpha: f32, floor: Floor, colours: &[Colour; ColourRole::COUNT]) -> Result<Srgb8, ThemeError> {
+        if let FloorOn::Role(on) = floor.on {
+            let target = colours[on as usize];
+            opaque_target(role, on, target)?;
+            let point = [[target.srgb.encoded(); 2]];
+            let lighter = target.srgb.oklch().l < start.oklch().l;
+            return solve_lightness(start, alpha, Against::new(&point), floor.ratio, lighter).ok_or(ThemeError::FloorUnreachable {
+                role,
+                ratio: floor.ratio as f32,
+                on: FloorTarget::Role(on),
+            });
+        }
+        let surfaces = PanelSurfaces::over(&Panel::of(self.design.gate, |r| colours[r as usize]))?;
+        let mut measured: Vec<(f32, Vec<Colour>)> = vec![(alpha, Vec::new())];
+        for p in self.design.gate.pairings.iter().filter(|p| p.text) {
+            let PairingInk::Role(ink) = p.ink else { continue };
+            let Some(drawn) = self.drawn_as(ink, role, alpha) else { continue };
+            for bands in p.on {
+                let bands = bands.iter().map(|&(r, o)| colours[r as usize].with_alpha(colours[r as usize].alpha * o)).collect();
+                measured.push((drawn * p.opacity, bands));
+            }
+        }
+        let layered: Vec<(f32, gate::Layered)> = measured.iter().map(|(a, bands)| (*a, surfaces.under(bands))).collect();
+        let worst = |c: Srgb8| layered.iter().map(|(a, l)| l.all().worst(Colour::new(c, *a))).fold(f64::MAX, f64::min);
+        solve_by(start, worst, self.design.gate.text, self.inputs.mode == Mode::Dark).ok_or(ThemeError::FloorUnreachable {
+            role,
+            ratio: self.design.gate.text as f32,
+            on: FloorTarget::EveryPanel,
+        })
     }
 }
 
@@ -442,7 +528,10 @@ fn opaque_target(role: ColourRole, on: ColourRole, target: Colour) -> Result<(),
 }
 
 pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: Against, ratio: f64, lighter: bool) -> Option<Srgb8> {
-    let worst = |c: Srgb8| against.worst(Colour::new(c, alpha));
+    solve_by(start, |c: Srgb8| against.worst(Colour::new(c, alpha)), ratio, lighter)
+}
+
+fn solve_by(start: Srgb8, worst: impl Fn(Srgb8) -> f64, ratio: f64, lighter: bool) -> Option<Srgb8> {
     if worst(start) >= ratio {
         return Some(start);
     }
@@ -463,20 +552,4 @@ pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: Against, ratio:
         }
         Some(at(pass))
     })
-}
-
-pub(crate) fn reference_value(role: ColourRole, inputs: &ThemeInputs) -> Colour {
-    let mode = inputs.mode.index();
-    match COLOUR_SOURCES[mode][role as usize] {
-        Source::Literal { srgb, alpha, .. } => Colour::new(srgb, alpha),
-        Source::Input { input, alpha } => Colour::new(inputs.input(input), alpha.unwrap_or(1.0)),
-        Source::Role { role, alpha } => {
-            let c = reference_value(role, inputs);
-            alpha.map_or(c, |a| c.with_alpha(a))
-        }
-        Source::Ramp { ramp, step } => Colour::opaque(match ramp {
-            RampKind::Sequential => SEQUENTIAL[mode][step],
-            RampKind::Diverging => DIVERGING[mode][step],
-        }),
-    }
 }
