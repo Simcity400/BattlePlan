@@ -182,6 +182,63 @@ impl AtHour for ResearchSlots {
         Ok(true)
     }
 
+    fn advance_reply(frame: &DecodedFrame, _params: &Self::Params, at: &At<'_, Self::Context>, edits: &dashboard_base::products::at_hour::Edits, _live: &dashboard_follow::live::Live, reply: &mut Self::Reply, _finish: &dashboard_base::products::Finish) -> io::Result<bool> {
+        if !edits.replaced.is_empty() || reply.missing.is_some() { return Ok(false); }
+        let table = TableId::ResearchInputs;
+        let moving = dashboard_base::products::at_hour::field_mask(table, &["progress_raw", "banked_days_raw", "applied_days_raw"]);
+        for (&t, changes) in &edits.tables {
+            if t != TableId::SliceReads && (t != table || changes.values().any(|mask| mask & !moving != 0)) { return Ok(false); }
+        }
+        let Ok(inputs) = frame.complete::<tables::ResearchInputs>() else { return Ok(false) };
+        let Ok(samples) = frame.complete::<tables::SliceReads>() else { return Ok(false) };
+        let Some(input) = inputs.first() else { return Ok(false) };
+        let Some(read) = replay_data::sliced::read_hour(samples, table, input.country) else { return Ok(false) };
+        if read > at.hour { return Ok(false); }
+        let Some(previous) = edits.previous.get(&TableId::SliceReads) else { return Ok(false) };
+        let replay_frame::frame::TableView::Complete(previous) = previous.held() else { return Ok(false) };
+        let previous = previous.rows::<tables::SliceReads>().unwrap();
+        let Some(old_read) = reply.read_hour else { return Ok(false) };
+        let sample = replay_data::sliced::read_hour;
+        if inputs.iter().any(|r| sample(samples, table, r.country) != Some(read))
+            || samples.iter().chain(previous).filter(|r| r.table == BONUSES || r.table == MODIFIERS).any(|r| {
+                let t = if r.table == BONUSES { TableId::ResearchAppliedBonuses } else { TableId::ResearchModifiers };
+                (sample(previous, t, r.owner) == Some(old_read)) != (sample(samples, t, r.owner) == Some(read))
+            }) { return Ok(false); }
+        let Ok(assignments) = frame.complete::<tables::ResearchAssignments>() else { return Ok(false) };
+        let mods = frame.complete::<tables::ResearchModifiers>().ok();
+        let mut updates = Vec::new();
+        for r in inputs {
+            let index = r.index;
+            let key = (u128::from(r.country) << 32) | u128::from(index);
+            if old_read == read && !edits.tables.get(&table).is_some_and(|keys| keys.contains_key(&key)) { continue; }
+            let Some(slot) = reply.slots.get(index as usize) else { return Ok(false) };
+            if slot.state.details.is_none() { return Ok(false); }
+            let joined = assignments.iter().find(|a| a.index == index && a.lane == 0 && a.outcome == ResearchAssignmentRow::ACTIVE && r.technology_present != 0 && r.database_index == replay_data::rows::Recorded::Value(a.database_index) && r.token == a.token);
+            let rate = mods.filter(|_| sample(samples, TableId::ResearchModifiers, r.country) == Some(read)).and_then(|m| super::modifiers::breakdown(r, Some(m))).and_then(|m| super::modifiers::rate(&m, r.ahead_reduction_raw, read))
+                .or_else(|| joined.filter(|a| a.started_after_hour.is_some() && read - a.first_observed_hour < 24).map(|_| i128::from(r.research_speed_raw)));
+            let estimate = if r.technology_present != 0 { rate.and_then(|v| super::remaining(r, v)) } else { None };
+            updates.push((index as usize, estimate, r.banked_days_raw.to_string(), r.applied_days_raw.to_string(), r.progress_raw.to_string()));
+        }
+        reply.read_hour = Some(read);
+        for (index, estimate, banked, applied, progress) in updates {
+            let slot = &mut reply.slots[index];
+            slot.state.first_hour = read;
+            slot.state.last_hour = read;
+            if let Some(held) = &mut slot.progress {
+                held.first_hour = read;
+                held.last_hour = read;
+                held.progress_raw = progress;
+            }
+            if let Some(details) = &mut slot.state.details {
+                details.remaining_days = estimate.map(|(days, _)| days);
+                details.estimate_raw = estimate.map(|(_, raw)| raw.to_string());
+            }
+            slot.state.banked_days_raw = banked;
+            slot.state.applied_days_raw = applied;
+        }
+        Ok(true)
+    }
+
     fn tables(_params: &Self::Params) -> Vec<TableId> {
         TABLES.to_vec()
     }
