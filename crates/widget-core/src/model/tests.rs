@@ -234,6 +234,8 @@ fn a_delta_that_breaks_the_table_is_refused_and_leaves_it_unchanged() {
         TableDelta { removed: vec![k("K1")], cells: vec![(k("K1"), 0, Cell::Int(9))], ..TableDelta::default() },
         TableDelta { moves: vec![(k("K9"), 0)], ..TableDelta::default() },
         TableDelta { moves: vec![(k("K1"), 2)], ..TableDelta::default() },
+        TableDelta { moves: vec![(k("K1"), 0), (k("K2"), 0)], ..TableDelta::default() },
+        TableDelta { moves: vec![(k("K1"), 1), (k("K1"), 0)], ..TableDelta::default() },
     ];
     let want = [
         DeltaError::DuplicateKey,
@@ -245,6 +247,8 @@ fn a_delta_that_breaks_the_table_is_refused_and_leaves_it_unchanged() {
         DeltaError::UnknownKey,
         DeltaError::UnknownKey,
         DeltaError::Position,
+        DeltaError::Position,
+        DeltaError::DuplicateKey,
     ];
     for (d, want) in bad.into_iter().zip(want) {
         let mut c = a.clone();

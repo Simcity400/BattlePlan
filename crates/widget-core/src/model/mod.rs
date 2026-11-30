@@ -27,11 +27,11 @@ pub enum DeltaError {
 impl fmt::Display for DeltaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            DeltaError::DuplicateKey => "the delta adds a row key the model already holds",
+            DeltaError::DuplicateKey => "the delta names one row key twice, or adds a row key the model already holds",
             DeltaError::Width => "the delta adds a row with the wrong number of cells",
             DeltaError::UnknownKey => "the delta names a row the model does not hold",
             DeltaError::Column => "the delta names a column the model does not have",
-            DeltaError::Position => "the delta moves a row past the end of the model",
+            DeltaError::Position => "the delta moves a row past the end of the model, or two rows to one position",
             DeltaError::Bound => "the delta leaves the log holding more rows than its bound",
             DeltaError::Reading => "the delta gives a line a reading it cannot take",
         })
