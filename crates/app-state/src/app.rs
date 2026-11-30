@@ -20,7 +20,7 @@ use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
-use crate::settings::{PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
+use crate::settings::{Folders, PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +47,7 @@ pub struct Start {
     pub updates_off: Option<String>,
     pub content_ready: bool,
     pub launch: Option<PathBuf>,
+    pub session: Folders,
     pub built_in_themes: Vec<String>,
     pub paths: PathSyntax,
     pub grid: GridMetrics,
@@ -165,6 +166,7 @@ pub struct App {
     update: Update,
     leaving: Leaving,
     settings: Persisted<Settings>,
+    session: Folders,
     theme: ThemeEditor,
     input: Input,
     width: u32,
@@ -184,8 +186,10 @@ impl App {
         let mut notices = Vec::new();
         let pages = Pages::new(start.catalogue, restore(start.pages, &mut notices));
         let mut settings: Settings = restore(start.settings, &mut notices).unwrap_or_default();
-        let (folders, dropped) = settings.folders.kept(start.paths);
+        let (folders, mut dropped) = settings.folders.kept(start.paths);
         settings.folders = folders;
+        let (session, refused) = start.session.kept(start.paths);
+        dropped.extend(refused);
         if !dropped.is_empty() {
             notices.push(Notice::refusal("settings", dropped.join(" ")));
         }
@@ -204,6 +208,7 @@ impl App {
             update: Update::new(start.updates_off),
             leaving: Leaving::Staying,
             settings: Persisted::loaded(settings),
+            session,
             theme: ThemeEditor::Closed,
             input: Input::default(),
             width: crate::layout::BREAKPOINTS[0].0,
@@ -216,7 +221,7 @@ impl App {
             grid: start.grid,
         };
         let mut effects = Vec::new();
-        if let Some(folder) = app.settings.value().folders.recordings.clone() {
+        if let Some(folder) = app.folders().recordings {
             effects.extend(app.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
         }
         if let Some(path) = start.launch {
@@ -275,6 +280,14 @@ impl App {
 
     pub fn settings(&self) -> &Persisted<Settings> {
         &self.settings
+    }
+
+    pub fn session(&self) -> &Folders {
+        &self.session
+    }
+
+    pub fn folders(&self) -> Folders {
+        self.session.over(&self.settings.value().folders)
     }
 
     pub fn theme(&self) -> &ThemeEditor {
@@ -910,8 +923,9 @@ impl App {
 
     fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {
         let now = self.settings.value().clone();
-        if now.folders.recordings != before.folders.recordings {
-            let event = now.folders.recordings.clone().map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
+        let recordings = self.folders().recordings;
+        if recordings != self.session.over(&before.folders).recordings {
+            let event = recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
             effects.extend(self.library.step(event).effects().into_iter().map(AppEffect::Library));
         }
         if now.channel != before.channel {
