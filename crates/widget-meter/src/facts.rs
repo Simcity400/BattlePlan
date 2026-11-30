@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use widget_core::art::ART_UNSHOWN;
-use widget_core::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_text};
+use widget_core::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_share_value, format_text};
 use widget_core::model::{Cell, Table};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::{Bound, Reason};
@@ -188,7 +188,11 @@ fn reached(value: &Value, at: &Value) -> Reached {
 
 fn place_on(at: &Value, max: &Value) -> Value<Ratio> {
     match max.measured() {
-        Some(m) if m <= Fixed::ZERO => Value::NotApplicable(fixed(FLAT_TRACK)),
+        Some(m) if m <= Fixed::ZERO => match (at.reading(), max.reason()) {
+            (Err(absent), _) => absent.into(),
+            (Ok(_), Some(r)) => Value::NotRecorded(r.clone()),
+            (Ok(_), None) => Value::NotApplicable(fixed(FLAT_TRACK)),
+        },
         _ => at.ratio(max).unwrap_or_else(|_| Value::NotApplicable(fixed(FLAT_TRACK))),
     }
 }
@@ -202,7 +206,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
     let value = fact_at(t, i, cols.value, &INTEGER);
     let max = fact_at(t, i, cols.max, &INTEGER);
     let fill = match (value.value().measured(), max.value()) {
-        (Some(_), Value::NotRecorded(_) | Value::Pending(_)) => Value::NotRecorded(fixed(NO_TRACK)),
+        (Some(_), Value::NotRecorded(_)) => Value::NotRecorded(fixed(NO_TRACK)),
         _ => place_on(value.value(), max.value()),
     };
     let ticks = cols
@@ -261,11 +265,11 @@ impl Facts<'_> {
         Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken: format!("{} of {}", v.spoken, m.spoken), shown: worse(shown, Shown::of(m.look)), bound, tab }
     }
 
-    pub fn fill_reason(&self) -> Option<&Reason> {
-        match &self.fill {
-            Value::NotRecorded(r) | Value::NotApplicable(r) | Value::Pending(r) if self.value.value().measured().is_some() => Some(r),
-            _ => None,
+    pub fn fill_text(&self) -> Option<Formatted> {
+        if self.value.value().measured().is_none() || self.fill.measured().is_some() {
+            return None;
         }
+        format_share_value(&self.fill, &FormatOptions { figure: Some(FILL), ..FormatOptions::default() }).ok()
     }
 
     pub fn identity(&self) -> String {
@@ -289,9 +293,7 @@ impl Facts<'_> {
         let mut said = vec![self.identity()];
         said.extend(self.sub.map(|s| text_of(s, "Detail").spoken));
         said.push(self.printed().spoken);
-        if let Some(r) = self.fill_reason() {
-            said.push(r.as_str().to_owned());
-        }
+        said.extend(self.fill_text().map(|f| f.spoken));
         said.extend(self.ticks.iter().map(|t| self.tick_said(t)));
         said.extend(self.note.map(|(label, n)| text_of(n, label).spoken));
         said.extend(self.unshown.iter().map(|a| format!("{a} {ART_UNSHOWN}")));
@@ -301,12 +303,8 @@ impl Facts<'_> {
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = vec![TipRow::new(self.value.label, TipValue::of(self.value.text())), TipRow::new(self.max.label, TipValue::of(self.max.text()))];
-        if let Some(r) = self.fill_reason() {
-            let v = match &self.fill {
-                Value::NotApplicable(_) => TipValue::NotApplicable(r.as_str().to_owned()),
-                _ => TipValue::NotRecorded(r.as_str().to_owned()),
-            };
-            rows.push(TipRow::new(FILL, v));
+        if let Some(f) = self.fill_text() {
+            rows.push(TipRow::new(FILL, TipValue::of(&f)));
         }
         for t in &self.ticks {
             let at = t.at.text();

@@ -995,3 +995,36 @@ fn bound_tween_keeps_uncertain_remainder() {
         assert_eq!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact), "a full track is all the picture claims");
     }
 }
+
+#[test]
+fn pending_extent_stays_pending() {
+    let kit = Kit::new();
+    let loading = Value::Pending(reason("Loading hour 12"));
+    let m = one(known(25), loading.clone());
+    let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
+    assert_eq!(f.fill, Value::Pending(reason("Loading hour 12")), "a fill over a pending maximum is pending, with its reason");
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let said = &placed(&d.layout, "r").row.spoken.spoken;
+    assert!(said.contains("Loading hour 12") && !said.contains("not recorded"), "{said}");
+    let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    use widget_core::value::ValueKind as K;
+    let cases = [
+        (known(25), loading.clone(), K::Pending),
+        (loading.clone(), known(100), K::Pending),
+        (known(25), unread(), K::NotRecorded),
+        (known(25), Value::NotApplicable(reason("No track")), K::NotApplicable),
+        (known(25), partial(0), K::NotRecorded),
+        (known(25), Value::Zero, K::NotApplicable),
+        (at_least(25), partial(100), K::Partial),
+        (at_least(25), at_least(100), K::Partial),
+        (partial(25), known(100), K::Partial),
+        (at_least(25), known(100), K::AtLeast),
+    ];
+    for (value, max, want) in cases {
+        let m = one(value.clone(), max.clone());
+        let f = compose(&m.rows, &Cols::of(&m.rows), &m.spec.0, 0);
+        assert_eq!(f.fill.kind(), want, "{value:?} over {max:?} gave {:?}", f.fill);
+    }
+}
