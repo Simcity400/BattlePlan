@@ -129,7 +129,7 @@ impl<'a> View<'a> {
         if valid(&bytes) { Ok(bytes) } else { Err(Error::Corrupt(what)) }
     }
 
-    fn bytes(&self, offset: u64, len: usize, what: &'static str) -> Result<Cow<'a, [u8]>, Error> {
+    pub(crate) fn bytes(&self, offset: u64, len: usize, what: &'static str) -> Result<Cow<'a, [u8]>, Error> {
         if let Some(image) = self.image {
             return image.bytes(offset, len).map(Cow::Borrowed).ok_or(Error::Corrupt(what));
         }

@@ -1,5 +1,5 @@
 use crate::{
-    CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, Writer,
+    CacheKey, Codec, Cursor, Error, FORMAT_VERSION, Span, StreamCursor, StreamWriter, Writer,
     format::CREATION_AT,
     sys::{self, Lock},
 };
@@ -36,17 +36,18 @@ impl Cache {
         self.dir.join(key.recording_dir()).join(key.file_name())
     }
 
+    pub fn stream_path(&self, key: &CacheKey) -> PathBuf {
+        self.dir.join(key.recording_dir()).join(key.stream_file_name())
+    }
+
     pub fn open<C: Codec>(&self, key: &CacheKey, span: Span, codec: C) -> Result<Option<Cursor<C>>, Error> {
         let path = self.path(key);
-        match Cursor::open(&path, key, span, codec) {
-            Ok(cursor) => {
-                touch(&path);
-                Ok(Some(cursor))
-            }
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(Error::InUse | Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => Ok(None),
-            Err(error) => Err(error),
-        }
+        found(&path, Cursor::open(&path, key, span, codec))
+    }
+
+    pub fn open_stream(&self, key: &CacheKey, span: Span) -> Result<Option<StreamCursor>, Error> {
+        let path = self.stream_path(key);
+        found(&path, StreamCursor::open(&path, key, span))
     }
 
     pub fn writer<C: Codec>(
@@ -68,6 +69,17 @@ impl Cache {
                 let state = state.get_or_insert_with(|| (initial.take().expect("the initial state is made once"))());
                 Writer::create(&path, key, span, codec(), state)
             },
+        )
+    }
+
+    pub fn stream_writer(&self, key: &CacheKey, span: Span, first: &[u8]) -> Result<StreamWriter, Error> {
+        let path = self.stream_path(key);
+        acquire(
+            &path,
+            span,
+            || StreamWriter::resume_held(&path, key).map(|writer| (writer.span(), writer)),
+            StreamWriter::into_file,
+            || StreamWriter::create(&path, key, span, first),
         )
     }
 
@@ -156,6 +168,18 @@ impl Cache {
             }
         }
         Ok(files)
+    }
+}
+
+fn found<T>(path: &Path, opened: Result<T, Error>) -> Result<Option<T>, Error> {
+    match opened {
+        Ok(cursor) => {
+            touch(path);
+            Ok(Some(cursor))
+        }
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(Error::InUse | Error::ForeignKey | Error::Mismatch(_) | Error::Corrupt(_) | Error::Codec(_)) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

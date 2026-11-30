@@ -6,6 +6,7 @@ mod file;
 mod format;
 mod image;
 mod key;
+mod stream;
 mod sys;
 #[cfg(test)]
 mod testing;
@@ -18,4 +19,5 @@ pub use cursor::{Cursor, Frontier, Position, Quality};
 pub use error::Error;
 pub use format::{FORMAT_VERSION, KEYFRAME_EVERY, Span};
 pub use key::{CacheKey, ViewKey};
+pub use stream::{StreamCursor, StreamWriter};
 pub use writer::{Writer, WriterStats};
