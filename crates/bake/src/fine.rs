@@ -69,6 +69,10 @@ pub(crate) fn run(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Sp
     let mut evaluator = evaluator;
     let writer = match writer(cache, opened, instance, chunk, || settle(evaluator.as_mut(), chunk.first(), None)) {
         Ok(writer) => writer,
+        Err(Error::InUse | Error::WriterBusy) => {
+            cost.skipped += 1;
+            return (evaluator, Ok(()));
+        }
         Err(error) => return (evaluator, Err(io(error))),
     };
     let Some(from) = writer.next_hour() else { return (evaluator, Ok(())) };
@@ -116,9 +120,13 @@ fn drive(opened: &Opened, pieces: &[Piece], first: i32, shared: &Arc<Mutex<Share
         }
         let outcome = shared.direct(hour - 1).and_then(|()| {
             let product = ProductStep { step, lanes, held: None, wake: None };
+            let before = shared.evaluator.counts().replies;
             let (state, eval) = timed(|| settle(shared.evaluator.as_mut(), hour, Some(product)));
             let (result, encode) = timed(|| shared.appender.hour(hour, &state));
             shared.cost.add(1, eval, encode, 0);
+            if shared.evaluator.counts().replies == before {
+                shared.cost.quiet_ns += eval;
+            }
             result
         });
         if let Err(error) = outcome {

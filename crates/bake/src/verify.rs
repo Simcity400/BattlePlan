@@ -59,7 +59,7 @@ fn verify_in(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, 
     for hour in hours {
         let Some(at) = dataset::chunk_of(&chunks, hour) else { continue };
         let key = dataset::cache_key(&opened.recording, instance, chunks[at]);
-        let Some(mut cursor) = cache.open(&key, StateCodec).map_err(|e| io::Error::other(e.to_string()))? else {
+        let Some(mut cursor) = cache.open(&key, chunks[at], StateCodec).map_err(|e| io::Error::other(e.to_string()))? else {
             out.not_exact += 1;
             continue;
         };
@@ -75,6 +75,28 @@ fn verify_in(opened: &Opened, cache: &Cache, instance: &Instance, samples: u32, 
             out.equal += 1;
         } else if out.first_difference.is_none() {
             out.first_difference = Some((hour, describe(&baked, &fresh)));
+        }
+    }
+    Ok(out)
+}
+
+pub fn compare(opened: &Opened, cache: &Cache, other: &Cache, instance: &Instance) -> io::Result<Verified> {
+    let mut out = Verified::default();
+    for chunk in dataset::chunks(opened.span) {
+        let key = dataset::cache_key(&opened.recording, instance, chunk);
+        let open = |cache: &Cache| cache.open(&key, chunk, StateCodec).map_err(|e| io::Error::other(e.to_string()));
+        let (Some(mut a), Some(mut b)) = (open(cache)?, open(other)?) else {
+            out.not_exact += 1;
+            continue;
+        };
+        for hour in chunk.first()..=chunk.last() {
+            let (pa, pb) = (a.step_to(hour).map_err(|e| io::Error::other(e.to_string()))?, b.step_to(hour).map_err(|e| io::Error::other(e.to_string()))?);
+            out.compared += 1;
+            if pa == pb && a.state() == b.state() {
+                out.equal += 1;
+            } else if out.first_difference.is_none() {
+                out.first_difference = Some((hour, format!("positions {pa:?} and {pb:?}")));
+            }
         }
     }
     Ok(out)

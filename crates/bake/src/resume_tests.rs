@@ -81,7 +81,7 @@ fn bake(cache: &Cache, span: Span, kills: &[u16]) {
 }
 
 fn read_all(cache: &Cache, span: Span) -> Vec<(timeline::Position, Arc<State>)> {
-    let mut cursor = cache.open(&key(), StateCodec).unwrap().unwrap();
+    let mut cursor = cache.open(&key(), span, StateCodec).unwrap().unwrap();
     (span.first()..=span.last())
         .map(|hour| {
             let position = cursor.seek(hour).unwrap();

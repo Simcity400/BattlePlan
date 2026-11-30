@@ -110,33 +110,44 @@ fn part_columns(table: &Table, parts: &Parts) -> Result<Vec<usize>, BindError> {
     }
 }
 
-fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>) -> Vec<usize> {
+fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>) -> (Vec<usize>, Option<(usize, i64)>) {
     let missing = Value::NotApplicable(Reason::new(NOT_A_VALUE).expect("fixed reason"));
     let text = |i: usize| name.and_then(|c| table.cell(i, c).text()).and_then(TextValue::text).map_or("", |t| t.as_str());
+    let value = |i: usize| table.cell(i, measure).value().unwrap_or(&missing);
+    let cmp = |a: &usize, b: &usize| compare_rows((value(*a), text(*a), &table.rows()[*a].key), (value(*b), text(*b), &table.rows()[*b].key), bind.direction);
     let mut order: Vec<usize> = (0..table.len()).filter(|&i| bind.only.as_ref().is_none_or(|only| only.contains(&table.rows()[i].key))).collect();
-    order.sort_by(|&a, &b| {
-        let (va, vb) = (table.cell(a, measure).value().unwrap_or(&missing), table.cell(b, measure).value().unwrap_or(&missing));
-        compare_rows((va, text(a), &table.rows()[a].key), (vb, text(b), &table.rows()[b].key), bind.direction)
+    let Some(top) = bind.top.map(|t| t as usize).filter(|&t| t > 0 && t < order.len()) else {
+        order.sort_by(cmp);
+        return (order, None);
+    };
+    let followed = bind.followed.as_ref().and_then(|f| order.iter().copied().find(|&i| table.rows()[i].key == *f));
+    order.select_nth_unstable_by(top - 1, cmp);
+    let (head, _) = order.split_at_mut(top);
+    head.sort_by(cmp);
+    order.truncate(top);
+    let beyond = followed.filter(|f| !order.contains(f)).map(|f| {
+        let ahead = (0..table.len()).filter(|&i| bind.only.as_ref().is_none_or(|only| only.contains(&table.rows()[i].key))).filter(|&i| value(i).compare(value(f), bind.direction).is_lt()).count();
+        (f, i64::try_from(ahead).unwrap_or(i64::MAX) + 1)
     });
-    if let Some(top) = bind.top.map(|t| t as usize) {
-        let followed_beyond = bind.followed.as_ref().is_some_and(|f| order.iter().skip(top).any(|&i| table.rows()[i].key == *f));
-        if !followed_beyond {
-            order.truncate(top);
-        }
+    if let Some((f, _)) = beyond {
+        order.push(f);
     }
-    order
+    (order, beyond)
 }
 
 pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindError> {
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
+    let mut followed_rank: Option<(RowKey, i64)> = None;
     let mut builder = match &bind.measure {
         Measure::Race { value } => {
             let v = column(value)?;
             let spec = &table.columns()[v];
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
             let mut b = BarsBuilder::race(hour, &label, bind.format.clone().unwrap_or_else(|| spec.format.clone()));
-            for i in order(bind, table, v, name) {
+            let (rows, beyond) = order(bind, table, v, name);
+            followed_rank = beyond.filter(|_| bind.ranks).map(|(i, rank)| (table.rows()[i].key.clone(), rank));
+            for i in rows {
                 let row = &table.rows()[i];
                 b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
             }
@@ -162,7 +173,7 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
             } else {
                 BarsBuilder::stacked(hour, &label, format, &declared)
             };
-            for i in order(bind, table, w, name) {
+            for i in order(bind, table, w, name).0 {
                 let row = &table.rows()[i];
                 let parts = columns.iter().zip(&declared).map(|(&c, p)| (p.key.clone(), value_of(&row.cells[c])));
                 b.share_row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[w]), parts);
@@ -186,5 +197,13 @@ pub fn project(bind: &Bind, table: &Table, hour: i32) -> Result<BarsModel, BindE
     if let Some(followed) = &bind.followed {
         builder.follow(followed.as_str());
     }
-    builder.build().map_err(BindError::Build)
+    let mut model = builder.build().map_err(BindError::Build)?;
+    if let (Some((key, rank)), Some(column)) = (followed_rank, model.rows.column(crate::model::col::RANK)) {
+        let at = model.rows.position(&key);
+        let known = at.is_some_and(|i| model.rows.cell(i, model.rows.column(crate::model::col::VALUE).unwrap_or(0)).value().and_then(Value::measured).is_some());
+        if let (Some(i), true) = (at, known) {
+            model.rows.set(i, column, Cell::Int(rank));
+        }
+    }
+    Ok(model)
 }

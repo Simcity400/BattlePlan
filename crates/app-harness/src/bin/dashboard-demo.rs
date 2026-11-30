@@ -15,7 +15,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 const USAGE: &str = "dashboard-demo RECORDING --cache DIR [--size WxH] [--scale S] [--theme light|dark] [--country TAG] \
-[--at HOUR|--at-share F] [--speed H/S] [--shot OUT.png [--hours H,H,...]] [--seconds N] [--stats FILE]";
+[--at HOUR|--at-share F] [--speed H/S] [--shot OUT.png [--hours H,H,...]] [--seconds N] [--stats FILE] [--read-cost STEPS] [--simulate FRAMES]";
 
 #[derive(Clone)]
 struct Opts {
@@ -32,6 +32,8 @@ struct Opts {
     hours: Vec<f64>,
     seconds: Option<f64>,
     stats: Option<PathBuf>,
+    read_cost: Option<u32>,
+    simulate: Option<u32>,
 }
 
 fn parse() -> Result<Opts, String> {
@@ -51,6 +53,8 @@ fn parse() -> Result<Opts, String> {
         hours: Vec::new(),
         seconds: None,
         stats: None,
+        read_cost: None,
+        simulate: None,
     };
     while let Some(a) = args.next() {
         let mut v = || args.next().ok_or_else(|| format!("{a} needs a value"));
@@ -71,6 +75,8 @@ fn parse() -> Result<Opts, String> {
             "--hours" => o.hours = v()?.split(',').map(|h| h.trim().parse::<f64>().map_err(|_| "--hours takes hours or shares")).collect::<Result<_, _>>()?,
             "--seconds" => o.seconds = Some(v()?.parse().map_err(|_| "--seconds takes a number")?),
             "--stats" => o.stats = Some(v()?.into()),
+            "--simulate" => o.simulate = Some(v()?.parse().map_err(|_| "--simulate takes a frame count")?),
+            "--read-cost" => o.read_cost = Some(v()?.parse().map_err(|_| "--read-cost takes a step count")?),
             x => return Err(format!("unknown argument {x}\n{USAGE}")),
         }
     }
@@ -101,6 +107,50 @@ fn headless(opts: &Opts, out: &PathBuf) -> Result<(), String> {
         shot.write_png(&path).map_err(|e| e.to_string())?;
         println!("{} hour {hour} country {:?}", path.display(), demo.country);
     }
+    Ok(())
+}
+
+fn simulate(opts: &Opts, frames: u32) -> Result<(), String> {
+    let text = TextSystem::new();
+    let mut demo = Demo::open(&opts.recording, &opts.cache, opts.size, opts.scale, opts.mode, opts.country.clone()).map_err(|e| e.to_string())?;
+    let mut position = hour_of(&demo, opts.at.or(opts.at_share).unwrap_or(0.0));
+    let dt = 1.0 / 60.0;
+    let (mut cpu, mut worst, mut models, mut asked, mut bytes) = (0u64, 0u64, 0usize, 0usize, 0usize);
+    let (mut model_ns, mut build_ns) = (0u64, 0u64);
+    let mut peak = 0u64;
+    let first = demo.store.refreshes();
+    for frame in 0..frames {
+        position = (position + dt * opts.speed).min(f64::from(demo.span.last()));
+        let clock = Clock { position, speed: opts.speed, frame_rate: 60.0, playing: true, generation: 1 };
+        if frame % 30 == 0 {
+            demo.refresh_progress();
+        }
+        let start = platform::meter::precise_thread_ns();
+        let (a, _, stats) = demo.step(&clock, dt as f32, &text, |_, _| {});
+        let spent = platform::meter::precise_thread_ns().saturating_sub(start);
+        cpu += spent;
+        worst = worst.max(spent);
+        models += stats.models;
+        model_ns += stats.model_ns;
+        build_ns += stats.build_ns;
+        asked += a;
+        bytes += stats.patch_bytes;
+        peak = peak.max(platform::meter::memory().private);
+    }
+    let n = f64::from(frames.max(1));
+    println!(
+        "{{\"frames\":{frames},\"speed\":{},\"engineCpuMsPerFrame\":{:.4},\"worstFrameMs\":{:.3},\"modelMsPerFrame\":{:.4},\"layoutAndMarksMsPerFrame\":{:.4},\"requestsPerFrame\":{:.3},\"modelsPerFrame\":{:.3},\"refreshesPerFrame\":{:.3},\"patchBytesPerFrame\":{:.0},\"peakPrivateMiB\":{:.1}}}",
+        opts.speed,
+        cpu as f64 / 1e6 / n,
+        worst as f64 / 1e6,
+        model_ns as f64 / 1e6 / n,
+        build_ns as f64 / 1e6 / n,
+        asked as f64 / n,
+        models as f64 / n,
+        (demo.store.refreshes() - first) as f64 / n,
+        bytes as f64 / n,
+        peak as f64 / 1_048_576.0
+    );
     Ok(())
 }
 
@@ -266,10 +316,10 @@ fn frame(st: &mut State, opts: &Opts) -> bool {
     if st.meter.frames % 30 == 0 {
         st.demo.refresh_progress();
     }
-    let cpu = platform::meter::thread_cpu_ns();
+    let cpu = platform::meter::precise_thread_ns();
     let (renderer, ids, text) = (&mut st.renderer, &st.ids, &st.text);
     let (asked, _, stats) = st.demo.step(&clock, dt as f32, text, |i, p| renderer.apply(ids[i], &p, text));
-    st.meter.engine_cpu_ns += platform::meter::thread_cpu_ns().saturating_sub(cpu);
+    st.meter.engine_cpu_ns += platform::meter::precise_thread_ns().saturating_sub(cpu);
     st.meter.frames += 1;
     st.meter.requests += asked as u64;
     st.meter.models += stats.models as u64;
@@ -296,9 +346,10 @@ fn finish(st: &State, opts: &Opts) {
     let m = &st.meter;
     let frames = m.frames.max(1) as f64;
     let json = format!(
-        "{{\"frames\":{},\"speed\":{},\"engineCpuMsPerFrame\":{:.4},\"requestsPerFrame\":{:.3},\"modelsPerFrame\":{:.3},\"rebuiltPerFrame\":{:.3},\"patchBytesPerFrame\":{:.0},\"privateMiB\":{:.1},\"peakPrivateMiB\":{:.1},\"widgets\":{}}}",
+        "{{\"frames\":{},\"speed\":{},\"refreshesPerFrame\":{:.3},\"engineCpuMsPerFrame\":{:.4},\"requestsPerFrame\":{:.3},\"modelsPerFrame\":{:.3},\"rebuiltPerFrame\":{:.3},\"patchBytesPerFrame\":{:.0},\"privateMiB\":{:.1},\"peakPrivateMiB\":{:.1},\"widgets\":{}}}",
         m.frames,
         st.speed,
+        st.demo.store.refreshes() as f64 / frames,
         m.engine_cpu_ns as f64 / 1e6 / frames,
         m.requests as f64 / frames,
         m.models as f64 / frames,
@@ -322,6 +373,28 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Some(frames) = opts.simulate {
+        if let Err(e) = simulate(&opts, frames) {
+            eprintln!("dashboard-demo: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(steps) = opts.read_cost {
+        match Demo::open(&opts.recording, &opts.cache, opts.size, opts.scale, opts.mode, opts.country.clone()) {
+            Ok(mut demo) => {
+                for c in demo.read_cost(steps) {
+                    println!("{{\"dataset\":\"{}\",\"steps\":{},\"hourStepUs\":{:.3},\"hourChanges\":{},\"dayStepUs\":{:.3},\"dayChanges\":{},\"seekUs\":{:.3}}}", c.dataset, c.steps, c.hour_us, c.hour_changes, c.day_us, c.day_changes, c.seek_us);
+                }
+                println!("{{\"privateMiB\":{:.1}}}", platform::meter::memory().private as f64 / 1_048_576.0);
+            }
+            Err(e) => {
+                eprintln!("dashboard-demo: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(out) = opts.shot.clone() {
         if let Err(e) = headless(&opts, &out) {
             eprintln!("dashboard-demo: {e}");

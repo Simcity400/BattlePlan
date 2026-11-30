@@ -33,6 +33,8 @@ pub struct FrameStats {
     pub models: usize,
     pub rebuilt: usize,
     pub patch_bytes: usize,
+    pub model_ns: u64,
+    pub build_ns: u64,
 }
 
 pub struct Page {
@@ -89,7 +91,7 @@ impl Widget {
         let mut built = false;
         if self.decision.as_ref() != Some(&decision) {
             let changed = match (&self.shown, &decision.now) {
-                (Some((now, next, hour)), Some(want)) => !Arc::ptr_eq(now, want) || *hour != decision.hour || match (next, &decision.next) {
+                (Some((now, next, _)), Some(want)) => !Arc::ptr_eq(now, want) || match (next, &decision.next) {
                     (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
                     (None, None) => false,
                     _ => true,
@@ -189,8 +191,12 @@ impl Page {
         for (i, widget) in self.widgets.iter_mut().enumerate() {
             let decision = self.engine.decide(widget.source, clock.playing);
             let fraction = decision.fraction;
+            let t0 = platform::meter::precise_thread_ns();
             stats.models += usize::from(widget.apply(decision));
+            let t1 = platform::meter::precise_thread_ns();
             stats.rebuilt += usize::from(widget.panel.rebuild(cx, fades));
+            stats.model_ns += t1.saturating_sub(t0);
+            stats.build_ns += platform::meter::precise_thread_ns().saturating_sub(t1);
             let held = !matches!(widget.panel.body, Body::Picture);
             let pose = widget_core::Clock { dt, fraction: if held { 0.0 } else { fraction }, interval, playing: clock.playing, reduced: false, reset };
             widget.panel.pose(cx, &pose);

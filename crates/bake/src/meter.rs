@@ -22,6 +22,8 @@ pub struct Cost {
     pub replies: u64,
     pub states: u64,
     pub changed: u64,
+    pub skipped: u64,
+    pub quiet_ns: u64,
 }
 
 impl Cost {
@@ -49,6 +51,8 @@ impl Cost {
         self.replies += other.replies;
         self.states += other.states;
         self.changed += other.changed;
+        self.skipped += other.skipped;
+        self.quiet_ns += other.quiet_ns;
     }
 
     pub(crate) fn counted(&mut self, before: dashboard_base::datasets::Counts, after: dashboard_base::datasets::Counts) {

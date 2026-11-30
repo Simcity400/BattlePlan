@@ -71,9 +71,15 @@ fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     assert_eq!(keys(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA"]);
     bind.followed = Some(RowKey::from("ITA"));
     let model = project(&bind, &army(), 0).unwrap();
-    assert_eq!(keys(&model), ["GER", "FRA", "SOV", "ITA"]);
+    assert_eq!(keys(&model), ["GER", "FRA", "ITA"]);
     assert_eq!(model.spec.0.top, Some(2));
     assert_eq!(model.spec.0.followed, Some(RowKey::from("ITA")));
+    bind.followed = Some(RowKey::from("SOV"));
+    bind.ranks = true;
+    let model = project(&bind, &army(), 0).unwrap();
+    assert_eq!(keys(&model), ["GER", "FRA", "SOV"]);
+    let rank = model.rows.column(col::RANK).unwrap();
+    assert_eq!(model.rows.cell(2, rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
 }
 
 #[test]

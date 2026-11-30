@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 dataset.workspace = true
+platform.workspace = true
 scene-marks.workspace = true
 timeline.workspace = true
 views.workspace = true

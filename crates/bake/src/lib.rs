@@ -1,6 +1,7 @@
 mod fine;
 mod meter;
 mod open;
+mod pictures;
 mod plan;
 mod verify;
 
@@ -17,8 +18,9 @@ use timeline::{Cache, Error, Span, Writer};
 
 pub use meter::{Cost, Report};
 pub use open::{Content, Opened, open};
+pub use pictures::{Pictures, verify_pictures};
 pub use plan::{Pass, Plan, Unit, units};
-pub use verify::{Verified, verify};
+pub use verify::{Verified, compare, verify};
 
 pub(crate) const COMMIT_HOURS: i32 = 168;
 
@@ -137,7 +139,14 @@ pub(crate) fn close(appender: Appender, cost: &mut Cost) -> Result<(), Error> {
 }
 
 fn coarse(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, evaluator: &mut dyn Evaluate, stop: &AtomicBool, cost: &mut Cost) -> io::Result<()> {
-    let mut appender = Appender::new(writer(cache, opened, instance, chunk, || settle(evaluator, chunk.first(), None)).map_err(io)?);
+    let mut appender = match writer(cache, opened, instance, chunk, || settle(evaluator, chunk.first(), None)) {
+        Ok(writer) => Appender::new(writer),
+        Err(Error::InUse | Error::WriterBusy) => {
+            cost.skipped += 1;
+            return Ok(());
+        }
+        Err(error) => return Err(io(error)),
+    };
     days(&mut appender, chunk, stop, cost, |hour| settle(evaluator, hour, None)).map_err(io)?;
     close(appender, cost).map_err(io)
 }
@@ -206,7 +215,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
 
 pub fn frontier(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, pass: Pass) -> Option<i32> {
     let key = dataset::cache_key(&opened.recording, instance, chunk);
-    let cursor = cache.open(&key, StateCodec).ok()??;
+    let cursor = cache.open(&key, chunk, StateCodec).ok()??;
     let frontier = cursor.frontier();
     match pass {
         Pass::Coarse => frontier.coarse_through,

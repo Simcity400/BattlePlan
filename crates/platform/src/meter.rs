@@ -13,6 +13,8 @@ mod os {
     use windows_sys::Win32::System::Threading::{
         BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes, SetPriorityClass,
     };
+    use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+    use std::sync::OnceLock;
 
     fn ns(time: FILETIME) -> u64 {
         ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) * 100
@@ -24,6 +26,31 @@ mod os {
         // SAFETY: the pseudo-handle of the current thread is always valid and the four out-pointers are distinct locals.
         let ok = unsafe { GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) };
         if ok == 0 { 0 } else { ns(*kernel) + ns(*user) }
+    }
+
+    fn cycles() -> u64 {
+        let mut count = 0u64;
+        // SAFETY: the pseudo-handle of the current thread is always valid and the out-pointer is a local.
+        let ok = unsafe { QueryThreadCycleTime(GetCurrentThread(), &raw mut count) };
+        if ok == 0 { 0 } else { count }
+    }
+
+    fn ns_per_cycle() -> f64 {
+        static RATE: OnceLock<f64> = OnceLock::new();
+        *RATE.get_or_init(|| {
+            let (t0, c0) = (thread_cpu_ns(), cycles());
+            let mut spin = 0u64;
+            while thread_cpu_ns().saturating_sub(t0) < 250_000_000 {
+                spin = std::hint::black_box(spin.wrapping_add(1));
+            }
+            let (t1, c1) = (thread_cpu_ns(), cycles());
+            (t1 - t0) as f64 / (c1.saturating_sub(c0)).max(1) as f64
+        })
+    }
+
+    pub fn precise_thread_ns() -> u64 {
+        let rate = ns_per_cycle();
+        (cycles() as f64 * rate) as u64
     }
 
     pub fn process_cpu_ns() -> u64 {
@@ -74,6 +101,10 @@ mod os {
         clock(libc::CLOCK_PROCESS_CPUTIME_ID)
     }
 
+    pub fn precise_thread_ns() -> u64 {
+        thread_cpu_ns()
+    }
+
     pub fn memory() -> Memory {
         let Ok(status) = std::fs::read_to_string("/proc/self/status") else { return Memory::default() };
         let field = |name: &str| {
@@ -88,4 +119,4 @@ mod os {
     }
 }
 
-pub use os::{lower_priority, memory, process_cpu_ns, thread_cpu_ns};
+pub use os::{lower_priority, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
