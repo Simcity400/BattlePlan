@@ -990,3 +990,20 @@ fn kinds_that_need_a_parent_refuse_a_parent_that_does_not_open() {
     let _ = (Color::TRANSPARENT, Arc::<str>::from("x"), kinds(FIRST + 200 * DAY));
 }
 
+
+#[test]
+fn a_label_is_drawn_only_where_no_other_run_or_label_lies() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 3 * YEAR, FIRST);
+    b.lane("s", text("Galdor"));
+    b.run("s", "bond", FIRST + 30 * DAY, Some(FIRST + 2 * YEAR)).label(text("Puppet"));
+    b.event("s", "released", FIRST + 2 * YEAR).label(text("Released"));
+    b.lane("t", text("Ilvany"));
+    b.run("t", "long", FIRST, None).label(text("Dominion"));
+    b.run("t", "inner", FIRST + 100 * DAY, Some(FIRST + 120 * DAY)).label(text("Inner"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let labels = |lane: &str| reading(&d.layout, lane).into_iter().filter(|(f, _)| f.starts_with("label ")).map(|(f, _)| f).collect::<Vec<_>>();
+    assert_eq!(labels("s"), vec!["label released".to_owned()], "the run's label would sit on the event, so only the event's is drawn");
+    assert!(labels("t").is_empty(), "a label over a run that is still going is not drawn: {:?}", labels("t"));
+}
