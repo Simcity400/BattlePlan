@@ -916,3 +916,286 @@ fn a_negative_end_label_figure_uses_the_text_role() {
         assert_eq!(d.layout.labels[0].value_ink, kit.cx().ink(scene_style::ColourRole::TextNegative), "{mode:?}");
     }
 }
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Step(i32, Vec<Option<G>>),
+    GapBegin,
+    GapEnd,
+    Marker,
+    Nothing,
+    Replace(i64),
+    Hover(Option<(f32, f32)>),
+    Focus(Option<usize>),
+    Zoom(Option<(f32, f32)>),
+}
+
+fn arb_edit() -> impl Strategy<Value = Edit> {
+    prop_oneof![
+        8 => (1i32..48, prop::collection::vec(prop::option::of(arb_g()), 3)).prop_map(|(h, v)| Edit::Step(h, v)),
+        1 => Just(Edit::GapBegin),
+        1 => Just(Edit::GapEnd),
+        1 => Just(Edit::Marker),
+        3 => Just(Edit::Nothing),
+        1 => (1i64..9).prop_map(Edit::Replace),
+        2 => prop::option::of((0.0f32..1.0, 0.0f32..1.0)).prop_map(Edit::Hover),
+        1 => prop::option::of(0usize..3).prop_map(Edit::Focus),
+        1 => prop::option::of((0.0f32..1.0, 0.0f32..1.0)).prop_map(Edit::Zoom),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Script {
+    form: u8,
+    step: bool,
+    days: Option<u32>,
+    lines: usize,
+    readings: Vec<(i32, usize, Value)>,
+    gaps: Vec<(i32, Option<i32>)>,
+    markers: Vec<(String, i32)>,
+    hour: i32,
+}
+
+impl Script {
+    fn build(&self) -> TimeChartModel {
+        let mut b = match self.form {
+            0 => TimeChartBuilder::lines(H1936, self.hour, "Value", Format::Integer),
+            1 => TimeChartBuilder::stacked(H1936, self.hour, "Value", Format::Integer),
+            _ => TimeChartBuilder::share(H1936, self.hour, "Value", Format::Integer),
+        };
+        if self.step {
+            b.step();
+        }
+        if let Some(d) = self.days {
+            b.trailing_days(d);
+        }
+        for &(first, last) in &self.gaps {
+            b.gap(first, last, "Game not running");
+        }
+        for i in 0..self.lines {
+            b.line(&format!("L{i}"), who(&format!("Line {i}"), i as u8)).readings(self.readings.iter().filter(|r| r.1 == i).map(|r| (r.0, r.2.clone())));
+        }
+        for (k, h) in &self.markers {
+            b.marker(k, *h, "Event");
+        }
+        b.build().unwrap()
+    }
+
+    fn open(&self) -> bool {
+        self.gaps.last().is_some_and(|g| g.1.is_none())
+    }
+}
+
+fn arb_script() -> impl Strategy<Value = Script> {
+    (0u8..3, any::<bool>(), prop::option::of(1u32..120), 1usize..4, 24i32..3000, prop::collection::vec((0i32..3000, 0usize..3, arb_g()), 0..30)).prop_map(|(form, step, days, lines, span, raw)| {
+        let hour = H1936 + span;
+        let mut readings: Vec<(i32, usize, Value)> = raw.into_iter().filter(|(h, l, _)| *h <= span && *l < lines).map(|(h, l, g)| (H1936 + h, l, g.value())).collect();
+        readings.sort_by_key(|r| (r.0, r.1));
+        readings.dedup_by_key(|r| (r.0, r.1));
+        Script { form, step, days, lines, readings, gaps: Vec::new(), markers: Vec::new(), hour }
+    })
+}
+
+fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -> TimeChartModel {
+    let to = script.hour + match edit {
+        Edit::Step(h, _) => *h,
+        Edit::GapBegin | Edit::GapEnd | Edit::Marker => 1,
+        _ => 0,
+    };
+    if to == script.hour {
+        if let Edit::Replace(nudge) = edit
+            && let Some(r) = script.readings.iter_mut().find(|r| matches!(r.2, Value::Known(_)))
+        {
+            let v = r.2.measured().map_or(0, |f| f.approx_f64() as i64);
+            r.2 = known(v + nudge);
+            return script.build();
+        }
+        return model.clone();
+    }
+    let mut st = model.step(to).unwrap();
+    match edit {
+        Edit::GapBegin if !script.open() => {
+            st.gap_begins(to, "Game not running");
+            script.gaps.push((to, None));
+        }
+        Edit::GapEnd if script.open() => {
+            st.gap_ends(to - 1);
+            if let Some(g) = script.gaps.last_mut() {
+                g.1 = Some(to - 1);
+            }
+        }
+        Edit::Marker => {
+            let key = format!("m{k}");
+            st.marker(&key, to, "Event");
+            script.markers.push((key, to));
+        }
+        _ => {}
+    }
+    if !script.open()
+        && let Edit::Step(_, values) = edit
+    {
+        for (i, v) in values.iter().enumerate().take(script.lines) {
+            if let Some(g) = v {
+                st.reading_at(&format!("L{i}"), to, &g.value());
+                script.readings.push((to, i, g.value()));
+            }
+        }
+    }
+    script.hour = to;
+    let mut next = model.clone();
+    next.apply(&st.finish().unwrap()).unwrap();
+    next
+}
+
+fn state_after(state: &ChartState, edit: &Edit, model: &TimeChartModel) -> ChartState {
+    let span = model.hour() - H1936;
+    let at = |f: f32| H1936 + (f * span as f32) as i32;
+    let mut s = state.clone();
+    match edit {
+        Edit::Hover(h) => {
+            s.hover = h.map(|(x, _)| at(x));
+            s.pointer_y = h.map(|(_, y)| 40.0 + y * 200.0);
+        }
+        Edit::Focus(f) => s.focus = f.and_then(|i| model.series.lines().get(i)).map(|l| l.key.clone()),
+        Edit::Zoom(z) => {
+            s.zoom = z.map(|(a, w)| {
+                if w > 0.9 {
+                    crate::Zoom::Whole
+                } else {
+                    let a = at(a * 0.8);
+                    crate::Zoom::Window(a, a + 24 + (w * span as f32) as i32)
+                }
+            });
+        }
+        _ => {}
+    }
+    s
+}
+
+struct Persistent {
+    out: Out<ChartTarget>,
+    scene: Scene,
+    laid: Option<(ChartLayout, TimeChartModel, Option<TimeChartModel>, ChartState, Rect)>,
+}
+
+impl Persistent {
+    fn step(&mut self, m: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) {
+        self.out.begin();
+        let layout = match self.laid.take() {
+            Some((layout, pm, pn, ps, pb)) => TimeChart::relayout(m, next, state, body, cx, widget_core::Previous { model: &pm, next: pn.as_ref(), state: &ps, body: pb, layout }),
+            None => TimeChart::layout(m, next, state, body, cx),
+        };
+        TimeChart::marks(m, &layout, state, cx, &mut self.out);
+        self.scene.reconcile_from(&mut self.out.b, Fades::NONE);
+        self.laid = Some((layout, m.clone(), next.cloned(), state.clone(), body));
+    }
+}
+
+fn words(list: Drawn2) -> Vec<u32> {
+    let mut out = Vec::new();
+    for (r, s) in list {
+        out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
+        out.extend([r.color, r.color2, u32::from(r.kind), u32::from(r.flags), u32::from(r.clip), u32::from(r.widget)]);
+        out.extend(s.translate.iter().chain(&s.scale).chain(&s.pad).map(|v| v.to_bits()));
+        out.push(s.opacity.to_bits());
+    }
+    out
+}
+
+fn laid(l: &ChartLayout, like: &ChartLayout) -> String {
+    let mut l = l.clone();
+    l.stamps = like.stamps.clone();
+    for (a, b) in l.labels.iter_mut().zip(&like.labels) {
+        a.stamp = b.stamp;
+        a.who = b.who;
+    }
+    format!("{l:?}")
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
+
+    #[test]
+    fn kept_history_and_groups_draw_the_same_scene_as_a_full_rebuild(script in arb_script(), edits in prop::collection::vec(arb_edit(), 1..14), with_next in any::<bool>(), w in 200.0f32..900.0, h in 120.0f32..520.0) {
+        let kit = Kit::new();
+        let cx = kit.cx();
+        let body = Rect::new(0.0, 0.0, w, h);
+        let mut script = script;
+        let mut models = vec![script.build()];
+        let mut states = vec![ChartState::default()];
+        for (k, e) in edits.iter().enumerate() {
+            let m = advance(&mut script, models.last().unwrap(), e, k);
+            states.push(state_after(states.last().unwrap(), e, &m));
+            models.push(m);
+        }
+        let mut kept = Persistent { out: Out::new(), scene: Scene::new(), laid: None };
+        let mut shown = scene_marks::Presented::default();
+        let mut quiet = 0usize;
+        for k in 0..models.len() {
+            let next = if with_next { models.get(k + 1) } else { None };
+            kept.step(&models[k], next, &states[k], body, &cx);
+            shown.apply(&kept.scene.patch());
+            if k > 0 && !with_next && matches!(edits[k - 1], Edit::Nothing) {
+                let r = kept.scene.last_reconcile();
+                prop_assert_eq!(r.groups_kept, r.groups, "an unchanged step keeps every group");
+                prop_assert_eq!(r.records_built, 0);
+                quiet += 1;
+            }
+            let layout = TimeChart::layout(&models[k], next, &states[k], body, &cx);
+            let mut out = Out::new();
+            TimeChart::marks(&models[k], &layout, &states[k], &cx, &mut out);
+            let (build, picture) = out.finish();
+            let mut full = Scene::new();
+            full.reconcile(build, Fades::NONE);
+            let kl = &kept.laid.as_ref().unwrap().0;
+            prop_assert_eq!(words(kept.scene.draw_list()), words(full.draw_list()), "step {}", k);
+            prop_assert_eq!(kept.scene.semantics(), full.semantics(), "step {}", k);
+            prop_assert_eq!(laid(kl, &layout), laid(&layout, &layout), "step {}", k);
+            prop_assert_eq!(words(shown.draw_list()), words(kept.scene.draw_list()), "step {}", k);
+            for fy in 0..8 {
+                for fx in 0..8 {
+                    let at = Point::new(w * (fx as f32 + 0.5) / 8.0, h * (fy as f32 + 0.5) / 8.0);
+                    let a = kept.scene.hit(at).and_then(|key| kept.out.picture().target(key));
+                    let b = full.hit(at).and_then(|key| picture.target(key));
+                    prop_assert_eq!(a, b, "step {} at {:?}", k, at);
+                }
+            }
+        }
+        let _ = quiet;
+    }
+}
+
+#[test]
+fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let subject = widget_core::body::Subject { subject: "armies".into(), things: "divisions".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "Divisions".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (720.0, 420.0));
+    panel.set_body(widget_core::Body::Picture);
+    let a = chart(6, H1936, H1936 + 24 * 400, 1, None);
+    let mut b = a.clone();
+    b.apply(&step_to(&a, a.hour() + 1, 1)).unwrap();
+    panel.set_model(a.clone(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let _ = panel.patch();
+    panel.set_model(a, None);
+    panel.rebuild(&cx, Fades::NONE);
+    let r = panel.scene().last_reconcile();
+    assert_eq!((r.groups_kept, r.records_built), (r.groups, 0), "{r:?}");
+    let _ = panel.patch();
+    let stamps = |p: &widget_core::Panel<TimeChart>| p.layout().unwrap().stamps.chunks.iter().map(|c| c.2).collect::<Vec<_>>();
+    let before = stamps(&panel);
+    panel.set_model(b, None);
+    panel.rebuild(&cx, Fades::NONE);
+    let after = stamps(&panel);
+    let kept = after.iter().filter(|s| before.contains(s)).count();
+    assert!(after.len() > 4 && kept + 2 >= after.len(), "an hourly step keeps every sealed chunk: {kept} of {}", after.len());
+    let _ = panel.patch();
+    let mut other = chart(6, H1936 + 1, H1936 + 24 * 400 + 1, 1, None);
+    other.spec = panel.model().unwrap().spec.clone();
+    panel.set_model(other, None);
+    panel.rebuild(&cx, Fades::NONE);
+    assert!(stamps(&panel).iter().all(|s| !after.contains(s)), "a replaced history keeps no history chunk");
+}
+

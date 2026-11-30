@@ -4,7 +4,7 @@ use widget_core::list::ListRules;
 use widget_core::model::RowKey;
 use widget_core::model::series::Point;
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
-use widget_core::{Button, Ctx, Family, Input, Intent, Nav, Out, Skeleton, TextValue};
+use widget_core::{Button, Ctx, Family, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
 
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Zoom, formatted, name_of};
 use crate::marks;
@@ -22,6 +22,10 @@ impl Family for TimeChart {
 
     fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
         layout::layout(model, next, state, body, cx)
+    }
+
+    fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, TimeChart>) -> ChartLayout {
+        layout::relayout(model, next, state, body, cx, previous)
     }
 
     fn marks(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
