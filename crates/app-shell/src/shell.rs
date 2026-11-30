@@ -627,6 +627,7 @@ impl Shell {
             self.drain([AppEvent::Visible(true)].into());
         }
         self.replies();
+        self.dashboard.offer();
         self.bakes.poll();
         self.drain(input.app.into());
         for event in input.events {
