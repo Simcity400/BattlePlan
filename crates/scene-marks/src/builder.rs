@@ -241,6 +241,12 @@ impl Build {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Join {
+    key: Key,
+    slot: Option<u16>,
+}
+
 fn clip_key(rect: Rect) -> Key {
     Key::of(rect.to_array().map(|v| (v + 0.0).to_bits()))
 }
@@ -289,7 +295,8 @@ pub struct SceneBuilder {
     clip: u16,
     open: Option<Open>,
     loose: bool,
-    join: Option<(Key, bool)>,
+    join: Option<Join>,
+    off_slot: bool,
     committed: KeyMap<Committed>,
     pending: KeyMap<Committed>,
     committed_clips: Vec<Rect>,
@@ -461,11 +468,12 @@ impl SceneBuilder {
 
     pub fn join(&mut self, key: Key) {
         assert!(self.join.is_none(), "joined marks do not nest");
-        self.join = Some((key, false));
+        self.join = Some(Join { key, slot: None });
     }
 
     pub fn end_join(&mut self) {
         self.join = None;
+        self.off_slot = false;
     }
 
     pub fn forget(&mut self) {
@@ -490,6 +498,7 @@ impl SceneBuilder {
         self.loose = false;
         self.skipping = false;
         self.join = None;
+        self.off_slot = false;
         self.verified = 0;
         self.broken = false;
     }
@@ -528,9 +537,15 @@ impl SceneBuilder {
 
     fn begin_mark(&mut self, key: Key, text: bool) {
         let (key, text) = match self.join {
-            Some((_, true)) => return,
-            Some((joined, false)) => {
-                self.join = Some((joined, true));
+            Some(Join { slot: Some(slot), .. }) => {
+                self.off_slot = slot != self.slot;
+                if self.off_slot && !self.skipping {
+                    self.build.faults += 1;
+                }
+                return;
+            }
+            Some(Join { key: joined, slot: None }) => {
+                self.join = Some(Join { key: joined, slot: Some(self.slot) });
                 (joined, true)
             }
             None => (key, text),
@@ -549,7 +564,7 @@ impl SceneBuilder {
     }
 
     fn push(&mut self, mut r: Record) {
-        if self.skipping || self.refused {
+        if self.skipping || self.off_slot || self.refused {
             return;
         }
         r.slot = self.slot;

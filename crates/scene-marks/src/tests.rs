@@ -1323,8 +1323,8 @@ fn a_join_selecting_an_outside_slot_in_a_group_is_rebuilt_when_that_handle_names
         let s = b.slot(Key::of(key), Transform::translate(0.0, 40.0));
         if !b.group(Key::of("g"), stamp) {
             b.join(Key::of("run"));
-            rect_in(b, "first", 0x111111);
             b.set_slot(s);
+            rect_in(b, "first", 0x111111);
             rect_in(b, "second", 0x222222);
             b.end_join();
             b.end_group();
@@ -1339,7 +1339,8 @@ fn a_join_selecting_an_outside_slot_in_a_group_is_rebuilt_when_that_handle_names
         let mut fresh = SceneBuilder::new();
         draw(&mut fresh, key);
         same_as_fresh(&scene, fresh.finish());
-        assert_eq!(scene.draw_list()[1].1.translate, [0.0, 40.0], "under {key}");
+        assert!(scene.draw_list().iter().all(|(_, s)| s.translate == [0.0, 40.0]), "under {key}");
+        assert_eq!((scene.draw_list().len(), scene.faults()), (2, 0), "under {key}");
     }
 }
 
@@ -1448,5 +1449,51 @@ proptest! {
             let step = step.to_f64();
             prop_assert!(ceiling < value + step, "{ceiling} a whole step of {step} above {value}");
         }
+    }
+}
+
+#[test]
+fn a_join_member_under_another_slot_than_its_first_is_not_drawn_and_is_counted() {
+    let fades = Fades { enter: 0.0, exit: 0.5 };
+    for (first, second) in [("a", "b"), ("b", "a")] {
+        let draw = |b: &mut SceneBuilder, joined: bool| {
+            let a = b.slot(Key::of("a"), Transform::IDENTITY);
+            let s = b.slot(Key::of("b"), Transform::IDENTITY);
+            if !joined {
+                return;
+            }
+            let pick = |name: &str| if name == "a" { a } else { s };
+            b.join(Key::of("run"));
+            b.set_slot(pick(first));
+            rect_in(b, "first", 0xff0000);
+            b.set_slot(pick(second));
+            rect_in(b, "second", 0x0000ff);
+            b.end_join();
+            b.set_slot(SlotId::NONE);
+        };
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        draw(&mut b, true);
+        scene.reconcile_from(&mut b, fades);
+        let drawn: Vec<u32> = scene.draw_list().iter().map(|(r, _)| r.color).collect();
+        assert_eq!(drawn, colours(&[0xff0000]), "{first} then {second}");
+        assert_eq!(scene.faults(), 1, "{first} then {second}");
+        let mut b = SceneBuilder::new();
+        b.slot(Key::of(first), Transform::IDENTITY);
+        scene.reconcile_from(&mut b, fades);
+        scene.advance(0.1);
+        let fading: Vec<(u32, f32)> = scene.draw_list().iter().map(|(r, s)| (r.color, s.opacity)).collect();
+        assert!(fading.is_empty(), "{first} then {second}: the join lives and dies with its first member's slot, {fading:?}");
+        let mut b = SceneBuilder::new();
+        draw(&mut b, true);
+        scene.reconcile_from(&mut b, fades);
+        let mut b = SceneBuilder::new();
+        b.slot(Key::of(second), Transform::IDENTITY);
+        scene.reconcile_from(&mut b, fades);
+        scene.advance(0.1);
+        let fading: Vec<(u32, f32)> = scene.draw_list().iter().map(|(r, s)| (r.color, s.opacity)).collect();
+        assert_eq!(fading.len(), 1, "{first} then {second}: {fading:?}");
+        assert_eq!(fading[0].0, Color::hex(0xff0000).0);
+        assert!(fading[0].1 > 0.0 && fading[0].1 < 1.0, "{fading:?}");
     }
 }
