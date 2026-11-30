@@ -19,6 +19,7 @@ pub enum ChartTarget {
     Label(RowKey),
     Marker(RowKey),
     Gap(RowKey),
+    LegendMore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +47,7 @@ pub struct ChartState {
     pub drag: Option<Drag>,
     pub focused: bool,
     pub over: Option<ChartTarget>,
+    pub legend_from: usize,
 }
 
 impl ChartState {
@@ -187,7 +189,8 @@ pub struct ChartLayout {
     pub y_label_right: f32,
     pub time_ticks: Vec<(TimeTick, Option<ShapedText>)>,
     pub axis_band: Rect,
-    pub legend: Option<(Rect, Vec<LegendEntry>, Vec<(RowKey, Rect)>)>,
+    pub legend: Option<(Rect, Vec<LegendEntry>, Vec<(ChartTarget, Rect)>)>,
+    pub legend_next: usize,
     pub lines: Vec<LinePlace>,
     pub stack_key: u64,
     pub labels: Vec<EndLabel>,
@@ -470,7 +473,7 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
     Some(Head { from, now, next, partial })
 }
 
-fn legend_hits(entries: &[LegendEntry], keys: &[RowKey], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<(RowKey, Rect)> {
+fn legend_hits(entries: &[LegendEntry], keys: &[ChartTarget], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<(ChartTarget, Rect)> {
     let l = &cx.styles.legend;
     let rows = legend_rows(entries, rect.width(), note, cx);
     let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
@@ -565,7 +568,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let keys: Vec<RowKey> = s.lines().iter().map(|l| l.key.clone()).collect();
     let head = s.covered().saturating_sub(1) as f32;
 
-    let markers_all = model.marker_hours();
+    let mut markers_all = model.marker_hours();
+    markers_all.sort_by_key(|m| m.hour);
     let lane_h = if markers_all.is_empty() { 0.0 } else if small { st.marker_lane_small } else { st.marker_lane };
     let axis_top = body.y1 - st.x_axis_height;
     let bottom = axis_top - lane_h;
@@ -618,7 +622,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 }
             };
             let art = model.art(k).cloned();
-            let art_w = if art.is_some() { st.end_label_art } else { 0.0 };
+            let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
             let show_name = !small || art.is_none();
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let name = show_name.then(|| named(before, &full_name, st.end_label_width).unwrap_or_else(|| cx.shape(&full_name, TypeRole::Label, Some(st.end_label_width))));
@@ -631,18 +635,43 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
-    let legend_for = |keys: &[RowKey]| -> (Vec<RowKey>, Vec<LegendEntry>, f32) {
-        let legend_keys: Vec<RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).cloned().collect();
-        let entries: Vec<LegendEntry> = legend_keys
-            .iter()
-            .map(|k| LegendEntry { label: name_of(model.name(k)).drawn, colour: line_look(model, k, state, cx).0, hatched: false })
-            .collect();
-        let h = if entries.is_empty() { 0.0 } else { legend_rows(&entries, body.width(), spec.unit.as_deref(), cx).len() as f32 * st.legend_height };
-        (legend_keys, entries, h)
+    let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, usize) {
+        let all: Vec<&RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).collect();
+        let n = all.len();
+        if n == 0 {
+            return (Vec::new(), Vec::new(), 0.0, 0);
+        }
+        let from = state.legend_from % n;
+        let order: Vec<&RowKey> = all[from..].iter().chain(&all[..from]).copied().collect();
+        let mut entries: Vec<LegendEntry> = order.iter().map(|k| LegendEntry { label: name_of(model.name(k)).drawn, colour: line_look(model, k, state, cx).0, hatched: false }).collect();
+        let mut targets: Vec<ChartTarget> = order.iter().map(|k| ChartTarget::Legend((*k).clone())).collect();
+        let rows = |e: &[LegendEntry]| legend_rows(e, body.width(), spec.unit.as_deref(), cx).len();
+        let most = ((f32::midpoint(body.height(), 0.0) / st.legend_height).floor() as usize).max(1);
+        let mut next = from;
+        if rows(&entries) > most {
+            let more = |hidden: usize| LegendEntry { label: format!("+{hidden} more"), colour: cx.ink(ColourRole::TextTertiary), hatched: true };
+            let fits = |shown: usize| {
+                let mut e = entries[..shown].to_vec();
+                e.push(more(n - shown));
+                rows(&e) <= most
+            };
+            let (mut lo, mut hi) = (1usize, n - 1);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if fits(mid) { lo = mid } else { hi = mid - 1 }
+            }
+            entries.truncate(lo);
+            entries.push(more(n - lo));
+            targets.truncate(lo);
+            targets.push(ChartTarget::LegendMore);
+            next = (from + lo) % n;
+        }
+        let h = rows(&entries).min(most) as f32 * st.legend_height;
+        (targets, entries, h, next)
     };
-    let (mut legend_keys, mut entries, mut legend_h) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0) };
+    let (mut legend_keys, mut entries, mut legend_h, mut legend_next) = if spec.legend { legend_for(&keys) } else { (Vec::new(), Vec::new(), 0.0, 0) };
     if labels.len() > fit(body.y0 + legend_h + st.plot_pad_top) && !spec.legend {
-        (legend_keys, entries, legend_h) = legend_for(&keys);
+        (legend_keys, entries, legend_h, legend_next) = legend_for(&keys);
     }
     let top = body.y0 + legend_h + st.plot_pad_top;
     let room = fit(top);
@@ -838,8 +867,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     });
 
     let chunk = u64::from(st.history_chunk_count.max(1));
-    let first_bucket = (window.0.max(0.0) as u64).min(s.covered().saturating_sub(1)) >> shift;
-    let visible = (first_bucket / chunk, (s.covered().saturating_sub(1) >> shift) / chunk);
+    let last_hour = s.covered().saturating_sub(1);
+    let first_bucket = (window.0.min(window_next.0).max(0.0) as u64).min(last_hour) >> shift;
+    let last_bucket = ((window.1.max(window_next.1).max(0.0).ceil() as u64).min(last_hour) >> shift).saturating_add(1).min(last_hour >> shift);
+    let visible = (first_bucket / chunk, last_bucket / chunk);
     let step = spec.interpolation == Interpolation::Step;
     let fresh = Stamp::fresh;
     let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh() };
@@ -901,6 +932,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         time_ticks,
         axis_band,
         legend,
+        legend_next,
         lines,
         stack_key,
         labels,

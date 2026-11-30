@@ -183,7 +183,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, cx: &C
         out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| {
             legend(out, Key::of(("tc", "legend")), *rect, entries, model.spec().unit.as_deref(), cx);
             for (k, r) in hits {
-                out.hit(ChartTarget::Legend(k.clone()), *r);
+                out.hit(k.clone(), *r);
             }
         });
     }
@@ -568,19 +568,21 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: SlotId
     for (a, b, colour) in edges {
         out.b.line(next(gk, &mut keys), (a, b), st.stack_edge, colour);
     }
+    out.b.end_join();
     if !unknown.is_empty() {
         out.b.set_slot(time);
+        out.b.join(gk.child("unknown"));
         let ground = hatch(cx, 0.0);
         for (a, z) in unknown {
             out.b.hatch(next(gk, &mut keys), Rect::new(a, l.plot.y0, z, l.plot.y1), &ground);
         }
+        out.b.end_join();
     }
-    out.b.end_join();
 }
 
 fn semantics(model: &TimeChartModel, l: &ChartLayout, out: &mut Out<ChartTarget>) {
     let spec = model.spec();
-    let range = widget_core::date::format_date_range(l.origin.saturating_add(l.window.0.max(0.0) as i32), l.hour);
+    let range = widget_core::date::format_date_range(l.origin.saturating_add(l.window.0.max(0.0) as i32), l.origin.saturating_add(l.window.1.max(0.0) as i32));
     let n = l.lines.len();
     let name = format!("{}: {n} series, {range}", spec.measure);
     let chart = out.node(Node::new(Key::of(("tc", "chart")), Role::Chart, l.plot).name(name).hour(l.hour));
