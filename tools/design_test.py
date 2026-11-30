@@ -132,5 +132,24 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", lambda t: t["themeInputs"]["dark"].update(accent="rgba(10,20,30,0.5)"), "themeInputs.dark.accent", "opaque")
 
 
+    def test_a_role_a_family_binds_as_text_or_a_fill_is_gated_as_one(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            unseen = {"group": "Text", "role": "unseen", "use": "test", "dark": "rgba(0,0,0,0)", "light": "rgba(0,0,0,0)", "derive": {"keep": "fixed"}}
+            self.edit(root, "tokens.json", lambda t: t["colour"].append(unseen))
+            self.edit(root, "family-styles.json", lambda s: (s["legend"].update(ink="unseen"), s["meter"].update(fill="unseen")))
+            self.assertEqual(run(root, "generate")[0], 0)
+            lines = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
+            gated = {l.split(":")[0].strip(): l for l in lines if l.strip().startswith(("text_roles:", "mark_roles:"))}
+            self.assertIn("ColourRole::Unseen", gated["text_roles"])
+            self.assertIn("ColourRole::Unseen", gated["mark_roles"])
+
+    def test_a_translucent_canvas_or_floor_target_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            role = lambda t, name: next(e for e in t["colour"] if e["role"] == name)
+            self.refused(root, "tokens.json", lambda t: role(t, "surface-canvas").update(dark="=canvas/0"), "glass.backdrop.canvas", "surface-canvas", "translucent in dark")
+            self.refused(root, "tokens.json", lambda t: role(t, "accent").update(light="=accent/0.8"), "colour.text-on-accent.light", "accent", "translucent")
+
 if __name__ == "__main__":
     unittest.main()

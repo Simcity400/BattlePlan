@@ -38,6 +38,29 @@ UNITLESS = ("Opacity", "Ratio", "Ratios", "Curvature")
 UNIT_WORDS = (*UNITLESS, "Count", "Ms")
 MAY_BE_ZERO = ("Radius", "Stroke")
 MAX_LIGHTS = 8
+ROLE_KEYS = {
+    "Ink": (("ColourRole",), "text"),
+    "Fill": (("ColourRole",), "mark"),
+    "Tint": (("ColourRole",), None),
+    "Band": (("ColourRole",), None),
+    "Baseline": (("ColourRole",), None),
+    "Divider": (("ColourRole",), None),
+    "Grid": (("ColourRole",), None),
+    "Hatch": (("ColourRole",), None),
+    "Rule": (("ColourRole",), None),
+    "Tick": (("ColourRole",), None),
+    "Track": (("ColourRole",), None),
+    "Playhead": (("ColourRole",), None),
+    "Font": (("TypeRole",), None),
+    "Figure": (("TypeRole",), None),
+    "Label": (("TypeRole",), None),
+    "Radius": (("RadiusRole",), None),
+    "Stroke": (("StrokeRole",), None),
+    "Motion": (("MotionRole", "FollowerRole"), None),
+    "Enter": (("MotionRole",), None),
+    "Exit": (("MotionRole",), None),
+    "Ramp": (("RampKind",), None),
+}
 HEX = re.compile(r"#([0-9a-fA-F]{6})")
 RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)")
 REF = re.compile(r"=([a-z][a-z0-9-]*)(?:\.(\d+))?(?:/([0-9.]+))?")
@@ -143,6 +166,7 @@ class Gen:
         self.s = styles
         self.out = []
         self.enums = {}
+        self.sources = {m: {} for m in MODES}
 
     def w(self, line=""):
         self.out.append(line)
@@ -170,6 +194,19 @@ class Gen:
         self.w("    }")
         self.w("}")
         self.w()
+
+    def alpha_of(self, role, mode, seen=()):
+        if role in seen:
+            fail(f"colour.{role}: roles refer to each other in a cycle")
+        source = self.sources[mode][role]
+        if source[0] == "role":
+            return source[2] if source[2] is not None else self.alpha_of(source[1], mode, (*seen, role))
+        return source[1]
+
+    def bindings(self):
+        rows = [(f"{family}.{k}", k, v) for family, table in self.s.items() for k, v in table.items()]
+        rows += [(f"followers.{e['role']}.{k}", k, v) for e in self.t["followers"] for k, v in e.items() if k not in ("role", "use")]
+        return [(where, key, value) for where, key, value in rows if isinstance(value, str)]
 
     def role(self, enum, name, where):
         if name not in self.enums[enum]:
@@ -309,6 +346,7 @@ class Gen:
             floor = "None"
             if f := spec.get("floor"):
                 on = f["on"]
+                floors.append((role, mode, on))
                 if on == "calm":
                     deps[role] |= calm_roles
                     target = "FloorOn::Calm"
@@ -322,6 +360,7 @@ class Gen:
             fade = "true" if spec.get("fade", False) is True else "false"
             return f"Rule {{ keep: {k}, floor: {floor}, fade: {fade} }}"
 
+        floors = []
         self.w(f"pub(crate) const COLOUR_SOURCES: [[Source; {len(roles)}]; 2] = [")
         for mode in MODES:
             self.w("    [")
@@ -338,6 +377,7 @@ class Gen:
                     name, step, alpha = m[1], m[2], m[3]
                     if name in INPUTS and step is None:
                         src = f"Source::Input {{ input: Input::{pascal(name)}, alpha: {alpha_opt(alpha, where)} }}"
+                        self.sources[mode][role] = ("input", 1.0 if alpha is None else number(alpha, where))
                     elif name in ("sequential", "diverging") and step is not None:
                         n = int(step)
                         if not 1 <= n <= steps[mode]:
@@ -345,9 +385,11 @@ class Gen:
                         if alpha is not None:
                             fail(f"{where}: a ramp step takes no alpha")
                         src = f"Source::Ramp {{ ramp: RampKind::{pascal(name)}, step: {n - 1} }}"
+                        self.sources[mode][role] = ("ramp", 1.0)
                     elif name in deps and step is None:
                         deps[role].add(name)
                         src = f"Source::Role {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)} }}"
+                        self.sources[mode][role] = ("role", name, None if alpha is None else number(alpha, where))
                     else:
                         fail(f"{where}: {value!r} names nothing")
                 else:
@@ -355,10 +397,14 @@ class Gen:
                     if spec is None:
                         fail(f"{where}: a literal role needs a derive rule")
                     src = f"Source::Literal {{ srgb: {srgb8(channels)}, alpha: {real(alpha, where)}, rule: {rule(spec, where, role)} }}"
+                    self.sources[mode][role] = ("literal", alpha)
                 self.w(f"        {src},")
             self.w("    ],")
         self.w("];")
         self.w()
+        for role, mode, on in floors:
+            if on not in ("calm", "panels") and (a := self.alpha_of(on, mode)) != 1:
+                fail(f"colour.{role}.{mode}: its floor is measured on {on}, which is translucent in {mode} (alpha {a}); a floor is measured on an opaque colour")
 
         def resolve_order(listed):
             order, state = [], {}
@@ -422,10 +468,20 @@ class Gen:
 
     def gate(self):
         g, glass = self.t["gate"], self.t["glass"]
-        roles = [self.role("ColourRole", r, "gate.textRoles") for r in g["textRoles"]]
-        marks = [self.role("ColourRole", r, "gate.markRoles") for r in g["markRoles"]]
+        gated = {"text": list(g["textRoles"]), "mark": list(g["markRoles"])}
+        for where, key, value in self.bindings():
+            kinds, gate = ROLE_KEYS.get(key_words(key)[-1], ((), None))
+            if gate and value in self.enums["ColourRole"] and value not in gated[gate]:
+                gated[gate].append(value)
+        roles = [self.role("ColourRole", r, "gate.textRoles") for r in gated["text"]]
+        marks = [self.role("ColourRole", r, "gate.markRoles") for r in gated["mark"]]
         panel = glass["surfaces"].get(glass["gatedSurface"]) or fail(f"glass.gatedSurface: {glass['gatedSurface']!r} is not a glass surface")
         backdrop = glass["backdrop"]
+        canvas = backdrop["canvas"]
+        self.role("ColourRole", canvas, "glass.backdrop.canvas")
+        for mode in MODES:
+            if (a := self.alpha_of(canvas, mode)) != 1:
+                fail(f"glass.backdrop.canvas: {canvas} is translucent in {mode} (alpha {a}); the backdrop canvas is opaque")
         if glass["blend"] not in ("srgb", "linear"):
             fail("glass.blend is srgb or linear")
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in backdrop["lights"])

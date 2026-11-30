@@ -461,6 +461,54 @@ fn a_family_checks_a_fill_it_derives_against_the_mark_floor() {
 }
 
 #[test]
+fn a_fill_whose_alpha_is_not_a_proportion_is_refused_by_name() {
+    let panel = white_panel();
+    for alpha in [1.5, -0.25, f32::NAN, f32::INFINITY] {
+        let refused = crate::gate::fill_contrast(&panel, 3.0, with("#000000", alpha)).unwrap_err();
+        assert!(matches!(&refused, ThemeError::AlphaOutOfRange { colour, .. } if colour == "the fill"), "{alpha}: {refused}");
+    }
+    let refused = Theme::dark().mark_contrast(with("#000000", 2.0)).unwrap_err();
+    assert!(matches!(refused, ThemeError::AlphaOutOfRange { .. }), "{refused}");
+}
+
+#[test]
+fn a_translucent_canvas_is_refused_by_name() {
+    let series = APPROVED_DARK.series();
+    let mut gate = APPROVED_DARK.gate(&series);
+    gate.panel.canvas = gate.panel.canvas.with_alpha(0.0);
+    let refused = crate::gate::check(&gate).unwrap_err();
+    assert!(matches!(refused, ThemeError::CanvasTranslucent { .. }), "{refused}");
+}
+
+#[test]
+fn a_floor_measured_on_a_translucent_colour_is_refused_by_name() {
+    let [target, floored] = labels();
+    let mut sources = [Source::Input { input: crate::theme::Input::Canvas, alpha: None }; ColourRole::COUNT];
+    sources[target as usize] = Source::Input { input: crate::theme::Input::Accent, alpha: Some(0.8) };
+    let rule = crate::theme::Rule {
+        keep: crate::theme::Keep::Fixed,
+        floor: Some(crate::theme::Floor { ratio: 4.5, on: crate::theme::FloorOn::Role(target) }),
+        fade: false,
+    };
+    sources[floored as usize] = Source::Literal { srgb: hex("#ffffff"), alpha: 1.0, rule };
+    let sources: &'static _ = Box::leak(Box::new(sources));
+    let order: Vec<ColourRole> = std::iter::once(target).chain(ColourRole::ALL.into_iter().filter(|&r| r != target)).collect();
+    let refused = crate::theme::Derivation::from_sources(ThemeInputs::DARK, sources).run(&order).err().expect("refused");
+    assert!(matches!(refused, ThemeError::FloorOnTranslucent { role, on, .. } if role == floored && on == target), "{refused}");
+}
+
+#[test]
+fn a_ramp_colour_draws_the_colour_the_gate_measures() {
+    let steps = ["#f2805a", "#b86243", "#764737", "#2a2f37", "#36587b", "#3f81c1", "#59aaf8"].map(hex);
+    let ramp = crate::palette::Ramp::new(steps);
+    for t in [0.0, 0.23716667, 0.5, 0.731, 1.0] {
+        let c = ramp.at(t);
+        let [r, g, b, _] = c.premultiplied_linear();
+        assert_eq!([r, g, b], c.srgb.linear(), "{t}");
+    }
+}
+
+#[test]
 fn a_floor_out_of_reach_one_way_is_solved_the_other_way() {
     let target = [[hex("#888888").encoded(); 2]];
     let on_grey = Against::new(Blend::Srgb, &target);
@@ -631,9 +679,9 @@ fn glass_tiers_give_the_renderer_its_recipe() {
 #[test]
 fn colours_carry_srgb_and_linear_light() {
     let c = Colour::new(hex("#ffffff"), 0.5);
-    assert_eq!(c.linear, [1.0, 1.0, 1.0]);
+    assert_eq!(c.linear(), [1.0, 1.0, 1.0]);
     assert_eq!(c.premultiplied_linear(), [0.5, 0.5, 0.5, 0.5]);
-    assert!((Colour::opaque(hex("#808080")).linear[0] - 0.215_861).abs() < 1e-5);
+    assert!((Colour::opaque(hex("#808080")).linear()[0] - 0.215_861).abs() < 1e-5);
     assert_eq!(hex("#A1B2C3").to_hex(), "#a1b2c3");
     assert!(Srgb8::from_hex("#12345").is_err() && Srgb8::from_hex("#12345g").is_err());
 }

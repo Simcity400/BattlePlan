@@ -118,6 +118,9 @@ pub enum ThemeError {
     MarkRoleBelowGate { role: ColourRole, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
     TooManyLights { count: usize, max: usize },
+    CanvasTranslucent { alpha: f32 },
+    AlphaOutOfRange { colour: String, alpha: f32 },
+    FloorOnTranslucent { role: ColourRole, on: ColourRole, alpha: f32 },
     SeriesOutsideBand { slot: usize, lightness: f32 },
     SeriesBelowChroma { slot: usize, chroma: f32 },
     SeriesTooClose { slots: (usize, usize), vision: Vision, delta_e: f32, min: f32 },
@@ -152,6 +155,18 @@ impl fmt::Display for ThemeError {
             Self::TooManyLights { count, max } => {
                 write!(f, "the backdrop has {count} lights; the gate measures every on/off corner and takes at most {max}")
             }
+            Self::CanvasTranslucent { alpha } => {
+                write!(f, "the backdrop canvas has alpha {alpha}; the panel is measured over an opaque canvas")
+            }
+            Self::AlphaOutOfRange { colour, alpha } => {
+                write!(f, "{colour} has alpha {alpha}; an alpha is a number from 0 to 1")
+            }
+            Self::FloorOnTranslucent { role, on, alpha } => write!(
+                f,
+                "{}'s floor is measured on {}, which has alpha {alpha}; a floor is measured on an opaque colour",
+                role.name(),
+                on.name()
+            ),
             Self::SeriesOutsideBand { slot, lightness } => {
                 write!(f, "series slot {} has lightness {lightness:.3}, outside the band", slot + 1)
             }
@@ -260,12 +275,16 @@ pub(crate) struct Derivation {
 
 impl Derivation {
     pub(crate) fn new(inputs: ThemeInputs) -> Self {
+        Self::from_sources(inputs, &COLOUR_SOURCES[inputs.mode.index()])
+    }
+
+    pub(crate) fn from_sources(inputs: ThemeInputs, sources: &'static [Source; ColourRole::COUNT]) -> Self {
         let mode = inputs.mode.index();
         let reference = ThemeInputs::reference(inputs.mode);
         let mut this = Self {
             inputs,
             reference,
-            sources: &COLOUR_SOURCES[mode],
+            sources,
             resolved: [None; ColourRole::COUNT],
             sequential: Ramp::new(SEQUENTIAL[mode]),
         };
@@ -281,6 +300,11 @@ impl Derivation {
         }
         let mut colours = self.resolved.map(|c| c.expect("every role resolves in order"));
         self.fade(&mut colours)?;
+        for role in ColourRole::ALL {
+            if let Source::Literal { rule: Rule { floor: Some(Floor { on: FloorOn::Role(on), .. }), .. }, .. } = self.sources[role as usize] {
+                opaque_target(role, on, colours[on as usize])?;
+            }
+        }
         for &role in order {
             if let Source::Role { role: from, alpha } = self.sources[role as usize] {
                 let c = colours[from as usize];
@@ -372,6 +396,7 @@ impl Derivation {
                 (panels.all(), FloorTarget::EveryPanel)
             }
             FloorOn::Role(on) => {
+                opaque_target(role, on, self.get(on))?;
                 point = [[self.get(on).srgb.encoded(); 2]];
                 (Against::new(GATE.blend, &point), FloorTarget::Role(on))
             }
@@ -413,6 +438,10 @@ impl Derivation {
         }
         Ok(())
     }
+}
+
+fn opaque_target(role: ColourRole, on: ColourRole, target: Colour) -> Result<(), ThemeError> {
+    if target.alpha == 1.0 { Ok(()) } else { Err(ThemeError::FloorOnTranslucent { role, on, alpha: target.alpha }) }
 }
 
 pub(crate) fn solve_lightness(start: Srgb8, alpha: f32, against: Against, ratio: f64, lighter: bool) -> Option<Srgb8> {

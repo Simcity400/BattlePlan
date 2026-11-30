@@ -126,6 +126,14 @@ pub(crate) struct PanelSurfaces {
 
 impl PanelSurfaces {
     pub fn over(panel: &Panel) -> Result<Self, ThemeError> {
+        if panel.canvas.alpha != 1.0 {
+            return Err(ThemeError::CanvasTranslucent { alpha: panel.canvas.alpha });
+        }
+        for (i, light) in panel.lights.iter().enumerate() {
+            in_range(|| format!("backdrop light {}", i + 1), *light)?;
+        }
+        in_range(|| "the panel tint".to_owned(), panel.tint)?;
+        in_range(|| "the flat panel tint".to_owned(), panel.flat_tint)?;
         if panel.lights.len() > crate::generated::MAX_LIGHTS {
             return Err(ThemeError::TooManyLights { count: panel.lights.len(), max: crate::generated::MAX_LIGHTS });
         }
@@ -182,7 +190,15 @@ fn saturate(blend: Blend, amount: f32, rgb: Rgb) -> Rgb {
     }
 }
 
+fn in_range(name: impl FnOnce() -> String, c: Colour) -> Result<(), ThemeError> {
+    if c.alpha.is_finite() && (0.0..=1.0).contains(&c.alpha) {
+        return Ok(());
+    }
+    Err(ThemeError::AlphaOutOfRange { colour: name(), alpha: c.alpha })
+}
+
 pub(crate) fn fill_contrast(panel: &Panel, floor: f64, fill: Colour) -> Result<f32, ThemeError> {
+    in_range(|| "the fill".to_owned(), fill)?;
     let ratio = PanelSurfaces::over(panel)?.all().worst(fill);
     if ratio < floor {
         return Err(ThemeError::FillBelowGate { ratio: ratio as f32, min: floor as f32 });
@@ -271,6 +287,12 @@ impl<'a> Gate<'a> {
 
 pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
     let surfaces = PanelSurfaces::over(&gate.panel)?;
+    for &(role, ink) in gate.text.iter().chain(&gate.marks) {
+        in_range(|| role.name().to_owned(), ink)?;
+    }
+    for (slot, &c) in gate.series.iter().enumerate() {
+        in_range(|| format!("series slot {}", slot + 1), c)?;
+    }
     let (all, plain, calm) = (surfaces.all(), surfaces.unsaturated(), surfaces.calm_only());
     let mut text = Vec::with_capacity(gate.text.len());
     for &(role, ink) in &gate.text {
