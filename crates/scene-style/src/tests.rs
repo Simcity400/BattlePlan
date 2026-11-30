@@ -969,3 +969,113 @@ fn the_gate_saturates_with_the_coefficients_the_backdrop_shader_uses() {
     assert_eq!(read, crate::colour::LUMA.to_vec(), "{line}");
     assert!(shader.contains("mix(vec3f(luma), rgb, pass_.saturation)"), "the shader mixes from luma towards the colour by the saturation");
 }
+
+fn appearance_themes() -> Vec<Theme> {
+    let mut themes = vec![Theme::dark().clone(), Theme::light().clone()];
+    for mode in [Mode::Dark, Mode::Light] {
+        themes.push(Theme::custom(ThemeInputs { contrast: least_contrast(), ..ThemeInputs::reference(mode) }).unwrap());
+    }
+    themes.push(Theme::custom(ThemeInputs { glow: hex("#c79af0"), ..ThemeInputs::LIGHT }).unwrap());
+    themes
+}
+
+fn scales() -> [Scale; 2] {
+    [Scale::ONE, Scale::new(1.5).unwrap()]
+}
+
+fn passes_gate(theme: &Theme) -> bool {
+    crate::gate::check(&Gate::of(&GATE, theme.colour(), theme.series().colours(), theme.mode())).is_ok()
+}
+
+#[test]
+fn the_reference_appearance_resolves_today_s_tokens_field_for_field() {
+    for theme in appearance_themes() {
+        let same = theme.with_appearance(&Appearance::REFERENCE);
+        assert_eq!(same, theme, "{:?}", theme.inputs());
+        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0 }).with_appearance(&Appearance::default());
+        assert_eq!(glazed_and_back, theme, "{:?}", theme.inputs());
+        for scale in scales() {
+            assert_eq!(Tokens::resolve(&same, scale), Tokens::resolve(&theme, scale), "{:?} at {scale:?}", theme.inputs());
+        }
+    }
+}
+
+#[test]
+fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
+    let theme = Theme::dark();
+    let plain = Tokens::resolve(theme, Scale::ONE);
+    let at = |appearance: Appearance| Tokens::resolve(&theme.with_appearance(&appearance), Scale::ONE);
+    let recipe = |tokens: &Tokens, surface| tokens.glass(GlassTier::Full, surface);
+    let flat = |tokens: &Tokens, surface| tokens.glass(GlassTier::Flat, surface).tint.alpha;
+
+    let stronger = at(Appearance { glass: 90.0, ..Appearance::REFERENCE });
+    for surface in [GlassSurface::Panel, GlassSurface::Overlay] {
+        assert!(recipe(&stronger, surface).tint.alpha > recipe(&plain, surface).tint.alpha, "{surface:?} is more opaque");
+        assert!(flat(&stronger, surface) > flat(&plain, surface), "{surface:?} flat is more opaque");
+        assert!(recipe(&stronger, surface).blur < recipe(&plain, surface).blur, "{surface:?} blurs less");
+        assert_eq!(recipe(&stronger, surface).tint.srgb, recipe(&plain, surface).tint.srgb, "{surface:?} keeps its tint");
+    }
+    assert_eq!(recipe(&stronger, GlassSurface::Chrome), recipe(&plain, GlassSurface::Chrome), "glass leaves the chrome alone");
+    assert_eq!(stronger.appearance.glass, 90.0);
+
+    let chrome = at(Appearance { chrome_glass: 95.0, ..Appearance::REFERENCE });
+    assert!(recipe(&chrome, GlassSurface::Chrome).tint.alpha > recipe(&plain, GlassSurface::Chrome).tint.alpha);
+    assert!(flat(&chrome, GlassSurface::Chrome) > flat(&plain, GlassSurface::Chrome));
+    assert!(recipe(&chrome, GlassSurface::Chrome).blur < recipe(&plain, GlassSurface::Chrome).blur);
+    for surface in [GlassSurface::Panel, GlassSurface::Overlay] {
+        assert_eq!(recipe(&chrome, surface), recipe(&plain, surface), "chrome glass leaves {surface:?} alone");
+    }
+
+    let solid = at(Appearance { glass: 100.0, chrome_glass: 100.0, ..Appearance::REFERENCE });
+    for surface in GlassSurface::ALL {
+        let glass = recipe(&solid, surface);
+        assert_eq!((glass.tint.alpha, glass.blur), (1.0, 0.0), "{surface:?} is solid at the top of the range");
+    }
+}
+
+#[test]
+fn radius_scales_every_radius_role_but_the_round_one() {
+    for scale in scales() {
+        let plain = Tokens::resolve(Theme::light(), scale);
+        let at = |radius: f32| Tokens::resolve(&Theme::light().with_appearance(&Appearance { radius, ..Appearance::REFERENCE }), scale);
+        let (double, square) = (at(16.0), at(0.0));
+        for role in RadiusRole::ALL {
+            let (want_double, want_square) = if role == RadiusRole::Round { (plain.radius.get(role), plain.radius.get(role)) } else { (plain.radius.get(role) * 2.0, 0.0) };
+            assert_eq!(double.radius.get(role), want_double, "{role:?} at {scale:?}");
+            assert_eq!(square.radius.get(role), want_square, "{role:?} at {scale:?}");
+        }
+        assert_eq!(double.focus_ring.row_radius, double.radius.get(RadiusRole::Control), "the focus ring follows the radius");
+        assert_eq!(double.glass(GlassTier::Full, GlassSurface::Panel).radius, double.radius.get(RadiusRole::Panel));
+        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, ..double }, plain, "radius changes nothing else");
+    }
+}
+
+#[test]
+fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
+    let mut held = 0;
+    for theme in appearance_themes() {
+        for glass in [40.0, 47.5, 55.0, 62.5, 70.0, 85.0, 92.5, 100.0] {
+            for chrome_glass in [40.0, 100.0] {
+                let wanted = Appearance { glass, chrome_glass, ..Appearance::REFERENCE };
+                let got = theme.with_appearance(&wanted);
+                assert!(passes_gate(&got), "{:?} at {wanted:?}", theme.inputs());
+                assert_eq!(got.gate_report(), &crate::gate::check(&Gate::of(&GATE, got.colour(), got.series().colours(), got.mode())).unwrap());
+                let effective = got.appearance();
+                assert!(Appearance::GLASS.contains(&effective.glass) && Appearance::CHROME_GLASS.contains(&effective.chrome_glass));
+                if effective.glass != glass {
+                    held += 1;
+                    assert!((effective.glass - glass).abs() <= (theme.appearance().glass - glass).abs(), "held between the reference and the wish");
+                    let further = Appearance { glass: f32::midpoint(effective.glass, glass), ..*effective };
+                    assert_ne!(theme.with_appearance(&further).appearance().glass, further.glass, "a value past the held one fails the gate");
+                }
+            }
+        }
+    }
+    assert!(held > 0, "some theme holds glass short of the lowest setting, so the clamp is exercised");
+}
+
+#[test]
+fn an_appearance_outside_its_ranges_is_clamped_into_them() {
+    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, radius: -3.0 });
+    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, radius: 0.0 });
+}

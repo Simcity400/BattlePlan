@@ -1,3 +1,4 @@
+use crate::appearance::Appearance;
 use crate::colour::Colour;
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
@@ -29,12 +30,14 @@ pub struct Tokens {
     pub glass_saturation: f32,
     pub motion: Motions,
     pub followers: Followers,
+    pub appearance: Appearance,
 }
 
 impl Tokens {
     pub fn resolve(theme: &Theme, scale: Scale) -> Self {
+        let appearance = *theme.appearance();
         let stroke = Strokes::at(scale);
-        let radius = Radii::at(scale);
+        let radius = appearance.radii(Radii::at(scale));
         Self {
             mode: theme.mode(),
             scale,
@@ -49,11 +52,12 @@ impl Tokens {
             focus_ring: FocusRing::at(scale, &stroke, &radius),
             radius,
             stroke,
-            blur: Blurs::at(scale),
+            blur: appearance.blurs(Blurs::at(scale)),
             elevation: Elevations::at(theme.mode(), scale),
             glass_saturation: GLASS_SATURATION,
             motion: MOTIONS,
             followers: FOLLOWERS,
+            appearance,
         }
     }
 
