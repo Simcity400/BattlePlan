@@ -328,12 +328,9 @@ fn replace_staged_inner(staged: &Path, path: &Path) -> io::Result<Applied> {
         Err(crate::publication::ReplaceError::Unflushed(error)) => Ok(Applied::unconfirmed(&error)),
     };
     #[cfg(not(windows))]
-    let replaced = fs::rename(staged, path).map(|()| {
-        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        match File::open(folder).and_then(|folder| folder.sync_all()) {
-            Ok(()) => Applied::confirmed(),
-            Err(error) => Applied::unconfirmed(&error),
-        }
+    let replaced = crate::publication::rename_replacing(staged, path).map(|unsynced| match unsynced {
+        None => Applied::confirmed(),
+        Some(error) => Applied::unconfirmed(&error),
     });
     replaced
 }
@@ -505,9 +502,8 @@ mod tests {
             fs::set_permissions(&sealed, fs::Permissions::from_mode(0o300)).unwrap();
             let replaced = receipt.replace(&settings, |out| out.write_all(b"{}"));
             fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).unwrap();
-            let replaced = replaced.unwrap();
-            assert!(replaced.warning.is_some(), "a folder whose sync failed is not confirmed");
-            assert_eq!(fs::read(&settings).unwrap(), b"{}");
+            assert!(replaced.is_err(), "a folder that cannot be opened to sync is refused before anything is renamed");
+            assert_eq!(fs::read_dir(&sealed).unwrap().count(), 0, "nothing is published and the staged file is gone");
         }
         drop(receipt);
         fs::remove_dir_all(folder).unwrap();

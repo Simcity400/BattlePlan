@@ -1182,35 +1182,61 @@ fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: 
     let under = |folder: &Path, rest: &[&str]| {
         (!rest.is_empty() && !rest.contains(&"..")).then(|| rest.iter().fold(folder.to_path_buf(), |path, part| path.join(part)))
     };
-    let installed_id = |folder: &Path| -> Option<String> {
-        let document = parser::parse(&fs::read(folder.join("descriptor.mod")).ok()?).ok()?;
-        scalar(&document, b"remote_file_id").ok().flatten().filter(|id| !id.is_empty())
+    let missing = || {
+        invalid(format!(
+            "its descriptor names the Windows path {value}, and no mod of the same id is installed in this system's mod or Workshop folder"
+        ))
     };
+    let installed = |path: Option<PathBuf>| path.and_then(|path| fs::canonicalize(path).ok()).ok_or_else(missing);
     let in_workshop = parts
         .windows(4)
         .rposition(|window| same(window[0], "workshop") && same(window[1], "content"))
         .and_then(|at| {
             let root = workshop?;
-            let app = root.file_name()?.to_str()?;
-            let item = parts[at + 3];
-            (same(parts[at + 2], app) && remote.is_none_or(|remote| remote == item)).then(|| under(root, &parts[at + 3..])).flatten()
+            same(parts[at + 2], root.file_name()?.to_str()?).then_some((root, at + 3))
         });
-    let in_mods = || {
-        let at = parts.iter().rposition(|part| same(part, "mod"))?;
-        let mods = user_dir.join("mod");
-        let path = under(&mods, &parts[at + 1..])?;
-        let folder = mods.join(parts[at + 1]);
-        let mismatched = remote.zip(installed_id(&folder)).is_some_and(|(remote, installed)| remote != installed);
-        (!mismatched).then_some(path)
-    };
-    in_workshop
-        .or_else(in_mods)
-        .and_then(|path| fs::canonicalize(path).ok())
-        .ok_or_else(|| {
+    if let Some((root, at)) = in_workshop {
+        let item = parts[at];
+        if let Some(remote) = remote.filter(|remote| !same_mod_id(remote, item)) {
+            return Err(invalid(format!(
+                "its descriptor names the Windows path {value} in Workshop item {item}, but its own id is {remote}"
+            )));
+        }
+        return installed(under(root, &parts[at..]));
+    }
+    let at = parts.iter().rposition(|part| same(part, "mod")).ok_or_else(missing)?;
+    let mods = user_dir.join("mod");
+    let path = under(&mods, &parts[at + 1..]);
+    if let (Some(remote), Some(_)) = (remote, &path) {
+        let descriptor = mods.join(parts[at + 1]).join("descriptor.mod");
+        let unreadable = |error: io::Error| {
             invalid(format!(
-                "its descriptor names the Windows path {value}, and no mod of the same id is installed in this system's mod or Workshop folder"
+                "its descriptor names the Windows path {value}, and the installed descriptor {} cannot be read: {error}",
+                descriptor.display()
             ))
-        })
+        };
+        match fs::read(&descriptor) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            read => {
+                let document = parser::parse(&read.map_err(unreadable)?).map_err(unreadable)?;
+                let id = scalar(&document, b"remote_file_id").map_err(unreadable)?;
+                if id.is_some_and(|id| !id.is_empty() && !same_mod_id(remote, &id)) {
+                    return Err(missing());
+                }
+            }
+        }
+    }
+    installed(path)
+}
+
+fn same_mod_id(left: &str, right: &str) -> bool {
+    fn decimal(id: &str) -> Option<&str> {
+        (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.trim_start_matches('0'))
+    }
+    match (decimal(left), decimal(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
 }
 
 fn descriptor_layer(
@@ -4702,12 +4728,18 @@ fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
 }
 
 fn folded_path(root: &Path, relative: &str) -> io::Result<Option<PathBuf>> {
-    Ok(folded_paths(root, relative)?.into_iter().next())
+    Ok(folded_candidates(root, relative, false)?.into_iter().next())
 }
 
 fn folded_paths(root: &Path, relative: &str) -> io::Result<Vec<PathBuf>> {
+    folded_candidates(root, relative, true)
+}
+
+fn folded_candidates(root: &Path, relative: &str, folder: bool) -> io::Result<Vec<PathBuf>> {
     let mut paths = vec![root.to_path_buf()];
-    for part in relative.split('/') {
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let wanted_folder = folder || parts.peek().is_some();
         let mut next = Vec::new();
         for path in &paths {
             let entries = match fs::read_dir(path) {
@@ -4718,7 +4750,9 @@ fn folded_paths(root: &Path, relative: &str) -> io::Result<Vec<PathBuf>> {
             let mut found = Vec::new();
             for entry in entries {
                 let name = entry?.file_name();
-                if name.to_string_lossy().eq_ignore_ascii_case(part) {
+                if name.to_string_lossy().eq_ignore_ascii_case(part)
+                    && fs::metadata(path.join(&name)).is_ok_and(|kind| if wanted_folder { kind.is_dir() } else { kind.is_file() })
+                {
                     found.push(name);
                 }
             }

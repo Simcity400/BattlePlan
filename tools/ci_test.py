@@ -204,6 +204,13 @@ class Crates(unittest.TestCase):
         job = next(job for job in ctx.pipeline.jobs if job.name == "test")
         self.assertEqual(ci.decide(job, ctx, "check").arguments, ["--workspace"])
 
+    def test_the_linux_setup_script_alone_runs_the_linux_job_that_uses_it(self):
+        ctx = context(["tools/linux-setup.sh"], tree={"tools/linux-setup.sh", "crates/platform/src/lib.rs"}, workspace=crates(platform=[]))
+        ctx.pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        ctx.definitions = {job.name: job.definition for job in ctx.pipeline.jobs}
+        ctx.frame = ctx.pipeline.frame
+        self.assertEqual(decide("rust-linux", ctx).state, "run")
+
     def test_a_platform_job_takes_only_the_crates_whose_tests_build_there(self):
         pipeline = ci.load_pipeline(PIPELINE.replace('command = ["cargo", "test", "{packages}"]\n', 'command = ["cargo", "test", "{packages}"]\nplatform = "elsewhere"\n')
                                     + '[platform.elsewhere]\nroots = ["t*", "other"]\nexclude = ["host"]\n')
@@ -818,11 +825,35 @@ class Pipeline(unittest.TestCase):
             for name in ci.SHADER_COMPILER:
                 (cache / name).write_bytes(name.encode("ascii"))
             log = root / "stage.log"
-            code = ci.stage_shader_compiler(["cargo", "nextest", "run", "--cargo-profile", "ci"], log, root=root, env={})
+            import hashlib
+            pinned = ci.LINUX_SHADER_COMPILER[:3] + (hashlib.sha256(b"libdxcompiler.so").hexdigest(),)
+            with patch.object(ci, "LINUX_SHADER_COMPILER", pinned):
+                code = ci.stage_shader_compiler(["cargo", "nextest", "run", "--cargo-profile", "ci"], log, root=root, env={})
             self.assertEqual(code, 0)
             deps = root / "target" / "ci" / "deps"
             for name in ci.SHADER_COMPILER:
                 self.assertEqual((deps / name).read_bytes(), name.encode("ascii"))
+
+    def test_a_cached_linux_compiler_is_staged_only_with_the_pinned_digest(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cache = root / "target" / "shader-compiler"
+            cache.mkdir(parents=True)
+            deps = root / "target" / "ci" / "deps"
+            pinned = ci.LINUX_SHADER_COMPILER[:3] + (hashlib.sha256(b"pinned library").hexdigest(),)
+            command = ["cargo", "nextest", "run", "--cargo-profile", "ci"]
+            for cached, installed, code in [(b"pinned library", 0, 0), (b"another library", 1, 1)]:
+                (cache / "libdxcompiler.so").write_bytes(cached)
+                (deps / "libdxcompiler.so").unlink(missing_ok=True)
+                with patch.object(sys, "platform", "linux"), patch.object(ci, "SHADER_COMPILER", ("libdxcompiler.so",)), \
+                        patch.object(ci, "LINUX_SHADER_COMPILER", pinned), \
+                        patch.object(ci, "install_linux_shader_compiler", return_value=installed) as install:
+                    self.assertEqual(ci.stage_shader_compiler(command, root / "stage.log", root=root, env={}), code)
+                self.assertEqual(install.called, code != 0, cached)
+                self.assertEqual((deps / "libdxcompiler.so").exists(), code == 0, cached)
+            self.assertIn(b"SHA256", (root / "stage.log").read_bytes())
 
     def test_the_linux_compiler_is_the_pinned_archives_library_or_nothing(self):
         import hashlib
