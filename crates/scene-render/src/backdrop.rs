@@ -275,9 +275,13 @@ impl Backdrop {
     }
 
     pub fn bake(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32), blur: bool) -> bool {
+        let stale = self.dirty || self.size != size;
+        if !stale && !(blur && self.blurred.is_none()) {
+            return false;
+        }
         let Some(spec) = self.spec.clone() else { return false };
         let mut changed = false;
-        if self.dirty || self.size != size {
+        if stale {
             self.generate(device, queue, encoder, size, &spec);
             changed = true;
         }

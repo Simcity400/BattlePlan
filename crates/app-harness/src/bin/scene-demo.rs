@@ -265,10 +265,11 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
     match st.phase {
         Phase::First => {
             advance(st, 1.0 / 60.0);
-            render(st);
-            let _ = st.device.poll(wgpu::PollType::wait_indefinitely());
-            say(format!("FIRST {:.1}", unix_ms()));
-            st.phase = Phase::Hold(Instant::now());
+            if render(st) {
+                let _ = st.device.poll(wgpu::PollType::wait_indefinitely());
+                say(format!("FIRST {:.1}", unix_ms()));
+                st.phase = Phase::Hold(Instant::now());
+            }
             false
         }
         Phase::Hold(t) => {
@@ -306,12 +307,12 @@ fn redraw(st: &mut State, opts: &Opts) -> bool {
             let reached_screen = render(st);
             st.shown = if opts.fifo { due } else { st.shown + 1 };
             st.stats.work_ms.push(tw.elapsed().as_secs_f64() * 1000.0);
-            let now = Instant::now();
-            if let Some(l) = st.stats.last {
-                st.stats.intervals.push((now - l).as_secs_f64() * 1000.0);
-            }
-            st.stats.last = Some(now);
             if reached_screen {
+                let now = Instant::now();
+                if let Some(l) = st.stats.last {
+                    st.stats.intervals.push((now - l).as_secs_f64() * 1000.0);
+                }
+                st.stats.last = Some(now);
                 st.stats.presented += 1;
             } else {
                 st.stats.skipped += 1;

@@ -213,6 +213,41 @@ fn a_widget_holds_atlas_references_for_exactly_the_glyphs_it_draws() {
     assert_eq!((s.refused, s.referenced), (0, 1), "B was refused while A, which it replaces, was still held");
 }
 
+#[test]
+fn glyph_references_stay_exact_when_a_patch_writes_one_order_position_twice() {
+    use scene_marks::{Patch, Run};
+    let gpu = gpu();
+    let text = TextSystem::bundled_only();
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full);
+    let id = off.renderer.add_widget(full());
+    let mut scene = Scene::new();
+    scene.reconcile(word(&text, "ABC"), Fades::NONE);
+    let mut first = scene.patch();
+    assert_eq!(first.records.len(), 3);
+    first.order_len = Some(2);
+    first.order_runs = vec![Run { first: 0, count: 2 }];
+    first.order = vec![0, 0];
+    off.renderer.apply(id, &first, &text);
+    assert_eq!(off.renderer.atlas_stats().referenced, 1);
+    let twice = Patch { order_runs: vec![Run { first: 0, count: 1 }, Run { first: 0, count: 1 }], order: vec![1, 2], ..Patch::default() };
+    off.renderer.apply(id, &twice, &text);
+    assert_eq!(off.renderer.atlas_stats().referenced, 2);
+    off.renderer.apply(id, &Patch { order_len: Some(0), ..Patch::default() }, &text);
+    assert_eq!(off.renderer.atlas_stats().referenced, 0, "a glyph that was never left in the draw order is still held");
+
+    let mut grown = Offscreen::new(&gpu, SIZE, RendererOptions::default());
+    let id = grown.renderer.add_widget(full());
+    let mut scene = Scene::new();
+    scene.reconcile(word(&text, "ABC"), Fades::NONE);
+    let mut unwritten = scene.patch();
+    unwritten.order_len = Some(2);
+    unwritten.order_runs = vec![Run { first: 1, count: 1 }];
+    unwritten.order = vec![2];
+    grown.renderer.apply(id, &unwritten, &text);
+    assert_eq!(grown.renderer.atlas_stats().referenced, 2, "a grown order position nobody wrote draws record 0");
+}
+
 fn paint(c: u32) -> Build {
     let mut b = SceneBuilder::new();
     b.rect(Key::of("fill"), Rect::new(10.0, 10.0, 100.0, 100.0), &RectStyle::fill(Color::hex(c)));
@@ -285,7 +320,7 @@ fn a_record_whose_clip_is_past_the_widget_clips_draws_nothing() {
     let whole = Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32);
     off.renderer.apply(id, &hand_patch(red, vec![whole, Rect::new(1.0, 1.0, 200.0, 120.0)]), &text);
     let _ = off.shot(&gpu);
-    off.renderer.apply(id, &hand_patch(red, vec![whole]), &text);
+    off.renderer.apply(id, &scene_marks::Patch { clips: Some(vec![whole]), ..scene_marks::Patch::default() }, &text);
     assert!(off.shot(&gpu) == empty_page(&gpu, &t), "a clip index past the widget's clips drew under a stale clip");
 }
 

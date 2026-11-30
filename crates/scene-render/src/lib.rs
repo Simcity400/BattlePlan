@@ -535,8 +535,18 @@ impl Renderer {
         let new_order = patch.order_len.map_or(w.mirror.order.len(), |n| n as usize);
         let pool = patch.pool_len.map_or(w.mirror.pool.len(), |n| n as usize);
         w.drawn.resize(w.drawn.len().max(pool), 0);
-        let mut k = 0;
+        let old_order = w.mirror.order.len();
+        let (mut end, mut grown) = (0usize, 0usize);
+        let mut tidy = true;
         for run in &patch.order_runs {
+            let first = run.first as usize;
+            tidy &= first >= end;
+            end = first + run.count as usize;
+            grown += end.min(new_order).saturating_sub(first.max(old_order));
+        }
+        tidy &= grown == new_order.saturating_sub(old_order);
+        let mut k = 0;
+        for run in patch.order_runs.iter().filter(|_| tidy) {
             for (p, &new) in (run.first as usize..).zip(&patch.order[k..k + run.count as usize]) {
                 let old = w.mirror.order.get(p).copied();
                 if old == Some(new) {
@@ -553,7 +563,7 @@ impl Renderer {
             }
             k += run.count as usize;
         }
-        for &o in w.mirror.order.get(new_order..).unwrap_or_default() {
+        for &o in w.mirror.order.get(new_order..).filter(|_| tidy).unwrap_or_default() {
             if let Some(n) = w.drawn.get_mut(o as usize) {
                 *n = n.saturating_sub(1);
                 touched.push(o);
@@ -565,6 +575,15 @@ impl Renderer {
         }
         w.held.resize(pool, None);
         w.drawn.truncate(pool);
+        if !tidy {
+            w.drawn.fill(0);
+            for &o in &w.mirror.order {
+                if let Some(n) = w.drawn.get_mut(o as usize) {
+                    *n += 1;
+                }
+            }
+            touched.extend(0..pool as u32);
+        }
         touched.extend(patch.record_runs.iter().flat_map(|r| r.first..r.first + r.count));
         for r in touched.drain(..) {
             let i = r as usize;
