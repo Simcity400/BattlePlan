@@ -387,6 +387,51 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
 }
 
 #[test]
+fn a_kept_group_brings_back_everything_declared_inside_it() {
+    use crate::out::Pulse;
+    use crate::project::{Domain, Projection, Stack, StackItem};
+    use scene_marks::{Key, RectStyle, Stamp, Color};
+    use std::sync::Arc;
+    let axis = AxisKey(Key::of("y"));
+    let draw = |out: &mut Out<u8>, stamp: Stamp| {
+        out.begin();
+        out.group(Key::of("g"), stamp, |out| {
+            out.moving(Moving { key: Key::of("m"), x: 1.0, y: 2.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, only_playing: true });
+            out.want_art(&Arc::from("flag:1"));
+            out.wake_after(250);
+            out.domain(Domain { key: axis, target: (0.0, 10.0), data: Tween::new((0.0, 8.0), (0.0, 9.0)) });
+            out.project(Projection { key: Key::of("series"), x: None, y: Some((axis, (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
+            out.stack(Stack { axis, px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+            out.b.rect(Key::of("r"), Rect::new(0.0, 0.0, 5.0, 5.0), &RectStyle::fill(Color::hex(0x123456)));
+        });
+    };
+    let stamp = Stamp::fresh();
+    let mut kept: Out<u8> = Out::new();
+    let mut scene = Scene::new();
+    draw(&mut kept, stamp);
+    scene.reconcile_from(&mut kept.b, Fades::NONE);
+    draw(&mut kept, stamp);
+    let mut fresh: Out<u8> = Out::new();
+    draw(&mut fresh, stamp);
+    let (a, b) = (kept.picture(), fresh.picture());
+    assert_eq!(a.moving, b.moving);
+    assert_eq!(a.pulses, b.pulses);
+    assert_eq!(a.wants, b.wants);
+    assert_eq!(a.domains, b.domains);
+    assert_eq!(a.projections, b.projections);
+    assert_eq!(a.stacks, b.stacks);
+    scene.reconcile_from(&mut kept.b, Fades::NONE);
+    assert_eq!(scene.last_reconcile().groups_kept, 1);
+    let mut full = Scene::new();
+    full.reconcile_from(&mut fresh.b, Fades::NONE);
+    for key in ["m", "p", "series", "label"] {
+        assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
+    }
+    assert_eq!(scene.draw_list(), full.draw_list());
+}
+
+#[test]
 fn a_window_projects_relative_to_its_origin_and_keeps_whole_pixels_far_from_the_first_hour() {
     let window = |origin| crate::Window { px: (100.0, 700.0), data: Tween::from((437_976.0, 438_000.0)), origin };
     let at = |origin, point: Option<Point>| crate::Projection { key: scene_marks::Key::of("p"), x: Some(window(origin)), y: None, point: point.map(Tween::from), fade: None, opacity: 1.0 }.transform(0.0, None);

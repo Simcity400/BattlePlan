@@ -567,6 +567,7 @@ fn playback_pressure_merges() -> u64 { dashboard_follow::lead::pressure_merges()
 
 fn main() {
     engine_heap::return_freed_memory_promptly();
+    shader_pipeline::cache::persist_in_user_cache();
     viewer_runtime::parallel::name_shared_pool();
     if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
         println!(

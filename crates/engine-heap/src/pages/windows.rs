@@ -24,9 +24,9 @@ pub(super) fn map(bytes: usize) -> *mut u8 {
 /// # Safety
 /// `base` is a block [`map`] returned whose first `held` bytes are committed, and nothing uses the
 /// bytes past `keep`.
-pub(super) unsafe fn trim(base: *mut u8, held: usize, keep: usize) {
+pub(super) unsafe fn trim(base: *mut u8, held: usize, keep: usize) -> bool {
     // SAFETY: committed pages past the kept part, in the block's own reservation.
-    unsafe { VirtualFree(base.add(keep).cast(), held - keep, MEM_DECOMMIT) };
+    unsafe { VirtualFree(base.add(keep).cast(), held - keep, MEM_DECOMMIT) != 0 }
 }
 
 /// # Safety

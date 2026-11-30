@@ -324,4 +324,4 @@ command = ["cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hos
 report = "target/nextest/hosted/junit.xml"
 shards = 2
 warm = ["cargo", "test", "--profile", "ci", "--no-run", "--no-fail-fast", "{packages}"]
-widen = [".config/nextest.toml"]
+widen = [".config/nextest.toml", "tools/linux-setup.sh"]
