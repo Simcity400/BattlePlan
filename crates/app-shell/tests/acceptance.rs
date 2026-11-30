@@ -1041,3 +1041,25 @@ fn reopening_an_incomplete_campaign_restarts_its_bake() {
     assert_eq!(running(&run.snapshot("first.json")), 1, "the first open bakes: {:#}", run.snapshot("first.json")["bakes"]);
     assert_eq!(running(&end), 1, "reopening the incomplete campaign bakes again: {:#}", end["bakes"]);
 }
+
+#[test]
+fn widget_release_reaches_the_placement_that_received_the_press() {
+    let run = Run::new("capture");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
+    let centre = |w: &Value| {
+        let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, r[2])
+    };
+    let (ax, ay, aright) = centre(&widgets[0]);
+    let (bx, by, _) = centre(&widgets[1]);
+    let gap = aright + 1.0;
+    let steps = script([opened(&recording), vec![
+        json!({ "down": { "x": ax, "y": ay } }), frames(1), json!({ "down": { "x": bx, "y": by } }), frames(1), json!({ "up": { "x": bx, "y": by } }), frames(1),
+        json!({ "down": { "x": ax, "y": ay } }), frames(1), json!({ "up": { "x": gap, "y": ay } }), frames(1),
+    ]]);
+    let end = run.play(steps, &[]);
+    let a = widgets[0]["placement"].clone();
+    assert_eq!(end["releases"], json!([a, a]), "both releases reach the widget that took the press, never the one under the pointer or nowhere");
+}

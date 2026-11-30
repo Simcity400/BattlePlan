@@ -63,6 +63,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "flags": { "loaded": shell.flags.loaded, "placeholders": shell.flags.placeholders, "cpuNs": shell.flags.cpu_ns, "reasons": shell.flags.reasons },
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
+        "releases": shell.releases,
         "heldWhilePlaying": shell.held_frames,
         "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "refreshesFromWatcher": shell.watched },
         "files": { "held": lane.held, "queued": lane.queued, "started": lane.started, "skipped": lane.skipped },

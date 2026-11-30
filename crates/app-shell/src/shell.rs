@@ -237,6 +237,7 @@ pub struct Shell {
     pub(crate) intents: Vec<String>,
     pub(crate) flags: crate::flags::Art,
     busy: Vec<(f64, u64, dashboard_engine::Damage)>,
+    pub(crate) releases: Vec<u32>,
     pub(crate) held_frames: Vec<u32>,
     exit: bool,
 }
@@ -372,6 +373,7 @@ impl Shell {
             intents: Vec::new(),
             flags: crate::flags::Art::default(),
             busy: Vec::new(),
+            releases: Vec::new(),
             held_frames: Vec::new(),
             exit: false,
             gpu,
@@ -1084,10 +1086,14 @@ impl Shell {
                     egui::PointerButton::Secondary => widget_core::Button::Secondary,
                     _ => widget_core::Button::Primary,
                 };
-                if let Some(over) = self.dashboard.widget_at(px(*pos)) {
+                let target = if *pressed { self.dashboard.widget_at(px(*pos)) } else { focused.or_else(|| self.dashboard.widget_at(px(*pos))) };
+                if let Some(over) = target {
                     from = Some(over);
                     let point = self.dashboard.page_point(px(*pos));
                     let input = if *pressed { dashboard_engine::Input::Press(point, button) } else { dashboard_engine::Input::Release(point, button) };
+                    if !*pressed {
+                        self.releases.push(self.dashboard.widgets()[over].placement.0);
+                    }
                     intents.extend(self.dashboard.input(over, &cx, input).intents);
                 }
             }
