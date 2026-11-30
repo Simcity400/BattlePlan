@@ -730,6 +730,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn tolerant_decode_turns_outer_io_errors_into_named_missing_warnings() {
         let root = std::env::temp_dir().join(format!(
             "bp_tolerant_locked_gui_{}_{:?}",

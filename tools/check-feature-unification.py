@@ -150,6 +150,8 @@ def differences(workspace, selections):
               if side == "host" and workspace.get((n, v, "target")) == workspace[n, v, side]}
     lacking, unknown = {}, {}
     for member, nodes in selections.items():
+        if member == UNIFY:
+            continue
         for node, features in nodes.items():
             if node not in workspace:
                 unknown.setdefault(node, []).append(member)

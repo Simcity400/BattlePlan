@@ -24,6 +24,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "once_cell",
  "version_check",
  "zerocopy",
@@ -128,6 +129,7 @@ dependencies = [
  "adler2",
  "base64 0.22.1",
  "bitflags 1.3.2",
+ "bitflags 2.13.1",
  "fdeflate",
  "flate2",
  "hashbrown 0.17.1",
@@ -143,9 +145,11 @@ dependencies = [
  "serde",
  "serde_json",
  "simd-adler32",
+ "slab",
  "smallvec",
  "tauri",
  "test-unify",
+ "tracing",
  "uuid",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
@@ -185,6 +189,12 @@ name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+
+[[package]]
+name = "as-raw-xcb-connection"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
 name = "ash"
@@ -474,6 +484,18 @@ dependencies = [
 
 [[package]]
 name = "calloop-wayland-source"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95a66a987056935f7efce4ab5668920b5d0dac4a7c99991a67395f13702ddd20"
+dependencies = [
+ "calloop 0.13.0",
+ "rustix 0.38.44",
+ "wayland-backend",
+ "wayland-client",
+]
+
+[[package]]
+name = "calloop-wayland-source"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "138efcf0940a02ebf0cc8d1eff41a1682a46b431630f4c52450d6265876021fa"
@@ -576,6 +598,15 @@ name = "cfg_aliases"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+
+[[package]]
+name = "cgl"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ced0551234e87afee12411d535648dd89d2e7f34c78b753395567aff3d447ff"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "chrono"
@@ -695,6 +726,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -773,6 +805,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -804,6 +837,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -837,6 +871,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -863,6 +898,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -892,6 +928,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1034,6 +1071,7 @@ dependencies = [
  "replay-identity",
  "serde",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1108,6 +1146,7 @@ dependencies = [
  "serde",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1183,6 +1222,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1220,6 +1260,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1259,6 +1300,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1381,6 +1423,7 @@ dependencies = [
  "replay-identity",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1446,6 +1489,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1471,6 +1515,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1539,6 +1584,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1582,6 +1628,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1607,6 +1654,7 @@ dependencies = [
  "serde",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1723,6 +1771,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1757,6 +1806,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1780,6 +1830,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1830,6 +1881,7 @@ dependencies = [
  "serde",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1876,6 +1928,7 @@ dependencies = [
  "replay-identity",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1904,6 +1957,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1935,6 +1989,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2040,6 +2095,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2179,6 +2235,7 @@ dependencies = [
  "serde",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2238,6 +2295,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2289,6 +2347,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2508,6 +2567,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2631,6 +2691,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2649,6 +2710,7 @@ dependencies = [
  "replay-identity",
  "serde",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2691,6 +2753,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2726,6 +2789,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2758,6 +2822,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2779,6 +2844,7 @@ dependencies = [
  "replay-identity",
  "serde",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2952,6 +3018,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3019,6 +3086,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3158,6 +3226,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3231,6 +3300,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3291,6 +3361,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3323,6 +3394,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3356,6 +3428,7 @@ dependencies = [
  "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4544,6 +4617,7 @@ dependencies = [
  "replay-tools",
  "rfd",
  "rmp-serde",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "shader-pipeline",
@@ -4551,6 +4625,8 @@ dependencies = [
  "test-unify",
  "ts-rs",
  "uuid",
+ "wayland-backend",
+ "wayland-protocols",
  "wgpu",
  "winapi-util",
  "windows 0.62.2",
@@ -4619,6 +4695,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4747,6 +4824,7 @@ dependencies = [
  "ts-rs",
  "uuid",
  "winapi-util",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4812,6 +4890,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4872,6 +4951,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4910,6 +4990,7 @@ dependencies = [
  "smallvec",
  "test-unify",
  "winapi-util",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4971,6 +5052,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5037,6 +5119,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5095,6 +5178,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5140,6 +5224,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5207,6 +5292,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5270,6 +5356,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5309,6 +5396,7 @@ dependencies = [
  "test-unify",
  "ts-rs",
  "winapi-util",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -5366,6 +5454,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5444,6 +5533,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-link 0.2.1",
  "windows-sys 0.61.2",
 ]
 
@@ -5509,6 +5599,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5573,6 +5664,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5846,6 +5938,9 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "egui_glow",
+ "glutin",
+ "glutin-winit",
  "image",
  "js-sys",
  "log",
@@ -5927,6 +6022,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui_glow"
+version = "0.36.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "606ed4167daf341e5753d703285c4c1d562324b2c07aa8f405cd7d066fe58f3b"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "glow",
+ "log",
+ "profiling",
+ "winit",
+]
+
+[[package]]
 name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6000,6 +6109,7 @@ dependencies = [
  "engine-stability",
  "engine-visibility",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6085,7 +6195,9 @@ dependencies = [
 name = "engine-dlc-features"
 version = "0.1.0"
 dependencies = [
+ "engine-executable",
  "engine-sites",
+ "test-unify",
 ]
 
 [[package]]
@@ -7225,6 +7337,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "glutin"
+version = "0.32.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12124de845cacfebedff80e877bb37b5b75c34c5a4c89e47e1cdd67fb6041325"
+dependencies = [
+ "bitflags 2.13.1",
+ "cfg_aliases",
+ "cgl",
+ "dispatch2",
+ "glutin_egl_sys",
+ "glutin_glx_sys",
+ "glutin_wgl_sys",
+ "libloading 0.8.9",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "once_cell",
+ "raw-window-handle",
+ "wayland-sys",
+ "windows-sys 0.52.0",
+ "x11-dl",
+]
+
+[[package]]
+name = "glutin-winit"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85edca7075f8fc728f28cb8fbb111a96c3b89e930574369e3e9c27eb75d3788f"
+dependencies = [
+ "cfg_aliases",
+ "glutin",
+ "raw-window-handle",
+ "winit",
+]
+
+[[package]]
+name = "glutin_egl_sys"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c4680ba6195f424febdc3ba46e7a42a0e58743f2edb115297b86d7f8ecc02d2"
+dependencies = [
+ "gl_generator",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "glutin_glx_sys"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7bb2938045a88b612499fbcba375a77198e01306f52272e692f8c1f3751185"
+dependencies = [
+ "gl_generator",
+ "x11-dl",
+]
+
+[[package]]
 name = "glutin_wgl_sys"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8204,6 +8373,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 name = "map-content"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
@@ -8226,7 +8396,6 @@ dependencies = [
  "content-reader-unit-path",
  "content-witness",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -8240,16 +8409,15 @@ dependencies = [
  "replay-tools",
  "sha2",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-audio",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8268,6 +8436,7 @@ dependencies = [
 name = "map-products"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-equipment-graphics",
@@ -8290,7 +8459,6 @@ dependencies = [
  "content-witness",
  "dashboard-effects",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -8308,7 +8476,6 @@ dependencies = [
  "replay-tools",
  "sha2",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-audio",
  "viewer-borders",
@@ -8326,10 +8493,10 @@ dependencies = [
  "viewer-scene-base",
  "viewer-terrain",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9850,12 +10017,18 @@ dependencies = [
  "replay-journal",
  "replay-settings",
  "rfd",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
+ "slab",
  "smallvec",
  "tauri",
  "tauri-build",
  "test-unify",
+ "tracing",
+ "wayland-backend",
+ "wayland-protocols",
+ "wayland-sys",
  "windows-sys 0.59.0",
  "windows-sys 0.61.2",
 ]
@@ -10124,6 +10297,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10180,6 +10354,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10267,6 +10442,7 @@ dependencies = [
  "replay-identity",
  "smallvec",
  "test-unify",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10743,6 +10919,7 @@ dependencies = [
  "smallvec",
  "test-unify",
  "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -13214,13 +13391,38 @@ checksum = "b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f"
 
 [[package]]
 name = "smithay-client-toolkit"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016"
+dependencies = [
+ "bitflags 2.13.1",
+ "calloop 0.13.0",
+ "calloop-wayland-source 0.3.0",
+ "cursor-icon",
+ "libc",
+ "log",
+ "memmap2",
+ "rustix 0.38.44",
+ "thiserror 1.0.69",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-csd-frame",
+ "wayland-cursor",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+ "xkeysym",
+]
+
+[[package]]
+name = "smithay-client-toolkit"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0512da38f5e2b31201a93524adb8d3136276fa4fe4aafab4e1f727a82b534cc0"
 dependencies = [
  "bitflags 2.13.1",
  "calloop 0.14.4",
- "calloop-wayland-source",
+ "calloop-wayland-source 0.4.1",
  "cursor-icon",
  "libc",
  "log",
@@ -13246,7 +13448,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71704c03f739f7745053bde45fa203a46c58d25bc5c4efba1d9a60e9dba81226"
 dependencies = [
  "libc",
- "smithay-client-toolkit",
+ "smithay-client-toolkit 0.20.0",
  "wayland-backend",
 ]
 
@@ -13994,6 +14196,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "winapi-util",
+ "windows-link 0.2.1",
  "windows-sys 0.61.2",
  "windows-targets 0.52.6",
  "windows_x86_64_msvc 0.52.6",
@@ -14696,6 +14899,7 @@ dependencies = [
 name = "viewer-aircraft"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -14714,7 +14918,6 @@ dependencies = [
  "content-reader-states",
  "dashboard-core",
  "dashboard-text",
- "dpi",
  "engine-air-history",
  "engine-heap",
  "engine-native-land",
@@ -14731,7 +14934,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-aircraft",
  "viewer-buildings",
@@ -14747,8 +14949,7 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -14779,6 +14980,7 @@ dependencies = [
 name = "viewer-borders"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -14791,7 +14993,6 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-states",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -14807,7 +15008,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-borders",
  "viewer-foundation",
@@ -14819,14 +15019,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-buildings"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -14843,7 +15043,6 @@ dependencies = [
  "content-reader-states",
  "content-reader-unit-path",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -14859,7 +15058,6 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-buildings",
  "viewer-foundation",
@@ -14867,17 +15065,18 @@ dependencies = [
  "viewer-models",
  "viewer-runtime",
  "viewer-scene-base",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-combat"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
@@ -14902,7 +15101,6 @@ dependencies = [
  "dashboard-base",
  "dashboard-effects",
  "dashboard-text",
- "dpi",
  "engine-characters",
  "engine-executable",
  "engine-heap",
@@ -14923,7 +15121,6 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-combat",
  "viewer-counter-products",
@@ -14933,16 +15130,17 @@ dependencies = [
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-counter-kit"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-abilities",
  "content-reader-country-names",
@@ -14961,7 +15159,6 @@ dependencies = [
  "content-reader-script",
  "dashboard-core",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -14978,7 +15175,6 @@ dependencies = [
  "serde_json",
  "synthetic-game",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-counter-kit",
  "viewer-engagements",
@@ -14987,17 +15183,18 @@ dependencies = [
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-counter-products"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-abilities",
  "content-reader-country-names",
@@ -15020,7 +15217,6 @@ dependencies = [
  "dashboard-core",
  "dashboard-effects",
  "dashboard-text",
- "dpi",
  "engine-allocation",
  "engine-dlc-features",
  "engine-executable",
@@ -15045,7 +15241,6 @@ dependencies = [
  "replay-tools",
  "synthetic-game",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-counter-products",
  "viewer-foundation",
@@ -15053,17 +15248,18 @@ dependencies = [
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-counters"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-abilities",
  "content-reader-country-names",
@@ -15084,7 +15280,6 @@ dependencies = [
  "content-reader-sound",
  "content-reader-states",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15102,7 +15297,6 @@ dependencies = [
  "replay-tools",
  "synthetic-game",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters",
@@ -15114,16 +15308,17 @@ dependencies = [
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-counters-land"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-gfx",
  "content-reader-gui",
@@ -15135,7 +15330,6 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-script",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15150,7 +15344,6 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters-land",
@@ -15160,17 +15353,18 @@ dependencies = [
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-counters-naval"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gui",
@@ -15187,7 +15381,6 @@ dependencies = [
  "content-reader-script",
  "content-reader-states",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15207,7 +15400,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters-naval",
@@ -15217,17 +15409,18 @@ dependencies = [
  "viewer-native-gui",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-engagements"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gui",
@@ -15236,7 +15429,6 @@ dependencies = [
  "content-reader-politics",
  "content-reader-province-area",
  "content-reader-unit-path",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15250,23 +15442,23 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-engagements",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-foundation"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
@@ -15289,7 +15481,6 @@ dependencies = [
  "content-reader-unit-path",
  "dashboard-core",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15306,21 +15497,21 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-runtime",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-gpu"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -15337,7 +15528,6 @@ dependencies = [
  "content-reader-settings",
  "content-reader-unit-path",
  "dashboard-core",
- "dpi",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
@@ -15356,7 +15546,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15365,14 +15554,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-layer-core"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-map",
@@ -15386,7 +15575,6 @@ dependencies = [
  "dashboard-effects",
  "dashboard-follow",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15410,7 +15598,6 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-aircraft",
  "viewer-borders",
@@ -15437,14 +15624,14 @@ dependencies = [
  "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-layers-counters"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-map",
@@ -15457,7 +15644,6 @@ dependencies = [
  "content-reader-weather",
  "dashboard-effects",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15477,7 +15663,6 @@ dependencies = [
  "serde_json",
  "synthetic-game",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-counter-kit",
  "viewer-counters",
@@ -15495,16 +15680,17 @@ dependencies = [
  "viewer-terrain",
  "viewer-unit-history",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-layers-forces"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-gui",
  "content-reader-map",
@@ -15515,7 +15701,6 @@ dependencies = [
  "content-reader-sound",
  "content-reader-weather",
  "dashboard-base",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15536,7 +15721,6 @@ dependencies = [
  "replay-tools",
  "serde_json",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-aircraft",
  "viewer-counter-products",
@@ -15554,16 +15738,17 @@ dependencies = [
  "viewer-unit-history",
  "viewer-unit-models",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-layers-infrastructure"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
@@ -15578,7 +15763,6 @@ dependencies = [
  "content-reader-weather",
  "dashboard-effects",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15599,7 +15783,6 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-aircraft",
  "viewer-audio",
@@ -15620,14 +15803,14 @@ dependencies = [
  "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-layers-political"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-gui",
@@ -15644,7 +15827,6 @@ dependencies = [
  "content-reader-weather",
  "dashboard-effects",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15666,7 +15848,6 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-audio",
  "viewer-borders",
@@ -15683,16 +15864,17 @@ dependencies = [
  "viewer-terrain",
  "viewer-unit-history",
  "viewer-world",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-map-icons"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
@@ -15704,7 +15886,6 @@ dependencies = [
  "content-reader-politics",
  "content-reader-province-area",
  "content-reader-script",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15720,7 +15901,6 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15730,17 +15910,18 @@ dependencies = [
  "viewer-runtime",
  "viewer-scene-base",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-map-modes"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -15756,7 +15937,6 @@ dependencies = [
  "content-reader-script",
  "content-reader-state-categories",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -15776,7 +15956,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15788,14 +15967,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-map-text"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
@@ -15813,7 +15992,6 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "dashboard-text",
- "dpi",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
@@ -15831,7 +16009,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15846,14 +16023,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-models"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-gui",
@@ -15867,7 +16044,6 @@ dependencies = [
  "content-reader-script",
  "content-reader-unit-path",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15886,7 +16062,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15897,14 +16072,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-native-gui"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -15920,7 +16095,6 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-script",
  "content-reader-settings",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -15938,7 +16112,6 @@ dependencies = [
  "shader-pipeline",
  "synthetic-game",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -15949,14 +16122,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-playback"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
@@ -16049,11 +16222,11 @@ dependencies = [
  "viewer-unit-reads",
  "viewer-weather-effects",
  "viewer-world",
+ "wayland-backend",
  "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-sys 0.52.0",
- "windows-sys 0.59.0",
  "windows-sys 0.61.2",
 ]
 
@@ -16061,6 +16234,7 @@ dependencies = [
 name = "viewer-raids"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
@@ -16084,7 +16258,6 @@ dependencies = [
  "dashboard-core",
  "dashboard-effects",
  "dashboard-text",
- "dpi",
  "egui",
  "engine-executable",
  "engine-heap",
@@ -16107,7 +16280,6 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -16115,16 +16287,17 @@ dependencies = [
  "viewer-raids",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-rail"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-country-names",
@@ -16141,7 +16314,6 @@ dependencies = [
  "content-reader-script",
  "content-reader-unit-path",
  "dashboard-text",
- "dpi",
  "engine-allocation",
  "engine-heap",
  "engine-native-land",
@@ -16158,7 +16330,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -16171,14 +16342,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-runtime"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-defines",
  "content-reader-gui",
@@ -16193,7 +16364,6 @@ dependencies = [
  "content-reader-settings",
  "dashboard-core",
  "dashboard-text",
- "dpi",
  "egui",
  "engine-executable",
  "engine-heap",
@@ -16216,15 +16386,12 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-runtime",
  "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
  "windows-sys 0.61.2",
 ]
 
@@ -16232,6 +16399,7 @@ dependencies = [
 name = "viewer-scene-base"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -16245,7 +16413,6 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-regions",
  "content-reader-script",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native-land",
@@ -16265,7 +16432,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -16277,14 +16443,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-terrain"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -16297,7 +16463,6 @@ dependencies = [
  "content-reader-province-area",
  "content-reader-script",
  "content-reader-unit-path",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16312,7 +16477,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
@@ -16323,14 +16487,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-unit-history"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -16340,7 +16504,6 @@ dependencies = [
  "content-reader-politics",
  "content-reader-province-area",
  "content-reader-script",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16352,7 +16515,6 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-buildings",
  "viewer-gpu",
@@ -16362,17 +16524,18 @@ dependencies = [
  "viewer-scene-base",
  "viewer-unit-history",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-unit-models"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -16391,7 +16554,6 @@ dependencies = [
  "content-reader-script",
  "dashboard-core",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "game-model",
@@ -16406,7 +16568,6 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-buildings",
  "viewer-foundation",
@@ -16417,17 +16578,18 @@ dependencies = [
  "viewer-unit-history",
  "viewer-unit-models",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-unit-reads"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "content-reader-country-names",
  "content-reader-defines",
@@ -16444,7 +16606,6 @@ dependencies = [
  "content-reader-states",
  "content-reader-unit-path",
  "dashboard-text",
- "dpi",
  "engine-executable",
  "engine-heap",
  "engine-native",
@@ -16462,23 +16623,23 @@ dependencies = [
  "replay-identity",
  "replay-tools",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-foundation",
  "viewer-gpu",
  "viewer-runtime",
  "viewer-unit-reads",
+ "wgpu",
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-weather-effects"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -16493,7 +16654,6 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "content-reader-weather",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16510,7 +16670,6 @@ dependencies = [
  "replay-tools",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-buildings",
  "viewer-gpu",
@@ -16524,14 +16683,14 @@ dependencies = [
  "winapi-util",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "viewer-world"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "bitflags 2.13.1",
  "bytemuck",
  "content-reader-defines",
@@ -16549,7 +16708,6 @@ dependencies = [
  "content-reader-weather",
  "dashboard-core",
  "dashboard-text",
- "dpi",
  "engine-heap",
  "engine-native-land",
  "indexmap 2.14.2",
@@ -16568,7 +16726,6 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "test-unify",
- "tracing",
  "uuid",
  "viewer-aircraft",
  "viewer-borders",
@@ -16591,8 +16748,7 @@ dependencies = [
  "wgpu",
  "winapi-util",
  "windows 0.62.2",
- "windows-sys 0.52.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -16795,6 +16951,19 @@ name = "wayland-protocols-misc"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags 2.13.1",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-plasma"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91"
 dependencies = [
  "bitflags 2.13.1",
  "wayland-backend",
@@ -17581,10 +17750,12 @@ version = "0.30.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
 dependencies = [
+ "ahash",
  "android-activity",
  "atomic-waker",
  "bitflags 2.13.1",
  "block2 0.5.1",
+ "bytemuck",
  "calloop 0.13.0",
  "cfg_aliases",
  "concurrent-queue",
@@ -17594,24 +17765,33 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
+ "memmap2",
  "ndk",
  "objc2 0.5.2",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-ui-kit 0.2.2",
  "orbclient",
+ "percent-encoding",
  "pin-project",
  "raw-window-handle",
  "redox_syscall 0.4.1",
  "rustix 0.38.44",
+ "smithay-client-toolkit 0.19.2",
  "smol_str",
  "tracing",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
  "web-sys",
  "web-time",
  "windows-sys 0.52.0",
+ "x11-dl",
+ "x11rb",
  "xkbcommon-dl",
 ]
 
@@ -17732,7 +17912,11 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
+ "as-raw-xcb-connection",
  "gethostname",
+ "libc",
+ "libloading 0.8.9",
+ "once_cell",
  "rustix 1.1.4",
  "x11rb-protocol",
 ]

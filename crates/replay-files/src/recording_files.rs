@@ -533,6 +533,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn a_held_recording_keeps_its_name() {
+        use std::os::windows::fs::OpenOptionsExt;
         let folder = scratch("held");
         let from = folder.join("a.battleplan");
         fs::write(&from, b"recording").unwrap();
@@ -589,6 +590,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn a_recording_that_cannot_be_read_is_an_error_not_an_absence() {
+        use std::os::windows::fs::OpenOptionsExt;
         let folder = scratch("unreadable");
         let campaign = b"00000000-0000-4000-8000-000000000000";
         fs::write(folder.join("damaged.battleplan"), b"junk").unwrap();
