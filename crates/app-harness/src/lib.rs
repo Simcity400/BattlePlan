@@ -1,3 +1,4 @@
+pub mod dashboard;
 pub mod family_charts;
 pub mod family_page;
 pub mod table_page;

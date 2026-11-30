@@ -1148,6 +1148,10 @@ impl AtHour for OccupiedStates {
         Ok(data["missing"].is_null() && structure_holds(frame, edits) && law_stands(at.context, frame, edits))
     }
 
+    fn advance_reply(frame: &DecodedFrame, _params: &Self::Params, at: &At<'_, Self::Context>, edits: &Edits, _live: &dashboard_follow::live::Live, reply: &mut Self::Reply, _finish: &dashboard_base::products::Finish) -> io::Result<bool> {
+        Ok(reply.missing.is_none() && structure_holds(frame, edits) && law_stands(at.context, frame, edits))
+    }
+
     fn context(source: &Source, load: &LoadContext) -> io::Result<Self::Context> {
         Ok(Content::load(source, load))
     }

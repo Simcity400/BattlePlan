@@ -1,0 +1,92 @@
+use std::sync::Arc;
+
+use dataset::State;
+use dataset::catalogue::FACTORY_GROUPS;
+use widget_bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
+use widget_core::model::{Cell, Paint, RowKey};
+use widget_core::value::Direction;
+use widget_core::{Reason, TextValue, Value};
+
+use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, countries};
+use crate::{Family, OptionKind, OptionSpec, Options, Program, Read, View, register};
+
+const MODE: OptionSpec = OptionSpec {
+    name: "mode",
+    label: "Count",
+    kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top bar")], default: "available" },
+};
+const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by type", kind: OptionKind::Toggle { default: false } };
+const READS: &[Read] = &[Read { dataset: "world.factories", params: &[] }];
+
+fn groups(o: &Options) -> Parts {
+    Parts::Columns(FACTORY_GROUPS.iter().map(|g| Arc::from(format!("{g}.{}", o.choice(MODE.name)))).collect())
+}
+
+fn race(o: &Options) -> Bind {
+    let total: Arc<str> = Arc::from(format!("all.{}", o.choice(MODE.name)));
+    let measure = if o.toggle(SPLIT.name) { Measure::RaceParts { value: total, parts: groups(o) } } else { Measure::Race { value: total } };
+    Bind { ranks: true, ..countries(Bind::new(measure), o) }
+}
+
+pub static RACE: View = View {
+    kind: "factories",
+    view: "race",
+    title: "Factories",
+    group: "Economy",
+    label: "Race",
+    family: Family::Bars,
+    reads: READS,
+    options: &[MODE, SPLIT, TOP, FOLLOW, COUNTRIES],
+    program: Program::Bars(race),
+};
+register!(RACE);
+
+pub static MIX: View = View {
+    kind: "factories",
+    view: "mix",
+    title: "Factories",
+    group: "Economy",
+    label: "By type",
+    family: Family::Bars,
+    reads: READS,
+    options: &[MODE, TOP, FOLLOW, COUNTRIES],
+    program: Program::Bars(|o| countries(Bind::shares(&format!("all.{}", o.choice(MODE.name)), groups(o)), o)),
+};
+register!(MIX);
+
+const NO_COUNTRY: &str = "Choose a country to see its factories";
+
+fn one_country(o: &Options, state: &State, hour: i32) -> Result<BarsModel, String> {
+    let tag = o.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
+    let table = &state.table;
+    let row = table.position(&RowKey::from(tag)).ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;
+    let mode = o.choice(MODE.name);
+    let total = table.column(&format!("all.{mode}")).ok_or("The dataset holds no factory totals")?;
+    let spec = &table.columns()[total];
+    let mut b = BarsBuilder::race(hour, &spec.label, spec.format.clone());
+    for (slot, group) in FACTORY_GROUPS.iter().enumerate() {
+        let column = table.column(&format!("{group}.{mode}")).ok_or("The dataset holds no factory group")?;
+        let label = &table.columns()[column].label;
+        let name = TextValue::from_option(Some(label), Reason::new("The recording holds no name for this factory group.").expect("fixed reason"));
+        let value = table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(Reason::new("not recorded").expect("fixed reason")));
+        b.row(group, Who::new(name, Paint::Series(u8::try_from(slot).unwrap_or(0))), value);
+    }
+    if let Some(Cell::Text(name)) = table.column("name").map(|c| table.cell(row, c)) {
+        b.caption(name.text().map_or(tag, |t| t.as_str()), None);
+    }
+    b.sorted(Direction::Descending);
+    b.build().map_err(|e| e.to_string())
+}
+
+pub static COUNTRY_VIEW: View = View {
+    kind: "factories",
+    view: "country",
+    title: "Factories",
+    group: "Economy",
+    label: "One country",
+    family: Family::Bars,
+    reads: READS,
+    options: &[COUNTRY, MODE],
+    program: Program::BarsAt(one_country),
+};
+register!(COUNTRY_VIEW);
