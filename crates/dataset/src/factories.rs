@@ -211,9 +211,7 @@ impl Fold for Factories {
         }
         if !table.complete() {
             if !self.refused || table.moved {
-                for slot in self.shown.ids().collect::<Vec<_>>() {
-                    self.shown.remove(slot);
-                }
+                self.shown.clear();
                 self.shown.refuse(Some(Arc::from(format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories)))));
                 self.refused = true;
             }
@@ -240,9 +238,7 @@ impl Fold for Factories {
     }
 
     fn gap(&mut self, why: &str) {
-        for slot in self.shown.ids().collect::<Vec<_>>() {
-            self.shown.remove(slot);
-        }
+        self.shown.clear();
         self.shown.refuse(Some(Arc::from(why)));
         self.readings.clear();
         self.holding = Holding::default();

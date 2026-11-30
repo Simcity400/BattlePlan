@@ -381,35 +381,8 @@ pub fn written_at(
     streams: &[TableId],
     write: impl FnMut(&mut synthetic::Synthetic, u32, u32),
 ) -> (Vec<u8>, Vec<Seen>) {
-    written_columns(writers, format, &columns_at(format).unwrap(), campaign, runs, streams, write)
-}
-
-pub fn written_held(
-    writers: Writers,
-    campaign: &[u8],
-    held: &[(TableId, usize)],
-    runs: &[(u64, i32, u32)],
-    streams: &[TableId],
-    write: impl FnMut(&mut synthetic::Synthetic, u32, u32),
-) -> (Vec<u8>, Vec<Seen>) {
-    let format = replay_data::format::FormatVersion::CURRENT.version();
-    let mut columns = columns_at(format).unwrap();
-    for &(table, count) in held {
-        columns[table.index()] = columns[table.index()].min(count);
-    }
-    written_columns(|_, _| writers, format, &columns, campaign, runs, streams, write)
-}
-
-fn written_columns(
-    writers: impl FnOnce(&[usize], &[usize]) -> Writers,
-    format: u16,
-    columns: &[usize],
-    campaign: &[u8],
-    runs: &[(u64, i32, u32)],
-    streams: &[TableId],
-    write: impl FnMut(&mut synthetic::Synthetic, u32, u32),
-) -> (Vec<u8>, Vec<Seen>) {
     use replay_data::identity::{CaptureMode as Mode, Identity as Game, IdentityCodec, SampleBoundary, SessionStart, Verification};
+    let columns = columns_at(format).unwrap();
     let schema = schema_at(format).unwrap();
     let identity = Identity { schema: envelope::schema_digest_prefix(&schema[..columns.len()], &columns).unwrap(), ..identity(campaign, 0) };
     let game = Game {
@@ -440,8 +413,8 @@ fn written_columns(
     };
     let unit = replay_columnar::unit::Settings { restore_blocks: 1, ..replay_columnar::unit::Settings::at(LEVEL) };
     let file = FileWriter::create(std::io::Cursor::new(Vec::new()), identity, columns.len(), Settings { level: unit.level }, None).unwrap();
-    let file = HourWriter::framed(file, unit.level, unit, columns, writers).unwrap();
-    written_into(file, Some(&capture), Some((format, columns)), runs, streams, write)
+    let file = HourWriter::framed(file, unit.level, unit, &columns, writers).unwrap();
+    written_into(file, Some(&capture), Some((format, &columns)), runs, streams, write)
 }
 
 fn written_captured_with(
