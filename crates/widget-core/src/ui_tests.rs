@@ -1063,3 +1063,39 @@ fn a_duplicate_group_key_neither_replaces_nor_relands_the_first_capture() {
         assert_eq!(art, vec!["flag:first"], "step {step}");
     }
 }
+
+#[test]
+fn a_dropped_duplicate_group_leaves_the_winners_replay_as_a_fresh_build_has_it() {
+    let g = scene_marks::Key::of("g");
+    let stamp = scene_marks::Stamp::fresh();
+    let build = |out: &mut Out<u8>, scene: &mut Scene, twice: bool| {
+        out.begin();
+        out.group(g, stamp, |out| out.wake_after(20));
+        if twice {
+            out.group(g, stamp, |out| out.wake_after(1));
+        }
+        scene.reconcile_from(&mut out.b, Fades::NONE);
+        out.picture().wants.wake_ms
+    };
+    let (mut kept, mut kept_scene) = (Out::new(), Scene::new());
+    assert_eq!(build(&mut kept, &mut kept_scene, true), Some(20), "the duplicate's wake is not landed");
+    let (mut fresh, mut fresh_scene) = (Out::new(), Scene::new());
+    assert_eq!(build(&mut kept, &mut kept_scene, false), build(&mut fresh, &mut fresh_scene, false), "the kept replay asks for what a fresh build asks for");
+}
+
+#[test]
+fn a_target_or_root_declared_in_a_dropped_group_is_not_landed() {
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
+        out.hit(7, Rect::new(0.0, 0.0, 40.0, 40.0));
+        out.set_root(scene_marks::Key::of("dropped-root"));
+        out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    });
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    assert!(!scene.faults().is_empty(), "the group faults and is dropped");
+    assert_eq!((out.target_count(), out.root()), (0, None), "the dropped body's target and root are not landed");
+}

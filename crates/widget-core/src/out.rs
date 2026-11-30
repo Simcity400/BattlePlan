@@ -131,7 +131,7 @@ impl<T> Picture<T> {
         Mark { moving: self.moving.len(), pulses: self.pulses.len(), projections: self.projections.len(), stacks: self.stacks.len(), art: self.wants.art.len(), wake_ms: self.wants.wake_ms }
     }
 
-    fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced>) {
+    fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
         self.moving.truncate(mark.moving);
         self.pulses.truncate(mark.pulses);
         self.projections.truncate(mark.projections);
@@ -152,6 +152,14 @@ impl<T> Picture<T> {
                         self.domains.insert(i.min(self.domains.len()), d);
                     }
                 }
+                Replaced::Target(key, before) => match before {
+                    Some(t) => {
+                        self.targets.insert(key, t);
+                    }
+                    None => {
+                        self.targets.remove(&key);
+                    }
+                },
             }
         }
     }
@@ -168,9 +176,10 @@ struct Mark {
 }
 
 #[derive(Clone, Debug)]
-enum Replaced {
+enum Replaced<T> {
     Axis(AxisKey, Option<(usize, Axis)>),
     Domain(AxisKey, Option<(usize, Domain)>),
+    Target(Key, Option<Target<T>>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -188,7 +197,8 @@ pub struct Out<T> {
     groups: KeyMap<Replay>,
     capture: Option<Replay>,
     mark: Mark,
-    replaced: Vec<Replaced>,
+    root_mark: Option<Key>,
+    replaced: Vec<Replaced<T>>,
     step: u32,
     touched: usize,
 }
@@ -210,6 +220,7 @@ impl<T: Hash + Clone> Out<T> {
             groups: KeyMap::default(),
             capture: None,
             mark: Mark::default(),
+            root_mark: None,
             replaced: Vec::new(),
             step: 0,
             touched: 0,
@@ -260,6 +271,7 @@ impl<T: Hash + Clone> Out<T> {
         replay.declared.clear();
         self.capture = Some(replay);
         self.mark = self.picture.mark();
+        self.root_mark = self.root;
         self.replaced.clear();
         draw(self);
         let end = self.b.end_group();
@@ -272,6 +284,7 @@ impl<T: Hash + Clone> Out<T> {
             GroupEnd::Dropped => {
                 let mark = self.mark;
                 self.picture.undo(&mark, self.replaced.drain(..).rev());
+                self.root = self.root_mark;
             }
         }
     }
@@ -306,7 +319,10 @@ impl<T: Hash + Clone> Out<T> {
     fn hit_any(&mut self, target: Target<T>, rect: Rect) -> Key {
         let key = Key::of(("hit", &target));
         self.b.hit(key, rect);
-        self.picture.targets.insert(key, target);
+        let before = self.picture.targets.insert(key, target);
+        if self.capture.is_some() {
+            self.replaced.push(Replaced::Target(key, before));
+        }
         key
     }
 
