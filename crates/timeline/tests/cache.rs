@@ -189,7 +189,7 @@ fn a_damaged_slot_that_remembers_an_old_commit_is_corrupt_on_resume_and_rebuilt(
     fs::create_dir_all(path.parent().expect("parent")).expect("dir");
     drop(timeline::Writer::create(&path, &key, span, Keyed::default(), &initial).expect("create"));
     let mut damaged = old_slot.clone();
-    damaged[0] ^= 0xFF;
+    damaged[0] = 0;
     let mut bytes = fs::read(&path).expect("read");
     bytes[64..128].copy_from_slice(&damaged);
     fs::write(&path, &bytes).expect("plant the damaged slot");
