@@ -87,7 +87,11 @@ impl Page {
                 }
                 None => {
                     let source = self.engine.source(instance);
-                    host(placement, source)
+                    let mut widget = host(placement, source);
+                    if let Some(reading) = self.engine.held(source) {
+                        widget.offer(reading);
+                    }
+                    widget
                 }
             };
             self.widgets.push(widget);
