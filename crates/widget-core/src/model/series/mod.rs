@@ -44,6 +44,7 @@ pub enum SeriesError {
     BeforeOrigin { hour: i32 },
     OutOfRange { key: RowKey, hour: i32 },
     Backwards { hour: i32 },
+    NoLine { line: usize },
 }
 
 impl fmt::Display for SeriesError {
@@ -56,6 +57,7 @@ impl fmt::Display for SeriesError {
             SeriesError::BeforeOrigin { hour } => write!(f, "hour {hour} is before the series' first hour"),
             SeriesError::OutOfRange { key, hour } => write!(f, "series {key:?} has a value at hour {hour} too large to record"),
             SeriesError::Backwards { hour } => write!(f, "a step to hour {hour} goes backwards"),
+            SeriesError::NoLine { line } => write!(f, "the series has no line {line}"),
         }
     }
 }
@@ -184,23 +186,23 @@ impl Series {
     }
 
     pub fn record(&mut self, line: usize, hour: i32, value: &Value) -> Result<(), SeriesError> {
-        let Some(key) = self.lines.get(line).map(|l| l.key.clone()) else { return Ok(()) };
+        let key = self.lines.get(line).map(|l| l.key.clone()).ok_or(SeriesError::NoLine { line })?;
         let at = self.offset(hour).ok_or(SeriesError::BeforeOrigin { hour })?;
         if hour > self.hour {
             return Err(SeriesError::Future { key, hour });
         }
-        let mut fresh = Vec::new();
-        let reading = to_reading(value, &mut |r| intern(&self.reasons, &mut fresh, r)).ok_or(SeriesError::OutOfRange { key: key.clone(), hour })?;
-        self.reasons.extend(fresh);
         let at = u32::try_from(at).map_err(|_| SeriesError::OutOfRange { key: key.clone(), hour })?;
-        let h = &mut self.lines[line].history;
+        let h = &self.lines[line].history;
         if h.last().is_some_and(|l| at <= l.at) {
             return Err(SeriesError::OutOfOrder { key, hour });
         }
         if u64::from(at) < h.filled() {
             return Err(SeriesError::Past { key, hour });
         }
-        h.push(Point { at, reading }).map_err(|_| SeriesError::OutOfOrder { key, hour })
+        let mut fresh = Vec::new();
+        let reading = to_reading(value, &mut |r| intern(&self.reasons, &mut fresh, r)).ok_or(SeriesError::OutOfRange { key: key.clone(), hour })?;
+        self.reasons.extend(fresh);
+        self.lines[line].history.push(Point { at, reading }).map_err(|_| SeriesError::OutOfOrder { key, hour })
     }
 
     pub fn finish(&mut self) {
@@ -244,11 +246,11 @@ impl Series {
                 let id = r.u64()?;
                 find(id).ok_or(CodecError::MissingBlock(id))
             })?;
-            let enter = r.opt(|r| match read_points(r, 0, reasons)?.as_slice() {
+            let enter = r.opt(|r| match read_points(r, 0, reasons, 1)?.as_slice() {
                 [p] => Ok(*p),
                 _ => Err(CodecError::BadNumber),
             })?;
-            let points = read_points(r, 0, reasons)?;
+            let points = read_points(r, 0, reasons, u64::from(BLOCK_HOURS))?;
             let history = History::from_blocks(blocks, enter, &points, covered).map_err(|_| CodecError::BadNumber)?;
             Ok(Line { key, lineage, history })
         })?;
@@ -521,7 +523,7 @@ fn read_stamped(r: &mut Reader<'_>, anchor: i32, reasons: u32) -> Result<Stamped
     let mut prev = 0i64;
     let mut out = Vec::with_capacity(n.min(BLOCK_HOURS as usize));
     for _ in 0..n {
-        let hour = i32::try_from(i64::from(anchor) - r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        let hour = i64::from(anchor).checked_sub(r.i64()?).and_then(|h| i32::try_from(h).ok()).ok_or(CodecError::BadNumber)?;
         out.push((hour, read_reading(r, &mut prev, reasons)?));
     }
     Ok(out)
@@ -545,7 +547,7 @@ impl Codec for Series {
             let key = RowKey::decode(r)?;
             let lineage = r.u64()?;
             let mut line = Line::new(key, lineage);
-            for p in read_points(r, 0, reasons)? {
+            for p in read_points(r, 0, reasons, covered)? {
                 if u64::from(p.at) >= covered {
                     return Err(CodecError::BadNumber);
                 }

@@ -43,11 +43,16 @@ pub struct TipRow {
     pub value: TipValue,
     pub swatch: Option<Paint>,
     pub tone: Tone,
+    pub hour: Option<i32>,
 }
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, tone: Tone::Default }
+        Self { label: label.into(), value, swatch: None, tone: Tone::Default, hour: None }
+    }
+
+    pub fn at(self, hour: i32) -> Self {
+        Self { hour: Some(hour), ..self }
     }
 
     pub fn swatch(self, swatch: Paint) -> Self {

@@ -1,6 +1,7 @@
 use super::{placed::{Pool, Taken, Warm}, *};
 use crate::catalogue::OwnRefusals;
-use dashboard_follow::panel::{ProductReader, ProductStep};
+use dashboard_follow::panel::{ProductReader, ProductStep, Typed};
+use super::typed::{TypedAt, TypedRefusal};
 use playhead::{Step, changes::Changes, lane::Lane, pages::WorldPages};
 use replay_columnar::{manifest::Status, store::TableView as StoreView};
 use replay_data::{rows::{RowChanges, TableRows}, scope::CaptureMode};
@@ -259,6 +260,32 @@ impl Projection {
         Ok(proven && evidenced)
     }
 
+    fn quiet(&self, table: TableId, hour: i32, step: ProductStep<'_>, view: &SharedView, sample: bool) -> Option<(Option<Option<i32>>, bool)> {
+        let (step, lane, change) = self.lane(table, hour, step)?;
+        let keys = self.selection.as_deref()?;
+        if self.at.and_then(|at| at.checked_add(1)) != Some(step.first()) || change.reset() || change.status_left().is_some()
+            || change.renumber().is_some() || change.read_rows_changed() {
+            return None;
+        }
+        let proven = step.first() == step.last() || lane.passing();
+        let (status, sampled) = lane.status();
+        match (status, view.held()) {
+            (Status::NotRecorded, TableView::NotRecorded { .. }) => return Some((None, proven)),
+            (Status::Complete, TableView::Complete(_)) => {}
+            _ => return None,
+        }
+        let touched = |listed: Option<&[u128]>| listed.is_some_and(|listed| listed.iter().any(|&key| keys.contains(key)));
+        if touched(change.deleted().keys()) || touched(change.inserted().keys()) || touched(change.passing().keys()) { return None; }
+        let cells = lane.cells();
+        for column in change.columns() {
+            if (self.fields | self.validity) & (1u64 << column.column()) == 0 { continue; }
+            if column.slots().iter().any(|&slot| cells.key(slot).is_some_and(|key| keys.contains(key))) { return None; }
+        }
+        let resampled = (view.sampled_at() != sampled).then_some(sampled);
+        if resampled.is_some() && sample { return None; }
+        Some((resampled, proven))
+    }
+
     fn entering(&self, old: &Keys, read: &Read, cells: &StoreView<'_>) -> io::Result<TableRows> {
         let keys = match &read.keys {
             Keys::These(keys) => keys.iter().copied().filter(|&key| !old.contains(key)).collect(),
@@ -500,6 +527,11 @@ struct Stream {
     sampled: Option<BTreeSet<TableId>>,
     rebuild: bool,
     from: i32,
+    typed: Option<Typed>,
+    version: u64,
+    lanes_cache: Option<Vec<Declared>>,
+    live_stale: bool,
+    advanced: bool,
 }
 
 impl Stream {
@@ -560,6 +592,69 @@ fn current_values<P: AtHour>(state: &mut Stream, input: &mut Input<'_>) -> io::R
     Ok(state.data.clone())
 }
 
+fn current_values_typed<P: AtHour>(state: &mut Stream, input: &mut Input<'_>) -> io::Result<Arc<PanelData>> {
+    if state.values_at != Some(input.hour) && state.data.is_ok() {
+        let mut live = None;
+        if !state.live.is_empty() {
+            let moved = state.extra.advance::<P>(input)?;
+            if moved || state.live_stale {
+                live = Some(Some(Arc::new(state.extra.values(&state.live, &mut state.frame))));
+                state.live_stale = false;
+            }
+        }
+        let date = P::DATE_HELD_REPLY.map(|date| (date, input.hour));
+        if date.is_some() { state.from = input.hour; }
+        if live.is_some() || date.is_some() { republish::<P>(state, live, date); }
+        state.values_at = Some(input.hour);
+    }
+    Ok(state.data.clone())
+}
+
+fn republish<P: AtHour>(state: &mut Stream, live: Option<Option<Arc<Value>>>, date: Option<(fn(&mut Value, i32), i32)>) {
+    let Some(held) = state.typed.as_ref().and_then(|typed| typed.as_any().downcast_ref::<TypedAt<P::Reply>>()) else { return };
+    let mut next = held.clone();
+    if let Some(live) = live { next.live = live; }
+    if date.is_some() { next.date = date; }
+    state.version += 1;
+    next.version = state.version;
+    state.typed = Some(Arc::new(next));
+}
+
+fn held_reply<P: AtHour>(typed: &mut Option<Typed>) -> Option<&mut TypedAt<P::Reply>> {
+    let typed = typed.as_mut()?;
+    if Arc::get_mut(typed).is_none() {
+        let copy = typed.as_any().downcast_ref::<TypedAt<P::Reply>>()?.clone();
+        *typed = Arc::new(copy);
+    }
+    Arc::get_mut(typed)?.as_any_mut().downcast_mut::<TypedAt<P::Reply>>()
+}
+
+fn quiet_step<P: AtHour>(state: &mut Stream, step: ProductStep<'_>, hour: i32, holders: &Holders, context: &P::Context, run: u32) -> bool {
+    if !state.repeated.first.is_empty() || !state.repeated.stages.is_empty() { return false; }
+    let at = ReadsAt { holders, context, run, hour, since: Some(state.frame.hour) };
+    let none = Edits::default();
+    for (stage, (_, through)) in state.plans.iter().enumerate() {
+        if hour > *through || P::plan_changes(stage, &none, &state.frame, &at) { return false; }
+    }
+    let mut proven = true;
+    let mut resampled = Vec::new();
+    for (&table, projection) in &state.tables {
+        let Ok(projection) = projection else { continue };
+        let sample = state.sampled.as_ref().is_none_or(|sampled| sampled.contains(&table));
+        let Some((moved, held)) = projection.quiet(table, hour, step, &state.frame.tables[table.index()], sample) else { return false };
+        proven &= held;
+        if let Some(sampled) = moved { resampled.push((table, sampled)); }
+    }
+    for projection in state.tables.values_mut().filter_map(|projection| projection.as_mut().ok()) { projection.at = Some(hour); }
+    for (table, sampled) in resampled {
+        let view = &mut state.frame.tables[table.index()];
+        *view = view.clone().with_sampled_at(sampled);
+    }
+    state.frame.hour = hour;
+    if !proven { state.from = hour; }
+    true
+}
+
 fn sampling<T>(frame: &DecodedFrame, sampled: &mut Option<BTreeSet<TableId>>, compute: impl FnOnce() -> T) -> T {
     let (value, views) = replay_frame::frame::view_reads::samples(compute);
     let tables = sampled.get_or_insert_with(BTreeSet::new);
@@ -569,7 +664,7 @@ fn sampling<T>(frame: &DecodedFrame, sampled: &mut Option<BTreeSet<TableId>>, co
     value
 }
 
-pub(super) fn reader<P: AtHour>(source: &Source, pool: Arc<Pool>, params: Arc<P::Params>, context: Arc<P::Context>, query: Query<'_>, finish: Finish) -> ProductReader
+pub(super) fn reader<P: AtHour>(source: &Source, pool: Arc<Pool>, params: Arc<P::Params>, context: Arc<P::Context>, query: Query<'_>, finish: Finish, engine: bool) -> ProductReader
 where P::Context: Sync, P::Params: Sync {
     let (timeline, holders, executable) = (query.timeline, query.holders, source.tables());
     use dashboard_query::identity::{Country, Holder};
@@ -588,7 +683,9 @@ where P::Context: Sync, P::Params: Sync {
     Arc::new(move |hour, values, cancelled, step| {
         let mut held = stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut count = 0;
-        let result = engine_executable::executable_tables::scope(executable, || -> io::Result<_> {
+        let mut quiet = false;
+        let typed_scope = |read: &mut dyn FnMut() -> io::Result<Arc<PanelData>>| if engine { crate::products::typed_scope(read) } else { read() };
+        let result = typed_scope(&mut || engine_executable::executable_tables::scope(executable, || -> io::Result<_> {
             let stretch = timeline.at(hour);
             if let Some(reset) = P::RESET_READERS
                 && (stretch.is_none() || step.is_none_or(|input| input.step.reset() || input.step.gap()))
@@ -599,13 +696,23 @@ where P::Context: Sync, P::Params: Sync {
             let read_run = pool.pages.run_of(run).ok_or_else(|| dashboard_core::refused(format!("{} hour is in a run the recording cannot read", P::TITLE)))?;
             let mut input = Input { pool: &pool, run: read_run, hour, mode: capture_mode(&pool.pages)?, count: &mut count, step, placed: None, gap: false, exact: false };
             if let Some(state) = held.as_mut().filter(|s| s.frame.hour == hour && s.run == run && !s.rebuild) {
-                return if values { current_values::<P>(state, &mut input) } else { Ok(state.data.clone()) };
+                quiet = engine;
+                return if !values { Ok(state.data.clone()) } else if engine { current_values_typed::<P>(state, &mut input) } else { current_values::<P>(state, &mut input) };
+            }
+            if engine && let Some(ps) = step && let Some(state) = held.as_mut()
+                && !state.rebuild && state.run == run && ps.step.last() == hour && !ps.step.reset() && !ps.step.gap()
+                && state.frame.hour.checked_add(1) == Some(ps.step.first()) && hour <= state.identity_through && hour <= state.reply_through
+                && P::context_revision(&context) == state.context_revision
+                && quiet_step::<P>(state, ps, hour, &holders, &context, run)
+            {
+                quiet = true;
+                return if values { current_values_typed::<P>(state, &mut input) } else { Ok(state.data.clone()) };
             }
             let owner = holder::<P>(&holders, &params, hour)?;
             let seeking = P::RESEED_ON_SEEK && values && step.is_none_or(|input| input.step.reset());
             let seed = seeking || held.as_ref().is_none_or(|s| s.run != run || hour < s.frame.hour);
             if seed {
-                *held = Some(Stream { tables: HashMap::new(), repeated: RepeatedReads::default(), extra: Supplemental::default(), values_at: None, plans: Vec::new(), frame: Box::new(empty(timeline.id, hour)), run, context_revision: 0, identity_through: hour, reply_through: i32::MAX, live: Arc::default(), data: Arc::new(Err(String::new())), reply: None, sampled: None, rebuild: true, from: hour });
+                *held = Some(Stream { tables: HashMap::new(), repeated: RepeatedReads::default(), extra: Supplemental::default(), values_at: None, plans: Vec::new(), frame: Box::new(empty(timeline.id, hour)), run, context_revision: 0, identity_through: hour, reply_through: i32::MAX, live: Arc::default(), data: Arc::new(Err(String::new())), reply: None, sampled: None, rebuild: true, from: hour, typed: None, version: 0, lanes_cache: None, live_stale: false, advanced: false });
             }
             let state = held.as_mut().expect("seeded");
             let previous_hour = state.frame.hour;
@@ -696,12 +803,27 @@ where P::Context: Sync, P::Params: Sync {
             if state.rebuild || identity_changed || input.gap || expired || !edits.tables.is_empty() || !edits.replaced.is_empty() {
                 state.from = hour;
             }
+            if engine && (!edits.tables.is_empty() || !edits.replaced.is_empty()) { state.live_stale = true; }
             if !state.rebuild && !identity_changed {
                 let changed = !edits.tables.is_empty() || !edits.replaced.is_empty();
                 if !changed && !expired {
-                    return if values { current_values::<P>(state, &mut input) } else { Ok(state.data.clone()) };
+                    return if !values { Ok(state.data.clone()) } else if engine { current_values_typed::<P>(state, &mut input) } else { current_values::<P>(state, &mut input) };
                 }
-                if state.data.is_ok() && hour <= state.reply_through && (revision == state.context_revision || P::UPDATES_REVISION) && selected.iter().all(|table| matches!(state.frame.tables[table.index()].held(), TableView::Complete(_))) {
+                if engine && state.data.is_ok() && hour <= state.reply_through && (revision == state.context_revision || P::UPDATES_REVISION) && selected.iter().all(|table| matches!(state.frame.tables[table.index()].held(), TableView::Complete(_))) {
+                    let advanced = match held_reply::<P>(&mut state.typed) {
+                        Some(typed) => P::advance_reply(&state.frame, &params, &at, &edits, &state.live, Arc::make_mut(&mut typed.reply), &finish)?,
+                        None => false,
+                    };
+                    if advanced {
+                        state.version += 1;
+                        if let Some(typed) = held_reply::<P>(&mut state.typed) { typed.version = state.version; }
+                        state.advanced = true;
+                        state.context_revision = revision;
+                        state.reply_through = state.reply_through.min(P::valid_through(&state.frame, &params, &at));
+                        return if values { current_values_typed::<P>(state, &mut input) } else { Ok(state.data.clone()) };
+                    }
+                }
+                if !engine && state.data.is_ok() && hour <= state.reply_through && (revision == state.context_revision || P::UPDATES_REVISION) && selected.iter().all(|table| matches!(state.frame.tables[table.index()].held(), TableView::Complete(_))) {
                     let kept = state.data.clone();
                     if P::advance(&state.frame, &params, &at, &edits, &state.live, &mut Held(&mut state.data, &finish))? {
                         state.reply = None;
@@ -720,6 +842,10 @@ where P::Context: Sync, P::Params: Sync {
                 Ok(reply) => reply,
                 Err(error) if dashboard_core::refusal(&error).is_some() && P::holds_refusal(&state.frame) => {
                     state.data = Arc::new(Err(Finish::refusal(&error)));
+                    if engine {
+                        state.version += 1;
+                        state.typed = Some(Arc::new(TypedRefusal { reason: Finish::refusal(&error), version: state.version }));
+                    }
                     state.live = Arc::default();
                     state.extra = Supplemental::default();
                     state.reply = None;
@@ -740,6 +866,23 @@ where P::Context: Sync, P::Params: Sync {
                 .is_some_and(|r| covers(r, g) && projected(g.table).is_none_or(|fields| g.columns.iter().all(|column| fields.contains(column)))));
             state.context_revision = revision;
             state.reply_through = reply_through;
+            if engine {
+                if !seed && !state.rebuild && state.data.is_ok() && *state.live == live && (state.live.is_empty() || !state.advanced)
+                    && state.typed.as_ref().and_then(|typed| typed.as_any().downcast_ref::<TypedAt<P::Reply>>()).is_some_and(|held| *held.reply == reply) {
+                    return if values { current_values_typed::<P>(state, &mut input) } else { Ok(state.data.clone()) };
+                }
+                state.live = Arc::new(live);
+                state.extra.advance::<P>(&mut input)?;
+                let live = (!state.live.is_empty()).then(|| Arc::new(state.extra.values(&state.live, &mut state.frame)));
+                state.version += 1;
+                state.typed = Some(Arc::new(TypedAt { reply: Arc::new(reply), live, date: None, version: state.version }));
+                state.rebuild = false;
+                state.values_at = Some(hour);
+                state.live_stale = false;
+                state.advanced = false;
+                if state.data.is_err() { state.data = Arc::new(Ok(Value::Null)); }
+                return Ok(state.data.clone());
+            }
             if !seed && !state.rebuild && state.data.is_ok() && *state.live == live
                 && state.reply.as_ref().and_then(|last| last.downcast_ref::<P::Reply>()).is_some_and(|last| *last == reply) {
                 return if values { current_values::<P>(state, &mut input) } else { Ok(state.data.clone()) };
@@ -753,7 +896,7 @@ where P::Context: Sync, P::Params: Sync {
             state.values_at = Some(hour);
             state.data = Arc::new(Ok(data));
             Ok(state.data.clone())
-        });
+        }));
         let pending = result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) && held.is_some();
         let result = match result {
             Ok(data) => data,
@@ -766,8 +909,15 @@ where P::Context: Sync, P::Params: Sync {
         };
         let fresh = !pending && held.as_ref().is_some_and(|s| s.values_at == Some(hour));
         let live = held.as_ref().map(|s| s.live.clone()).filter(|live| !live.is_empty());
-        let lanes = held.as_ref().map_or_else(Vec::new, Stream::lanes);
+        let lanes = match held.as_mut() {
+            Some(state) if engine => {
+                if !quiet || state.lanes_cache.is_none() { state.lanes_cache = Some(state.lanes()); }
+                state.lanes_cache.clone().unwrap_or_default()
+            }
+            held => held.as_ref().map_or_else(Vec::new, |state| state.lanes()),
+        };
         let from = held.as_ref().map_or(hour, |s| s.from);
-        dashboard_follow::panel::ProductRead { value: result, rows: count, fresh, pending, live, lanes, from }
+        let typed = if engine { held.as_ref().and_then(|s| s.typed.clone()) } else { None };
+        dashboard_follow::panel::ProductRead { typed, value: result, rows: count, fresh, pending, live, lanes, from }
     })
 }

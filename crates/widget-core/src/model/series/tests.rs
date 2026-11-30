@@ -180,6 +180,9 @@ fn reference(hs: &[Hour], lo: u64, hi: u64) -> Summary {
         (Some(f), Some(l)) => (f.0, l.0),
         _ => (span.len(), 0),
     };
+    if values.iter().any(|v| !v.2) {
+        flags |= flag::EXACT;
+    }
     let gap = |h: &Hour| !matches!(h, Hour::Value(..));
     if values.is_empty() || span[..first_i].iter().any(gap) {
         flags |= flag::BREAK_BEFORE;
@@ -187,12 +190,14 @@ fn reference(hs: &[Hour], lo: u64, hi: u64) -> Summary {
     if values.is_empty() || span[last_i + 1..].iter().any(gap) {
         flags |= flag::BREAK_AFTER;
     }
-    let pick = |f: fn(f32, f32) -> f32| values.iter().map(|v| v.1).reduce(f).unwrap_or_default();
+    let pick = |partial: bool, f: fn(f32, f32) -> f32| values.iter().filter(|v| v.2 == partial).map(|v| v.1).reduce(f).unwrap_or_default();
     Summary {
         first: values.first().map_or(0.0, |v| v.1),
         last: values.last().map_or(0.0, |v| v.1),
-        min: pick(f32::min),
-        max: pick(f32::max),
+        min: pick(false, f32::min),
+        max: pick(false, f32::max),
+        partial_min: pick(true, f32::min),
+        partial_max: pick(true, f32::max),
         flags,
     }
 }
@@ -232,6 +237,16 @@ proptest! {
         let lo = first << shift;
         let hi = (first + width as u64) << shift;
         prop_assert_eq!(line.range(lo, hi, shift), reference(&hs, lo, hi));
+    }
+
+    #[test]
+    fn a_range_with_unaligned_ends_summarises_exactly_the_hours_asked_for(s in spec(21_000), shift in 0u32..15, from in any::<u32>(), len in 1u32..40_000) {
+        let series = built(&s);
+        let line = &series.lines()[0].history;
+        let hs = hours(&s, 0);
+        let lo = u64::from(from % s.covered);
+        let hi = lo + u64::from(len);
+        prop_assert_eq!(line.range(lo, hi, shift), reference(&hs, lo, hi), "{}..{} at shift {}", lo, hi, shift);
     }
 
     #[test]
@@ -308,6 +323,26 @@ proptest! {
     }
 
     #[test]
+    fn a_history_extends_exactly_the_histories_it_was_appended_to(s in spec(9_000), cut in 0u32..9_000, line in 0usize..3, nudge in 1i64..5) {
+        let cut = cut % s.covered;
+        let early = Spec { covered: cut + 1, lines: s.lines.iter().map(|l| l.iter().filter(|(at, _)| *at <= cut).cloned().collect()).collect() };
+        let (a, b) = (built(&early), stepped(&s, 37));
+        for (x, y) in a.lines().iter().zip(b.lines()) {
+            prop_assert!(y.history.extends(&x.history), "a stepped history extends its earlier self");
+            prop_assert!(x.history.extends(&x.history));
+        }
+        let line = line % s.lines.len();
+        let mut other = s;
+        let Some(i) = other.lines[line].iter().position(|(at, g)| *at <= cut && matches!(g, Gen::Value(..))) else { return Ok(()) };
+        if let Gen::Value(u, sc) = other.lines[line][i].1 {
+            other.lines[line][i].1 = Gen::Value(u + nudge, sc);
+        }
+        let changed = built(&other);
+        prop_assert!(!changed.lines()[line].history.extends(&a.lines()[line].history), "a corrected reading is not an extension");
+        prop_assert!(!a.lines()[line].history.extends(&changed.lines()[line].history));
+    }
+
+    #[test]
     fn exact_readings_are_the_recorded_values_at_their_own_hour(s in spec(9_000), probe in any::<u32>()) {
         let a = built(&s);
         let at = probe % s.covered;
@@ -340,6 +375,68 @@ fn a_missing_value_is_never_a_zero_point() {
     let pair = h.bucket(1, 1);
     assert!(pair.has_value() && pair.breaks_after(), "a bucket holding the last reading and the gap breaks after it");
     assert_eq!(s.value_at(&key(0), ORIGIN + 5).map(|(h, v)| (h, v.is_absent())), Some((ORIGIN + 3, true)));
+}
+
+#[test]
+fn a_range_inside_one_bucket_reads_only_its_own_hours() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 15).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN, &Value::known(Fixed::integer(100))).unwrap();
+    s.record(l, ORIGIN + 1, &Value::known(Fixed::integer(1))).unwrap();
+    s.finish();
+    let r = s.lines()[0].history.range(1, 2, BASE_SHIFT);
+    assert_eq!((r.min, r.max, r.first, r.last), (1.0, 1.0, 1.0, 1.0), "{r:?}");
+}
+
+#[test]
+fn a_partial_reading_is_kept_apart_from_the_exact_extremes() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 15).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN, &Value::known(Fixed::integer(10))).unwrap();
+    s.record(l, ORIGIN + 2, &Value::partial(Fixed::integer(100), reason("3 days not recorded"), Bound::AtLeast)).unwrap();
+    s.finish();
+    let b = s.lines()[0].history.bucket(BASE_SHIFT, 0);
+    assert_eq!((b.min, b.max), (10.0, 10.0), "the exact extremes come from exact readings only");
+    assert!(b.is_partial() && b.is_exact());
+    assert_eq!((b.partial_min, b.partial_max), (100.0, 100.0));
+    assert_eq!((b.drawn_min(), b.drawn_max()), (10.0, 100.0));
+    let only = s.lines()[0].history.bucket(0, 3);
+    assert!(only.is_partial() && !only.is_exact());
+    let (_, v) = s.value_at(&key(0), ORIGIN + 3).unwrap();
+    assert!(matches!(v, Value::Partial { bound: Bound::AtLeast, .. }), "hover still reads the partial reading as partial");
+}
+
+#[test]
+fn a_refused_reading_leaves_the_series_unchanged_and_an_unknown_line_is_an_error() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 10).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN + 3, &Value::known(Fixed::integer(1))).unwrap();
+    let before = s.clone();
+    let fresh = Value::partial(Fixed::integer(4), reason("a reason the series has not seen"), Bound::Partial);
+    assert!(matches!(s.record(l, ORIGIN + 3, &fresh), Err(SeriesError::OutOfOrder { .. })));
+    assert!(matches!(s.record(l, ORIGIN + 11, &fresh), Err(SeriesError::Future { .. })));
+    assert_eq!(s, before);
+    assert_eq!(s.to_bytes(), before.to_bytes(), "a refusal does not intern the reason");
+    assert!(matches!(s.record(7, ORIGIN + 4, &Value::Zero), Err(SeriesError::NoLine { line: 7 })));
+    assert_eq!(s, before);
+}
+
+#[test]
+fn damaged_reading_bytes_are_refused_without_overflow_and_a_block_holds_at_most_its_hours() {
+    let mut w = Writer::default();
+    w.u8(0);
+    w.i128(i128::MAX);
+    let mut prev = 1i64;
+    assert_eq!(history::read_reading(&mut Reader::new(&w.bytes), &mut prev, 0), Err(CodecError::BadNumber));
+    let mut w = Writer::default();
+    w.usize(1);
+    w.i64(i64::MIN);
+    assert_eq!(read_stamped(&mut Reader::new(&w.bytes), i32::MAX, 0), Err(CodecError::BadNumber));
+    let mut w = Writer::default();
+    w.u64(0);
+    w.opt::<u8>(&None, |_, _| {});
+    w.usize(BLOCK_HOURS as usize + 1);
+    assert_eq!(Block::from_bytes(&w.bytes, 0).map(|b| b.count()), Err(CodecError::BadNumber), "a block claiming more points than hours is refused before reading them");
 }
 
 #[test]

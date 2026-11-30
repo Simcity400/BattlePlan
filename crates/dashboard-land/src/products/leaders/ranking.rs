@@ -433,4 +433,92 @@ impl Ranking {
         }
         Ok(())
     }
+
+    pub(super) fn board_step_typed(&mut self, frame: &DecodedFrame, params: &UnitLeadersParams, at: &At<'_, LeadersContext>, edits: &Edits, live: &Live, reply: &mut UnitLeadersReply, finish: &dashboard_base::products::Finish) -> io::Result<bool> {
+        if self.live_battles && !self.same_battle_cells(frame, edits, live) { return Ok(false); }
+        let same_proof = self.revision == UnitLeaders::context_revision(at.context);
+        let Some(keys) = self.affected(frame, edits, None, at.context, self.live_battles) else { return Ok(false) };
+        if keys.is_empty() { return Ok(true); }
+        if !self.live_battles && same_proof && edits.tables.len() == 1 && edits.tables.contains_key(&TableId::LeaderBattleTotals) {
+            let moves = self.battle_changes(frame, at, &keys)?;
+            if moves.is_empty() { return Ok(true); }
+            let rows = &mut reply.leaders;
+            let mut reordered = false;
+            for (_, from, to, counts) in moves {
+                if from != to {
+                    let row = rows.remove(from);
+                    rows.insert(to, row);
+                    reordered = true;
+                }
+                let row = &mut rows[to];
+                row.fought = counts.fought;
+                row.won = counts.won;
+                row.lost = counts.lost;
+            }
+            if reordered { self.order_traits_typed(reply); }
+            return Ok(true);
+        }
+        let prior_notes = self.notes.combined();
+        self.notes.forget(&keys);
+        let mut evaluated = UnitLeaders::evaluate_keys(frame, params, at, Some(&keys), Some(&mut self.notes))?;
+        if evaluated.missing.is_some() { return Ok(false); }
+        let prior_bound = if self.live_battles {
+            let totals = frame.complete::<tables::LeaderBattleTotals>()?;
+            if evaluated.leaders.iter().any(|leader| !self.shown.contains_key(&leader.handle) && !battle_rows(totals, leader.row.id).is_empty()) {
+                return Ok(false);
+            }
+            evaluated.sort_without_battles();
+            Some(self.bound_order().collect::<Vec<_>>())
+        } else { None };
+        let withheld_changed = keys.iter().any(|k| self.withheld.contains_key(k)) || !evaluated.withheld.is_empty();
+        let (removed, inserted) = self.change(&keys, &evaluated);
+        if let Some(prior) = prior_bound {
+            if self.bound_order().ne(prior) { return Ok(false); }
+            self.shown_ids = self.shown.keys().map(|handle| (handle >> 32) as u32).collect();
+        }
+        if removed.is_empty() && inserted.is_empty() && !withheld_changed && self.notes.combined() == prior_notes { return Ok(true); }
+        let update = UnitLeaders::board(frame, evaluated, at, Some(&mut self.notes))?;
+        let mut catalog = HashMap::new();
+        for (i, held) in self.traits.iter().enumerate() { catalog.insert(held.token.clone(), i as u32); }
+        let mut lookup = Vec::new();
+        for item in update.traits {
+            let i = *catalog.entry(item.token.clone()).or_insert_with(|| { self.traits.push(item); (self.traits.len() - 1) as u32 });
+            lookup.push(i);
+        }
+        let rows = &mut reply.leaders;
+        for i in removed { rows.remove(i); }
+        for (i, mut row) in inserted.into_iter().zip(update.leaders) {
+            if let Some(traits) = &mut row.traits { for t in traits { *t = lookup[*t as usize]; } }
+            if self.live_battles && let Some(&offset) = self.battle_offsets.get(&row.reference.parse::<u64>().expect("recorded handle")) {
+                row.battle_offset = Some(offset);
+                row.fought = 0;
+                row.won = 0;
+                row.lost = 0;
+            }
+            rows.insert(i, row);
+        }
+        self.order_traits_typed(reply);
+        self.notes.traits.retain(|token, _| self.traits.iter().any(|t| t.token == *token));
+        let next_notes = self.notes.combined();
+        if next_notes != prior_notes { let mut warnings = update.warnings; finish.seal(&mut warnings, &next_notes); reply.warnings = warnings; }
+        if withheld_changed { reply.withheld = self.withheld.values().cloned().collect(); }
+        Ok(true)
+    }
+
+    fn order_traits_typed(&mut self, reply: &mut UnitLeadersReply) {
+        let mut order = Vec::new();
+        let mut indices = vec![None; self.traits.len()];
+        for row in &reply.leaders {
+            for &t in row.traits.iter().flatten() {
+                indices[t as usize].get_or_insert_with(|| { order.push(t as usize); order.len() - 1 });
+            }
+        }
+        if order.len() != self.traits.len() || order.iter().copied().ne(0..order.len()) || reply.traits.len() != self.traits.len() {
+            for row in &mut reply.leaders {
+                if let Some(traits) = &mut row.traits { for t in traits { *t = indices[*t as usize].expect("used trait") as u32; } }
+            }
+            self.traits = order.into_iter().map(|i| self.traits[i].clone()).collect();
+            reply.traits.clone_from(&self.traits);
+        }
+    }
 }
