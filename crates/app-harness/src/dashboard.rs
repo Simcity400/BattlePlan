@@ -1,0 +1,124 @@
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use dashboard_engine::{Clock, FrameStats, Page, Placement, Read, Store, Which};
+use dataset::Manifest;
+use scene_marks::{Patch, Rect};
+use scene_render::{Layer, Placement as Slot};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use scene_text::TextSystem;
+use timeline::{Cache, Span};
+use views::{OptionValue, View};
+use widget_core::Ctx;
+use widget_core::model::RowKey;
+
+use crate::{Gpu, Look, Offscreen, Shot};
+
+pub const SPEEDS: [f64; 7] = [1.0, 6.0, 24.0, 60.0, 240.0, 720.0, 1_440.0];
+
+pub struct Demo {
+    pub page: Page,
+    pub store: Store,
+    pub span: Span,
+    pub tokens: Tokens,
+    pub styles: FamilyStyles,
+    pub slots: Vec<Slot>,
+    pub size: (u32, u32),
+    pub country: Option<String>,
+}
+
+fn view(kind: &str, name: &str) -> io::Result<&'static View> {
+    views::find(kind, name).ok_or_else(|| io::Error::other(format!("no view {kind}/{name} is declared")))
+}
+
+fn options(view: &'static View, given: Vec<(&str, OptionValue)>) -> io::Result<views::Options> {
+    view.options(given.into_iter().map(|(k, v)| (k.to_owned(), v))).map_err(|e| io::Error::other(e.to_string()))
+}
+
+fn leader(store: &mut Store, at: i32) -> Option<String> {
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let request = dashboard_engine::Request { source: 0, which: Which::Now, hour: at, generation: 0 };
+    let dashboard_engine::Found::Reading { state, .. } = store.read(&factories, &request).found else { return None };
+    let column = state.table.column("all.available")?;
+    state.table.rows().iter().enumerate().filter_map(|(i, row)| Some((state.table.cell(i, column).value()?.measured()?, row.key.clone()))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, key): (_, RowKey)| key.as_str().to_owned())
+}
+
+impl Demo {
+    pub fn open(recording: &Path, cache: &Path, size: (u32, u32), scale: f32, mode: Mode, country: Option<String>) -> io::Result<Self> {
+        let identity = dataset::recording_identity(recording)?;
+        let cache = Cache::new(cache, u64::MAX)?;
+        let manifest: Manifest = dataset::read_manifests(&cache, &identity)?.into_iter().next().ok_or_else(|| io::Error::other("nothing is baked for this recording yet: run battleplan-bake on it"))?;
+        let span = manifest.span;
+        let mut store = Store::new(cache, manifest.recording, span);
+        let country = country.or_else(|| leader(&mut store, span.first() + (span.last() - span.first()) / 3));
+        let tag = country.clone().map(Arc::from);
+        let grid = [
+            (view("army-size", "race")?, vec![]),
+            (view("army-size", "mix")?, vec![]),
+            (view("factories", "race")?, vec![]),
+            (view("factories", "mix")?, vec![]),
+            (view("factories", "race")?, vec![("split", OptionValue::Toggle(true)), ("mode", OptionValue::Choice(Arc::from("built")))]),
+            (view("factories", "country")?, vec![("country", OptionValue::Country(tag))]),
+        ];
+        let (cols, rows) = (3usize, 2usize);
+        let gap = (12.0 * scale).round();
+        let (pw, ph) = (size.0 as f32, size.1 as f32);
+        let cw = ((pw - gap * (cols as f32 + 1.0)) / cols as f32).floor();
+        let rh = ((ph - gap * (rows as f32 + 1.0)) / rows as f32).floor();
+        let mut placements = Vec::new();
+        let mut slots = Vec::new();
+        for (i, (view, given)) in grid.into_iter().enumerate() {
+            let (c, r) = ((i % cols) as f32, (i / cols) as f32);
+            let x = (gap + c * (cw + gap)).round();
+            let y = (gap + r * (rh + gap)).round();
+            let rect = Rect::new(x, y, x + cw, y + rh);
+            placements.push(Placement { view, options: options(view, given)?, rect });
+            slots.push(Slot { rect, layer: Layer::Page });
+        }
+        let page = Page::new(placements).map_err(|e| io::Error::other(e.to_string()))?;
+        let scale = Scale::new(scale).map_err(|_| io::Error::other("the scale must be positive"))?;
+        Ok(Self { page, store, span, tokens: Tokens::resolve(Theme::built_in(mode), scale), styles: FamilyStyles::at(scale), slots, size, country })
+    }
+
+    pub fn look(&self) -> Look {
+        crate::family_page::look(&self.tokens)
+    }
+
+    pub fn step(&mut self, clock: &Clock, dt: f32, text: &TextSystem, mut out: impl FnMut(usize, Patch)) -> (usize, usize, FrameStats) {
+        let (asked, delivered) = self.page.read(&mut self.store, clock);
+        let cx = Ctx::new(&self.tokens, &self.styles, text);
+        let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
+        let fades = if dt > 0.0 { crate::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
+        let stats = self.page.update(&cx, clock, dt, fades, &mut out);
+        (asked, delivered, stats)
+    }
+
+    pub fn refresh_progress(&mut self) {
+        self.page.progress(&mut self.store);
+    }
+
+    pub fn offscreen(&self, gpu: &Gpu) -> (Offscreen, Vec<scene_render::WidgetId>) {
+        let mut off = Offscreen::new(gpu, self.size, scene_render::RendererOptions::default());
+        let look = self.look();
+        off.renderer.set_backdrop(look.backdrop);
+        off.renderer.set_tier(look.tier);
+        off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        for (id, ramp) in [(crate::page::SEQUENTIAL, self.tokens.ramp(scene_style::RampKind::Sequential)), (crate::page::DIVERGING, self.tokens.ramp(scene_style::RampKind::Diverging))] {
+            off.renderer.set_ramp(id, ramp);
+        }
+        let ids = self.slots.iter().map(|slot| off.renderer.add_widget(*slot)).collect();
+        (off, ids)
+    }
+
+    pub fn shot(&mut self, off: &mut Offscreen, ids: &[scene_render::WidgetId], gpu: &Gpu, text: &TextSystem, hour: i32, generation: u64) -> Shot {
+        self.refresh_progress();
+        let clock = Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation };
+        let mut patches = Vec::with_capacity(ids.len());
+        self.step(&clock, 0.0, text, |i, p| patches.push((i, p)));
+        for (i, patch) in patches {
+            off.renderer.apply(ids[i], &patch, text);
+        }
+        off.shot(gpu)
+    }
+}

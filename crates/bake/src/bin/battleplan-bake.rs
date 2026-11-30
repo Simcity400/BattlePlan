@@ -1,0 +1,112 @@
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use bake::{Content, Pass, Plan, Progress};
+use dataset::Instance;
+use serde_json::json;
+
+#[global_allocator]
+static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
+
+const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--game DIR --user DIR --content-cache DIR] [--dataset NAME[?k=v&...]]... \
+[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify SAMPLES] [--seed N] [--list]";
+
+fn value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn values(args: &[String], name: &str) -> Vec<String> {
+    args.iter().enumerate().filter(|(_, a)| *a == name).filter_map(|(i, _)| args.get(i + 1).cloned()).collect()
+}
+
+fn parse<T: std::str::FromStr>(args: &[String], name: &str) -> io::Result<Option<T>> {
+    value(args, name).map(|v| v.parse::<T>().map_err(|_| io::Error::other(format!("{name} takes a number")))).transpose()
+}
+
+fn instance(text: &str) -> io::Result<Instance> {
+    let (name, query) = text.split_once('?').unwrap_or((text, ""));
+    let descriptor = dataset::find(name).ok_or_else(|| io::Error::other(format!("no dataset is named {name}")))?;
+    let given: Vec<(&str, &str)> = query.split('&').filter(|p| !p.is_empty()).filter_map(|p| p.split_once('=')).collect();
+    descriptor.params(given).map(|p| descriptor.instance(p)).map_err(|e| io::Error::other(e.to_string()))
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("battleplan-bake: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") {
+        for d in dataset::all() {
+            let registered = dashboard_base::datasets::evaluator(d.name).is_some();
+            println!("{}\tv{}\t{}\t{}", d.name, d.version, d.title, if registered { "evaluator" } else { "no evaluator" });
+        }
+        return Ok(());
+    }
+    let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
+    let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
+    let content = match (value(&args, "--game"), value(&args, "--user"), value(&args, "--content-cache")) {
+        (Some(game), Some(user), Some(cache)) => Some(Content { game: game.into(), user: user.into(), cache: cache.into() }),
+        (None, None, None) => None,
+        _ => return Err(io::Error::other("--game, --user and --content-cache go together")),
+    };
+    let mut instances: Vec<Instance> = values(&args, "--dataset").iter().map(|t| instance(t)).collect::<io::Result<_>>()?;
+    if instances.is_empty() {
+        instances = dataset::all().filter(|d| dashboard_base::datasets::evaluator(d.name).is_some()).map(|d| d.instance(d.defaults())).collect();
+    }
+    platform::meter::lower_priority();
+    let opened_at = platform::meter::process_cpu_ns();
+    let opened = bake::open(&recording, content.as_ref(), parse(&args, "--branch")?)?;
+    let open_ns = platform::meter::process_cpu_ns() - opened_at;
+    eprintln!("branch {} hours {}..{} ({} chunks), identities for {} tags", opened.branch, opened.span.first(), opened.span.last(), dataset::chunks(opened.span).len(), opened.identities.len());
+    let cache = timeline::Cache::new(&cache_dir, u64::MAX)?;
+    let plan = Plan {
+        instances,
+        from: parse(&args, "--from")?,
+        through: parse(&args, "--through")?,
+        workers: parse(&args, "--workers")?.unwrap_or(1),
+        coarse: !args.iter().any(|a| a == "--hourly-only"),
+        fine: !args.iter().any(|a| a == "--daily-only"),
+    };
+    let report = if args.iter().any(|a| a == "--verify-only") {
+        None
+    } else {
+        let progress = |p: Progress| {
+            let pass = if p.pass == Pass::Coarse { "daily" } else { "hourly" };
+            eprintln!("{} {pass} {}..{} through {:?}", plan.instances[p.instance], p.chunk.first(), p.chunk.last(), p.through);
+        };
+        Some(bake::bake(&opened, &cache, &plan, &progress, &AtomicBool::new(false))?)
+    };
+    let mut verified = Vec::new();
+    if let Some(samples) = parse::<u32>(&args, "--verify")? {
+        let seed = parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed);
+        for instance in &plan.instances {
+            let v = bake::verify(&opened, &cache, instance, samples, seed)?;
+            verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "firstDifference": v.first_difference }));
+        }
+    }
+    let hours = opened.span.last() - opened.span.first() + 1;
+    let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
+        "dataset": name, "pass": pass, "steps": c.steps, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
+        "replies": c.replies, "states": c.states, "changed": c.changed, "evaluateMs": c.evaluate_ns as f64 / 1e6, "encodeMs": c.encode_ns as f64 / 1e6, "advanceMs": c.advance_ns as f64 / 1e6,
+    })).collect();
+    let out = json!({
+        "recording": recording.display().to_string(),
+        "branch": opened.branch,
+        "firstHour": opened.span.first(),
+        "lastHour": opened.span.last(),
+        "hours": hours,
+        "openCpuMs": open_ns as f64 / 1e6,
+        "processCpuMs": report.as_ref().map(|r| r.process_cpu_ns as f64 / 1e6),
+        "peakPrivateMiB": report.as_ref().map(|r| r.peak_private as f64 / 1_048_576.0),
+        "fileBytes": report.as_ref().map(|r| &r.file_bytes),
+        "costs": costs,
+        "verified": verified,
+    });
+    println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
+    Ok(())
+}
