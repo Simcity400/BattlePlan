@@ -729,7 +729,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "snapshot": run.path("editing.json") }), json!({ "shot": run.path("editing.png") })],
-        vec![json!({ "press": format!("Move “{title}” left") }), frames(2), json!({ "press": format!("{TALLER}: “{title}”") }), frames(2), json!({ "snapshot": run.path("moved.json") })],
+        vec![json!({ "press": format!("Move “{title}” left") }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "snapshot": run.path("moved.json") })],
         vec![json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
         vec![json!({ "press": "Layout: Tall" }), frames(2), json!({ "press": "Default" }), frames(2), json!("settle"), frames(1)],
     ]);
@@ -758,7 +758,7 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let title = probe["dashboard"]["widgets"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_owned();
     let steps = script([
         opened(&recording),
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{TALLER}: “{title}”") }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
@@ -1174,4 +1174,46 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
             assert!(written == held || failed, "seed {seed}: the pages on disk are the app's, or the failed write says so: {:#}", end["app"]["writes"]);
         }
     }
+}
+
+#[test]
+fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels() {
+    use app_shell::arrange::*;
+    let run = Run::new("drag");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
+    let widget = probe["dashboard"]["widgets"].as_array().unwrap()[0].clone();
+    let placement = widget["placement"].as_u64().unwrap();
+    let title = widget["name"].as_str().unwrap().to_owned();
+    let bounds = |label: &str| -> Vec<f64> { find(&probe, label).unwrap_or_else(|| panic!("{label} is on screen"))["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let body = bounds(&format!("{MOVE_OR_RESIZE} “{title}”"));
+    let corner = bounds(&format!("{RESIZE} “{title}”"));
+    let (bx, by) = ((body[0] + body[2]) / 2.0, (body[1] + body[3]) / 2.0);
+    let (cx, cy) = ((corner[0] + corner[2]) / 2.0, (corner[1] + corner[3]) / 2.0);
+    let across = body[2] - body[0];
+    let drag = |from: (f64, f64), to: (f64, f64), cancel: bool| {
+        let mut steps = vec![json!({ "down": { "x": from.0, "y": from.1 } }), frames(1)];
+        for part in 1..=4 {
+            let t = f64::from(part) / 4.0;
+            steps.extend([json!({ "move": { "x": from.0 + (to.0 - from.0) * t, "y": from.1 + (to.1 - from.1) * t } }), frames(1)]);
+        }
+        if cancel {
+            steps.extend([json!({ "key": { "name": "Escape" } }), frames(1)]);
+        }
+        steps.extend([json!({ "up": { "x": to.0, "y": to.1 } }), frames(2)]);
+        steps
+    };
+    let cell = |snapshot: &Value| entry(snapshot, placement)["cell"].clone();
+    let sent = |snapshot: &Value| snapshot["pagesSent"].as_array().unwrap().iter().filter(|e| e.as_str().unwrap().starts_with("Move") || e.as_str().unwrap().starts_with("Resize")).count();
+    let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(3)]];
+    let cancelled = run.play(script(edit.clone().into_iter().chain([drag((bx, by), (bx + across, by), true)])), &[]);
+    assert_eq!(sent(&cancelled), 0, "Escape cancels the drag and nothing is sent: {:#}", cancelled["pagesSent"]);
+    assert_eq!(cell(&cancelled), cell(&probe));
+    let moved = run.play(script(edit.clone().into_iter().chain([drag((bx, by), (bx + across, by), false), vec![json!({ "shot": run.path("dropped.png") })]])), &[]);
+    assert_eq!(sent(&moved), 1, "a drop sends one change, not one per cell crossed: {:#}", moved["pagesSent"]);
+    assert!(cell(&moved)["x"].as_u64().unwrap() > cell(&probe)["x"].as_u64().unwrap(), "the widget moved right: {} then {}", cell(&probe), cell(&moved));
+    let resized = run.play(script(edit.into_iter().chain([drag((cx, cy), (cx + across / 2.0, cy + across / 2.0), false)])), &[]);
+    assert_eq!(sent(&resized), 1, "{:#}", resized["pagesSent"]);
+    let (before, after) = (cell(&probe), cell(&resized));
+    assert!(after["w"].as_u64().unwrap() > before["w"].as_u64().unwrap() && after["h"].as_u64().unwrap() > before["h"].as_u64().unwrap(), "the corner made it wider and taller: {before} then {after}");
 }

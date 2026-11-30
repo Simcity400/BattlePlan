@@ -424,6 +424,10 @@ impl Dashboard {
         self.scrolled(widget.rect)
     }
 
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
     pub fn scroll(&mut self, offset: f32, renderer: &mut Renderer) {
         if offset == self.offset {
             return;

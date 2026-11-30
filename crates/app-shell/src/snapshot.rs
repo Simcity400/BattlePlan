@@ -65,6 +65,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
         "releases": shell.releases,
+        "pagesSent": shell.paged,
         "repaintCauses": shell.chrome.causes,
         "dueFor": shell.due_why,
         "heldWhilePlaying": shell.held_frames,
