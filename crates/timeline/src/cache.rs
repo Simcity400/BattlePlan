@@ -189,7 +189,9 @@ fn finish_removal(path: &Path, file: File, diagnosed: Option<Identity>) -> io::R
     if !sys::named(path, &file)? {
         return Ok(None);
     }
-    if diagnosed.is_some_and(|diagnosed| sys::identity(&file).is_ok_and(|identity| identity != diagnosed)) {
+    if let Some(diagnosed) = diagnosed
+        && sys::identity(&file)? != diagnosed
+    {
         return Ok(Some(Removal::Replaced));
     }
     match fs::remove_file(path) {
