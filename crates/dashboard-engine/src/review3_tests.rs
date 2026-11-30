@@ -150,17 +150,19 @@ fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
 }
 
 #[test]
-fn r3_5_at_fast_playback_with_slow_answers_the_widget_advances_held_instead_of_freezing() {
+fn r3_5_at_fast_playback_with_slow_answers_the_engine_learns_how_late_and_asks_ahead_instead_of_freezing() {
     let mut engine = Engine::new();
     let source = engine.source(army());
     let early = engine.frame(&clock(100.0, 1_440.0, true, 0)).requests;
+    engine.presented();
     let later = engine.frame(&clock(124.0, 1_440.0, true, 0)).requests;
-    assert_eq!((hours(&early), hours(&later)), (vec![100], vec![124]));
-    assert!(engine.deliver(exact(&early[0])).accepted(), "an answer for an earlier hour of this generation is dropped");
-    assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 });
-    assert!(engine.deliver(exact(&later[0])).accepted());
+    engine.presented();
+    assert_eq!((hours(&early), hours(&later)), (vec![100], vec![124, 143, 167]), "a request the clock outran was late by more than it waited, so the windows that lateness covers are asked ahead");
+    assert!(!engine.deliver(exact(&early[0])).accepted(), "an answer for a window the clock has left is stale");
+    assert!(engine.deliver(exact(&later[1])).accepted());
+    engine.frame(&clock(148.0, 1_440.0, true, 0));
     let shown = engine.decide(source, true);
-    assert_eq!((shown.body, shown.hour), (Body::Picture, 124));
+    assert_eq!((shown.body, shown.hour), (Body::Picture, 143));
 }
 
 #[test]

@@ -306,6 +306,7 @@ struct Run {
     newest: [Option<u64>; WIDGETS],
     reported: std::collections::HashSet<(usize, u64)>,
     owed: Vec<usize>,
+    motion: Option<(f64, bool)>,
 }
 
 impl Run {
@@ -335,6 +336,7 @@ impl Run {
             newest: [None; WIDGETS],
             reported: std::collections::HashSet::new(),
             owed: Vec::new(),
+            motion: None,
         }
     }
 
@@ -366,11 +368,18 @@ impl Run {
             return Err(format!("damage found by sources {:?} is not reported in the next frame", self.owed));
         }
         let requests = frame.requests;
-        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
-        let kept = expected(&self.clock).slot.min(LAST);
+        let at = expected(&self.clock);
+        let motion = (self.clock.speed, self.clock.playing);
+        let changed = self.motion.replace(motion).is_some_and(|m| m != motion);
+        let (kept, g) = (at.slot.min(LAST), self.clock.generation);
+        let ahead = |hour: i32| changed && hour > at.hour;
+        self.outstanding.retain(|(_, hour, generation), _| *generation != g || *hour >= kept && !ahead(*hour));
+        self.told.retain(|(_, hour, generation), _| *generation != g || !ahead(*hour));
+        self.delivered.retain(|(_, d)| d.generation != g || !ahead(d.shows));
         for ((_, hour, _), t) in &mut self.told {
             t.kept &= *hour >= kept;
         }
+        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
         Ok(requests)
     }
 
@@ -722,24 +731,46 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
     run.clock = Clock { position: f64::from(case.from) + 0.25, speed, frame_rate, playing: true, generation: run.clock.generation + 1 };
     let mut due: Vec<(u64, u64, Request)> = Vec::new();
     let mut seed = case.seed | 1;
-    let (mut known, mut grown, mut longest) = ([case.floor; SOURCES], [0u64; SOURCES], speed / frame_rate);
+    let mut longest = speed / frame_rate;
+    let mut known = [case.floor; SOURCES];
+    let mut grew: Vec<(usize, u64, u64)> = (0..SOURCES).map(|s| (s, 0, case.floor)).collect();
+    let mut issued: HashMap<Request, u64> = HashMap::new();
+    let mut held: Vec<(u64, usize, Body, i32)> = Vec::new();
+    let mut ran = 0;
     for frame in 0..2 * case.late + 16 {
         if frame > 0 {
             let step = speed * steps[usize::try_from(frame).unwrap() % steps.len()];
             run.clock.position += step;
             if step > longest + 1e-9 {
-                (longest, grown) = (step, [frame; SOURCES]);
+                longest = step;
+                grew.extend((0..SOURCES).map(|s| (s, frame, known[s])));
             }
         }
         let at = expected(&run.clock);
         if at.hour >= LAST {
             break;
         }
+        ran = frame;
         let (now, later): (Vec<_>, Vec<_>) = due.into_iter().partition(|(at, _, _)| *at <= frame);
         due = later;
-        for (_, _, request) in now {
+        for (_, delay, request) in now {
+            let s = request.source;
+            if run.outstanding.contains_key(&(s, request.hour, request.generation)) && delay > known[s] {
+                known[s] = delay;
+                grew.push((s, frame, delay));
+            }
+            issued.remove(&request);
             run.hand_request(request);
         }
+        let kept = at.slot.min(LAST);
+        for (request, at) in issued.iter().filter(|(r, _)| r.hour < kept && run.outstanding.contains_key(&(r.source, r.hour, r.generation))) {
+            let s = request.source;
+            if frame - at + 1 > known[s] {
+                known[s] = frame - at + 1;
+                grew.push((s, frame, known[s]));
+            }
+        }
+        issued.retain(|r, _| r.hour >= kept);
         let requests = run.asked()?;
         let snapshot = run.world.now;
         for request in requests {
@@ -747,9 +778,7 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
             seed ^= seed >> 7;
             seed ^= seed << 17;
             let delay = case.floor + seed % (case.late - case.floor + 1);
-            if delay > known[request.source] {
-                (known[request.source], grown[request.source]) = (delay, frame);
-            }
+            issued.insert(request, frame);
             run.pending.push((request, snapshot));
             if delay == 0 {
                 run.hand_request(request);
@@ -759,13 +788,16 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
         }
         run.check()?;
         for widget in 0..WIDGETS {
-            let (known, grown) = (known[SOURCE[widget]], grown[SOURCE[widget]]);
-            if frame > grown + 2 * known {
-                let body = run.page.hosted(widget).body();
-                if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
-                    return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers {}..={} frames late, frame {frame} ({known} frames late first asked at frame {grown}) presents {body:?} at hour {}", case.pacing, case.floor, case.late, at.hour));
-                }
+            let body = run.page.hosted(widget).body();
+            if !matches!(body, Body::Picture | Body::NotRecorded { .. }) {
+                held.push((frame, widget, body.clone(), at.hour));
             }
+        }
+    }
+    for (frame, widget, body, hour) in held.into_iter().filter(|(frame, ..)| *frame + case.late <= ran) {
+        let learning = grew.iter().any(|&(s, at, late)| s == SOURCE[widget] && at <= frame + late && frame <= at + late);
+        if !learning {
+            return Err(format!("widget {widget}: playing at {speed} h/s ({:?}) with answers {}..={} frames late, frame {frame} presents {body:?} at hour {hour} while the lateness was known: {grew:?}", case.pacing, case.floor, case.late));
         }
     }
     Ok(())

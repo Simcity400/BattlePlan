@@ -8,6 +8,8 @@ use crate::cadence::{Cadence, Clock, cadence};
 
 pub type SourceId = usize;
 
+pub const AHEAD: usize = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Request {
     pub source: SourceId,
@@ -168,6 +170,10 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    pub(crate) fn ahead(&self) -> &[Reading] {
+        &self.ahead
+    }
+
     fn answer(&self, hour: i32) -> Option<&Answered> {
         self.answers.iter().find(|a| a.hour == hour)
     }
@@ -240,6 +246,7 @@ pub struct Engine {
     pace: Option<(f64, f64, u64)>,
     step: f64,
     floor: u64,
+    motion: Option<(f64, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,6 +357,7 @@ impl Engine {
         };
         self.step = self.step.max(moved);
         self.pace = clock.playing.then_some((clock.position, clock.speed, clock.generation));
+        let changed = self.motion.replace((clock.speed, clock.playing)).is_some_and(|m| m != (clock.speed, clock.playing));
         let per_frame = if clock.playing && clock.frame_rate > 0.0 { (clock.speed / clock.frame_rate).max(self.step) } else { 0.0 };
         let mut cadence = cadence(clock);
         if let Some(extent) = self.extent
@@ -374,14 +382,20 @@ impl Engine {
         for (id, source) in self.sources.iter_mut().enumerate().filter(|(_, s)| s.live) {
             let at = source.at(cadence.slot, cadence.hour);
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
-            source.answers.retain(|a| a.hour >= kept);
+            let unanswered = source.asked.iter().filter(|a| a.hour < kept).map(|a| shown - a.shown + 1).max();
+            source.late = source.late.max(unanswered.unwrap_or(0));
             let wanted = reading_frame || !source.presentable(at, generation);
             let reach = (clock.position + source.late as f64 * per_frame).min(f64::from(last)).floor();
             let next = cadence.next.filter(|&n| n <= last);
-            let ahead = (1..)
+            let ahead: Vec<i32> = (1..)
                 .map_while(|j: i64| i32::try_from(i64::from(grid) + j * i64::from(cadence.stride)).ok().filter(|&h| clock.playing && (f64::from(h) <= reach || Some(h) == next)))
-                .map(|h| (h, true));
-            for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead) {
+                .take(AHEAD)
+                .collect();
+            let held = |hour: i32| hour >= kept && (!changed || hour <= cadence.hour);
+            source.answers.retain(|a| held(a.hour));
+            source.asked.retain(|a| held(a.hour));
+            source.ahead.retain(|r| held(r.hour));
+            for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
                 if source.needs(hour, generation, wanted) {
                     source.asked.push(Asked { hour, generation, issued: source.revision, shown });
                     out.requests.push(Request { source: id, hour, generation });

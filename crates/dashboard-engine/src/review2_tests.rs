@@ -202,7 +202,7 @@ fn item_9_a_coarse_next_reading_is_promoted_with_its_quality_not_fetched_again()
 }
 
 #[test]
-fn item_9_a_pause_keeps_the_prefetched_next_reading() {
+fn item_9_a_pause_drops_the_prefetched_next_reading_and_resuming_asks_it_again() {
     let mut engine = Engine::new();
     engine.source(army());
     for r in engine.frame(&clock(100.0, 30.0, true, 0)).requests {
@@ -210,5 +210,5 @@ fn item_9_a_pause_keeps_the_prefetched_next_reading() {
     }
     assert!(engine.frame(&clock(100.5, 0.0, false, 0)).requests.is_empty());
     let resumed = engine.frame(&clock(101.0, 30.0, true, 0)).requests;
-    assert!(resumed.iter().all(|r| r.hour == 102), "{resumed:?}");
+    assert_eq!(resumed.iter().map(|r| r.hour).collect::<Vec<_>>(), [101, 102], "nothing ahead of a paused clock is kept");
 }
