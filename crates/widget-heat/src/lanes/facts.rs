@@ -74,7 +74,7 @@ impl TileFacts<'_> {
         match &self.said {
             Said::Figure(f) => f.text().drawn.clone(),
             Said::Category(_, label) => category_label(self, label),
-            Said::Parts(parts, _) => parts.iter().max_by(|a, b| a.share.value().compare(b.share.value(), widget_core::Direction::Ascending).reverse()).map(|p| format!("{} {}", p.label, p.share.text().drawn)).unwrap_or_default(),
+            Said::Parts(parts, _) => parts.iter().max_by_key(|p| p.share.value().measured()).map(|p| format!("{} {}", p.label, p.share.text().drawn)).unwrap_or_default(),
         }
     }
 

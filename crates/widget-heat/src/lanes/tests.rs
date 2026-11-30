@@ -247,6 +247,24 @@ fn gap_hours_have_no_run_target() {
     assert_eq!(d.layout.visible[0].spoken.1, paused);
 }
 
+#[test]
+fn parts_readout_names_the_swatch() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+    b.category(Category::new("red", "Red", Some(Paint::Series(0)))).category(Category::new("blue", "Blue", Some(Paint::Series(1))));
+    let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
+    b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Parts(Arc::from([(Arc::from("red"), share(75)), (Arc::from("blue"), share(25))])));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
+    let lane = &d.layout.visible[0];
+    let red = Paint::Series(0).resolve(&kit.tokens);
+    let Some((_, TileLook::Stripes { stripes, .. })) = &lane.readout.as_ref().unwrap().swatch else { panic!("a parts swatch") };
+    let widest = stripes.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap().2;
+    assert_eq!(widest, red, "the swatch shows the largest part");
+    assert!(lane.spoken.1.starts_with("Red"), "the readout names the part its swatch shows: {:?}", lane.spoken.1);
+}
+
 #[derive(Clone, Debug)]
 struct Spec {
     lanes: Vec<Vec<(i32, i32, usize, Value)>>,
