@@ -976,3 +976,42 @@ fn a_bake_that_skipped_a_busy_unit_keeps_the_displaced_copy() {
     finds_held_damage(&cache, &b, &crate::Publication::default());
     assert_eq!(manifests(&cache), [a], "a bake of B that left a unit to another writer settled as clean and dropped A's displaced copy");
 }
+
+#[test]
+fn a_trusted_run_checks_a_complete_unit_it_did_not_write() {
+    let root = dir("trusted-damaged");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("trusted-damaged"), 1);
+    damaged_day(&cache, &key, span);
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::for_pass(key.clone(), Pass::Coarse)];
+    lanes[0].trusted = true;
+    drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
+    let done = match drive::finish(&cache, span, &mut lanes[0]) {
+        Finished::Done(done) => done,
+        Finished::Rebuild => drive::rebuild(&cache, &key, span, &stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).1,
+    };
+    assert_eq!(done.unwrap(), Done::Baked);
+    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the unit opens");
+    cursor.verify_chain().expect("a complete unit the run did not write is checked before it is reported baked, whatever the run trusts");
+}
+
+#[test]
+fn a_run_that_skipped_a_unit_does_not_end_complete() {
+    let mut second = unit(Pass::Coarse);
+    second.instance = 1;
+    let units = [unit(Pass::Coarse), second];
+    let (_, ended) = crate::run_units(
+        &units,
+        1,
+        &AtomicBool::new(false),
+        &|_| {},
+        |u: &Unit, _: &mut ()| {
+            let done = if u.instance == 0 { Done::Baked } else { Done::Skipped(Skip::WriterBusy) };
+            vec![(u.clone(), crate::Cost::default(), Ok(done))]
+        },
+        |_| None,
+    );
+    assert!(!matches!(ended, Ended::Complete), "a run that left a unit to another writer reported every unit baked: {ended:?}");
+}
