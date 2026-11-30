@@ -827,7 +827,8 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     };
     let prow = q.row.unwrap_or(row);
     let (now, before) = ((&model.rows, row), (&w.model.rows, prow));
-    if !unchanged(now, before, Some(&[INFO])) {
+    let whole = unchanged(now, before, None);
+    if !whole && !unchanged(now, before, Some(&[INFO])) {
         row_own(g, &rcx, line, &mut p);
         for (ci, c) in g.fit.cols.iter().enumerate() {
             p.outs.push(cell_out(g, &rcx, line, ci, c));
@@ -851,7 +852,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
                     && revealed(g.next_shown, next_row) == revealed(w.next_shown.as_deref(), was_next_row)
                     && next_unchanged(model, (g.next, next_row), (w.next, was_next_row), column));
             context &= scaled;
-            if !(scaled && unchanged(now, before, Some(&[column]))) {
+            if !(scaled && (whole || unchanged(now, before, Some(&[column])))) {
                 q.outs[ci] = cell_out(g, &rcx, line, ci, c);
             }
         }

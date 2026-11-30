@@ -202,18 +202,19 @@ fn name_of(store: &Store, row: usize) -> &str {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Compact {
-    Num(u8, i128),
-    Missing,
+    Num(u8, i128, bool),
+    Missing(bool),
     Slow,
 }
 
 impl Compact {
     fn of(key: SortKey<'_>) -> Compact {
+        let unread = facts::unread(key);
         match key {
-            SortKey::Value(v) => v.measured().map_or(Compact::Missing, |f| Compact::Num(f.scale(), f.units())),
+            SortKey::Value(v) => v.measured().map_or(Compact::Missing(unread), |f| Compact::Num(f.scale(), f.units(), unread)),
             SortKey::Text(t) if t.text().is_some() => Compact::Slow,
             SortKey::Rate(r) if r.measured().is_some() => Compact::Slow,
-            _ => Compact::Missing,
+            _ => Compact::Missing(unread),
         }
     }
 }
@@ -258,10 +259,10 @@ impl<'a> Sorter<'a> {
         let (ka, kb) = (self.keys.get(a).copied().unwrap_or(Compact::Slow), self.keys.get(b).copied().unwrap_or(Compact::Slow));
         let directed = |o: Ordering| if d == Direction::Descending { o.reverse() } else { o };
         match (ka, kb) {
-            (Compact::Num(sa, ua), Compact::Num(sb, ub)) => directed(if sa == sb { ua.cmp(&ub) } else { fixed(sa, ua).cmp(&fixed(sb, ub)) }),
-            (Compact::Missing, Compact::Missing) => Ordering::Equal,
-            (Compact::Missing, _) => Ordering::Greater,
-            (_, Compact::Missing) => Ordering::Less,
+            (Compact::Num(sa, ua, _), Compact::Num(sb, ub, _)) => directed(if sa == sb { ua.cmp(&ub) } else { fixed(sa, ua).cmp(&fixed(sb, ub)) }),
+            (Compact::Missing(_), Compact::Missing(_)) => Ordering::Equal,
+            (Compact::Missing(_), _) => Ordering::Greater,
+            (_, Compact::Missing(_)) => Ordering::Less,
             _ => sort_cmp(key_at(self.store, a, c), key_at(self.store, b, c), d),
         }
     }
@@ -286,8 +287,8 @@ impl<'a> Sorter<'a> {
 
     pub fn ties(&self, a: usize, b: usize) -> bool {
         match (self.keys.get(a), self.keys.get(b)) {
-            (Some(Compact::Num(sa, ua)), Some(Compact::Num(sb, ub))) => if sa == sb { ua == ub } else { fixed(*sa, *ua) == fixed(*sb, *ub) || fixed(*sa, *ua).cmp(&fixed(*sb, *ub)) == Ordering::Equal },
-            (Some(Compact::Missing), _) | (_, Some(Compact::Missing)) => false,
+            (Some(Compact::Num(sa, ua, _)), Some(Compact::Num(sb, ub, _))) => if sa == sb { ua == ub } else { fixed(*sa, *ua) == fixed(*sb, *ub) || fixed(*sa, *ua).cmp(&fixed(*sb, *ub)) == Ordering::Equal },
+            (Some(Compact::Missing(_)), _) | (_, Some(Compact::Missing(_))) => false,
             _ => self.sort.is_some_and(|(c, _)| same_sort(key_at(self.store, a, c), key_at(self.store, b, c))),
         }
     }
@@ -339,8 +340,7 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
         if let Some(c) = column {
             let cell = a.get(c).unwrap_or(&TableCell::Blank);
             let k = Compact::of(facts::sort_key(cell));
-            let prior = b.get(c).unwrap_or(&TableCell::Blank);
-            if o.keys.get(i) != Some(&k) || (k == Compact::Slow && cell != prior) || facts::unread(facts::sort_key(cell)) != facts::unread(facts::sort_key(prior)) {
+            if o.keys.get(i) != Some(&k) || (k == Compact::Slow && a.get(c) != b.get(c)) {
                 touched.push(i);
             }
         }
