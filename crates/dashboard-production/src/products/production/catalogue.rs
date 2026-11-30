@@ -1,6 +1,6 @@
 use dashboard_world::products::equipment_names::{self as names, EquipmentIcon, VariantName};
 
-use dashboard_base::products::{Country, validate_country, flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows, dated_holder}};
+use dashboard_base::products::{Country, validate_country, flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows, dated_holder, subject_missing}};
 use dashboard_base::{Source, products::{LoadContext, check_reply_budget, at_hour::{At, AtHour, Edits, Held, Owner, Read, ReadsAt, before, field_columns}}};
 use dashboard_follow::live::Source as Cell;
 use dashboard_query::{identity::Holders, series::ranked::GroupSelection};
@@ -332,7 +332,7 @@ impl AtHour for ProductionLicences {
         let resolve = |country: &Country| at.holders.slot_at(country, at.hour);
         let subject = params.subject.as_ref().map(resolve);
         if let Some(None) = subject {
-            return Ok(empty(params.subject.as_ref().and_then(|country| at.holders.not_known(country, at.hour)).unwrap_or_else(|| "The chosen country holds no tag at this hour".to_owned())));
+            return Ok(empty(params.subject.as_ref().map_or_else(String::new, |country| subject_missing(at.holders, country, at.hour))));
         }
         let chosen = match at.context.chosen_slots(params.group.as_ref(), &params.countries, at.holders, at.hour)? {
             Ok(chosen) => chosen,

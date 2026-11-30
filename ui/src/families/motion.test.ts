@@ -4531,7 +4531,7 @@ function timelineFixture(kind: string, hour: number, incomplete = false): Readon
           iconMissing: 'No icon', scientist: 0, lastScientist: null }],
         projects: [{ id: '1', owner: 1, local: 1, firstRead: firstHour, firstState: 'running', entries: [], attempts: [],
           statuses: [{ ...extent, readHour: firstHour, presentation: 0, progress: 5, state: 'running', iterations: 0,
-            scientistRead: null, lastScientistRead: null, attemptFrom: null }] }],
+            scientistRead: null, lastScientistRead: null }] }],
       } satisfies SpecialProjectsReply]]);
     default: throw new Error(`No motion fixture for ${kind}`);
   }

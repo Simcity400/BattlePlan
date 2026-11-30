@@ -72,6 +72,10 @@ export function flowSideNotes(...sides: readonly ReplySide[]): readonly string[]
   ]))];
 }
 
+export function flowUnresolvedNote(reply: Pick<CountryFlowReply, 'unresolved'>): readonly string[] {
+  return reply.unresolved.length ? [`Who holds ${reply.unresolved.join(', ')} is not known at this hour, so their flows cannot be shown.`] : [];
+}
+
 function blank(hour: number, extra: Partial<FlowModel>): FlowModel {
   return { hour, mode: 'centred', left: [], right: [], ribbons: [], parts: [], ...extra };
 }
@@ -232,7 +236,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
   const unproven = (sides: readonly ReplySide[]) => blank(hour, {
     mode: reply.subject === null ? 'bipartite' : 'centred',
     empty: text.notRecorded,
-    emptyDetail: flowSideNotes(...sides).join(' '),
+    emptyDetail: [...flowSideNotes(...sides), ...flowUnresolvedNote(reply)].join(' '),
     emptyKind: 'unavailable',
     warnings: reply.warnings,
   });
@@ -240,7 +244,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
   if (reply.subject !== null) {
     const { incoming, outgoing } = reply;
     if (!incoming.links.length && !outgoing.links.length) {
-      return incoming.missing || outgoing.missing ? unproven([incoming, outgoing]) : blank(hour, { empty: text.none, warnings: reply.warnings });
+      return incoming.missing || outgoing.missing || reply.unresolved.length ? unproven([incoming, outgoing]) : blank(hour, { empty: text.none, warnings: reply.warnings });
     }
     const subject = endpoints[reply.subject]!;
     const holder = holders[reply.subject];
@@ -288,7 +292,7 @@ export function projectCountryFlow(readView: BoundedReadView, text: CountryFlowT
 
   const { senders, receivers } = reply;
   if (!reply.links.length) {
-    return senders.missing || receivers.missing ? unproven([senders, receivers]) : blank(hour, { mode: 'bipartite', empty: text.none, warnings: reply.warnings });
+    return senders.missing || receivers.missing || reply.unresolved.length ? unproven([senders, receivers]) : blank(hour, { mode: 'bipartite', empty: text.none, warnings: reply.warnings });
   }
   const left = senders.links.map(link => node(link.from, 'left', link, link.others ?? undefined));
   const right = receivers.links.map(link => node(link.to, 'right', link, link.others ?? undefined));

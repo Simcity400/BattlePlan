@@ -35,7 +35,6 @@ function runAt(project: ProjectRecord, hour: number) {
 export const specialProjectsProjection: CardProjection<Record<string, never>> = registerFamilyProjection({
   family: 'card' as const,
   kind: 'special-projects',
-  playback: () => true,
   project(readView): CardModel {
     const hour = readView.hour;
     const raw = readView.panel<unknown>('main');
@@ -61,7 +60,7 @@ export const specialProjectsProjection: CardProjection<Record<string, never>> = 
         rows.push({
           kind: 'item',
           key: `running:${project.id}`,
-          readingKey: run.attemptFrom === null ? null : JSON.stringify([project.id, run.attemptFrom]),
+          readingKey: null,
           subject: subjectOf(project.id),
           ...base(readView, reply, info, extraOf(run.state)),
           meter: { fraction, text: formatRecordedPercent(run.progress) },

@@ -215,6 +215,16 @@ test('a partial reply never says there is none: emptiness needs both sides prove
   assert.equal(none.empty, TEXT.none);
   assert.equal(none.emptyKind, undefined);
   assert.equal(projectCountryFlow(view({ ...base, missing: 'Trade flows were not read at this hour' }), TEXT).emptyKind, 'unavailable');
+  const hidden = { ...base, endpoints: [endpoint(1, 'USA')], unresolved: ['ITA'] };
+  for (const reply of [{ ...hidden, subject: 0 }, hidden]) {
+    const shown = projectCountryFlow(view(reply), TEXT);
+    assert.equal(shown.emptyKind, 'unavailable', 'a chosen tag whose holder is unknown may hide every link');
+    assert.notEqual(shown.empty, TEXT.none);
+    assert.match(shown.emptyDetail ?? '', /ITA/);
+  }
+  const hiddenMatrix = projectTradeMatrix(view(hidden));
+  assert.equal(hiddenMatrix.emptyKind, 'unavailable');
+  assert.match(hiddenMatrix.emptyDetail ?? '', /ITA/);
 });
 
 test('the layout gives every ribbon its width at both ends, keeps labels apart, and hit-tests what it draws', () => {
@@ -288,6 +298,12 @@ test('the trade matrix keys a partner by its recorded slot and an unproven popul
   assert.equal(model.cells.present.size, 2);
   const absent = model.cells.absent;
   assert.equal(typeof absent === 'function' ? absent(0).kind : absent.kind, 'missing');
+  const proven = { ...reply, senders: { ...reply.senders, missing: null }, receivers: { ...reply.receivers, missing: null } };
+  assert.equal(projectTradeMatrix(view(proven)).partial, undefined);
+  const hidden = projectTradeMatrix(view({ ...proven, unresolved: ['ITA'] }));
+  assert.equal(hidden.partial, true, 'a chosen tag whose holder is unknown leaves the matrix partial, so it never moves against an incomplete scale');
+  const hiddenAbsent = hidden.cells.absent;
+  assert.equal(typeof hiddenAbsent === 'function' ? hiddenAbsent(0).kind : hiddenAbsent.kind, 'missing');
 });
 
 test('a faction is sent as the group, resolved in Rust at the hour, never as the union of its members or a one-member centre', async () => {

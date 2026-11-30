@@ -52,7 +52,6 @@ export function validateSpecialProjectsReply(input: unknown): SpecialProjectsRep
       || !integer(run.progress) || run.progress < -100 || run.progress > 100 || !STATES.includes(run.state as string) || run.state === 'completed' && run.progress !== 100
       || !nullableInteger(run.iterations) || run.iterations !== null && !(String(run.iterations) in input.iterationTexts)
       || !nullableInteger(run.scientistRead) || !nullableInteger(run.lastScientistRead)
-      || !nullableInteger(run.attemptFrom) || run.attemptFrom !== null && (!(run.state === 'running' || run.state === 'paused') || (run.attemptFrom as number) > (run.firstHour as number))
       || (run.lastScientistRead === null) !== ((input.presentations as ProjectPresentation[])[run.presentation as number].lastScientist === null)
       || (run.firstHour as number) < (project.firstRead as number)) return bad();
     if (!ordered(project.statuses as ProjectStatus[]) || !spansCovered(project.statuses as ProjectStatus[], input.available as HourSpan[])) return bad();

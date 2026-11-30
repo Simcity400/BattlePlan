@@ -1,7 +1,7 @@
 use dashboard_base::products::{
     Country, LoadContext,
     at_hour::{At, AtHour, Edits, Held, Owner, Read, ReadsAt, before, field_columns, warnings_through},
-    flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows, dated_holder},
+    flows::{CountryFlowReply, FlowEdge, FlowEnd, FlowEndpoint, FlowGap, FlowPart, FlowShape, build_flows, dated_holder, subject_missing},
     resources::{RESOURCE_DECIMALS, ResourceInfo, ResourceNaming},
     validate_country,
 };
@@ -341,7 +341,7 @@ impl AtHour for TradeFlow {
         let resolve = |country: &Country| at.holders.slot_at(country, at.hour);
         let subject = params.subject.as_ref().map(resolve);
         if let Some(None) = subject {
-            return Ok(CountryFlowReply::not_recorded(params.subject.as_ref().and_then(|country| at.holders.not_known(country, at.hour)).unwrap_or_else(|| "The chosen country holds no tag at this hour".to_owned()), RESOURCE_DECIMALS, warnings));
+            return Ok(CountryFlowReply::not_recorded(params.subject.as_ref().map_or_else(String::new, |country| subject_missing(at.holders, country, at.hour)), RESOURCE_DECIMALS, warnings));
         }
         let chosen = match at.context.groups.chosen_slots(params.group.as_ref(), &params.countries, at.holders, at.hour)? {
             Ok(chosen) => chosen,

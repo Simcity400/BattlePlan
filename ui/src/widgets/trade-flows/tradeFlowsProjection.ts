@@ -2,7 +2,7 @@ import { unavailableArt } from '../../families/art/types.ts';
 import { barsLabelText } from '../../families/bars/model.ts';
 import type { BoundedReadView } from '../../families/contract.ts';
 import { countryKey } from '../../dashboard/countryKey.ts';
-import { flowEndpointKey, flowSideNotes, presentFlowEndpoint, projectCountryFlow, scaledAmount, UNKNOWN_COUNTRY, unknownEndpointLabel } from '../../families/flow/countryFlow.ts';
+import { flowEndpointKey, flowSideNotes, flowUnresolvedNote, presentFlowEndpoint, projectCountryFlow, scaledAmount, UNKNOWN_COUNTRY, unknownEndpointLabel } from '../../families/flow/countryFlow.ts';
 import { countryFlowPicture, countryFlowPlan, flowProjectionOptions } from '../../families/flow/countryFlowPlan.ts';
 import type { FlowWidgetDeclaration } from '../../families/flow/declaration.ts';
 import type { FlowProjection } from '../../families/flow/model.ts';
@@ -174,7 +174,7 @@ export function projectTradeMatrix(readView: BoundedReadView): HeatMatrixModel {
   const reply = readView.panel<CountryFlowReply>('main');
   if (!reply) return blank({ empty: NOT_RECORDED, emptyKind: 'unavailable' });
   if (reply.missing) return blank({ empty: NOT_RECORDED, emptyDetail: reply.missing, emptyKind: 'unavailable', warnings: reply.warnings });
-  const notes = flowSideNotes(reply.senders, reply.receivers);
+  const notes = [...flowSideNotes(reply.senders, reply.receivers), ...flowUnresolvedNote(reply)];
   if (!reply.links.length) {
     return notes.length ? blank({ empty: NOT_RECORDED, emptyDetail: notes.join(' '), emptyKind: 'unavailable', warnings: reply.warnings }) : blank({ empty: NO_TRADE, warnings: reply.warnings });
   }

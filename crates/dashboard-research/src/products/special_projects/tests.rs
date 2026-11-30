@@ -239,7 +239,6 @@ struct Hour {
     holder: Option<bool>,
     program: Option<(u64, bool)>,
     programs_whole: bool,
-    progress: i32,
 }
 
 fn hour(at: i32, state: (u32, u8, u8, u64)) -> Hour {
@@ -255,7 +254,6 @@ fn hour(at: i32, state: (u32, u8, u8, u64)) -> Hour {
         holder: Some(true),
         program: None,
         programs_whole: true,
-        progress: 0,
     }
 }
 
@@ -265,7 +263,6 @@ fn frame(at: i32, spec: &Hour) -> replay_frame::frame::DecodedFrame {
         let mut row = ProjectRow { owner: 9001, local_id: 1, definition_id: 40, program_reference, started, ..Default::default() };
         row.state.current_offset = offset;
         row.state.not_completed = not_completed;
-        row.state.prototype_progress = spec.progress;
         row
     });
     *frame.tables[TableId::Projects.index()] =
@@ -405,41 +402,6 @@ fn t3_markers_are_kept_once_each_across_an_unknown_state_and_unavailable_project
     assert_eq!(markers(&facts), [(20, 20, true), (22, 22, true)], "each marker once, from the read that first listed it, however often it is read again, though projects were unavailable then");
     assert_eq!(facts.observed, [(20, 21), (23, 26)], "an hour with projects unavailable is not published");
     assert_eq!(attempts(&facts).len(), 1, "a marker followed by a later entry in one read proves another attempt");
-}
-
-#[test]
-fn a_restart_the_history_proves_between_two_projects_reads_never_joins_their_progress() {
-    let facts = recorded("attempt-reads", 20, 40, |at| Hour {
-        history: if at < 25 { vec![(0, 41, 20)] } else { vec![(0, 43, 24), (1, 44, 24)] },
-        projects_read: Some(if at < 30 { 20 } else { 30 }),
-        progress: if at < 30 { 20 } else { 40 },
-        ..hour(at, RUNNING)
-    });
-    let project = &facts.projects[0];
-    let proof = super::AttemptProof::of(facts.evidence_of(project).unwrap());
-    assert_eq!(attempts(&facts), [(0, 25, Some(24))], "the history proves a new attempt at its read 25");
-    let shown: Vec<(i32, i32, i32, Option<i32>)> = project.runs.iter().zip(super::attempts_from(&project.runs, &proof)).map(|(run, from)| (run.first, run.read, run.progress, from)).collect();
-    assert_eq!(shown.first().map(|run| run.3), Some(Some(20)));
-    let stale = shown.iter().filter(|run| run.1 == 20).map(|run| run.3).collect::<BTreeSet<_>>();
-    let fresh = shown.iter().filter(|run| run.1 == 30).map(|run| run.3).collect::<BTreeSet<_>>();
-    assert_eq!((stale.len(), fresh.len()), (1, 1), "each Projects read keeps one attempt: {shown:?}");
-    assert_ne!(stale, fresh, "the 20% read before the proven restart and the 40% read after it are different attempts: {shown:?}");
-}
-
-#[test]
-fn a_completion_the_history_dates_between_two_projects_reads_ends_the_attempt() {
-    let facts = recorded("attempt-completion", 20, 40, |at| Hour {
-        history: if at < 25 { Vec::new() } else { vec![(0, M, 24)] },
-        projects_read: Some(if at < 30 { 20 } else { 30 }),
-        progress: if at < 30 { 20 } else { 40 },
-        ..hour(at, RUNNING)
-    });
-    let project = &facts.projects[0];
-    assert!(attempts(&facts).is_empty(), "a completion with nothing after it proves no new attempt");
-    let from = super::attempts_from(&project.runs, &super::AttemptProof::of(facts.evidence_of(project).unwrap()));
-    let read = |stamp: i32| project.runs.iter().zip(&from).filter(|(run, _)| run.read == stamp).map(|(_, from)| *from).collect::<BTreeSet<_>>();
-    assert_eq!(read(20).len(), 1);
-    assert_ne!(read(20), read(30), "the 20% before the completion dated 24 and the 40% after it never share an attempt");
 }
 
 #[test]
@@ -1402,7 +1364,7 @@ fn sparse_stretches_skip_re_reading_already_seen_completions() {
 #[test]
 fn the_card_at_an_hour_orders_running_by_progress_and_dates_a_completion_only_by_a_marker_of_that_attempt() {
     let info = |name: &str| ProjectPresentation { name: name.into(), specialization: None, specialization_name: None, icon: None, icon_missing: None, scientist: 0, last_scientist: None };
-    let status = |first_hour: i32, last_hour: i32, presentation: u32, state: ProjectState, progress: i32| ProjectStatus { first_hour, last_hour, read_hour: first_hour, presentation, progress, state, iterations: None, scientist_read: None, last_scientist_read: None, attempt_from: None };
+    let status = |first_hour: i32, last_hour: i32, presentation: u32, state: ProjectState, progress: i32| ProjectStatus { first_hour, last_hour, read_hour: first_hour, presentation, progress, state, iterations: None, scientist_read: None, last_scientist_read: None };
     let completion = |date: i32, read_hour: i32| ProjectEntry { ordinal: 0, date, completion: true, read_hour, counted: true, presentation: None };
     let project = |id: &str, first_state: ProjectState, statuses: Vec<ProjectStatus>, entries: Vec<ProjectEntry>| ProjectRecord { id: id.into(), owner: 1, local: 0, first_read: 10, first_state, statuses, entries, attempts: Vec::new() };
     let presentations = (0..8).map(|n| info(&format!("Invented project {n}"))).collect::<Vec<_>>();
@@ -1431,38 +1393,6 @@ fn the_card_at_an_hour_orders_running_by_progress_and_dates_a_completion_only_by
     assert_eq!(shown_at(&gapped, &presentations, &available, 40, &[]).completed, [ShownCompleted { project: 0, date: None }], "a marker across an unread gap does not link the attempt to its completion");
     let compact = vec![project("c", Running, vec![status(10, 19, 0, Running, 80), status(30, 50, 1, Completed, 100)], vec![completion(20, 20)])];
     assert_eq!(shown_at(&compact, &presentations, &available, 40, &[Some(20)]).completed, [ShownCompleted { project: 0, date: Some(20) }], "a compact Current reply dates the completion from its block's start, keeping each status's own bounds");
-}
-
-#[test]
-fn an_attempt_continues_only_through_adjoining_active_statuses_that_never_lose_progress_or_cross_a_proven_attempt() {
-    use super::{AttemptProof, attempt_from, facts::{Attempt, Entry, Run}};
-    let run = |first: i32, last: i32, state: ProjectState, progress: i32| Run { first, last, read: first, look: 0, progress, state, iterations: None, scientist_read: None, last_scientist_read: None };
-    let attempts_with = |runs: &[Run], proof: &AttemptProof<'_>| {
-        let forward = super::attempts_from(runs, proof);
-        assert_eq!(forward, (0..runs.len()).map(|at| attempt_from(runs, at, proof)).collect::<Vec<_>>(), "the Current reply's walk back agrees with the whole history");
-        forward
-    };
-    let attempts_from = |runs: &[Run], proven: &[Attempt]| attempts_with(runs, &AttemptProof { proven, completed: Vec::new(), through: Some(i32::MAX) });
-    let proof = |read: i32| Attempt { read, since: None, entry: Entry { ordinal: 0, reward: 1, option: 1, date: read } };
-    let steady = [run(0, 9, ProjectState::Running, 10), run(10, 19, ProjectState::Running, 20), run(20, 29, ProjectState::Paused, 20), run(30, 39, ProjectState::Running, 35)];
-    assert_eq!(attempts_from(&steady, &[]), [Some(0); 4], "progress that grows or pauses stays one attempt");
-    let restarted = [run(0, 9, ProjectState::Running, 80), run(10, 19, ProjectState::Running, 5), run(20, 29, ProjectState::Running, 9)];
-    assert_eq!(attempts_from(&restarted, &[]), [Some(0), Some(10), Some(10)], "a drop in progress is a restart with the same scientist, never progress backwards");
-    let cancelled = [run(0, 9, ProjectState::Running, 40), run(10, 10, ProjectState::Cancelled, 40), run(11, 19, ProjectState::Running, 40)];
-    assert_eq!(attempts_from(&cancelled, &[]), [Some(0), None, Some(11)], "another state between starts a new attempt and has none itself");
-    let gapped = [run(0, 9, ProjectState::Running, 10), run(15, 19, ProjectState::Running, 30)];
-    assert_eq!(attempts_from(&gapped, &[]), [Some(0), Some(15)], "an unobserved gap may hide a restart");
-    assert_eq!(attempts_from(&steady, &[proof(5)]), [Some(0), Some(10), Some(10), Some(10)], "a proven attempt read inside a status starts a new attempt at the next status");
-    assert_eq!(attempts_from(&steady, &[proof(10)]), [Some(0), Some(10), Some(10), Some(10)], "a proven attempt read at a status's first hour starts the attempt there");
-    assert_eq!(attempts_from(&steady, &[proof(0), proof(45)]), [Some(0); 4], "proofs outside the stretch change nothing");
-    let stale = [run(0, 9, ProjectState::Running, 20), Run { iterations: Some(1), ..run(10, 23, ProjectState::Running, 20) }, run(24, 30, ProjectState::Running, 40)];
-    let stale = [stale[0].clone(), Run { read: 0, ..stale[1].clone() }, stale[2].clone()];
-    assert_eq!(attempts_from(&stale, &[proof(12)]), [Some(0), Some(0), Some(24)], "a proof is dated against the Projects reads: a status still showing the read before it stays in the old attempt");
-    assert_eq!(attempts_with(&steady, &AttemptProof { proven: &[], completed: vec![15], through: Some(i32::MAX) }), [Some(0), Some(0), Some(20), Some(20)], "a completion dated between two reads ends the attempt though progress kept rising");
-    assert_eq!(attempts_with(&steady, &AttemptProof { proven: &[], completed: Vec::new(), through: None }), [Some(0), Some(10), Some(20), Some(30)], "without a history read nothing proves two reads are one attempt");
-    assert_eq!(attempts_with(&steady, &AttemptProof { proven: &[], completed: Vec::new(), through: Some(20) }), [Some(0), Some(0), Some(0), Some(30)], "a read after the last history read is not yet proven to continue");
-    let unknown = [run(0, 9, ProjectState::Unknown, 10), run(10, 19, ProjectState::Completed, 100)];
-    assert_eq!(attempts_from(&unknown, &[]), [None, None], "a state that is not running or paused has no attempt");
 }
 
 #[test]

@@ -5595,11 +5595,7 @@ scientistRead: number | null,
 /**
  * The program read that last named `lastScientist`.
  */
-lastScientistRead: number | null,
-/**
- * The first hour of the attempt a running or paused status belongs to. A gap, another state, a drop in progress, a history not read through the later status's Projects read, or a completion or attempt the history records between the two reads starts a new one. None for any other state.
- */
-attemptFrom: number | null, };
+lastScientistRead: number | null, };
 export type OwnerRead = {
 /**
  * The Projects read of a raw owner that supplied the list at these hours.

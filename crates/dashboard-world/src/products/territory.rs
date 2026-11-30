@@ -297,8 +297,7 @@ impl AtHour for TerritoryShare {
     }
 
     fn valid_through(_frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> i32 {
-        let unknown = at.holders.unknown.iter().map(|&(first, last, _)| (first, last));
-        at.context.valid_through(params.group.as_ref(), at.hour).min(unknown_through(unknown.chain(at.holders.unlinked().iter().copied()), at.hour))
+        at.context.valid_through(params.group.as_ref(), at.hour).min(at.holders.next_change(at.hour).map_or(i32::MAX, |edge| edge - 1))
     }
 
     fn reply(frame: &DecodedFrame, params: &Self::Params, at: &At<'_, Self::Context>) -> io::Result<Self::Reply> {
@@ -339,9 +338,6 @@ fn unresolved_at<'p>(holders: &Holders, params: &'p TerritoryShareParams, hour: 
     (untagged, super::group_members::unresolved_tags(params.group.as_ref(), &params.countries, holders, hour))
 }
 
-fn unknown_through(spans: impl IntoIterator<Item = (i32, i32)>, hour: i32) -> i32 {
-    spans.into_iter().flat_map(|(first, last)| [Some(first), last.checked_add(1)]).flatten().filter(|&edge| edge > hour).min().map_or(i32::MAX, |edge| edge - 1)
-}
 
 pub struct TerritoryBreakdown;
 
@@ -799,11 +795,6 @@ mod tests {
         TerritoryTotalRow { slot, owned_states, controlled_states: Recorded::Value(controlled_states), ..TerritoryTotalRow::default() }
     }
 
-    #[test]
-    fn a_share_holds_only_until_the_next_unknown_holder_interval_begins_or_ends() {
-        let unknown = [(100, 109), (110, 119)];
-        assert_eq!((unknown_through(unknown, 90), unknown_through(unknown, 105), unknown_through(unknown, 115), unknown_through(unknown, 200)), (99, 109, 119, i32::MAX), "adjacent intervals with different reasons each end the reply");
-    }
 
     #[test]
     fn a_share_is_of_the_worlds_territory_and_unknown_where_the_world_is_not_recorded() {

@@ -1,4 +1,4 @@
-use dashboard_query::identity::{Country, Holder, Holders};
+use dashboard_query::identity::{Country, Holder, Holders, TAG_UNLINKED};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(any(test, feature = "export-types"))]
@@ -269,6 +269,16 @@ fn dated_partners(partners: impl IntoIterator<Item = (bool, Key)>, holder: &dyn 
     let mut dated = partners.into_iter().map(|(receiver, key)| key.slot().and_then(|slot| holder(slot).map(|id| (receiver, slot, id)))).collect::<Option<Vec<_>>>()?;
     dated.sort_unstable();
     Some(dated)
+}
+
+pub fn subject_missing(holders: &Holders, country: &Country, hour: i32) -> String {
+    if let Some(reason) = holders.not_known(country, hour) {
+        return reason;
+    }
+    match (country, holders.at(country, hour).map(|run| run.holder)) {
+        (Country::Tag(tag), Some(Holder::Unresolved)) => format!("Who holds {tag} is not known: {TAG_UNLINKED}"),
+        _ => "The chosen country holds no tag at this hour".to_owned(),
+    }
 }
 
 pub fn dated_holder(holders: &Holders, slot: u32, hour: i32) -> Option<u32> {
@@ -724,6 +734,10 @@ mod tests {
         assert_eq!(straight.1, Some(vec![(GER, GER * 10, TUR, TUR * 10), (POR, POR * 10, IRN, IRN * 10)]), "a link folded at both ends names each pair it carries");
         assert_eq!(straight.0, crossed.0, "the same partners on each side");
         assert_ne!(straight.1, crossed.1, "but crossed pairs are a different ribbon");
+        let run = |first, last, holder| dashboard_query::identity::HolderRun { first, last, holder, starts_segment: true };
+        let holders = Holders::new([("ENG".to_owned(), vec![run(0, 100, Holder::Unresolved)]), ("GER".to_owned(), vec![run(0, 10, Holder::Found { slot: GER, id: 1 })])].into(), Vec::new());
+        assert!(subject_missing(&holders, &Country::Tag("ENG".into()), 50).starts_with("Who holds ENG is not known"), "a single chosen tag with an unresolved holder is named, never called absent");
+        assert_eq!(subject_missing(&holders, &Country::Tag("GER".into()), 50), "The chosen country holds no tag at this hour", "a tag known to hold nothing is absent");
         let mut unresolved = build(&[edge(ITA, SPR, 0, Some(1))], 1, &shape(None, None, false));
         unresolved.unresolved_chosen(&["ENG"]);
         assert_eq!(unresolved.unresolved, ["ENG"]);
