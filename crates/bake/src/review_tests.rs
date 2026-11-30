@@ -525,3 +525,24 @@ fn rebake_preserves_input_recording() {
     assert!(refused.as_ref().is_err_and(|why| why.to_string().contains("input recording")), "a rebake over its own input must be refused: {refused:?}");
     assert_eq!(std::fs::read(&recording).unwrap(), b"the user's recording", "the recording was discarded");
 }
+
+#[test]
+fn completed_resume_verifies_before_publish() {
+    let root = dir("resumed-complete");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("resumed-complete"), 1);
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::new(key.clone())];
+    drive::produce(&cache, span, Pass::Coarse, &mut lanes, &mut [fold()], &mut Hours { stop: None }, &stop);
+    lanes[0].writer.as_mut().expect("the pass holds its writer").commit().unwrap();
+    drop(lanes[0].writer.take());
+    let path = cache.path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(7).position(|window| window == b"hour 23").expect("the day 0 delta");
+    bytes[at] = b'H';
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(bake_one(&cache, &key, span, Pass::Coarse, &stop, None).unwrap(), Done::Baked);
+    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the resumed unit opens");
+    cursor.verify_chain().expect("a resumed unit that was never verified is checked before it is reported baked");
+}
