@@ -1219,3 +1219,22 @@ proptest! {
         prop_assert!(outside.is_empty(), "{}", outside.join("\n"));
     }
 }
+
+#[test]
+fn percentage_loss_prints_signed_change() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    b.hero("stab", "Stability", Format::WholePercent, known(25)).change(known(50));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let h = hero_of(&d.layout, "stab");
+    let drawn: Vec<String> = h.drawn.marks.iter().filter_map(|mk| if let crate::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
+    assert!(drawn.iter().any(|t| t == "\u{2212}25%"), "a fall from 50% to 25% is drawn as \u{2212}25%: {drawn:?}");
+    assert!(h.drawn.spoken.spoken.contains("\u{2212}25%"), "{}", h.drawn.spoken.spoken);
+    let mut up = CardBuilder::new(HOUR, "Level", percent());
+    up.hero("stab", "Stability", Format::WholePercent, known(50)).change(known(25));
+    let m = up.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 300.0);
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Hero(Arc::from("stab"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Exact("+25%".into())), "a rise is signed too: {:?}", tip.rows);
+}

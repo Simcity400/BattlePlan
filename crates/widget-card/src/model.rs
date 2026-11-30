@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Scalars, ScalarsDelta, Spec, Table, TableDelta, Valid, Writer};
 use widget_core::value::{Reason, Text};
-use widget_core::{Art, Format, NumberFormat, TextValue, Value};
+use widget_core::{Art, Format, NumberFormat, Percent, TextValue, Value};
 use widget_meter::{Figure, MeterBuilder, MeterDelta, MeterModel, MeterMut, Who};
 
 pub mod col {
@@ -705,13 +705,24 @@ impl HeroMut<'_> {
 }
 
 pub fn signed(format: &Format) -> Format {
-    match format {
-        Format::Number(n) => Format::Number(n.clone().signed()),
-        Format::Integer => Format::Number(NumberFormat::new(0).signed()),
-        Format::Decimal1 => Format::Number(NumberFormat::new(1).signed()),
-        other => other.clone(),
-    }
+    let points = |decimals: u8| NumberFormat::new(decimals).percent(Percent::Points);
+    Format::Number(
+        match format {
+            Format::Number(n) => n.clone(),
+            Format::Integer => NumberFormat::new(0),
+            Format::Decimal1 | Format::Width => NumberFormat::new(1),
+            Format::Amount => NumberFormat::new(1 + 1),
+            Format::Progress | Format::WholePercent => points(0),
+            Format::Percent2 => points(1 + 1).fixed(),
+            Format::RecordedPercent => points(widget_core::fixed::MAX_SCALE),
+            Format::Share => NumberFormat::new(1).percent(Percent::Fraction),
+            Format::ClockSeconds => NumberFormat::new(0).unit(SECONDS),
+        }
+        .signed(),
+    )
 }
+
+const SECONDS: &str = "s";
 
 pub struct CardBuilder {
     hour: i32,
