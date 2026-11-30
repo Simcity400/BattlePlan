@@ -228,7 +228,8 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             continue;
         }
         let x = centre(b, s, head as f32);
-        let flat = sum.min == sum.max;
+        let (lo, hi) = (sum.drawn_min(), sum.drawn_max());
+        let flat = lo == hi;
         if let Some(p) = prev.filter(|_| !sum.breaks_before()) {
             if let Some(fill) = area {
                 out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { sum.first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
@@ -247,7 +248,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
         }
         if !flat {
             flush(out, &mut run, line, gk, &mut n);
-            seg(out, next(gk, &mut n), Point::new(x, sum.min), Point::new(x, sum.max), line);
+            seg(out, next(gk, &mut n), Point::new(x, lo), Point::new(x, hi), line);
         }
         prev = if sum.breaks_after() { None } else { Some(Point::new(x, sum.last)) };
         if prev.is_none() {
