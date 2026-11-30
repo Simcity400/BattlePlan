@@ -24,7 +24,7 @@ use super::session::recording;
 
 pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 26.0, gap: 6.0 };
 
-fn start() -> App {
+pub fn start() -> App {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
     let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
@@ -414,7 +414,7 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     assert!(matches!(app.export().state(), Exporting::Cancelled { .. }));
 }
 
-fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
+pub fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let role = Role((pick % 3) as u16);
     let awaited = |tokens: Vec<Token>| crate::check::token(&tokens, pick);
     let slot_token = app.campaigns().slot(role).map_or(Vec::new(), Machine::awaiting);

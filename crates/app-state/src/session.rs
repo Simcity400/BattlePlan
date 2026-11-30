@@ -410,7 +410,7 @@ impl Campaigns {
     }
 
     pub fn step(&mut self, role: Role, event: CampaignEvent) -> Outcome<CampaignEffect> {
-        let Some(slot) = self.slots.get_mut(usize::from(role.0)) else { return Outcome::Ignored(Ignored::NotNow) };
+        let Some(slot) = self.slots.get_mut(usize::from(role.0)) else { return Outcome::Ignored(if event.reply().is_some() { Ignored::Stale } else { Ignored::NotNow }) };
         let outcome = slot.step(event);
         if self.shown == Some(role) && slot.state == Campaign::Empty {
             let next = self.roles().map(|(role, _)| role).next();
