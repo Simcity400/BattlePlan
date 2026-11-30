@@ -44,6 +44,7 @@ pub struct Dataset {
     pub inputs: &'static [Input],
     pub stored: Stored,
     pub seed: Seed,
+    pub series: bool,
     pub open: fn(&Instance, &Facts) -> Box<dyn Fold>,
 }
 
@@ -55,6 +56,10 @@ pub trait Fold: Send {
     fn take(&mut self, out: &mut Vec<u8>) -> bool;
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
+
+    fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
+        None
+    }
 
     fn shown(&self) -> &State;
 

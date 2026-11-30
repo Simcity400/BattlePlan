@@ -404,6 +404,14 @@ impl LevelBuilder {
     pub fn take(&mut self, level: usize) -> Vec<(i32, Vec<u8>)> {
         std::mem::take(&mut self.out[level])
     }
+
+    pub fn ready(&mut self, level: usize, hour: i32) -> Vec<(i32, Vec<u8>)> {
+        let shift = LEVELS[level];
+        let closed = (i64::from(hour) + 1) & ((1 << shift) - 1) == 0 || hour == self.chunk.last();
+        let keep = usize::from(!closed && !self.out[level].is_empty());
+        let n = self.out[level].len() - keep;
+        self.out[level].drain(..n).collect()
+    }
 }
 
 pub fn build(chunk: Span, hours: &[(i32, Vec<u8>)]) -> Result<[Vec<(i32, Vec<u8>)>; LEVELS.len()], CodecError> {
