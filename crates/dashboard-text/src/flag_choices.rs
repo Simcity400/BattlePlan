@@ -73,6 +73,22 @@ pub struct Chain {
     pub refusal: Option<String>,
 }
 
+const ART_KEY: &str = "flag-chain/1/";
+
+impl Chain {
+    pub fn art_key(&self) -> Option<String> {
+        if self.candidates.is_empty() || self.candidates.iter().any(|key| key.is_empty() || key.contains(';')) {
+            return None;
+        }
+        Some(format!("{ART_KEY}{}", self.candidates.join(";")))
+    }
+
+    pub fn from_art_key(key: &str) -> Option<Self> {
+        let candidates: Vec<String> = key.strip_prefix(ART_KEY)?.split(';').map(str::to_owned).collect();
+        candidates.iter().all(|key| !key.is_empty()).then_some(Self { candidates, refusal: None })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance<'a> {
     pub cosmetic: &'a [u8],

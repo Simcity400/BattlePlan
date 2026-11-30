@@ -17,7 +17,7 @@ use dataset::{Instance, Recording, StateCodec};
 use timeline::{Cache, Span};
 
 pub use meter::{Cost, Report};
-pub use open::{Content, Opened, facts_key, open};
+pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
 pub use pictures::{Pictures, verify_pictures};
 pub use plan::{Pass, Plan, Unit, units, units_of};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
@@ -35,6 +35,9 @@ mod resume_tests;
 
 #[cfg(test)]
 mod fold_property;
+
+#[cfg(test)]
+mod facts_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -260,37 +263,97 @@ fn rebuild_unit(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span
 pub fn rebake(opened: &Opened, cache: &Cache, instance: &Instance, chunk: Span, stop: &AtomicBool) -> io::Result<Done> {
     let dataset = fold_of(instance)?;
     let recording = opened.source.replay_ref().recording();
-    opened.source.in_scope(|| {
-        rebake_with(&opened.path, cache, &dataset::cache_key(&opened.recording, instance, chunk), chunk, stop, || {
+    let key = dataset::cache_key(&opened.recording, instance, chunk);
+    let done = opened.source.in_scope(|| {
+        rebake_with(&opened.path, cache, &key, chunk, stop, || {
             let feed: Box<dyn drive::Feed> = Box::new(drive::Readers::new(recording, &opened.recording.segments, &[dataset]));
             Ok(((dataset.open)(instance, &opened.facts), feed))
         })
-    })
+    })?;
+    let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
+    let held = done == Done::Skipped(Skip::ReadersPresent);
+    Publication::default().settle(cache, &manifest, &[Settled { key: &key, chunk, done: Some(done), damaged: held }])?;
+    Ok(done)
 }
 
 pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::CacheKey, chunk: Span, stop: &AtomicBool, make: impl FnMut() -> io::Result<(Box<dyn dataset::Fold>, Box<dyn drive::Feed + 'a>)>) -> io::Result<Done> {
     platform::refuse_overwriting(input, &cache.path(key))?;
+    timeline_unit(cache, key, chunk)?;
     if !cache.discard(key)? {
         return Ok(Done::Skipped(Skip::ReadersPresent));
     }
     drive::rebuild(cache, key, chunk, &[Pass::Coarse, Pass::Fine], stop, make).1
 }
 
-pub(crate) fn publish(cache: &Cache, manifest: &dataset::Manifest, key: &timeline::CacheKey, chunk: Span, published: &AtomicBool, done: Done) -> io::Result<()> {
-    if done != Done::Baked || published.load(Ordering::Acquire) || cache.open(key, chunk, StateCodec).map_err(io)?.is_none() || published.swap(true, Ordering::AcqRel) {
-        return Ok(());
+fn timeline_unit(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<()> {
+    let path = cache.path(key);
+    match timeline::Cursor::open(&path, key, chunk, StateCodec) {
+        Ok(_) | Err(timeline::Error::Corrupt(_) | timeline::Error::Codec(_) | timeline::Error::InUse) => Ok(()),
+        Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(timeline::Error::Mismatch(why)) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} is not removed for a rebake: {why}", path.display()))),
+        Err(timeline::Error::ForeignKey) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} is not removed for a rebake: it is another unit's timeline", path.display()))),
+        Err(error) => Err(io(error)),
     }
-    dataset::write_manifest(cache, manifest).inspect_err(|_| published.store(false, Ordering::Release))
 }
 
-pub(crate) fn publish_job(cache: &Cache, manifest: &dataset::Manifest, outcomes: Vec<(timeline::CacheKey, Outcome)>, published: &AtomicBool, bad: &AtomicBool) -> Vec<Outcome> {
-    if outcomes.iter().any(|(_, (_, cost, done))| cost.damaged > 0 && !matches!(done, Ok(Done::Baked))) {
-        bad.store(true, Ordering::Release);
+pub(crate) struct Settled<'a> {
+    pub key: &'a timeline::CacheKey,
+    pub chunk: Span,
+    pub done: Option<Done>,
+    pub damaged: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Publication {
+    variant: Mutex<Variant>,
+}
+
+#[derive(Default)]
+struct Variant {
+    written: bool,
+    bad: bool,
+}
+
+impl Publication {
+    pub(crate) fn settle(&self, cache: &Cache, manifest: &dataset::Manifest, units: &[Settled<'_>]) -> io::Result<()> {
+        let mut variant = self.variant.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if units.iter().any(|unit| unit.damaged && unit.done != Some(Done::Baked)) {
+            variant.bad = true;
+            variant.written = false;
+            if dataset::read_manifests(cache, &manifest.recording.identity)?.contains(manifest) {
+                match std::fs::remove_file(dataset::manifest_path(cache, &manifest.recording)) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
+            }
+        }
+        if variant.bad || variant.written {
+            return Ok(());
+        }
+        for unit in units.iter().filter(|unit| unit.done == Some(Done::Baked)) {
+            if cache.open(unit.key, unit.chunk, StateCodec).map_err(io)?.is_some() {
+                dataset::write_manifest(cache, manifest)?;
+                variant.written = true;
+                break;
+            }
+        }
+        Ok(())
     }
+}
+
+pub(crate) fn settled(outcomes: &[(timeline::CacheKey, Outcome)]) -> Vec<Settled<'_>> {
+    outcomes.iter().map(|(key, (unit, cost, done))| Settled { key, chunk: unit.chunk, done: done.as_ref().ok().copied(), damaged: cost.damaged > 0 }).collect()
+}
+
+pub(crate) fn publish_job(cache: &Cache, manifest: &dataset::Manifest, outcomes: Vec<(timeline::CacheKey, Outcome)>, publication: &Publication) -> Vec<Outcome> {
+    let refused = publication.settle(cache, manifest, &settled(&outcomes)).err().map(|error| error.to_string());
     outcomes
         .into_iter()
-        .map(|(key, (unit, cost, done))| {
-            let done = done.and_then(|done| if bad.load(Ordering::Acquire) { Ok(done) } else { publish(cache, manifest, &key, unit.chunk, published, done).map(|()| done) });
+        .map(|(_, (unit, cost, done))| {
+            let done = match (&refused, done) {
+                (Some(why), Ok(Done::Baked)) => Err(io::Error::other(why.clone())),
+                (_, done) => done,
+            };
             (unit, cost, done)
         })
         .collect()
@@ -314,14 +377,13 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
         return Baked { report: Report::new(), ended: Ended::Failed(error) };
     }
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
-    let published = AtomicBool::new(false);
-    let bad = AtomicBool::new(false);
+    let publication = Publication::default();
     let trusted = dataset::read_manifests(cache, &opened.recording.identity).is_ok_and(|held| held.contains(&manifest));
     let jobs = jobs(&units(opened, plan));
     let run = |job: &Job, _: &mut ()| {
         let outcomes = opened.source.in_scope(|| run_job(opened, cache, plan, job, trusted, stop));
         let keyed = outcomes.into_iter().map(|outcome| (dataset::cache_key(&opened.recording, &plan.instances[outcome.0.instance], outcome.0.chunk), outcome)).collect();
-        publish_job(cache, &manifest, keyed, &published, &bad)
+        publish_job(cache, &manifest, keyed, &publication)
     };
     let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
     let (mut report, ended) = run_units(&jobs, plan.workers, stop, progress, run, through);

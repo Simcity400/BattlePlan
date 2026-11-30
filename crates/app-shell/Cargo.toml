@@ -17,6 +17,7 @@ path = "src/main.rs"
 app-harness.workspace = true
 app-state.workspace = true
 bake.workspace = true
+content-reader-layers.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-engine.workspace = true
@@ -44,6 +45,7 @@ viewer-runtime.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true
+widget-table.workspace = true
 widget-core.workspace = true
 winit = "=0.30.13"
 

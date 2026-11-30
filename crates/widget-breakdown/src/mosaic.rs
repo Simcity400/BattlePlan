@@ -88,7 +88,7 @@ pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> (Vec<Option<Rect>>, 
 }
 
 struct Plan {
-    pieces: Vec<Piece>,
+    pieces: Vec<Option<Piece>>,
     rects: Vec<Option<Rect>>,
     packing: Vec<i64>,
 }
@@ -99,18 +99,18 @@ fn top_plan(c: &Ctx2<'_, '_>, area: Rect) -> Plan {
     let mut weights = Vec::new();
     for &p in &c.tree.parts {
         if let Some(v) = positive(&c.value(p)) {
-            pieces.push(Piece::Row(c.model.rows.rows()[p].key.clone()));
+            pieces.push(Some(Piece::Row(c.model.rows.rows()[p].key.clone())));
             weights.push(v);
         }
     }
     let sum: f64 = weights.iter().sum();
     let gross = c.whole.withheld.is_some() && !matches!(c.model.spec.0.whole, Value::Partial { bound: widget_core::Bound::AtLeast, .. });
-    if c.whole.rest.is_some() && !gross {
-        let whole = positive(&c.model.spec.0.whole).unwrap_or(sum);
-        if whole > sum {
-            pieces.push(Piece::Rest);
-            weights.push(whole - sum);
-        }
+    if !gross
+        && c.whole.unsplit.is_none()
+        && let Some(whole) = positive(&c.model.spec.0.whole).filter(|w| *w > sum)
+    {
+        pieces.push(c.whole.rest.is_some().then_some(Piece::Rest));
+        weights.push(whole - sum);
     }
     let (rects, packing) = squarify(&weights, area, st.mosaic_gap);
     Plan { pieces, rects, packing }
@@ -151,6 +151,13 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
         let Some(rect) = now.rects[n] else { continue };
         let to = then.as_ref().and_then(|t| t.rects[n]).unwrap_or(rect);
         let tw = Tween::new(rect, to);
+        let Some(piece) = piece else {
+            let key = Key::of(("breakdown", "tile", "not known"));
+            picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
+            picture.push(Mark::Hatch { key: key.child("hatch"), rect: tw, radius: st.mosaic_radius });
+            shown_as(&mut picture, &none, "not known", Shown::Missing);
+            continue;
+        };
         let key = Key::of(("breakdown", "tile", format!("{piece:?}").as_str()));
         match piece {
             Piece::Rest => {

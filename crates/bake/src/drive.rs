@@ -152,6 +152,7 @@ pub(crate) struct Lane {
     pub cost: Cost,
     pub done: Option<io::Result<Done>>,
     since: i32,
+    pub(crate) commit: i32,
     wrote: bool,
     pub trusted: bool,
     bytes: Vec<u8>,
@@ -159,7 +160,7 @@ pub(crate) struct Lane {
 
 impl Lane {
     pub(crate) fn new(key: CacheKey) -> Self {
-        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, wrote: false, trusted: false, bytes: Vec::new() }
+        Self { key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, wrote: false, trusted: false, bytes: Vec::new() }
     }
 
     fn complete(&self, pass: Pass) -> bool {
@@ -203,7 +204,7 @@ impl Lane {
             }
         }
         self.since += 1;
-        if self.since >= COMMIT_HOURS {
+        if self.since >= self.commit {
             self.since = 0;
             writer.commit()?;
         }
@@ -254,7 +255,10 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, pass: Pass, lanes: &mut [Lane]
                         }
                         lane.writer = Some(writer);
                     }
-                    Err(skip) => lane.done = Some(Ok(Done::Skipped(skip))),
+                    Err(skip) => {
+                        lane.cost.damaged += u64::from(skip == Skip::ReadersPresent);
+                        lane.done = Some(Ok(Done::Skipped(skip)));
+                    }
                 }
                 Ok(())
             });
@@ -332,7 +336,7 @@ pub(crate) fn passes(pass: Pass, coarse: bool) -> Vec<Pass> {
 }
 
 pub(crate) fn rebuild<'a>(cache: &Cache, key: &CacheKey, chunk: Span, passes: &[Pass], stop: &AtomicBool, mut make: impl FnMut() -> io::Result<(Box<dyn Fold>, Box<dyn Feed + 'a>)>) -> (Cost, io::Result<Done>) {
-    let mut cost = Cost { rebuilt: 1, ..Cost::default() };
+    let mut cost = Cost::default();
     let mut done = Ok(Done::Baked);
     for &pass in passes {
         let (mut fold, mut feed) = match make() {
@@ -351,6 +355,7 @@ pub(crate) fn rebuild<'a>(cache: &Cache, key: &CacheKey, chunk: Span, passes: &[
             break;
         }
     }
+    cost.rebuilt += u64::from(matches!(done, Ok(Done::Baked)));
     (cost, done)
 }
 
