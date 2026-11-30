@@ -26,7 +26,7 @@ LANGUAGES = {
 }
 GENERATED = {
     "Cargo.lock", "package-lock.json", "fuzz/Cargo.lock",
-    "crates/engine-sites/src/generated.rs", "ui/src/generated/dashboard.ts",
+    "crates/engine-sites/src/generated.rs", "crates/scene-style/src/generated.rs", "ui/src/generated/dashboard.ts",
     "crates/engine-executable/src/executable_tables/registries/pinned.rs",
     "crates/test-unify/Cargo.toml", "crates/test-unify/build.rs", "crates/test-unify/src/lib.rs",
 }

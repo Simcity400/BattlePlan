@@ -1,0 +1,208 @@
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Srgb8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HexError;
+
+impl fmt::Display for HexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a colour is written #rrggbb")
+    }
+}
+
+impl std::error::Error for HexError {}
+
+impl Srgb8 {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    pub fn from_hex(text: &str) -> Result<Self, HexError> {
+        let digits = text.strip_prefix('#').unwrap_or(text);
+        if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(HexError);
+        }
+        let value = u32::from_str_radix(digits, 16).map_err(|_| HexError)?;
+        let [_, r, g, b] = value.to_be_bytes();
+        Ok(Self { r, g, b })
+    }
+
+    pub fn to_hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+
+    pub fn linear(self) -> [f32; 3] {
+        self.linear64().map(|v| v as f32)
+    }
+
+    pub(crate) fn encoded(self) -> Rgb {
+        [self.r, self.g, self.b].map(|v| f64::from(v) / 255.0)
+    }
+
+    pub(crate) fn linear64(self) -> Rgb {
+        self.encoded().map(decode)
+    }
+
+    pub(crate) fn oklab(self) -> Oklab {
+        Oklab::from_linear(self.linear64())
+    }
+
+    pub(crate) fn oklch(self) -> Oklch {
+        self.oklab().lch()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colour {
+    pub srgb: Srgb8,
+    pub alpha: f32,
+    pub linear: [f32; 3],
+}
+
+impl Colour {
+    pub fn new(srgb: Srgb8, alpha: f32) -> Self {
+        Self { srgb, alpha, linear: srgb.linear() }
+    }
+
+    pub fn opaque(srgb: Srgb8) -> Self {
+        Self::new(srgb, 1.0)
+    }
+
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        Self { alpha, ..self }
+    }
+
+    pub fn premultiplied_linear(&self) -> [f32; 4] {
+        let [r, g, b] = self.linear;
+        [r * self.alpha, g * self.alpha, b * self.alpha, self.alpha]
+    }
+
+    pub fn oklab(&self) -> [f32; 3] {
+        let lab = Oklab::from_linear(self.linear.map(f64::from));
+        [lab.l as f32, lab.a as f32, lab.b as f32]
+    }
+
+    pub(crate) fn from_oklab(lab: Oklab, alpha: f32) -> Self {
+        let linear = lab.linear().map(|v| v.clamp(0.0, 1.0));
+        Self { srgb: quantise(linear), alpha, linear: linear.map(|v| v as f32) }
+    }
+}
+
+pub(crate) type Rgb = [f64; 3];
+
+pub(crate) fn decode(v: f64) -> f64 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+pub(crate) fn encode(v: f64) -> f64 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+pub(crate) fn quantise(linear: Rgb) -> Srgb8 {
+    let [r, g, b] = linear.map(|v| (encode(v) * 255.0).round() as u8);
+    Srgb8 { r, g, b }
+}
+
+pub(crate) fn luminance_encoded(rgb: Rgb) -> f64 {
+    let [r, g, b] = rgb.map(decode);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+pub(crate) fn ratio_encoded(a: Rgb, b: Rgb) -> f64 {
+    let (x, y) = (luminance_encoded(a), luminance_encoded(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+pub fn contrast_ratio(a: Srgb8, b: Srgb8) -> f32 {
+    ratio_encoded(a.encoded(), b.encoded()) as f32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Oklab {
+    pub l: f64,
+    pub a: f64,
+    pub b: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Oklch {
+    pub l: f64,
+    pub c: f64,
+    pub h: f64,
+}
+
+impl Oklab {
+    pub fn from_linear([r, g, b]: Rgb) -> Self {
+        let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+        let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+        let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+        Self {
+            l: 0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+            a: 1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
+            b: 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
+        }
+    }
+
+    pub fn linear(self) -> Rgb {
+        let l = (self.l + 0.396_337_777_4 * self.a + 0.215_803_757_3 * self.b).powi(3);
+        let m = (self.l - 0.105_561_345_8 * self.a - 0.063_854_172_8 * self.b).powi(3);
+        let s = (self.l - 0.089_484_177_5 * self.a - 1.291_485_548 * self.b).powi(3);
+        [
+            4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+            -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+            -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701 * s,
+        ]
+    }
+
+    pub fn lch(self) -> Oklch {
+        Oklch { l: self.l, c: self.a.hypot(self.b), h: self.b.atan2(self.a).to_degrees().rem_euclid(360.0) }
+    }
+
+    pub fn mix(self, other: Self, amount: f64) -> Self {
+        Self {
+            l: self.l + (other.l - self.l) * amount,
+            a: self.a + (other.a - self.a) * amount,
+            b: self.b + (other.b - self.b) * amount,
+        }
+    }
+
+    pub fn distance(self, other: Self) -> f64 {
+        (self.l - other.l).hypot(self.a - other.a).hypot(self.b - other.b)
+    }
+}
+
+impl Oklch {
+    pub fn lab(self) -> Oklab {
+        let h = self.h.to_radians();
+        Oklab { l: self.l, a: self.c * h.cos(), b: self.c * h.sin() }
+    }
+
+    pub fn srgb(self) -> Srgb8 {
+        quantise(self.lab().linear().map(|v| v.clamp(0.0, 1.0)))
+    }
+}
+
+pub(crate) fn over_encoded(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
+    [0, 1, 2].map(|i| top[i] * alpha + bottom[i] * (1.0 - alpha))
+}
+
+pub(crate) fn over_linear(top: Rgb, alpha: f64, bottom: Rgb) -> Rgb {
+    [0, 1, 2].map(|i| encode(decode(top[i]) * alpha + decode(bottom[i]) * (1.0 - alpha)))
+}
+
+pub(crate) fn saturate(rgb: Rgb, amount: f64) -> Rgb {
+    let s = amount;
+    let rows = [
+        [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
+    ];
+    rows.map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0.0, 1.0))
+}

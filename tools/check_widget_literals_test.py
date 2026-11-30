@@ -1,0 +1,102 @@
+"""Tests for tools/check-widget-literals.py: python tools/check_widget_literals_test.py"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SPEC = importlib.util.spec_from_file_location("check_widget_literals", os.path.join(ROOT, "tools", "check-widget-literals.py"))
+wl = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(wl)
+
+FIXTURE = """use scene_style::Tokens;
+
+pub fn layout<'a>(tokens: &'a Tokens, rows: &[Row]) -> f32 {
+    let pad = 12.0;
+    let gap = tokens.space.md * 2;
+    let fade = std::time::Duration::from_millis(140);
+    let ink = "#e9edf3";
+    let wash = format!("rgba({}, 0, 0, 0.5)", 9);
+    let first = rows.len().min(1) as f32 + 0.0 + 1.0 + 0_f32 + 0x0;
+    let pair = (pad, gap);
+    let c = 'x';
+    // a comment with 44 and #ffffff
+    /* a block with 3 /* nested 7 */ */
+    for i in 0..rows.len() {}
+    pair.1 + first + 1e3
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sized() {
+        assert_eq!(super::width(), 36.0);
+    }
+}
+"""
+
+
+class Findings(unittest.TestCase):
+    def test_pixels_durations_and_colours_are_found_where_zero_one_tests_and_comments_are_not(self):
+        found = wl.findings(FIXTURE)
+        self.assertEqual(found, [
+            (4, "number 12.0"),
+            (5, "number 2"),
+            (6, "number 140"),
+            (7, "colour #e9edf3"),
+            (8, "colour rgba("),
+            (8, "number 9"),
+            (15, "number 1e3"),
+        ])
+
+    def test_only_widget_crate_sources_outside_tests_are_checked(self):
+        self.assertTrue(wl.checked(Path("crates/widget-table/src/layout.rs")))
+        self.assertFalse(wl.checked(Path("crates/widget-table/src/tests.rs")))
+        self.assertFalse(wl.checked(Path("crates/widget-table/src/layout_tests.rs")))
+        self.assertFalse(wl.checked(Path("crates/widget-table/tests/golden.rs")))
+        self.assertFalse(wl.checked(Path("crates/scene-style/src/generated.rs")))
+        self.assertFalse(wl.checked(Path("crates/widget-table/build.toml")))
+
+
+class Ratchet(unittest.TestCase):
+    def run_in(self, root, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = wl.main(["--root", str(root), *args])
+        return code, out.getvalue()
+
+    def fixture_root(self, temp, ratchet):
+        root = Path(temp)
+        source = root / "crates" / "widget-demo" / "src"
+        source.mkdir(parents=True)
+        (source / "lib.rs").write_text(FIXTURE, encoding="utf-8")
+        (root / "tools").mkdir()
+        (root / "tools" / "widget-literals-ratchet.json").write_text(json.dumps(ratchet), encoding="utf-8")
+        return root
+
+    def test_a_new_literal_fails_and_the_ratchet_only_falls(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.fixture_root(temp, {})
+            code, out = self.run_in(root)
+            self.assertEqual(code, 1)
+            self.assertIn("crates/widget-demo/src/lib.rs:4: number 12.0", out)
+            self.assertEqual(self.run_in(root, "--write")[0], 1)
+            (root / "tools" / "widget-literals-ratchet.json").write_text(json.dumps({"crates/widget-demo/src/lib.rs": 9}), encoding="utf-8")
+            code, out = self.run_in(root)
+            self.assertEqual(code, 1)
+            self.assertIn("below the ratchet's 9", out)
+            self.assertEqual(self.run_in(root, "--write")[0], 0)
+            self.assertEqual(json.loads((root / "tools" / "widget-literals-ratchet.json").read_text()), {"crates/widget-demo/src/lib.rs": 7})
+            self.assertEqual(self.run_in(root)[0], 0)
+
+    def test_the_repository_passes(self):
+        self.assertEqual(self.run_in(Path(ROOT))[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

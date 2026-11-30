@@ -83,6 +83,22 @@ inputs = ["ui/src/**", "tools/check-colour-literals.py"]
 command = ["{python}", "tools/check-colour-literals.py"]
 
 [[job]]
+name = "design-tokens"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["design/**", "crates/scene-style/src/generated.rs", "tools/design.py"]
+command = ["{python}", "tools/design.py", "check"]
+
+[[job]]
+name = "widget-literals"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/widget-*/**", "tools/check-widget-literals.py", "tools/widget-literals-ratchet.json"]
+command = ["{python}", "tools/check-widget-literals.py"]
+
+[[job]]
 name = "workflows"
 group = "linux"
 tier = "check"
