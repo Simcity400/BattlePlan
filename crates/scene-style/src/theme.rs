@@ -539,19 +539,21 @@ impl<'a> Derivation<'a> {
             });
         }
         let panels = gate::Ground::all().map(|ground| Panel::on(self.design.gate, ground, |r| colours[r as usize]));
-        let mut measured: Vec<(f32, gate::Ground, Vec<Colour>)> = vec![(alpha, gate::Ground::PANEL, Vec::new())];
+        let text = self.design.gate.text;
+        let mut measured: Vec<(f32, f64, gate::Ground, Vec<Colour>)> = vec![(alpha, text, gate::Ground::PANEL, Vec::new())];
         for p in self.design.gate.pairings.iter().filter(|p| p.text) {
             let PairingInk::Role(ink) = p.ink else { continue };
             let Some(drawn) = self.drawn_as(ink, role, alpha) else { continue };
+            let floor = self.design.gate.pending.iter().find(|(name, _)| *name == p.name).map_or(text, |&(_, at)| at);
             for &(ground, bands) in p.on {
                 let bands = bands.iter().map(|&(r, o)| colours[r as usize].with_alpha(colours[r as usize].alpha * o)).collect();
-                measured.push((drawn * p.opacity, ground, bands));
+                measured.push((drawn * p.opacity, floor, ground, bands));
             }
         }
-        let grounds = gate::Grounds::over(&panels, measured.iter().map(|&(_, ground, _)| ground))?;
-        let layered: Vec<(f32, gate::Layered)> = measured.iter().map(|(a, ground, bands)| (*a, grounds.get(*ground).under(bands))).collect();
-        let worst = |c: Srgb8| layered.iter().map(|(a, l)| l.all().worst(Colour::new(c, *a))).fold(f64::MAX, f64::min);
-        solve_by(start, worst, self.design.gate.text, self.inputs.mode == Mode::Dark).ok_or(ThemeError::FloorUnreachable {
+        let grounds = gate::Grounds::over(&panels, measured.iter().map(|&(_, _, ground, _)| ground))?;
+        let layered: Vec<(f32, f64, gate::Layered)> = measured.iter().map(|(a, floor, ground, bands)| (*a, *floor, grounds.get(*ground).under(bands))).collect();
+        let cleared = |c: Srgb8| layered.iter().map(|(a, floor, l)| l.all().worst(Colour::new(c, *a)) / floor).fold(f64::MAX, f64::min);
+        solve_by(start, cleared, 1.0, self.inputs.mode == Mode::Dark).ok_or(ThemeError::FloorUnreachable {
             role,
             ratio: self.design.gate.text as f32,
             on: FloorTarget::EveryPanel,
