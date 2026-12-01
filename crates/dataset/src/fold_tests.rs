@@ -15,6 +15,10 @@ fn drive(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params
 }
 
 fn drive_counted(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32) -> (Vec<State>, Vec<u64>) {
+    drive_gapped(recording, dataset, facts, params, hours, &[])
+}
+
+fn drive_gapped(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32, gaps: &[u32]) -> (Vec<State>, Vec<u64>) {
     let instance = dataset.descriptor.instance(dataset.descriptor.params(params.iter().copied()).unwrap());
     let mut fold = (dataset.open)(&instance, facts);
     let mut readers: Vec<TableReader> = dataset
@@ -43,7 +47,11 @@ fn drive_counted(recording: &Recording, dataset: &'static Dataset, facts: &Facts
             }
         }
         let start = fold::VISITS.with(std::cell::Cell::get);
-        fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
+        if gaps.contains(&hour) {
+            fold.gap_at(i32::try_from(hour).unwrap(), "no session at this hour");
+        } else {
+            fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0 || gaps.contains(&(hour - 1)), &readers, &map, &before));
+        }
         bytes.clear();
         let changed = fold.take(&mut bytes);
         visits.push(fold::VISITS.with(std::cell::Cell::get) - start);
@@ -632,4 +640,29 @@ fn a_complete_table_does_not_witness_a_deleted_slot() {
     let &[(gone, _)] = tags.deleted() else { panic!("one row left the table: {:?}", tags.deleted()) };
     assert!(!tags.witnessed(gone), "a complete table witnessed the slot of a row it no longer holds");
     assert!((0..64).any(|slot| slot != gone && tags.witnessed(slot)), "a complete table witnesses the slot of a row it holds");
+}
+
+#[test]
+fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_unknown_holders_and_clears_on_a_gap() {
+    let held = recording(7, |synthetic, hour| {
+        if hour == 3 {
+            synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Unavailable { reason: "withheld for the test", read: false, sample: replay_journal::synthetic::Sample::FromReadBit }).unwrap();
+            return;
+        }
+        let aaa = if hour < 2 { 7 } else { 3 };
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, aaa, 70), holder("BBB", 2, 1, 10)]);
+    });
+    let mut identities = Identities::default();
+    identities.known(0, 6);
+    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
+    let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 7, &[5]);
+    assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per holding slot, keyed TAG#slot");
+    assert_eq!((text(cell(&states[0], "AAA#7", "name")), cell(&states[0], "AAA#7", "paint"), text(cell(&states[0], "AAA#7", "tag"))), (Some("Alpha"), &Cell::Paint(widget_core::model::Paint::Series(4)), Some("AAA")));
+    assert!(matches!(cell(&states[0], "BBB#1", "name"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "BBB"), "a name the recording does not hold is the tag with the reason: {:?}", cell(&states[0], "BBB#1", "name"));
+    assert_eq!(keys(&states[2]), ["AAA#3", "BBB#1"], "a holder change re-keys the row to the new slot");
+    assert!(states[3].missing.as_deref().is_some_and(|why| why.contains("Who holds each tag is not known")) && states[3].table.is_empty(), "unknown holders refuse the hour by name: {:?}", states[3].missing);
+    assert_eq!((keys(&states[4]), states[4].missing.is_none()), (vec!["AAA#3", "BBB#1"], true), "the rows come back when the holders do");
+    assert!(states[5].missing.as_deref() == Some("no session at this hour") && states[5].table.is_empty(), "a gap clears the table and says why");
+    assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
 }
