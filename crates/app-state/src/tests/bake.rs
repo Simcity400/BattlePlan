@@ -1,0 +1,480 @@
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use proptest::collection::vec;
+use proptest::prelude::any;
+
+use crate::app::{App, AppEffect, AppEvent};
+use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Child, ChildEffect, ChildEvent, Exit, Holding, Order, Part, Rebaked, BUSY_TRIES, STILL_HELD, STOP_SECONDS};
+use crate::check::{token, Audit, Explore};
+use crate::leaving::{Leave, LeavingEvent};
+use crate::machine::{Ignored, Kind, Machine, Outcome, Token};
+use crate::session::{CampaignEvent, RecordingId, Role};
+
+const PID: u32 = 4242;
+
+fn decode(child: &Child, choice: u8, pick: u32) -> ChildEvent {
+    let token = token(&child.awaiting(), pick);
+    match choice % 6 {
+        0 => ChildEvent::Started { token, pid: PID + pick % 3 },
+        1 => ChildEvent::NotStarted { token, why: "Not installed.".into() },
+        2 | 3 => ChildEvent::Exited { token, exit: Exit { code: [Some(0), Some(3), None][pick as usize % 3] } },
+        4 => ChildEvent::Unwanted,
+        _ => ChildEvent::Tick([0.5, STOP_SECONDS][pick as usize % 2]),
+    }
+}
+
+fn child_holds(child: &Child) {
+    let done = matches!(child.kind(), "ended" | "refused" | "gone");
+    assert_eq!(child.awaiting().is_empty(), done, "a child that may still run is always awaited, so it can be stopped: {child:?}");
+}
+
+#[test]
+fn a_bake_child_keeps_its_invariants_with_its_replies_in_any_order() {
+    Explore::<Child> {
+        seed: 0xbac0_0001,
+        cases: 768,
+        start: || Child::start(Token::raw(1)),
+        decode,
+        users: |_| vec![ChildEvent::Unwanted, ChildEvent::Tick(STOP_SECONDS)],
+        holds: child_holds,
+    }
+    .run();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum World {
+    Refuses,
+    Runs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Spawned,
+    Exited,
+    Unwanted,
+    Tick,
+}
+
+fn every_order(left: &mut Vec<Step>, done: &mut Vec<Step>, out: &mut Vec<Vec<Step>>) {
+    if left.is_empty() {
+        out.push(done.clone());
+        return;
+    }
+    let mut tried = BTreeSet::new();
+    for at in 0..left.len() {
+        if !tried.insert(left[at]) {
+            continue;
+        }
+        let step = left.remove(at);
+        done.push(step);
+        every_order(left, done, out);
+        done.pop();
+        left.insert(at, step);
+    }
+}
+
+const NOT_IN_A_REAL_ORDER_OF_WHOLE_TICKS: [(&str, &str, &str); 2] = [("stopping", "tick", "stopping"), ("exited-early", "not-started", "refused")];
+
+#[test]
+fn every_order_of_a_childs_replies_ends_it_with_exactly_one_answer_and_at_most_one_stop() {
+    let token = Token::raw(1);
+    let mut audit = Audit::default();
+    let mut orders = 0;
+    for world in [World::Refuses, World::Runs] {
+        for (unwanted, ticks) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
+            let mut left = vec![Step::Spawned];
+            if world == World::Runs {
+                left.push(Step::Exited);
+            }
+            if unwanted {
+                left.push(Step::Unwanted);
+            }
+            left.extend(std::iter::repeat_n(Step::Tick, ticks));
+            let mut all = Vec::new();
+            every_order(&mut left, &mut Vec::new(), &mut all);
+            for order in all {
+                orders += 1;
+                let mut child = Child::start(token);
+                let (mut started, mut stops, mut seen_unwanted, mut exited) = (false, 0, false, false);
+                let mut stop_due = false;
+                for step in &order {
+                    let event = match (step, world) {
+                        (Step::Spawned, World::Runs) => ChildEvent::Started { token, pid: PID },
+                        (Step::Spawned, World::Refuses) => ChildEvent::NotStarted { token, why: "Not installed.".into() },
+                        (Step::Exited, _) => ChildEvent::Exited { token, exit: Exit { code: Some(0) } },
+                        (Step::Unwanted, _) => ChildEvent::Unwanted,
+                        (Step::Tick, _) => ChildEvent::Tick(STOP_SECONDS),
+                    };
+                    let both_before = seen_unwanted && started;
+                    match step {
+                        Step::Unwanted => seen_unwanted = true,
+                        Step::Exited => exited = true,
+                        Step::Spawned => started = world == World::Runs,
+                        Step::Tick => {}
+                    }
+                    if !both_before && seen_unwanted && started {
+                        stop_due = !exited;
+                    }
+                    let outcome = audit.step(&mut child, event);
+                    for ChildEffect::Stop { token: stopped } in outcome.effects() {
+                        assert_eq!(stopped, token);
+                        assert!(started, "{order:?}: a stop before the spawn was answered");
+                        stops += 1;
+                    }
+                    child_holds(&child);
+                }
+                assert!(stops <= 1, "{order:?} in {world:?}: stopped {stops} times");
+                assert_eq!(stops == 1, stop_due, "{order:?} in {world:?}: a child is stopped exactly when, once it is both unwanted and started, it has not yet exited");
+                let end = child.kind();
+                let expected: &[&str] = match (world, seen_unwanted) {
+                    (_, true) => &["gone"],
+                    (World::Refuses, false) => &["refused"],
+                    (World::Runs, false) => &["ended"],
+                };
+                assert!(expected.contains(&end), "{order:?} in {world:?} ended {end}");
+                assert!(child.awaiting().is_empty(), "{order:?}: every reply is in, so nothing is awaited");
+            }
+        }
+    }
+    assert!(orders > 50, "only {orders} orders were explored");
+    let rows: Vec<_> = Child::TABLE.iter().copied().filter(|t| !NOT_IN_A_REAL_ORDER_OF_WHOLE_TICKS.contains(&(t.from, t.event, t.to))).collect();
+    audit.covered(&rows, 0, true);
+}
+
+fn chain(revision: u32, branch: u64) -> Chain {
+    Chain { revision: format!("revision-{}", revision % 2), branch, joins: BTreeMap::new() }
+}
+
+fn order(revision: u32, branch: u64) -> Order {
+    Order { chain: chain(revision, branch), recording: RecordingId("campaign".into()), path: PathBuf::from(format!("campaign-{}.battleplan", revision % 2)), from: None }
+}
+
+fn holding(revision: u32) -> Holding {
+    Holding { revision: format!("revision-{}", revision % 2), joins: BTreeMap::new() }
+}
+
+fn part(n: u32) -> Part {
+    Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 719 + (n % 2) as i32 }
+}
+
+#[derive(Default)]
+struct Answers {
+    spawned: BTreeSet<Token>,
+    started: BTreeSet<Token>,
+    refused: BTreeSet<Token>,
+    stopped: BTreeSet<Token>,
+}
+
+fn bake_event(bakes: &Bakes, choice: u8, pick: u32) -> BakeEvent {
+    let child = token(&bakes.awaiting(), pick);
+    match choice % 9 {
+        0 => BakeEvent::Held { held: (0..2).filter(|n| pick >> n & 1 == 1).map(holding).collect(), leaving: pick % 11 == 0 },
+        1 | 2 => BakeEvent::Missing(order(pick, u64::from(pick / 2 % 2))),
+        3 => BakeEvent::Started { token: child, pid: PID + pick % 5 },
+        4 => BakeEvent::NotStarted { token: child, why: "Not installed.".into() },
+        5 => BakeEvent::Exited { token: child, exit: Exit { code: Some(0) } },
+        6 => BakeEvent::Damaged { chain: chain(pick, 0), role: Role(0), part: part(pick / 2) },
+        7 => BakeEvent::Rebaked { token: token(&bakes.rebuilding(), pick), outcome: [Rebaked::Done, Rebaked::Held("readers present".into()), Rebaked::Failed("Access is denied.".into())][pick as usize / 3 % 3].clone() },
+        _ => BakeEvent::Tick([0.5, 2.0, STOP_SECONDS][pick as usize % 3]),
+    }
+}
+
+fn holds(bakes: &Bakes) {
+    let awaited = bakes.awaiting();
+    let mut live = BTreeSet::new();
+    for (token, launch) in bakes.launches() {
+        if launch.child.token().is_some() {
+            assert!(awaited.contains(&token), "{token:?} may still run but is not awaited, so nothing could stop it: {bakes:?}");
+        }
+        if matches!(launch.child, Child::Running { .. } | Child::Starting { .. }) {
+            assert!(bakes.wants(&launch.order.chain), "{token:?} runs for a chain nothing wants: {bakes:?}");
+        }
+        if launch.child.live() {
+            assert!(live.insert(launch.order.chain.clone()), "two launches occupy one chain: {bakes:?}");
+        }
+        assert_ne!(launch.child, Child::Gone, "a gone child is still listed");
+    }
+}
+
+fn answer_everything(bakes: &mut Bakes, answers: &mut Answers) {
+    for _ in 0..4 {
+        let waiting: Vec<(Token, &'static str)> = bakes.launches().filter(|(_, launch)| launch.child.token().is_some()).map(|(token, launch)| (token, launch.child.kind())).collect();
+        for (token, kind) in waiting {
+            let reply = match kind {
+                "starting" | "exited-early" | "abandoned" => BakeEvent::Started { token, pid: PID },
+                _ => BakeEvent::Exited { token, exit: Exit { code: None } },
+            };
+            record(bakes, reply, answers);
+        }
+        for token in bakes.rebuilding() {
+            record(bakes, BakeEvent::Rebaked { token, outcome: Rebaked::Done }, answers);
+        }
+    }
+}
+
+fn record(bakes: &mut Bakes, event: BakeEvent, answers: &mut Answers) -> Outcome<BakeEffect> {
+    let before = bakes.clone();
+    let awaited = bakes.awaiting();
+    let shown = format!("{event:?}");
+    let (applied_start, applied_refuse) = match &event {
+        BakeEvent::Started { token, .. } => (Some(*token), None),
+        BakeEvent::NotStarted { token, .. } => (None, Some(*token)),
+        _ => (None, None),
+    };
+    let reply = crate::machine::Event::reply(&event);
+    let rebuilt = matches!(event, BakeEvent::Rebaked { .. });
+    let outcome = bakes.step(event);
+    if let (Some(token), false) = (reply, rebuilt) {
+        if !awaited.contains(&token) {
+            assert_eq!(outcome, Outcome::Ignored(Ignored::Stale), "{shown} answered nothing awaited");
+        }
+    }
+    if !outcome.applied() {
+        assert_eq!(*bakes, before, "the ignored {shown} changed the bakes");
+        return outcome;
+    }
+    if let Some(token) = applied_start {
+        answers.started.insert(token);
+    }
+    if let Some(token) = applied_refuse {
+        assert!(!answers.started.contains(&token), "{token:?} was refused after it started");
+        answers.refused.insert(token);
+    }
+    for effect in outcome.clone().effects() {
+        match effect {
+            BakeEffect::Spawn { token, order } => {
+                assert!(answers.spawned.insert(token), "{token:?} was spawned twice");
+                assert!(bakes.wants(&order.chain), "a spawn for a chain nothing wants");
+            }
+            BakeEffect::Stop { token } => {
+                assert!(answers.started.contains(&token), "{token:?} was stopped before it started");
+                assert!(!answers.refused.contains(&token), "{token:?} was stopped after it was refused");
+                assert!(answers.stopped.insert(token), "{token:?} was stopped twice");
+            }
+            BakeEffect::Rebake { .. } | BakeEffect::Tell { .. } => {}
+        }
+    }
+    outcome
+}
+
+#[test]
+fn bakes_answer_every_spawn_once_stop_only_what_started_and_close_to_nothing() {
+    let kinds = RefCell::new(BTreeSet::new());
+    crate::check::run(512, 0xbac0_0002, vec((any::<u8>(), any::<u32>()), 0..64), |ops| {
+        let mut bakes = Bakes::default();
+        let mut answers = Answers::default();
+        for (choice, pick) in ops {
+            let event = bake_event(&bakes, choice, pick);
+            kinds.borrow_mut().insert(event.kind());
+            record(&mut bakes, event, &mut answers);
+            holds(&bakes);
+            let mut closed = bakes.clone();
+            let mut after = Answers { spawned: answers.spawned.clone(), started: answers.started.clone(), refused: answers.refused.clone(), stopped: answers.stopped.clone() };
+            record(&mut closed, BakeEvent::Held { held: BTreeSet::new(), leaving: false }, &mut after);
+            answer_everything(&mut closed, &mut after);
+            assert!(closed.awaiting().is_empty() && closed.rebuilding().is_empty(), "after closing everything something is still awaited: {closed:?}");
+            assert_eq!(closed.launches().count(), 0, "after closing everything a launch is still held: {closed:?}");
+            assert!(!closed.in_flight(), "and nothing holds the app open");
+            for token in &after.spawned {
+                let answered = [after.refused.contains(token), after.stopped.contains(token), after.started.contains(token) && !after.stopped.contains(token)];
+                assert_eq!(answered.iter().filter(|yes| **yes).count(), 1, "{token:?} was answered {answered:?}: exactly one of not started, stopped, or started and ended by itself");
+            }
+        }
+        Ok(())
+    });
+    let kinds = kinds.into_inner();
+    assert_eq!(kinds.len(), 8, "every kind of event was tried: {kinds:?}");
+}
+
+fn spawned(effects: &[AppEffect]) -> Vec<(Token, Order)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::Bake(BakeEffect::Spawn { token, order }) => Some((*token, order.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stopped(effects: &[AppEffect]) -> Vec<Token> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::Bake(BakeEffect::Stop { token }) => Some(*token),
+            _ => None,
+        })
+        .collect()
+}
+
+fn opened(app: &mut App, path: &str, revision: &str) -> Role {
+    let effects = app.step(AppEvent::Load(path.into())).effects();
+    let Some((role, token)) = effects.iter().find_map(|effect| match effect {
+        AppEffect::Campaign(role, crate::session::CampaignEffect::Open { token, .. }) => Some((*role, *token)),
+        _ => None,
+    }) else {
+        panic!("{path} did not open: {effects:?}")
+    };
+    let recording = crate::session::Recording { id: RecordingId("one campaign".into()), revision: revision.into(), ..super::session::recording(&PathBuf::from(path), 2) };
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).applied());
+    role
+}
+
+fn app() -> App {
+    super::app::started(crate::settings::PathSyntax::Unix, crate::settings::Folders::default()).0
+}
+
+fn missing(app: &mut App, role: Role, revision: &str) -> Vec<AppEffect> {
+    app.step(AppEvent::Missing { role, revision: revision.into(), branch: 1, from: Some(120) }).effects()
+}
+
+#[test]
+fn f14_a_bake_that_exits_before_its_spawn_reply_keeps_its_exit_status() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!("no bake was asked for") };
+    assert!(app.step(AppEvent::Bake(BakeEvent::Exited { token, exit: Exit { code: Some(3) } })).applied(), "the exit is kept although the spawn reply has not come");
+    assert!(app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID })).applied());
+    let launch = app.bakes().launches().next().map(|(_, launch)| launch.child.clone());
+    assert_eq!(launch, Some(Child::Ended { pid: PID, exit: Exit { code: Some(3) } }), "the child ended with its status, it is not running");
+    assert!(!app.bakes().running() && app.bakes().awaiting().is_empty(), "nothing waits on it and no frame is kept for it");
+    assert!(spawned(&missing(&mut app, role, "a1")).is_empty(), "and a bake that ended is not started again while the campaign stays open");
+}
+
+#[test]
+fn f15_reopening_rejects_the_old_spawn_reply_and_keeps_the_new_bake() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(old, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(new, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!("reopening asks for a new bake") };
+    assert_ne!(old, new);
+    let late = app.step(AppEvent::Bake(BakeEvent::Started { token: old, pid: 1111 })).effects();
+    assert_eq!(stopped(&late), vec![old], "the old launch's child is stopped by its own token");
+    assert!(app.step(AppEvent::Bake(BakeEvent::Started { token: new, pid: 2222 })).effects().is_empty(), "the new child is kept");
+    let running: Vec<(Token, Child)> = app.bakes().launches().map(|(token, launch)| (token, launch.child.clone())).collect();
+    assert!(running.contains(&(new, Child::Running { token: new, pid: 2222 })), "{running:?}");
+    assert!(app.step(AppEvent::Bake(BakeEvent::Exited { token: old, exit: Exit { code: None } })).applied());
+    assert_eq!(app.bakes().launches().count(), 1, "the old child is forgotten once gone");
+    assert_eq!(app.step(AppEvent::Bake(BakeEvent::Started { token: old, pid: 1111 })), Outcome::Ignored(Ignored::Stale), "a reply to a forgotten launch is stale");
+}
+
+#[test]
+fn f16_two_open_revisions_of_one_campaign_prepare_their_own_missing_data() {
+    let mut app = app();
+    let older = opened(&mut app, "/r/older.battleplan", "old");
+    let newer = opened(&mut app, "/r/newer.battleplan", "new");
+    assert_ne!(older, newer);
+    let [(_, ref first)] = spawned(&missing(&mut app, older, "old"))[..] else { panic!() };
+    let [(_, ref second)] = spawned(&missing(&mut app, newer, "new"))[..] else { panic!("the newer revision's bake was suppressed by the older one's") };
+    assert_eq!((first.chain.revision.as_str(), first.path.as_path()), ("old", PathBuf::from("/r/older.battleplan").as_path()));
+    assert_eq!((second.chain.revision.as_str(), second.path.as_path()), ("new", PathBuf::from("/r/newer.battleplan").as_path()), "the requesting reader's revision and file are baked");
+    assert_eq!(app.step(AppEvent::Missing { role: newer, revision: "old".into(), branch: 1, from: None }), Outcome::Ignored(Ignored::NotNow), "a report naming another revision than the role holds is not acted on");
+}
+
+#[test]
+fn r6_leaving_stops_a_bake_whose_spawn_reply_is_pending_and_waits_for_it() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
+    assert!(!leave.contains(&AppEffect::Exit), "the app does not leave while its child may run: {leave:?}");
+    assert_eq!(app.leaving().kind(), "finishing");
+    let started = app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID })).effects();
+    assert_eq!(stopped(&started), vec![token], "the child whose reply came after leaving began is stopped");
+    assert!(!started.contains(&AppEffect::Exit));
+    let gone = app.step(AppEvent::Bake(BakeEvent::Exited { token, exit: Exit { code: None } })).effects();
+    assert!(gone.contains(&AppEffect::Exit), "once it is gone the app leaves: {gone:?}");
+}
+
+#[test]
+fn leaving_names_a_child_that_will_not_go_and_leaves_without_it() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID }));
+    let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
+    assert_eq!(stopped(&leave), vec![token]);
+    assert!(app.prompt().is_some_and(|prompt| prompt.detail.contains("background bake")), "the finishing prompt says what it waits for: {:?}", app.prompt());
+    assert!(!app.step(AppEvent::Tick(STOP_SECONDS / 2.0)).effects().contains(&AppEffect::Exit));
+    let out = app.step(AppEvent::Tick(STOP_SECONDS)).effects();
+    assert!(out.contains(&AppEffect::Exit), "the wait is bounded: {out:?}");
+    let text = crate::bake::stuck(PID);
+    assert!(app.notices().shown().iter().any(|notice| notice.text == text), "and the child that would not go is named: {:?}", app.notices().shown());
+    assert_eq!(app.bakes().awaiting(), vec![token], "its exit is still accepted");
+}
+
+#[test]
+fn r10_reopening_an_incomplete_campaign_restarts_its_bake() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(first, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Started { token: first, pid: 1111 }));
+    let close = app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects();
+    assert_eq!(stopped(&close), vec![first], "closing the campaign stops its child");
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(again, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!("reopening restarts the bake although the old child has not yet gone") };
+    assert_ne!(again, first);
+}
+
+#[test]
+fn a_changed_join_choice_stops_the_bake_made_under_the_old_one() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, ref order)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    assert!(order.chain.joins.is_empty());
+    app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID }));
+    let chosen = app.step(AppEvent::ChooseJoin { role, segment: "s1".into(), parent: Some("p1".into()) }).effects();
+    assert_eq!(stopped(&chosen), vec![token], "the child baking under the old parent is stopped: {chosen:?}");
+}
+
+#[test]
+fn a_held_unit_is_tried_again_after_one_two_four_eight_and_sixteen_seconds_then_named() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let part = part(0);
+    let rebake = |effects: Vec<AppEffect>| {
+        effects.into_iter().find_map(|effect| match effect {
+            AppEffect::Bake(BakeEffect::Rebake { token, .. }) => Some(token),
+            _ => None,
+        })
+    };
+    let mut token = rebake(app.step(AppEvent::Damaged { role, revision: "a1".into(), branch: 1, part: part.clone() }).effects()).expect("a damaged part is rebuilt");
+    assert_eq!(app.step(AppEvent::Damaged { role, revision: "a1".into(), branch: 1, part: part.clone() }), Outcome::Ignored(Ignored::Unchanged), "a part already being rebuilt is not asked again");
+    for wait in [1.0, 2.0, 4.0, 8.0, 16.0] {
+        app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Held("readers present".into()) }));
+        assert_eq!(app.bakes().wake(), Some(wait), "the next try waits {wait} seconds");
+        assert!(rebake(app.step(AppEvent::Tick(wait - 0.25)).effects()).is_none(), "not before its time");
+        token = rebake(app.step(AppEvent::Tick(0.25)).effects()).expect("then it is tried again");
+    }
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Held("readers present".into()) }));
+    assert!(app.bakes().rebuilds().is_empty() && app.bakes().wake().is_none(), "after {BUSY_TRIES} tries nothing waits");
+    let named = app.notices().shown().iter().find(|notice| notice.text.contains(STILL_HELD)).map(|notice| notice.text.clone()).unwrap_or_default();
+    assert!(named.contains(&format!("after {BUSY_TRIES} tries over 31 seconds (readers present)")), "the failure is named with its bound: {named}");
+}
+
+#[test]
+fn closing_the_campaign_drops_its_waiting_retry() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let effects = app.step(AppEvent::Damaged { role, revision: "a1".into(), branch: 1, part: part(0) }).effects();
+    let Some(AppEffect::Bake(BakeEffect::Rebake { token, .. })) = effects.first().cloned() else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Held("readers present".into()) }));
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    assert!(app.bakes().rebuilds().is_empty(), "a retry for a campaign no longer open is dropped");
+    assert!(!app.step(AppEvent::Tick(60.0)).effects().iter().any(|effect| matches!(effect, AppEffect::Bake(_))), "and nothing is tried again");
+}
+
+#[test]
+fn a_leaving_that_is_cancelled_bakes_again_when_data_is_still_missing() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID }));
+    app.step(AppEvent::Leave(Leave::Close));
+    app.step(AppEvent::Leaving(LeavingEvent::Stay));
+    assert_eq!(app.leaving().kind(), "staying");
+    assert!(spawned(&missing(&mut app, role, "a1")).len() == 1, "the stopped child's chain is baked again on the next report");
+}

@@ -45,17 +45,19 @@ pub enum Zoom {
     Whole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Drag {
     pub x: f32,
     pub window: (i32, i32),
     pub moved: bool,
+    pub pin: Option<Pin>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChartState {
     pub hover: Option<i32>,
     pub pointer_y: Option<f32>,
+    pub pointer_x: Option<f32>,
     pub pinned: Option<Pin>,
     pub cursor: Option<i32>,
     pub line: Option<RowKey>,
@@ -246,6 +248,7 @@ pub struct ChartLayout {
     pub markers: Vec<MarkerPlace>,
     pub marker_lane: Rect,
     pub hover: Option<HoverPlace>,
+    pub pointer: Option<f32>,
     pub stamps: Stamps,
 }
 
@@ -802,6 +805,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         marker_lane,
         unread,
         hover: None,
+        pointer: state.pointer_x.filter(|_| state.pinned.is_none() && state.hover.is_some()),
         stamps,
     };
     let seams: Vec<u64> = layout.stamps.chunks.iter().map(|x| crate::marks::seam(model, &layout, x.0)).collect();

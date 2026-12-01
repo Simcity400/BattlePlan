@@ -4,6 +4,7 @@ use proptest::collection::vec;
 use proptest::prelude::any;
 
 use crate::app::{App, AppEffect, AppEvent};
+use crate::bake::{BakeEffect, BakeEvent, Child, Exit, Holding, Part, Rebaked};
 use crate::country::{HeaderEffect, HeaderEvent};
 use crate::document::{SaveEffect, SaveEvent};
 use crate::export::{ExportEffect, ExportEvent, Progress, Target};
@@ -26,6 +27,8 @@ fn requests(effects: &[AppEffect]) -> Vec<(Request, Token)> {
         .iter()
         .filter_map(|effect| match effect {
             AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
+            AppEffect::Bake(BakeEffect::Spawn { token, .. }) => Some((Request::Bake, *token)),
+            AppEffect::Bake(BakeEffect::Rebake { token, .. }) => Some((Request::Rebuild, *token)),
             AppEffect::Header(role, HeaderEffect::Resolve { token, .. }) => Some((Request::HeaderCountry { role: *role }, *token)),
             AppEffect::Map(surface, MapEffect::Create { token, .. }) => Some((Request::Map { surface: *surface }, *token)),
             AppEffect::Library(LibraryEffect::List { token, .. }) => Some((Request::Library, *token)),
@@ -44,6 +47,8 @@ fn reply_of(event: &AppEvent) -> Option<(Request, Token)> {
     use crate::machine::Event;
     let (request, token) = match event {
         AppEvent::Campaign(role, event) => (Request::Campaign { role: *role }, event.reply()),
+        AppEvent::Bake(event @ BakeEvent::Rebaked { .. }) => (Request::Rebuild, event.reply()),
+        AppEvent::Bake(event) => (Request::Bake, event.reply()),
         AppEvent::Header(role, event) => (Request::HeaderCountry { role: *role }, event.reply()),
         AppEvent::Map(surface, event) => (Request::Map { surface: *surface }, event.reply()),
         AppEvent::Library(event) => (Request::Library, event.reply()),
@@ -67,6 +72,11 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
     let snapshot = app.snapshot();
     match request {
         Request::Campaign { role } => AppEvent::Campaign(*role, CampaignEvent::NotOpened { token, why }),
+        Request::Bake => match app.bakes().launches().find(|(_, launch)| launch.child.token() == Some(token)).map(|(_, launch)| &launch.child) {
+            Some(Child::Starting { .. } | Child::Abandoned { .. }) => AppEvent::Bake(BakeEvent::NotStarted { token, why }),
+            _ => AppEvent::Bake(BakeEvent::Exited { token, exit: Exit { code: None } }),
+        },
+        Request::Rebuild => AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Failed(why) }),
         Request::HeaderCountry { role } => AppEvent::Header(*role, HeaderEvent::Resolved { token, holder: None }),
         Request::Map { surface } => match snapshot.maps.iter().find(|map| map.surface == *surface).map(|map| map.state) {
             Some("ready") => AppEvent::Map(*surface, MapEvent::Stopped { token, why }),
@@ -190,6 +200,7 @@ enum Item {
     Write(&'static str, &'static str),
     File(&'static str),
     Export(&'static str),
+    Bake,
 }
 
 fn items(app: &App) -> BTreeSet<Item> {
@@ -255,6 +266,7 @@ fn prompted(app: &App) -> BTreeSet<Item> {
             Listed::Write { document, state: pending } => Item::Write(match *document { "settings" => "settings", "campaign notes" => "notes", _ => "layouts" }, state(pending)),
             Listed::File { state: pending, .. } => Item::File(if *pending == Pending::InFlight { "busy" } else { "failed" }),
             Listed::Export { failed } => Item::Export(if *failed { "failed" } else { "running" }),
+            Listed::Bake => Item::Bake,
         })
         .collect()
 }
@@ -433,6 +445,9 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
     let theme = Theme { id: format!("t{}", pick % 2), name: format!("Theme {}", pick % 2), dark: Default::default(), light: Default::default() };
     let surface = [MapSurface::Page, MapSurface::PopOut, MapSurface::Widget(crate::layout::PlacementId(pick % 4))][pick as usize % 3];
     let role = Role((pick % 3) as u16);
+    if pick % 5 == 0 {
+        return baking(app, pick / 5);
+    }
     match choice % 64 {
         20 => {
             let token = token_for(app, |r| *r == Request::Map { surface }, pick);
@@ -514,6 +529,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
         34 => [AppEvent::Leave(Leave::Restart), AppEvent::Leaving(LeavingEvent::Save), AppEvent::Leaving(LeavingEvent::Stay)][pick as usize % 3].clone(),
         35 => AppEvent::ResetWidget(app.pages().placements().first().map_or(crate::layout::PlacementId(1), |p| p.id)),
         36..=60 => weighted(app, choice, pick),
+        61..=63 => baking(app, pick),
         _ => super::app::event(app, choice, pick),
     }
 }
@@ -629,12 +645,91 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
     }
 }
 
+fn baking(app: &App, pick: u32) -> AppEvent {
+    let shown = app.campaigns().shown_role().zip(app.campaigns().shown()).map(|(role, (recording, branch))| (role, recording.revision.clone(), branch.id));
+    let Some((role, revision, branch)) = shown else {
+        return match awaited(app).into_iter().find(|(request, _)| matches!(request, Request::Campaign { .. })) {
+            Some((Request::Campaign { role }, token)) => AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: super::session::recording(&std::path::PathBuf::from(format!("campaign-{}.battleplan", pick % 2)), 2) }),
+            _ => AppEvent::Load(format!("campaign-{}.battleplan", pick % 2).into()),
+        };
+    };
+    let child = app.bakes().launches().filter_map(|(_, launch)| launch.child.token().map(|token| (token, launch.child.kind()))).nth(pick as usize / 16 % 2);
+    let part = Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 719 + (pick / 7 % 2) as i32 };
+    let exit = Exit { code: [Some(0), Some(3), None][pick as usize / 8 % 3] };
+    match (pick % 10, child) {
+        (0 | 1, Some((token, "starting" | "exited-early" | "abandoned"))) => AppEvent::Bake(if pick / 10 % 3 == 0 { BakeEvent::NotStarted { token, why: "Not installed.".into() } } else { BakeEvent::Started { token, pid: 100 + pick % 50 } }),
+        (0 | 1 | 2, Some((token, _))) => AppEvent::Bake(BakeEvent::Exited { token, exit }),
+        (0..=3, None) => AppEvent::Missing { role, revision, branch, from: None },
+        (3, Some(_)) => AppEvent::Missing { role, revision: [revision, "other".into()][pick as usize / 10 % 2].clone(), branch, from: None },
+        (4, _) => [AppEvent::Campaign(role, CampaignEvent::Close), AppEvent::ChooseJoin { role, segment: "s1".into(), parent: [None, Some("p1".to_owned())][pick as usize / 10 % 2].clone() }, AppEvent::Campaign(role, CampaignEvent::ChooseBranch(u64::from(pick / 10 % 2)))][pick as usize / 20 % 3].clone(),
+        (5, _) => AppEvent::Damaged { role, revision, branch, part },
+        (6, _) => AppEvent::Bake(BakeEvent::Rebaked { token: token_for(app, |r| *r == Request::Rebuild, pick), outcome: [Rebaked::Done, Rebaked::Held("readers present".into()), Rebaked::Held("readers present".into()), Rebaked::Failed("Access is denied.".into())][pick as usize / 10 % 4].clone() }),
+        (7, _) => AppEvent::Tick([1.0, 2.5, 6.0][pick as usize / 10 % 3]),
+        (8, _) => match app.leaving().kind() {
+            "staying" => AppEvent::Leave(Leave::Close),
+            _ => AppEvent::Leaving([LeavingEvent::Stay, LeavingEvent::Discard][pick as usize / 10 % 2].clone()),
+        },
+        _ => AppEvent::Load(format!("campaign-{}.battleplan", pick / 10 % 3).into()),
+    }
+}
+
+#[derive(Default)]
+struct Children {
+    alive: BTreeMap<Token, crate::bake::Chain>,
+    started: BTreeSet<Token>,
+    stopped: BTreeSet<Token>,
+}
+
+impl Children {
+    fn after(&mut self, app: &App, next: &AppEvent, outcome: &Outcome<AppEffect>) {
+        let effects = outcome.clone().effects();
+        if outcome.applied() {
+            match next {
+                AppEvent::Bake(BakeEvent::Started { token, .. }) => {
+                    self.started.insert(*token);
+                }
+                AppEvent::Bake(BakeEvent::NotStarted { token, .. } | BakeEvent::Exited { token, .. }) => {
+                    self.alive.remove(token);
+                }
+                _ => {}
+            }
+        }
+        for effect in &effects {
+            match effect {
+                AppEffect::Bake(BakeEffect::Spawn { token, order }) => {
+                    self.alive.insert(*token, order.chain.clone());
+                }
+                AppEffect::Bake(BakeEffect::Stop { token }) => {
+                    assert!(self.started.contains(token), "B1: {token:?} was stopped before its spawn was answered, after {next:?}");
+                    assert!(self.stopped.insert(*token), "B1: {token:?} was stopped twice, after {next:?}");
+                }
+                _ => {}
+            }
+        }
+        let open: BTreeSet<Holding> = app.campaigns().roles().filter_map(|(_, slot)| match slot.state() {
+            crate::session::Campaign::Open { recording, joins, .. } => Some(Holding { revision: recording.revision.clone(), joins: joins.clone() }),
+            _ => None,
+        }).collect();
+        let staying = !matches!(app.leaving().kind(), "finishing" | "going");
+        self.alive.retain(|_, chain| staying && open.contains(&Holding { revision: chain.revision.clone(), joins: chain.joins.clone() }));
+        let believed: BTreeMap<Token, crate::bake::Chain> = app.bakes().launches().filter(|(_, launch)| matches!(launch.child, Child::Starting { exited: None, .. } | Child::Running { .. })).map(|(token, launch)| (token, launch.order.chain.clone())).collect();
+        assert_eq!(believed, self.alive, "B2: the children the bake machine believes alive are not the ones the open campaigns asked for, after {next:?}");
+        let keys: BTreeSet<&crate::bake::Chain> = believed.values().collect();
+        assert_eq!(keys.len(), believed.len(), "B2: two children bake one revision, branch and join chain, after {next:?}");
+        if effects.iter().any(|effect| matches!(effect, AppEffect::Exit | AppEffect::Update(UpdateEffect::Install { .. }))) {
+            assert!(!app.bakes().in_flight(), "B3: the app left with a bake child in flight, after {next:?}");
+        }
+    }
+}
+
 #[test]
 fn whole_app_transitions_are_audited() {
+    let baked = std::cell::RefCell::new(BTreeSet::new());
     crate::check::run(160, 0xa0d1_7000, vec((any::<u8>(), any::<u32>()), 0..48), |ops| {
         let (mut app, started) = super::app::started(crate::settings::PathSyntax::Unix, crate::settings::Folders { recordings: Some("/recordings".into()), ..Default::default() });
         let mut asked: Vec<(Request, Token)> = requests(&started);
         let mut oracle = Oracle::new(&app);
+        let mut children = Children::default();
         for (choice, pick) in ops {
             let next = event(&app, choice, pick);
             let before = app.snapshot();
@@ -643,6 +738,15 @@ fn whole_app_transitions_are_audited() {
             let prior = oracle.before(&app, &next);
             let outcome = app.step(next.clone());
             oracle.after(&app, &next, prior, &outcome);
+            children.after(&app, &next, &outcome);
+            for effect in outcome.clone().effects() {
+                if let AppEffect::Bake(effect) = effect {
+                    baked.borrow_mut().insert(crate::machine::Kind::kind(&effect));
+                }
+            }
+            if let (AppEvent::Bake(event), true) = (&next, outcome.applied()) {
+                baked.borrow_mut().insert(crate::machine::Kind::kind(event));
+            }
             let leaving_event = matches!(next, AppEvent::Leave(_) | AppEvent::Leaving(_));
             if modal && !leaving_event && reply_of(&next).is_none() {
                 assert_eq!(work(&app), worked, "I3: {next:?} changed the user's work while leaving");
@@ -675,4 +779,8 @@ fn whole_app_transitions_are_audited() {
         }
         Ok(())
     });
+    let baked = baked.into_inner();
+    for kind in ["spawn", "stop", "rebake", "started", "not-started", "exited", "rebaked"] {
+        assert!(baked.contains(kind), "the audit never saw a bake {kind}: {baked:?}");
+    }
 }

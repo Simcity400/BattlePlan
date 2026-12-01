@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_key_belongs_to_whoever_took_it_down_until_it_is_released() {
-        let now = Instant::now();
+        let now = crate::app::tests::origin();
         let head = Some(embed::Head { branch: 1, hour: 10, fraction: 0.0, playing: false });
         let mut transport = Transport::default();
         assert_eq!(transport.sample(head, Some(embed::Extent { first: 0, last: 20 }), now).unwrap().map(|sample| sample.playing), Some(false));
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn an_occluded_window_waits_for_the_window_and_not_for_the_map() {
-        let now = Instant::now();
+        let now = crate::app::tests::origin();
         let mut pacing = Pacing { due: None, occluded: true };
         pacing.asked(now);
         assert_eq!(pacing.due, None, "a playing map's repaint waits while the window is hidden");
@@ -354,13 +354,13 @@ mod tests {
     #[test]
     fn a_clock_that_cannot_open_is_reported() {
         let head = Some(embed::Head { branch: 1, hour: 11, fraction: 0.5, playing: false });
-        let opened = Transport::default().sample(head, Some(embed::Extent { first: 0, last: 11 }), Instant::now());
+        let opened = Transport::default().sample(head, Some(embed::Extent { first: 0, last: 11 }), crate::app::tests::origin());
         assert_eq!(opened, Err("Position 11.5 is outside branch 1 (0..11)".to_owned()), "the refusal to open at 11.5 is reported, not dropped");
     }
 
     #[test]
     fn the_standalone_clock_stops_itself_at_the_end_of_the_branch() {
-        let now = Instant::now();
+        let now = crate::app::tests::origin();
         let head = Some(embed::Head { branch: 1, hour: 10, fraction: 0.0, playing: false });
         let mut transport = Transport::default();
         transport.sample(head, Some(embed::Extent { first: 0, last: 11 }), now).unwrap();

@@ -4564,15 +4564,16 @@ impl<'a> Hour<'a> {
         spans: &mut viewer_runtime::profiling::BuilderSpans,
         radar: bool,
     ) -> io::Result<OverlayTables> {
-        self.hour_tables_of(perspective, raids, engaged.map(|index| index.shared.as_ref()), left_out, labels_by_layers, spans, radar, counters::Need::WHOLE)
+        self.hour_tables_of(perspective, raids, crate::overlay::RaidAdmission::Bounded, engaged.map(|index| index.shared.as_ref()), left_out, labels_by_layers, spans, radar, counters::Need::WHOLE)
     }
 
     #[expect(clippy::too_many_arguments, reason = "the tables' inputs, what the view draws and the timings")]
-    pub fn hour_tables_at_head(
+    pub(crate) fn hour_tables_at_head(
         &self,
         perspective: &perspective::Choice,
         vision: Arc<perspective::Vision>,
         raids: Arc<raids::RaidIcons>,
+        raid_admission: crate::overlay::RaidAdmission,
         engaged: Option<&viewer_engagements::engagement_history::History>,
         left_out: viewer_counter_kit::Kinds,
         left: LeftToLayers,
@@ -4581,7 +4582,7 @@ impl<'a> Hour<'a> {
         spans: &mut viewer_runtime::profiling::BuilderSpans,
     ) -> io::Result<OverlayTables> {
         self.seed_vision(perspective, vision);
-        let mut tables = self.hour_tables_of(perspective, raids, engaged, left_out, labels_by_layers, spans, !left.radar, need)?;
+        let mut tables = self.hour_tables_of(perspective, raids, raid_admission, engaged, left_out, labels_by_layers, spans, !left.radar, need)?;
         let (mut arrows, report) = spans.measure("overlay.tables.raid_arrows", |_| self.raid_arrows(tables.ours()));
         arrows.report.raid_arrows = report;
         tables.raid_arrows = Arc::new(arrows);
@@ -4593,6 +4594,7 @@ impl<'a> Hour<'a> {
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,
+        raid_admission: crate::overlay::RaidAdmission,
         engaged: Option<&viewer_engagements::engagement_history::History>,
         left_out: viewer_counter_kit::Kinds,
         labels_by_layers: bool,
@@ -4666,7 +4668,7 @@ impl<'a> Hour<'a> {
                 )
             })?,
             labels,
-            raids: raids::RaidIcons::carried(raids, self.frame.branch, self.frame.hour, ours),
+            raids: raid_admission.carry(raids, self.frame.branch, self.frame.hour, ours),
             intel: spans.measure("overlay.tables.intel", |_| {
                 if need.by_key {
                     return IntelPart::Deferred(Arc::new(DeferredIntel { frame: Arc::new(self.frame.clone()), ours, made: std::sync::OnceLock::new() }));

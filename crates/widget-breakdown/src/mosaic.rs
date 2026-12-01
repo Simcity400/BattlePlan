@@ -156,6 +156,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
             picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
             picture.push(Mark::Hatch { key: key.child("hatch"), rect: tw, radius: st.mosaic_radius });
             shown_as(&mut picture, &none, "not known", Shown::Missing);
+            hits.push((Piece::Whole, tw));
             continue;
         };
         let key = Key::of(("breakdown", "tile", format!("{piece:?}").as_str()));
@@ -167,7 +168,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                 hits.push((Piece::Rest, tw));
                 if let Some(rest) = &c.whole.rest {
                     entries.push(Entry { piece: Piece::Rest, name: label(facts::REST), span: (0.0, 0.0), node: Some((rect, rest_spoken(c, rest))) });
-                    labels(c, key, rect, facts::REST, &crate::layout::printed(rest, &c.model.spec.0.format).drawn, None, ink.secondary, false, &mut picture);
+                    labels(c, key, held(tw), facts::REST, &crate::layout::printed(rest, &c.model.spec.0.format).drawn, None, ink.secondary, false, &mut picture);
                 }
             }
             Piece::Row(k) => {
@@ -188,10 +189,10 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                     picture.push(Mark::Hatch { key: key.child("hatch"), rect: tw, radius: st.mosaic_radius });
                 }
                 if active.as_ref() == Some(piece) && !group {
-                    picture.push(Mark::Outline { key: key.child("active"), rect, colour: cx.ink(st.active_line), width: st.mosaic_active_width, radius: st.mosaic_radius });
+                    picture.push(Mark::Outline { key: key.child("active"), rect: tw, colour: cx.ink(st.active_line), width: st.mosaic_active_width, radius: st.mosaic_radius });
                 }
                 let on = crate::layout::on_fill(colour, cx);
-                labels(c, key, rect, &name, &value, Some(&value_line), on, group, &mut picture);
+                labels(c, key, held(tw), &name, &value, Some(&value_line), on, group, &mut picture);
                 shown_as(&mut picture, &subject, "tile", if hatched { Shown::Partial } else { Shown::Exact });
                 if let Some(s) = share
                     && rect.width() >= st.mosaic_share_min_width
@@ -204,7 +205,9 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                 hits.push((piece.clone(), tw));
                 entries.push(Entry { piece: piece.clone(), name: c.model.rows.cell(p, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((rect, item_spoken(c, &it))) });
                 if group {
-                    let inner = Rect::new(rect.x0 + st.mosaic_child_gap + st.mosaic_child_gap, rect.y0 + st.mosaic_group_header, rect.x1 - st.mosaic_child_gap - st.mosaic_child_gap, rect.y1 - st.mosaic_child_gap - st.mosaic_child_gap);
+                    let inner_of = |r: Rect| Rect::new(r.x0 + st.mosaic_child_gap + st.mosaic_child_gap, r.y0 + st.mosaic_group_header, r.x1 - st.mosaic_child_gap - st.mosaic_child_gap, r.y1 - st.mosaic_child_gap - st.mosaic_child_gap);
+                    let (inner, inner_to) = (inner_of(rect), inner_of(to));
+                    let follow = |r: Rect| Tween::new(r, within(r, inner, inner_to));
                     let pv = positive(&it.value.value()).unwrap_or(0.0);
                     let mut weights: Vec<f64> = kids.iter().map(|&kid| positive(&c.value(kid)).unwrap_or(0.0) / pv.max(f64::MIN_POSITIVE)).collect();
                     let filled: f64 = weights.iter().sum();
@@ -220,27 +223,28 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                         let kkey = Key::of(("breakdown", "tile", format!("{kpiece:?}").as_str()));
                         let kc = child_colour(base, tint_of(&c.model.rows, &c.cols, kid), &st.tile_tint_ratios, cx);
                         let kh = hatched || qualified(kit.value.text().look);
-                        picture.push(Mark::Fill { key: kkey, rect: Tween::from(cr), colour: kc, radius: st.mosaic_child_radius, corners: Corners::ROUND });
+                        let ctw = follow(cr);
+                        picture.push(Mark::Fill { key: kkey, rect: ctw, colour: kc, radius: st.mosaic_child_radius, corners: Corners::ROUND });
                         if kh {
-                            picture.push(Mark::Hatch { key: kkey.child("hatch"), rect: Tween::from(cr), radius: st.mosaic_child_radius });
+                            picture.push(Mark::Hatch { key: kkey.child("hatch"), rect: ctw, radius: st.mosaic_child_radius });
                         }
                         if active.as_ref() == Some(&kpiece) {
-                            picture.push(Mark::Outline { key: kkey.child("active"), rect: cr, colour: cx.ink(st.active_line), width: st.mosaic_active_width, radius: st.mosaic_child_radius });
+                            picture.push(Mark::Outline { key: kkey.child("active"), rect: ctw, colour: cx.ink(st.active_line), width: st.mosaic_active_width, radius: st.mosaic_child_radius });
                         }
                         let kshare = kit.share.as_ref().filter(|s| !s.text().look.is_missing() && !whole_q);
                         let kv = kit.value.text().drawn.clone();
                         let kline = kshare.map_or_else(|| kv.clone(), |s| format!("{kv} · {}", s.text().drawn));
                         let kon = crate::layout::on_fill(kc, cx);
-                        labels(c, kkey, cr, &facts::name_of(kit.name).drawn, &kv, Some(&kline), kon, false, &mut picture);
+                        labels(c, kkey, held(ctw), &facts::name_of(kit.name).drawn, &kv, Some(&kline), kon, false, &mut picture);
                         let ksub = c.subject(kid);
                         shown_as(&mut picture, &ksub, "tile", if kh { Shown::Partial } else { Shown::Exact });
-                        hits.push((kpiece.clone(), Tween::from(cr)));
+                        hits.push((kpiece.clone(), ctw));
                         entries.push(Entry { piece: kpiece, name: c.model.rows.cell(kid, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((cr, item_spoken(c, &kit))) });
                     }
                     if rest && let Some(rr) = child_rects[kids.len()] {
                         let rkey = key.child("rest");
-                        picture.push(Mark::Fill { key: rkey, rect: Tween::from(rr), colour: ground, radius: st.mosaic_child_radius, corners: Corners::ROUND });
-                        picture.push(Mark::Hatch { key: rkey.child("hatch"), rect: Tween::from(rr), radius: st.mosaic_child_radius });
+                        picture.push(Mark::Fill { key: rkey, rect: follow(rr), colour: ground, radius: st.mosaic_child_radius, corners: Corners::ROUND });
+                        picture.push(Mark::Hatch { key: rkey.child("hatch"), rect: follow(rr), radius: st.mosaic_child_radius });
                         shown_as(&mut picture, &subject, "split rest", Shown::Missing);
                     }
                 }
@@ -259,6 +263,20 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
         }
     }
     BreakdownLayout { body, form: Form::Mosaic, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: None, entries, unlisted: Vec::new(), ring: None, open: Vec::new(), expandable: Vec::new(), composition: Default::default() }
+}
+
+fn held(t: Tween<Rect>) -> Rect {
+    let (a, b) = (t.from, t.to);
+    let r = Rect::new(a.x0.max(b.x0), a.y0.max(b.y0), a.x1.min(b.x1), a.y1.min(b.y1));
+    Rect::new(r.x0, r.y0, r.x1.max(r.x0), r.y1.max(r.y0))
+}
+
+fn within(r: Rect, from: Rect, to: Rect) -> Rect {
+    let sx = (to.width() / from.width()).max(0.0);
+    let sy = (to.height() / from.height()).max(0.0);
+    let x = |v: f32| to.x0 + (v - from.x0) * sx;
+    let y = |v: f32| to.y0 + (v - from.y0) * sy;
+    Rect::new(x(r.x0), y(r.y0), x(r.x1), y(r.y1))
 }
 
 #[expect(clippy::too_many_arguments, reason = "a tile's labels read its rect, both lines and the ink chosen for its fill")]

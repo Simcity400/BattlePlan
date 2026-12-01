@@ -374,3 +374,22 @@ fn add_below_opens_the_new_widget_under_its_source_and_pushes_the_rest_down() {
     let source = pages.placements()[0].id;
     assert!(matches!(pages.step(PagesEvent::AddBelow { source, view: view("table") }).effects()[..], [PagesEffect::Save(_)]), "outside editing the layout is saved");
 }
+
+#[test]
+fn extreme_drag_coordinates_cannot_overflow_a_widgets_bottom_row() {
+    use layout::{cell_at, span_at, GridMetrics};
+    let metrics = GridMetrics { row: 26.0, gap: 6.0 };
+    let catalogue = catalogue();
+    let cell = |x, y, w, h| Cell { x, y, w, h };
+    let place = |id, c| Placement { cell: c, ..catalogue.placement(&view("chart"), PlacementId(id), None).unwrap() };
+    for far in [f32::INFINITY, f32::MAX, 1.0e12, 3.0e6] {
+        for near in [0.0f32, 400.0, far] {
+            let (x, y) = cell_at((10.0, near), 12, 1200.0, metrics);
+            let (w, h) = span_at((100.0, far), 12, 1200.0, metrics);
+            assert!(y.checked_add(h).is_some(), "row {y} and span {h} from ({near}, {far}) are a representable placement");
+            let grid = vec![place(1, cell(0, 0, 6, 4)), place(2, cell(0, 4, 12, 4))];
+            let moved = layout::arrange(grid, PlacementId(2), cell(x, y, w, h), Size { w: 2, h: 2 }).unwrap();
+            assert!(moved.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{moved:?}");
+        }
+    }
+}
