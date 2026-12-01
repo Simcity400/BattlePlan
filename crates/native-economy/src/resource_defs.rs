@@ -98,22 +98,6 @@ impl ResourceDefs {
         self.tokens_refusal = None;
     }
 
-    pub fn defs_complete(&self) -> bool {
-        self.defs_complete
-    }
-
-    pub fn defs_refusal(&self) -> Option<&str> {
-        self.defs_refusal.as_deref()
-    }
-
-    pub fn tokens_complete(&self) -> bool {
-        self.tokens_complete
-    }
-
-    pub fn tokens_refusal(&self) -> Option<&str> {
-        self.tokens_refusal.as_deref()
-    }
-
     pub fn contains(&self, id: u32) -> bool {
         self.defs_complete && self.defs.contains_key(&id)
     }
