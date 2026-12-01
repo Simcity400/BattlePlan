@@ -296,8 +296,8 @@ impl Fold for Factories {
         }
         let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories))));
         if let Some(why) = why {
-            let dark = if table.complete() { why.clone() } else { table.refusal(TableId::CountryFactories).to_string() };
-            self.series.dark(crate::stream::Dark::Blind(Arc::from(dark)));
+            let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal(TableId::CountryFactories)) };
+            self.series.dark(crate::stream::Dark::Blind(dark));
             if !self.refused || table.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
