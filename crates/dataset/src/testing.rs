@@ -374,3 +374,62 @@ pub fn recording(hours: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Reco
     let (bytes, _) = replay_journal::fixtures::written(writers, b"fold tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
     Recording::open(bytes).unwrap()
 }
+
+pub type Buckets = BTreeMap<i64, BTreeMap<u64, crate::level::Bucket>>;
+
+fn content(sum: &crate::level::Sum) -> bool {
+    use widget_core::model::series::flag;
+    sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0
+}
+
+pub fn stored_buckets(entries: &[(i32, Vec<u8>)]) -> Result<Buckets, String> {
+    let mut reader = crate::level::LevelReader::default();
+    let mut out = Buckets::new();
+    for (bucket, bytes) in entries {
+        reader.entry(i64::from(*bucket), bytes, |at, b| {
+            out.insert(at, b);
+        }).map_err(|e| format!("bucket {bucket} does not decode: {e}"))?;
+    }
+    reader.finish(|at, b| {
+        out.insert(at, b);
+    });
+    for buckets in out.values_mut() {
+        buckets.retain(|_, b| content(&b.sum));
+    }
+    Ok(out)
+}
+
+pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<(i32, BTreeMap<u64, crate::level::Held>)>, String> {
+    let mut decoder = crate::stream::Decoder::default();
+    let mut population = crate::level::Population::default();
+    hours
+        .iter()
+        .map(|(hour, bytes)| {
+            let records = decoder.hour(*hour, bytes).map_err(|e| format!("hour {hour} does not decode: {e}"))?;
+            population.hour(*hour, &records);
+            Ok((*hour, population.state.iter().filter(|(_, h)| **h != crate::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect()))
+        })
+        .collect()
+}
+
+pub fn bucketed(states: &[(i32, BTreeMap<u64, crate::level::Held>)], shift: u32) -> Buckets {
+    use crate::level::{Bucket, Held, Sum, bucket_of};
+    let keys: BTreeSet<u64> = states.iter().flat_map(|(_, s)| s.keys().copied()).collect();
+    let mut out = Buckets::new();
+    for (hour, state) in states {
+        let at = out.entry(bucket_of(*hour, shift)).or_default();
+        for &key in &keys {
+            let held = state.get(&key).cloned().unwrap_or_default();
+            let b = at.entry(key).or_insert(Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None });
+            b.sum = b.sum.then(Sum::held(&held));
+            if let (None, Held::Missing(why)) = (&b.reason, &held) {
+                b.reason = Some(std::sync::Arc::clone(why));
+            }
+            b.end = held;
+        }
+    }
+    for buckets in out.values_mut() {
+        buckets.retain(|_, b| content(&b.sum));
+    }
+    out
+}

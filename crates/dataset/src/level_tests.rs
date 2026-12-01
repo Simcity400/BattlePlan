@@ -226,11 +226,17 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> 
                 prop_assert_eq!(&sums, &want, "level {} bucket {} built {} against the hour stream (cuts {:?})", shift, bucket, name, starts);
             }
             let end = i32::try_from(level::bucket_start(bucket + 1, shift) - 1).unwrap_or(last).min(last);
+            let begin = i32::try_from(level::bucket_start(bucket, shift)).unwrap_or(first).max(first);
             let truth = &states[&end];
             for (name, got) in [("one piece", &from_one), ("in chunks", &from_chunks)] {
                 for (key, b) in got.get(&(l, bucket)).into_iter().flatten() {
                     let want = truth.get(key).cloned().unwrap_or_default();
                     prop_assert_eq!(&b.end, &want, "level {} bucket {} key {} built {}: the end state is the state at the bucket's last hour", shift, bucket, key, name);
+                    let reason = (begin..=end).find_map(|h| match states[&h].get(key) {
+                        Some(Held::Missing(why)) => Some(Arc::clone(why)),
+                        _ => None,
+                    });
+                    prop_assert_eq!(&b.reason, &reason, "level {} bucket {} key {} built {} (cuts {:?}): the reason is the bucket's first missing reason", shift, bucket, key, name, starts);
                 }
             }
         }
@@ -361,4 +367,37 @@ fn a_positive_share_below_one_millionth_is_distinguishable_from_zero() {
         Reading::Missing(_) => 0,
     }).sum();
     assert!((sum - 1_000_000).abs() <= n / 2, "each share is rounded on its own, so a whole partition is within half a unit per key of one: {sum}");
+}
+
+fn chunked(first: i32, hours: &[Hour], starts: &[i32]) -> Read {
+    let last = first + i32::try_from(hours.len()).unwrap_or(1) - 1;
+    let stream = write(first, hours, starts);
+    let mut firsts = vec![first];
+    firsts.extend(starts);
+    let built: Vec<_> = firsts
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| {
+            let chunk = Span::new(f, firsts.get(i + 1).map_or(last, |n| n - 1)).unwrap();
+            let hours: Vec<(i32, Vec<u8>)> = stream.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
+            level::build(chunk, &hours).unwrap()
+        })
+        .collect();
+    read(&built).unwrap()
+}
+
+#[test]
+fn a_bucket_keeps_its_entering_missing_reason_across_chunk_cuts() {
+    let mut hours: Vec<Hour> = vec![Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] }];
+    hours.extend((1..4).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Set(1, 7)] });
+    hours.extend((5..10).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.extend((10..20).map(|_| Hour::Blind(1)));
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Set(1, 7)] });
+    hours.extend((21..32).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    for cuts in [&[][..], &[4], &[20], &[4, 20]] {
+        let got = chunked(0, &hours, cuts);
+        assert_eq!(got[&(0, 0)][&1].reason.as_deref(), Some(WHY[0]), "cuts {cuts:?}: a bucket that begins missing keeps the reason it entered with");
+        assert_eq!(got[&(0, 1)][&level::RECORDED].reason.as_deref(), Some(WHY[1]), "cuts {cuts:?}: a bucket that begins dark keeps the darkness's reason");
+    }
 }

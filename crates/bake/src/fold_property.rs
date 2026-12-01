@@ -265,9 +265,96 @@ fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>], 
                 let index = usize::try_from(hour - span.first()).unwrap();
                 prop_assert_eq!(view, &seen[index], "(c) the stream of {} read back at hour {} against continuous", instance, hour);
             }
+            levels_against_the_hours(&instance, chunk, &stored[0], &stored)?;
+        }
+        if registration.streams() == Some(dataset::Kind::Series) {
+            edges_against_the_hours(&cache, campaign, &instance, &chunks, &stream_hours(campaign, registration, &instance, campaign.span))?;
         }
     }
     Ok(())
+}
+
+struct Stored {
+    chunks: Vec<Span>,
+    files: Vec<Vec<timeline::StreamCursor>>,
+}
+
+impl Stored {
+    fn open(cache: &Cache, instance: &Instance, chunks: &[Span]) -> Result<Self, TestCaseError> {
+        let mut files = Vec::new();
+        for &chunk in chunks {
+            let mut each = Vec::new();
+            for (level, key) in stream_keys(instance, chunk) {
+                each.push(cache.open_stream(&key, level.span(chunk)).map_err(|e| TestCaseError::fail(e.to_string()))?.ok_or_else(|| TestCaseError::fail(format!("{instance} {level:?} {}..{} is not stored", chunk.first(), chunk.last())))?);
+            }
+            files.push(each);
+        }
+        Ok(Self { chunks: chunks.to_vec(), files })
+    }
+}
+
+impl dataset::chart_read::Source for Stored {
+    fn chunks(&self) -> &[Span] {
+        &self.chunks
+    }
+
+    fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        self.files[chunk][0].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
+    }
+
+    fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        self.files[chunk][level + 1].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
+    }
+}
+
+fn levels_against_the_hours(instance: &Instance, chunk: Span, hours: &[(i32, Vec<u8>)], stored: &[Vec<(i32, Vec<u8>)>]) -> Result<(), TestCaseError> {
+    let states = dataset::testing::hour_states(hours).map_err(TestCaseError::fail)?;
+    for (l, &shift) in LEVELS.iter().enumerate() {
+        let got = dataset::testing::stored_buckets(&stored[l + 1]).map_err(TestCaseError::fail)?;
+        let want = dataset::testing::bucketed(&states, shift);
+        for bucket in want.keys().chain(got.keys()).copied().collect::<std::collections::BTreeSet<i64>>() {
+            prop_assert_eq!(got.get(&bucket), want.get(&bucket), "(e) the level of 2^{} hours of {} {}..{}, bucket {}: summary, end state and first missing reason against the hours", shift, instance, chunk.first(), chunk.last(), bucket);
+        }
+    }
+    Ok(())
+}
+
+fn edges_against_the_hours(cache: &Cache, campaign: &Campaign, instance: &Instance, chunks: &[Span], hours: &[(i32, Vec<u8>)]) -> Result<(), TestCaseError> {
+    let mut source = Stored::open(cache, instance, chunks)?;
+    let mut decoder = dataset::stream::Decoder::default();
+    let mut population = dataset::level::Population::default();
+    for (hour, bytes) in hours {
+        population.hour(*hour, &decoder.hour(*hour, bytes).map_err(|e| TestCaseError::fail(e.to_string()))?);
+        let lines: std::collections::BTreeMap<u64, dataset::level::Held> = population.state.iter().filter(|(_, h)| **h != dataset::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
+        for shift in [4, 8] {
+            let read = dataset::chart_read::read(&mut source, None, campaign.span.first(), *hour, shift).map_err(TestCaseError::fail)?;
+            let edge: std::collections::BTreeMap<u64, dataset::level::Held> = read.edge.population.state.iter().filter(|(_, h)| **h != dataset::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
+            prop_assert_eq!(&edge, &lines, "(f) {} at hour {}, shift {}: the edge read from the store holds the hour's lines", instance, hour, shift);
+            prop_assert_eq!(read.edge.population.replay().dark(), population.replay().dark(), "(f) {} at hour {}, shift {}: the edge read from the store holds the hour's darkness and its kind", instance, hour, shift);
+        }
+    }
+    Ok(())
+}
+
+fn seeded_every_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<(i32, Vec<u8>)> {
+    let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration]);
+    let mut costs = [Cost::default()];
+    let mut scratch = Vec::new();
+    campaign
+        .hours()
+        .map(|hour| {
+            feed.hour(hour, &mut folds, &mut costs).unwrap();
+            if registration.chain() {
+                folds[0].chain().take(&mut Vec::new());
+            }
+            scratch.clear();
+            folds[0].stream_take(&mut scratch);
+            let mut bytes = Vec::new();
+            folds[0].stream_seed(&mut bytes);
+            (hour, bytes)
+        })
+        .collect()
 }
 
 pub(crate) fn check(plan: &Plan, cuts: &[u8], kill: (bool, u8, u8)) -> Result<(), TestCaseError> {
@@ -292,6 +379,10 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
         let (hours, _) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
         for (hour, view) in campaign.hours().zip(&hours) {
             prop_assert_eq!(view, &stream_seeded(&campaign, registration, &instance, hour), "(a) the stream of {} continuous against a fresh seed at hour {}", instance, hour);
+        }
+        let (again, _) = viewed(registration, &seeded_every_hour(&campaign, registration, &instance));
+        for ((hour, view), seed) in campaign.hours().zip(&hours).zip(&again) {
+            prop_assert_eq!(seed, view, "(g) the stream of {} read through a seed at every hour against its deltas at hour {}", instance, hour);
         }
         seen.push(hours);
     }

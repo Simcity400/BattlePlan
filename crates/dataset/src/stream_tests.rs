@@ -209,3 +209,36 @@ fn a_present_missing_row_survives_a_reason_equal_to_the_absence_text() {
     reader.finish(|_, b| buckets.push(b));
     assert_eq!(buckets[0].get(&7).map(|b| &b.end), Some(&Held::Missing(Arc::from("no row"))), "and so do the levels");
 }
+
+#[test]
+fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    for hour in 250..259 {
+        out.begin(hour, false);
+        out.lit();
+        if hour == 250 {
+            out.present(7, 1);
+        }
+        if hour == 256 {
+            out.absent(7);
+            out.present(7, 2);
+        }
+        let mut bytes = Vec::new();
+        if hour == 250 {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    let continuous = replayed(&hours);
+    assert_eq!(
+        continuous.runs,
+        vec![Run { key: 7, lane: 1, start: 250, held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, held_before: false, end: None, unseen: false }],
+        "a key closed and reopened at a checkpoint is two runs to a reader that reads through the seed"
+    );
+    let fresh = replayed(&hours[6..]);
+    assert_eq!(fresh.open().cloned().collect::<Vec<_>>(), continuous.open().cloned().collect::<Vec<_>>(), "and a reader starting at the seed agrees on what is open");
+}
