@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Color, Key, Node, Paint, Point, Rect, RectStyle, Role, Tween};
+use scene_marks::{ClipId, Color, Key, Node, Paint, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Moving, Out};
@@ -89,26 +89,32 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, l: &LanesLayo
     let kind = legend::kind_of(l.census.span.ramp);
     let rect = t.rect;
     match &t.look {
-        TileLook::Ramp { t: at, hatch: h } => {
-            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }));
-            if *h {
-                out.b.hatch(key.child("hatch"), rect, &hatch(cx, 0.0));
-            }
+        TileLook::Track | TileLook::Nothing => {
+            out.area(t.target.clone(), rect);
         }
-        TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
-        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c)),
-        TileLook::Track | TileLook::Nothing => {}
-        TileLook::Stripes { stripes, rest } => {
-            for (i, (y0, y1, c)) in stripes.iter().enumerate() {
-                let r = rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1));
-                out.b.rect(key.child(i), r, &RectStyle::fill(*c));
-            }
-            if let Some((y0, y1)) = rest {
-                out.b.hatch(key.child("rest"), rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1)), &hatch(cx, 0.0));
-            }
+        _ => {
+            out.owned(t.target.clone(), Reach::EXACT, |out| match &t.look {
+                TileLook::Ramp { t: at, hatch: h } => {
+                    out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }));
+                    if *h {
+                        out.b.hatch(key.child("hatch"), rect, &hatch(cx, 0.0));
+                    }
+                }
+                TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
+                TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c)),
+                TileLook::Stripes { stripes, rest } => {
+                    for (i, (y0, y1, c)) in stripes.iter().enumerate() {
+                        let r = rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1));
+                        out.b.rect(key.child(i), r, &RectStyle::fill(*c));
+                    }
+                    if let Some((y0, y1)) = rest {
+                        out.b.hatch(key.child("rest"), rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1)), &hatch(cx, 0.0));
+                    }
+                }
+                TileLook::Track | TileLook::Nothing => {}
+            });
         }
     }
-    out.legacy_hit(t.target.clone(), rect);
 }
 
 fn tile_key(t: &PlacedTile) -> Key {

@@ -184,8 +184,9 @@ fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     engine.deliver(exact(&first));
     let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests[0];
     engine.deliver(Delivery { request: outside, found: Found::Outside });
+    assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.is_empty(), "unchanged progress keeps the delivered outside verdict beside the older held reading");
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.is_empty(), "a delivered outside is final");
+    assert_eq!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.len(), 1, "a changed revision asks again, since no answer is final");
 }
 
 #[test]

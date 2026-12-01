@@ -19,6 +19,7 @@ pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native 
 pub struct Content {
     pub page: PageId,
     pub placements: Vec<Placement>,
+    pub unavailable: BTreeMap<PlacementId, String>,
     pub recording: RecordingId,
     pub role: app_state::session::Role,
     pub branch: u64,
@@ -164,14 +165,16 @@ impl Dashboard {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &placement.options)));
             let elsewhere = matches!(placement.reads, app_state::layout::Reads::Role(role) if role != content.role);
-            let (title, drawn) = match built {
-                Some((view, _)) if elsewhere => (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Alone(Box::new(alone(view.title, ASSIGNED.to_owned(), rect)))),
-                Some((view, Ok(options))) => {
+            let (title, drawn) = match (built, content.unavailable.get(&placement.id)) {
+                (Some((view, _)), _) if elsewhere => (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Alone(Box::new(alone(view.title, ASSIGNED.to_owned(), rect)))),
+                (Some((view, _)), Some(why)) => (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Alone(Box::new(alone(view.title, why.clone(), rect)))),
+                (Some((view, Ok(options))), None) => {
                     engine.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
                     (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Engine(engine.len() - 1))
                 }
-                Some((view, Err(why))) => (view.title.to_owned(), Drawn::Alone(Box::new(alone(view.title, why, rect)))),
-                None => {
+                (Some((view, Err(why))), None) => (view.title.to_owned(), Drawn::Alone(Box::new(alone(view.title, why, rect)))),
+                (None, _) => {
+
                     let title = placement.title.clone().unwrap_or_else(|| placement.view.kind.clone());
                     (title.clone(), Drawn::Alone(Box::new(alone(&title, NOT_BUILT.to_owned(), rect))))
                 }

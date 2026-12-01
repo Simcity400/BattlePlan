@@ -36,6 +36,7 @@ impl Driver {
         use crate::script::Action;
         while self.wait <= 0.0 {
             let Some(action) = self.actions.pop_front() else { return Ok(()) };
+            crate::script::allow(&action, shell.explicit_data())?;
             match action {
                 Action::App(event) => app.push(*event),
                 Action::DownOn(label) => {

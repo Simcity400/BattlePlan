@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Token, Transition};
-use crate::session::{Joins, RecordingId, Role};
+use crate::session::{Joins, RecordingId};
 
 pub const STOP_SECONDS: f64 = 5.0;
 pub const BUSY_TRIES: u32 = 6;
@@ -149,7 +149,7 @@ impl Child {
     }
 
     pub fn holds_files(&self) -> bool {
-        matches!(self, Child::Starting { .. } | Child::Running { .. } | Child::Abandoned { .. } | Child::Unanswered { .. } | Child::Stopping { .. })
+        matches!(self, Child::Starting { .. } | Child::Running { .. } | Child::Abandoned { .. } | Child::Unanswered { .. } | Child::Stopping { .. } | Child::Stuck { .. })
     }
 }
 
@@ -271,7 +271,6 @@ pub enum Try {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rebuild {
     pub chain: Chain,
-    pub role: Role,
     pub part: Part,
     pub tries: u32,
     pub spent: f64,
@@ -282,6 +281,7 @@ pub struct Rebuild {
 pub struct Bakes {
     launches: BTreeMap<Token, Launch>,
     rebuilds: Vec<Rebuild>,
+    unclean: BTreeMap<(Chain, Part), Option<String>>,
     held: BTreeSet<Holding>,
     leaving: bool,
     mint: Mint,
@@ -294,7 +294,7 @@ pub enum BakeEvent {
     #[serde(skip)]
     Missing(Order),
     #[serde(skip)]
-    Damaged { chain: Chain, role: Role, part: Part },
+    Damaged { chain: Chain, part: Part },
     Started { token: Token, pid: u32 },
     NotStarted { token: Token, why: String },
     Exited { token: Token, exit: Exit },
@@ -307,7 +307,7 @@ pub enum BakeEvent {
 pub enum BakeEffect {
     Spawn { token: Token, order: Order },
     Stop { token: Token },
-    Rebake { token: Token, role: Role, branch: u64, part: Part },
+    Rebake { token: Token, chain: Chain, part: Part },
     Tell { about: String, text: String },
 }
 
@@ -420,19 +420,24 @@ impl Bakes {
     }
 
     pub fn free(&self, chain: &Chain) -> bool {
-        !self.launches.values().any(|launch| launch.order.chain == *chain && launch.child.holds_files()) && !self.rebuilds.iter().any(|rebuild| rebuild.chain == *chain && rebuild.now != Try::Waiting)
+        !self.launches.values().any(|launch| launch.order.chain == *chain && launch.child.holds_files()) && !self.rebuilds.iter().any(|rebuild| rebuild.chain == *chain && matches!(rebuild.now, Try::Running { .. }))
+    }
+
+    pub fn clean(&self, chain: &Chain) -> bool {
+        !self.unclean.keys().any(|(unclean, _)| unclean == chain)
     }
 
     fn advance(&mut self) -> Vec<BakeEffect> {
         let mut effects = Vec::new();
         for at in 0..self.rebuilds.len() {
-            if self.rebuilds[at].now != Try::Waiting || !self.free(&self.rebuilds[at].chain) {
+            if self.rebuilds[at].now != Try::Waiting || !self.wants(&self.rebuilds[at].chain) || !self.free(&self.rebuilds[at].chain) {
                 continue;
             }
             let token = self.mint.next();
             let rebuild = &mut self.rebuilds[at];
             rebuild.now = Try::Running { token };
-            effects.push(BakeEffect::Rebake { token, role: rebuild.role, branch: rebuild.chain.branch, part: rebuild.part.clone() });
+            self.unclean.insert((rebuild.chain.clone(), rebuild.part.clone()), None);
+            effects.push(BakeEffect::Rebake { token, chain: rebuild.chain.clone(), part: rebuild.part.clone() });
         }
         effects
     }
@@ -449,7 +454,7 @@ impl Bakes {
             effects.extend(launch.child.step(ChildEvent::Unwanted).effects().into_iter().map(|ChildEffect::Stop { token }| BakeEffect::Stop { token }));
         }
         self.launches.retain(|_, launch| launch.child != Child::Gone);
-        self.rebuilds.retain(|rebuild| wanted(&rebuild.chain));
+        self.rebuilds.retain(|rebuild| wanted(&rebuild.chain) || matches!(rebuild.now, Try::Running { .. }));
         effects.extend(self.advance());
         effects
     }
@@ -509,21 +514,25 @@ impl Bakes {
 
     fn rebaked(&mut self, token: Token, outcome: Rebaked) -> Outcome<BakeEffect> {
         let Some(at) = self.rebuilds.iter().position(|rebuild| rebuild.now == Try::Running { token }) else { return Outcome::Ignored(Ignored::Stale) };
-        let failed = |rebuild: &Rebuild, text: String| BakeEffect::Tell { about: format!("{} failed", rebuild.part.rebuilding()), text };
+        let failed = |rebuild: &Rebuild, text: &str| BakeEffect::Tell { about: format!("{} failed", rebuild.part.rebuilding()), text: text.to_owned() };
         let mut effects = Vec::new();
+        let wanted = self.wants(&self.rebuilds[at].chain);
         match outcome {
             Rebaked::Done => {
                 let rebuild = self.rebuilds.remove(at);
-                self.launches.retain(|_, launch| launch.order.chain != rebuild.chain || launch.child.holds_files() || matches!(launch.child, Child::Stuck { .. }));
+                self.unclean.remove(&(rebuild.chain.clone(), rebuild.part));
+                self.launches.retain(|_, launch| launch.order.chain != rebuild.chain || launch.child.holds_files());
             }
             Rebaked::Failed(why) => {
                 let rebuild = self.rebuilds.remove(at);
-                effects.push(failed(&rebuild, why));
+                effects.push(failed(&rebuild, &why));
+                self.unclean.insert((rebuild.chain, rebuild.part), Some(why));
             }
-            Rebaked::Held(reason) if self.rebuilds[at].tries >= BUSY_TRIES => {
+            Rebaked::Held(reason) if !wanted || self.rebuilds[at].tries >= BUSY_TRIES => {
                 let rebuild = self.rebuilds.remove(at);
                 let text = still_held(&rebuild.part, rebuild.tries, rebuild.spent, &reason);
-                effects.push(failed(&rebuild, text));
+                effects.push(failed(&rebuild, &text));
+                self.unclean.insert((rebuild.chain, rebuild.part), Some(text));
             }
             Rebaked::Held(_) => {
                 let rebuild = &mut self.rebuilds[at];
@@ -552,14 +561,14 @@ impl Bakes {
                 if self.launches.values().any(|launch| launch.order.chain == order.chain && launch.child.live()) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                if !self.free(&order.chain) || self.rebuilds.iter().any(|rebuild| rebuild.chain == order.chain) {
+                if !self.free(&order.chain) || !self.clean(&order.chain) || self.rebuilds.iter().any(|rebuild| rebuild.chain == order.chain) {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
                 let token = self.mint.next();
                 self.launches.insert(token, Launch { order: order.clone(), child: Child::start(token) });
                 Outcome::one(BakeEffect::Spawn { token, order })
             }
-            BakeEvent::Damaged { chain, role, part } => {
+            BakeEvent::Damaged { chain, part } => {
                 if !self.wants(&chain) {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
@@ -570,7 +579,7 @@ impl Bakes {
                 for launch in self.launches.values_mut().filter(|launch| launch.order.chain == chain && matches!(launch.child, Child::Starting { .. } | Child::Running { .. })) {
                     effects.extend(launch.child.step(ChildEvent::Unwanted).effects().into_iter().map(|ChildEffect::Stop { token }| BakeEffect::Stop { token }));
                 }
-                self.rebuilds.push(Rebuild { chain, role, part, tries: 1, spent: 0.0, now: Try::Waiting });
+                self.rebuilds.push(Rebuild { chain, part, tries: 1, spent: 0.0, now: Try::Waiting });
                 effects.extend(self.advance());
                 Outcome::Applied(effects)
             }

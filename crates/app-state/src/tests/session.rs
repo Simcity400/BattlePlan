@@ -53,7 +53,13 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
                 _ => path(pick),
             };
             match choice % 12 {
-                10 => CampaignEvent::Repointed { token: token(&slot.awaiting(), pick) },
+                10 => CampaignEvent::Repointed {
+                    token: token(&slot.awaiting(), pick),
+                    to: match slot.state() {
+                        Campaign::Open { moving: Some(moving), .. } => moving.to[pick as usize % moving.to.len()].clone(),
+                        _ => path(pick),
+                    },
+                },
                 11 => CampaignEvent::NotRepointed { token: token(&slot.awaiting(), pick), why: "The file there is another revision.".into() },
                 8 => CampaignEvent::ChooseJoin { segment: format!("s{}", pick % 3), parent: [None, Some("p1".to_owned()), Some("p9".to_owned())][pick as usize / 3 % 3].clone() },
                 9 => CampaignEvent::Rejoin(if pick % 2 == 0 { Joins::new() } else { Joins::from([("s1".to_owned(), "p1".to_owned())]) }),
@@ -61,7 +67,7 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
                 1 => CampaignEvent::Retry,
                 2 => CampaignEvent::Close,
                 3 => CampaignEvent::ChooseBranch(u64::from(pick % 4)),
-                4 => CampaignEvent::Moved(path(pick / 7)),
+                4 => CampaignEvent::Moved((0..pick % 3).map(|at| path(pick / 7 + at)).collect()),
                 5 | 6 => CampaignEvent::Opened { token: token(&slot.awaiting(), pick), recording: recording(&opening, pick % 3) },
                 _ => CampaignEvent::NotOpened { token: token(&slot.awaiting(), pick), why: "The file is not a recording.".into() },
             }
@@ -72,6 +78,9 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
                 assert!(recording.branch(*branch).is_some(), "an open campaign shows a branch it holds");
             }
             assert_eq!(slot.awaiting().is_empty(), !matches!(slot.state(), Campaign::Opening { .. } | Campaign::Open { moving: Some(_), .. }));
+            if let Some(path) = slot.path() {
+                assert_eq!(slot.holds(path), !matches!(slot.state(), Campaign::Open { lost: true, .. }), "a slot whose file holds another revision no longer claims its path");
+            }
         },
     }
     .run();
@@ -121,27 +130,27 @@ fn the_default_branch_is_the_main_history_and_else_the_lowest_id_never_the_lates
 }
 
 #[test]
-fn a_moved_recording_is_repointed_and_a_failed_one_retries_at_its_new_place() {
+fn a_moved_recording_is_repointed_only_to_a_checked_candidate_and_a_lost_one_stops_holding_its_path() {
     let mut slot = Slot::default();
     slot.step(CampaignEvent::Open(path(0)));
     opened(&mut slot, &path(0));
-    let moved = slot.step(CampaignEvent::Moved(path(1))).effects();
+    let moved = slot.step(CampaignEvent::Moved(vec![path(0), path(1)])).effects();
     let [CampaignEffect::Check { token, .. }] = moved[..] else { panic!("{moved:?}") };
-    assert_eq!(slot.path(), Some(&path(0)), "the slot keeps its file while the moved one is checked");
-    let repointed = slot.step(CampaignEvent::Repointed { token }).effects();
+    assert_eq!(slot.path(), Some(&path(0)), "the slot keeps its file while the candidates are checked");
+    assert_eq!(slot.step(CampaignEvent::Repointed { token, to: PathBuf::from("elsewhere.battleplan") }), Outcome::Ignored(Ignored::Stale), "only a checked candidate is followed");
+    let repointed = slot.step(CampaignEvent::Repointed { token, to: path(1) }).effects();
     assert!(matches!(&repointed[..], [CampaignEffect::Repoint { path: p, .. }] if *p == path(1)));
     assert_eq!(slot.path(), Some(&path(1)));
-    let [CampaignEffect::Check { token, .. }] = slot.step(CampaignEvent::Moved(path(2))).effects()[..] else { panic!() };
+    let [CampaignEffect::Check { token, .. }] = slot.step(CampaignEvent::Moved(vec![path(1), path(2)])).effects()[..] else { panic!() };
+    assert_eq!(slot.step(CampaignEvent::Repointed { token, to: path(1) }), Outcome::none(), "its own file still holds its revision");
+    let [CampaignEffect::Check { token, .. }] = slot.step(CampaignEvent::Moved(vec![path(1), path(2)])).effects()[..] else { panic!() };
     assert!(slot.step(CampaignEvent::NotRepointed { token, why: "another revision".into() }).applied());
-    assert_eq!((slot.path(), slot.kind()), (Some(&path(1)), "open"), "a refused move leaves the reader on its file");
-    let mut failed = Slot::default();
-    failed.step(CampaignEvent::Open(path(0)));
-    let Campaign::Opening { token, .. } = failed.state().clone() else { panic!() };
-    failed.step(CampaignEvent::NotOpened { token, why: "gone".into() });
-    failed.step(CampaignEvent::Moved(path(2)));
-    let retried = failed.step(CampaignEvent::Retry).effects();
-    assert!(matches!(&retried[..], [CampaignEffect::Open { path: p, .. }] if *p == path(2)));
+    assert_eq!((slot.path(), slot.kind()), (Some(&path(1)), "open"), "the reader keeps what it read");
+    assert!(!slot.holds(&path(1)), "but the file at its path is another recording now");
+    let reopened = slot.step(CampaignEvent::Rejoin(Joins::from([("s1".to_owned(), "p1".to_owned())]))).effects();
+    assert!(matches!(&reopened[..], [CampaignEffect::Release { .. }, CampaignEffect::Open { revision: Some(revision), .. }] if revision == "revision-campaign-0.battleplan"), "a reopen names the revision it must find: {reopened:?}");
 }
+
 
 #[test]
 fn loading_shows_the_first_campaign_reuses_free_slots_and_refuses_an_unready_assignment() {

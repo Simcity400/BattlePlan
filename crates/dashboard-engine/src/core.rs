@@ -193,7 +193,7 @@ pub struct Reading {
 }
 
 impl Reading {
-    pub(crate) fn is_final(&self) -> bool {
+    pub(crate) fn is_exact(&self) -> bool {
         self.quality == Quality::Exact && self.shows == self.hour
     }
 
@@ -226,16 +226,6 @@ pub(crate) struct Answered {
     pub hour: i32,
     pub answer: Answer,
     pub issued: u64,
-}
-
-impl Answered {
-    pub(crate) fn is_final(&self) -> bool {
-        match &self.answer {
-            Answer::Reading(r) => r.is_final(),
-            Answer::Outside => true,
-            Answer::Nothing | Answer::Failed(_) | Answer::Damaged(_) | Answer::Retried => false,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -300,7 +290,6 @@ impl Source {
             return false;
         }
         match self.answer(hour) {
-            Some(a) if a.is_final() => false,
             Some(Answered { answer: Answer::Retried, .. }) => true,
             Some(a) => self.revision > a.issued,
             None => wanted,
@@ -317,10 +306,13 @@ impl Source {
 
     fn settle(&mut self, hour: i32, clock: i32, generation: u64, broken: bool) -> Vec<Reading> {
         let answer = self.answers.iter().find(|a| a.hour == hour);
-        match answer.filter(|a| a.is_final()).map(|a| &a.answer) {
-            Some(Answer::Reading(r)) if !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
+        match answer.map(|a| &a.answer) {
+            Some(Answer::Reading(r)) if r.is_exact() && !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
             Some(Answer::Outside) => self.verdict = Some(Final { hour, generation, verdict: Verdict::Outside }),
-            _ => {}
+            Some(_) => {
+                self.verdict.take_if(|f| f.hour == hour && f.generation == generation);
+            }
+            None => {}
         }
         let failed = broken || answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_) | Answer::Damaged(_)));
         if failed || self.verdict_for(hour, generation).is_some() {
@@ -330,7 +322,7 @@ impl Source {
         self.ahead = ahead;
         let Some(best) = due.iter().max_by_key(|r| r.rank()) else { return due };
         let better = match &self.picture {
-            Some(r) if r.generation == generation => best.rank() > r.rank(),
+            Some(r) if r.generation == generation => best.rank() > r.rank() || (best.rank() == r.rank() && best.hour == r.hour),
             _ => true,
         };
         if better {
@@ -732,6 +724,11 @@ impl Engine {
         if let Some(damage) = blocking(&self.broken, source, self.extent, hour).min_by_key(|b| b.damage.chunk.first()) {
             return broken(damage.failure(), &waiting);
         }
+        match source.answer(hour).map(|a| &a.answer) {
+            Some(Answer::Failed(why)) => return broken(failed(why.clone()), &waiting),
+            Some(Answer::Damaged(damage)) => return broken(self.failure(damage), &waiting),
+            _ => {}
+        }
         match source.verdict_for(hour, generation) {
             Some(Verdict::Outside) => {
                 return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
@@ -743,9 +740,9 @@ impl Engine {
             None => {}
         }
         match &source.picture {
-            Some(r) if r.generation == generation && r.is_final() && r.hour == hour => {
+            Some(r) if r.generation == generation && r.is_exact() && r.hour == hour && source.answer(hour).is_none_or(|a| matches!(&a.answer, Answer::Reading(cur) if cur.is_exact())) => {
                 let next = cadence.next.and_then(|n| source.answer(n)).and_then(|a| match &a.answer {
-                    Answer::Reading(n) if n.is_final() && n.picture() => Some(n),
+                    Answer::Reading(n) if n.is_exact() && n.picture() => Some(n),
                     _ => None,
                 });
                 return Decision {
@@ -760,11 +757,6 @@ impl Engine {
                     ..waiting
                 };
             }
-            _ => {}
-        }
-        match source.answer(hour).map(|a| &a.answer) {
-            Some(Answer::Failed(why)) => return broken(failed(why.clone()), &waiting),
-            Some(Answer::Damaged(damage)) => return broken(self.failure(damage), &waiting),
             _ => {}
         }
         if let Some(r) = &source.picture {

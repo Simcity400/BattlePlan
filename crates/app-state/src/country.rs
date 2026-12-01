@@ -13,6 +13,7 @@ pub enum HeaderCountry {
     Player,
     Picked { tag: String, slot: u32, check: Check },
     Gone { tag: String, slot: u32, check: Check },
+    Choosing { tag: String, slot: u32, token: Token, branch: u64, hour: i32, before: Box<HeaderCountry> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct Header {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HeaderEvent {
     Pick { tag: String, slot: u32 },
+    #[serde(skip)]
+    Choose { tag: String, slot: u32, branch: u64, hour: i32 },
     Follow,
     #[serde(skip)]
     At { branch: u64, hour: i32 },
@@ -32,9 +35,10 @@ pub enum HeaderEvent {
     Reset,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderEffect {
     Resolve { token: Token, slot: u32, branch: u64, hour: i32 },
+    Dropped { tag: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +52,7 @@ impl Kind for HeaderEvent {
     fn kind(&self) -> &'static str {
         match self {
             HeaderEvent::Pick { .. } => "pick",
+            HeaderEvent::Choose { .. } => "choose",
             HeaderEvent::Follow => "follow",
             HeaderEvent::At { .. } => "at",
             HeaderEvent::Resolved { .. } => "resolved",
@@ -67,8 +72,17 @@ impl Event for HeaderEvent {
 
 impl Kind for HeaderEffect {
     fn kind(&self) -> &'static str {
-        "resolve"
+        match self {
+            HeaderEffect::Resolve { .. } => "resolve",
+            HeaderEffect::Dropped { .. } => "dropped",
+        }
     }
+}
+
+pub const NO_HOUR: &str = "Choose a country once the recording shows an hour.";
+
+pub fn not_chosen(tag: &str) -> String {
+    format!("{tag} isn’t in the list for the hour shown, so it wasn’t chosen. Choose again from the list.")
 }
 
 pub fn gone(tag: &str) -> String {
@@ -87,10 +101,17 @@ impl Header {
     }
 
     pub fn followed(&self) -> Followed<'_> {
-        match &self.state {
+        self.state.followed()
+    }
+}
+
+impl HeaderCountry {
+    fn followed(&self) -> Followed<'_> {
+        match self {
             HeaderCountry::Player => Followed::Player,
             HeaderCountry::Picked { tag, slot, .. } => Followed::Country { tag, slot: *slot },
             HeaderCountry::Gone { tag, .. } => Followed::Gone { tag },
+            HeaderCountry::Choosing { before, .. } => before.followed(),
         }
     }
 }
@@ -100,9 +121,17 @@ impl Machine for Header {
     type Effect = HeaderEffect;
 
     const TABLE: &'static [Transition] = table! {
-        "player", "pick" => "picked";
-        "picked", "pick" => "picked";
-        "gone", "pick" => "picked";
+        "player", "choose" => "choosing" ["resolve"];
+        "picked", "choose" => "choosing" ["resolve"];
+        "gone", "choose" => "choosing" ["resolve"];
+        "choosing", "choose" => "choosing" ["resolve"];
+        "choosing", "at" => "choosing" ["resolve"];
+        "choosing", "resolved" => "picked";
+        "choosing", "resolved" => "player" ["dropped"];
+        "choosing", "resolved" => "picked" ["dropped", "resolve"];
+        "choosing", "resolved" => "gone" ["dropped", "resolve"];
+        "choosing", "follow" => "player";
+        "choosing", "reset" => "player";
         "picked", "follow" => "player";
         "gone", "follow" => "player";
         "picked", "at" => "picked" ["resolve"];
@@ -123,13 +152,36 @@ impl Machine for Header {
             }
         }
         match (&self.state, event) {
-            (HeaderCountry::Picked { tag, slot, .. }, HeaderEvent::Pick { tag: next, slot: at }) if *tag == next && *slot == at => Outcome::Ignored(Ignored::Unchanged),
-            (_, HeaderEvent::Pick { tag, slot }) => {
+            (HeaderCountry::Picked { tag, slot, check: Check::Settled }, HeaderEvent::Choose { tag: next, slot: at, .. }) if *tag == next && *slot == at => Outcome::Ignored(Ignored::Unchanged),
+            (_, HeaderEvent::Choose { tag, slot, branch, hour }) => {
                 if tag.trim().is_empty() {
                     return Outcome::refuse("Choose a country from the list.");
                 }
-                self.state = HeaderCountry::Picked { tag, slot, check: Check::Settled };
-                Outcome::none()
+                let before = match &self.state {
+                    HeaderCountry::Choosing { before, .. } => before.clone(),
+                    state => Box::new(state.clone()),
+                };
+                let token = self.mint.next();
+                self.state = HeaderCountry::Choosing { tag, slot, token, branch, hour, before };
+                Outcome::one(HeaderEffect::Resolve { token, slot, branch, hour })
+            }
+            (HeaderCountry::Choosing { tag, slot, before, .. }, HeaderEvent::At { branch, hour }) => {
+                let (tag, slot, before, token) = (tag.clone(), *slot, before.clone(), self.mint.next());
+                self.state = HeaderCountry::Choosing { tag, slot, token, branch, hour, before };
+                Outcome::one(HeaderEffect::Resolve { token, slot, branch, hour })
+            }
+            (HeaderCountry::Choosing { tag, slot, branch, hour, before, .. }, HeaderEvent::Resolved { holder, .. }) => {
+                if holder.as_ref() == Some(tag) {
+                    self.state = HeaderCountry::Picked { tag: tag.clone(), slot: *slot, check: Check::Settled };
+                    return Outcome::none();
+                }
+                let (dropped, branch, hour) = (HeaderEffect::Dropped { tag: tag.clone() }, *branch, *hour);
+                self.state = (**before).clone();
+                let mut effects = vec![dropped];
+                if !matches!(self.state, HeaderCountry::Player) {
+                    effects.extend(self.step(HeaderEvent::At { branch, hour }).effects());
+                }
+                Outcome::Applied(effects)
             }
             (HeaderCountry::Player, HeaderEvent::Follow | HeaderEvent::Reset | HeaderEvent::At { .. }) => Outcome::Ignored(Ignored::Unchanged),
             (_, HeaderEvent::Follow | HeaderEvent::Reset) => {
@@ -162,12 +214,14 @@ impl Machine for Header {
             HeaderCountry::Player => "player",
             HeaderCountry::Picked { .. } => "picked",
             HeaderCountry::Gone { .. } => "gone",
+            HeaderCountry::Choosing { .. } => "choosing",
         }
     }
 
     fn awaiting(&self) -> Vec<Token> {
         match &self.state {
-            HeaderCountry::Picked { check: Check::Asking(token), .. } | HeaderCountry::Gone { check: Check::Asking(token), .. } => vec![*token],
+            HeaderCountry::Picked { check: Check::Asking(token), .. } | HeaderCountry::Gone { check: Check::Asking(token), .. } | HeaderCountry::Choosing { token, .. } => vec![*token],
+
             _ => Vec::new(),
         }
     }

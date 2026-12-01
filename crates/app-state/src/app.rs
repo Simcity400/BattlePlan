@@ -483,13 +483,21 @@ impl App {
             AppEvent::Campaign(_, CampaignEvent::ChooseJoin { .. } | CampaignEvent::Rejoin(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Campaign(role, event) => {
                 let opened = matches!(event, CampaignEvent::Opened { .. });
-                let refused = match &event {
+                let lost = |app: &App| app.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { lost: true, .. }));
+                let (refused, was_lost) = (match &event {
                     CampaignEvent::NotRepointed { why, .. } => Some(why.clone()),
                     _ => None,
-                };
+                }, lost(self));
                 let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
-                if let Some(why) = refused.filter(|_| outcome.applied()) {
-                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(format!("moved {}", role.0)), text: why, dismissal: crate::notice::Dismissal::ByUser }));
+                let about = crate::notice::About::Fact(format!("moved {}", role.0));
+                match (refused.filter(|_| outcome.applied()), was_lost, lost(self)) {
+                    (Some(why), false, true) => {
+                        self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
+                    }
+                    (_, true, false) => {
+                        self.notices.step(NoticeEvent::End(about));
+                    }
+                    _ => {}
                 }
                 if !(opened && outcome.applied()) {
                     return outcome;
@@ -530,14 +538,28 @@ impl App {
             },
             AppEvent::Damaged { role, revision, branch, part } => match self.bake_key(role, revision, branch) {
                 Some((chain, ..)) => {
-                    let outcome = self.bakes.step(BakeEvent::Damaged { chain, role, part });
+                    let outcome = self.bakes.step(BakeEvent::Damaged { chain, part });
                     self.baked(outcome)
                 }
                 None => Outcome::Ignored(Ignored::NotNow),
             },
-            AppEvent::Header(_, HeaderEvent::At { .. } | HeaderEvent::Reset) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Header(_, HeaderEvent::At { .. } | HeaderEvent::Reset | HeaderEvent::Choose { .. }) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Header(role, HeaderEvent::Pick { tag, slot }) => {
+                let at = self.sample().filter(|_| self.campaigns.shown_role() == Some(role)).map(|sample| (sample.branch, sample.hour()));
+                match (self.headers.get_mut(&role), at) {
+                    (Some((_, header)), Some((branch, hour))) => {
+                        let outcome = header.step(HeaderEvent::Choose { tag, slot, branch, hour });
+                        self.headed(role, outcome)
+                    }
+                    (Some(_), None) => Outcome::refuse(crate::country::NO_HOUR),
+                    (None, _) => Outcome::refuse(crate::session::NO_CAMPAIGN),
+                }
+            }
             AppEvent::Header(role, event) => match self.headers.get_mut(&role) {
-                Some((_, header)) => header.step(event).map(|effect| AppEffect::Header(role, effect)),
+                Some((_, header)) => {
+                    let outcome = header.step(event);
+                    self.headed(role, outcome)
+                }
                 None if crate::machine::Event::reply(&event).is_some() => Outcome::Ignored(Ignored::Stale),
                 None => Outcome::refuse(crate::session::NO_CAMPAIGN),
             },
@@ -626,8 +648,9 @@ impl App {
             AppEvent::Notice(event) => self.notices.step(event).map(|never| match never {}),
             AppEvent::Library(LibraryEvent::SetFolder(_) | LibraryEvent::Clear) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
+                let listed = matches!(event, LibraryEvent::Listed { .. });
                 let outcome = self.library.step(event).map(AppEffect::Library);
-                if outcome.applied() {
+                if listed && outcome.applied() {
                     let mut effects = outcome.effects();
                     effects.extend(self.relocate());
                     return Outcome::Applied(effects);
@@ -871,17 +894,19 @@ impl App {
 
     fn relocate(&mut self) -> Vec<AppEffect> {
         let entries = self.library.entries();
-        let moves: Vec<(Role, PathBuf)> = self
-            .campaigns
+        let campaigns = &self.campaigns;
+        let moves: Vec<(Role, Vec<PathBuf>)> = campaigns
             .roles()
             .filter_map(|(role, slot)| match slot.state() {
-                Campaign::Open { recording, .. } if !entries.iter().any(|entry| entry.path == recording.path) => {
-                    entries.iter().find(|entry| entry.id == recording.id && self.campaigns.holding(&entry.path).is_none()).map(|entry| (role, entry.path.clone()))
+                Campaign::Open { recording, .. } => {
+                    let free = |path: &PathBuf| campaigns.holding(path).is_none_or(|holder| holder == role);
+                    let others = entries.iter().filter(|entry| entry.id == recording.id && entry.path != recording.path && free(&entry.path)).map(|entry| entry.path.clone());
+                    Some((role, Some(recording.path.clone()).filter(free).into_iter().chain(others).collect()))
                 }
                 _ => None,
             })
             .collect();
-        moves.into_iter().flat_map(|(role, path)| self.campaigns.step(role, CampaignEvent::Moved(path)).effects().into_iter().map(move |effect| AppEffect::Campaign(role, effect))).collect()
+        moves.into_iter().flat_map(|(role, paths)| self.campaigns.step(role, CampaignEvent::Moved(paths)).effects().into_iter().map(move |effect| AppEffect::Campaign(role, effect))).collect()
     }
 
     fn shortcut(&mut self, shortcut: Shortcut) -> Vec<AppEffect> {
@@ -935,10 +960,17 @@ impl App {
     }
 
     fn bake_key(&self, role: Role, revision: String, branch: u64) -> Option<(Chain, RecordingId, PathBuf)> {
-        match self.campaigns.slot(role).map(Slot::state) {
-            Some(Campaign::Open { recording, joins, .. }) if recording.revision == revision && recording.branch(branch).is_some() => Some((Chain { revision, branch, joins: joins.clone() }, recording.id.clone(), recording.path.clone())),
+        match self.campaigns.slot(role).and_then(Slot::followed) {
+            Some((recording, joins)) if recording.revision == revision && recording.branch(branch).is_some() => Some((Chain { revision, branch, joins: joins.clone() }, recording.id.clone(), recording.path.clone())),
             _ => None,
         }
+    }
+
+    pub fn holders<'a>(&'a self, chain: &'a Chain) -> impl Iterator<Item = Role> + 'a {
+        self.campaigns.roles().filter_map(move |(role, slot)| match slot.state() {
+            Campaign::Open { recording, joins, .. } if recording.revision == chain.revision && *joins == chain.joins && recording.branch(chain.branch).is_some() => Some(role),
+            _ => None,
+        })
     }
 
     fn baked(&mut self, outcome: Outcome<BakeEffect>) -> Outcome<AppEffect> {
@@ -1014,7 +1046,25 @@ impl App {
         self.playback.step(event);
     }
 
+    fn headed(&mut self, role: Role, outcome: Outcome<HeaderEffect>) -> Outcome<AppEffect> {
+        let effects = match outcome.split() {
+            Ok(effects) => effects,
+            Err(outcome) => return outcome,
+        };
+        let mut out = Vec::new();
+        for effect in effects {
+            match effect {
+                HeaderEffect::Dropped { tag } => {
+                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(format!("header country {}", role.0)), text: crate::country::not_chosen(&tag), dismissal: crate::notice::Dismissal::ByUser }));
+                }
+                effect => out.push(AppEffect::Header(role, effect)),
+            }
+        }
+        Outcome::Applied(out)
+    }
+
     fn follow_header(&mut self, before: Option<(u64, i32)>, effects: &mut Vec<AppEffect>) {
+
         let opened: Vec<(Role, RecordingId)> = self
             .campaigns
             .roles()

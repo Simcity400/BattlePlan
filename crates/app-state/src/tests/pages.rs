@@ -418,3 +418,14 @@ fn a_restored_country_filtered_placement_cannot_display_unfiltered_figures() {
     let restored = serde_json::from_value::<Placement>(saved);
     assert!(restored.is_err(), "a placement carrying the old country tags is refused, never shown unfiltered: {restored:?}");
 }
+
+#[test]
+fn a_restored_humans_group_cannot_show_all_countries() {
+    let catalogue = catalogue();
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements[0].countries = Countries::Group(layout::Group::Humans);
+    let restored: crate::layout::PagesDocument = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+    let placement = &restored.pages[0].layouts[0].placements[0];
+    assert_eq!(placement.countries, Countries::Group(layout::Group::Humans), "the saved group loads");
+    assert_eq!(catalogue.unavailable(placement), Some(layout::GROUP_UNAVAILABLE.to_owned()), "a group the widget does not apply is named unavailable, never drawn as every country");
+}

@@ -148,7 +148,9 @@ fn collapsed_band_has_zero_coverage() {
     assert!(vanishing == without, "a tween posed where it collapses covers nothing; at (25, 20) it gave {:?}", pixel(&vanishing, 25, 20));
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();
-    b.legacy_hit_band(Key::of("collapsed"), (0.0, 100.0), flat, 0.0);
+    b.own(Some((Key::of("collapsed"), scene_marks::Reach::EXACT)));
+    b.band(Key::of("collapsed"), (0.0, 100.0), flat, &fill);
+    b.own(None);
     scene.reconcile(b.finish(), Fades::NONE);
     assert_eq!(scene.hit(scene_marks::Point::new(25.5, 20.5)), None, "and hits nothing");
     let thick = 128.0 / 255.0;
