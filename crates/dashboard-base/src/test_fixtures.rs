@@ -393,7 +393,7 @@ pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
                     subunits: vec![TemplateSubunit {
                         token: 10,
                         local: 0,
-                        count: 6,
+                        count: 6 + i32::from(hour > 0),
                     }],
                     ..Default::default()
                 }]),
