@@ -1144,15 +1144,22 @@ impl Scene {
         (!rect.is_empty() && clip.is_none_or(|c| h.shape.meets(&t, self.fraction, c))).then_some(rect)
     }
 
-    pub fn drawn_extents(&self) -> Vec<Option<Rect>> {
+    pub fn regions_at(&self, point: Point) -> impl Iterator<Item = (usize, Key, Rect)> + '_ {
+        self.regions().enumerate().filter_map(move |(i, (h, clip))| self.posed(h, clip, point).map(|hit| (i, hit.key, hit.rect)))
+    }
+
+    pub fn drawn_regions(&self) -> Vec<Option<DrawnRegion>> {
         self.order
             .iter()
             .filter(|&&i| i != BLANK)
             .map(|&i| {
                 let r = &self.pool[i as usize];
                 let s = self.slot_record(usize::from(r.slot));
-                let rect = clipped(record_extent(r, &s, self.fraction)?, self.clip_rect(r.clip));
-                (s.opacity > 0.0 && !rect.is_empty()).then_some(rect)
+                let clip = self.clip_rect(r.clip);
+                let (extent, at) = record_extent(r, &s, self.fraction)?;
+                let extent = clipped(extent, clip);
+                let at = if matches!(r.kind, crate::record::kind::RECT | crate::record::kind::ART | crate::record::kind::HATCH | crate::record::kind::GLASS) { extent.centre() } else { at };
+                (s.opacity > 0.0 && !extent.is_empty() && clip.is_none_or(|c| c.contains(at))).then_some(DrawnRegion { extent, at })
             })
             .collect()
     }
@@ -1466,17 +1473,37 @@ fn segment_meets(p: Point, q: Point, clip: Rect) -> bool {
     t0 <= t1
 }
 
-fn record_extent(r: &Record, s: &SlotRecord, fraction: f32) -> Option<Rect> {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DrawnRegion {
+    pub extent: Rect,
+    pub at: Point,
+}
+
+fn record_extent(r: &Record, s: &SlotRecord, fraction: f32) -> Option<(Rect, Point)> {
     use crate::record::{flag, kind};
     let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
     let xf = |x: f32, y: f32| Point::new(x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
     let span = |p: Point, q: Point| Rect::new(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y));
+    let mid = |p: f32, q: f32| f32::midpoint(p, q);
     match r.kind {
-        kind::RECT | kind::ART | kind::HATCH | kind::GLASS => Some(span(xf(a[0], a[1]), xf(a[2], a[3]))),
-        kind::CAPSULE => Some(span(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0])),
-        kind::TRAPEZOID => Some(span(xf(a[0], a[2].min(a[3]).min(r.b[0])), xf(a[1], a[2].max(a[3]).max(r.b[0])))),
-        kind::BAND => Some(span(xf(r.b[0], a.iter().copied().fold(f32::INFINITY, f32::min)), xf(r.b[1], a.iter().copied().fold(f32::NEG_INFINITY, f32::max)))),
-        kind::SECTOR => Some(arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3]))),
+        kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
+            let e = span(xf(a[0], a[1]), xf(a[2], a[3]));
+            Some((e, e.centre()))
+        }
+        kind::CAPSULE => Some((span(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]), xf(mid(a[0], a[2]), mid(a[1], a[3])))),
+        kind::TRAPEZOID => Some((span(xf(a[0], a[2].min(a[3]).min(r.b[0])), xf(a[1], a[2].max(a[3]).max(r.b[0]))), xf(mid(a[0], a[1]), mid(mid(a[2], a[3]), r.b[0])))),
+        kind::BAND => {
+            let e = crate::builder::band_ease(f32::midpoint(0.0, 1.0), r.b[2]).0;
+            let (top, bottom) = (a[0] + (a[2] - a[0]) * e, a[1] + (a[3] - a[1]) * e);
+            let lo = a.iter().copied().fold(f32::INFINITY, f32::min);
+            let hi = a.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            Some((span(xf(r.b[0], lo), xf(r.b[1], hi)), xf(mid(r.b[0], r.b[1]), mid(top, bottom))))
+        }
+        kind::SECTOR => {
+            let c = xf(r.b[0], r.b[1]);
+            let (radius, angle) = (mid(a[0], a[1]), mid(a[2], a[3]));
+            Some((arc_extent(c, (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3])), Point::new(c.x + radius * angle.cos(), c.y + radius * angle.sin())))
+        }
         _ => None,
     }
 }
