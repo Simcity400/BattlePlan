@@ -7,7 +7,7 @@ use widget_core::paint::{LegendEntry, hatch, legend};
 use widget_core::{Drawn, Fade, Out, Projection, Shown, Stack, StackItem, Window};
 
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, axis_key, chunk_origin, split, uneven};
-use crate::model::{Form, TimeChartModel, Trace};
+use crate::model::{Composition, Form, TimeChartModel, Trace, composition};
 
 fn window(l: &ChartLayout, origin: f32) -> Window {
     Window { px: (l.plot.x0, l.plot.x1), data: Tween::new(l.window, l.window_next), origin }
@@ -584,36 +584,13 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], share: bo
     columns(raws, k, (b << 1) + 1, &right, share, out, cols);
 }
 
-fn steady(v: &Summary) -> bool {
-    if !v.has_value() {
-        return !v.is_missing() && !v.is_partial();
-    }
-    v.whole() && !v.is_partial() && v.first == v.last && v.min == v.max && v.first == v.min
-}
-
 fn column_shown(col: &[Summary], share: bool, (known, held): (bool, bool)) -> Option<Shown> {
-    if !known && col.iter().any(|v| !v.is_empty()) {
-        return Some(Shown::Missing);
-    }
-    if col.iter().any(Summary::is_partial) {
-        return Some(Shown::Partial);
-    }
-    if col.iter().any(Summary::is_missing) {
-        return Some(Shown::Missing);
-    }
-    if share && col.iter().any(|v| v.has_value() && v.last < 0.0) {
-        return Some(Shown::Withheld);
-    }
-    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
-    let valued = col.iter().any(Summary::has_value);
-    if share && valued && total <= 0.0 {
-        return Some(Shown::Withheld);
-    }
-    if held && valued && !col.iter().all(steady) {
-        let whole = col.iter().all(|v| if v.has_value() { v.whole() } else { steady(v) });
-        return Some(if whole { Shown::Partial } else { Shown::Withheld });
-    }
-    valued.then_some(Shown::Exact)
+    composition(col, share, known, held).map(|c| match c {
+        Composition::Exact => Shown::Exact,
+        Composition::Dark | Composition::Missing => Shown::Missing,
+        Composition::Partial | Composition::Varies => Shown::Partial,
+        Composition::Negative | Composition::ZeroTotal | Composition::Incomplete => Shown::Withheld,
+    })
 }
 
 struct Columns {
