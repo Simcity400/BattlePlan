@@ -164,15 +164,51 @@ struct Held {
     decoder: Decoder,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReportFile {
+    Absent,
+    Readable,
+    Unreadable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReportStatus {
+    Listed(Reported),
+    Unlisted,
+    Absent,
+    Unreadable { why: String, last: Option<Reported> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileFrontier {
+    Absent,
+    At(i32, Option<i32>),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ChunkObserved {
+    Damaged(String),
+    Whole,
+    Invalidated,
+    Files { chain: Option<FileFrontier>, streams: Vec<FileFrontier> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Observed {
+    report: ReportStatus,
+    bakes: u64,
+    chunks: Vec<ChunkObserved>,
+}
+
 pub struct Store {
     cache: Cache,
     recording: Recording,
     span: Span,
     chunks: Vec<Span>,
-    withheld: HashMap<String, String>,
-    report: Option<Option<(u64, std::time::SystemTime)>>,
-    unreadable: Option<String>,
-    known: bool,
+    dispositions: HashMap<String, Reported>,
+    report_stamp: Option<Option<(u64, std::time::SystemTime)>>,
+    report_file: ReportFile,
     cursors: HashMap<(Instance, usize), Vec<Cursor<StateCodec>>>,
     registered: fn(&str) -> Option<Registration>,
     whole: HashSet<(Instance, usize)>,
@@ -181,8 +217,7 @@ pub struct Store {
     windows: HashMap<(Instance, Scope), Held>,
     refreshes: u64,
     bakes: u64,
-    revisions: HashMap<String, u64>,
-    epoch: u64,
+    observed: HashMap<String, (Observed, u64)>,
     cost: chart_read::Cost,
 }
 
@@ -214,10 +249,9 @@ impl Store {
             recording,
             span: branch,
             chunks: dataset::chunks(branch),
-            withheld: HashMap::new(),
-            report: None,
-            unreadable: None,
-            known: false,
+            dispositions: HashMap::new(),
+            report_stamp: None,
+            report_file: ReportFile::Absent,
             cursors: HashMap::new(),
             registered,
             whole: HashSet::new(),
@@ -226,8 +260,7 @@ impl Store {
             windows: HashMap::new(),
             refreshes: 0,
             bakes: 0,
-            revisions: HashMap::new(),
-            epoch: 0,
+            observed: HashMap::new(),
             cost: chart_read::Cost::default(),
         };
         store.reread_report();
@@ -236,53 +269,75 @@ impl Store {
 
     pub fn bake_ended(&mut self) {
         self.bakes += 1;
-        self.epoch += 1;
         self.damaged.clear();
-        self.report = None;
+        self.report_stamp = None;
         self.reread_report();
     }
 
     fn reread_report(&mut self) {
         let manifest = Manifest { recording: self.recording.clone(), span: self.span };
         let seen = std::fs::metadata(dataset::report_path(&self.cache, &manifest)).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
-        if self.report == Some(seen) {
+        if self.report_stamp == Some(seen) {
             return;
         }
-        self.report = Some(seen);
         let registered = self.registered;
-        let read = dataset::read_report(&self.cache, &manifest, |name| registered(name).map(|registration| registration.descriptor().version));
-        let unreadable = read.as_ref().err().map(ToString::to_string);
-        if unreadable != self.unreadable {
-            self.epoch += 1;
+        match dataset::read_report(&self.cache, &manifest, |name| registered(name).map(|registration| registration.descriptor().version)) {
+            Ok(Some(lines)) => {
+                self.report_stamp = Some(seen);
+                self.report_file = ReportFile::Readable;
+                self.dispositions = lines.into_iter().collect();
+            }
+            Ok(None) => {
+                self.report_stamp = Some(seen);
+                self.report_file = ReportFile::Absent;
+                self.dispositions.clear();
+            }
+            Err(error) => {
+                self.report_stamp = None;
+                self.report_file = ReportFile::Unreadable(error.to_string());
+            }
         }
-        self.unreadable = unreadable;
-        let withheld: HashMap<String, String> = match read {
-            Ok(Some(lines)) => lines.into_iter().filter_map(|(instance, reported)| if let Reported::Withheld(why) = reported { Some((instance, why)) } else { None }).collect(),
-            Ok(None) => HashMap::new(),
-            Err(_) => return,
-        };
-        self.known = true;
-        let changed: Vec<String> = withheld.iter().filter(|(instance, why)| self.withheld.get(*instance) != Some(why)).chain(self.withheld.iter().filter(|(instance, _)| !withheld.contains_key(*instance))).map(|(instance, _)| instance.clone()).collect();
-        for instance in changed {
-            *self.revisions.entry(instance).or_default() += 1;
-        }
-        self.withheld = withheld;
     }
 
-    fn raise(&mut self, instance: &Instance) {
-        *self.revisions.entry(instance.to_string()).or_default() += 1;
+    fn report_status(&self, instance: &Instance) -> ReportStatus {
+        let name = instance.to_string();
+        match &self.report_file {
+            ReportFile::Absent => ReportStatus::Absent,
+            ReportFile::Readable => match self.dispositions.get(&name) {
+                Some(reported) => ReportStatus::Listed(reported.clone()),
+                None => ReportStatus::Unlisted,
+            },
+            ReportFile::Unreadable(why) => ReportStatus::Unreadable { why: why.clone(), last: self.dispositions.get(&name).cloned() },
+        }
     }
 
-    fn revision(&self, instance: &Instance) -> u64 {
-        self.epoch + self.revisions.get(&instance.to_string()).copied().unwrap_or(0)
+    fn derive_revision(&mut self, instance: &Instance, current: Observed) -> u64 {
+        match self.observed.entry(instance.to_string()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((current, 0));
+                0
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let (last, revision) = slot.get_mut();
+                if *last != current {
+                    *last = current;
+                    *revision += 1;
+                }
+                *revision
+            }
+        }
     }
 
     fn withheld(&self, instance: &Instance) -> Option<Found> {
-        if let Some(why) = self.withheld.get(&instance.to_string()) {
-            return Some(Found::Failed(format!("The bake withheld {instance}: {why}")));
+        match self.report_status(instance) {
+            ReportStatus::Listed(Reported::Withheld(why)) | ReportStatus::Unreadable { last: Some(Reported::Withheld(why)), .. } => {
+                Some(Found::Failed(format!("The bake withheld {instance}: {why}")))
+            }
+            ReportStatus::Unreadable { why, last: None } => {
+                Some(Found::Failed(format!("The bake's report cannot be read, so whether {instance} was withheld is not known: {why}")))
+            }
+            ReportStatus::Absent | ReportStatus::Unlisted | ReportStatus::Listed(_) | ReportStatus::Unreadable { last: Some(_), .. } => None,
         }
-        let why = self.unreadable.as_ref().filter(|_| !self.known)?;
-        Some(Found::Failed(format!("The bake's report cannot be read, so whether {instance} was withheld is not known: {why}")))
     }
 
     pub fn chunks(&self) -> &[Span] {
@@ -380,7 +435,11 @@ impl Store {
         if stale {
             self.cursors.remove(&key);
             self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
-            self.raise(instance);
+            if let Some((last, _)) = self.observed.get_mut(&instance.to_string())
+                && let Some(slot) = last.chunks.get_mut(chunk)
+            {
+                *slot = ChunkObserved::Invalidated;
+            }
         }
         stale
     }
@@ -391,7 +450,70 @@ impl Store {
         self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
         self.windows.retain(|(i, _), _| i != instance);
         self.damaged.insert((instance.clone(), chunk), why);
-        self.raise(instance);
+    }
+
+    fn observe_chunk(&mut self, instance: &Instance, registration: Option<Registration>, chunk: usize) -> (Option<Frontier>, ChunkObserved) {
+        let span = self.chunks[chunk];
+        let key = (instance.clone(), chunk);
+        if let Some(why) = self.damaged.get(&key) {
+            return (None, ChunkObserved::Damaged(why.clone()));
+        }
+        if self.whole.contains(&key) {
+            return (Some(Frontier { fine_through: span.last(), coarse_through: Some(span.last()) }), ChunkObserved::Whole);
+        }
+        let Some(registration) = registration else {
+            return (None, ChunkObserved::Files { chain: None, streams: Vec::new() });
+        };
+        self.refreshes += 1;
+        let keys = dataset::unit_keys(&self.recording, registration, instance, span);
+        let mut fine = span.last();
+        let mut coarse = Some(span.last());
+        let mut complete = true;
+        let chain = keys.chain.as_ref().map(|chain_key| match self.cache.open(chain_key, span, StateCodec) {
+            Ok(Some(cursor)) => {
+                let f = cursor.frontier();
+                fine = f.fine_through;
+                coarse = f.coarse_through;
+                FileFrontier::At(f.fine_through, f.coarse_through)
+            }
+            Ok(None) => {
+                complete = false;
+                FileFrontier::Absent
+            }
+            Err(error) => {
+                complete = false;
+                FileFrontier::Error(error.to_string())
+            }
+        });
+        let mut streams = Vec::with_capacity(keys.streams.len());
+        for (level, stream_key) in &keys.streams {
+            match self.cache.open_stream(stream_key, level.span(span)) {
+                Ok(Some(cursor)) => {
+                    let f = cursor.frontier();
+                    let hour = match level {
+                        Level::Hour => f.fine_through,
+                        Level::Shift(shift) => i32::try_from(((i64::from(f.fine_through) + 1) << shift) - 1).unwrap_or(i32::MAX).min(span.last()),
+                    };
+                    fine = fine.min(hour);
+                    coarse = coarse.map(|c| c.min(hour));
+                    streams.push(FileFrontier::At(f.fine_through, f.coarse_through));
+                }
+                Ok(None) => {
+                    complete = false;
+                    streams.push(FileFrontier::Absent);
+                }
+                Err(error) => {
+                    complete = false;
+                    streams.push(FileFrontier::Error(error.to_string()));
+                }
+            }
+        }
+        let frontier = (complete && fine >= span.first()).then_some(Frontier { fine_through: fine, coarse_through: coarse });
+        if frontier.is_some_and(|f| f.fine_through == span.last() && f.coarse_through == Some(span.last())) {
+            self.whole.insert(key);
+            return (frontier, ChunkObserved::Whole);
+        }
+        (frontier, ChunkObserved::Files { chain, streams })
     }
 
     fn files<'a>(cache: &'a Cache, recording: &'a Recording, instance: &'a Instance, chunks: &'a [Span], streams: &'a mut Streams) -> Files<'a> {
@@ -617,6 +739,9 @@ impl Read for Store {
         let Some(chunk) = dataset::chunk_of(&self.chunks, request.hour) else {
             return Delivery { request: *request, found: Found::Outside };
         };
+        if matches!(self.report_file, ReportFile::Unreadable(_)) {
+            self.reread_report();
+        }
         let found = match (request.window, instance.descriptor.shape) {
             _ if let Some(withheld) = self.withheld(instance) => withheld,
             (Some(scope), _) => self.window(instance, request, scope, true),
@@ -630,16 +755,21 @@ impl Read for Store {
         self.reread_report();
         let registration = (self.registered)(instance.name());
         let (mut hourly, mut daily, mut hours, mut days) = (0u64, 0u64, 0u64, 0u64);
+        let mut chunks = Vec::with_capacity(self.chunks.len());
         for chunk in 0..self.chunks.len() {
             let span = self.chunks[chunk];
             hours += u64::try_from(dataset::hours(span)).unwrap_or(0);
             days += u64::from(span.day_count());
-            let Some(registration) = registration.filter(|_| !self.damaged.contains_key(&(instance.clone(), chunk))) else { continue };
-            let Ok(Some(frontier)) = self.supported(instance, registration, chunk) else { continue };
-            hourly += u64::try_from(i64::from(frontier.fine_through) - i64::from(span.first()) + 1).unwrap_or(0);
-            daily += frontier.coarse_through.filter(|&coarse| coarse >= span.first()).map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
+            let (frontier, observed) = self.observe_chunk(instance, registration, chunk);
+            chunks.push(observed);
+            if let Some(frontier) = frontier {
+                hourly += u64::try_from(i64::from(frontier.fine_through) - i64::from(span.first()) + 1).unwrap_or(0);
+                daily += frontier.coarse_through.filter(|&coarse| coarse >= span.first()).map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
+            }
         }
-        Progress { hours_baked: hourly, hours, days_baked: daily, days, revision: self.revision(instance) }
+        let current = Observed { report: self.report_status(instance), bakes: self.bakes, chunks };
+        let revision = self.derive_revision(instance, current);
+        Progress { hours_baked: hourly, hours, days_baked: daily, days, revision }
     }
 }
 
