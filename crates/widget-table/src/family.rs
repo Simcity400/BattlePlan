@@ -41,7 +41,7 @@ impl Family for TableFamily {
     }
 
     fn pointed(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
-        let target = state.list.pointed(layout)?;
+        let target = state.list.pointed(&layout.rows(model))?;
         let by_keys = state.list.pinned.is_none() && state.list.hover.is_none();
         match (&target, &state.cell) {
             (TableTarget::Row(k), Some(c)) if by_keys && layout.fit.cols.iter().any(|col| model.columns()[col.column].key == *c) => Some(TableTarget::Cell(k.clone(), c.clone())),
@@ -60,10 +60,6 @@ impl Family for TableFamily {
     fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<Drawn> {
         drawn(model, layout)
     }
-}
-
-fn shown_columns(l: &TableLayout) -> Vec<usize> {
-    l.fit.cols.iter().map(|c| c.column).collect()
 }
 
 pub fn sort_after_click(model: &TableModel, current: Option<(u16, Direction)>, column: &Arc<str>) -> Option<(Arc<str>, Direction)> {
@@ -94,21 +90,18 @@ fn row_of(model: &TableModel, target: &TableTarget) -> Option<usize> {
 fn toggle(model: &TableModel, state: &mut TableState, key: &RowKey) {
     let Some(row) = model.rows.position(key) else { return };
     let open = order::is_open(&model.rows, row, &state.open);
-    state.open.insert(key.clone(), !open);
+    Arc::make_mut(&mut state.open).insert(key.clone(), !open);
 }
 
 fn column_key(model: &TableModel, column: usize) -> Option<Arc<str>> {
     model.columns().get(column).map(|c| c.key.clone())
 }
 
-fn navigable(l: &TableLayout, target: &Option<TableTarget>) -> bool {
-    target.as_ref().is_none_or(|t| l.position(t).is_some())
-}
-
 fn reconciled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableState {
+    let rows = l.rows(model);
     let mut s = state.clone();
     for t in [&mut s.list.focus, &mut s.list.hover, &mut s.list.pinned] {
-        if !navigable(l, t) {
+        if t.as_ref().is_some_and(|t| rows.position(t).is_none()) {
             *t = None;
         }
     }
@@ -120,15 +113,16 @@ fn reconciled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableS
     s
 }
 
-fn reveal_row(l: &TableLayout, s: &mut TableState) {
-    let Some(i) = s.list.focus.as_ref().and_then(|t| l.position(t)) else { return };
+fn reveal_row(model: &TableModel, l: &TableLayout, s: &mut TableState) {
+    let rows = l.rows(model);
+    let Some(i) = s.list.focus.as_ref().and_then(|t| rows.position(t)) else { return };
     let (top, h) = l.span(i);
     if top < s.list.scroll {
         s.list.scroll = top;
     } else if top + h > s.list.scroll + l.viewport {
         s.list.scroll = top + h - l.viewport;
     }
-    s.list.scroll = clamp_scroll(s.list.scroll, l);
+    s.list.scroll = clamp_scroll(s.list.scroll, &rows);
 }
 
 fn reveal_column(model: &TableModel, l: &TableLayout, s: &mut TableState) {
@@ -190,17 +184,18 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
 
 pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
     let mut s = reconciled(model, l, state);
+    let rows = l.rows(model);
     let mut intents = Vec::new();
-    let columns = shown_columns(l);
+    let columns = &l.fit.cols;
     let focus_row = s.list.focus.as_ref().and_then(|t| row_of(model, t));
-    let cell_at = |s: &TableState| s.cell.as_ref().and_then(|k| columns.iter().position(|&c| model.columns()[c].key == *k));
+    let cell_at = |s: &TableState| s.cell.as_ref().and_then(|k| columns.iter().position(|c| model.columns()[c.column].key == *k));
     if let Input::Key { nav, mods, .. } = input {
         match nav {
             Nav::Char(c) if mods.ctrl && c.eq_ignore_ascii_case(&'c') => {
                 if let Some(r) = focus_row {
                     let text = match cell_at(&s) {
-                        Some(i) => exact_text(model, r, columns[i]),
-                        None => columns.iter().map(|&c| exact_text(model, r, c)).collect::<Vec<_>>().join("\t"),
+                        Some(i) => exact_text(model, r, columns[i].column),
+                        None => columns.iter().map(|c| exact_text(model, r, c.column)).collect::<Vec<_>>().join("\t"),
                     };
                     intents.push(Intent::Copy { text });
                 }
@@ -213,7 +208,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                         toggle(model, &mut s, &key);
                     } else {
                         let next = cell_at(&s).map_or(0, |i| (i + 1).min(columns.len().saturating_sub(1)));
-                        s.cell = columns.get(next).and_then(|&c| column_key(model, c));
+                        s.cell = columns.get(next).and_then(|c| column_key(model, c.column));
                         reveal_column(model, l, &mut s);
                     }
                     s.list.keyboard = true;
@@ -225,7 +220,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                     let key = model.rows.key(r).clone();
                     match cell_at(&s) {
                         Some(i) if i > 0 => {
-                            s.cell = columns.get(i - 1).and_then(|&c| column_key(model, c));
+                            s.cell = columns.get(i - 1).and_then(|c| column_key(model, c.column));
                             reveal_column(model, l, &mut s);
                         }
                         Some(_) => s.cell = None,
@@ -233,7 +228,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                         None => {
                             if let Some(p) = &model.rows.info(r).parent {
                                 s.list.focus = Some(TableTarget::Row(p.clone()));
-                                reveal_row(l, &mut s);
+                                reveal_row(model, l, &mut s);
                             }
                         }
                     }
@@ -242,10 +237,10 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                 return (s, intents);
             }
             Nav::PageDown | Nav::PageUp => {
-                if let Some(at) = s.list.focus.as_ref().and_then(|t| l.position(t)) {
+                if let Some(at) = s.list.focus.as_ref().and_then(|t| rows.position(t)) {
                     s.list.focus = Some(l.target(page(l, at, *nav == Nav::PageDown)));
                     s.list.keyboard = true;
-                    reveal_row(l, &mut s);
+                    reveal_row(model, l, &mut s);
                     return (s, intents);
                 }
             }
@@ -258,7 +253,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
         s.scroll_x = (s.scroll_x + delta.x).clamp(0.0, l.max_scroll_x);
     }
     let before = s.list.focus.clone();
-    let (list, events) = s.list.reduce(input, l, &ListRules::of(cx));
+    let (list, events) = s.list.reduce(input, &rows, &ListRules::of(cx));
     s.list = list;
     if let Some(TableTarget::Head(_)) = s.list.focus {
         s.list.focus = before.clone();
@@ -273,7 +268,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
         match e {
             ListEvent::Activate(target) => {
                 let target = match (&target, cell_at(&s)) {
-                    (TableTarget::Row(k), Some(i)) if matches!(input, Input::Key { .. }) => TableTarget::Cell(k.clone(), model.columns()[columns[i]].key.clone()),
+                    (TableTarget::Row(k), Some(i)) if matches!(input, Input::Key { .. }) => TableTarget::Cell(k.clone(), model.columns()[columns[i].column].key.clone()),
                     _ => target,
                 };
                 activate(model, l, &mut s, &target, &mut intents);
