@@ -209,7 +209,7 @@ fn schedule(row: &PoliticsRow, owned: Option<bool>) -> Schedule {
         (Some(true), Some(true)) => Schedule::Election {
             interval: recorded(&row.election_interval),
             next: country_people::next_election_date(row),
-            last: (!engine_native_politics::cpolitical_status::needs_election_cache(row.last_election)).then_some(row.last_election),
+            last: game_model::elections::last_election(row.last_election),
         },
     }
 }
