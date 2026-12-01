@@ -1,13 +1,14 @@
 use std::ops::RangeInclusive;
 
-use crate::gate::{self, Gate, GateDesign, GateReport};
+use crate::gate::{self, Gate, GateReport};
 use crate::generated::{
     BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers,
     GLASS_SETTING, GlassSurface, MotionRole, Motions, RADIUS_SETTING, Radii, RadiusRole,
 };
 use crate::motion::Motion;
 use crate::palette::Palette;
-use crate::theme::{Mode, ModeDesign};
+use crate::colour::pack_alpha;
+use crate::theme::ModeDesign;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChartMotion {
@@ -60,8 +61,7 @@ impl Appearance {
         if self.radius == RADIUS_SETTING.reference {
             return base;
         }
-        let factor = self.radius / RADIUS_SETTING.reference;
-        base.map(|role, r| if RADIUS_SETTING.kept.contains(&role) { r } else { r * factor })
+        base.map(|role, r| if RADIUS_SETTING.kept.contains(&role) { r } else { scaled_radius(r, self.radius, RADIUS_SETTING.reference) })
     }
 
     pub(crate) fn blurs(&self, base: Blurs) -> Blurs {
@@ -74,6 +74,10 @@ impl Appearance {
     pub(crate) fn same_glass(&self, other: &Self) -> bool {
         FOLLOWS.iter().all(|follows| (follows.get)(self) == (follows.get)(other))
     }
+}
+
+pub(crate) fn scaled_radius(r: f32, radius: f32, reference: f32) -> f32 {
+    (f64::from(r) * f64::from(radius) / f64::from(reference)) as f32
 }
 
 impl Default for Appearance {
@@ -127,6 +131,14 @@ impl GlassSetting {
         }
     }
 
+    fn at_alpha(&self, design: f32, alpha: f32) -> f32 {
+        if alpha <= design {
+            self.reference * (alpha / design)
+        } else {
+            self.reference + (alpha - design) / (1.0 - design) * (self.max - self.reference)
+        }
+    }
+
     fn blur(&self, design: f32, value: f32) -> f32 {
         if value >= self.max {
             return 0.0;
@@ -154,14 +166,13 @@ fn blurred_by(role: BlurRole) -> Option<&'static Follows> {
     GlassSurface::ALL.into_iter().filter(|surface| surface.spec().blur == role).find_map(follows)
 }
 
-fn glazed(colours: &ColourRoles, mode: Mode, appearance: &Appearance) -> ColourRoles {
-    let design = ModeDesign::live(mode);
+fn glazed(view: &ModeDesign, colours: &ColourRoles, appearance: &Appearance) -> ColourRoles {
     let mut out = ColourRole::ALL.map(|role| colours.get(role));
     for surface in GlassSurface::ALL {
         let Some(follows) = follows(surface) else { continue };
-        let spec = surface.spec();
-        for role in [spec.tint, spec.flat_tint] {
-            let alpha = follows.setting.alpha(design.reference_value(role).alpha, (follows.get)(appearance));
+        let (tint, flat) = view.gate.glass[surface as usize];
+        for role in [tint, flat] {
+            let alpha = follows.setting.alpha(view.reference_value(role).alpha, (follows.get)(appearance));
             out[role as usize] = out[role as usize].with_alpha(alpha);
         }
     }
@@ -170,17 +181,22 @@ fn glazed(colours: &ColourRoles, mode: Mode, appearance: &Appearance) -> ColourR
 
 const FIT_STEPS: u32 = 24;
 
+fn packed_one(setting: &GlassSetting, design: f32, value: f32) -> u8 {
+    pack_alpha(setting.alpha(design, value))
+}
+
 pub(crate) struct Glazed {
     pub appearance: Appearance,
     pub colour: ColourRoles,
     pub report: GateReport,
 }
 
-pub(crate) fn glaze(design: &GateDesign, colours: &ColourRoles, series: &Palette, mode: Mode, wanted: &Appearance) -> Option<Glazed> {
+pub(crate) fn glaze(view: &ModeDesign, colours: &ColourRoles, series: &Palette, wanted: &Appearance) -> Option<Glazed> {
     let wanted = wanted.within();
+    let mode = view.reference.mode;
     let check = |appearance: &Appearance| {
-        let colour = glazed(colours, mode, appearance);
-        gate::check(&Gate::of(design, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
+        let colour = glazed(view, colours, appearance);
+        gate::check(&Gate::of(view.gate, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
     };
     if let Some((colour, report)) = check(&wanted) {
         return Some(Glazed { appearance: wanted, colour, report });
@@ -209,7 +225,43 @@ pub(crate) fn glaze(design: &GateDesign, colours: &ColourRoles, series: &Palette
             (follows.set)(&mut trial, value);
             trial
         };
-        let value = if from == to || check(&alone(to)).is_some() { to } else { nearest(from, to, &alone) };
+        let designs: Vec<f32> = follows.setting.surfaces.iter().flat_map(|&surface| <[ColourRole; 2]>::from(view.gate.glass[surface as usize])).map(|role| view.reference_value(role).alpha).collect();
+        let setting = follows.setting;
+        let toward_from = |x: f32| if from < to { x.next_down() } else { x.next_up() };
+        let toward_to = |x: f32| if from < to { x.next_up() } else { x.next_down() };
+        let nearer_from = |x: f32, than: f32| if from < to { x < than } else { x > than };
+        let mut value = to;
+        loop {
+            if check(&alone(value)).is_some() {
+                break;
+            }
+            let mut next: Option<f32> = None;
+            for &design in &designs {
+                let (now, end) = (packed_one(setting, design, value), packed_one(setting, design, from));
+                if now == end {
+                    continue;
+                }
+                let edge = if end < now { f32::from(now) - 0.5 } else { f32::from(now) + 0.5 };
+                let mut at = setting.at_alpha(design, edge / 255.0);
+                if !nearer_from(at, value) {
+                    at = toward_from(value);
+                }
+                while packed_one(setting, design, at) == now && !nearer_from(toward_from(at), from) {
+                    at = toward_from(at);
+                }
+                while nearer_from(toward_to(at), value) && packed_one(setting, design, toward_to(at)) != now {
+                    at = toward_to(at);
+                }
+                next = Some(next.map_or(at, |n| if nearer_from(n, at) { at } else { n }));
+            }
+            match next {
+                Some(at) if !nearer_from(at, from) => value = at,
+                _ => {
+                    value = from;
+                    break;
+                }
+            }
+        }
         (follows.set)(&mut held, value);
     }
     if check(&held).is_none() {
