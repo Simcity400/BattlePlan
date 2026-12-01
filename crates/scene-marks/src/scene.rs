@@ -1215,7 +1215,8 @@ impl HitShape {
                 let c = t.apply(centre);
                 let (dx, dy) = (p.x - c.x, p.y - c.y);
                 let r = dx.hypot(dy);
-                span > 0.0 && r >= radii.0 && r < radii.1 && (span >= std::f32::consts::TAU || (dy.atan2(dx) - a0.min(a1)).rem_euclid(std::f32::consts::TAU) < span)
+                let lo = a0.min(a1).rem_euclid(std::f32::consts::TAU);
+                span > 0.0 && r >= radii.0 && r < radii.1 && (span >= std::f32::consts::TAU || (dy.atan2(dx) - lo).rem_euclid(std::f32::consts::TAU) < span)
             }
         }
     }
@@ -1249,6 +1250,9 @@ fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
     if hi - lo >= TAU {
         return Rect::new(c.x - r1, c.y - r1, c.x + r1, c.y + r1);
     }
+    let span = hi - lo;
+    let lo = lo.rem_euclid(TAU);
+    let hi = lo + span;
     let mut out = Rect::new(f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     let mut take = |a: f32, r: f32| {
         let (x, y) = (c.x + r * a.cos(), c.y + r * a.sin());
@@ -1258,10 +1262,13 @@ fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
         take(a, r0.max(0.0));
         take(a, r1);
     }
-    let mut k = (lo / FRAC_PI_2).ceil();
-    while k * FRAC_PI_2 < hi {
-        take(k * FRAC_PI_2, r1);
-        k += 1.0;
+    let first = (lo / FRAC_PI_2).ceil() as i32;
+    for k in first..=first + 4 {
+        let a = k as f32 * FRAC_PI_2;
+        if a >= hi {
+            break;
+        }
+        take(a, r1);
     }
     out
 }

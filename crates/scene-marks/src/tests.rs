@@ -2846,6 +2846,21 @@ fn a_sector_hit_is_its_true_extent_at_the_posed_fraction() {
 }
 
 #[test]
+fn sector_extent_terminates_for_large_finite_angles() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.hit_sector(Key::of("far slice"), Point::new(0.0, 0.0), (10.0, 20.0), (54_000_000.0, 54_000_004.0));
+    b.hit_sector(Key::of("many turns"), Point::new(100.0, 0.0), (10.0, 20.0), (-3.0e9, 5.0e9));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let far = scene.pick(Point::new(15.0, 0.0)).map(|h| h.key);
+    assert!(far.is_none() || far == Some(Key::of("far slice")), "a pick at a slice's angle ends: {far:?}");
+    let extent = scene.extent(Key::of("far slice")).expect("four radians of a ring have an extent");
+    assert!(extent.width() > 0.0 && extent.height() > 0.0 && Rect::new(-20.0, -20.0, 20.0, 20.0).inset(-0.01).contains(extent.centre()), "{extent:?}");
+    assert_eq!(scene.extent(Key::of("many turns")), Some(Rect::new(80.0, -20.0, 120.0, 20.0)), "more than a turn is the whole ring");
+    assert_eq!(scene.pick(Point::new(85.0, 0.0)).map(|h| h.key), Some(Key::of("many turns")));
+}
+
+#[test]
 fn degenerate_and_non_finite_regions_hit_nothing() {
     let regions: [(&str, &dyn Fn(&mut SceneBuilder)); 7] = [
         ("a not-a-number corner", &|b| b.hit(Key::of("h"), Rect::new(f32::NAN, 0.0, 100.0, 100.0))),
