@@ -1122,3 +1122,16 @@ fn chrome_group_ink_report_follows_sidebar_glass() {
     assert!((group(&solid).worst - opaque).abs() < 0.01, "on the opaque sidebar it measures {} against {opaque}", group(&solid).worst);
     assert_ne!(group(&solid).worst, group(&glazed).worst, "the report follows the sidebar's glass");
 }
+
+#[test]
+fn positive_rank_settling_time_survives_chart_motion_scaling() {
+    let moving = Follower { position: 0.0, velocity: 3.0 };
+    for seconds in [0.0, -1.0, f32::NAN] {
+        for dt in [1.0 / 60.0, 0.0] {
+            let stepped = Spring::settling_in(seconds).step(moving, 40.0, dt);
+            assert_eq!(stepped, Follower { position: 40.0, velocity: 0.0 }, "a spring that settles in {seconds} s is settled after {dt} s");
+        }
+    }
+    let gliding = Spring::settling_in(0.4).step(moving, 40.0, 1.0 / 60.0);
+    assert!(gliding.position > 0.0 && gliding.position < 40.0, "{gliding:?}");
+}

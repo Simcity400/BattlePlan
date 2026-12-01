@@ -86,11 +86,14 @@ pub struct Follower {
 
 impl Spring {
     pub fn settling_in(seconds: f32) -> Self {
-        Self { omega: SPRING_OMEGA_SETTLE / seconds }
+        Self { omega: if seconds > 0.0 { SPRING_OMEGA_SETTLE / seconds } else { f32::INFINITY } }
     }
 
     pub fn step(self, follower: Follower, target: f32, dt: f32) -> Follower {
         let w = self.omega;
+        if !w.is_finite() {
+            return Follower { position: target, velocity: 0.0 };
+        }
         let x = follower.position - target;
         let e = (-w * dt).exp();
         let tmp = (follower.velocity + w * x) * dt;

@@ -1044,6 +1044,15 @@ class Gen:
         entry, where = a["chartMotion"], "appearance.chartMotion"
         feel = {k: whole(entry[k], f"{where}.{k}", low=1) for k in ("snappyMs", "smoothMs", "cinematicMs")}
         roles = ", ".join(self.role("MotionRole", r, f"{where}.roles") for r in entry["roles"])
+        motions = {m["role"]: m["ms"] for m in self.t["motion"]}
+        scaled = [(f"motion.{r}", motions[r]) for r in entry["roles"]]
+        scaled += [(f"followers.{f['role']}.{k}", v) for f in self.t["followers"] for k, v in f.items() if k.endswith("Ms")]
+        smooth = int(feel["smoothMs"])
+        for key in ("snappyMs", "cinematicMs"):
+            for name, value in scaled:
+                ms = int(whole(value, name))
+                if ms > 0 and (ms * int(feel[key]) + smooth // 2) // smooth == 0:
+                    fail(f"{where}.{key}: scales {name} from {ms} ms to 0 ms; a chart duration stays above 0 at every choice")
         self.w(f"pub(crate) const CHART_MOTION_SETTING: ChartMotionSetting = ChartMotionSetting {{ snappy_ms: {feel['snappyMs']}, smooth_ms: {feel['smoothMs']}, cinematic_ms: {feel['cinematicMs']}, roles: &[{roles}] }};")
         self.w()
 
