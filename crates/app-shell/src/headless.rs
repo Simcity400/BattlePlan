@@ -76,11 +76,21 @@ pub struct Run<'a> {
 }
 
 pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    output_snapshot(shell, path)
+}
+
+fn output_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
     crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| out.write_all(text.as_bytes())).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 pub fn write_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    output_shot(shell, shot, path)
+}
+
+fn output_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
     crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
@@ -138,8 +148,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::HoldFiles(held) => shell.hold_files(held),
             Action::HoldPool(held) => shell.hold_pool(held),
             Action::OsClick(label) => return Err(format!("os-click “{label}” needs a window; the headless driver has none")),
-            Action::Rename([from, to]) => std::fs::rename(&from, &to).map_err(|error| format!("{}: {error}", from.display()))?,
-            Action::ReplaceOnOpen(from) => shell.replace_on_open(from),
+            Action::Rename([from, to]) => shell.rename(&from, &to)?,
+            Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
+            Action::Scratch(folder) => shell.set_scratch(folder),
             Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
             Action::Say(text) => script::say(&text)?,
             Action::WaitInput => script::wait_input()?,
@@ -194,8 +205,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     };
     let played = play();
     let finished = shell.finish();
-    let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| write_shot(&shell, &shot, path)));
-    let snapshot = run.snapshot.map_or(Ok(()), |path| write_snapshot(&shell, path));
+    let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| output_shot(&shell, &shot, path)));
+    let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
     shell.shutdown();
     let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
