@@ -1,0 +1,55 @@
+use dataset::State;
+use views::common::COUNTRY;
+use views::table::{Shown, TableLook, table};
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use widget_core::Direction;
+use widget_core::model::{Table, Valid};
+use widget_table::TableModel;
+
+use crate::operatives::OPERATIVES;
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY];
+const READS: &[Read] = &[Read { dataset: &OPERATIVES, params: &[] }];
+
+const TABLE_LOOK: TableLook = TableLook {
+    who: "Operative",
+    countries: false,
+    shown: &[
+        Shown::Figure("skill"),
+        Shown::Text("mission"),
+        Shown::Who { name: "target", art: "target-art" },
+        Shown::Text("state"),
+    ],
+    sort: Some(("skill", Direction::Descending)),
+    ranked: false,
+    absent: "The recording holds no reading for this operative at this hour.",
+    missing: "The dataset holds no operative readings",
+};
+
+pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {
+    let t = &state.table;
+    let mut kept = Table::new(t.columns().to_vec());
+    for key in dataset::rows::holders(t, tag) {
+        let Some(at) = t.position(key) else { continue };
+        kept.push(key.clone(), t.rows()[at].cells.clone()).map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
+}
+
+fn roster(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let tag = options.country(COUNTRY.name).ok_or_else(|| "Choose a country to see its operatives.".to_owned())?;
+    table(&TABLE_LOOK, options, &roster_of(state, tag)?, &Population::default(), hour)
+}
+
+pub static DEFAULT: View = View {
+    kind: "operatives-roster",
+    view: "default",
+    title: "Operatives roster",
+    group: "Intelligence",
+    label: "Table",
+    family: Family::Table,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: "country", prompt: "Choose a country to see its operatives." }),
+    program: Program::Table(roster),
+};
