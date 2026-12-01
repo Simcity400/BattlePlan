@@ -28,14 +28,24 @@ pub enum Step {
     Focus(bool),
     RetryWidget(usize),
     HoldFiles,
+    HoldPool,
+    OsClick(String),
+    Rename([PathBuf; 2]),
+    ReplaceOnOpen(PathBuf),
+    FinishBudget(u64),
+    Say(String),
+    WaitInput,
+    ReleasePool,
+    FailWrites(u32),
     ReleaseFiles,
     Resize([u32; 2]),
     Wheel { x: f32, y: f32, dy: f32 },
     Until { label: String, frames: u32 },
     Damage(PathBuf),
     HoldWriter(PathBuf),
-    Down { x: f32, y: f32 },
-    Up { x: f32, y: f32 },
+    Down { x: f32, y: f32, button: Option<Press> },
+    Up { x: f32, y: f32, button: Option<Press> },
+    Leave,
     Timeout(u32),
     FailJobs(u32),
     Scramble(u64),
@@ -72,6 +82,14 @@ pub enum Action {
     Visible(bool),
     DeviceLost,
     HoldFiles(bool),
+    HoldPool(bool),
+    OsClick(String),
+    Rename([PathBuf; 2]),
+    ReplaceOnOpen(PathBuf),
+    FinishBudget(u64),
+    Say(String),
+    WaitInput,
+    FailWrites(u32),
     Resize([u32; 2]),
     Shot(PathBuf),
     Snapshot(PathBuf),
@@ -114,13 +132,23 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Focus(on) => Action::Input(vec![egui::Event::WindowFocused(on)]),
         Step::RetryWidget(index) => Action::RetryWidget(index),
         Step::HoldFiles => Action::HoldFiles(true),
+        Step::HoldPool => Action::HoldPool(true),
+        Step::OsClick(label) => Action::OsClick(label),
+        Step::Rename(paths) => Action::Rename(paths),
+        Step::ReplaceOnOpen(from) => Action::ReplaceOnOpen(from),
+        Step::FinishBudget(millis) => Action::FinishBudget(millis),
+        Step::Say(text) => Action::Say(text),
+        Step::WaitInput => Action::WaitInput,
+        Step::ReleasePool => Action::HoldPool(false),
+        Step::FailWrites(writes) => Action::FailWrites(writes),
         Step::ReleaseFiles => Action::HoldFiles(false),
         Step::Resize(size) => Action::Resize(size),
         Step::Until { label, frames } => Action::Until { label, frames },
         Step::Damage(recording) => Action::Damage(recording),
         Step::HoldWriter(recording) => Action::HoldWriter(recording),
-        Step::Down { x, y } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]),
-        Step::Up { x, y } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]),
+        Step::Down { x, y, button } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: pointer_button(button), pressed: true, modifiers: egui::Modifiers::NONE }]),
+        Step::Up { x, y, button } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: pointer_button(button), pressed: false, modifiers: egui::Modifiers::NONE }]),
+        Step::Leave => Action::Input(vec![egui::Event::PointerGone]),
         Step::Timeout(turns) => Action::Timeout(turns),
         Step::FailJobs(jobs) => Action::FailJobs(jobs),
         Step::Scramble(seed) => Action::Scramble(seed),
@@ -133,4 +161,22 @@ pub fn action(step: Step) -> Result<Action, String> {
             egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },
         ]),
     })
+}
+
+pub fn say(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{text}").and_then(|()| out.flush()).map_err(|error| error.to_string())
+}
+
+pub fn wait_input() -> Result<(), String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map(drop).map_err(|error| error.to_string())
+}
+
+fn pointer_button(button: Option<Press>) -> egui::PointerButton {
+    match button {
+        Some(Press::Secondary) => egui::PointerButton::Secondary,
+        Some(Press::Primary) | None => egui::PointerButton::Primary,
+    }
 }

@@ -80,7 +80,7 @@ pub struct Out {
     pub scroll: f32,
     pub repaint: Option<f64>,
     pub central: egui::Rect,
-    pub search_focused: bool,
+    pub typing: Option<app_state::input::Field>,
     pub platform: egui::PlatformOutput,
 }
 
@@ -245,7 +245,11 @@ impl Chrome {
             }
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
         });
-        let search_focused = self.ctx.memory(|memory| memory.has_focus(search_id()));
+        let typing = match self.ctx.memory(|memory| memory.focused()) {
+            Some(id) if id == search_id() => Some(app_state::input::Field::Search),
+            Some(id) if self.ctx.egui_wants_keyboard_input() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
+            _ => None,
+        };
         if let Some(update) = &output.platform_output.accesskit_update {
             if let Some(tree) = &update.tree {
                 self.root = Some(tree.root);
@@ -264,7 +268,7 @@ impl Chrome {
         self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
         self.causes = self.ctx.repaint_causes().iter().map(|cause| cause.to_string()).collect();
-        Out { acts, scroll, central, search_focused, repaint, platform: output.platform_output }
+        Out { acts, scroll, central, typing, repaint, platform: output.platform_output }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
@@ -474,7 +478,7 @@ fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act
             let mut position = sample.map_or(f64::from(first), |sample| sample.position);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let label = ui.label(kit.text(TIMELINE, kit.c.group_font, kit.c.group_ink));
-                ui.spacing_mut().slider_width = ui.available_width() - ui.spacing().item_spacing.x;
+                ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x).max(ui.spacing().interact_size.x);
                 let response = ui.add(egui::Slider::new(&mut position, f64::from(first)..=f64::from(last)).show_value(false)).labelled_by(label.id);
                 let enabled = sample.is_some();
                 response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));

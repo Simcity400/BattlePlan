@@ -5,12 +5,16 @@ use app_state::settings::Theme;
 use scene_style::{Mode, Srgb8, ThemeInputs};
 use serde::{Deserialize, Serialize};
 
-use crate::io::Guard;
+use crate::publish::{Published, publish};
 use crate::pool::off_frame;
 
 pub const NOT_A_THEME: &str = "This file isn’t a BattlePlan theme: it needs themeInputs with dark and light, each with canvas, accent and glow as #rrggbb colours";
 pub const NOT_A_PNG: &str = "This file isn’t a PNG image BattlePlan can read";
 pub const IMAGES: &str = "images";
+pub const THEME_BYTES: u64 = 64 << 10;
+pub const TOO_LARGE: &str = "This file is larger than 64 KiB, far more than a theme needs, so it wasn’t read";
+pub const NOT_DRAWABLE: &str = "This image is larger than this computer’s graphics can draw";
+pub const ALREADY_SAVED: &str = "This theme is already saved as";
 pub const KEYS: [&str; 3] = ["canvas", "accent", "glow"];
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -54,8 +58,14 @@ fn checked(inputs: &Inputs, mode: Mode) -> Result<BTreeMap<String, String>, Stri
 }
 
 pub fn read(path: &Path) -> Result<Theme, String> {
+    use std::io::Read;
     off_frame();
-    let bytes = std::fs::read(path).map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
+    let file = std::fs::File::open(path).map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(THEME_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > THEME_BYTES {
+        return Err(TOO_LARGE.to_owned());
+    }
     let file: File = serde_json::from_slice(&bytes).map_err(|error| format!("{NOT_A_THEME} ({error})"))?;
     let dark = checked(&file.inputs.dark, Mode::Dark)?;
     let light = checked(&file.inputs.light, Mode::Light)?;
@@ -70,12 +80,11 @@ fn inputs(values: &BTreeMap<String, String>, mode: Mode) -> Inputs {
     Inputs { mode: if mode == Mode::Dark { "dark" } else { "light" }.into(), canvas: value("canvas", reference.canvas), accent: value("accent", reference.accent), glow: value("glow", reference.glow), contrast: None }
 }
 
-pub fn write(guard: &Guard, path: &Path, theme: &Theme) -> Result<(), String> {
+pub fn write(published: &Published, path: &Path, theme: &Theme, stopped: &std::sync::atomic::AtomicBool) -> Result<(), String> {
     off_frame();
-    guard.check(path)?;
     let file = File { name: Some(theme.name.clone()), inputs: Modes { dark: inputs(&theme.dark, Mode::Dark), light: inputs(&theme.light, Mode::Light) } };
     let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| format!("Couldn’t write {}: {error}", path.display()))
+    publish(published, path, None, stopped, |out| out.write_all(text.as_bytes())).map_err(|why| format!("Couldn’t write {}: {why}", path.display()))
 }
 
 pub fn starting(mode: Mode) -> BTreeMap<String, String> {
@@ -83,23 +92,43 @@ pub fn starting(mode: Mode) -> BTreeMap<String, String> {
     [("canvas", reference.canvas), ("accent", reference.accent), ("glow", reference.glow)].into_iter().map(|(key, colour)| (key.to_owned(), hex(colour))).collect()
 }
 
-pub fn store_image(guard: &Guard, data: &Path, from: &Path) -> Result<String, String> {
+fn opened(path: &Path) -> Result<std::io::BufReader<std::fs::File>, String> {
+    std::fs::File::open(path).map(std::io::BufReader::new).map_err(|error| format!("Couldn’t read {}: {error}", path.display()))
+}
+
+fn decoded(path: &Path, largest: u32) -> Result<(), String> {
+    let mut decoder = png::Decoder::new(opened(path)?);
+    let side = u64::from(largest);
+    decoder.set_limits(png::Limits { bytes: usize::try_from(side * side * 4).unwrap_or(usize::MAX) });
+    let header = decoder.read_header_info().map_err(|error| format!("{NOT_A_PNG} ({error})"))?;
+    let (width, height) = (header.width, header.height);
+    if width > largest || height > largest {
+        return Err(format!("{NOT_DRAWABLE}: it is {width} × {height}, and the largest is {largest} × {largest}."));
+    }
+    let mut reader = decoder.read_info().map_err(|error| format!("{NOT_A_PNG} ({error})"))?;
+    while reader.next_row().map_err(|error| format!("{NOT_A_PNG} ({error})"))?.is_some() {}
+    Ok(())
+}
+
+pub fn store_image(published: &Published, data: &Path, from: &Path, stopped: &std::sync::atomic::AtomicBool, largest: u32) -> Result<String, String> {
     off_frame();
-    let bytes = std::fs::read(from).map_err(|error| format!("Couldn’t read {}: {error}", from.display()))?;
-    png::Decoder::new(std::io::Cursor::new(&bytes)).read_info().map_err(|error| format!("{NOT_A_PNG} ({error})"))?;
-    let name = format!("{}.png", digest(&bytes));
+    decoded(from, largest)?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut opened(from)?, &mut hasher).map_err(|error| format!("Couldn’t read {}: {error}", from.display()))?;
+    let name = format!("{}.png", hasher.finalize().to_hex());
     let folder = data.join(IMAGES);
     let destination = folder.join(&name);
-    guard.check(&destination)?;
     std::fs::create_dir_all(&folder).map_err(|error| format!("Couldn’t store the image: {error}"))?;
-    std::fs::write(&destination, &bytes).map_err(|error| format!("Couldn’t store the image: {error}"))?;
+    let mut source = opened(from)?;
+    publish(published, &destination, None, stopped, |out| std::io::copy(&mut source, out).map(drop)).map_err(|why| format!("Couldn’t store the image: {why}"))?;
     Ok(name)
 }
 
-pub fn image_state(data: &Path, name: &str) -> Result<(), String> {
+pub fn image_state(data: &Path, name: &str, largest: u32) -> Result<(), String> {
     off_frame();
     let path = data.join(IMAGES).join(name);
-    let bytes = std::fs::read(&path).map_err(|_| format!("The backdrop image {name} is missing from BattlePlan’s images, so the backdrop is solid."))?;
-    png::Decoder::new(std::io::Cursor::new(&bytes)).read_info().map_err(|_| format!("The backdrop image {name} can’t be read, so the backdrop is solid."))?;
-    Ok(())
+    if !path.is_file() {
+        return Err(format!("The backdrop image {name} is missing from BattlePlan’s images, so the backdrop is solid."));
+    }
+    decoded(&path, largest).map_err(|why| format!("The backdrop image {name} can’t be drawn ({why}), so the backdrop is solid."))
 }
