@@ -64,7 +64,7 @@ pub fn steady(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
     n == descendants(&pm.rows, c.cols.parent, j) && (0..=n).all(|m| unchanged(Some((t, top + m)), Some((&pm.rows, j + m)), None))
 }
 
-pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken)) -> (ListArea, Vec<Entry>) {
+pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Spoken)) -> (ListArea, Vec<Entry>) {
     let mut tops = Vec::with_capacity(lines.len());
     let mut y = 0.0;
     for l in lines {
@@ -95,15 +95,15 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Pri
                     b.row = Some(now);
                     b
                 } else {
-                    let (marks, hits, spoken) = place(line);
-                    ListRow { piece: line.piece.clone(), line: line.clone(), row: line.row, top: tops[i].0, height: line.height, marks, hits, spoken, stamp: Stamp::fresh(), group, slot }
+                    let (marks, spoken) = place(line);
+                    ListRow { piece: line.piece.clone(), line: line.clone(), row: line.row, top: tops[i].0, height: line.height, marks, spoken, stamp: Stamp::fresh(), group, slot }
                 }
             }
             (pm, before) => {
-                let (marks, hits, spoken) = place(line);
-                let mut row = ListRow { piece: line.piece.clone(), line: line.clone(), row: line.row, top: tops[i].0, height: line.height, marks, hits, spoken, stamp: Stamp::fresh(), group, slot };
+                let (marks, spoken) = place(line);
+                let mut row = ListRow { piece: line.piece.clone(), line: line.clone(), row: line.row, top: tops[i].0, height: line.height, marks, spoken, stamp: Stamp::fresh(), group, slot };
                 if let (Some(pm), Some(b)) = (pm, before) {
-                    let drawn_same = b.marks == row.marks && b.hits == row.hits && b.spoken == row.spoken && b.height == row.height;
+                    let drawn_same = b.marks == row.marks && b.spoken == row.spoken && b.height == row.height;
                     row.stamp = match (line.row, b.row) {
                         (Some(now), Some(then)) => row_stamp((&c.model.rows, now), Some(((&pm.rows, then), b.stamp)), None, drawn_same),
                         (None, None) if drawn_same => b.stamp,
@@ -131,6 +131,8 @@ pub fn bands(c: &Ctx2<'_, '_>, piece: &Piece, band: Rect, marks: &mut Vec<Mark>)
     let st = &cx.styles.breakdown;
     let s = &c.state.list;
     let (group, _) = group_key(piece);
+    marks.push(Mark::Area { piece: piece.clone(), rect: Tween::from(band) });
+    marks.push(Mark::Own(Some(piece.clone())));
     if s.pinned.as_ref() == Some(piece) {
         marks.push(Mark::Band { key: group.child("band"), rect: band, colour: cx.ink(st.selected_band) });
     } else if s.hover.as_ref() == Some(piece) {
@@ -232,8 +234,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let t = &c.model.rows;
     let narrow = body.width() < st.narrow_below;
     let mut picture = Vec::new();
-    let mut picture_hits = Vec::new();
-    let total = total_line(c, Rect::new(body.x0, body.y0, body.x1, body.y0 + st.total_line_height), narrow, &mut picture, &mut picture_hits);
+    let total = total_line(c, Rect::new(body.x0, body.y0, body.x1, body.y0 + st.total_line_height), narrow, &mut picture);
     let top = total.rect.y1 + st.total_gap;
     let rect = Rect::new(body.x0, top.min(body.y1), body.x1, body.y1);
     let visible_rows = ((rect.height() / st.parts_row_height).floor() as usize).max(1);
@@ -286,9 +287,11 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         let mut m = Vec::new();
         let f = printed(&Value::NotRecorded(c.whole.unsplit.clone().expect("checked")), &c.model.spec.0.format);
         missing_marks(Key::of(("breakdown", "unsplit")), Rect::new(bar_x, rect.y0, bar_x + bar_w, rect.y0 + st.parts_row_height), &f, false, cx, &mut m);
+        picture.push(Mark::Own(Some(Piece::Whole)));
         picture.extend(m);
+        picture.push(Mark::Own(None));
     }
-    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, unlisted: Vec::new(), ring: None, open: opened, expandable, composition: Default::default() }
+    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, unlisted: Vec::new(), ring: None, open: opened, expandable, composition: Default::default(), index: Default::default() }
 }
 
 fn scale_of(parts: &[usize], value: impl Fn(usize) -> Value, rest: Option<&Value>) -> f64 {
@@ -309,7 +312,7 @@ fn bar_fill(v: Option<f64>, max: f64, width: f32, min: f32) -> f32 {
     }
 }
 
-fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, Option<f64>), narrow: bool) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken) {
+fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, Option<f64>), narrow: bool) -> (Vec<Mark>, Spoken) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -320,7 +323,6 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
     bands(c, &line.piece, band, &mut marks);
     let (group, _) = group_key(&line.piece);
     let k = |s: &'static str| group.child(s);
-    let mut hits = vec![(line.piece.clone(), band)];
     let bar_h = match line.depth {
         0 => st.parts_bar_height,
         1 => st.parts_child_bar_height,
@@ -343,7 +345,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
         }
         value_text(c, &rest, g.value_x + g.value_w, 0.0, h, k("value"), ink.primary, &mut marks);
         shown_as(&mut marks, &Arc::from(""), "unaccounted", Shown::Missing);
-        return (marks, hits, rest_spoken(c, &rest));
+        return (marks, rest_spoken(c, &rest));
     };
     let it = c.item(i);
     let subject = c.subject(i);
@@ -423,13 +425,14 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
                 let seg = track.with_x(sx, (sx + w - st.segment_gap).max(sx));
                 let kkey = c.model.rows.rows()[kid].key.clone();
                 let (kg, _) = group_key(&Piece::Row(kkey.clone()));
+                marks.push(Mark::Area { piece: Piece::Row(kkey.clone()), rect: Tween::from(Rect::new(seg.x0, 0.0, seg.x1, h)) });
+                marks.push(Mark::Own(Some(Piece::Row(kkey.clone()))));
                 marks.push(Mark::Fill { key: kg.child("segment"), rect: Tween::from(seg), colour: kc, radius: 0.0, corners: Corners::SQUARE });
                 let klook = c.look(&c.value(kid));
                 if qualified(klook) || qualified(f.look) {
                     marks.push(Mark::Hatch { key: kg.child("segment-hatch"), rect: Tween::from(seg), radius: 0.0 });
                 }
                 shown_as(&mut marks, &c.subject(kid), "segment", if qualified(klook) || qualified(f.look) { Shown::Partial } else { Shown::Exact });
-                hits.push((Piece::Row(kkey), Rect::new(seg.x0, 0.0, seg.x1, h)));
                 let kname = facts::name_of(c.model.rows.cell(kid, c.cols.name).text().unwrap_or(it.name)).drawn;
                 if !narrow && w >= st.segment_label_min {
                     let lt = cx.shape(&kname, st.label_font, Some((w - st.segment_label_pad - st.segment_label_pad).max(0.0)));
@@ -438,6 +441,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
                         marks.push(text_mark(kg.child("segment-label"), sx + st.segment_label_pad, 0.0, h, lt, on));
                     }
                 }
+                marks.push(Mark::Own(Some(line.piece.clone())));
                 sx += w;
             }
             if let Split::Drawn { rest: Some(_) } = &it.split
@@ -466,5 +470,5 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
         let drawn = if g.share_w > 0.0 { it.share.as_ref().map(|s| share_text(c, s, g.share_x + g.share_w, 0.0, h, k("share"), &mut marks)).filter(|l| !l.is_missing()) } else { None };
         share_shown(c, &it, drawn, &mut marks);
     }
-    (marks, hits, item_spoken(c, &it))
+    (marks, item_spoken(c, &it))
 }
