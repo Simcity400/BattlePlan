@@ -102,13 +102,14 @@ fn write_with_facts_tables(
     input: Vec<Record>,
     tables: engine_executable::executable_tables::Tables,
 ) {
-    write_segments_with_facts(path, options, identity, &[input], tables);
+    write_segments_with_facts(path, options, identity, CAMPAIGN, &[input], tables);
 }
 
 fn write_segments_with_facts(
     path: &std::path::Path,
     options: &crate::products::ContentOptions,
     identity: &replay_data::identity::Identity,
+    campaign: &[u8],
     segments: &[Vec<Record>],
     tables: engine_executable::executable_tables::Tables,
 ) {
@@ -131,7 +132,7 @@ fn write_segments_with_facts(
         content_reader_key_names::equipment_facts::gather,
     )
     .unwrap();
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), segments).unwrap();
+    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), campaign.into(), segments).unwrap();
     std::fs::write(path, replay.bytes()).unwrap();
     replay::campaign::writer::revise(
         path,
@@ -295,8 +296,201 @@ pub fn recording_with_facts_sessions(
         })
         .collect();
     let path = root.join("campaign.battleplan");
-    write_segments_with_facts(&path, &options, &identity, &segments, recorded_tables());
+    write_segments_with_facts(&path, &options, &identity, CAMPAIGN, &segments, recorded_tables());
     path
+}
+
+pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
+    use replay_data::rows::{
+        AirBaseRegistrationRow, AirWingGameScoreStatsRow, CampaignRow, CountryFactoriesRow,
+        CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow,
+        DivisionTemplateIconRow, GameScoreMultiplierRow, LexicalTokenRow, SubjectRow, TableId,
+        TableRows, TemplateSubunit,
+    };
+    use replay_frame::frame::TableView;
+
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    game::enter();
+    let root = Cleanup(std::env::temp_dir().join(format!("battleplan-synth-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let files = [
+        (
+            "localisation/english/zz_l_english.yml",
+            "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n ZZB:0 \"Bexmark\"\n zz_foot:0 \"Striders\"\n",
+        ),
+        (
+            "common/units/zz_walkers.txt",
+            "sub_units = {\n\tzz_walkers = {\n\t\tgroup = zz_foot\n\t}\n}\n",
+        ),
+    ];
+    let (options, mut identity) = game_folder(&root.0, &files);
+    identity.verification = replay_data::identity::Verification::Verified {
+        launcher: Default::default(),
+        memory: Default::default(),
+    };
+    let frames: Vec<DecodedFrame> = (0..hours)
+        .map(|hour| {
+            let step = i64::from(hour / 24);
+            let zza = NamedCountry {
+                slot: 7,
+                id: 701,
+                tag: "ZZA",
+                name_tag: "",
+                colour: [0.25, 0.5, 0.75],
+                group: "zeal",
+                military: 5 + step,
+            };
+            let zzb = NamedCountry {
+                slot: 8,
+                id: 801,
+                tag: "ZZB",
+                name_tag: "",
+                colour: [0.75, 0.35, 0.25],
+                group: "calm",
+                military: 3 + step,
+            };
+            let mut frame = named_frame(hour, &[zza, zzb]);
+            let mut put = |table: TableId, rows: TableRows| {
+                frame.tables[table.index()] = TableView::Complete(rows).into();
+            };
+            put(TableId::Campaign, TableRows::Campaign(vec![CampaignRow { id: campaign.to_vec() }]));
+            put(
+                TableId::CountryFactories,
+                TableRows::CountryFactories(vec![
+                    CountryFactoriesRow {
+                        country: 701,
+                        military_total_raw: (5 + step) * 100_000,
+                        civilian_total_raw: 7 * 100_000,
+                        naval_total_raw: 2 * 100_000,
+                        ..Default::default()
+                    },
+                    CountryFactoriesRow {
+                        country: 801,
+                        military_total_raw: (3 + step) * 100_000,
+                        civilian_total_raw: 4 * 100_000,
+                        naval_total_raw: 100_000,
+                        ..Default::default()
+                    },
+                ]),
+            );
+            put(
+                TableId::LexicalTokens,
+                TableRows::LexicalTokens(vec![LexicalTokenRow {
+                    token: 10,
+                    literal: b"zz_walkers".to_vec(),
+                }]),
+            );
+            put(
+                TableId::DivisionTemplateIcons,
+                TableRows::DivisionTemplateIcons(vec![DivisionTemplateIconRow {
+                    template: 7,
+                    subunits: vec![TemplateSubunit {
+                        token: 10,
+                        local: 0,
+                        count: 6,
+                    }],
+                    ..Default::default()
+                }]),
+            );
+            put(
+                TableId::Divisions,
+                TableRows::Divisions(vec![
+                    DivisionRow {
+                        id: 1,
+                        roster_owner: 701,
+                        logical_owner: 701,
+                        expeditionary_owner: 0,
+                        template: 7,
+                        hit_points: 100_000,
+                        ..Default::default()
+                    },
+                    DivisionRow {
+                        id: 2,
+                        roster_owner: 801,
+                        logical_owner: 801,
+                        expeditionary_owner: 0,
+                        template: 7,
+                        hit_points: 100_000,
+                        ..Default::default()
+                    },
+                ]),
+            );
+            put(
+                TableId::DivisionLandInputs,
+                TableRows::DivisionLandInputs(vec![
+                    DivisionLandInputsRow {
+                        division: 1,
+                        manpower: vec![DivisionManpowerContributor { country: 701, amount: 1000 }],
+                        ..Default::default()
+                    },
+                    DivisionLandInputsRow {
+                        division: 2,
+                        manpower: vec![DivisionManpowerContributor { country: 801, amount: 1000 }],
+                        ..Default::default()
+                    },
+                ]),
+            );
+            put(
+                TableId::GameScoreMultipliers,
+                TableRows::GameScoreMultipliers(vec![GameScoreMultiplierRow {
+                    total_raw: Some(100_000),
+                    army_raw: Some(100_000),
+                    navy_raw: Some(100_000),
+                    air_raw: Some(100_000),
+                    industry_raw: Some(100_000),
+                    land_raw: Some(100_000),
+                    ..Default::default()
+                }]),
+            );
+            put(
+                TableId::CountryGameScoreInputs,
+                TableRows::CountryGameScoreInputs(vec![
+                    CountryGameScoreInputRow {
+                        country: 701,
+                        army_count: Some(12 + hour / 24),
+                        navy_count: Some(0),
+                        land_count: Some(8),
+                        air_state: CountryGameScoreInputRow::AIR_ABSENT,
+                        ..Default::default()
+                    },
+                    CountryGameScoreInputRow {
+                        country: 801,
+                        army_count: Some(8 + hour / 24),
+                        navy_count: Some(0),
+                        land_count: Some(5),
+                        air_state: CountryGameScoreInputRow::AIR_ABSENT,
+                        ..Default::default()
+                    },
+                ]),
+            );
+            put(TableId::AirBaseRegistrations, TableRows::AirBaseRegistrations(Vec::<AirBaseRegistrationRow>::new()));
+            put(TableId::AirWingGameScoreStats, TableRows::AirWingGameScoreStats(Vec::<AirWingGameScoreStatsRow>::new()));
+            put(
+                TableId::Subjects,
+                TableRows::Subjects(vec![SubjectRow {
+                    overlord: 701,
+                    subject: 801,
+                    start_hour: 0,
+                    end_hour: 0,
+                    cancel: 0,
+                    ..Default::default()
+                }]),
+            );
+            frame
+        })
+        .collect();
+    let mut input = records(1, frames);
+    let Record::SessionStart(session) = &mut input[0] else {
+        unreachable!("a recording starts with its session")
+    };
+    session.identity = identity.clone();
+    write_segments_with_facts(path, &options, &identity, campaign, &[input], recorded_tables());
 }
 
 pub fn with_facts(
