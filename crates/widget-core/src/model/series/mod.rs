@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use scene_marks::Key;
 
-pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, GapKind, History, MAX_SHIFT, Point, Prefix, PushError, Reading, Summary, flag};
+pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, Exact, GapKind, History, MAX_SHIFT, Point, Prefix, PushError, Reading, Summary, flag};
 
 use crate::fixed::Fixed;
 use crate::model::{DeltaError, Model};
@@ -47,6 +47,7 @@ pub enum SeriesError {
     NoLine { line: usize },
     Misaligned { hour: i32, shift: u32 },
     Hourly { key: RowKey },
+    Exact { key: RowKey, sums: usize, exact: usize },
 }
 
 impl fmt::Display for SeriesError {
@@ -61,6 +62,7 @@ impl fmt::Display for SeriesError {
             SeriesError::Backwards { hour } => write!(f, "a step to hour {hour} goes backwards"),
             SeriesError::NoLine { line } => write!(f, "the series has no line {line}"),
             SeriesError::Hourly { key } => write!(f, "series {key:?} is given an hourly window; an hourly window is given as its readings, so the picture is the hourly truth"),
+            SeriesError::Exact { key, sums, exact } => write!(f, "series {key:?} is given {exact} exact extents for {sums} held buckets; give one for each bucket, or none"),
             SeriesError::Misaligned { hour, shift } => write!(f, "a window starting at hour {hour} does not start a bucket of 2^{shift} hours from the series' first hour, or ends after its hour"),
         }
     }
@@ -193,9 +195,12 @@ impl Series {
         self.lines.iter().filter_map(|l| l.history.prefix().map(|p| p.shift)).max().unwrap_or(0)
     }
 
-    pub fn add_window(&mut self, key: RowKey, shift: u32, first: i32, sums: Vec<Summary>, enter: Option<(i32, &Value)>) -> Result<usize, SeriesError> {
+    pub fn add_window(&mut self, key: RowKey, shift: u32, first: i32, sums: Vec<Summary>, exact: Option<Exact>, enter: Option<(i32, &Value)>) -> Result<usize, SeriesError> {
         if self.index.contains_key(&key) {
             return Err(SeriesError::DuplicateLine(key));
+        }
+        if let Some(e) = exact.as_ref().filter(|e| e.units.len() != sums.len()) {
+            return Err(SeriesError::Exact { key, sums: sums.len(), exact: e.units.len() });
         }
         if shift == 0 {
             return Err(SeriesError::Hourly { key });
@@ -220,7 +225,7 @@ impl Series {
             None => None,
         };
         let mut line = Line::new(key.clone(), first_lineage(self.origin, &key));
-        line.history = History::windowed(shift, start >> shift, sums, enter, edge);
+        line.history = History::windowed(shift, start >> shift, sums, exact, enter, edge);
         self.lines.push(line);
         self.index.insert(key, self.lines.len() - 1);
         Ok(self.lines.len() - 1)
@@ -620,6 +625,13 @@ fn write_window(w: &mut Writer, h: &History) {
         w.u64(u64::from(p.shift));
         w.u64(p.first);
         w.list(&p.sums, |w, s| history::write_summary(w, s));
+        w.opt(&p.exact, |w, e| {
+            w.u8(e.scale);
+            w.list(&e.units, |w, (lo, hi)| {
+                w.i64(*lo);
+                w.i64(*hi);
+            });
+        });
         let (enter, _) = h.window_enter();
         w.opt(&enter, |w, e| write_points(w, 0, std::slice::from_ref(e)));
     });
@@ -630,12 +642,19 @@ fn read_window(r: &mut Reader<'_>, reasons: u32, covered: u64) -> Result<Option<
         let shift = u32::try_from(r.u64()?).ok().filter(|s| *s < MAX_SHIFT).ok_or(CodecError::BadNumber)?;
         let first = r.u64()?;
         let sums = r.list(history::read_summary)?;
+        let exact = r.opt(|r| {
+            let scale = r.u8()?;
+            Ok(Exact::new(scale, r.list(|r| Ok((r.i64()?, r.i64()?)))?))
+        })?;
+        if exact.as_ref().is_some_and(|e| e.units.len() != sums.len() || e.scale > crate::fixed::MAX_SCALE) {
+            return Err(CodecError::BadNumber);
+        }
         let enter = r.opt(|r| match read_points(r, 0, reasons, 1)?.as_slice() {
             [p] => Ok(*p),
             _ => Err(CodecError::BadNumber),
         })?;
         let edge = first.checked_add(sums.len() as u64).and_then(|n| n.checked_shl(shift)).filter(|e| *e <= covered).ok_or(CodecError::BadNumber)?;
-        Ok(History::windowed(shift, first, sums, enter, edge))
+        Ok(History::windowed(shift, first, sums, exact, enter, edge))
     })
 }
 

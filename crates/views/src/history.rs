@@ -42,9 +42,9 @@ fn from_of(slice: &Slice) -> Result<i32, String> {
     }
 }
 
-fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: i32, through: i32, mut f: impl FnMut(HistoryEvent<'_>, &[Run])) {
+fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, mut f: impl FnMut(HistoryEvent<'_>, &[Run])) {
     for (hour, gain) in gains {
-        if *hour <= after || *hour > through {
+        if after.is_some_and(|after| *hour <= after) || *hour > through {
             continue;
         }
         if let Gain::History { hour, records } = gain {
@@ -81,9 +81,9 @@ fn lane_cells(look: &Look, lane: u64) -> Vec<Cell> {
     cells
 }
 
-fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent<'_>, first: i32) {
+fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent<'_>) {
     match event {
-        HistoryEvent::GapBegins { hour, reason: why } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: (*hour).max(first), last: None, reason: reason(why) }),
+        HistoryEvent::GapBegins { hour, reason: why } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, reason: reason(why) }),
         HistoryEvent::GapEnds { last } => {
             if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
                 g.last = Some((*last).max(g.first));
@@ -99,7 +99,7 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
     let hour = hour.min(slice.through).max(first);
     let mut r = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
-    slice.window.gains(i32::MIN, hour, |g| replay(&mut r, g, i32::MIN, hour, |event, _| gap_events(&mut gaps, &event, first)));
+    slice.window.gains(None, hour, |g| replay(&mut r, g, None, hour, |event, _| gap_events(&mut gaps, &event)));
     let runs: Vec<&Run> = r.runs.iter().filter(|run| run.end.is_none_or(|e| e >= first)).collect();
     let mut lanes: Vec<u64> = Vec::new();
     for run in &runs {
@@ -109,7 +109,7 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
     }
     let mut b = TimelineBuilder::new(hour, first);
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
-        b.gap(g.first, g.last, g.reason);
+        b.gap(g.first.max(first), g.last, g.reason);
     }
     for lane in lanes {
         b.lane(&lane_key(lane), TextValue::from_option(Some((look.lane)(lane).as_str()), reason(NO_NAME)));
@@ -141,12 +141,12 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
     let mut r = HistoryReplay::resume(open, dark);
     let mut gaps = model.spec.0.gaps.clone();
     let mut touched: Vec<usize> = Vec::new();
-    replay(&mut r, gains, base, hour, |event, _| {
+    replay(&mut r, gains, Some(base), hour, |event, _| {
         match event {
             HistoryEvent::Opened(i) | HistoryEvent::Closed(i) => touched.push(i),
             _ => {}
         }
-        gap_events(&mut gaps, &event, first);
+        gap_events(&mut gaps, &event);
     });
     let mut lanes = TableDelta::default();
     let mut runs = LogDelta::default();
