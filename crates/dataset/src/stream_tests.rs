@@ -331,3 +331,57 @@ fn a_definition_before_a_failed_seed_cannot_shift_retry_reason_ids() {
     valid.u64(1);
     assert_eq!(decoder.hour(10, &valid.bytes).unwrap(), vec![Record::Set { key: 1, reading: missing("table incomplete") }], "the retry resolves the reason a clean decode would");
 }
+
+fn history_hour(out: &mut HistoryOut, hour: i32, seed: bool) -> (i32, Vec<u8>) {
+    let mut bytes = Vec::new();
+    if seed {
+        out.take(&mut Vec::new());
+        out.seed(&mut bytes);
+    } else {
+        out.take(&mut bytes);
+    }
+    (hour, bytes)
+}
+
+#[test]
+fn resuming_before_a_cold_subject_seed_preserves_a_backdated_renewal() {
+    let mut cold = HistoryOut::new();
+    cold.begin(4_320, true);
+    cold.lit();
+    cold.present(7, 1, 4_310);
+    let (hour, seed) = history_hour(&mut cold, 4_320, true);
+    let carried = Run { key: 7, lane: 1, start: 4_000, id: None, held_before: true, end: None, unseen: false };
+    let mut replay = HistoryReplay::resume(vec![carried], None);
+    replay.hour(hour, &Decoder::default().hour(hour, &seed).unwrap(), |_, _| {});
+    assert_eq!(replay.runs.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>(), vec![(4_000, Some(4_319)), (4_320, None)], "a resumed run meeting a seed whose run is another closes at the hour before");
+}
+
+#[test]
+fn a_witnessed_same_id_reopen_survives_a_cold_chunk_start() {
+    let mut warm = HistoryOut::new();
+    let mut hours = Vec::new();
+    for hour in 4_314..=4_320 {
+        warm.begin(hour, hour == 4_314);
+        warm.lit();
+        if hour == 4_314 {
+            warm.present(7, 1, 0);
+        }
+        if hour == 4_320 {
+            warm.absent(7);
+            warm.present(7, 2, 0);
+        }
+        hours.push(history_hour(&mut warm, hour, hour == 4_314));
+    }
+    let continuous = replayed(&hours);
+    let mut cold = HistoryOut::new();
+    cold.begin(4_320, false);
+    cold.lit();
+    cold.absent(7);
+    cold.present(7, 2, 0);
+    let mut through = hours[..6].to_vec();
+    through.push(history_hour(&mut cold, 4_320, true));
+    let read = replayed(&through);
+    let runs = |replay: &HistoryReplay| replay.runs.iter().map(|r| (r.lane, r.start, r.end)).collect::<Vec<_>>();
+    assert_eq!(runs(&continuous), vec![(1, 4_314, Some(4_319)), (2, 4_320, None)], "the continuous fold ends the witnessed run and starts its successor on the new lane");
+    assert_eq!(runs(&read), runs(&continuous), "a writer starting cold at the reopen says the same");
+}
