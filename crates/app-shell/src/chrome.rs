@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use app_state::app::{App, AppEvent, Location};
 use app_state::layout::{PageId, ViewRef};
@@ -20,6 +21,7 @@ pub const OPENING: &str = "Opening the campaign";
 pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready.";
 pub const TRY_AGAIN: &str = "Try again";
 pub const DISMISS: &str = "Dismiss";
+pub const NOTICES_MORE: &str = "more notices";
 pub const NO_LIBRARY: &str = "No recordings folder is chosen. Choose the folder your recordings are saved in.";
 pub const CHOOSE_LIBRARY: &str = "Choose recordings folder";
 pub const PREPARING: &str = "Preparing this campaign’s data in the background";
@@ -33,6 +35,10 @@ pub enum Act {
     App(AppEvent),
     RetryMap,
     PickFolder(crate::settings_page::Folder),
+    PickTheme,
+    PickImage,
+    PickExport(app_state::settings::Theme),
+    CopySnapshot,
 }
 
 pub struct Shown<'a> {
@@ -46,6 +52,17 @@ pub struct Shown<'a> {
     pub columns: &'a [(f32, f32)],
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
+    pub header: Option<&'a HeaderShown>,
+    pub diagnostics: Option<&'a str>,
+    pub draft_refused: &'a crate::settings_page::DraftRefused,
+}
+
+#[derive(Clone, Debug)]
+pub struct HeaderShown {
+    pub role: Role,
+    pub chosen: Option<crate::header::Country>,
+    pub flag: Option<Result<egui::TextureId, String>>,
+    pub list: Arc<[crate::header::Country]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,8 +159,8 @@ impl Chrome {
 
     pub fn find(&self, label: &str) -> Option<egui::Pos2> {
         let tree = self.tree();
-        let named = |node: &&A11y| node.label.as_deref() == Some(label) && node.bounds.is_some();
-        tree.iter().filter(named).rfind(|node| node.role != "Label" && node.role != "Group").or_else(|| tree.iter().filter(named).next_back()).and_then(|node| node.bounds).map(|bounds| bounds.center())
+        let named = |node: &&A11y| (node.label.as_deref() == Some(label) || node.value.as_deref() == Some(label)) && node.bounds.is_some();
+        tree.iter().filter(named).rfind(|node| !["Label", "Group", "TextRun"].contains(&node.role.as_str())).or_else(|| tree.iter().filter(named).next_back()).and_then(|node| node.bounds).map(|bounds| bounds.center())
     }
 
     pub fn tree(&self) -> Vec<A11y> {
@@ -188,7 +205,7 @@ impl Chrome {
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let mut scroll = 0.0;
         let output = self.ctx.run_ui(raw, |ui| {
-            title(ui, shown, &kit);
+            title(ui, shown, &kit, &mut acts);
             let app = shown.app;
             if app.settings().value().sidebar.shown {
                 let width = f32::from(app.settings().value().sidebar.width);
@@ -198,9 +215,10 @@ impl Chrome {
                 });
             }
             egui::Panel::top("transport").exact_size(kit.c.transport_height).show(ui, |ui| transport(ui, &kit, shown, &mut acts));
+            notices(ui, shown, &kit, &mut acts);
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, drafts, &mut acts),
+                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused), drafts, &mut acts),
                 Location::Analytics if analytics => {
                     egui::Frame::new().inner_margin(kit.space(SpaceRole::Sm) as i8).show(ui, |ui| crate::arrange::toolbar(ui, &kit, app, &mut acts));
                     let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
@@ -225,7 +243,6 @@ impl Chrome {
                     }
                 }
             }
-            notices(&ctx, central, shown, &kit, &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
         });
         let search_focused = self.ctx.memory(|memory| memory.has_focus(search_id()));
@@ -287,13 +304,53 @@ fn recording_name(app: &App) -> Option<String> {
     app.campaigns().shown().map(|(recording, _)| app.notes().value().name(recording).to_owned())
 }
 
-fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit) {
+fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut Vec<Act>) {
+    use app_state::country::HeaderEvent;
+    use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
+    match &header.flag {
+        Some(Ok(texture)) => {
+            ui.add(egui::Image::new((*texture, egui::vec2(kit.c.tooltip_swatch_size + kit.c.tooltip_swatch_size, kit.c.tooltip_swatch_size + kit.c.tab_track_pad))));
+        }
+        Some(Err(why)) => {
+            ui.label(kit.text("□", TypeRole::Body, kit.c.quiet_ink)).on_hover_text(why);
+        }
+        None => {}
+    }
+    let label = header.chosen.as_ref().map_or_else(|| PLAYER.to_owned(), crate::header::Country::label);
+    let response = ui.menu_button(format!("{HEADER}: {label}"), |ui| {
+        let id = egui::Id::new(("header search", header.role.0));
+        let mut query = crate::arrange::drafted(ui, id, String::new());
+        kit_ui::field(ui, kit, &mut query, FIND_COUNTRY, id);
+        crate::arrange::keep(ui, id, &query);
+        if kit_ui::row(ui, kit, header.chosen.is_none(), FOLLOW_PLAYER).clicked() {
+            acts.push(Act::App(AppEvent::Header(header.role, HeaderEvent::Follow)));
+            ui.close();
+        }
+        let needle = query.trim().to_lowercase();
+        egui::ScrollArea::vertical().max_height(kit.c.picker_height).show(ui, |ui| {
+            for country in header.list.iter().filter(|country| needle.is_empty() || country.label().to_lowercase().contains(&needle)) {
+                let on = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
+                if kit_ui::row(ui, kit, on, &country.label()).clicked() {
+                    acts.push(Act::App(AppEvent::Header(header.role, HeaderEvent::Pick { tag: country.tag.clone(), slot: country.slot })));
+                    ui.close();
+                }
+            }
+        });
+    });
+    response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{HEADER}: {label}")));
+}
+
+fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
     egui::Panel::top("title").exact_size(kit.bar).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             kit_ui::heading(ui, kit, app_name());
             if let Some(name) = recording_name(shown.app) {
                 ui.separator();
                 ui.label(kit.text(name, TypeRole::Body, kit.c.quiet_ink));
+            }
+            if let Some(header) = shown.header {
+                ui.separator();
+                header_country(ui, kit, header, acts);
             }
         });
     });
@@ -445,7 +502,7 @@ fn notice_text(notice: &Notice) -> String {
     }
 }
 
-fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
+fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
     let app = shown.app;
     let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
     if let Some((recording, _)) = app.campaigns().shown() {
@@ -464,19 +521,37 @@ fn notices(ctx: &egui::Context, central: egui::Rect, shown: &Shown<'_>, kit: &Ki
     if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
         lines.push((format!("Couldn’t save campaign notes: {why}"), Severity::Error, Some((TRY_AGAIN, Act::App(AppEvent::NotesWrite(app_state::document::SaveEvent::Retry))))));
     }
+    lines.sort_by_key(|(_, tone, _)| *tone != Severity::Error);
     if lines.is_empty() {
         return;
     }
-    let inset = egui::Vec2::splat(kit.space(SpaceRole::Lg));
-    egui::Area::new(egui::Id::new("notices")).order(egui::Order::Foreground).fixed_pos(central.min + inset).show(ctx, |ui| {
-        ui.set_max_width((central.width() - inset.x - inset.x).min(kit.c.notice_max_width));
-        for (text, tone, act) in lines {
-            let label = act.as_ref().map(|(label, _)| *label);
-            if kit_ui::notice(ui, kit, tone, &text, label)
-                && let Some((_, act)) = act
-            {
-                acts.push(act);
+    let mut lines = lines.into_iter();
+    let first = lines.next();
+    let rest: Vec<_> = lines.collect();
+    egui::Panel::top("notices").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if let Some((text, tone, act)) = first {
+                ui.set_max_width((ui.available_width() - kit.c.menu_width).max(kit.c.menu_width).min(kit.c.notice_max_width));
+                let label = act.as_ref().map(|(label, _)| *label);
+                if kit_ui::notice(ui, kit, tone, &text, label)
+                    && let Some((_, act)) = act
+                {
+                    acts.push(act);
+                }
             }
+        });
+        if !rest.is_empty() {
+            ui.menu_button(format!("{} {NOTICES_MORE}", rest.len()), |ui| {
+                ui.set_max_width(kit.c.notice_max_width);
+                for (text, tone, act) in rest {
+                    let label = act.as_ref().map(|(label, _)| *label);
+                    if kit_ui::notice(ui, kit, tone, &text, label)
+                        && let Some((_, act)) = act
+                    {
+                        acts.push(act);
+                    }
+                }
+            });
         }
     });
 }

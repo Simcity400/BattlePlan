@@ -31,7 +31,7 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rebuilt {
     Done,
-    Busy,
+    Held(&'static str),
 }
 
 pub struct Reader {
@@ -43,11 +43,25 @@ pub struct Reader {
     opened: Mutex<Option<Arc<bake::Opened>>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
     segments: HashMap<u64, Segments>,
+    countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
 }
 
 impl Reader {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
+        off_frame();
+        if let Some((held, countries)) = self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+            && *held == branch
+        {
+            return countries.clone();
+        }
+        let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
+        let countries = bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}")).and_then(crate::header::Countries::read).map(Arc::new);
+        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
+        countries
     }
 
     pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
@@ -68,7 +82,7 @@ impl Reader {
         let registration = catalogue::dataset(instance.name()).ok_or_else(|| failed("no dataset of that name is registered"))?;
         match bake::rebake_unit(&opened, &self.cache, registration, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
             bake::Done::Baked | bake::Done::Present => Ok(Rebuilt::Done),
-            bake::Done::Skipped(bake::Skip::WriterBusy) => Ok(Rebuilt::Busy),
+            bake::Done::Skipped(skip @ (bake::Skip::WriterBusy | bake::Skip::ReadersPresent)) => Ok(Rebuilt::Held(skip.reason())),
             bake::Done::Stopped => Err(failed(STOPPED)),
             bake::Done::Skipped(skip) => Err(failed(skip.reason())),
         }
@@ -137,13 +151,33 @@ fn main_chain(recording: &Path) -> Result<(u64, Segments), String> {
     Ok((id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect()))
 }
 
-pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
-    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+fn first_unit(cache: &timeline::Cache, recording: &Path, instance: &Instance) -> Result<(timeline::CacheKey, timeline::Span), String> {
     let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
     let (branch, segments) = main_chain(recording)?;
-    let manifest = baked(&cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked to damage.")?;
+    let manifest = baked(cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked.")?;
     let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
-    let path = cache.path(&dataset::cache_key(&manifest.recording, instance, chunk));
+    Ok((dataset::cache_key(&manifest.recording, instance, chunk), chunk))
+}
+
+pub fn hold_writer(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<timeline::Writer<dataset::StateCodec>, String> {
+    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+    let (key, chunk) = first_unit(&cache, recording, instance)?;
+    guard.check(&cache.path(&key))?;
+    let fresh = std::cell::Cell::new(false);
+    let writer = cache.writer(&key, chunk, || dataset::StateCodec, || {
+        fresh.set(true);
+        Arc::new(dataset::State::default())
+    }).map_err(|error| error.to_string())?;
+    if fresh.get() {
+        return Err("The baked unit wasn’t intact, so no writer could hold it.".into());
+    }
+    Ok(writer)
+}
+
+pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
+    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+    let (key, _) = first_unit(&cache, recording, instance)?;
+    let path = cache.path(&key);
     guard.check(&path)?;
     let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut at = HEADER_BYTES;
@@ -215,7 +249,7 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments }))
+    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default() }))
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
@@ -300,6 +334,16 @@ impl Documents {
     pub fn under(config: &Path) -> Self {
         Self { settings: config.join("settings.json"), layouts: config.join("pages.json"), notes: config.join("campaign-notes.json") }
     }
+}
+
+pub fn pick_file(title: &str, extension: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).add_filter(extension, &[extension]).pick_file()
+}
+
+pub fn pick_save(title: &str, name: &str) -> Option<PathBuf> {
+    off_frame();
+    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("json", &["json"]).save_file()
 }
 
 pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
