@@ -7,7 +7,7 @@ use widget_core::ctx::mix;
 use widget_core::{Shown, Value};
 
 use crate::facts::{self, Split};
-use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, Mark, Piece, Prior, RingGeo, Slice, Spoken, amount, child_colour, composition_note, composition_shown, exact, item_spoken, missing_marks, part_colour, positive, printed, qualified, rest_spoken, shown, shown_as, tab, text_mark, tint_of, whole_spoken};
+use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, Mark, Piece, Prior, RingGeo, Slice, Spoken, amount, child_colour, comparison_drawn, composition_note, composition_shown, exact, inner_rect, item_spoken, missing_marks, part_colour, positive, printed, qualified, rest_spoken, shown, shown_as, tab, text_mark, tint_of, whole_spoken};
 use crate::list::{self, Line, label};
 use crate::model::Form;
 
@@ -181,7 +181,8 @@ fn place_box(w: f32, h: f32, centre: Point, radii: (f32, f32), a0: f32, a1: f32,
             if angle <= a0 || angle >= a1 {
                 continue;
             }
-            for dr in [0.0, -st.label_radial_shift, st.label_radial_shift] {
+            let s = st.label_radial_shift;
+            for dr in [0.0, -s, s, -s - s, s + s] {
                 let r = rm + dr;
                 let p = Point::new(centre.x + r * angle.cos(), centre.y + r * angle.sin());
                 if box_inside(p, w, h, centre, radii, a0, a1, st.label_margin) {
@@ -199,15 +200,16 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let ink = Ink::of(cx);
     let spec = &c.model.spec.0;
     let narrow = body.width() < st.narrow_below;
+    let area = inner_rect(body, narrow, cx);
     let mut picture = Vec::new();
-    let mut y = body.y0;
+    let mut y = area.y0;
     let none: Arc<str> = Arc::from("");
     if !narrow {
-        let rect = Rect::new(body.x0, y, body.x1, y + st.top_line_height);
+        let rect = Rect::new(area.x0, y, area.x1, y + st.top_line_height);
         let mut right = rect.x1;
         if let Some(cmp) = &c.whole.comparison {
             let cf = cmp.text();
-            let v = cx.shape(&cf.drawn, st.value_font, None);
+            let v = cx.shape(&comparison_drawn(cf, spec.unit.as_deref()), st.value_font, None);
             let lab = cx.shape(cmp.label, st.period_font, None);
             let tab_w = if qualified(cf.look) { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
             let need = lab.width + st.legend_gap + v.width + tab_w;
@@ -231,19 +233,19 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         y = rect.y1 + st.top_line_gap;
     }
     let undrawn: Vec<usize> = c.tree.parts.iter().copied().filter(|&p| positive(&c.value(p)).is_none() && amount(&c.value(p)).is_none_or(|v| v < 0.0)).collect();
-    let body_h = (body.y1 - y).max(0.0);
-    let max_r = if narrow { (body.width().min(body_h) / (1.0 + 1.0)).floor() - st.ring_inset } else { st.ring_radius_max.min(((body_h - st.ring_pad_y) / (1.0 + 1.0)).floor()) };
+    let body_h = (area.y1 - y).max(0.0);
+    let max_r = if narrow { (area.width().min(body_h) / (1.0 + 1.0)).floor() - st.ring_inset } else { st.ring_radius_max.min(((body_h - st.ring_pad_y) / (1.0 + 1.0)).floor()) };
     let r = st.ring_min.max(max_r);
     let w1 = (st.inner_width_ratio * r).round();
     let w2 = (st.outer_width_ratio * r).round();
     let outer = (r - w2, r);
     let r1o = outer.0 - st.ring_gap;
     let inner = (st.hole_min.max(r1o - w1), r1o);
-    let show_legend = !narrow && body.width() - (r + r + st.list_gap + st.ring_left) >= st.legend_min;
+    let show_legend = !narrow && area.width() - (r + r + st.list_gap + st.ring_left) >= st.legend_min;
     let footnote = !show_legend && !undrawn.is_empty();
     let foot_h = if footnote { st.legend_row_height } else { 0.0 };
     let ring_h = (body_h - foot_h).max(0.0);
-    let centre = Point::new(if show_legend { body.x0 + r + st.ring_left } else { body.centre().x.round() }, (y + f32::midpoint(ring_h, 0.0)).round());
+    let centre = Point::new(if show_legend { area.x0 + r + st.ring_left } else { area.centre().x.round() }, (y + f32::midpoint(ring_h, 0.0)).round());
     let bounds = Rect::new(centre.x - r, centre.y - r, centre.x + r, centre.y + r);
 
     let now = plan(c);
@@ -300,7 +302,8 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 let thick = (o1 - o0) * f32::midpoint(inner.0, inner.1) >= cx.ty(st.sector_share_font).size;
                 if !hatched_ring && thick {
                     let share = it.share.as_ref().filter(|s| !s.text().look.is_missing());
-                    let on = crate::layout::on_fill(shownc, cx);
+                    let base_on = crate::layout::on_fill(colour, cx);
+                    let on = if dimmed(&arc.piece) { base_on.with_alpha(st.label_dim_opacity) } else { base_on };
                     let name = facts::name_of(it.name).drawn;
                     let nt = cx.shape(&name, st.sector_name_font, None);
                     let placed = share.and_then(|s| {
@@ -350,7 +353,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 let parent = c.tree.parent[*row].map_or_else(|| ink.other, |p| part_colour(&c.model.rows, &c.cols, p, cx));
                 let colour = child_colour(parent, tint_of(&c.model.rows, &c.cols, *row), &st.child_tint_ratios, cx);
                 let alpha = if dimmed(&arc.piece) { st.outer_dim_opacity } else if active.as_ref() == Some(&arc.piece) { 1.0 } else { st.outer_rest_opacity };
-                picture.push(Mark::Sector { key, centre, radii: outer, angles, gap: st.sector_gap_px, colour: colour.with_alpha(alpha) });
+                picture.push(Mark::Sector { key, centre, radii: outer, angles, gap: st.outer_sector_gap_px, colour: colour.with_alpha(alpha) });
                 if *hatched {
                     stripes(key.child("hatch"), centre, outer, angles, None, cx, &mut picture);
                 }
@@ -411,12 +414,12 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
 
     let hole = Rect::new(centre.x - inner.0, centre.y - inner.0, centre.x + inner.0, centre.y + inner.0);
     picture.push(Mark::Own(Some(Piece::Whole)));
-    let whole_rect = centre_marks(c, hole, bounds.width(), narrow, now.is_empty(), &mut picture);
+    let whole_rect = centre_marks(c, hole, r, bounds.width(), narrow, now.is_empty(), &mut picture);
     picture.push(Mark::Own(None));
     entries[0].node = Some((whole_rect, whole_spoken(c)));
 
     if footnote {
-        let rect = Rect::new(body.x0, body.y1 - foot_h, body.x1, body.y1);
+        let rect = Rect::new(area.x0, area.y1 - foot_h, area.x1, area.y1);
         footnote_marks(c, rect, &undrawn, &mut picture);
         for &p in &undrawn {
             let it = c.item(p);
@@ -428,8 +431,9 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let mut expandable = Vec::new();
     let list = show_legend.then(|| {
         let x = centre.x + r + st.list_gap;
-        let w = st.legend_max.min(body.x1 - x);
-        let rect = Rect::new(x, y + st.legend_top, x + w, body.y1);
+        let w = st.legend_max.min(area.x1 - x);
+        let inset = st.legend_band_inset;
+        let rect = Rect::new((x - inset).max(body.x0), y + st.legend_top, (x + w + inset).min(body.x1), area.y1);
         let default = c.tree.parts.iter().copied().find(|&p| list::rows_below(c, p) > 0);
         let open_row = c.tree.parts.iter().copied().find(|&p| {
             let k = &c.model.rows.rows()[p].key;
@@ -451,7 +455,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 for kid in c.kids(p) {
                     lines.push(Line { piece: Piece::Row(c.model.rows.rows()[kid].key.clone()), row: Some(kid), depth: 1, height: st.legend_child_height, open: None, last: false });
                     for &item in &c.tree.kids[kid] {
-                        lines.push(Line { piece: Piece::Row(c.model.rows.rows()[item].key.clone()), row: Some(item), depth: 1 + 1, height: st.legend_child_height, open: None, last: false });
+                        lines.push(Line { piece: Piece::Row(c.model.rows.rows()[item].key.clone()), row: Some(item), depth: 1 + 1, height: st.legend_item_height, open: None, last: false });
                     }
                 }
             }
@@ -459,7 +463,12 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         if c.whole.rest.is_some() {
             lines.push(Line { piece: Piece::Rest, row: None, depth: 0, height: st.legend_row_height, open: None, last: false });
         }
-        let (area, more) = list::area(c, rect, &lines, prior, |_| true, |line| legend_row(c, line, rect));
+        let val_tab = lines.iter().any(|l| match l.row {
+            Some(i) => qualified(c.look(&c.value(i))),
+            None => c.whole.rest.as_ref().is_some_and(|r| qualified(c.look(r))),
+        });
+        let share_tab = qualified(c.whole_look()) && c.whole.withheld.is_none() && c.whole.unsplit.is_none();
+        let (area, more) = list::area(c, rect, &lines, (val_tab, share_tab), prior, |_| true, |line| legend_row(c, line, rect, (x, x + w), (val_tab, share_tab)));
         entries.extend(more);
         area
     });
@@ -478,7 +487,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_stamp: Stamp::fresh(), whole_rect, list, entries, unlisted, ring, open, expandable, composition: Default::default(), index: Default::default() }
 }
 
-fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {
+fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, outer_r: f32, wide: f32, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -488,23 +497,38 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: 
     let f = c.whole.value.text();
     let room = hole.width();
     let verb = (!narrow).then(|| cx.shape(&spec.label, st.centre_label, None));
-    let big = cx.shape(&f.drawn, st.centre_figure, None);
-    let tab_w = if qualified(f.look) { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
-    let figure = if big.width + tab_w <= room { big } else { cx.shape(&f.drawn, st.value_font, None) };
     let undrawn_note = (nothing && !c.tree.parts.is_empty()).then(|| c.whole.value.text().reason.as_ref().map_or_else(|| facts::UNDRAWN.to_owned(), |r| r.as_str().to_owned()));
+    let partial_in_unit = qualified(f.look) && !narrow && undrawn_note.is_none();
+    let tab_w = if qualified(f.look) && !partial_in_unit { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
+    let primary_font = if narrow || outer_r < st.centre_compact_radius { st.centre_figure_compact } else { st.centre_figure };
+    let big = cx.shape(&f.drawn, primary_font, None);
+    let figure = if big.width + tab_w <= room {
+        big
+    } else {
+        let mid = cx.shape(&f.drawn, st.centre_figure_compact, None);
+        if mid.width + tab_w <= room { mid } else { cx.shape(&f.drawn, st.value_font, None) }
+    };
     let mut lines: Vec<String> = Vec::new();
-    if !narrow && let Some(u) = &spec.unit {
-        lines.push(u.to_string());
-    }
-    if let Some(n) = composition_note(c) {
-        lines.push(n.to_owned());
-    }
     if let Some(n) = undrawn_note {
-        lines = vec![n];
+        lines.push(n);
+    } else if !narrow {
+        match (&spec.unit, partial_in_unit) {
+            (Some(u), true) => lines.push(format!("{u} · Partial")),
+            (Some(u), false) => lines.push(u.to_string()),
+            (None, true) => lines.push("Partial".to_owned()),
+            (None, false) => {}
+        }
+        if !partial_in_unit && let Some(n) = composition_note(c) {
+            lines.push(n.to_owned());
+        }
+    } else if let Some(n) = composition_note(c) {
+        lines.push(n.to_owned());
     }
     let lh = |t: &scene_marks::ShapedText| t.ascent + t.descent;
     let notes: Vec<scene_marks::ShapedText> = lines.iter().map(|l| cx.shape(l, st.centre_label, None)).collect();
-    let height = verb.as_ref().map_or(0.0, lh) + lh(&figure) + notes.iter().map(lh).sum::<f32>();
+    let gap = st.centre_line_gap;
+    let gaps = usize::from(verb.is_some()) + notes.len();
+    let height = verb.as_ref().map_or(0.0, lh) + lh(&figure) + notes.iter().map(lh).sum::<f32>() + gap * gaps as f32;
     let r = f32::midpoint(hole.width(), 0.0);
     let cy = hole.centre().y;
     let chord = |y0: f32, y1: f32| {
@@ -518,7 +542,7 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: 
         if t.width <= chord(top, top + h) {
             marks.push(text_mark(k("verb"), hole.centre().x - f32::midpoint(t.width, 0.0), top, h, t, ink.secondary));
         }
-        top += h;
+        top += h + gap;
     }
     let fh = lh(&figure);
     let fw = figure.width;
@@ -540,6 +564,7 @@ fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: 
     shown(marks, &none, "whole", f.look);
     top += fh;
     for (n, (line, t)) in lines.iter().zip(notes).enumerate() {
+        top += gap;
         let h = lh(&t);
         let room = if nothing { wide } else { chord(top, top + h) };
         let t = if nothing && t.width > room { cx.shape(line, st.centre_label, Some(room)) } else { t };
@@ -573,7 +598,7 @@ fn chevron(key: Key, x: f32, mid: f32, open: bool, cx: &widget_core::Ctx<'_>, ma
     marks.push(Mark::Line { key: key.child("b"), from: b, to: d, width: f.chevron_stroke, colour });
 }
 
-fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Spoken) {
+fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f32), (val_tab, share_tab): (bool, bool)) -> (Vec<Mark>, Spoken) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -584,11 +609,11 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Spoken) 
     list::bands(c, &line.piece, band, &mut marks);
     let (group, _) = list::group_key(&line.piece);
     let k = |s: &'static str| group.child(s);
-    let share_right = rect.x1;
+    let share_right = right;
     let value_right = share_right - st.legend_share_width - st.legend_gap;
     let value_left = value_right - st.legend_value_width;
     let sw_size = if line.depth == 0 { st.swatch } else { st.child_swatch };
-    let sw_x = rect.x0 + if line.depth == 0 { st.legend_swatch_x } else { st.legend_name_x + st.child_indent * f32::from(line.depth.saturating_sub(1)) };
+    let sw_x = left + if line.depth == 0 { st.legend_swatch_x } else { st.legend_name_x + st.child_indent * f32::from(line.depth.saturating_sub(1)) };
     let sw = Rect::from_size(sw_x, (mid - f32::midpoint(sw_size, 0.0)).round(), sw_size, sw_size);
     let name_x = sw.x1 + st.legend_name_gap;
     let name_w = (value_left - st.legend_name_gap - name_x).max(0.0);
@@ -596,18 +621,20 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Spoken) 
         let rest = c.whole.rest.clone().expect("a rest line has a rest");
         marks.push(Mark::Hatch { key: k("swatch"), rect: Tween::from(sw), radius: st.swatch_radius });
         marks.push(text_mark(k("name"), name_x, 0.0, h, cx.shape(facts::REST, st.name_font, Some(name_w)), ink.secondary));
-        legend_value(c, &rest, value_right, h, k("value"), &mut marks);
+        legend_value(c, &rest, value_right, h, k("value"), st.value_font, ink.primary, val_tab, &mut marks);
         shown_as(&mut marks, &Arc::from(""), "unaccounted", Shown::Missing);
         return (marks, rest_spoken(c, &rest));
     };
     let it = c.item(i);
     let subject = c.subject(i);
     if let Some(open) = line.open {
-        chevron(k("chevron"), rect.x0 + f32::midpoint(st.chevron_width, 0.0), mid, open, cx, &mut marks);
+        chevron(k("chevron"), left + f32::midpoint(st.chevron_width, 0.0), mid, open, cx, &mut marks);
     }
     let colour = crate::layout::row_colour(&c.model.rows, &c.cols, &c.tree, i, &st.child_tint_ratios, cx);
     let f = it.value.text();
-    if f.look.is_missing() || qualified(f.look) {
+    if f.look.is_missing() {
+        marks.push(Mark::Hatch { key: k("swatch"), rect: Tween::from(sw), radius: st.swatch_radius });
+    } else if qualified(f.look) {
         marks.push(Mark::Fill { key: k("swatch"), rect: Tween::from(sw), colour, radius: st.swatch_radius, corners: Corners::ROUND });
         marks.push(Mark::Hatch { key: k("swatch-hatch"), rect: Tween::from(sw), radius: st.swatch_radius });
     } else {
@@ -615,18 +642,21 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Spoken) 
     }
     let name = facts::name_of(it.name);
     let font = if line.depth == 0 { st.name_font } else { st.item_font };
-    marks.push(text_mark(k("name"), name_x, 0.0, h, cx.shape(&name.drawn, font, Some(name_w)), if name.look.is_missing() || line.depth > 0 { ink.secondary } else { ink.primary }));
+    let name_ink = if name.look.is_missing() || f.look.is_missing() || line.depth > 0 { ink.secondary } else { ink.primary };
+    marks.push(text_mark(k("name"), name_x, 0.0, h, cx.shape(&name.drawn, font, Some(name_w)), name_ink));
     shown(&mut marks, &subject, "name", name.look);
     if f.look.is_missing() {
-        missing_marks(k("missing"), Rect::new(value_left, 0.0, share_right, h), f, true, cx, &mut marks);
+        let t = cx.shape(&f.drawn, st.share_font, Some((share_right - value_left).max(0.0)));
+        marks.push(text_mark(k("missing"), share_right - t.width, 0.0, h, t, ink.missing));
     } else {
-        legend_value(c, &it.value.value(), value_right, h, k("value"), &mut marks);
+        let (v_font, v_ink) = if line.depth == 0 { (st.value_font, ink.primary) } else { (st.item_font, ink.secondary) };
+        legend_value(c, &it.value.value(), value_right, h, k("value"), v_font, v_ink, val_tab, &mut marks);
         let drawn = it.share.as_ref().and_then(|s| {
             let sf = s.text();
             if sf.look.is_missing() {
                 return None;
             }
-            let reserve = st.partial_gap + cx.styles.table.partial_tab_w;
+            let reserve = if share_tab { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
             let t = cx.shape(&sf.drawn, st.share_font, None);
             marks.push(text_mark(k("share"), share_right - reserve - t.width, 0.0, h, t, ink.secondary));
             if qualified(sf.look) {
@@ -643,13 +673,14 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Spoken) 
     (marks, item_spoken(c, &it))
 }
 
-fn legend_value(c: &Ctx2<'_, '_>, v: &Value, right: f32, h: f32, key: Key, marks: &mut Vec<Mark>) {
+#[expect(clippy::too_many_arguments, reason = "a legend value takes its position, style role, ink and partial-tab reservation")]
+fn legend_value(c: &Ctx2<'_, '_>, v: &Value, right: f32, h: f32, key: Key, font: scene_style::TypeRole, ink: Color, reserve_tab: bool, marks: &mut Vec<Mark>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let f = printed(v, &c.model.spec.0.format);
-    let reserve = st.partial_gap + cx.styles.table.partial_tab_w;
-    let t = cx.shape(&f.drawn, st.value_font, None);
-    marks.push(text_mark(key, right - reserve - t.width, 0.0, h, t, Ink::of(cx).primary));
+    let reserve = if reserve_tab { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
+    let t = cx.shape(&f.drawn, font, None);
+    marks.push(text_mark(key, right - reserve - t.width, 0.0, h, t, ink));
     if qualified(f.look) {
         marks.push(tab(key.child("tab"), right - cx.styles.table.partial_tab_w, f32::midpoint(h, 0.0), cx).0);
     }

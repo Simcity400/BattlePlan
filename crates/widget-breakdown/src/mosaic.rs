@@ -5,7 +5,7 @@ use widget_core::ctx::mix;
 use widget_core::{Shown, Value};
 
 use crate::facts::{self, Split};
-use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, Mark, Piece, amount, child_colour, exact, item_spoken, part_colour, positive, qualified, rest_spoken, shown, shown_as, text_mark, tint_of, total_line, whole_spoken};
+use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, Mark, Piece, amount, child_colour, exact, inner_rect, item_spoken, part_colour, positive, qualified, rest_spoken, shown, shown_as, text_mark, tint_of, total_line, whole_spoken};
 use crate::list::label;
 use crate::model::Form;
 use crate::ring::footnote_marks;
@@ -121,12 +121,13 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
     let narrow = body.width() < st.narrow_below;
+    let inner = inner_rect(body, narrow, cx);
     let mut picture = Vec::new();
-    let total = total_line(c, Rect::new(body.x0, body.y0, body.x1, body.y0 + st.total_line_height), narrow, &mut picture);
+    let total = total_line(c, Rect::new(inner.x0, inner.y0, inner.x1, inner.y0 + st.total_line_height), narrow, &mut picture);
     let undrawn: Vec<usize> = c.tree.parts.iter().copied().filter(|&p| positive(&c.value(p)).is_none() && amount(&c.value(p)).is_none_or(|v| v < 0.0)).collect();
     let foot_h = if undrawn.is_empty() { 0.0 } else { st.legend_row_height };
-    let top = (total.rect.y1 + st.total_gap).min(body.y1);
-    let area = Rect::new(body.x0, top, body.x1, (body.y1 - foot_h).max(top));
+    let top = (total.rect.y1 + st.total_gap).min(inner.y1);
+    let area = Rect::new(inner.x0, top, inner.x1, (inner.y1 - foot_h).max(top));
     let none: Arc<str> = Arc::from("");
     let mut entries = vec![Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) }];
     let ground = cx.ink(cx.styles.missing.hatch_ground);
@@ -253,7 +254,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
     }
     picture.push(Mark::Own(None));
     if !undrawn.is_empty() {
-        let rect = Rect::new(body.x0, body.y1 - foot_h, body.x1, body.y1);
+        let rect = Rect::new(inner.x0, inner.y1 - foot_h, inner.x1, inner.y1);
         footnote_marks(c, rect, &undrawn, &mut picture);
         for &p in &undrawn {
             let it = c.item(p);
@@ -291,10 +292,8 @@ fn labels(c: &Ctx2<'_, '_>, key: Key, rect: Rect, name: &str, value: &str, wide_
         if rect.width() > st.mosaic_group_value_min_width {
             let t = cx.shape(wide_value.unwrap_or(value), st.mosaic_value_font, None);
             right -= t.width;
-            let w = t.width;
             marks.push(text_mark(key.child("value"), right, rect.y0, h, t, ink.with_alpha(st.mosaic_value_opacity)));
-            let _ = w;
-            right -= pad + pad;
+            right -= st.mosaic_header_gap;
         }
         let t = cx.shape(name, st.mosaic_name_font, Some((right - rect.x0 - pad).max(0.0)));
         marks.push(text_mark(key.child("name"), rect.x0 + pad, rect.y0, h, t, ink));
@@ -310,7 +309,7 @@ fn labels(c: &Ctx2<'_, '_>, key: Key, rect: Rect, name: &str, value: &str, wide_
         let shown = if rect.width() >= st.mosaic_share_min_width { wide_value.unwrap_or(value) } else { value };
         let vt = cx.shape(shown, st.mosaic_value_font, Some(room));
         let vl = vt.ascent + vt.descent;
-        marks.push(text_mark(key.child("value"), rect.x0 + pad, rect.y0 + pad + line, vl, vt, ink.with_alpha(st.mosaic_value_opacity)));
+        marks.push(text_mark(key.child("value"), rect.x0 + pad, rect.y0 + pad + line + st.mosaic_line_gap, vl, vt, ink.with_alpha(st.mosaic_value_opacity)));
     } else {
         let nt = cx.shape(name, st.mosaic_name_font, Some(room));
         let x = rect.centre().x - f32::midpoint(nt.width, 0.0);
