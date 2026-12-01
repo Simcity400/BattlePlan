@@ -61,7 +61,7 @@ fn a_reply_for_an_older_job_is_ignored_and_a_second_job_waits_for_the_first() {
     export.step(ExportEvent::Progress { token: second, progress: Progress { frame: 2, frames: 9, hour: 40 } });
     assert!(matches!(export.state(), Exporting::Running { progress: Progress { frame: 2, .. }, .. }));
     export.step(ExportEvent::Finished { token: second, output: PathBuf::from("new.mp4"), warnings: Vec::new() });
-    assert!(matches!(export.state(), Exporting::Done { output, .. } if *output == PathBuf::from("new.mp4")));
+    assert!(matches!(export.state(), Exporting::Done { output, .. } if output.as_path() == std::path::Path::new("new.mp4")));
 }
 
 #[test]

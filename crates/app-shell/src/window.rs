@@ -286,7 +286,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
     let mut state = window_state(&window, false);
     let mut scale = window.scale_factor() as f32;
-    let woken = wake.clone();
+    let woken = wake;
     let mut shell = build(gpu, state.size, scale, Arc::new(move || drop(woken.send(Message::Wake))))?;
     shell.system_theme(window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
     let mut turned = Turn::Drawn;

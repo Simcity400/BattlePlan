@@ -1048,7 +1048,7 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     let good = history(branch, 5, &[]);
     root.write(&pairs(), &good, branch.last(), true);
     let early = dataset::chunks(branch)[0];
-    let mut bad = good.clone();
+    let mut bad = good;
     bad[300].1.push(0xff);
     rewrite_hours(&root, &pairs(), early, &bad);
     let mut store = root.store();
@@ -1060,7 +1060,7 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     let scope = Scope { trailing: None, px: 512, zoom: None };
     let (_, shift) = window_at(branch, scope, 5_000);
     let edge = i32::try_from(dataset::level::bucket_start(dataset::level::bucket_of(5_000, shift), shift)).unwrap();
-    let mut bad = lines.clone();
+    let mut bad = lines;
     let at = bad.iter().position(|(h, _)| *h == edge + 1).unwrap();
     bad[at].1.push(0xff);
     rewrite_hours(&root, &scores(), late, &bad);

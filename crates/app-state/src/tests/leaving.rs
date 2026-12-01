@@ -94,7 +94,7 @@ fn a_prompt_is_left_only_by_an_answer_and_an_accepted_item_is_accepted_only_in_i
     leaving.step(LeavingEvent::Request { kind: Leave::Close, unsaved: of([notes.clone(), Item::File { job: "image copy", state: Pending::InFlight }]) });
     assert_eq!(leaving.step(LeavingEvent::Discard).effects(), Vec::<LeavingEffect>::new(), "a file job in flight is waited for");
     let settings = Item::Write { document: "settings", state: Pending::Failed };
-    leaving.step(LeavingEvent::Unsaved(of([notes.clone(), settings])));
+    leaving.step(LeavingEvent::Unsaved(of([notes, settings])));
     assert_eq!(leaving.kind(), "asking", "a settings failure is not the notes failure the user accepted");
     leaving.step(LeavingEvent::Discard);
     assert_eq!(leaving.kind(), "going");

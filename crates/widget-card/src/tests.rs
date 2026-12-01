@@ -1413,7 +1413,7 @@ fn date_delta_uses_incoming_hour() {
     let (now, then) = (at(HOUR).unwrap(), at(HOUR + 1).expect("a fresh card dated at its own hour validates"));
     let d = now.diff(&then);
     assert_eq!(d.hour, Some(HOUR + 1));
-    let mut held = now.clone();
+    let mut held = now;
     assert_eq!(held.apply(&d), Ok(()), "one delta that moves the hour and the date together is admitted");
     assert_eq!(*held, *then);
 }
