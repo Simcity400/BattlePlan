@@ -58,6 +58,9 @@ fn dark_only(sum: &Summary) -> bool {
 }
 
 fn band_reason(coverage: &Bucket) -> Arc<str> {
+    if coverage.sum.varied() {
+        return Arc::from(VARIES);
+    }
     let first = coverage.reason.as_ref().map_or_else(|| Arc::from(UNREASONED), said);
     match &coverage.end {
         Held::Missing(end) if said(end) != first => Arc::from(VARIES),

@@ -622,3 +622,59 @@ fn the_score_view_hands_the_chart_its_stored_extremes() {
     let want = (Fixed::new(10_000, 5).unwrap(), Fixed::new(102_400_001, 5).unwrap());
     assert_eq!(prefix.extent(0), Some(want), "a held bucket carries the stored integers at the column's scale");
 }
+
+#[test]
+fn a_dark_hour_reads_not_known_for_every_line_in_projection_and_stepping() {
+    use dataset::stream::Dark;
+    let mut source = series_hours(0, 63, |hour, out| match hour {
+        16..=31 => out.dark(Dark::Gap(Arc::from("the recorder was not attached"))),
+        34..=35 => out.dark(Dark::Blind(Arc::from("the score input was not read"))),
+        _ => {
+            out.lit();
+            out.set(7, Stored::Value(3));
+            if hour >= 40 {
+                out.set(9, Stored::Value(4));
+            }
+        }
+    });
+    let unknown = |m: &widget_time_chart::TimeChartModel, key: &str, hour: i32| matches!(m.value_at(&RowKey::new(key), hour), Some((_, Value::NotRecorded(_))));
+    for shift in [0, 4] {
+        let (stepped, projected) = stepped_and_projected(&mut source, 0, 33, 45, shift);
+        assert_eq!(*stepped, *projected, "shift {shift}");
+        for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
+            for (key, hour) in [("7", 20), ("7", 34), ("9", 20), ("9", 35)] {
+                assert!(unknown(m, key, hour), "shift {shift}, {how}: country {key} is not known at dark hour {hour}: {:?}", m.value_at(&RowKey::new(key), hour));
+            }
+            assert!(!unknown(m, "9", 38), "shift {shift}, {how}: a lit hour before its first score is not called unknown");
+            assert!(matches!(m.value_at(&RowKey::new("7"), 37), Some((_, v)) if v.measured() == Some(Fixed::integer(3))), "shift {shift}, {how}: lit again it reads its score");
+        }
+    }
+}
+
+#[test]
+fn a_varied_dark_bucket_names_no_single_reason_at_every_level_and_when_combined() {
+    use dataset::stream::Dark;
+    let gap = || Dark::Gap(Arc::from("the recorder was not attached"));
+    let blind = || Dark::Blind(Arc::from("the score input was not read"));
+    let mut source = series_hours(0, 639, |hour, out| match hour {
+        32..=35 | 44..=63 | 256..=299 | 400..=511 => out.dark(gap()),
+        36..=43 | 300..=399 => out.dark(blind()),
+        _ => {
+            out.lit();
+            out.set(7, Stored::Value(3));
+        }
+    });
+    let look = score_look();
+    let varies = crate::series::VARIES.to_owned();
+    let gap_text = "the recorder was not attached".to_owned();
+    for (shift, last, want) in [
+        (4, 100, vec![(32, Some(47), varies.clone()), (48, Some(63), gap_text.clone())]),
+        (5, 100, vec![(32, Some(63), varies.clone())]),
+        (8, 600, vec![(256, Some(511), varies.clone())]),
+    ] {
+        let played = Played::open(&mut source, 0, last, shift);
+        let model = crate::series::chart(&look, &played.slice(last), last).unwrap();
+        let bands: Vec<_> = gaps_of(&model).into_iter().filter(|g| shift != 8 || g.0 >= 256).collect();
+        assert_eq!(bands, want, "shift {shift}");
+    }
+}

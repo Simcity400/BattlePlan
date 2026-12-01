@@ -163,6 +163,29 @@ impl TimeChartModel {
             .unwrap_or(Role::Primary)
     }
 
+    pub fn gap_at(&self, hour: i32) -> Option<(i32, Reason)> {
+        let t = &self.gaps;
+        let at = |k: &str| t.column(k).unwrap_or_default();
+        let (first, last, reason) = (at(col::FIRST), at(col::LAST), at(col::REASON));
+        t.rows().rev().find_map(|r| {
+            let from = i32::try_from(r.cells[first].int()?).ok()?;
+            let until = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
+            let inside = from <= hour && until.is_none_or(|l| hour <= l);
+            inside.then(|| r.cells[reason].text().and_then(TextValue::text).and_then(|t| Reason::new(t.as_str()).ok())).flatten().map(|why| (from, why))
+        })
+    }
+
+    pub fn value_at(&self, key: &RowKey, hour: i32) -> Option<(i32, Value)> {
+        let read = self.series.value_at(key, hour);
+        if read.as_ref().is_some_and(|(_, v)| matches!(v, Value::NotRecorded(_))) || self.series.line(key).is_none() {
+            return read;
+        }
+        match self.gap_at(hour) {
+            Some((first, why)) => Some((first.max(self.first()), Value::NotRecorded(why))),
+            None => read,
+        }
+    }
+
     pub fn gap_spans(&self) -> Vec<GapSpan> {
         let t = &self.gaps;
         let at = |k: &str| t.column(k).unwrap_or_default();
