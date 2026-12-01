@@ -367,9 +367,40 @@ pub struct Shown<K> {
     day: Day<K>,
 }
 
+enum Was {
+    Zero,
+    Integer(i64),
+    Other(Box<Cell>),
+}
+
+impl Was {
+    fn of(cell: &Cell) -> Self {
+        match cell {
+            Cell::Value(Value::Zero) => Was::Zero,
+            Cell::Value(Value::Known(n)) if n.get().scale() == 0 => i64::try_from(n.get().units()).map_or_else(|_| Was::Other(Box::new(cell.clone())), Was::Integer),
+            other => Was::Other(Box::new(other.clone())),
+        }
+    }
+
+    fn cell(&self) -> Cell {
+        match self {
+            Was::Zero => Cell::Value(Value::Zero),
+            Was::Integer(n) => Cell::Value(Value::known(Fixed::integer(i128::from(*n)))),
+            Was::Other(cell) => (**cell).clone(),
+        }
+    }
+
+    fn same(&self, cell: &Cell) -> bool {
+        match self {
+            Was::Other(was) => **was == *cell,
+            _ => self.cell() == *cell,
+        }
+    }
+}
+
 struct Day<K> {
     rows: BTreeMap<K, Image>,
-    cells: Vec<(K, u32, Cell)>,
+    cells: Vec<(K, u32, Was)>,
     marks: Vec<u64>,
     wide: BTreeSet<(K, u32)>,
     missing: Option<Arc<str>>,
@@ -392,8 +423,8 @@ impl<K: Ord + Copy> Day<K> {
         let image = was.map(|row| {
             let mut cells = row.cells.clone();
             if touched {
-                for (_, column, old) in self.cells.iter().filter(|(other, ..)| *other == id) {
-                    cells[*column as usize].clone_from(old);
+                for (_, column, was) in self.cells.iter().filter(|(other, ..)| *other == id) {
+                    cells[*column as usize] = was.cell();
                 }
             }
             (row.key.clone(), cells)
@@ -415,7 +446,7 @@ impl<K: Ord + Copy> Day<K> {
             self.wide.insert((id, column))
         };
         if first {
-            self.cells.push((id, column, old.clone()));
+            self.cells.push((id, column, Was::of(old)));
         }
     }
 
@@ -689,17 +720,18 @@ impl<K: Ord + Copy> Shown<K> {
             }
         }
         let mut at = 0;
-        for (id, column, old) in self.day.cells.iter().filter(|(id, ..)| self.day.rows.is_empty() || !self.day.rows.contains_key(id)) {
+        let mut olds: Vec<(usize, usize, Cell)> = Vec::new();
+        for (id, column, was) in self.day.cells.iter().filter(|(id, ..)| self.day.rows.is_empty() || !self.day.rows.contains_key(id)) {
             at += self.ids[at..].iter().take_while(|other| *other < id).count();
             if self.ids.get(at) != Some(id) {
                 debug_assert!(false, "a cell changed within the day belongs to a row shown all day");
                 continue;
             }
-            let new = &rows[at].cells[*column as usize];
-            if old != new {
-                cells.push((at, *column as usize, old, new));
+            if !was.same(&rows[at].cells[*column as usize]) {
+                olds.push((at, *column as usize, was.cell()));
             }
         }
+        cells.extend(olds.iter().map(|(at, column, old)| (*at, *column, old, &rows[*at].cells[*column])));
         cells.sort_by_key(|&(at, column, ..)| (at, column));
         let missing = (self.day.missing != self.state.missing).then_some(self.state.missing.as_ref());
         let population = (self.day.population != self.state.population).then_some(&self.state.population);
@@ -731,9 +763,9 @@ impl<K: Ord + Copy> Shown<K> {
                 Some((_, image)) => push(image),
                 None => {
                     let mut cells = rows[at].cells.clone();
-                    while let Some((other, column, old)) = began.next_if(|(other, ..)| other <= id) {
+                    while let Some((other, column, was)) = began.next_if(|(other, ..)| other <= id) {
                         if other == id {
-                            cells[*column as usize].clone_from(old);
+                            cells[*column as usize] = was.cell();
                         }
                     }
                     push(&Some((rows[at].key.clone(), cells)));
