@@ -127,10 +127,10 @@ fn generals(options: &Options, state: &State, population: &Population, _: &Besid
 
 pub static LAND: View = View {
     kind: "generals",
-    view: "land",
+    view: "default",
     title: "Generals",
     group: "Army",
-    label: "Generals",
+    label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("army"))] }],
     options: &[COUNTRIES],
@@ -139,11 +139,11 @@ pub static LAND: View = View {
 };
 
 pub static NAVY: View = View {
-    kind: "generals",
-    view: "navy",
+    kind: "admirals",
+    view: "default",
     title: "Admirals",
-    group: "Naval",
-    label: "Admirals",
+    group: "Navy",
+    label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("navy"))] }],
     options: &[COUNTRIES],
