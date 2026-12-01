@@ -63,6 +63,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 libc.workspace = true
 
 [dev-dependencies]
+widget-card.workspace = true
+widget-meter.workspace = true
 widget-time-chart.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }

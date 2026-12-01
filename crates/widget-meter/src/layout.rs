@@ -49,6 +49,7 @@ pub struct Placed {
     pub height: f32,
     pub heading: bool,
     pub focused: bool,
+    pub hovered: bool,
     pub row: Row,
     pub ids: Ids,
     pub stamp: Stamp,
@@ -156,18 +157,18 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let st = &cx.styles.meter;
     let t = &model.rows;
     let prior = previous
-        .filter(|p| p.body == body && p.state == state && p.model.spec == model.spec && p.model.rows.columns() == t.columns())
+        .filter(|p| p.body == body && p.model.spec == model.spec && p.model.rows.columns() == t.columns())
         .map(|p| Prior { model: p.model, next: p.next, cols: p.layout.cols, columns: p.layout.columns, rows: p.layout.visible });
     let cols = prior.as_ref().map_or_else(|| Cols::of(t), |p| p.cols.clone());
     let presence = Presence::of(model);
     let spec = &model.spec.0;
     let width = body.width();
-    let base = Columns::fit(presence, 0.0, width, spec, cx);
+    let base = Columns::fit_tab(presence, 0.0, false, width, spec, cx);
 
     let mut tops = Vec::with_capacity(t.len());
     let mut y = 0.0;
     for i in 0..t.len() {
-        let h = if is_heading(t, &cols, i) { st.section_height + if i > 0 { st.section_gap } else { 0.0 } } else { base.height };
+        let h = if is_heading(t, &cols, i) { st.section_height + st.section_after + if i > 0 { st.section_gap } else { 0.0 } } else { base.height };
         tops.push((y, h));
         y += h;
     }
@@ -181,7 +182,8 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut facts: Vec<Option<Facts<'_>>> = (first..last).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
     let widest = facts.iter().flatten().map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
-    let columns = Columns::fit(presence, widest, width, spec, cx);
+    let any_tab = facts.iter().flatten().any(|f| f.printed().tab);
+    let columns = Columns::fit_tab(presence, widest, any_tab, width, spec, cx);
 
     let (mut kept, before) = match prior {
         Some(p) if p.columns == columns => {
@@ -190,19 +192,23 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         }
         _ => (Vec::new(), None),
     };
-    let span = (body.x0, body.x1);
+    let x0 = (body.x0 + st.pad_x).min(body.x1);
+    let x1 = (body.x1 - st.pad_x).max(x0);
+    let span = (x0, x1);
     let mut visible = Vec::with_capacity(last - first);
     for (k, i) in (first..last).enumerate() {
         let key = &t.rows()[i].key;
         let (top, height) = tops[i];
         let head = facts[k].is_none();
-        let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key);
+        let focused = (state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key))
+            || state.list.pinned.as_ref().is_some_and(|p| p.row() == key);
+        let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key);
         let reused = before.and_then(|(pm, pn, same_next)| {
             let j = kept.iter().position(|p| &p.key == key)?;
             let p = &kept[j];
             let was = at(&pm.rows, p.index, key)?;
             let next_same = same_next && unchanged(next.and_then(|n| at(&n.rows, i, key)), pn.and_then(|n| at(&n.rows, p.index, key)), None);
-            let context = next_same && p.height == height && p.heading == head && p.focused == focused;
+            let context = next_same && p.height == height && p.heading == head && p.focused == focused && p.hovered == hovered;
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -219,7 +225,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
             }
             None => place_heading(&heading(t, &cols, i), span, height, cx),
         };
-        visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, row, ids: Ids::of(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, row, ids: Ids::of(key), stamp: Stamp::fresh() });
     }
     MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, visible }
 }

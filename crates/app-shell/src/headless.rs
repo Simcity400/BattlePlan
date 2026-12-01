@@ -109,20 +109,27 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let failing = std::cell::Cell::new(0u32);
     let mut pointer = egui::Pos2::ZERO;
     let mut writers = Vec::new();
-    let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<_>| -> Result<(), String> {
-        let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: std::mem::take(events), app: std::mem::take(app), focused: true };
-        let turned = if failing.get() > 0 {
-            failing.set(failing.get() - 1);
-            shell.turn(input, window, |_| None).0
-        } else {
-            shell.turn_offscreen(input, window, &target.texture).0
-        };
-        if turned == Turn::DeviceLost {
-            let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
-            shell.replace_gpu(gpu)?;
-            *target = Offscreen::new(shell.gpu(), window.size);
+    let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
+        let mut dt = dt;
+        loop {
+            let end = crate::input::turn_end(events);
+            let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
+            let turned = if failing.get() > 0 {
+                failing.set(failing.get() - 1);
+                shell.turn(input, window, |_| None).0
+            } else {
+                shell.turn_offscreen(input, window, &target.texture).0
+            };
+            if turned == Turn::DeviceLost {
+                let gpu = Gpu::new(instance, None, Some(shell.gpu().format))?;
+                shell.replace_gpu(gpu)?;
+                *target = Offscreen::new(shell.gpu(), window.size);
+            }
+            if events.is_empty() {
+                return Ok(());
+            }
+            dt = 0.0;
         }
-        Ok(())
     };
     let play = || -> Result<(), String> {
     for step in steps {

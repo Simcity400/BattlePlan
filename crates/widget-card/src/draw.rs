@@ -266,7 +266,7 @@ fn section(s: &SectionFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnR
     let mut pen = Pen { cx, marks: Vec::new(), band: (0.0, height) };
     let (x0, x1) = (geo.gutter.0, geo.span.1);
     let cy = f32::midpoint(height, 0.0);
-    let (_, mut end) = pen.words((x0, x1 - x0, cy), &text_of(s.title, "Title"), (st.label_font, cx.ink(st.section_ink)), Field::Title, false);
+    let (_, mut end) = pen.words((x0, x1 - x0, cy), &text_of(s.title, "Title"), (st.section_font, cx.ink(st.section_ink)), Field::Title, false);
     if let Some(c) = s.count {
         let at = end + st.tally_gap;
         end = pen.words((at, x1 - at, cy), &text_of(c, "Count"), (st.tally_font, cx.ink(st.tally_ink)), Field::Count, false).1;
@@ -303,7 +303,7 @@ fn state_mark(pen: &mut Pen<'_, '_>, (x, w, cy): (f32, f32, f32), mark: StateMar
 }
 
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
-    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false }
+    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, tab: true }
 }
 
 fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
@@ -438,7 +438,7 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&widget_meter::Facts<'_>>,
     let (x0, x1) = geo.span;
     let m = &r.meter;
     let presence = Presence { media: m.picture.is_some() || m.pair_picture.is_some(), pair: m.pair.is_some(), sub: false, note: m.note.is_some() };
-    let own = Columns::fit(presence, 0.0, x1 - x0, meter_spec, cx);
+    let own = Columns::fit(presence, 0.0, geo.meter_room, meter_spec, cx);
     let fits = if own.media.1 > height { height / own.media.1 } else { 1.0 };
     let media = (own.media.0 * fits, own.media.1 * fits);
     let ms = &cx.styles.meter;
