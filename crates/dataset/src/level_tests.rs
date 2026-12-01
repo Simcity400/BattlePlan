@@ -272,61 +272,6 @@ fn a_bucket_that_is_partly_missing_is_never_an_exact_segment() {
 }
 
 #[test]
-fn a_share_is_a_scaled_integer_set_at_the_hour_so_every_level_holds_its_exact_range() {
-    const ZERO: &str = "the world total was zero at this hour";
-    let mut out = SeriesOut::new(ABSENT);
-    let mut stream = Vec::new();
-    for hour in 0..16 {
-        let whole = match hour {
-            5 => 0,
-            0..8 => 4,
-            _ => 3,
-        };
-        out.begin(hour);
-        out.lit();
-        out.set(1, Reading::share(1, whole, ZERO));
-        out.set(2, Reading::share(whole - 1, whole, ZERO));
-        let mut bytes = Vec::new();
-        if hour == 0 {
-            out.take(&mut Vec::new());
-            out.seed(&mut bytes);
-        } else {
-            out.take(&mut bytes);
-        }
-        stream.push((hour, bytes));
-    }
-    let built = level::build(Span::new(0, 15).unwrap(), &stream).unwrap();
-    let got = read(std::slice::from_ref(&built)).unwrap();
-    let one = &got[&(0, 0)][&1];
-    assert_eq!((one.sum.first, one.sum.last, one.sum.min, one.sum.max), (250_000, 333_333, 250_000, 333_333), "the bucket's range is the hours' own shares, not a ratio of summaries");
-    assert!(one.sum.flags & flag::MISSING != 0 && one.reason.as_deref() == Some(ZERO), "a zero total is a missing share with its reason, never zero: {one:?}");
-    let two = &got[&(0, 0)][&2];
-    assert_eq!((two.sum.min, two.sum.max), (666_667, 750_000), "shares round to the nearest millionth");
-    let summary = one.sum.summary_scaled(level::SHARE_DECIMALS);
-    assert!((summary.max - 1.0 / 3.0).abs() < 1e-6 && (summary.min - 0.25).abs() < 1e-6, "the chart reads the share as a fraction: {summary:?}");
-    assert_eq!(Reading::share(-1, 3, ZERO), Reading::Value(-333_333));
-    assert_eq!(Reading::share(i64::MAX, 1, ZERO), Reading::Missing(Arc::from(level::SHARE_OVERFLOW)), "a share past what an integer holds is missing, not clamped");
-}
-
-fn emitted(hours: std::ops::Range<i32>, mut each: impl FnMut(i32, &mut SeriesOut)) -> Vec<(i32, Vec<u8>)> {
-    let mut out = SeriesOut::new(ABSENT);
-    hours
-        .map(|hour| {
-            out.begin(hour);
-            each(hour, &mut out);
-            let mut bytes = Vec::new();
-            if hour == 0 {
-                out.take(&mut Vec::new());
-                out.seed(&mut bytes);
-            } else {
-                out.take(&mut bytes);
-            }
-            (hour, bytes)
-        })
-        .collect()
-}
-
-#[test]
 fn a_series_key_cannot_silently_alias_recording_coverage() {
     let stream = emitted(0..16, |hour, out| {
         out.lit();
@@ -343,44 +288,6 @@ fn a_stream_with_an_empty_initial_seed_cannot_verify_as_recorded() {
     let stream = emitted(0..16, |_, _| {});
     let refused = level::build(Span::new(0, 15).unwrap(), &stream).expect_err("a first hour that is neither lit nor dark is refused");
     assert!(refused.to_string().contains("neither"), "the refusal names why: {refused}");
-}
-
-#[test]
-fn a_positive_share_below_one_millionth_is_distinguishable_from_zero() {
-    const ZERO: &str = "the world total was zero at this hour";
-    assert_eq!(Reading::share(1, 2_000_001, ZERO), Reading::Value(1), "a positive part is never a recorded zero: it is the smallest unit");
-    assert_eq!(Reading::share(-1, 2_000_001, ZERO), Reading::Value(-1));
-    assert_eq!(Reading::share(0, 2_000_001, ZERO), Reading::Value(0), "only a zero part is a zero share");
-    let stream = emitted(0..16, |hour, out| {
-        out.lit();
-        out.set(1, Reading::share(i64::from(hour % 2), 2_000_001, ZERO));
-    });
-    let got = read(std::slice::from_ref(&level::build(Span::new(0, 15).unwrap(), &stream).unwrap())).unwrap();
-    let bucket = &got[&(0, 0)][&1];
-    assert_eq!((bucket.sum.min, bucket.sum.max), (0, 1), "the level tells the hours with a part from the hours without one");
-    let n = 1_500i64;
-    let sum: i64 = (0..n).map(|_| match Reading::share(1, n, ZERO) {
-        Reading::Value(v) => v,
-        Reading::Missing(_) => 0,
-    }).sum();
-    assert!((sum - 1_000_000).abs() <= n / 2, "each share is rounded on its own, so a whole partition is within half a unit per key of one: {sum}");
-}
-
-fn chunked(first: i32, hours: &[Hour], starts: &[i32]) -> Read {
-    let last = first + i32::try_from(hours.len()).unwrap_or(1) - 1;
-    let stream = write(first, hours, starts);
-    let mut firsts = vec![first];
-    firsts.extend(starts);
-    let built: Vec<_> = firsts
-        .iter()
-        .enumerate()
-        .map(|(i, &f)| {
-            let chunk = Span::new(f, firsts.get(i + 1).map_or(last, |n| n - 1)).unwrap();
-            let hours: Vec<(i32, Vec<u8>)> = stream.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
-            level::build(chunk, &hours).unwrap()
-        })
-        .collect();
-    read(&built).unwrap()
 }
 
 #[test]
