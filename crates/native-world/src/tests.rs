@@ -139,6 +139,13 @@ fn territory_never_shows_the_world_row_and_is_a_function_of_the_recording_and_pi
     pinned(registration, 1, "4607 bytes aee254a314f8bd09ee08db65df018b618428c49ac463c8e681df9237eec3cb72");
 }
 
+#[test]
+fn political_power_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Stream(&crate::political_power::DATASET);
+    keyed_by_holder_slot(registration);
+    pinned(registration, 1, "15279 bytes 301a1f82067e19d786ee56819254bb49deb859bdfd95efe1c160689cbea93d81");
+}
+
 struct Hours {
     chunks: Vec<Span>,
     hours: Vec<(i32, Vec<u8>)>,
@@ -205,7 +212,7 @@ fn labels() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0), (&crate::lines::NUCLEAR_LINES, 0), (&crate::lines::TERRITORY_LINES, 0)];
+const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0), (&crate::lines::NUCLEAR_LINES, 0), (&crate::lines::TERRITORY_LINES, 0), (&crate::lines::POLITICAL_POWER_LINES, 5)];
 
 #[test]
 fn every_country_line_view_names_its_lines_from_the_labels_and_shows_the_top_countries() {
