@@ -62,7 +62,7 @@ impl Folder {
     }
 }
 
-pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map")];
+pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map"), (Section::Diagnostics, DIAGNOSTICS)];
 
 pub fn nav(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     ui.add_space(kit.space(scene_style::SpaceRole::Sm));
