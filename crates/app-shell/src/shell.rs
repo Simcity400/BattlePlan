@@ -63,6 +63,7 @@ pub struct Folders {
     pub documents: Documents,
     pub baker: PathBuf,
     pub roots: Vec<PathBuf>,
+    pub explicit_data: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1667,6 +1668,18 @@ impl Shell {
         self.drawn_zoom
     }
 
+    pub fn explicit_data(&self) -> bool {
+        self.folders.explicit_data
+    }
+
+    fn require_explicit_data(&self, step: &str) -> Result<(), String> {
+        if self.folders.explicit_data {
+            Ok(())
+        } else {
+            Err(format!("{}: “{step}” was refused.", crate::script::NEEDS_DATA))
+        }
+    }
+
     pub fn set_scratch(&mut self, folder: PathBuf) {
         self.scratch = Some(folder);
     }
@@ -1680,19 +1693,24 @@ impl Shell {
         }
         let protection = self.protection();
         if recording {
+            self.require_explicit_data("replace-on-open")?;
             let open = same_file::Handle::from_path(path).ok().is_some_and(|here| protection.open.iter().any(|open| same_file::Handle::from_path(open).is_ok_and(|handle| handle == here)));
-            return if open { Err(format!("{}: {} was not written.", io::RECORDING_DESTINATION, path.display())) } else { Ok(()) };
+            let protected = crate::publish::within(&resolved, &protection.folders)
+                || crate::publish::nearest_existing(path).is_some_and(|ancestor| crate::publish::within(&ancestor, &protection.folders));
+            return if open || protected { Err(format!("{}: {} was not written.", io::RECORDING_DESTINATION, path.display())) } else { Ok(()) };
         }
         crate::publish::judge(&protection, path)
     }
 
     pub fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.require_explicit_data("rename")?;
         self.confine(from, false)?;
         self.confine(to, false)?;
         std::fs::rename(from, to).map_err(|error| format!("{}: {error}", from.display()))
     }
 
     pub fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
+        self.require_explicit_data("replace-on-open")?;
         self.confine(&from, false)?;
         self.replace_on_open = Some(from);
         Ok(())
@@ -1736,10 +1754,12 @@ impl Shell {
     }
 
     pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
+        self.require_explicit_data("damage")?;
         io::damage(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
     }
 
     pub fn hold_writer(&self, recording: &Path) -> Result<timeline::Writer<dataset::StateCodec>, String> {
+        self.require_explicit_data("hold-writer")?;
         io::hold_writer(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
     }
 

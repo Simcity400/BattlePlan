@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "battleplan [--data DIR] [--recording FILE] [--library DIR] [--game DIR --user DIR] [--baker EXE] [--size WxH] [--scale S]
                   [--headless --script FILE [--shot PNG] [--snapshot JSON]]
@@ -65,5 +65,39 @@ pub fn folders(args: &Args) -> platform::Folders {
     match &args.data {
         Some(data) => platform::Folders::under(data, data),
         None => platform::Folders::from_env(),
+    }
+}
+
+pub fn isolated_data(data: Option<&Path>, default: &platform::Folders) -> bool {
+    let Some(data) = data else { return false };
+    let chosen = platform::Folders::under(data, data);
+    let candidate_roots: Vec<PathBuf> = std::iter::once(data.to_owned())
+        .chain([chosen.config(), chosen.data(), chosen.cache()].into_iter().flatten())
+        .collect();
+    let default_roots: Vec<PathBuf> = [default.config(), default.data(), default.cache()].into_iter().flatten().collect();
+    !candidate_roots.iter().any(|candidate| default_roots.iter().any(|def| crate::publish::overlaps(candidate, def)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(path: &str) -> PathBuf {
+        if cfg!(windows) { PathBuf::from(format!("C:{path}")) } else { PathBuf::from(path) }
+    }
+
+    #[test]
+    fn explicit_data_must_be_present_and_disjoint_from_the_default_profile() {
+        let default = platform::Folders::under(&root("/profile/roaming"), &root("/profile/local"));
+        assert!(!isolated_data(None, &default));
+        assert!(!isolated_data(Some(&root("/profile/local")), &default));
+        assert!(!isolated_data(Some(&root("/profile/roaming")), &default));
+        assert!(!isolated_data(Some(&default.data().unwrap()), &default));
+        assert!(!isolated_data(Some(&default.data().unwrap().join("sub")), &default));
+        assert!(!isolated_data(Some(&root("/profile")), &default));
+        if cfg!(windows) {
+            assert!(!isolated_data(Some(&root("/PROFILE/LOCAL/BattlePlan")), &default));
+        }
+        assert!(isolated_data(Some(&root("/tmp/fixture-data")), &default));
     }
 }
