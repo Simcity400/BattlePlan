@@ -534,8 +534,8 @@ fn gaps_ending_before_a_trailing_timeline_do_not_reappear_at_its_start() {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 100, 120, gains);
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let model = crate::history::timeline(&look, &crate::window::Slice { window, through: 120 }, 120).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 120 }, 120).unwrap();
     let gaps: Vec<(i32, Option<i32>)> = model.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
     assert_eq!(gaps, [(100, Some(104))], "only the gap reaching into the window is drawn, from the window's first hour");
 }
@@ -598,8 +598,8 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
     out.seed(&mut bytes);
     let records = dataset::stream::Decoder::default().hour(first, &bytes).unwrap();
     let window = crate::window::Window::new(crate::window::Base::History { from: first }, first, first, vec![(first, crate::window::Gain::History { hour: first, records })]);
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let model = crate::history::timeline(&look, &crate::window::Slice { window, through: first }, first).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: first }, first).unwrap();
     assert_eq!(model.runs.len(), 1, "the subject seen at the first representable hour is drawn");
 }
 
@@ -829,10 +829,10 @@ fn a_history_resumed_inside_a_blindness_draws_one_band_of_its_kind() {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, 300, gains.clone());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let mut model = crate::history::timeline(&look, &crate::window::Slice { window: std::sync::Arc::clone(&window), through: 250 }, 250).unwrap();
-    crate::history::step(&look, &mut model, &gains, 290).unwrap();
-    let projected = crate::history::timeline(&look, &crate::window::Slice { window, through: 290 }, 290).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let mut model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window: std::sync::Arc::clone(&window), through: 250 }, 250).unwrap();
+    crate::history::step(&look, &crate::Beside::NONE, &mut model, &gains, 290).unwrap();
+    let projected = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 290 }, 290).unwrap();
     for (how, m) in [("stepped", &model), ("projected", &projected)] {
         let gaps: Vec<(i32, Option<i32>)> = m.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
         assert_eq!(gaps, [(240, Some(270))], "{how}: a blindness crossing the seed at 256 is one band");
@@ -907,10 +907,10 @@ fn a_run_held_before_the_window_stepped_across_a_seed_is_one_run() {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 100, 300, gains.clone());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let mut stepped = crate::history::timeline(&look, &crate::window::Slice { window: Arc::clone(&window), through: 250 }, 250).unwrap();
-    crate::history::step(&look, &mut stepped, &gains, 290).unwrap();
-    let projected = crate::history::timeline(&look, &crate::window::Slice { window, through: 290 }, 290).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let mut stepped = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window: Arc::clone(&window), through: 250 }, 250).unwrap();
+    crate::history::step(&look, &crate::Beside::NONE, &mut stepped, &gains, 290).unwrap();
+    let projected = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 290 }, 290).unwrap();
     for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
         assert_eq!(m.runs.len(), 1, "{how}: the run held before the window is one run across the seed at 256");
     }
@@ -1039,10 +1039,10 @@ fn timeline_step_costs(bands: i32) -> (u64, u64) {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, open + 4, gains.clone());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let mut model = crate::history::timeline(&look, &crate::window::Slice { window, through: open }, open).unwrap();
-    let closes = allocated_by(|| crate::history::step(&look, &mut model, &gains, open + 1).unwrap());
-    let plain = allocated_by(|| crate::history::step(&look, &mut model, &gains, open + 2).unwrap());
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let mut model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: open }, open).unwrap();
+    let closes = allocated_by(|| crate::history::step(&look, &crate::Beside::NONE, &mut model, &gains, open + 1).unwrap());
+    let plain = allocated_by(|| crate::history::step(&look, &crate::Beside::NONE, &mut model, &gains, open + 2).unwrap());
     assert_eq!(model.spec.0.gaps.len(), usize::try_from(bands).unwrap() + 1, "the timeline holds every band");
     assert_eq!(model.lanes.len(), 2, "the closing step introduced a lane");
     (closes, plain)
@@ -1088,17 +1088,17 @@ fn a_timeline_from_a_seed_draws_the_lanes_and_runs_of_one_read_from_earlier() {
         .collect();
     let mut cold = vec![(256, crate::window::Gain::History { hour: 256, records: dataset::stream::Decoder::default().hour(256, &seed).unwrap() })];
     cold.extend(gains[3..].iter().cloned());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
     let drawn = |gains: Vec<(i32, crate::window::Gain)>| {
         let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains);
-        let model = crate::history::timeline(&look, &crate::window::Slice { window, through: 257 }, 257).unwrap();
+        let model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 257 }, 257).unwrap();
         let lanes: Vec<String> = model.lanes.rows().iter().map(|row| row.key.as_str().to_owned()).collect();
         let runs: Vec<widget_core::model::Row> = model.runs.rows().cloned().collect();
         (lanes, runs)
     };
     let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains.clone());
-    let mut stepped = crate::history::timeline(&look, &crate::window::Slice { window, through: 256 }, 256).unwrap();
-    crate::history::step(&look, &mut stepped, &gains, 257).unwrap();
+    let mut stepped = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 256 }, 256).unwrap();
+    crate::history::step(&look, &crate::Beside::NONE, &mut stepped, &gains, 257).unwrap();
     let (lanes, runs) = drawn(gains);
     assert_eq!(lanes, ["lane0", "lane1", "lane2"], "lanes in key order");
     assert_eq!(drawn(cold), (lanes.clone(), runs.clone()), "a timeline from 256 read from the seed at 256 draws what one read from 254 draws");
@@ -1609,4 +1609,98 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     assert_eq!(bars_series_ok.hosted(), Ok(()));
     assert!(matches!(bars_series_two_beside.hosted(), Err(ViewError::Beside { dataset: "test.regions", .. })));
     assert!(matches!(bars_table_one_beside.hosted(), Err(ViewError::Beside { dataset: "world.countries", .. })));
+}
+
+#[test]
+fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hour_events_and_adds_a_figure() {
+    use widget_timeline::{L, R, Shape, lane_of, pick, run_key};
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let gains: Vec<(i32, crate::window::Gain)> = (0..=15)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            if (2..=6).contains(&hour) {
+                out.present(100, 11, 1, hour == 2);
+            } else {
+                out.absent(100);
+            }
+            if hour == 5 {
+                out.present(101, 12, 2, true);
+            } else {
+                out.absent(101);
+            }
+            if hour >= 8 {
+                out.present(102, 13, 3, hour == 8);
+            } else {
+                out.absent(102);
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, crate::window::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, 15, gains.clone());
+
+    let mut lane_table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let known = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
+    let role_paint = dataset::Identity::unknown("KBB", "no identity").paint;
+    lane_table.push(RowKey::from("KAA#10"), vec![known("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Art(widget_core::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
+    lane_table.push(RowKey::from("KBB#11"), vec![known("Brell"), Cell::Paint(role_paint), Cell::Art(widget_core::Art::new("flag-chain/1/KBB", "KBB")), known("KBB")]).unwrap();
+    lane_table.push(RowKey::from("KCC#12"), vec![known("Covet"), Cell::Paint(Paint::Series(3)), Cell::Empty, known("KCC")]).unwrap();
+
+    let run_labels = labels(&[("#100", Some("Vassal Pact"), 4), ("#101", Some("Border Flash"), 5)]);
+    let reads = [crate::series::LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
+    let sides = [crate::Side::Read(Arc::new(State::new(lane_table))), crate::Side::Read(run_labels)];
+    let beside = crate::Beside::new(&reads, &sides);
+
+    let look = crate::history::Look {
+        kind: Some(|run| if run.key == 100 { Some(Paint::Series(7)) } else { None }),
+        parent: Some(|lane| match lane {
+            11 | 12 => Some(10),
+            _ => None,
+        }),
+        figure: Some(|run, _| (run.key == 100).then(|| "64%".to_owned())),
+        ..crate::history::Look::of(&dataset::countries::COUNTRIES, &REGIONS, |run| run.key)
+    };
+
+    let model = crate::history::timeline(&look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 10 }, 10).unwrap();
+    let lane_keys: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(lane_keys, ["lane10", "lane11", "lane12", "lane13"], "parent lane 10 is added above its children 11 and 12, followed by unparented lane 13");
+    let l10 = model.lanes.position(&RowKey::from("lane10")).unwrap();
+    let l11 = model.lanes.position(&RowKey::from("lane11")).unwrap();
+    let l13 = model.lanes.position(&RowKey::from("lane13")).unwrap();
+    assert_eq!(model.lanes.cell(l10, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Kandor"));
+    assert_eq!(model.lanes.cell(l10, L::Swatch.at()), &Cell::Paint(Paint::Series(1)));
+    assert_eq!(model.lanes.cell(l10, L::Flag.at()).art().map(|a| a.handle.as_ref()), Some("flag-chain/1/KAA"));
+    assert!(widget_timeline::opens_of(&model.lanes.rows()[l10]).is_some(), "parent lane opens");
+    assert_eq!(model.lanes.cell(l11, L::Parent.at()), &Cell::Key(RowKey::from("lane10")));
+    assert_eq!(model.lanes.cell(l11, L::Swatch.at()), &Cell::Empty, "Paint::Role is never passed as lane swatch");
+    assert!(matches!(model.lanes.cell(l13, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "missing lane label is NotRecorded with reason, never an id");
+
+    let r100 = model.runs.row(&run_key("lane11", "100@2#1")).expect("bar run 100");
+    let r101 = model.runs.row(&run_key("lane12", "101@5#2")).expect("event run 101");
+    let r102 = model.runs.row(&run_key("lane13", "102@8#3")).expect("unlabeled run 102");
+    assert_eq!(lane_of(r100), Some(&RowKey::from("lane11")));
+    assert_eq!(pick(widget_timeline::SHAPES, &r100.cells[R::Shape.at()]), Some(Shape::Bar));
+    assert_eq!(r100.cells[R::Paint.at()], Cell::Paint(Paint::Series(7)), "run kind sets paint");
+    assert_eq!(r100.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Vassal Pact (64%)"), "figure appears in the run's label");
+    assert_eq!(pick(widget_timeline::SHAPES, &r101.cells[R::Shape.at()]), Some(Shape::Event), "a one-hour run is drawn as an event");
+    assert_eq!(r101.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Border Flash"));
+    assert!(matches!(&r102.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("test.regions holds no name")), "missing run label is NotRecorded with reason, never an id");
+
+    let flat_look = crate::history::Look::of(&dataset::countries::COUNTRIES, &REGIONS, |run| run.key);
+    let mut stepped = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 5 }, 5).unwrap();
+    let r101_open = stepped.runs.row(&run_key("lane12", "101@5#2")).unwrap();
+    assert_eq!(pick(widget_timeline::SHAPES, &r101_open.cells[R::Shape.at()]), Some(Shape::Bar), "while open at hour 5, it is still a bar");
+    crate::history::step(&flat_look, &beside, &mut stepped, &gains, 6).unwrap();
+    let r101_closed = stepped.runs.row(&run_key("lane12", "101@5#2")).unwrap();
+    assert_eq!(pick(widget_timeline::SHAPES, &r101_closed.cells[R::Shape.at()]), Some(Shape::Event), "when it closes after one hour at step 6, it becomes an event");
+    let projected6 = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window, through: 6 }, 6).unwrap();
+    assert_eq!(*stepped, *projected6, "stepped timeline with labels and 1-hour event equals freshly projected timeline");
 }
