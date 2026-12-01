@@ -207,6 +207,8 @@ fn bombing_dataset_is_a_function_of_the_recording_and_pinned() {
     let dealt_inst = BOMBING.instance(BOMBING.params([(DIRECTION.name, "dealt")]).unwrap());
     check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
     check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
+    bake::carried::check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
+    bake::carried::check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
     assert_pin(&campaign, reg, &taken_inst, &[3, 7], 1, "11767 bytes ebd781f7a5f4ac178b1f6f69d271bfd8e5b8f786e7f426823d754be47555d6cc");
     assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 1, "11852 bytes a4a33eb9cfd0b21f368676e60116fcb6353dc38765d7021ec7c6e657debc1b5a");
 }

@@ -7,12 +7,10 @@ use timeline::{Cache, Span};
 use widget_core::Value;
 use widget_core::model::{Cell, RowKey};
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use crate::drive::{Feed, Folding, Lane, Readers};
-use crate::streams::StreamLane;
-use crate::testing::{Chunking, assert_pin, check_dataset, check_units, countries_campaign, dir, fixed_campaign, hourly, instances_of, job_units, key, read_back, same, seeded, stream_hours, stream_keys};
-use crate::{Cost, Done};
+use crate::Cost;
+use crate::carried::Carrying;
+use crate::drive::{Feed, Folding, Readers};
+use crate::testing::{Chunking, assert_pin, check_dataset, check_units, countries_campaign, dir, fixed_campaign, hourly, instances_of, job_units, key, same, seeded};
 
 fn all_units() -> Vec<(Registration, Instance)> {
     catalogue::datasets()
@@ -508,148 +506,13 @@ fn running_units() -> Vec<(Registration, Instance)> {
         .collect()
 }
 
-fn unit_keys(registration: Registration, instance: &Instance, chunk: Span) -> dataset::UnitKeys {
-    dataset::UnitKeys { chain: registration.chain().then(|| key(instance, chunk)), streams: if registration.streams().is_some() { stream_keys(instance, chunk) } else { Vec::new() } }
-}
-
-struct Stopping<'a> {
-    feed: Readers<'a>,
-    stop: Option<(&'a AtomicBool, i32)>,
-}
-
-impl Feed for Stopping<'_> {
-    fn hour(&mut self, hour: i32, folds: &mut [Folding], costs: &mut [Cost]) -> std::io::Result<()> {
-        self.feed.hour(hour, folds, costs)?;
-        if let Some((stop, at)) = self.stop
-            && hour >= at
-        {
-            stop.store(true, Ordering::Relaxed);
-        }
-        Ok(())
-    }
-
-    fn faults(&mut self) -> Vec<(usize, String)> {
-        self.feed.faults()
-    }
-}
-
-fn carried_job(cache: &Cache, campaign: &Campaign, units: &[(Registration, Instance)], chunks: &[Span], kill: Option<i32>, commit: i32) -> Result<u64, String> {
-    let registered: Vec<Registration> = units.iter().map(|(registration, _)| *registration).collect();
-    let mut folds: Vec<Folding> = units.iter().map(|(registration, instance)| Folding::open(*registration, instance, &campaign.facts)).collect();
-    let stop = AtomicBool::new(false);
-    let mut feed = Stopping { feed: Readers::new(&campaign.recording, &campaign.stretches, &registered, &campaign.facts), stop: kill.map(|at| (&stop, at)) };
-    let needed: Vec<(Span, Vec<usize>)> = chunks
-        .iter()
-        .map(|&chunk| (chunk, (0..units.len()).filter(|&at| crate::unsettled(cache, &unit_keys(units[at].0, &units[at].1, chunk), chunk).is_some()).collect::<Vec<_>>()))
-        .filter(|(_, here)| !here.is_empty())
-        .collect();
-    let mut folded = 0;
-    let mut carried = vec![crate::drive::Carry::default(); units.len()];
-    for (at, (chunk, here)) in needed.iter().enumerate() {
-        for (unit, carry) in carried.iter_mut().enumerate() {
-            carry.keep = needed[at + 1..].iter().any(|(_, there)| there.contains(&unit));
-        }
-        let mut lanes = Vec::new();
-        let mut streams = Vec::new();
-        for &unit in here {
-            let (registration, instance) = &units[unit];
-            if registration.chain() {
-                let mut lane = Lane::new(key(instance, *chunk));
-                lane.fold = Some(unit);
-                lane.commit = commit;
-                lanes.push(lane);
-            }
-            if registration.streams().is_some() {
-                let mut lane = StreamLane::new(unit, stream_keys(instance, *chunk), *chunk);
-                lane.commit = commit;
-                streams.push(lane);
-            }
-        }
-        crate::drive::run_lanes(cache, *chunk, (&mut lanes, &mut streams), &mut folds, &mut feed, &stop, &|_, _| {}, &mut carried);
-        folded += lanes.iter().map(|lane| lane.cost.hours).chain(streams.iter().filter(|lane| !units[lane.fold].0.chain()).map(|lane| lane.cost.hours)).sum::<u64>();
-        if stop.load(Ordering::Relaxed) {
-            lanes.iter_mut().for_each(|lane| drop(lane.writer.take()));
-            return Ok(folded);
-        }
-        for lane in &mut lanes {
-            let unit = &units[lane.fold.unwrap_or(0)].1;
-            match crate::drive::finish(cache, *chunk, lane) {
-                crate::drive::Finished::Done(Ok(Done::Baked)) => {}
-                crate::drive::Finished::Done(other) => return Err(format!("{unit} {}..{} ended {other:?}", chunk.first(), chunk.last())),
-                crate::drive::Finished::Rebuild => return Err(format!("{unit} {}..{} was found damaged", chunk.first(), chunk.last())),
-            }
-        }
-        for lane in &mut streams {
-            let unit = &units[lane.fold].1;
-            match crate::streams::finish(cache, *chunk, lane) {
-                crate::streams::Finished::Done(Ok(Done::Baked)) => {}
-                crate::streams::Finished::Done(other) => return Err(format!("the stream of {unit} {}..{} ended {other:?}", chunk.first(), chunk.last())),
-                crate::streams::Finished::Rebuild => return Err(format!("the stream of {unit} {}..{} was found damaged", chunk.first(), chunk.last())),
-            }
-        }
-    }
-    Ok(folded)
-}
-
-fn chunked(span: Span, cuts: &[u8]) -> Vec<Span> {
-    let mut firsts: Vec<i32> = cuts.iter().map(|&c| span.first() + i32::from(c)).filter(|&h| h > span.first() && h <= span.last()).collect();
-    firsts.sort_unstable();
-    firsts.dedup();
-    firsts.insert(0, span.first());
-    firsts.iter().enumerate().map(|(i, &first)| Span::new(first, firsts.get(i + 1).map_or(span.last(), |next| next - 1)).unwrap()).collect()
-}
-
-fn check_carried(campaign: &Campaign, cuts: &[u8], present: &[u8], kill: Option<(u8, u8)>, commit: u8) -> Result<u64, String> {
-    let units = running_units();
-    let chunks = chunked(campaign.span, cuts);
-    let root = dir();
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let commit = i32::from(commit.max(1));
-    for (&chunk, &held) in chunks.iter().zip(present) {
-        let baked: Vec<(Registration, Instance)> = units.iter().enumerate().filter(|(at, _)| held >> (at % 8) & 1 == 1).map(|(_, unit)| unit.clone()).collect();
-        job_units(&cache, campaign, &baked, chunk, None, commit)?;
-    }
-    let mut folded = 0;
-    if let Some((chunk, at)) = kill {
-        let chunk = chunks[usize::from(chunk) % chunks.len()];
-        folded += carried_job(&cache, campaign, &units, &chunks, Some(chunk.first() + i32::from(at) % (chunk.last() - chunk.first() + 1)), commit)?;
-    }
-    folded += carried_job(&cache, campaign, &units, &chunks, None, commit)?;
-    for (registration, instance) in &units {
-        match registration {
-            Registration::Chain(dataset) => {
-                let states = hourly(campaign, dataset, instance);
-                for &chunk in &chunks {
-                    let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec).unwrap().ok_or_else(|| format!("{instance} {}..{} is not stored", chunk.first(), chunk.last()))?;
-                    cursor.verify_chain().map_err(|why| format!("{instance} {}..{}: the stored chain does not check: {why}", chunk.first(), chunk.last()))?;
-                    for hour in chunk.first()..=chunk.last() {
-                        cursor.seek(hour).unwrap();
-                        same("carried and stored against continuous", instance, hour, cursor.state().unwrap(), &states[usize::try_from(hour - campaign.span.first()).unwrap()])?;
-                    }
-                }
-            }
-            Registration::Stream(_) => {
-                for &chunk in &chunks {
-                    let stored = read_back(&cache, &stream_keys(instance, chunk), chunk);
-                    let straight = stream_hours(campaign, *registration, instance, chunk);
-                    if stored[0] != straight {
-                        return Err(format!("the carried hour stream of {instance} {}..{} is what a bake seeded at the chunk writes", chunk.first(), chunk.last()));
-                    }
-                    if stored[1..] != dataset::level::build(chunk, &straight).unwrap()[..] {
-                        return Err(format!("the carried levels of {instance} {}..{} are what a bake seeded at the chunk writes", chunk.first(), chunk.last()));
-                    }
-                }
-            }
-        }
-    }
-    Ok(folded)
-}
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
     fn a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), present in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12) {
-        check_carried(&plan.write(), &cuts, &present, kill.0.then_some((kill.1, kill.2)), commit).map_err(TestCaseError::fail)?;
+        let campaign = plan.write();
+        let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
+        crate::carried::check(&campaign, &running_units(), &Carrying { cuts: &cuts, present: &present, kill: kill.0.then_some((kill.1, kill.2)), commit }).map_err(TestCaseError::fail)?;
     }
 }
 
@@ -658,7 +521,7 @@ fn a_running_total_carried_past_a_present_chunk_folds_each_hour_once() {
     let hours = (0..60u8).map(|n| HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(n % 7) }])).collect();
     let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
     let units = running_units().len() as u64;
-    let folded = check_carried(&campaign, &[20, 40], &[0, u8::MAX], None, 5).unwrap();
+    let folded = crate::carried::check(&campaign, &running_units(), &Carrying { cuts: &[20, 40], present: &[0, u8::MAX], kill: None, commit: 5 }).unwrap();
     let hours = u64::try_from(campaign.span.last() - campaign.span.first() + 1).unwrap();
     assert_eq!(folded, units * hours, "each hour is folded once: the present chunk's hours are carried through, not replayed from the stretch's start for the chunk after it");
 }

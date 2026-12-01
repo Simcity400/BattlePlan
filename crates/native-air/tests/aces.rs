@@ -248,5 +248,6 @@ fn aces_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&aces::DATASET);
     let instance = ACES.instance(ACES.defaults());
     check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
+    bake::carried::check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
     assert_pin(&campaign, reg, &instance, &[4, 9], 1, "6557 bytes 4f7d8f2fd7324b77b60245665a160a3c358dde3fbc75eac9d70eb3edca9648e9");
 }
