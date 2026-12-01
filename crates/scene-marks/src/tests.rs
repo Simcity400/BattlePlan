@@ -3085,3 +3085,147 @@ fn a_pick_tests_each_hit_once_and_stops_at_the_topmost() {
     assert_eq!(scene.pick(Point::new(500.0, 5.0)), None);
     assert_eq!(work::take(&work::HIT_TESTS), 1500);
 }
+
+fn distinct_count(mut keys: Vec<Key>) -> usize {
+    keys.sort_unstable();
+    keys.dedup();
+    keys.len()
+}
+
+#[test]
+fn breakdown_mosaic_node_keys_are_distinct() {
+    let mut actual = Vec::with_capacity(1501);
+    actual.push(Key::of(("breakdown", "node", "Whole")));
+    let mut wrapped = Vec::with_capacity(1501);
+    wrapped.push(Key::of(("breakdown", "node", "Whole")));
+    for i in 0..1500 {
+        let a = format!("Row(\"p{i:04}\")");
+        actual.push(Key::of(("breakdown", "node", a.as_str())));
+        let w = format!("Row(RowKey(\"p{i:04}\"))");
+        wrapped.push(Key::of(("breakdown", "node", w.as_str())));
+    }
+    let distinct_actual = distinct_count(actual);
+    let distinct_wrapped = distinct_count(wrapped);
+    assert_eq!((distinct_actual, distinct_wrapped), (1501, 1501), "expected 1501 distinct keys for both forms, got ({distinct_actual}, {distinct_wrapped})");
+    assert_ne!(Key::of(b"abcdefg".as_slice()), Key::of(b"abcdefg\x0f".as_slice()));
+}
+
+#[test]
+fn family_key_shapes_are_distinct_across_one_hundred_thousand_items() {
+    const N: usize = 100_000;
+    let formatted_breakdown: Vec<Key> = (0..N)
+        .map(|i| {
+            let name = format!("Row(RowKey(\"p{i:05}\"))");
+            Key::of(("breakdown", "node", name.as_str()))
+        })
+        .collect();
+    assert_eq!(distinct_count(formatted_breakdown), N, "formatted breakdown node keys");
+
+    let formatted_names: Vec<Key> = (0..N)
+        .map(|i| {
+            let name = format!("country_{i:05}");
+            Key::of(("table", "line", name.as_str())).child("group")
+        })
+        .collect();
+    assert_eq!(distinct_count(formatted_names), N, "table line child keys");
+
+    let matrix_cells: Vec<Key> = (0..N)
+        .map(|i| {
+            let row = format!("r{:04}", i / 100);
+            let col = format!("c{:02}", i % 100);
+            Key::of(("heat-matrix", row.as_str(), "cell", col.as_str())).child("node")
+        })
+        .collect();
+    assert_eq!(distinct_count(matrix_cells), N, "heat-matrix cell keys");
+
+    let arc_tuples: Vec<Key> = (0..N)
+        .map(|i| {
+            let name = format!("Row(RowKey(\"p{i:05}\"))");
+            Key::of(("breakdown", "arc", i as u64, name.as_str()))
+        })
+        .collect();
+    assert_eq!(distinct_count(arc_tuples), N, "breakdown arc (tuple, index, string) keys");
+
+    let bar_indexed: Vec<Key> = (0..N).map(|i| Key::of(("bars", "GER", "seg", i as u32))).collect();
+    assert_eq!(distinct_count(bar_indexed), N, "bars (tuple, index) keys");
+
+    let tc_chunks: Vec<Key> = (0..N).map(|i| Key::of(("tc", "line", "GER")).child(("chunk", i as u64)).child(i as u32)).collect();
+    assert_eq!(distinct_count(tc_chunks), N, "time-chart nested child (tuple, index) keys");
+
+    let flow_marks: Vec<Key> = (0..N).map(|i| Key::of(("flow", "node", "GER")).child("marks").child(i as u32)).collect();
+    assert_eq!(distinct_count(flow_marks), N, "flow child index keys");
+
+    assert_ne!(Key::of(("ab", "c")), Key::of(("a", "bc")));
+    assert_ne!(Key::of(("bars", "row", "p0000")), Key::of(("bars", "bar", "p0000")));
+    assert_ne!(Key::of(("bars", "row", "p0000")).child("a"), Key::of(("bars", "row", "p0000")).child("b"));
+}
+
+#[test]
+fn stable_hasher_matches_siphash_2_4_test_vectors() {
+    use std::hash::Hasher;
+    let k0 = 0x0706_0504_0302_0100;
+    let k1 = 0x0f0e_0d0c_0b0a_0908;
+    let hash = |data: &[u8]| {
+        let mut h = crate::key::StableHasher::with_keys(k0, k1);
+        h.write(data);
+        h.finish()
+    };
+    let bytes: Vec<u8> = (0u8..64).collect();
+    assert_eq!(hash(&bytes[..0]), 0x726f_db47_dd0e_0e31);
+    assert_eq!(hash(&bytes[..1]), 0x74f8_39c5_93dc_67fd);
+    assert_eq!(hash(&bytes[..7]), 0xab02_00f5_8b01_d137);
+    assert_eq!(hash(&bytes[..8]), 0x93f5_f579_9a93_2462);
+    assert_eq!(hash(&bytes[..15]), 0xa129_ca61_49be_45e5);
+    assert_eq!(hash(&bytes[..63]), 0x958a_324c_eb06_4572);
+
+    let mut split = crate::key::StableHasher::with_keys(k0, k1);
+    for chunk in [&bytes[..3], &bytes[3..5], &bytes[5..15], &bytes[15..16], &bytes[16..40], &bytes[40..63]] {
+        split.write(chunk);
+    }
+    assert_eq!(split.finish(), hash(&bytes[..63]), "streaming writes match single write");
+
+    let base = Key::of(("avalanche", 0u64, 0u64)).0;
+    let mut flipped_bits = 0u32;
+    for bit in 0..64 {
+        let other = Key::of(("avalanche", 1u64 << bit, 0u64)).0;
+        flipped_bits += (base ^ other).count_ones();
+    }
+    let avg = f64::from(flipped_bits) / 64.0;
+    assert!((24.0..=40.0).contains(&avg), "expected near-32-bit avalanche per flipped input bit, got {avg}");
+}
+
+#[test]
+fn forced_key_collision_reports_named_fault_in_scene() {
+    let a = Key::of(("breakdown", "node", "Row(\"p0000\")"));
+    let b = Key::of(("breakdown", "node", "Row(\"p0001\")"));
+    assert_ne!(a, b);
+    let group_key = Key::of(("breakdown", "picture"));
+    let mut scene = Scene::new();
+    let mut builder = SceneBuilder::new();
+    crate::key::with_key_remap(b, a, || {
+        if !builder.group(group_key, Stamp::fresh()) {
+            builder.own(Some((Key::of(("hit", "p0000")), Reach::EXACT)));
+            builder.rect(Key::of(("tile", "p0000")), Rect::new(0.0, 0.0, 20.0, 20.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            builder.own(None);
+            builder.node(Node::new(Key::of(("breakdown", "node", "Row(\"p0000\")")), Role::ListItem, Rect::new(0.0, 0.0, 20.0, 20.0)));
+            builder.node(Node::new(Key::of(("breakdown", "node", "Row(\"p0001\")")), Role::ListItem, Rect::new(20.0, 0.0, 40.0, 20.0)));
+            assert_eq!(builder.end_group(), GroupEnd::Dropped);
+        }
+    });
+    scene.reconcile_from(&mut builder, Fades::NONE);
+    assert_eq!(&*scene.faults(), [Fault { kind: FaultKind::DuplicateNode, key: a, dropped: Some(group_key) }]);
+    assert!(scene.owned_points().is_empty());
+
+    let ma = Key::of(("tile", "p0000"));
+    let mb = Key::of(("tile", "p0001"));
+    assert_ne!(ma, mb);
+    crate::key::with_key_remap(mb, ma, || {
+        if !builder.group(group_key, Stamp::fresh()) {
+            builder.rect(Key::of(("tile", "p0000")), Rect::new(0.0, 0.0, 20.0, 20.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            builder.rect(Key::of(("tile", "p0001")), Rect::new(20.0, 0.0, 40.0, 20.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            assert_eq!(builder.end_group(), GroupEnd::Dropped);
+        }
+    });
+    scene.reconcile_from(&mut builder, Fades::NONE);
+    assert_eq!(&*scene.faults(), [Fault { kind: FaultKind::DuplicateMark, key: ma, dropped: Some(group_key) }]);
+}
