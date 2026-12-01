@@ -295,3 +295,30 @@ fn a_default_bake_after_hourly_only_fills_the_daily_frontier() {
         assert!(settled.outcomes.iter().all(|(_, done)| *done == Done::Present), "{name}: a unit whole in both passes is present: {:?}", settled.outcomes);
     }
 }
+
+#[test]
+fn a_held_factories_level_preserves_its_chain_and_hour_file_during_repair() {
+    let campaign = campaign("busy-combined-level");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let instance = &plan.instances[2];
+    let span = chunk(&campaign);
+    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    assert!(registration.chain() && registration.streams().is_some(), "factories is a chain with a series");
+    let keys = crate::stream_keys(&campaign.opened.recording, instance, span);
+    let mut first_level = std::fs::read(campaign.cache.stream_path(&keys[1].1)).unwrap();
+    let at = first_level.len() - 3;
+    first_level[at] ^= 0x55;
+    std::fs::write(campaign.cache.stream_path(&keys[1].1), &first_level).unwrap();
+    let held = campaign.cache.open_stream(&keys[2].1, keys[2].0.span(span)).unwrap().expect("a reader holds the second level");
+    let done = crate::rebake_unit(&campaign.opened, &campaign.cache, registration, instance, span, &AtomicBool::new(false)).unwrap();
+    assert_eq!(done, Done::Skipped(crate::Skip::ReadersPresent), "the held level is reported");
+    assert!(reads_every_hour(&campaign, instance), "the undamaged chain file is kept and reads at every hour");
+    let mut hour = campaign.cache.open_stream(&keys[0].1, span).unwrap().expect("the verified hour file is kept");
+    assert_eq!((hour.verify().unwrap(), hour.frontier().fine_through), (None, span.last()), "and it still verifies through the chunk");
+    drop(hour);
+    drop(held);
+    assert_eq!(crate::rebake_unit(&campaign.opened, &campaign.cache, registration, instance, span, &AtomicBool::new(false)).unwrap(), Done::Baked, "once the reader lets go the levels are rebuilt");
+    assert!(crate::streams::verify_unit(&campaign.cache, &keys, span).unwrap().into_iter().all(|ok| ok), "every file of the unit is whole");
+    assert!(reads_every_hour(&campaign, instance));
+}
