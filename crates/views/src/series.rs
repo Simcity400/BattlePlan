@@ -260,7 +260,7 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
     let mut met: HashSet<u64> = HashSet::new();
     let delta = {
         let mut s = model.step(hour).map_err(|e| e.to_string())?;
-        let mut bands: Vec<Band> = model.gap_spans().last().filter(|g| g.last.is_none()).map(|g| (g.first, None, g.kind, Arc::from(g.reason.as_str()))).into_iter().collect();
+        let mut bands: Vec<Band> = model.open_gap().map(|g| (g.first, None, g.kind, Arc::from(g.reason.as_str()))).into_iter().collect();
         for (_, gain) in gains {
             let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
             if *at <= base || *at > hour {

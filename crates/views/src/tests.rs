@@ -936,3 +936,116 @@ fn relighting_without_a_country_dates_its_absence_to_the_first_lit_listing() {
         }
     }
 }
+
+struct Counting;
+
+thread_local! {
+    static ALLOCATED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn counted(bytes: usize) {
+    let _ = ALLOCATED.try_with(|a| a.set(a.get() + bytes as u64));
+}
+
+// SAFETY: every call is forwarded unchanged to the system allocator; the only addition is a byte count kept in a thread-local cell with no destructor.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        counted(layout.size());
+        // SAFETY: the caller upholds `alloc`'s contract, which is passed on as it is.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: `ptr` came from this allocator, which is the system allocator, with this layout.
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        counted(size);
+        // SAFETY: the caller upholds `realloc`'s contract, which is passed on as it is.
+        unsafe { std::alloc::System.realloc(ptr, layout, size) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+fn allocated_by(f: impl FnOnce()) -> u64 {
+    let before = ALLOCATED.with(std::cell::Cell::get);
+    f();
+    ALLOCATED.with(std::cell::Cell::get) - before
+}
+
+fn dark_then_lit(bands: i32) -> i32 {
+    6 * bands + 10
+}
+
+fn chart_step_costs(bands: i32) -> (u64, u64) {
+    use dataset::stream::Dark;
+    let open = dark_then_lit(bands);
+    let mut source = series_hours(0, open + 4, |hour, out| {
+        if (hour < 6 * bands && hour % 6 < 2) || (open - 1..=open).contains(&hour) {
+            out.dark(Dark::Blind(Arc::from("the score input was not read")));
+            return;
+        }
+        out.lit();
+        out.set(7, Stored::Value(i64::from(hour % 3)));
+    });
+    let look = score_look();
+    let mut played = Played::open(&mut source, 0, open, 0);
+    let mut model = crate::series::chart(&look, &played.slice(open), open).unwrap();
+    let closing = played.extend(&mut source, open + 1);
+    let closes = allocated_by(|| crate::series::step(&look, &mut model, &closing, open + 1).unwrap());
+    let lit = played.extend(&mut source, open + 2);
+    let plain = allocated_by(|| crate::series::step(&look, &mut model, &lit, open + 2).unwrap());
+    assert_eq!(model.gap_spans().len(), usize::try_from(bands).unwrap() + 1, "the chart holds every band");
+    (closes, plain)
+}
+
+fn timeline_step_costs(bands: i32) -> (u64, u64) {
+    use dataset::stream::Dark;
+    let open = dark_then_lit(bands);
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let gains: Vec<(i32, crate::window::Gain)> = (0..=open + 4)
+        .map(|hour| {
+            out.begin(hour);
+            if (hour < 6 * bands && hour % 6 < 2) || (open - 1..=open).contains(&hour) {
+                out.dark(Dark::Blind(Arc::from("the subjects table was not read")));
+            } else {
+                out.lit();
+                out.present(1, 1, 0, false);
+                if hour > open {
+                    out.present(2, 2, 0, false);
+                }
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, crate::window::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, open + 4, gains.clone());
+    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
+    let mut model = crate::history::timeline(&look, &crate::window::Slice { window, through: open }, open).unwrap();
+    let closes = allocated_by(|| crate::history::step(&look, &mut model, &gains, open + 1).unwrap());
+    let plain = allocated_by(|| crate::history::step(&look, &mut model, &gains, open + 2).unwrap());
+    assert_eq!(model.spec.0.gaps.len(), usize::try_from(bands).unwrap() + 1, "the timeline holds every band");
+    assert_eq!(model.lanes.len(), 2, "the closing step introduced a lane");
+    (closes, plain)
+}
+
+#[test]
+fn production_steps_after_a_hundred_closed_bands_visit_only_the_changed_tail() {
+    const SLACK: u64 = 512;
+    let (few, many) = (chart_step_costs(1), chart_step_costs(100));
+    assert!(many.0 <= few.0 + SLACK, "a chart step closing a gap costs {} bytes after 100 bands against {} after one", many.0, few.0);
+    assert!(many.1 <= few.1 + SLACK, "a lit chart step costs {} bytes after 100 bands against {} after one", many.1, few.1);
+    let (few, many) = (timeline_step_costs(1), timeline_step_costs(100));
+    assert!(many.0 <= few.0 + SLACK, "a timeline step closing a gap and introducing a lane costs {} bytes after 100 bands against {} after one", many.0, few.0);
+    assert!(many.1 <= few.1 + SLACK, "an unchanged timeline step costs {} bytes after 100 bands against {} after one", many.1, few.1);
+}

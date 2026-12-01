@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -207,10 +207,23 @@ impl TimelineModel {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct GapStep {
+    pub tail: Option<Gap>,
+    pub appended: Vec<Gap>,
+}
+
+impl GapStep {
+    pub fn is_empty(&self) -> bool {
+        self.tail.is_none() && self.appended.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TimelineDelta {
     pub hour: Option<i32>,
     pub spec: Option<TimelineSpec>,
+    pub gaps: GapStep,
     pub lanes: TableDelta,
     pub runs: LogDelta,
 }
@@ -496,6 +509,41 @@ fn refusal_of(e: DeltaError) -> Refusal {
 #[cfg(test)]
 thread_local! {
     pub(crate) static CLONES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static EDITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn edited(n: usize) {
+    #[cfg(test)]
+    EDITS.with(|e| e.set(e.get() + n as u64));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+fn gap_step(gaps: &[Gap], step: &GapStep, hour: i32) -> Result<(), BuildError> {
+    let bound = |g: &Gap| g.last.map_or(i64::MAX, i64::from);
+    let mut after = match (&step.tail, gaps.last()) {
+        (None, last) => last.map_or(i64::MIN, bound),
+        (Some(t), Some(open)) if open.last.is_none() && t.first == open.first => {
+            if t.last.is_some_and(|l| l < t.first) {
+                return Err(BuildError::GapOrder);
+            }
+            if t.last.is_some_and(|l| l > hour) {
+                return Err(BuildError::GapLater);
+            }
+            bound(t)
+        }
+        (Some(_), _) => return Err(BuildError::GapOrder),
+    };
+    for (k, g) in step.appended.iter().enumerate() {
+        if i64::from(g.first) <= after || g.last.is_some_and(|l| l < g.first) || (g.last.is_none() && k + 1 != step.appended.len()) {
+            return Err(BuildError::GapOrder);
+        }
+        if g.first > hour || g.last.is_some_and(|l| l > hour) {
+            return Err(BuildError::GapLater);
+        }
+        after = bound(g);
+    }
+    Ok(())
 }
 
 fn gaps_stepped(old: &TimelineSpec, next: &TimelineSpec, hour: i32) -> Option<Result<(), BuildError>> {
@@ -523,9 +571,11 @@ fn admits(m: &TimelineModel, d: &TimelineDelta) -> Result<(), Refusal> {
     let hour = d.hour.unwrap_or(m.hour);
     let spec = match &d.spec {
         None => Some(Ok(())),
-        Some(next) => gaps_stepped(&m.spec.0, next, hour),
+        Some(next) if d.gaps.is_empty() => gaps_stepped(&m.spec.0, next, hour),
+        Some(_) => None,
     };
-    let quick = spec.is_some() && d.lanes.is_empty() && d.runs.reset.is_none() && d.runs.dropped == 0 && hour >= m.hour;
+    let lanes_grow = d.lanes.reset.is_none() && d.lanes.removed.is_empty() && d.lanes.cells.is_empty() && d.lanes.moves.is_empty();
+    let quick = spec.is_some() && lanes_grow && d.runs.reset.is_none() && d.runs.dropped == 0 && hour >= m.hour;
     if !quick {
         #[cfg(test)]
         CLONES.with(|c| c.set(c.get() + 1));
@@ -534,9 +584,24 @@ fn admits(m: &TimelineModel, d: &TimelineDelta) -> Result<(), Refusal> {
         return check(&whole).map_err(Refusal::from);
     }
     spec.unwrap_or(Ok(()))?;
+    gap_step(&m.spec.0.gaps, &d.gaps, hour)?;
+    let grown;
+    let lanes = if d.lanes.inserted.is_empty() {
+        &m.lanes
+    } else {
+        m.lanes.check(&d.lanes).map_err(refusal_of)?;
+        let mut more = m.lanes.clone();
+        more.change(&d.lanes).map_err(refusal_of)?;
+        for row in &d.lanes.inserted {
+            check_lane(&more, more.position(&row.key).ok_or_else(|| Refusal::from(BuildError::NoLane(row.key.clone())))?)?;
+        }
+        grown = more;
+        &grown
+    };
     m.runs.check(&d.runs).map_err(refusal_of)?;
     let first = m.spec.0.first;
-    for (k, column, _) in &d.runs.cells {
+    let mut edits: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::with_capacity(d.runs.cells.len());
+    for (k, column, cell) in &d.runs.cells {
         let fixed = match usize::try_from(*column) {
             Ok(c) if c == R::Lane.at() => Some(col::LANE),
             Ok(c) if c == R::Start.at() => Some(col::START),
@@ -545,27 +610,28 @@ fn admits(m: &TimelineModel, d: &TimelineDelta) -> Result<(), Refusal> {
         if let (Some(column), Some(_)) = (fixed, m.runs.position(k)) {
             return Err(BuildError::Fixed { row: k.clone(), column }.into());
         }
+        if let Ok(c) = usize::try_from(*column) {
+            edits.entry(k).or_default().push((c, cell));
+        }
     }
     let after = |row: &Row| {
         let mut row = row.clone();
-        for (k, c, cell) in &d.runs.cells {
-            if *k == row.key
-                && let Some(slot) = usize::try_from(*c).ok().and_then(|c| row.cells.get_mut(c))
-            {
-                *slot = cell.clone();
+        for (c, cell) in edits.get(&row.key).into_iter().flatten() {
+            edited(1);
+            if let Some(slot) = row.cells.get_mut(*c) {
+                *slot = (*cell).clone();
             }
         }
         row
     };
-    let touched: HashSet<&RowKey> = d.runs.cells.iter().map(|(k, _, _)| k).collect();
-    for k in &touched {
+    for k in edits.keys() {
         if let Some(row) = m.runs.row(k) {
-            check_run(&m.lanes, hour, first, &after(row))?;
+            check_run(lanes, hour, first, &after(row))?;
         }
     }
     let mut last = m.runs.rows().next_back().and_then(start_of).unwrap_or(i64::MIN);
     for row in &d.runs.appended {
-        let start = check_run(&m.lanes, hour, first, &after(row))?;
+        let start = check_run(lanes, hour, first, &after(row))?;
         if start < last {
             return Err(BuildError::OutOfOrder(row.key.clone()).into());
         }
@@ -586,7 +652,7 @@ impl Model for TimelineModel {
         if fixed_cells_change(&runs) {
             runs = LogDelta { reset: Some(next.runs.clone()), ..LogDelta::default() };
         }
-        TimelineDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), lanes: self.lanes.diff(&next.lanes), runs }
+        TimelineDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), gaps: GapStep::default(), lanes: self.lanes.diff(&next.lanes), runs }
     }
 
     fn change(&mut self, d: &TimelineDelta) -> Result<(), DeltaError> {
@@ -597,7 +663,16 @@ impl Model for TimelineModel {
         if let Some(h) = d.hour {
             self.hour = h;
         }
-        self.spec.change(&d.spec)
+        self.spec.change(&d.spec)?;
+        let gaps = &mut self.spec.0.gaps;
+        if let Some(tail) = &d.gaps.tail {
+            match gaps.last_mut() {
+                Some(open) if open.last.is_none() && open.first == tail.first => *open = tail.clone(),
+                _ => return Err(DeltaError::Refused(BuildError::GapOrder.into())),
+            }
+        }
+        gaps.extend(d.gaps.appended.iter().cloned());
+        Ok(())
     }
 
     fn check(&self) -> Result<(), Refusal> {
@@ -891,6 +966,8 @@ impl Codec for TimelineDelta {
     fn encode(&self, w: &mut Writer) {
         w.opt(&self.hour, |w, h| w.i64(i64::from(*h)));
         w.opt(&self.spec, |w, s| s.encode(w));
+        w.opt(&self.gaps.tail, |w, g| g.encode(w));
+        w.list(&self.gaps.appended, |w, g| g.encode(w));
         self.lanes.encode(w);
         self.runs.encode(w);
     }
@@ -898,7 +975,8 @@ impl Codec for TimelineDelta {
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let hour = r.opt(hour_of)?;
         let spec = r.opt(TimelineSpec::decode)?;
+        let gaps = GapStep { tail: r.opt(Gap::decode)?, appended: r.list(Gap::decode)? };
         let lanes = TableDelta::decode(r)?;
-        Ok(TimelineDelta { hour, spec, lanes, runs: LogDelta::decode(r)? })
+        Ok(TimelineDelta { hour, spec, gaps, lanes, runs: LogDelta::decode(r)? })
     }
 }
