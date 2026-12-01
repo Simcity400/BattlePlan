@@ -1217,8 +1217,12 @@ impl Shell {
             .map(|(at, widget)| {
                 let rect = self.dashboard.shown_rect(widget);
                 let ppp = self.pixels_per_point;
-                let rect = egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp));
-                crate::access::Frame { placement: widget.placement.0, title: widget.title.clone(), rect, nodes: crate::access::nodes(&self.dashboard.semantics(at), rect.min, ppp) }
+                crate::access::Frame {
+                    placement: widget.placement.0,
+                    title: widget.title.clone(),
+                    rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp)),
+                    nodes: crate::access::nodes(&self.dashboard.semantics(at)),
+                }
             })
             .collect();
         crate::access::reading_order(&mut frames);
