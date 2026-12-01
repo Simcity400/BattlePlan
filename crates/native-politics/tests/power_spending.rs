@@ -5,7 +5,7 @@ use dataset::parts::{NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{COMPOSITION, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, Names, Registration, State};
 use native_politics::power_spending::{DATASET, GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
-use native_politics::power_spending_table;
+use native_politics::{power_spending_breakdown, power_spending_table};
 use replay_data::rows::{
     CharacterRow, CountryLinkRow, IndustrialOrganisationRow, LexicalTokenRow, PowerAction, PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow,
     PowerSpendDayRow, PowerSpendGainRow, PowerSpendPaymentRow, Recorded, TableId, TagHolderRow, TagNameRow,
@@ -698,4 +698,45 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
         1,
         "6130 bytes 3a32ff2d04ec4bac364f7e7f61f0e7bba4c234a8a2a6c96242580c57647b1b88",
     );
+}
+
+#[test]
+fn political_power_spending_breakdown_ring_shows_whole_parts_children_comparison_and_unsplit_hole() {
+    let campaign = synthetic_campaign();
+    let by_hour = capture(&campaign, "political");
+    let Program::Breakdown(program) = power_spending_breakdown::DEFAULT.program else { panic!("political spending breakdown is a ring") };
+    let with = |tag: Option<&str>| {
+        power_spending_breakdown::DEFAULT
+            .options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))))
+            .unwrap()
+    };
+
+    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
+    assert!(program(&with(Some("XXX")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("XXX"));
+
+    let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
+    assert_eq!(model.spec.0.form, widget_breakdown::Form::Ring);
+    assert_eq!(model.spec.0.label.as_ref(), "Spent");
+    assert_eq!(model.spec.0.unit.as_deref(), Some("PP"));
+    assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(20_000_000, 5).unwrap()));
+    let comp = model.spec.0.comparison.as_ref().expect("gained comparison");
+    assert_eq!(comp.label.as_ref(), "Gained");
+    assert_eq!(comp.value, Value::known(Fixed::from_i64(2_000_000, 5).unwrap()));
+    assert_eq!(model.rows.len(), 4);
+    assert!(model.rows.position(&RowKey::from("advisors")).is_some());
+    assert!(model.rows.position(&RowKey::from("decisions")).is_some());
+
+    let zero = program(&with(Some("KRR")), &by_hour[&1], &Population::default(), &Beside::NONE, 1).unwrap();
+    assert_eq!(zero.spec.0.whole, Value::Zero);
+    assert_eq!(zero.rows.len(), 0);
+    assert_eq!(zero.spec.0.unsplit.as_deref(), Some("Nothing spent yet"));
+
+    let hole = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap();
+    assert!(matches!(hole.spec.0.whole, Value::NotRecorded(_)));
+    assert_eq!(hole.rows.len(), 0);
+    assert!(hole.spec.0.unsplit.as_deref().is_some_and(|w| w.contains("Spending events were not recorded")));
+
+    let partial = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
+    assert!(matches!(partial.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));
+    assert!(partial.rows.position(&RowKey::from("focus")).is_some());
 }

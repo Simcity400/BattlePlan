@@ -3,6 +3,7 @@ pub mod exiles;
 pub mod governments_in_exile;
 pub mod next_elections;
 pub mod power_spending;
+pub mod power_spending_breakdown;
 pub mod power_spending_table;
 
 pub static DATASETS: &[dataset::Registration] = &[
@@ -16,4 +17,5 @@ pub static VIEWS: &[&views::View] = &[
     &governments_in_exile::DEFAULT,
     &power_spending_table::POLITICAL,
     &power_spending_table::COMMAND,
+    &power_spending_breakdown::DEFAULT,
 ];
