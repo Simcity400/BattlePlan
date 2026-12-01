@@ -417,7 +417,19 @@
    "tailMark",
    "markerMark",
    "markRing",
-   "crosshair"
+   "crosshair",
+   "endLabelFont",
+   "playheadRule",
+   "dateChipFont",
+   "dateChipHeight",
+   "dateChipPad",
+   "dateChipLift",
+   "dateChipRadius",
+   "dateChipClear",
+   "dateChipPlate",
+   "dateChipInk",
+   "hoverChipPlate",
+   "hoverChipInk"
   ],
   "bars": [
    "padX",

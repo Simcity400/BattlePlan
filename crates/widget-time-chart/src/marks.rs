@@ -93,6 +93,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     let tlabels = l
         .time_ticks
         .iter()
+        .filter(|(t, _)| l.tick_shown(t.hour))
         .filter_map(|(t, shaped)| {
             let text = shaped.as_ref()?;
             let at = (i64::from(t.hour) - i64::from(l.origin)) as f32;
@@ -211,10 +212,16 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         });
     }
     if !slots.dots.is_empty() {
-        out.group(Key::of(("tc", "g", "head")), stamps.head, |out| heads(l, &slots, cx, out));
+        out.group(Key::of(("tc", "g", "head")), stamps.head, |out| heads(l, &slots, out));
     }
     out.b.set_clip(ClipId::WIDGET);
+    if !slots.dots.is_empty() {
+        out.group(Key::of(("tc", "g", "dots")), stamps.head, |out| dots(l, &slots, cx, out));
+    }
     out.group(Key::of(("tc", "g", "tlabels")), stamps.tlabels, |out| tlabels(l, &slots, cx, out));
+    if let Some(chip) = &l.playhead {
+        out.group(Key::of(("tc", "g", "playhead")), stamps.playhead, |out| playhead(l, chip, cx, out));
+    }
     if let Some((lane, clip)) = slots.lane {
         out.b.set_clip(clip);
         out.group(Key::of(("tc", "g", "markers")), stamps.markers, |out| markers(l, lane, &slots.icons, cx, out));
@@ -227,10 +234,13 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if let Some((rect, entries, placed)) = &l.legend {
         out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| legend_entries(out, *rect, entries, placed, model.spec().unit.as_deref(), cx));
     }
-    if l.hover.is_some() {
+    if let Some(h) = &l.hover {
         out.b.set_clip(slots.clip);
         out.group(Key::of(("tc", "g", "hover")), stamps.hover, |out| hover(l, &slots, cx, out));
         out.b.set_clip(ClipId::WIDGET);
+        if let Some(chip) = &h.chip {
+            out.group(Key::of(("tc", "g", "hover-chip")), stamps.hover, |out| date_chip(Key::of(("tc", "hover-chip")), chip, cx.ink(cx.styles.time_chart.hover_chip_plate), cx.ink(cx.styles.time_chart.hover_chip_ink), false, cx, out));
+        }
     }
     semantics(model, l, out);
 }
@@ -242,8 +252,9 @@ fn ticks(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
         out.b.select_slot(*slot);
         let v = d.to_f64() as f32;
         let key = tick_key(d);
-        let ink = cx.ink(if d.units == 0 { st.baseline } else { st.grid });
-        let width = if d.units == 0 { cx.stroke(scene_style::StrokeRole::Axis) } else { cx.hairline() };
+        let zero = d.units == 0 && l.axis.lo < 0.0;
+        let ink = cx.ink(if zero { st.baseline } else { st.grid });
+        let width = if zero { cx.stroke(scene_style::StrokeRole::Axis) } else { cx.hairline() };
         out.b.line(key.child("grid"), (Point::new(plot.x0, v), Point::new(plot.x1, v)), width, ink);
         out.b.text(key.child("label"), Point::new((l.y_label_right - label.width).round(), v), &centred(label), cx.ink(st.tick_ink));
     }
@@ -263,12 +274,6 @@ fn time(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
             }
         });
     }
-    for (t, _) in &l.time_ticks {
-        if t.major && t.label.is_some() {
-            let at = (i64::from(t.hour) - i64::from(l.origin)) as f32 - l.x_origin;
-            out.b.line(Key::of(("tc", "year", t.hour)), (Point::new(at, plot.y0), Point::new(at, plot.y1)), cx.hairline(), cx.ink(st.grid));
-        }
-    }
 }
 
 fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
@@ -283,7 +288,7 @@ fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<Chart
 
 fn tlabels(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
-    for ((t, text), slot) in l.time_ticks.iter().filter_map(|(t, s)| Some((t, s.as_ref()?))).zip(&slots.tlabels) {
+    for ((t, text), slot) in l.time_ticks.iter().filter(|(t, _)| l.tick_shown(t.hour)).filter_map(|(t, s)| Some((t, s.as_ref()?))).zip(&slots.tlabels) {
         out.b.select_slot(*slot);
         let ink = cx.ink(if t.major { st.major_tick_ink } else { st.tick_ink });
         let y = baseline(l.axis_band.y0, l.axis_band.height(), text);
@@ -379,19 +384,45 @@ fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry
     }
 }
 
-fn heads(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn playhead(l: &ChartLayout, chip: &crate::layout::DateChip, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
+    out.still();
+    let x = l.plot.x1;
+    out.b.line(Key::of(("tc", "playhead")).child("rule"), (Point::new(x, l.plot.y0), Point::new(x, l.axis_band.y0)), cx.hairline(), cx.ink(st.playhead_rule));
+    date_chip(Key::of(("tc", "playhead-chip")), chip, cx.ink(st.date_chip_plate), cx.ink(st.date_chip_ink), true, cx, out);
+}
+
+fn date_chip(key: Key, chip: &crate::layout::DateChip, plate: Color, ink: Color, edged: bool, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    out.still();
+    let mut style = RectStyle::fill(plate).radius(cx.styles.time_chart.date_chip_radius);
+    if edged {
+        style = style.stroke(cx.hairline(), cx.ink(cx.styles.time_chart.grid));
+    }
+    out.b.rect(key.child("plate"), chip.rect, &style);
+    let r = chip.rect;
+    let x = f32::midpoint(r.x0, r.x1) - f32::midpoint(chip.text.width, 0.0);
+    out.b.text(key.child("text"), Point::new(x.round(), baseline(r.y0, r.height(), &chip.text)), &chip.text, ink);
+}
+
+fn heads(l: &ChartLayout, slots: &Slots, out: &mut Out<ChartTarget>) {
     let o = chunk_origin(l, l.visible.1);
-    let mut dots = slots.dots.iter();
     for (line, origins) in l.lines.iter().zip(&slots.lines) {
         let Some(h) = line.head else { continue };
-        let Some(dot) = dots.next() else { break };
         let Some(slot) = origins.at(o) else { continue };
         out.b.select_slot(slot);
         let local = |p: Point| Point::new(p.x - o as f32, p.y);
         out.b.line(line_key(line).child("lead"), Tween::new((local(h.from), local(h.now)), (local(h.from), local(h.next))), line.width, line.colour);
+    }
+}
+
+fn dots(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let mut dots = slots.dots.iter();
+    for line in &l.lines {
+        let Some(h) = line.head else { continue };
+        let Some(dot) = dots.next() else { break };
         out.b.select_slot(*dot);
-        let r = st.end_dot_radius;
+        let r = st.end_dot_radius + f32::midpoint(st.end_dot_ring, 0.0);
         let (fill, ring) = if crate::facts::qualified(h.shown) { (Color::TRANSPARENT, line.colour) } else { (line.colour, cx.ink(st.mark_ring)) };
         out.b.rect(Key::of(("tc", "dot", line.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
     }
@@ -405,7 +436,7 @@ fn hover(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
     out.b.line(Key::of(("tc", "crosshair")).child("rule"), (Point::new(0.0, plot.y0), Point::new(0.0, plot.y1)), cx.hairline(), cx.ink(st.crosshair));
     for (d, slot) in h.dots.iter().zip(&slots.halos) {
         out.b.select_slot(*slot);
-        let r = st.hover_halo;
+        let r = st.hover_halo + f32::midpoint(st.end_dot_ring, 0.0);
         let partial = crate::facts::qualified(d.shown);
         let fill = if partial { Color::TRANSPARENT } else { d.colour };
         let ring = if partial { d.colour } else { cx.ink(st.mark_ring) };

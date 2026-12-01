@@ -343,8 +343,19 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     Ok(shot)
 }
 
+#[derive(Deserialize)]
+struct Kind {
+    #[serde(default)]
+    kind: Option<String>,
+}
+
 fn run(spec_path: &Path, out: &Path) -> Result<(), String> {
-    let spec: Spec = serde_json::from_slice(&std::fs::read(spec_path).map_err(|e| format!("{}: {e}", spec_path.display()))?).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(spec_path).map_err(|e| format!("{}: {e}", spec_path.display()))?;
+    let kind: Kind = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if kind.kind.as_deref() == Some("time-chart") {
+        return time_chart::run(&bytes, out);
+    }
+    let spec: Spec = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let gpu = Gpu::new()?;
     let text = Arc::new(TextSystem::bundled_only());
@@ -373,5 +384,231 @@ fn main() {
     if let Err(e) = run(Path::new(spec), Path::new(out)) {
         eprintln!("look-shot: {e}");
         std::process::exit(1);
+    }
+}
+
+mod time_chart {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use app_harness::{Gpu, Offscreen, Shot};
+    use scene_marks::{ArtId, Color, Fades, Point, Rect};
+    use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+    use scene_text::TextSystem;
+    use serde::Deserialize;
+    use widget_core::body::Subject;
+    use widget_core::model::Paint;
+    use widget_core::value::Reason;
+    use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Panel, TimeChip, Value, ViewSwitch};
+    use widget_time_chart::{Darkness, TimeChart, TimeChartBuilder, Who};
+
+    use super::{Atlas, FLAG_BASE, Flag, ICON, beside, egui_layer, flag_pixels, hex, icon_pixels, over, read_png};
+
+    const DAY: i32 = 24;
+
+    #[derive(Deserialize)]
+    struct Spec {
+        name: String,
+        title: String,
+        size: (u32, u32),
+        origin: i32,
+        days: i32,
+        form: String,
+        #[serde(default)]
+        step: bool,
+        #[serde(default)]
+        percent: bool,
+        #[serde(default)]
+        hourly: bool,
+        #[serde(default)]
+        legend: Option<bool>,
+        #[serde(default)]
+        end_labels: Option<bool>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        views: Vec<String>,
+        #[serde(default)]
+        old: Option<PathBuf>,
+        series: Vec<Series>,
+        #[serde(default)]
+        markers: Vec<Marker>,
+        #[serde(default)]
+        gap: Option<(i32, i32)>,
+        states: Vec<State>,
+    }
+
+    #[derive(Deserialize)]
+    struct Series {
+        key: String,
+        name: String,
+        #[serde(default)]
+        colour: Option<String>,
+        #[serde(default)]
+        slot: Option<u8>,
+        #[serde(default)]
+        flag: Option<Flag>,
+        points: Vec<(i32, i64)>,
+        #[serde(default)]
+        holes: Vec<(i32, i32)>,
+    }
+
+    #[derive(Deserialize)]
+    struct Marker {
+        key: String,
+        day: i32,
+        title: String,
+        flag: usize,
+    }
+
+    #[derive(Deserialize)]
+    struct State {
+        name: String,
+        #[serde(default)]
+        hover: Option<(f32, f32)>,
+        #[serde(default)]
+        missing: bool,
+    }
+
+    fn reason(s: &str) -> Reason {
+        Reason::new(s).expect("a reason")
+    }
+
+    fn model(spec: &Spec, missing: bool) -> Result<widget_core::model::Valid<widget_time_chart::TimeChartModel>, String> {
+        let hour = spec.origin + spec.days * DAY;
+        let format = if spec.percent { Format::WholePercent } else { Format::Integer };
+        let mut b = match spec.form.as_str() {
+            "stacked" => TimeChartBuilder::stacked(spec.origin, hour, &spec.title, format),
+            "share" => TimeChartBuilder::share(spec.origin, hour, &spec.title, format),
+            _ => TimeChartBuilder::lines(spec.origin, hour, &spec.title, format),
+        };
+        if spec.step {
+            b.step();
+        }
+        if let Some(on) = spec.legend {
+            b.legend(on);
+        }
+        if let Some(on) = spec.end_labels {
+            b.end_labels(on);
+        }
+        let gap = spec.gap.filter(|_| missing);
+        if let Some((a, z)) = gap {
+            b.gap(spec.origin + a * DAY, Some(spec.origin + z * DAY + DAY - 1), Darkness::Gap, "The game was not running");
+        }
+        for (i, s) in spec.series.iter().enumerate() {
+            let paint = match (&s.colour, s.slot) {
+                (Some(c), _) => {
+                    let [r, g, bl] = hex(c)?;
+                    Paint::Recorded(Color::rgba(r, g, bl, u8::MAX))
+                }
+                (None, slot) => Paint::Series(slot.unwrap_or(0)),
+            };
+            let mut who = Who::named(&s.name, paint);
+            if s.flag.is_some() {
+                who = who.art(Art::new(format!("look:{i}"), s.key.clone()));
+            }
+            let holes: &[(i32, i32)] = if missing { &s.holes } else { &[] };
+            let mut readings: Vec<(i32, Value)> = holes.iter().map(|(a, _)| (spec.origin + a * DAY, Value::NotRecorded(reason("Not recorded for this country.")))).collect();
+            let hidden = |hour: i32| {
+                let day = hour.div_euclid(DAY);
+                gap.is_some_and(|(a, z)| (a..=z).contains(&day)) || holes.iter().any(|(a, z)| (*a..=*z).contains(&day))
+            };
+            let mut push = |hour: i32, hundredths: i64| {
+                if !hidden(hour) {
+                    readings.push((spec.origin + hour, Value::known(Fixed::from_i64(hundredths, 2).expect("a fixture value"))));
+                }
+            };
+            for (i, &(day, v)) in s.points.iter().enumerate() {
+                match s.points.get(i + 1).filter(|_| spec.hourly) {
+                    Some(&(next, w)) => {
+                        let span = (next - day) * DAY;
+                        for h in 0..span {
+                            push(day * DAY + h, (100.0 * (v as f64 + (w - v) as f64 * f64::from(h) / f64::from(span))).round() as i64);
+                        }
+                    }
+                    None => push(day * DAY, v * 100),
+                }
+            }
+            b.line(&s.key, who).readings(readings);
+        }
+        for m in &spec.markers {
+            b.marker(&m.key, spec.origin + m.day * DAY, &m.title).art(Art::new(format!("look:{}", m.flag), spec.series.get(m.flag).map(|s| s.key.clone()).unwrap_or_default()));
+        }
+        b.build().map_err(|e| format!("{e:?}"))
+    }
+
+    fn frame(spec: &Spec) -> FrameContent {
+        FrameContent {
+            title: spec.title.clone(),
+            icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
+            views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current: 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX) - 1) }),
+            time: Some(TimeChip::Live { playing: false }),
+            ..FrameContent::default()
+        }
+    }
+
+    fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &State) -> Result<Shot, String> {
+        let scale = Scale::new(1.0).map_err(|e| format!("{e:?}"))?;
+        let tokens = Tokens::resolve(Theme::built_in(mode), scale);
+        let styles = FamilyStyles::at(scale);
+        let cx = Ctx::new(&tokens, &styles, text.as_ref(), app_harness::ctx_revision(mode, 1.0)).with_art(&Atlas);
+        let size = (spec.size.0 as f32, spec.size.1 as f32);
+        let subject = Subject { subject: "this chart".into(), things: "readings".into(), loading_label: None, pinned: true };
+        let mut panel: Panel<TimeChart> = Panel::new(frame(spec), subject, size);
+        panel.set_body(Body::Picture);
+        panel.set_model(model(spec, state.missing)?, None);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        let pointer = state.hover.map(|(x, y)| Point::new(x, y));
+        if let Some(at) = pointer {
+            panel.pointer_move(&cx, at);
+        }
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
+        let look = app_harness::family_page::look(&tokens);
+        off.renderer.set_backdrop(look.backdrop);
+        off.renderer.set_tier(GlassTier::Full);
+        off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        let (fw, fh) = ((styles.bars.flag_w * 2.0).round() as u32, (styles.bars.flag_h * 2.0).round() as u32);
+        for (i, s) in spec.series.iter().enumerate() {
+            let Some(flag) = &s.flag else { continue };
+            let id = ArtId(FLAG_BASE + u32::try_from(i).map_err(|e| e.to_string())?);
+            off.renderer.set_art(&gpu.queue, id, &s.key, fw, fh, &flag_pixels(flag, fw, fh)?).map_err(|e| format!("{e:?}"))?;
+        }
+        if let Some(icon) = &spec.icon {
+            let path = if mode == Mode::Dark { icon.replace("{theme}", "dark") } else { icon.replace("{theme}", "light") };
+            let (w, h, px) = icon_pixels(Path::new(&path))?;
+            off.renderer.set_art(&gpu.queue, ArtId(ICON), "icon", w, h, &px).map_err(|e| format!("{e:?}"))?;
+        }
+        let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page }).map_err(|e| format!("{e:?}"))?;
+        off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
+        let mut shot = off.shot(gpu);
+        if let Some(tip) = panel.tooltip() {
+            over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+        }
+        Ok(shot)
+    }
+
+    pub fn run(bytes: &[u8], out: &Path) -> Result<(), String> {
+        let spec: Spec = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+        let gpu = Gpu::new()?;
+        let text = Arc::new(TextSystem::bundled_only());
+        for (mode, theme) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+            for state in &spec.states {
+                let shot = shoot(&gpu, &text, &spec, mode, state)?;
+                let name = format!("{}_{theme}_{}", spec.name, state.name);
+                shot.write_png(&out.join(format!("{name}.png"))).map_err(|e| e.to_string())?;
+                if let Some(dir) = &spec.old {
+                    let old = read_png(&dir.join(format!("{name}.png")))?;
+                    let ground = if mode == Mode::Dark { [40, 40, 40, 255] } else { [200, 200, 200, 255] };
+                    beside(&old, &shot, 12, ground).write_png(&out.join(format!("{name}.compare.png"))).map_err(|e| e.to_string())?;
+                }
+                println!("{name}");
+            }
+        }
+        Ok(())
     }
 }
