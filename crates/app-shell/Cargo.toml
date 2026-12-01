@@ -53,7 +53,6 @@ views.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true
 widget-table.workspace = true
-widget-time-chart.workspace = true
 widget-core.workspace = true
 winit = "=0.30.13"
 
@@ -64,6 +63,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 libc.workspace = true
 
 [dev-dependencies]
+widget-time-chart.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
