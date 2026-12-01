@@ -361,6 +361,10 @@ impl Fold for Factories {
         self.shown.take_day(out)
     }
 
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
     fn shown(&self) -> &State {
         self.shown.shown()
     }

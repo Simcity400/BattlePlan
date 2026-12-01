@@ -62,6 +62,8 @@ pub trait Fold: Send {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
 
+    fn fault(&self) -> Option<&str>;
+
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
         None
     }
@@ -476,6 +478,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.fold.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.fold.fault()
     }
 
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {

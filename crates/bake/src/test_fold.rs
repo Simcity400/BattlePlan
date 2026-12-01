@@ -51,6 +51,55 @@ impl Fold for Scripted {
         self.shown.take_day(out)
     }
 
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+pub(crate) struct Mistaken {
+    shown: Shown<u32>,
+    at: i32,
+    mistake: fn(&mut Shown<u32>),
+}
+
+impl Mistaken {
+    pub(crate) fn new(at: i32, mistake: fn(&mut Shown<u32>)) -> Self {
+        Self { shown: Shown::new(vec![Column::new("count", "count")]), at, mistake }
+    }
+}
+
+impl Fold for Mistaken {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if self.shown.has(1) {
+            self.shown.set_cell(1, 0, number(i64::from(at.hour)));
+        } else {
+            self.shown.set(1, key(1), vec![number(i64::from(at.hour))]);
+        }
+        if at.hour == self.at {
+            (self.mistake)(&mut self.shown);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
     fn shown(&self) -> &State {
         self.shown.shown()
     }
