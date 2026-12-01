@@ -314,21 +314,48 @@ fn baked_whole(campaign: &Campaign, instance: &dataset::Instance, chunks: &[Span
 }
 
 #[test]
-fn a_one_hour_chunk_is_never_reported_whole_without_its_day() {
-    let campaign = campaign_over("one-hour-chunk", 4_300..4_321);
-    let chunks = dataset::chunks(campaign.opened.span);
-    assert_eq!(chunks.last().map(|c| (c.first(), c.last())), Some((4_320, 4_320)), "the last chunk is one hour long");
-    let plan = Plan { instances: armies(), from: None, through: None, workers: 1, registered: crate::chains() };
-    let outcomes = Mutex::new(Vec::new());
-    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &|p: crate::Progress| outcomes.lock().unwrap().push((p.instance, p.chunk, p.done)), &AtomicBool::new(false));
-    let last = chunks[1];
-    for instance in &plan.instances {
-        let frontier = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, last), last, dataset::StateCodec).unwrap().map(|c| c.frontier());
-        let whole = frontier.is_some_and(|f| f.fine_through == last.last() && f.coarse_through == Some(last.last()));
-        let reported = outcomes.lock().unwrap().iter().any(|(i, chunk, done)| plan.instances[*i] == *instance && *chunk == last && matches!(done, Done::Baked | Done::Present));
-        assert!(whole || !reported, "{instance}: a one-hour chunk was reported whole with {frontier:?}: {:?}", baked.ended);
+fn a_one_hour_chunk_ends_with_its_hour_and_its_day() {
+    for (name, hours) in [("the last chunk one hour", 4_300..4_321), ("the first chunk one hour", 4_319..4_340), ("a one-hour branch", 4_320..4_321)] {
+        let campaign = campaign_over(&format!("one-hour-{}", hours.start * 10 + hours.end % 10), hours);
+        let chunks = dataset::chunks(campaign.opened.span);
+        assert!(chunks.iter().any(|c| c.first() == c.last()), "{name}: a chunk is one hour long: {chunks:?}");
+        let plan = Plan { instances: armies(), from: None, through: None, workers: 1, registered: crate::chains() };
+        let first = run(&campaign, &plan);
+        assert!(matches!(first.ended, Ended::Complete), "{name}: {:?}", first.ended);
+        assert!(first.outcomes.iter().all(|(_, done)| *done == Done::Baked), "{name}: {:?}", first.outcomes);
+        for instance in &plan.instances {
+            baked_whole(&campaign, instance, &chunks, &first.ended);
+        }
+        let again = run(&campaign, &plan);
+        assert!(again.outcomes.iter().all(|(_, done)| *done == Done::Present), "{name}: a unit whole in its hours and its day is present: {:?}", again.outcomes);
     }
-    assert!(!matches!(baked.ended, Ended::Complete), "a run that left a one-hour chunk without its day ended complete");
+}
+
+#[test]
+fn a_unit_removed_after_planning_is_not_reported_present() {
+    let campaign = campaign("discarded-after-planning");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let (span, recording) = (chunk(&campaign), &campaign.opened.recording);
+    let factories = &plan.instances[2];
+    let registration = crate::registration_of(&plan.registered, factories).unwrap();
+    let outcomes = Mutex::new(Vec::new());
+    let discarded = AtomicBool::new(false);
+    let progress = |p: crate::Progress| {
+        if p.instance == 0 && !discarded.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            assert!(dataset::discard_unit(&campaign.cache, recording, registration, factories, span).unwrap(), "the app discards a unit the plan judged present");
+        }
+        outcomes.lock().unwrap().push((p.instance, p.done));
+    };
+    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &progress, &AtomicBool::new(false));
+    assert!(discarded.load(std::sync::atomic::Ordering::SeqCst), "the discard fell between planning and the unit's settlement");
+    assert!(matches!(baked.ended, Ended::Complete), "{:?}", baked.ended);
+    let outcomes = outcomes.into_inner().unwrap();
+    let whole = crate::frontier(&campaign.cache, recording, registration, factories, span) == Some(span.last());
+    assert!(whole || !outcomes.contains(&(2, Done::Present)), "a unit discarded after planning was reported present: {outcomes:?}");
+    assert!(outcomes.contains(&(2, Done::Baked)) && whole, "the run bakes the discarded unit again: {outcomes:?}");
+    let report = dataset::read_report(&campaign.cache, &manifest(&campaign)).unwrap().expect("a report");
+    assert!(report.iter().all(|(_, outcome)| *outcome == dataset::Reported::Whole), "{report:?}");
 }
 
 #[test]
