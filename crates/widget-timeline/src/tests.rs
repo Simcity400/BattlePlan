@@ -484,6 +484,92 @@ fn gap_hours_have_no_run_target() {
 }
 
 #[test]
+fn clicking_a_recording_gap_between_runs_never_seeks() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let paused = "The collector was paused.";
+    let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
+    b.gap(FIRST + 4, Some(FIRST + 5), reason(paused));
+    b.lane("l", text("Lane"));
+    b.run("l", "r", FIRST + 1, Some(FIRST + 2));
+    let mut p = panel((640.0, 300.0));
+    p.set_model(v(b.build().unwrap().into_model()), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let band = l.lane_rect(&l.lines[0]);
+    let x = f32::midpoint(l.x(FIRST + 5), l.x(FIRST + 6));
+    let label = Point::new(l.body.x0 + 2.0, band.centre().y);
+    for y in [band.centre().y, band.y0 + 1.0, band.y1 - 2.0] {
+        let at = Point::new(x, y);
+        let _ = p.pointer_move(&cx, at);
+        let mut intents = p.press(&cx, at, widget_core::Button::Primary);
+        intents.extend(p.release(&cx, at, widget_core::Button::Primary));
+        assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click on the hatched gap at {at:?} seeks to no run: {intents:?}");
+        assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
+        let tip = p.tooltip().unwrap();
+        assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap says its reason at {at:?}: {:?}", tip.rows);
+    }
+    let _ = p.pointer_move(&cx, label);
+    assert_eq!(p.state().list.hover, Some(TimelineTarget::Lane(RowKey::from("l"))), "the label column outside the hatch is still the lane");
+}
+
+fn sliding(hour: i32, run_end: Option<i32>) -> TimelineModel {
+    let mut b = TimelineBuilder::new(hour, FIRST);
+    b.trailing(100);
+    b.lane("l", text("Lane"));
+    b.run("l", "r", FIRST + 50, run_end);
+    b.build().unwrap().into_model()
+}
+
+fn posed_at(l: &TimelineLayout, hour: i32, f: f32) -> f32 {
+    let next = l.next_window.unwrap();
+    let base = l.window.start;
+    let mix = |a: i32, b: i32| f64::from(a - base) + f64::from(b - a) * f64::from(f);
+    let (s, e) = (mix(l.window.start, next.start), mix(l.window.end, next.end));
+    l.geo.plot.0 + ((f64::from(hour - base) - s) / (e - s) * f64::from(l.geo.plot.1 - l.geo.plot.0)) as f32
+}
+
+#[test]
+fn a_closed_run_tooltip_follows_the_projected_window() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel((640.0, 200.0));
+    p.set_model(v(sliding(FIRST + 99, Some(FIRST + 51))), Some(v(sliding(FIRST + 119, Some(FIRST + 51)))));
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    assert_eq!((l.window, l.next_window), (crate::Span { start: FIRST, end: FIRST + 100 }, Some(crate::Span { start: FIRST + 20, end: FIRST + 120 })));
+    let y = l.hit_rects().into_iter().find(|(t, _)| matches!(t, TimelineTarget::Run(..))).unwrap().1.centre().y;
+    let f = 0.5;
+    let (x0, x1) = (posed_at(l, FIRST + 50, f), posed_at(l, FIRST + 52, f));
+    p.pose(&cx, &Clock::still(f));
+    let _ = p.pointer_move(&cx, Point::new(f32::midpoint(x0, x1), y));
+    assert_eq!(p.state().list.hover, Some(TimelineTarget::Run(RowKey::from("l"), run_key("l", "r"))));
+    let anchor = p.tooltip().unwrap().anchor;
+    assert!((anchor.x0 - x0).abs() < 0.01 && (anchor.x1 - x1).abs() < 0.01, "the run is drawn at {x0}..{x1} and its tooltip points at {}..{}", anchor.x0, anchor.x1);
+}
+
+#[test]
+fn a_live_run_end_is_picked_where_it_is_drawn_mid_tween() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel((640.0, 200.0));
+    p.set_model(v(sliding(FIRST + 99, None)), Some(v(sliding(FIRST + 119, None))));
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let y = l.hit_rects().into_iter().find(|(t, _)| matches!(t, TimelineTarget::Run(..))).unwrap().1.centre().y;
+    let right = l.geo.plot.1;
+    for f in [0.25, 0.5, 0.75] {
+        assert!((posed_at(p.layout().unwrap(), FIRST + 100 + (20.0 * f) as i32, f) - right).abs() < 0.01, "the open run is drawn to the plot's end at {f}");
+        p.pose(&cx, &Clock::still(f));
+        let at = Point::new(right - 2.0, y);
+        let _ = p.pointer_move(&cx, at);
+        assert_eq!(p.state().list.hover, Some(TimelineTarget::Run(RowKey::from("l"), run_key("l", "r"))), "the grown end of the bar at {f} is the run");
+        let anchor = p.tooltip().unwrap().anchor;
+        assert!((anchor.x1 - right).abs() < 0.01, "the tooltip points at the bar's drawn end {right} at {f}, not {}", anchor.x1);
+    }
+}
+
+#[test]
 fn a_wheel_over_the_axis_zooms_around_the_pointer_and_horizontal_wheel_pans() {
     let kit = Kit::new();
     let cx = kit.cx();

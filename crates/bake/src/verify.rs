@@ -108,7 +108,7 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
             let inside: Vec<i32> = wanted.iter().copied().filter(|&h| chunk.contains(h)).collect();
             let Some(&last) = inside.last() else { continue };
             let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
-            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
+            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset], &opened.facts);
             let mut costs = [Cost::default()];
             let mut scratch = Vec::new();
             for hour in chunk.first()..=last {
@@ -154,7 +154,7 @@ pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, inst
 
 fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
     let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
-    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
+    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset], &opened.facts);
     let mut costs = [Cost::default()];
     let mut scratch = Vec::new();
     let frontier = cursor.frontier();

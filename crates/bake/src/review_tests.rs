@@ -874,9 +874,9 @@ fn an_unchanged_stretch_commits_rarely() {
 fn datasets_over_shared_tables_share_one_reader_per_table() {
     let recording = dataset::testing::Plan::new(vec![dataset::testing::RunPlan::new(vec![dataset::testing::HourPlan::recorded(Vec::new())])]).write();
     let (army, factories) = (&dataset::army::DATASET, &dataset::factories::DATASET);
-    let alone = |dataset: &'static dataset::Dataset| drive::Readers::new(&recording.recording, &recording.stretches, &[dataset]).tables();
+    let alone = |dataset: &'static dataset::Dataset| drive::Readers::new(&recording.recording, &recording.stretches, &[dataset], &recording.facts).tables();
     assert_eq!((alone(army), alone(factories)), (5, 3));
-    assert_eq!(drive::Readers::new(&recording.recording, &recording.stretches, &[army, factories]).tables(), 6, "the holder tables both read are opened once");
+    assert_eq!(drive::Readers::new(&recording.recording, &recording.stretches, &[army, factories], &recording.facts).tables(), 6, "the holder tables both read are opened once");
 }
 
 fn chains(span: Span) -> (dataset::Manifest, dataset::Manifest) {

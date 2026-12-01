@@ -155,12 +155,16 @@ fn appearance(settings: &Settings) -> scene_style::Appearance {
     }
 }
 
+pub fn built_in(settings: &Settings, mode: Mode) -> Theme {
+    Theme::built_in(mode).with_appearance(&appearance(settings))
+}
+
 pub fn theme(settings: &Settings, mode: Mode) -> Result<Theme, String> {
     let inputs = inputs(settings, mode)?;
-    let appearance = appearance(settings);
     if inputs == ThemeInputs::reference(mode) {
-        return Ok(Theme::built_in(mode).with_appearance(&appearance));
+        return Ok(built_in(settings, mode));
     }
+    let appearance = appearance(settings);
     Theme::custom(inputs).map(|theme| theme.with_appearance(&appearance)).map_err(|error| error.to_string())
 }
 
