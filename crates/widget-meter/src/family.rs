@@ -65,8 +65,8 @@ impl Family for Meters {
         layout.visible.iter().flat_map(|p| p.row.drawn(&p.key.0)).collect()
     }
 
-    fn tooltip(model: &MeterModel, layout: &MeterLayout, target: &MeterTarget, _: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &MeterModel, layout: &MeterLayout, target: &MeterTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 }
 

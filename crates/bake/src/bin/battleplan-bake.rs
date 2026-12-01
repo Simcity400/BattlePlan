@@ -28,7 +28,7 @@ fn parse<T: std::str::FromStr>(args: &[String], name: &str) -> io::Result<Option
 
 fn instance(text: &str) -> io::Result<Instance> {
     let (name, query) = text.split_once('?').unwrap_or((text, ""));
-    let descriptor = dataset::find(name).ok_or_else(|| io::Error::other(format!("no dataset is named {name}")))?;
+    let descriptor = catalogue::dataset(name).map(|d| d.descriptor()).ok_or_else(|| io::Error::other(format!("no dataset is named {name}")))?;
     let given: Vec<(&str, &str)> = query.split('&').filter(|p| !p.is_empty()).filter_map(|p| p.split_once('=')).collect();
     descriptor.params(given).map(|p| descriptor.instance(p)).map_err(|e| io::Error::other(e.to_string()))
 }
@@ -109,9 +109,9 @@ fn interrupted_check() -> i32 {
 fn run() -> io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
-        for d in dataset::datasets() {
-            let tables: Vec<String> = d.inputs.iter().map(|i| format!("{:?}", i.table)).collect();
-            println!("{}\tv{}\t{}\t{}", d.descriptor.name, d.descriptor.version, d.descriptor.title, tables.join(","));
+        for d in catalogue::datasets() {
+            let tables: Vec<String> = d.inputs().iter().map(|i| format!("{:?}", i.table)).collect();
+            println!("{}\tv{}\t{}\t{}", d.name(), d.descriptor().version, d.descriptor().title, tables.join(","));
         }
         return Ok(0);
     }
@@ -128,7 +128,7 @@ fn run() -> io::Result<i32> {
     let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
     let mut instances: Vec<Instance> = values(&args, "--dataset").iter().map(|t| instance(t)).collect::<io::Result<_>>()?;
     if instances.is_empty() {
-        instances = dataset::all().map(|d| d.instance(d.defaults())).collect();
+        instances = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
     }
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
@@ -143,21 +143,29 @@ fn run() -> io::Result<i32> {
         workers: parse(&args, "--workers")?.unwrap_or(1),
         coarse: !args.iter().any(|a| a == "--hourly-only"),
         fine: !args.iter().any(|a| a == "--daily-only"),
-        registered: bake::chains(),
+        registered: catalogue::datasets().collect(),
     };
     let report = if args.iter().any(|a| a == "--verify-only") {
         None
     } else {
+        let (baked_units, present_units) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         let progress = |p: Progress| {
             let pass = if p.pass == Pass::Coarse { "daily" } else { "hourly" };
             let (name, first, last) = (&plan.instances[p.instance], p.chunk.first(), p.chunk.last());
             match p.done {
                 Done::Baked => eprintln!("{name} {pass} {first}..{last} through {:?}", p.through),
                 Done::Skipped(skip) => eprintln!("{name} {pass} {first}..{last} skipped: {}", skip.reason()),
+                Done::Present => eprintln!("{name} {pass} {first}..{last} present"),
                 Done::Stopped => eprintln!("{name} {pass} {first}..{last} stopped through {:?}", p.through),
             }
+            match p.done {
+                Done::Baked => baked_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                Done::Present => present_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                Done::Skipped(_) | Done::Stopped => 0,
+            };
         };
         let baked = bake::bake(&opened, &cache, &plan, &progress, &STOP);
+        eprintln!("battleplan-bake: {} units baked, {} already present", baked_units.into_inner(), present_units.into_inner());
         skips(&baked.report.total());
         match baked.ended {
             Ended::Complete | Ended::Skipped => Some(baked.report),

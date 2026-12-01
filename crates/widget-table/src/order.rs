@@ -66,7 +66,11 @@ impl Ordered {
     }
 
     pub fn position(&self, id: &LineId) -> Option<usize> {
-        self.lines.iter().position(|l| &l.id == id)
+        self.lines.iter().position(|l| {
+            #[cfg(test)]
+            crate::work::add(&crate::work::VISITS, 1);
+            &l.id == id
+        })
     }
 }
 

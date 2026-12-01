@@ -1412,8 +1412,6 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
 }
 
 #[test]
-// quarantine: #1851 waits for the hit path to report the pointer in the projection's own coordinate
-#[ignore = "item 15, scheduled after the panel and hit-test changes: the plot's hit under the time projection reports the pointer's hour, and the reducer reads it"]
 fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glide() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -2126,4 +2124,31 @@ fn a_held_window_steps_in_place_by_what_its_edge_gained() {
     assert!(Arc::ptr_eq(&window, after), "the window is stepped in place, never copied");
     let rebuilt = windowed(&chart(20, H1936, end + 30, 24, None), shift, edge);
     assert_eq!(*held, rebuilt, "kept equals rebuilt");
+}
+
+#[test]
+fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its_state_never_one_reading() {
+    use widget_core::model::series::flag;
+    use widget_core::tooltip::TipValue;
+    let kit = Kit::new();
+    let full = gappy_years(1);
+    let whole = draw(&kit, &full, None, &ChartState::default(), 500.0, 300.0);
+    let shift = whole.layout.shift;
+    let held = windowed(&full, shift, full.hour() - 200);
+    let laid = draw(&kit, &held, None, &ChartState::default(), 500.0, 300.0);
+    let line = &held.series.lines()[0];
+    let p = line.history.prefix().expect("a held window");
+    let at = |b: u64| held.series.hour_of((p.first + b) << p.shift) + 3;
+    let mixed = (0..p.sums.len() as u64).find(|&b| p.sums[b as usize].flags & (flag::VALUE | flag::MISSING) == flag::VALUE | flag::MISSING).expect("a bucket with a reading and a missing hour");
+    let plain = (0..p.sums.len() as u64).find(|&b| p.sums[b as usize].flags & (flag::MISSING | flag::ABSENT) == 0 && p.sums[b as usize].flags & flag::VALUE != 0 && p.sums[b as usize].min != p.sums[b as usize].max).expect("a bucket of readings only");
+    let tip = |hour: i32| crate::family::tooltip(&held, &laid.layout, &ChartTarget::Hour(hour)).expect("an hour tooltip");
+    let row = |hour: i32| tip(hour).rows.into_iter().find(|r| r.label == "Country 0").expect("the line's row");
+    let sum = p.sums[mixed as usize];
+    assert!(matches!(&row(at(mixed)).value, TipValue::Partial { exact, reason } if exact.contains('–') && reason == crate::family::PART_UNRECORDED), "a bucket with a missing hour says its range and that part is not recorded: {:?} for {sum:?}", row(at(mixed)).value);
+    assert!(matches!(&row(at(plain)).value, TipValue::Exact(range) if range.contains('–')), "a bucket of readings says its lowest and highest: {:?}", row(at(plain)).value);
+    assert!(full.series.value_at(&line.key, at(plain)).is_some() && held.series.value_at(&line.key, at(plain)).is_none(), "the held window has no reading at that hour, and invents none");
+    assert!(tip(at(plain)).note.is_some_and(|n| n.contains(crate::family::HELD)), "the tooltip says the hours are one summary");
+    let edge = held.hour() - 10;
+    assert!(matches!(&row(edge).value, TipValue::Exact(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
+    assert_eq!(tip(edge).note, None);
 }

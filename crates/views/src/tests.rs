@@ -4,12 +4,20 @@ use dataset::State;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue, Value};
 
-use crate::{OptionValue, Program, ViewError, all, find};
+use crate::{OptionValue, Program, VIEWS, View, ViewError};
+
+fn all() -> impl Iterator<Item = &'static View> {
+    VIEWS.iter().copied()
+}
+
+fn find(kind: &str, view: &str) -> Option<&'static View> {
+    all().find(|v| v.kind == kind && v.view == view)
+}
 
 #[test]
 fn registration_enumerates_every_declared_view_and_each_reads_a_registered_dataset() {
     let ids: Vec<String> = all().map(|v| v.id()).collect();
-    assert_eq!(ids, ["army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/mix", "factories/race"]);
+    assert_eq!(ids, ["army-size/race", "army-size/mix", "army-size/table", "factories/race", "factories/mix", "factories/country"]);
     for view in all() {
         let options = view.options(Vec::new()).unwrap();
         let sources = view.sources(&options).unwrap();

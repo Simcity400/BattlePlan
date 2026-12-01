@@ -365,11 +365,12 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     let accounted = |g: &NodeGeo, u: &Unaccounted| if matches!(u, Unaccounted::Some(_)) { g.known.min(g.solid) } else { g.solid };
     let then = c.then.filter(|(_, r)| glides(&read.figure, &r.entries[i].figure) && matches!(r.entries[i].unaccounted, Unaccounted::Some(_)) == matches!(read.unaccounted, Unaccounted::Some(_))).map(|(t, r)| (t.nodes[i], &r.entries[i].unaccounted));
     let bar_state = shown_of(&read.figure);
+    let solid = accounted(&g, &read.unaccounted);
+    let glide = then.filter(|_| read.figure.measured().is_some() && solid > 0.0).map(|(t, u)| (t, accounted(&t, u))).filter(|(_, s)| *s > 0.0);
     if read.figure.measured().is_some() {
-        let solid = accounted(&g, &read.unaccounted);
         if solid > 0.0 {
             let now = bar_rect(x, w, &g, solid);
-            let to = then.map(|(t, u)| (t, accounted(&t, u))).filter(|(_, s)| *s > 0.0).map_or(now, |(t, s)| bar_rect(x, w, &t, s));
+            let to = glide.map_or(now, |(t, s)| bar_rect(x, w, &t, s));
             pen.marks.push(Mark::Rect { rect: Tween::new(now, to), radius, ink });
         }
         if matches!(read.figure, Value::Partial { .. }) {
@@ -454,6 +455,16 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         g.slot.0 + g.slot.1,
     );
     let slot = if e.side == Side::Centre { Rect::new(x - st.label_gap, g.slot.0, x + w + st.label_gap, g.bar.0 + g.bar.1) } else { slot };
+    let column = |g: &NodeGeo| match e.side {
+        Side::Centre => Rect::new(slot.x0, g.bar.0, slot.x1, g.bar.0 + g.bar.1),
+        _ => Rect::new(x, g.slot.0, x + w, g.slot.0 + g.slot.1),
+    };
+    let names = match e.side {
+        Side::Left => Rect::new(slot.x0, slot.y0, x, slot.y1),
+        Side::Right => Rect::new(x + w, slot.y0, slot.x1, slot.y1),
+        Side::Centre => Rect::new(slot.x0, slot.y0, slot.x1, g.bar.0),
+    };
+    let hits = vec![Hit::Rect(Tween::new(column(&g), glide.map_or(column(&g), |(t, _)| column(&t)))), Hit::Rect(Tween::from(names))];
     if focused(c.state) == Some(&target) {
         pen.marks.push(Mark::Ring { rect: slot });
     }
@@ -467,7 +478,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         target,
         subject,
         marks: pen.marks,
-        hits: vec![Hit::Rect(slot)],
+        hits,
         sem: Sem { rect: slot, name: name.spoken, printed: figure_text(&printed), spoken },
         row: row_key,
         edge: false,
@@ -516,16 +527,17 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let split = facts.as_ref().filter(|f| f.split_drawn());
     let x = curve.x();
     let k = curve.curvature;
+    let next_parts: Option<(f64, Vec<f64>)> = split.zip(next).zip(then.as_ref()).and_then(|((f, (nm, nc)), _)| {
+        let e = nm.edges.position(&link.edges[0])?;
+        let nf = compose_edge(nm, nc, e);
+        let same = nf.parts.len() == f.parts.len() && nf.parts.iter().zip(&f.parts).all(|(a, b)| a.key == b.key && a.amount.amount().is_some() == b.amount.amount().is_some()) && nf.split_drawn();
+        same.then(|| (nf.amount.amount().unwrap_or(0.0), nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect()))
+    });
+    let then = then.filter(|_| split.is_none() || next_parts.is_some());
     if g.band > 0.0 {
         match split {
             Some(f) => {
                 let whole = f.amount.amount().unwrap_or(0.0);
-                let next_parts: Option<(f64, Vec<f64>)> = next.zip(then.as_ref()).and_then(|((nm, nc), _)| {
-                    let e = nm.edges.position(&link.edges[0])?;
-                    let nf = compose_edge(nm, nc, e);
-                    let same = nf.parts.len() == f.parts.len() && nf.parts.iter().zip(&f.parts).all(|(a, b)| a.key == b.key && a.amount.amount().is_some() == b.amount.amount().is_some()) && nf.split_drawn();
-                    same.then(|| (nf.amount.amount().unwrap_or(0.0), nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect()))
-                });
                 let share = |v: f64, of: f64| if of > 0.0 { (v / of) as f32 } else { 0.0 };
                 let (mut off_now, mut off_then) = (0.0f32, 0.0f32);
                 let moving = then.as_ref().zip(next_parts.as_ref());
