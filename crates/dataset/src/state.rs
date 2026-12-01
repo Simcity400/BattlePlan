@@ -437,21 +437,33 @@ impl<K: Ord + Copy> Day<K> {
         Self { rows: BTreeMap::new(), cells: Vec::new(), marks: Vec::new(), wide: BTreeSet::new(), missing: None, population: Population::default(), start: None }
     }
 
-    fn row(&mut self, at: Option<usize>, id: K, was: Option<&Row>) {
-        if self.rows.contains_key(&id) {
+    fn arrive(&mut self, id: K) {
+        self.rows.entry(id).or_insert(None);
+    }
+
+    fn leave(&mut self, leaving: &[(K, usize)], rows: &[Row]) {
+        let leaving: Vec<(K, usize)> = leaving.iter().copied().filter(|(id, _)| !self.rows.contains_key(id)).collect();
+        if leaving.is_empty() {
             return;
         }
-        let touched = at.is_some_and(|at| self.marks[at] != 0) || !self.wide.is_empty();
-        let image = was.map(|row| {
-            let mut cells = row.cells.clone();
+        let touched = !self.wide.is_empty() || leaving.iter().any(|&(_, at)| self.marks[at] != 0);
+        if touched {
+            self.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
+        }
+        let mut next = 0;
+        for (id, at) in leaving {
+            let mut cells = rows[at].cells.clone();
             if touched {
-                for (_, column, was) in self.cells.iter().filter(|(other, ..)| *other == id) {
+                let skipped = self.cells[next..].iter().take_while(|(other, ..)| *other < id).count();
+                let own = self.cells[next + skipped..].iter().take_while(|(other, ..)| *other == id).count();
+                crate::fold::visit(skipped + own);
+                for (_, column, was) in &self.cells[next + skipped..next + skipped + own] {
                     cells[*column as usize] = was.cell();
                 }
+                next += skipped + own;
             }
-            (row.key.clone(), cells)
-        });
-        self.rows.insert(id, image);
+            self.rows.insert(id, Some((rows[at].key.clone(), cells)));
+        }
     }
 
     fn cell(&mut self, at: usize, id: K, column: usize, old: &Cell) {
@@ -520,6 +532,17 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
         }
     }
     drop(set);
+    if let Some(day) = day.as_deref_mut() {
+        let leaving: Vec<(K, usize)> = changes
+            .iter()
+            .filter_map(|(id, want)| match (ids.binary_search(id), want) {
+                (Ok(at), None) => Some((*id, at)),
+                (Ok(at), Some((key, cells))) if rows[at].key != *key && cells.len() == width => Some((*id, at)),
+                _ => None,
+            })
+            .collect();
+        day.leave(&leaving, rows);
+    }
     for (id, want) in changes {
         if let Some((_, cells)) = want.as_ref().filter(|(_, cells)| cells.len() != width) {
             misplaced(fault, || format!("row {id:?} was set with {} cells for {width} columns", cells.len()));
@@ -527,22 +550,14 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
         }
         match (ids.binary_search(&id), want) {
             (Err(_), None) => {}
-            (Ok(at), None) => {
-                if let Some(day) = day.as_deref_mut() {
-                    day.row(Some(at), id, Some(&rows[at]));
-                }
-                removed.push(at);
-            }
+            (Ok(at), None) => removed.push(at),
             (Err(_), Some((key, cells))) => {
                 if let Some(day) = day.as_deref_mut() {
-                    day.row(None, id, None);
+                    day.arrive(id);
                 }
                 inserted.push((id, key, cells));
             }
             (Ok(at), Some((key, cells))) if rows[at].key != key => {
-                if let Some(day) = day.as_deref_mut() {
-                    day.row(Some(at), id, Some(&rows[at]));
-                }
                 removed.push(at);
                 inserted.push((id, key, cells));
             }

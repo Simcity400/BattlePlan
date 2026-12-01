@@ -584,3 +584,29 @@ fn duplicate_row_keys_refuse_the_hour_before_any_delta_is_published() {
         assert!(shown.fault().is_some_and(|why| why.starts_with(crate::MISPLACED) && why.contains("key another row")), "{named}: {:?}", shown.fault());
     }
 }
+
+#[test]
+fn refusing_a_changed_table_visits_each_saved_cell_once() {
+    const ROWS: u32 = 1_500;
+    const WIDTH: usize = 15;
+    let mut shown = crate::Shown::<u32>::new((0..WIDTH).map(|at| Column::new(format!("c{at}"), "c")).collect());
+    for id in 0..ROWS {
+        shown.set(id, RowKey::new(format!("T{id}#{id}")), vec![known(i64::from(id)); WIDTH]);
+    }
+    shown.take(&mut Vec::new());
+    shown.take_day(&mut Vec::new());
+    for id in 0..ROWS {
+        for column in 0..WIDTH {
+            shown.set_cell(id, column, known(i64::from(id) + 1 + column as i64));
+        }
+    }
+    shown.take(&mut Vec::new());
+    let start = fold::VISITS.with(std::cell::Cell::get);
+    shown.clear();
+    shown.take(&mut Vec::new());
+    let spent = fold::VISITS.with(std::cell::Cell::get) - start;
+    let saved = u64::from(ROWS) * WIDTH as u64;
+    assert!(spent <= 4 * (u64::from(ROWS) + saved), "a refusal after a day that changed every figure visited {spent} entries for {saved} saved cells");
+    assert!(shown.take_day(&mut Vec::new()), "and the day still ends with every row gone");
+    assert!(shown.shown().table.is_empty());
+}
