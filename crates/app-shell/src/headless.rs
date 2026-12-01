@@ -189,6 +189,11 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 shell.settle();
                 turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
             }
+            Action::WaitBakes => {
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                shell.wait_bakes();
+                turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+            }
             Action::Visible(on) => window.minimised = !on,
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
             Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,

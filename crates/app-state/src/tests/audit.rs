@@ -695,6 +695,7 @@ impl Children {
                 AppEvent::Bake(BakeEvent::NotStarted { token, .. } | BakeEvent::Exited { token, .. }) => {
                     self.alive.remove(token);
                 }
+                AppEvent::Damaged { revision, branch, .. } => self.alive.retain(|_, chain| chain.revision != *revision || chain.branch != *branch),
                 _ => {}
             }
         }
@@ -720,6 +721,13 @@ impl Children {
         assert_eq!(believed, self.alive, "B2: the children the bake machine believes alive are not the ones the open campaigns asked for, after {next:?}");
         let keys: BTreeSet<&crate::bake::Chain> = believed.values().collect();
         assert_eq!(keys.len(), believed.len(), "B2: two children bake one revision, branch and join chain, after {next:?}");
+        let mut acting = BTreeSet::new();
+        for (_, launch) in app.bakes().launches().filter(|(_, launch)| launch.child.in_flight()) {
+            assert!(acting.insert(launch.order.chain.clone()), "B4: a child starts while another of its chain may still run, after {next:?}");
+        }
+        for rebuild in app.bakes().rebuilds().iter().filter(|rebuild| rebuild.now != crate::bake::Try::Waiting) {
+            assert!(acting.insert(rebuild.chain.clone()), "B4: a discard acts beside a child or another discard of its chain, after {next:?}");
+        }
         if effects.iter().any(|effect| matches!(effect, AppEffect::Exit | AppEffect::Update(UpdateEffect::Install { .. }))) {
             assert!(!app.bakes().in_flight(), "B3: the app left with a bake child in flight, after {next:?}");
         }

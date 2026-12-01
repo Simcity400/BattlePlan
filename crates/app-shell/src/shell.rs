@@ -136,8 +136,8 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
     Filed { destination: PathBuf, event: FilesEvent },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
-    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool },
-    Rebaked { generation: u64, token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
+    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool },
+    Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
     BakeExited { token: Token, exit: app_state::bake::Exit },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
@@ -259,6 +259,7 @@ pub struct Shell {
     timed_since: BTreeMap<app_state::layout::PlacementId, f64>,
     baking: Option<String>,
     pub(crate) rebakes: (u64, u64),
+    pub(crate) bakes_ended: u64,
     pub(crate) intents: Vec<String>,
     pub(crate) flags: crate::flags::Art,
     cache: Option<CacheMeasure>,
@@ -444,6 +445,7 @@ impl Shell {
             timed_since: BTreeMap::new(),
             baking: None,
             rebakes: (0, 0),
+            bakes_ended: 0,
             intents: Vec::new(),
             flags: crate::flags::Art::default(),
             cache: None,
@@ -515,6 +517,11 @@ impl Shell {
             }
         }
         self.held.extend(self.children.settle().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
+    }
+
+    pub fn wait_bakes(&mut self) {
+        self.settle();
+        self.held.extend(self.children.finished().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
     }
 
     pub fn fail_jobs(&mut self, jobs: u32) {
@@ -1258,8 +1265,8 @@ impl Shell {
                     _ => (instances.iter().map(|_| Progress::default()).collect(), false),
                 };
                 let progress = instances.into_iter().zip(progress).collect();
-                Done::Progressed { generation, role, revision, recording, branch, progress, baked }
-            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true }));
+                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false }
+            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
@@ -1855,13 +1862,13 @@ impl Shell {
                 }));
             }
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
-            AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, document),
-            AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, document),
+            AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
+            AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, *document),
             AppEffect::CheckFolders { token, folders } => {
                 let (roots, protection) = (self.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, self.app.session()));
                 self.pool.run(move || Done::FoldersChecked { token, refused: roots.iter().find_map(|root| crate::publish::data_inside(root, &protection).err()) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
             }
-            AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, document),
+            AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, *document),
             AppEffect::Export(ExportEffect::RenderPreview { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: EXPORT_NOT_BUILT.into() })),
             AppEffect::Export(ExportEffect::Start { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: EXPORT_NOT_BUILT.into(), partial: None })),
             AppEffect::Export(ExportEffect::Cancel { .. }) => {}
@@ -1967,8 +1974,14 @@ impl Shell {
                 self.pump();
             }
             Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
-            Done::Progressed { generation, role, revision, recording, branch, progress, baked } => {
-                self.progressing = false;
+            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended } => {
+                if ended {
+                    self.dashboard.bake_ended(generation);
+                    self.bakes_ended += 1;
+                    self.redraw = true;
+                } else {
+                    self.progressing = false;
+                }
                 let whole = crate::dashboard::aggregate(&progress);
                 let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
                 self.dashboard.progressed(generation, progress);
@@ -2031,12 +2044,13 @@ impl Shell {
                 }
                 self.redraw = true;
             }
-            Done::Rebaked { generation, token, damage, result } => {
+            Done::Rebaked { token, damage, result } => {
                 self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(rebuilding(&damage))))].into());
                 let outcome = match result {
                     Ok(io::Rebuilt::Done) => {
                         self.rebakes.1 += 1;
-                        self.dashboard.repaired(generation, &damage);
+                        self.progressed_for = None;
+                        self.redraw = true;
                         app_state::bake::Rebaked::Done
                     }
                     Ok(io::Rebuilt::Held(reason)) => app_state::bake::Rebaked::Held(reason.to_string()),
@@ -2069,10 +2083,44 @@ impl Shell {
                 self.step(AppEvent::Bake(app_state::bake::BakeEvent::NotStarted { token, why }), &mut queue);
             }
             Done::BakeExited { token, exit } => {
+                let chain = self.app.bakes().launches().find(|(held, _)| *held == token).map(|(_, launch)| launch.order.chain.clone());
                 self.step(AppEvent::Bake(app_state::bake::BakeEvent::Exited { token, exit }), &mut queue);
+                if let Some(chain) = chain {
+                    self.bake_ended(&chain);
+                }
             }
         }
         self.drain(queue);
+    }
+
+    fn bake_ended(&mut self, chain: &app_state::bake::Chain) {
+        let shown = self.app.campaigns().shown_role();
+        let held: Vec<(Role, RecordingId, Arc<Reader>)> = self
+            .readers
+            .iter()
+            .filter_map(|(role, reader)| match self.app.campaigns().slot(*role).map(app_state::session::Slot::state) {
+                Some(Campaign::Open { recording, .. }) if recording.revision == chain.revision => Some((*role, recording.id.clone(), Arc::clone(reader))),
+                _ => None,
+            })
+            .collect();
+        for (role, recording, reader) in held {
+            let (branch, revision) = (chain.branch, chain.revision.clone());
+            let (generation, instances): (u64, Vec<Instance>) = match shown == Some(role) && self.dashboard.shown().is_some_and(|content| content.role == role && content.branch == branch) {
+                true => (self.dashboard.generation(), self.dashboard.sources().into_iter().map(|(_, instance)| instance).collect()),
+                false => (u64::MAX, Vec::new()),
+            };
+            let (failed, failed_revision) = (recording.clone(), revision.clone());
+            self.pool.run(move || {
+                let (progress, baked) = match reader.store(branch) {
+                    Ok(Some(store)) => {
+                        store.lock().unwrap_or_else(PoisonError::into_inner).bake_ended();
+                        (io::progress(&store, &instances), true)
+                    }
+                    _ => (instances.iter().map(|_| Progress::default()).collect(), false),
+                };
+                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true }
+            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true }));
+        }
     }
 
     fn bake(&mut self, effect: app_state::bake::BakeEffect, queue: &mut VecDeque<AppEvent>) {
@@ -2097,17 +2145,12 @@ impl Shell {
                     (_, Err(why)) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(why) })),
                 };
                 self.rebakes.0 += 1;
-                self.post(About::Fact(rebuilding(&damage)), format!("Rebuilding a damaged part of {}: hours {} to {}.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
-                let (generation, content, failed) = (self.dashboard.generation(), self.folders.content_cache.clone(), damage.clone());
+                self.post(About::Fact(rebuilding(&damage)), format!("Discarding a damaged part of {} (hours {} to {}) so the background bake writes it again.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
+                let failed = damage.clone();
                 self.pool.run(move || {
-                    let result = reader.rebake(branch, &content, &damage.instance, damage.chunk);
-                    if result == Ok(io::Rebuilt::Done)
-                        && let Ok(Some(store)) = reader.store(branch)
-                    {
-                        store.lock().unwrap_or_else(PoisonError::into_inner).repaired(&damage);
-                    }
-                    Done::Rebaked { generation, token, damage, result }
-                }, move |why| Done::Rebaked { generation, token, damage: failed, result: Err(why) });
+                    let result = reader.discard(branch, &damage.instance, damage.chunk);
+                    Done::Rebaked { token, damage, result }
+                }, move |why| Done::Rebaked { token, damage: failed, result: Err(why) });
             }
             BakeEffect::Tell { .. } => {}
         }
