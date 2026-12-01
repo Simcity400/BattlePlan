@@ -1,9 +1,9 @@
 use crate::fault::{Fault, FaultKind, Faults};
-use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape, ItemRanges, Owner, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
+use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRanges, Owner, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{BandHit, Key, Point, Rect, Transform, Tween};
+use crate::{BandEdges, Key, Point, Rect, Transform, Tween};
 
 pub(crate) const BLANK: u32 = 0;
 const UNPLACED: u32 = u32::MAX;
@@ -1467,14 +1467,15 @@ impl Scene {
                 return None;
             }
             let t = self.slot_transform(h.slot);
-            if !h.shape.contains(&t, self.fraction, point) {
+            let rect = transform_rect(&t, rect_at(h.rect, self.fraction));
+            if !rect.contains(point) {
                 return None;
             }
             let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
             if !(local.x.is_finite() && local.y.is_finite()) {
                 return None;
             }
-            Some(Hit { key: h.key, rect: clipped(h.shape.extent(&t, self.fraction), clip), local })
+            Some(Hit { key: h.key, rect: clipped(rect, clip), local })
         })
     }
 
@@ -1500,8 +1501,8 @@ impl Scene {
             return None;
         }
         let t = self.slot_transform(h.slot);
-        let rect = clipped(h.shape.extent(&t, self.fraction), clip);
-        (!rect.is_empty() && clip.is_none_or(|c| h.shape.meets(&t, self.fraction, c))).then_some(rect)
+        let rect = clipped(transform_rect(&t, rect_at(h.rect, self.fraction)), clip);
+        (!rect.is_empty()).then_some(rect)
     }
 
     fn posed(&self, h: &BuiltHit, clip: Option<Rect>, point: Point) -> Option<Hit> {
@@ -1511,14 +1512,15 @@ impl Scene {
             return None;
         }
         let t = self.slot_transform(h.slot);
-        if !h.shape.contains(&t, self.fraction, point) {
+        let rect = transform_rect(&t, rect_at(h.rect, self.fraction));
+        if !rect.contains(point) {
             return None;
         }
         let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
         if !(local.x.is_finite() && local.y.is_finite()) {
             return None;
         }
-        Some(Hit { key: h.key, rect: clipped(h.shape.extent(&t, self.fraction), clip), local })
+        Some(Hit { key: h.key, rect: clipped(rect, clip), local })
     }
 
     pub fn owned_points(&self) -> Vec<(Point, Key)> {
@@ -1682,67 +1684,18 @@ fn clipped(r: Rect, clip: Option<Rect>) -> Rect {
     clip.map_or(r, |c| Rect::new(r.x0.max(c.x0), r.y0.max(c.y0), r.x1.min(c.x1), r.y1.min(c.y1)))
 }
 
-fn lerp(a: f32, b: f32, f: f32) -> f32 {
-    a + (b - a) * f
-}
-
-fn angles_at(angles: Tween<(f32, f32)>, f: f32) -> (f32, f32) {
-    (lerp(angles.from.0, angles.to.0, f), lerp(angles.from.1, angles.to.1, f))
-}
-
-impl HitShape {
-    fn contains(&self, t: &Transform, f: f32, p: Point) -> bool {
-        match *self {
-            HitShape::Rect(r) => transform_rect(t, rect_at(r, f)).contains(p),
-            HitShape::Band(band) => band.posed(t, f).contains(p, f),
-            HitShape::Sector { centre, radii, angles } => {
-                let (a0, a1) = angles_at(angles, f);
-                let span = (a1 - a0).abs();
-                let c = t.apply(centre);
-                let (dx, dy) = (p.x - c.x, p.y - c.y);
-                let r = dx.hypot(dy);
-                let lo = a0.min(a1).rem_euclid(std::f32::consts::TAU);
-                span > 0.0 && r >= radii.0 && r < radii.1 && (span >= std::f32::consts::TAU || (dy.atan2(dx) - lo).rem_euclid(std::f32::consts::TAU) < span)
-            }
-        }
-    }
-
-    fn extent(&self, t: &Transform, f: f32) -> Rect {
-        match *self {
-            HitShape::Rect(r) => transform_rect(t, rect_at(r, f)),
-            HitShape::Band(band) => {
-                let posed = band.posed(t, f);
-                let (y0, y1) = posed.edges.from.span();
-                Rect::new(posed.x.0.min(posed.x.1), y0, posed.x.0.max(posed.x.1), y1)
-            }
-            HitShape::Sector { centre, radii, angles } => {
-                let (a0, a1) = angles_at(angles, f);
-                arc_extent(t.apply(centre), radii, a0.min(a1), a0.max(a1))
-            }
-        }
-    }
-
-    fn meets(&self, t: &Transform, f: f32, clip: Rect) -> bool {
-        match *self {
-            HitShape::Rect(r) => !clipped(transform_rect(t, rect_at(r, f)), Some(clip)).is_empty(),
-            HitShape::Band(band) => band_meets(&band.posed(t, f), clip),
-            HitShape::Sector { centre, radii, angles } => {
-                let (a0, a1) = angles_at(angles, f);
-                sector_meets(t.apply(centre), radii, a0.min(a1), (a1 - a0).abs(), clip)
-            }
-        }
-    }
-}
-
-fn band_meets(band: &BandHit, clip: Rect) -> bool {
-    let (bx0, bx1) = (band.x.0.min(band.x.1), band.x.0.max(band.x.1));
+fn band_meets(x: (f32, f32), edges: BandEdges, curvature: f32, t: &Transform, clip: Rect) -> bool {
+    let px = |v: f32| v * t.scale.x + t.translate.x;
+    let py = |v: f32| v * t.scale.y + t.translate.y;
+    let (x0, x1) = (px(x.0), px(x.1));
+    let (bx0, bx1) = (x0.min(x1), x0.max(x1));
     let (ox0, ox1) = (bx0.max(clip.x0), bx1.min(clip.x1));
     if !(ox0 < ox1) {
         return false;
     }
-    let ease = |x: f32| crate::builder::band_ease((x - band.x.0) / (band.x.1 - band.x.0), band.curvature).0;
+    let ease = |v: f32| crate::builder::band_ease((v - x0) / (x1 - x0), curvature).0;
     let (ea, eb) = (ease(ox0), ease(ox1));
-    let e = band.edges.from;
+    let e = BandEdges { a0: py(edges.a0), a1: py(edges.a1), b0: py(edges.b0), b1: py(edges.b1) };
     let (upper, lower) = if e.a0 <= e.a1 && e.b0 <= e.b1 { ((e.a0, e.b0 - e.a0), (e.a1, e.b1 - e.a1)) } else { ((e.a1, e.b1 - e.a1), (e.a0, e.b0 - e.a0)) };
     let above = (clip.y1 - upper.0, -upper.1);
     let below = (lower.0 - clip.y0, lower.1);
@@ -1841,19 +1794,17 @@ fn segment_meets(p: Point, q: Point, clip: Rect) -> bool {
 
 fn meets(r: &Record, t: &Transform, fraction: f32, clip: Rect) -> bool {
     use crate::record::{flag, kind};
-    let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
+    let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| crate::pick::lerp(r.f[i], r.a[i], fraction)) } else { r.a };
     match r.kind {
         kind::SECTOR => sector_meets(t.apply(Point::new(r.b[0], r.b[1])), (a[0], a[1]), a[2].min(a[3]), (a[3] - a[2]).abs(), clip),
-        kind::BAND => {
-            let edges = crate::BandEdges { a0: a[0], a1: a[1], b0: a[2], b1: a[3] };
-            band_meets(&BandHit { x: (r.b[0], r.b[1]), edges: Tween::from(edges), curvature: r.b[2] }.posed(t, 0.0), clip)
-        }
+        kind::BAND => band_meets((r.b[0], r.b[1]), BandEdges { a0: a[0], a1: a[1], b0: a[2], b1: a[3] }, r.b[2], t, clip),
         _ => true,
     }
 }
 
 fn rect_at(r: Tween<Rect>, f: f32) -> Rect {
-    Rect::new(lerp(r.from.x0, r.to.x0, f), lerp(r.from.y0, r.to.y0, f), lerp(r.from.x1, r.to.x1, f), lerp(r.from.y1, r.to.y1, f))
+    let l = |a, b| crate::pick::lerp(a, b, f);
+    Rect::new(l(r.from.x0, r.to.x0), l(r.from.y0, r.to.y0), l(r.from.x1, r.to.x1), l(r.from.y1, r.to.y1))
 }
 
 pub(crate) fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {

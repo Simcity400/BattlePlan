@@ -261,33 +261,6 @@ pub fn pack_hatch(pitch: f32, width: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct BandHit {
-    pub x: (f32, f32),
-    pub edges: Tween<BandEdges>,
-    pub curvature: f32,
-}
-
-impl BandHit {
-    pub fn posed(&self, t: &Transform, fraction: f32) -> BandHit {
-        let x = |v: f32| v * t.scale.x + t.translate.x;
-        let y = |v: f32| v * t.scale.y + t.translate.y;
-        let e = self.edges.from.lerp(self.edges.to, fraction);
-        let edges = BandEdges { a0: y(e.a0), a1: y(e.a1), b0: y(e.b0), b1: y(e.b1) };
-        BandHit { x: (x(self.x.0), x(self.x.1)), edges: Tween::from(edges), curvature: self.curvature }
-    }
-
-    pub fn contains(&self, p: Point, fraction: f32) -> bool {
-        let (x0, x1) = (self.x.0.min(self.x.1), self.x.0.max(self.x.1));
-        if !(p.x >= x0 && p.x < x1) {
-            return false;
-        }
-        let u = (p.x - self.x.0) / (self.x.1 - self.x.0);
-        let (top, bottom) = self.edges.from.lerp(self.edges.to, fraction).at(u, self.curvature);
-        p.y >= top.min(bottom) && p.y < top.max(bottom)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Hatch {
     pub pitch: f32,
     pub width: f32,
@@ -349,18 +322,11 @@ pub(crate) struct BuiltMark {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum HitShape {
-    Rect(Tween<Rect>),
-    Band(BandHit),
-    Sector { centre: Point, radii: (f32, f32), angles: Tween<(f32, f32)> },
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct BuiltHit {
     pub key: Key,
     pub slot: u16,
     pub clip: u16,
-    pub shape: HitShape,
+    pub rect: Tween<Rect>,
 }
 
 #[derive(Clone, Debug)]
@@ -1465,36 +1431,11 @@ impl SceneBuilder {
         if ![rect.from, rect.to].iter().flat_map(|r| r.to_array()).all(f32::is_finite) {
             return;
         }
-        self.push_hit(key, HitShape::Rect(rect));
-    }
-
-    pub fn legacy_hit_band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, curvature: f32) {
-        let edges = edges.into();
-        if !BandEdges::finite(x, &edges, curvature) {
-            return;
-        }
-        if BandEdges::crossed(&edges) {
-            self.fault(FaultKind::CrossedBand, key);
-            return;
-        }
-        self.push_hit(key, HitShape::Band(BandHit { x, edges, curvature }));
-    }
-
-    pub fn legacy_hit_sector(&mut self, key: Key, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) {
-        let angles = angles.into();
-        let all = [centre.x, centre.y, radii.0, radii.1, angles.from.0, angles.from.1, angles.to.0, angles.to.1];
-        if !all.iter().all(|v| v.is_finite()) {
-            return;
-        }
-        self.push_hit(key, HitShape::Sector { centre, radii, angles });
-    }
-
-    fn push_hit(&mut self, key: Key, shape: HitShape) {
         self.item();
         if self.admit(None).is_none() || !self.join_member(key) {
             return;
         }
-        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, shape });
+        self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect });
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {
