@@ -101,11 +101,7 @@ Damaged recordings open up to their last intact save point, with a notice about 
 - Map modes include political, terrain, states, factions, players, ideology, resistance, compliance, manpower, infrastructure, diplomacy, operatives, resources, air, navy and raids, plus scripted modes from the recorded mods.
 - Use the normal camera or the free **Fly** and **Walk** cameras (F12 switches), with controller support. **Pop out map** opens a second window.
 - Game sounds, ambience and music play, with volume controls.
-- Export map images from the app, or from the command line:
-
-```powershell
-replay-desktop.exe --window-dump <campaign.battleplan> --hour <n> --branch <id> --out <frame.png> --camera <x,z,height>
-```
+- Export map images from the app.
 
 ### Dashboard
 
@@ -143,8 +139,6 @@ recorder.exe derived <replay> --game-dir <game> --user-dir <user> # check playba
 
 ```powershell
 npm.cmd ci
-npm.cmd run dev          # run the desktop app
-npm.cmd run build:desktop  # release build
 cargo build --release -p recorder -p collector   # command-line recorder and collector.dll
 ```
 
