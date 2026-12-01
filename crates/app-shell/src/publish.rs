@@ -75,6 +75,66 @@ pub fn within(path: &Path, folders: &[PathBuf]) -> bool {
     !held.is_empty() && path.ancestors().any(|ancestor| Handle::from_path(ancestor).is_ok_and(|handle| held.contains(&handle)))
 }
 
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_owned()
+    }
+}
+
+pub fn normalise(path: &Path) -> io::Result<PathBuf> {
+    use std::path::Component;
+    let absolute = strip_verbatim(&std::path::absolute(path)?);
+    let mut out = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Ok(out)
+}
+
+fn component_eq(left: std::path::Component<'_>, right: std::path::Component<'_>) -> bool {
+    if cfg!(windows) {
+        left.as_os_str().to_string_lossy().to_lowercase() == right.as_os_str().to_string_lossy().to_lowercase()
+    } else {
+        left == right
+    }
+}
+
+fn lexical_within(path: &Path, folder: &Path) -> bool {
+    let mut path_parts = path.components();
+    let mut any = false;
+    for expected in folder.components() {
+        any = true;
+        let Some(actual) = path_parts.next() else { return false };
+        if !component_eq(actual, expected) {
+            return false;
+        }
+    }
+    any
+}
+
+pub fn overlaps(left: &Path, right: &Path) -> bool {
+    if normalise(left).ok().zip(normalise(right).ok()).is_some_and(|(a, b)| lexical_within(&a, &b) || lexical_within(&b, &a)) {
+        return true;
+    }
+    let identity = |path: &Path, folder: &Path| {
+        std::fs::canonicalize(path).ok().or_else(|| nearest_existing(path)).is_some_and(|found| within(&found, &[folder.to_owned()]))
+    };
+    identity(left, right) || identity(right, left)
+}
+
 pub fn is_recording_name(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("battleplan"))
 }
