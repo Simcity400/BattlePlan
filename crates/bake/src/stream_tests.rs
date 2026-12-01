@@ -1,3 +1,4 @@
+use std::io;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -56,7 +57,7 @@ impl Stream for Ramp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Seen {
     Series(BTreeMap<u64, Held>),
-    History(Option<Arc<str>>, BTreeSet<(u64, u64, bool)>),
+    History(Option<Dark>, BTreeSet<(u64, u64, bool)>),
 }
 
 pub(crate) enum Viewer {
@@ -81,7 +82,7 @@ impl Viewer {
             }
             Viewer::History(replay) => {
                 replay.hour(hour, &records, |_, _| {});
-                Seen::History(replay.dark().map(|dark| Arc::clone(dark.reason())), replay.open().map(|run| (run.key, run.lane, !run.held_before && run.start == hour)).collect())
+                Seen::History(replay.dark().cloned(), replay.open().map(|run| (run.key, run.lane, !run.held_before && run.start == hour)).collect())
             }
         }
     }
@@ -562,5 +563,103 @@ fn a_level_refusal_reaches_the_bake_outcome_by_its_own_text() {
         };
         let why = outcome.expect_err("a refused unit does not bake").to_string();
         assert!(why.contains(named), "the bake says why, in the level builder's own words: {why}");
+    }
+}
+
+#[test]
+fn a_subject_renewal_at_an_adjacent_stretch_and_chunk_boundary_keeps_both_runs() {
+    let first_run = RunPlan::new(vec![HourPlan::recorded(Vec::new()); 6]);
+    let mut renewed = vec![HourPlan::recorded(vec![Op::Subject { overlord: 0, subject: 1, on: true }])];
+    renewed.extend(vec![HourPlan::recorded(Vec::new()); 5]);
+    let campaign = Plan::new(vec![first_run, RunPlan::new(renewed)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let boundary = campaign.span.first() + 6;
+    let chunks = [Span::new(campaign.span.first(), boundary - 1).unwrap(), Span::new(boundary, campaign.span.last()).unwrap()];
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let chunked: Vec<(i32, Vec<u8>)> = chunks.iter().flat_map(|&chunk| stream_hours(&campaign, registration, &instance, chunk)).collect();
+    let (_, read_through) = viewed(registration, &chunked);
+    let pair = (100u64 << 32) | 101;
+    let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end)).collect::<Vec<_>>();
+    assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1)), (boundary, None)], "a continuous fold closes the renewed relation and opens its successor");
+    assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the renewal reads through to the same two runs");
+}
+
+struct Scaled {
+    out: SeriesOut,
+    factor: i64,
+    refuse_at: Option<i32>,
+}
+
+impl Scaled {
+    fn new(factor: i64, refuse_at: Option<i32>) -> Self {
+        Self { out: SeriesOut::new("no row"), factor, refuse_at }
+    }
+}
+
+impl Stream for Scaled {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.out.lit();
+        self.out.set(1, Reading::Value(i64::from(at.hour) * self.factor));
+        if self.refuse_at == Some(at.hour) {
+            self.out.set(dataset::level::RECORDED, Reading::Value(9));
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}
+
+fn bake_one(cache: &Cache, chunk: Span, stream: Scaled) -> io::Result<Done> {
+    let stop = AtomicBool::new(false);
+    let mut lanes = [StreamLane::new(0, keys("scaled", chunk), chunk)];
+    lanes[0].commit = 4;
+    let mut folds = [Folding::Stream(Box::new(stream))];
+    drive::produce(cache, chunk, &mut Vec::<Lane>::new(), &mut lanes, &mut folds, &mut Hours { stop: None }, &stop);
+    match streams::finish(cache, chunk, &mut lanes[0]) {
+        streams::Finished::Done(done) => done,
+        streams::Finished::Rebuild => Err(io::Error::other("rebuild")),
+    }
+}
+
+#[test]
+fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
+    let chunk = Span::new(0, 47).unwrap();
+    let root = crate::test_fold::temp_dir("stream-refused-resume");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let refused = bake_one(&cache, chunk, Scaled::new(2, Some(30))).expect_err("the refused unit does not bake").to_string();
+    assert!(refused.contains("coverage"), "the unit ends with the refusal's own text: {refused}");
+    assert!(keys("scaled", chunk).iter().all(|(level, key)| cache.open_stream(key, level.span(chunk)).map_or(true, |c| c.is_none())), "nothing of the refused unit can be read");
+    assert_eq!(bake_one(&cache, chunk, Scaled::new(3, None)).unwrap(), Done::Baked, "a corrected fold bakes the unit");
+    let mut fresh = Scaled::new(3, None);
+    let hours: Vec<(i32, Vec<u8>)> = (chunk.first()..=chunk.last())
+        .map(|hour| {
+            fresh.hour(&Hour::new(hour, false, &[], &[], &[]));
+            let mut bytes = Vec::new();
+            if hour == chunk.first() {
+                fresh.take(&mut Vec::new());
+                fresh.seed(&mut bytes);
+            } else {
+                fresh.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let stored = read_back(&cache, &keys("scaled", chunk), chunk);
+    assert_eq!(stored[0], hours, "the corrected unit holds only the corrected fold's hours");
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    for (l, &shift) in LEVELS.iter().enumerate() {
+        assert_eq!(stored[l + 1], levels[l], "and its level of 2^{shift} hours summarises them");
     }
 }
