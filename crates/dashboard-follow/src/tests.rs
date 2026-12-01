@@ -2799,6 +2799,12 @@ fn one_blocked_seed_leaves_other_panels_and_the_clock_free() {
     let anchored_at = first_data(4);
     host.unpanel(3);
     host.unpanel(4);
+    let (control_moved, control_moves) = mpsc::channel();
+    let _control_watch = host.playhead().watch_control(Arc::new(move || { let _ = control_moved.send(()); }));
+    let shown = || while host.playhead().holding().is_some() {
+        control_moves.recv().unwrap();
+    };
+    shown();
 
     let (started, seed_hour) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
@@ -2845,11 +2851,7 @@ fn one_blocked_seed_leaves_other_panels_and_the_clock_free() {
     assert_ne!(cold[0].2, hook, "the playhead keeps stepping on a different thread");
 
     host.unpanel(6);
-    let (control_moved, control_moves) = mpsc::channel();
-    let _control_watch = host.playhead().watch_control(Arc::new(move || { let _ = control_moved.send(()); }));
-    while host.playhead().holding().is_some() {
-        control_moves.recv().unwrap();
-    }
+    shown();
     let (s7_entered_tx, s7_entered_rx) = mpsc::channel();
     let (s7_release_tx, s7_release_rx) = mpsc::channel();
     let s7_release_rx = Mutex::new(s7_release_rx);
@@ -3817,9 +3819,13 @@ mod paused_reset {
 
     #[test]
     fn paused_exact_seeded_panel_causes_no_reset_and_delivers_catchup_values() {
+        use std::sync::atomic::{AtomicI32, Ordering};
         let pages = record(quiet);
         let (follow_tx, follow_rx) = mpsc::channel();
-        let (playhead, host, push) = open_host(
+        let gate_from = Arc::new(AtomicI32::new(i32::MAX));
+        let threshold = Arc::clone(&gate_from);
+        let (gate_tx, gated) = mpsc::channel();
+        let (playhead, host, push) = open_host_with_hook(
             &pages,
             vec![playhead::Piece { run: 0, first: 0, last: 3 }, playhead::Piece { run: 0, first: 5, last: 24 }],
             move |_, message| {
@@ -3827,6 +3833,13 @@ mod paused_reset {
                     let _ = follow_tx.send(message.bytes);
                 }
             },
+            move |mut hook| Box::new(move |step, lanes| {
+                if step.first() <= step.last() && step.first() >= threshold.load(Ordering::Acquire) {
+                    let (permit, wait) = mpsc::channel::<()>();
+                    if gate_tx.send(permit).is_ok() { let _ = wait.recv(); }
+                }
+                hook(step, lanes);
+            }),
         );
         let mut seen = Vec::new();
         host.anchor(Anchor { seek: 1, frame_rate: 60.0, hour: 0, position: 0.0, timestamps: None, playing: false, speed: 1.0, sought: true });
@@ -3908,7 +3921,12 @@ mod paused_reset {
         let end_wide_h8 = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 15, 8);
         assert_eq!(end_wide_h8["live"]["groups"][0]["rawValues"], serde_json::json!(["9007199254740998"]), "final catch-up hour delivers lossless wide inline value");
         assert!(end_wide_h8["live"]["groups"][0].get("follow").is_none());
+        gate_from.store(9, Ordering::Release);
         playhead.pace(32.0);
+        let permit = gated.recv().unwrap();
+        playhead.wait_for(|| host.hold_product(15).is_some_and(|put_back| { put_back(); true })).unwrap();
+        gate_from.store(i32::MAX, Ordering::Release);
+        permit.send(()).unwrap();
         playhead.wait_newest(10).unwrap();
         let resumed_step = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 15, 9);
         let restored_follow = resumed_step["live"]["groups"][0]["follow"].as_u64().expect("restored follow id");
