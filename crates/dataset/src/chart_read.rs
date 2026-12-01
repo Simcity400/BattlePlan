@@ -219,7 +219,13 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 if let Ok(needs) = i32::try_from(needs)
                     && needs >= chunks[chunk].first()
                 {
-                    short(source.hours(chunk, needs, needs, &mut |_, _| cost.hour_entries += 1)?, needs)?;
+                    short(
+                        source.hours(chunk, needs, needs, &mut |_, bytes| {
+                            cost.hour_entries += 1;
+                            cost.hour_bytes += bytes.len() as u64;
+                        })?,
+                        needs,
+                    )?;
                 }
             }
             reader.finish(|unit, parts| window.put(unit, parts, keys, &mut cost));
