@@ -1390,6 +1390,24 @@ fn a_kept_reading_survives_a_failure_and_its_retry() {
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &ops), Ok(()));
 }
 
+#[test]
+fn damage_found_again_after_a_repair_is_reported_once_per_finding() {
+    let case = Case { start: 1_000, fine: 950, coarse: 950, then: false, fail: false, fades: false, floor: 0, late: 0, pace: 1, pacing: Pacing::Sixty, from: 1_000, seed: 0 };
+    let ops = [
+        Op::Damage { pick: 0 },
+        Op::Retry,
+        Op::Play { advance: 0.0, speed: 0, playing: false },
+        Op::Place { pick: 0 },
+        Op::Place { pick: 0 },
+        Op::Play { advance: 7.012_316_793_043_909, speed: 1, playing: true },
+        Op::Deliver { pick: 230_281_341_688_857_880 },
+        Op::Deliver { pick: 85_098_944_712_980 },
+        Op::Repair,
+        Op::Damage { pick: 0 },
+    ];
+    assert_eq!(play(&case, &ops), Ok(()));
+}
+
 fn cases() -> u32 {
     std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(256)
 }

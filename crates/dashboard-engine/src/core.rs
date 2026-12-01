@@ -674,8 +674,11 @@ impl Engine {
                         self.reports.push(damage.clone());
                     }
                     Some(b) if b.why != why => {
+                        let asked = b.asking;
                         *b = Broken { damage: damage.clone(), why, bake: bake.max(b.bake), settled: false, asking: false };
-                        self.reports.push(damage.clone());
+                        if asked {
+                            self.reports.push(damage.clone());
+                        }
                     }
                     Some(b) => {
                         b.settled |= bake > b.bake;

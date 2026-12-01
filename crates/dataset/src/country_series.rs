@@ -129,7 +129,8 @@ impl Declared {
 
     fn by_object(&mut self, rows: &In<'_>, rekeyed: BTreeSet<u32>) {
         let mut ids: BTreeSet<u32> = BTreeSet::new();
-        if rows.whole {
+        let listing = self.out.lit() || rows.whole;
+        if listing {
             self.readings = rows.rows().into_iter().map(|(slot, key)| (key as u32, self.reading(rows, slot))).collect();
         } else {
             for &(_, key) in rows.deleted() {
@@ -142,7 +143,6 @@ impl Declared {
                 ids.insert(key as u32);
             }
         }
-        let listing = self.out.lit() || rows.whole;
         let slots: BTreeSet<u32> = if listing {
             fold::visit(self.readings.len());
             let all: BTreeSet<u32> = self.readings.keys().flat_map(|&id| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
