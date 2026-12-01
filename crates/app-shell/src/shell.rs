@@ -951,7 +951,7 @@ impl Shell {
 
     fn flag_pass(&mut self, reader: &Arc<Reader>) {
         let folders = self.app.folders();
-        let set = crate::flags::Set { recording: reader.path().to_owned(), game: folders.game.clone(), user: folders.user.clone() };
+        let set = crate::flags::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.flags.show(Some(set)) {
             let (token, choices, cache) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone());
             let refused = self.guard().check(&cache).err();
@@ -1214,7 +1214,6 @@ impl Shell {
             self.dashboard.ask_again();
         }
         if let Some(asks) = self.dashboard.asks(&clock) {
-            let refused = refused.clone();
             let (reader, branch) = (Arc::clone(&reader), branch.id);
             let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| *request).collect());
             self.pool.run(move || {
@@ -1233,7 +1232,7 @@ impl Shell {
         if !self.progressing && (fresh || self.counts.frames % PROGRESS_FRAMES == 0) {
             self.progressed_for = Some(self.dashboard.generation());
             self.progressing = true;
-            let (sources, generation, branch, recording) = (self.dashboard.sources(), self.dashboard.generation(), branch.id, recording.clone());
+            let (sources, generation, branch, recording) = (self.dashboard.sources(), self.dashboard.generation(), branch.id, recording);
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
                 let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
@@ -1551,7 +1550,7 @@ impl Shell {
     }
 
     fn protection(&self) -> crate::publish::Protection {
-        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path().to_owned()).collect(), &self.app.settings().value().folders, self.app.session())
+        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.settings().value().folders, self.app.session())
     }
 
     fn protect(&mut self) {

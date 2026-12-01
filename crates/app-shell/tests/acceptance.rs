@@ -404,7 +404,7 @@ fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
     let shown = run.snapshot("shown.json");
     let text = notices(&shown).into_iter().find(|text| text.contains("version 99")).expect("the unreadable file is named");
     assert!(find(&shown, &text).is_some(), "the notice is on screen");
-    assert!(!notices(&end).iter().any(|other| *other == text), "dismissed through the machine");
+    assert!(!notices(&end).contains(&text), "dismissed through the machine");
     assert_eq!(std::fs::read(config(&run).join("pages.json")).unwrap(), br#"{"version":99,"document":{}}"#, "the unreadable file is kept");
 }
 
@@ -732,7 +732,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
         let cell = &entry(&probe, w["placement"].as_u64().unwrap())["cell"];
         cell["x"].as_u64().unwrap() > 0 && cell["y"].as_u64().unwrap() == 0
     })
-    .last()
+    .next_back()
     .unwrap()
     .clone();
     let placement = moved_widget["placement"].as_u64().unwrap();
@@ -1046,7 +1046,7 @@ fn signalling_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<u32>) {
         // SAFETY: the pipe handle is open and owned by this thread until it is wrapped below; the pointer is to a local.
         let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) != 0 && GetNamedPipeClientProcessId(handle, &raw mut pid) != 0 };
         // SAFETY: the handle is open and nothing else closes it.
-        let mut file = unsafe { std::fs::File::from_raw_handle(handle as _) };
+        let mut file = unsafe { std::fs::File::from_raw_handle(handle.cast()) };
         let mut line = String::new();
         let _ = std::io::Read::read_to_string(&mut file, &mut line);
         if connected {
@@ -1423,7 +1423,7 @@ fn notices_cover_no_widget_and_no_control() {
     assert!(texts.len() + usize::from(end["app"]["writes"]["settings"]["state"] == "failed") >= 3, "three notices are shown: {texts:?}");
     let tree = end["accessibility"].as_array().unwrap();
     let said = |n: &Value| n["label"].as_str().filter(|l| !l.is_empty()).or(n["value"].as_str()).unwrap_or("").to_owned();
-    let strip: Vec<[f64; 4]> = tree.iter().filter(|n| { let l = said(n); texts.iter().any(|t| *t == l) || l.starts_with("Couldn’t save") }).filter_map(rect).collect();
+    let strip: Vec<[f64; 4]> = tree.iter().filter(|n| { let l = said(n); texts.contains(&l) || l.starts_with("Couldn’t save") }).filter_map(rect).collect();
     assert!(!strip.is_empty(), "the notices are on screen: {texts:?} {:?}", tree.iter().filter(|n| rect(n).is_some_and(|r| r[1] < 200.0)).map(|n| (n["role"].as_str().unwrap_or(""), n["label"].as_str().unwrap_or(""))).collect::<Vec<_>>());
     let owned = |label: &str| label == app_shell::chrome::DISMISS || label == app_shell::chrome::TRY_AGAIN || label.ends_with(app_shell::chrome::NOTICES_MORE);
     let frames: Vec<[f64; 4]> = end["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
@@ -2624,7 +2624,7 @@ fn losing_the_surface_or_leaving_the_window_finishes_pointer_capture() {
     let (a, x, y) = widgets[0];
     let down = json!({ "down": { "x": x, "y": y } });
     let up = json!({ "up": { "x": x, "y": y } });
-    for (name, between) in [("hidden", vec![json!("hide"), frames(1), up.clone(), frames(2), json!("unhide"), frames(2)]), ("lost", vec![json!("device-lost"), up.clone(), frames(3)]), ("left", vec![json!("leave"), frames(2)])] {
+    for (name, between) in [("hidden", vec![json!("hide"), frames(1), up.clone(), frames(2), json!("unhide"), frames(2)]), ("lost", vec![json!("device-lost"), up, frames(3)]), ("left", vec![json!("leave"), frames(2)])] {
         let mut steps = vec![opened(&recording), vec![frames(2), json!("settle"), frames(2), down.clone(), frames(1)]];
         steps.push(between);
         let end = run.play(script(steps), &[]);
