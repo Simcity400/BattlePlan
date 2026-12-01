@@ -78,7 +78,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
     }
     let strip = b.icons("traits", "Traits").unsortable().id();
     let won_col = b.figure("won", &t.columns()[won].label, Format::Integer).absent(absent.clone()).id();
-    let lost_col = b.figure("lost", &t.columns()[lost].label, Format::Integer).absent(absent.clone()).id();
+    let lost_col = b.figure("lost", &t.columns()[lost].label, Format::Integer).absent(absent).id();
     let rate = b.win_rate("win-rate", "Win rate").id();
     b.sort(skills[0].1, Direction::Descending);
     if let Some(why) = withheld(population) {
