@@ -90,8 +90,9 @@ fn a_run_began_only_when_its_dataset_says_so() {
     for (hour, fresh, keys) in [(100, true, vec![1u64]), (101, false, vec![1, 2]), (102, true, vec![1, 2, 3])] {
         out.begin(hour);
         out.lit();
+        let new = keys[keys.len() - 1];
         for key in keys {
-            out.present(key, 9, 0, !fresh);
+            out.present(key, 9, 0, !fresh && key == new);
         }
         let mut bytes = Vec::new();
         out.take(&mut bytes);
