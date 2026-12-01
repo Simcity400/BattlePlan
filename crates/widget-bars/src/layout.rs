@@ -1298,11 +1298,13 @@ fn place(
                     }
                 }
                 let mut end = Tween::new(len(now) as f32, len(then) as f32);
+                let mut in_shortage = false;
                 if let Some((need, n)) = target.as_ref().and_then(|t| t.amount().filter(|n| *n > 0.0).map(|n| (t, n))) {
                     let n_then = next.and_then(|x| x.1.as_ref()).and_then(|n| n.amount()).unwrap_or(n);
                     let (l0, l1) = (len(now), len(then));
                     let x = Tween::new(n as f32, n_then as f32);
                     if n > l0 || n_then > l1 {
+                        in_shortage = n > l0;
                         let opening = Tween::new(Rect::new(l0 as f32, by, n.max(l0) as f32, by + bar_h), Rect::new(l1 as f32, by, n_then.max(l1) as f32, by + bar_h));
                         r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(st.need_mark).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
                         r.marks.push(Mark::Outline { axis: 0, rect: opening, colour: cx.ink(st.negative_mark), width: st.paired_outline, radius, corners: Corners::ROUND_RIGHT });
@@ -1352,7 +1354,7 @@ fn place(
                             r.tab_on(0, &a, end.map(|e| e + past));
                         }
                     } else {
-                        let on = readable_on(bar_colour, cx.ink(ColourRole::TextOnAccent), dark_ink);
+                        let on = if in_shortage { ink } else { readable_on(bar_colour, cx.ink(ColourRole::TextOnAccent), dark_ink) };
                         let shifted = widget_core::ctx::shifted(text, -(label_w + st.value_inside_pad));
                         let x1 = end_px - st.value_inside_pad;
                         r.text(Some(0), end, shifted, on, (x1 - label_w, x1));
