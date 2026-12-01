@@ -2846,6 +2846,35 @@ fn a_sector_hit_is_its_true_extent_at_the_posed_fraction() {
 }
 
 #[test]
+fn a_fully_clipped_sector_cannot_mask_another_extent_for_the_same_target() {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let (key, seen) = (Key::of("target"), Key::of("seen"));
+    let visible = Rect::new(100.0, 100.0, 140.0, 120.0);
+    let hidden: [(&str, Rect, &dyn Fn(&mut SceneBuilder)); 3] = [
+        ("a ring clipped inside its hole", Rect::new(45.0, 45.0, 55.0, 55.0), &|b| b.hit_sector(key, Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU))),
+        ("a slice clipped beside its first angle", Rect::new(77.0, 50.0, 80.0, 52.5), &|b| b.hit_sector(key, Point::new(50.0, 50.0), (20.0, 30.0), Tween::new((0.1, FRAC_PI_2 - 0.1), (0.1, FRAC_PI_2 - 0.1)))),
+        ("a sloping band clipped below its rise", Rect::new(0.0, 110.0, 30.0, 160.0), &|b| b.hit_band(key, (0.0, 100.0), BandEdges { a0: 60.0, a1: 70.0, b0: 160.0, b1: 170.0 }, 0.0)),
+    ];
+    for (what, clip, draw) in hidden {
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        b.hit(key, visible);
+        let c = b.clip(clip);
+        b.set_clip(c);
+        draw(&mut b);
+        let c = b.clip(Rect::new(75.0, 40.0, 90.0, 60.0));
+        b.set_clip(c);
+        b.hit_sector(seen, Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU));
+        scene.reconcile_from(&mut b, Fades::NONE);
+        for f in [0.0, 0.5, 1.0] {
+            scene.set_fraction(f);
+            assert_eq!(scene.extent(key), Some(visible), "{what} has no extent, at {f}");
+            assert_eq!(scene.extent(seen), Some(Rect::new(75.0, 40.0, 80.0, 60.0)), "a ring that shows a sliver in its clip answers with its clipped bounds, at {f}");
+        }
+    }
+}
+
+#[test]
 fn sector_extent_terminates_for_large_finite_angles() {
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();
