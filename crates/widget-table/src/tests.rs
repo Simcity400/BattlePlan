@@ -15,6 +15,54 @@ mod facts;
 mod reading;
 mod refused;
 
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn count() {
+        let _ = ALLOCATIONS.try_with(|c| c.set(c.get() + 1));
+    }
+
+    pub fn take() -> usize {
+        ALLOCATIONS.with(|c| c.replace(0))
+    }
+
+    struct Counting;
+
+    // SAFETY: every call is forwarded unchanged to the system allocator; the wrapper only counts, on the calling thread.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            // SAFETY: the caller's contract for `alloc` is passed through to the system allocator.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            count();
+            // SAFETY: the caller's contract for `alloc_zeroed` is passed through to the system allocator.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            count();
+            // SAFETY: `ptr` came from this allocator, which hands out the system allocator's blocks.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: `ptr` came from this allocator, which hands out the system allocator's blocks.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+}
+
 struct Kit {
     tokens: Tokens,
     styles: FamilyStyles,
@@ -533,7 +581,7 @@ fn fifteen_hundred_rows_place_and_speak_only_the_visible_window() {
     let rows = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).count();
     assert_eq!(rows, d.layout.placed.iter().filter(|p| !p.ghost).count());
     assert!(d.layout.placed[0].line > 0);
-    assert_eq!(widget_core::Rows::len(&d.layout), 1500);
+    assert_eq!(widget_core::Rows::len(&d.layout.rows(&m)), 1500);
 }
 
 #[test]
@@ -2004,9 +2052,13 @@ fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), St
     if !o.unplaced.is_empty() && o.unplaced.len() != visible {
         return Err(format!("the table says {} of {visible} visible gaps", o.unplaced.len()));
     }
+    let rows = l.rows(m);
     for (i, &(pane, line)) in l.nav.iter().enumerate() {
         if matches!(o.lines[line].kind, LineKind::Group(_)) && !l.nav.get(i + 1).is_some_and(|&(q, next)| q == pane && o.lines[next].is_row()) {
             return Err(format!("a group header without a kept member: {:?}", o.lines[line].id));
+        }
+        if widget_core::Rows::position(&rows, &l.target(i)) != Some(i) {
+            return Err(format!("line {:?} is not found at its place {i} in the navigation", o.lines[line].id));
         }
     }
     let Some(n) = s.top.or(m.spec().top) else { return Ok(()) };
@@ -2135,7 +2187,7 @@ fn tv(s: &str) -> TextValue {
 }
 
 fn nav_targets(l: &TableLayout) -> Vec<TableTarget> {
-    (0..widget_core::Rows::len(l)).map(|i| widget_core::Rows::target(l, i)).collect()
+    (0..l.nav.len()).map(|i| l.target(i)).collect()
 }
 
 fn press(p: &mut widget_core::Panel<TableFamily>, cx: &Ctx<'_>, nav: Nav, times: usize) {
@@ -2362,7 +2414,8 @@ fn keyboard_focus_is_revealed_pages_within_its_pane_and_marks_every_line() {
     press(&mut p, &cx, Nav::Left, 1);
     assert_eq!(p.state().list.focus, Some(TableTarget::Row(RowKey::from("p"))));
     let l = p.layout().unwrap();
-    let (top, h) = widget_core::Rows::span(l, widget_core::Rows::position(l, &TableTarget::Row(RowKey::from("p"))).unwrap());
+    let rows = l.rows(p.model().unwrap());
+    let (top, h) = widget_core::Rows::span(&rows, widget_core::Rows::position(&rows, &TableTarget::Row(RowKey::from("p"))).unwrap());
     assert!(top >= l.scroll && top + h <= l.scroll + l.viewport, "the parent is scrolled into view");
 
     let mut t = TableBuilder::new(1);
@@ -2484,3 +2537,100 @@ fn reusing_placed_lines_from_a_disjoint_window_costs_linear_probes() {
     assert_eq!(pool.probes, n, "a window that did not move is one probe a line");
 }
 
+
+#[test]
+fn a_repeated_column_heading_anchors_in_the_hovered_pane() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let score = t.figure("s", "Contribution", Format::Integer).id();
+    let left = t.pane("allies", TextValue::Known(Text::new("Allies").unwrap()), None);
+    let right = t.pane("axis", TextValue::Known(Text::new("Axis").unwrap()), None);
+    t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).pane(left);
+    t.row("GER").who(name, Who::named("German Reich")).value(score, known(12)).pane(right);
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let column = l.heads.iter().find(|h| l.head_keys.get(h.column).is_some_and(|k| &**k == "s")).unwrap().column;
+    let copies: Vec<Rect> = l.heads.iter().filter(|h| h.column == column).map(|h| h.rect).collect();
+    assert_eq!(copies.len(), 2, "each pane repeats the heading");
+    p.pointer_move(&cx, copies[1].centre());
+    p.rebuild(&cx, Fades::NONE);
+    let tip = p.tooltip().expect("the heading's tooltip");
+    assert_eq!(tip.anchor, copies[1], "the tooltip points at the heading under the pointer, in the second pane");
+}
+
+#[test]
+fn a_table_tooltip_follows_its_gliding_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mk = |x: i64, y: i64| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending);
+        t.row("x").who(who, Who::named("X")).value(v, known(x));
+        t.row("y").who(who, Who::named("Y")).value(v, known(y));
+        widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
+    };
+    let mut p = table_panel();
+    p.set_model(mk(30, 10), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(mk(10, 30), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock { dt: 1.0 / 60.0, fraction: 0.5, interval: 1.0, playing: true, reduced: false, reset: false });
+    let l = p.layout().unwrap();
+    let y = l.placed(&RowKey::from("y")).unwrap();
+    let settled = l.rows_top + y.top - l.scroll;
+    let posed = p.scene().transform(scene_marks::Key::of(("table", "line", &LineId::Row(RowKey::from("y"))))).unwrap().translate.y;
+    assert!(posed > settled + 1.0, "Y is still gliding up into first place: settled {settled}, drawn {posed}");
+    let at = Point::new(l.body.x0 + 4.0, posed + f32::midpoint(y.height, 0.0));
+    let height = y.height;
+    let body = l.body;
+    p.pointer_move(&cx, at);
+    assert_eq!(p.state().list.hover.as_ref().and_then(TableTarget::row), Some(&RowKey::from("y")), "the row drawn under the pointer is Y");
+    let tip = p.tooltip().expect("Y's tooltip");
+    assert_eq!(tip.anchor, Rect::new(body.x0, posed, body.x1, posed + height), "the tooltip points at Y's line where it is drawn");
+}
+
+#[test]
+fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let cost = |n: usize| {
+        let mut p = table_panel();
+        p.set_model(widget_core::model::Valid::new(big(n, 1, None)).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.key(&cx, Nav::End, Mods::default(), 0);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        let l = p.layout().unwrap();
+        let last = l.placed.iter().filter(|x| !x.ghost).max_by_key(|x| x.line).unwrap();
+        let key = last.key.clone();
+        assert_eq!(key, RowKey::from(format!("C{:04}", n - 1).as_str()), "scrolled to the last row");
+        let cell = last.cells().last().unwrap().rect;
+        let y = l.rows_top + last.top - l.scroll + f32::midpoint(last.height, 0.0);
+        let (a, b) = (Point::new(cell.x0 + 2.0, y), Point::new(cell.x0 + 4.0, y));
+        p.pointer_move(&cx, a);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        let hovered = p.state().list.hover.clone();
+        assert!(matches!(&hovered, Some(TableTarget::Cell(k, _)) if *k == key), "the last cell is hovered: {hovered:?}");
+        crate::work::take(&crate::work::VISITS);
+        counting::take();
+        let intents = p.pointer_move(&cx, b);
+        let allocations = counting::take();
+        let visits = crate::work::take(&crate::work::VISITS);
+        assert!(intents.is_empty());
+        assert_eq!(p.state().list.hover, hovered, "the second move stays in the same cell");
+        (allocations, visits)
+    };
+    let (small_allocations, small) = cost(15);
+    let (allocations, visits) = cost(1500);
+    assert_eq!((small_allocations, allocations), (0, 0), "a move within the hovered cell allocates nothing");
+    assert_eq!(visits, small, "a move in a 1,500-row table examines no more than in a 15-row table");
+    assert!(visits <= 12, "each of the six target checks of a move costs one pane: {visits}");
+}

@@ -42,8 +42,7 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
         }
         if let Some(ring) = &l.ring {
             for s in &ring.slices {
-                let radii = if s.outer { ring.outer } else { ring.inner };
-                out.hit_sector(s.piece.clone(), ring.centre, radii, Tween::new((s.a0, s.a1), s.then));
+                out.hit_sector(s.piece.clone(), ring.centre, s.radii, Tween::new((s.a0, s.a1), s.then));
             }
         }
         for e in &l.entries {

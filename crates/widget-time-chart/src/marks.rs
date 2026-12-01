@@ -168,8 +168,18 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     let plot = l.plot;
     let stamps = &l.stamps;
     out.group(Key::of(("tc", "g", "ticks")), stamps.ticks, |out| ticks(l, &slots, cx, out));
-    out.hit(ChartTarget::Plot, plot);
     out.b.set_clip(slots.clip);
+    match slots.times.at(l.x_origin as u64) {
+        Some(time) => {
+            out.b.select_slot(time);
+            let (a, z) = (l.window.0.min(l.window_next.0), l.window.1.max(l.window_next.1));
+            out.hit(ChartTarget::Plot, Rect::new(a - l.x_origin - 1.0, plot.y0, z - l.x_origin + 1.0, plot.y1));
+            out.still();
+        }
+        None => {
+            out.hit(ChartTarget::Plot, plot);
+        }
+    }
     out.group(Key::of(("tc", "g", "time")), stamps.time, |out| time(l, &slots, cx, out));
     if let Some(words) = &l.unread {
         out.group(Key::of(("tc", "g", "unread")), stamps.unread, |out| unread(l, words, cx, out));

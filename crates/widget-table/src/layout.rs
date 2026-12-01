@@ -55,7 +55,7 @@ impl TableTarget {
 pub struct TableState {
     pub list: ListState<TableTarget>,
     pub sort: Option<(Arc<str>, Direction)>,
-    pub open: BTreeMap<RowKey, bool>,
+    pub open: Arc<BTreeMap<RowKey, bool>>,
     pub top: Option<u32>,
     pub cell: Option<Arc<str>>,
     pub scroll_x: f32,
@@ -294,48 +294,86 @@ impl TableLayout {
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
 
-}
-
-impl Rows<TableTarget> for TableLayout {
-    fn len(&self) -> usize {
-        self.nav.len()
+    pub fn rows<'a>(&'a self, model: &'a TableModel) -> TableRows<'a> {
+        TableRows { layout: self, model }
     }
 
-    fn target(&self, index: usize) -> TableTarget {
+    pub fn target(&self, index: usize) -> TableTarget {
         let line = self.nav.get(index).map_or(0, |&(_, l)| l);
         TableTarget::of_line(&self.order.lines[line].id)
     }
 
-    fn position(&self, target: &TableTarget) -> Option<usize> {
-        let id = match target {
-            TableTarget::Head(k) => return self.heads.iter().any(|h| self.head_keys.get(h.column) == Some(k)).then_some(0),
-            TableTarget::Cell(_, c) if !self.fit.cols.iter().any(|col| self.head_keys.get(col.column) == Some(c)) => return None,
-            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => LineId::Row(k.clone()),
-            TableTarget::Group { pane, group } => LineId::Group { pane: *pane, group: group.clone() },
-            TableTarget::Gap { pane, first } => LineId::Gap { pane: *pane, first: *first },
-        };
-        let line = self.order.position(&id)?;
-        self.nav.iter().position(|&(_, l)| l == line)
-    }
-
-    fn span(&self, index: usize) -> (f32, f32) {
+    pub fn span(&self, index: usize) -> (f32, f32) {
         let Some(&(pane, line)) = self.nav.get(index) else { return (0.0, 0.0) };
         let p = &self.panes[pane];
         let local = p.local(line).unwrap_or(0);
         (p.geo.top(local), p.geo.height(local))
     }
 
+    fn nav_of(&self, line: usize) -> Option<usize> {
+        let mut before = 0;
+        for p in self.panes.iter().inspect(visit) {
+            if let Some(k) = p.local(line).filter(|&k| k < p.geo.count) {
+                return Some(before + k);
+            }
+            before += p.geo.count;
+        }
+        None
+    }
+
+    fn special(&self, id: &LineId) -> Option<usize> {
+        let placed = self.placed.iter().inspect(visit).find(|p| &p.id == id).map(|p| p.line);
+        placed.or_else(|| self.order.specials.iter().inspect(visit).map(|&i| i as usize).find(|&i| self.order.lines.get(i).is_some_and(|l| &l.id == id)))
+    }
+}
+
+fn visit<T>(_: &T) {
+    #[cfg(test)]
+    crate::work::add(&crate::work::VISITS, 1);
+}
+
+pub struct TableRows<'a> {
+    layout: &'a TableLayout,
+    model: &'a TableModel,
+}
+
+impl Rows<TableTarget> for TableRows<'_> {
+    fn len(&self) -> usize {
+        self.layout.nav.len()
+    }
+
+    fn target(&self, index: usize) -> TableTarget {
+        self.layout.target(index)
+    }
+
+    fn position(&self, target: &TableTarget) -> Option<usize> {
+        let l = self.layout;
+        let line = match target {
+            TableTarget::Head(k) => return l.heads.iter().any(|h| l.head_keys.get(h.column) == Some(k)).then_some(0),
+            TableTarget::Cell(_, c) if !l.fit.cols.iter().any(|col| l.head_keys.get(col.column) == Some(c)) => return None,
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
+            TableTarget::Group { pane, group } => l.special(&LineId::Group { pane: *pane, group: group.clone() })?,
+            TableTarget::Gap { pane, first } => l.special(&LineId::Gap { pane: *pane, first: *first })?,
+        };
+        l.nav_of(line)
+    }
+
+    fn span(&self, index: usize) -> (f32, f32) {
+        self.layout.span(index)
+    }
+
     fn name(&self, index: usize) -> &str {
-        let Some(&(_, line)) = self.nav.get(index) else { return "" };
-        self.order.lines.get(line).and_then(|l| l.name.as_ref()).map_or("", Text::as_str)
+        let l = self.layout;
+        let Some(&(_, line)) = l.nav.get(index) else { return "" };
+        l.order.lines.get(line).and_then(|x| x.name.as_ref()).map_or("", Text::as_str)
     }
 
     fn viewport(&self) -> f32 {
-        self.viewport
+        self.layout.viewport
     }
 
     fn extent(&self) -> f32 {
-        self.extent
+        self.layout.extent
     }
 }
 

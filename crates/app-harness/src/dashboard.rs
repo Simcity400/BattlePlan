@@ -30,7 +30,7 @@ pub struct Demo {
 }
 
 fn view(kind: &str, name: &str) -> io::Result<&'static View> {
-    views::find(kind, name).ok_or_else(|| io::Error::other(format!("no view {kind}/{name} is declared")))
+    catalogue::view(kind, name).ok_or_else(|| io::Error::other(format!("no view {kind}/{name} is declared")))
 }
 
 fn options(view: &'static View, given: Vec<(&str, OptionValue)>) -> io::Result<views::Options> {
@@ -39,8 +39,8 @@ fn options(view: &'static View, given: Vec<(&str, OptionValue)>) -> io::Result<v
 
 fn leader(store: &mut Store, at: i32) -> Option<String> {
     let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let request = dashboard_engine::Request { source: 0, hour: at, generation: 0, serial: 0 };
-    let dashboard_engine::Found::Reading { state, .. } = store.read(&factories, &request).found else { return None };
+    let request = dashboard_engine::Request { source: 0, hour: at, generation: 0, serial: 0, window: None };
+    let dashboard_engine::Found::Reading { content: dashboard_engine::Content::Table(state), .. } = store.read(&factories, &request).found else { return None };
     let column = state.table.column("all.available")?;
     state.table.rows().iter().enumerate().filter_map(|(i, row)| Some((state.table.cell(i, column).value()?.measured()?, row.key.clone()))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, key): (_, RowKey)| key.as_str().to_owned())
 }
@@ -154,8 +154,8 @@ impl Demo {
                 let mut changed = 0u32;
                 let mut held: Option<Arc<dataset::State>> = None;
                 for (i, &hour) in hours.iter().enumerate() {
-                    let request = dashboard_engine::Request { source: 0, hour, generation: i as u64, serial: 0 };
-                    if let dashboard_engine::Found::Reading { state, .. } = store.read(&instance, &request).found {
+                    let request = dashboard_engine::Request { source: 0, hour, generation: i as u64, serial: 0, window: None };
+                    if let dashboard_engine::Found::Reading { content: dashboard_engine::Content::Table(state), .. } = store.read(&instance, &request).found {
                         changed += u32::from(held.as_ref().is_none_or(|h| !Arc::ptr_eq(h, &state)));
                         held = Some(state);
                     }

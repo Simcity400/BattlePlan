@@ -1,0 +1,175 @@
+use std::sync::Arc;
+
+use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
+use widget_core::model::{Cell, LogDelta, Row, RowKey, TableDelta, Valid};
+use widget_core::value::Reason;
+use widget_core::TextValue;
+use widget_timeline::{Gap, L, LANES, R, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until, run_key, tag};
+
+use crate::window::{Base, Gain, Slice};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub lane: fn(u64) -> String,
+    pub label: fn(u64) -> String,
+}
+
+const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
+const UNREASONED: &str = "The recording gives no reason.";
+const NO_NAME: &str = "The recording holds no name for this lane.";
+
+fn reason(text: &str) -> Reason {
+    dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
+}
+
+pub fn lane_key(lane: u64) -> String {
+    format!("lane{lane}")
+}
+
+fn run_id(run: &Run) -> String {
+    format!("{}@{}", run.key, run.start)
+}
+
+fn key_of(id: &str) -> Option<(u64, i32)> {
+    let (key, start) = id.split_once('@')?;
+    Some((key.parse().ok()?, start.parse().ok()?))
+}
+
+fn from_of(slice: &Slice) -> Result<i32, String> {
+    match &slice.window.base {
+        Base::History { from } => Ok(*from),
+        Base::Series(_) => Err(NOT_HISTORY.to_owned()),
+    }
+}
+
+fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: i32, through: i32, mut f: impl FnMut(HistoryEvent<'_>, &[Run])) {
+    for (hour, gain) in gains {
+        if *hour <= after || *hour > through {
+            continue;
+        }
+        if let Gain::History { hour, records } = gain {
+            replay.hour(*hour, records, &mut f);
+        }
+    }
+}
+
+fn shown_start(run: &Run, first: i32) -> (i32, Since) {
+    if run.start < first {
+        (first, Since::HeldBefore)
+    } else {
+        (run.start, if run.held_before { Since::HeldBefore } else { Since::Seen })
+    }
+}
+
+fn run_cells(look: &Look, run: &Run, first: i32) -> Vec<Cell> {
+    let (start, since) = shown_start(run, first);
+    let mut cells = vec![Cell::Empty; widget_timeline::RUNS.len()];
+    cells[R::Lane.at()] = Cell::Key(RowKey::new(lane_key(run.lane)));
+    cells[R::Start.at()] = Cell::Int(i64::from(start));
+    cells[R::End.at()] = run.end.map_or(Cell::Empty, |e| Cell::Int(i64::from(e.max(start))));
+    cells[R::Label.at()] = Cell::Text(TextValue::from_option(Some((look.label)(run.key).as_str()), reason(NO_NAME)));
+    cells[R::Shape.at()] = Cell::Int(tag(widget_timeline::SHAPES, &widget_timeline::Shape::Bar));
+    cells[R::Since.at()] = Cell::Int(tag(widget_timeline::SINCES, &since));
+    cells[R::Until.at()] = Cell::Int(tag(widget_timeline::UNTILS, &if run.unseen { Until::Unseen } else { Until::Seen }));
+    cells
+}
+
+fn lane_cells(look: &Look, lane: u64) -> Vec<Cell> {
+    let mut cells = vec![Cell::Empty; LANES.len()];
+    cells[L::Name.at()] = Cell::Text(TextValue::from_option(Some((look.lane)(lane).as_str()), reason(NO_NAME)));
+    cells[L::Kind.at()] = Cell::Int(tag(widget_timeline::KINDS, &widget_timeline::Kind::Lane));
+    cells
+}
+
+fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent<'_>, first: i32) {
+    match event {
+        HistoryEvent::GapBegins { hour, reason: why } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: (*hour).max(first), last: None, reason: reason(why) }),
+        HistoryEvent::GapEnds { last } => {
+            if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
+                g.last = Some((*last).max(g.first));
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    from_of(slice)?;
+    let first = slice.window.first;
+    let hour = hour.min(slice.through).max(first);
+    let mut r = HistoryReplay::default();
+    let mut gaps: Vec<Gap> = Vec::new();
+    slice.window.gains(i32::MIN, hour, |g| replay(&mut r, g, i32::MIN, hour, |event, _| gap_events(&mut gaps, &event, first)));
+    let runs: Vec<&Run> = r.runs.iter().filter(|run| run.end.is_none_or(|e| e >= first)).collect();
+    let mut lanes: Vec<u64> = Vec::new();
+    for run in &runs {
+        if !lanes.contains(&run.lane) {
+            lanes.push(run.lane);
+        }
+    }
+    let mut b = TimelineBuilder::new(hour, first);
+    for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
+        b.gap(g.first, g.last, g.reason);
+    }
+    for lane in lanes {
+        b.lane(&lane_key(lane), TextValue::from_option(Some((look.lane)(lane).as_str()), reason(NO_NAME)));
+    }
+    for run in runs {
+        let (start, since) = shown_start(run, first);
+        b.run(&lane_key(run.lane), &run_id(run), start, run.end.map(|e| e.max(start)))
+            .label(TextValue::from_option(Some((look.label)(run.key).as_str()), reason(NO_NAME)))
+            .since(since)
+            .until(if run.unseen { Until::Unseen } else { Until::Seen });
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    let base = model.hour;
+    let first = model.spec.0.first;
+    let open: Vec<Run> = model
+        .open_runs()
+        .filter_map(|row| {
+            let lane = widget_timeline::lane_of(row)?;
+            let id = widget_timeline::run_id(&row.key, lane)?;
+            let (key, start) = key_of(id)?;
+            let lane = lane.as_str().strip_prefix("lane")?.parse().ok()?;
+            Some(Run { key, lane, start, held_before: false, end: None, unseen: false })
+        })
+        .collect();
+    let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| Arc::from(g.reason.as_str()));
+    let mut r = HistoryReplay::resume(open, dark);
+    let mut gaps = model.spec.0.gaps.clone();
+    let mut touched: Vec<usize> = Vec::new();
+    replay(&mut r, gains, base, hour, |event, _| {
+        match event {
+            HistoryEvent::Opened(i) | HistoryEvent::Closed(i) => touched.push(i),
+            _ => {}
+        }
+        gap_events(&mut gaps, &event, first);
+    });
+    let mut lanes = TableDelta::default();
+    let mut runs = LogDelta::default();
+    let mut new_lanes: Vec<u64> = Vec::new();
+    touched.sort_unstable();
+    touched.dedup();
+    for i in touched {
+        let run = &r.runs[i];
+        let key = run_key(&lane_key(run.lane), &run_id(run));
+        let cells = run_cells(look, run, first);
+        if model.runs.position(&key).is_some() {
+            for column in [R::End, R::Until] {
+                runs.cells.push((key.clone(), u32::try_from(column.at()).unwrap_or(u32::MAX), cells[column.at()].clone()));
+            }
+        } else {
+            if model.lanes.position(&RowKey::new(lane_key(run.lane))).is_none() && !new_lanes.contains(&run.lane) {
+                new_lanes.push(run.lane);
+            }
+            runs.appended.push(Row { key, cells });
+        }
+    }
+    lanes.inserted = new_lanes.iter().map(|&lane| Row { key: RowKey::new(lane_key(lane)), cells: lane_cells(look, lane) }).collect();
+    let spec = (gaps != model.spec.0.gaps).then(|| widget_timeline::TimelineSpec { gaps, ..model.spec.0.clone() });
+    let delta = TimelineDelta { hour: (hour != base).then_some(hour), spec, lanes, runs };
+    model.apply(&delta).map_err(|e| e.to_string())
+}
