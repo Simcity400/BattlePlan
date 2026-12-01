@@ -17,6 +17,7 @@ pub(crate) struct StreamLane {
     pub keys: Vec<(Level, CacheKey)>,
     writers: Vec<Option<StreamWriter>>,
     builder: LevelBuilder,
+    refused: Option<String>,
     pub done: Option<io::Result<Done>>,
     pub cost: Cost,
     since: i32,
@@ -37,7 +38,7 @@ fn skip_of(error: &Error) -> Option<Skip> {
 impl StreamLane {
     pub(crate) fn new(fold: usize, keys: Vec<(Level, CacheKey)>, chunk: Span) -> Self {
         let writers = keys.iter().map(|_| None).collect();
-        Self { fold, keys, writers, builder: LevelBuilder::new(chunk), done: None, cost: Cost::default(), since: 0, commit: COMMIT_HOURS, bytes: Vec::new(), scratch: Vec::new() }
+        Self { fold, keys, writers, builder: LevelBuilder::new(chunk), refused: None, done: None, cost: Cost::default(), since: 0, commit: COMMIT_HOURS, bytes: Vec::new(), scratch: Vec::new() }
     }
 
     pub(crate) fn complete(&self) -> bool {
@@ -77,6 +78,15 @@ impl StreamLane {
         if hour == chunk.first() {
             fold.stream_take(&mut self.scratch);
             fold.stream_seed(&mut self.bytes);
+        } else {
+            fold.stream_take(&mut self.bytes);
+        }
+        if let Err(refusal) = self.builder.hour(hour, &self.bytes) {
+            let why = format!("the levels refuse hour {hour} of the stream: {refusal}");
+            self.refused = Some(why.clone());
+            return Err(Error::Io(io::Error::other(why)));
+        }
+        if hour == chunk.first() {
             let bytes = std::mem::take(&mut self.bytes);
             let opened = self.open(cache, 0, chunk, &bytes);
             self.bytes = bytes;
@@ -84,13 +94,11 @@ impl StreamLane {
                 return Ok(());
             }
         } else {
-            fold.stream_take(&mut self.bytes);
             let bytes = std::mem::take(&mut self.bytes);
             let appended = self.append(0, hour, &bytes);
             self.bytes = bytes;
             appended?;
         }
-        self.builder.hour(hour, &self.bytes).map_err(|e| Error::Io(io::Error::other(format!("the levels refuse hour {hour} of the stream: {e}"))))?;
         for (l, &shift) in LEVELS.iter().enumerate() {
             let at = l + 1;
             let span = Level::Shift(shift).span(chunk);
@@ -148,6 +156,14 @@ pub(crate) fn verify_unit(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span
 pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut StreamLane) -> Finished {
     let done = lane.done.take().unwrap_or_else(|| Err(io::Error::other("a stream lane ended without an outcome")));
     let writers: Vec<StreamWriter> = lane.writers.iter_mut().filter_map(Option::take).collect();
+    if let Some(why) = lane.refused.take() {
+        drop(writers);
+        return Finished::Done(Err(match discard(cache, &lane.keys) {
+            Ok(true) => io::Error::other(why),
+            Ok(false) => io::Error::other(format!("{why}; a reader holds the unit's files, so they were not removed")),
+            Err(error) => io::Error::other(format!("{why}; removing the unit's files failed: {error}")),
+        }));
+    }
     if writers.is_empty() {
         return Finished::Done(done);
     }
