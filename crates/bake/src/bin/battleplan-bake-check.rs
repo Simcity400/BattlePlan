@@ -60,6 +60,10 @@ fn failures(out: &Value) -> Vec<String> {
         if equal < compared {
             found.push(format!("{name}: {} stored hours differ from a fresh fold", compared - equal));
         }
+        let short: Vec<&str> = held["shortChunks"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !short.is_empty() {
+            found.push(format!("{name}: the stored units of chunks {} are short or missing", short.join(", ")));
+        }
     }
     for held in out["comparedWith"].as_array().into_iter().flatten() {
         if held["passed"].as_bool() != Some(true) {
@@ -156,7 +160,11 @@ fn exact(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io:
                 store_equal += u32::from(**baked == **new);
             }
         }
-        out.push(json!({ "dataset": instance.to_string(), "hours": fresh.len(), "equalHours": equal, "storeCompared": store_compared, "storeEqual": store_equal, "exceptions": exceptions }));
+        let registration = catalogue::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("{instance} is not a catalogued dataset")))?;
+        let mut sampled: Vec<timeline::Span> = fresh.keys().filter_map(|&hour| dataset::chunk_of(&chunks, hour).map(|at| chunks[at])).collect();
+        sampled.dedup();
+        let short: Vec<String> = sampled.iter().filter(|chunk| bake::frontier(cache, &opened.recording, registration, instance, **chunk) != Some(chunk.last())).map(|chunk| format!("{}..{}", chunk.first(), chunk.last())).collect();
+        out.push(json!({ "dataset": instance.to_string(), "hours": fresh.len(), "equalHours": equal, "storeCompared": store_compared, "storeEqual": store_equal, "exceptions": exceptions, "shortChunks": short }));
     }
     Ok(json!({ "samples": samples, "seed": seed, "datasets": out }))
 }
@@ -218,7 +226,7 @@ fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) ->
     let never = AtomicBool::new(false);
     let mut compared = Vec::new();
     for instance in &instances {
-        let v = bake::compare(opened, cache, &reference, instance, &never)?;
+        let v = bake::compare(opened, cache, &reference, instance, opened.span, &never)?;
         compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference, "passed": v.passed(), "failures": v.failures() }));
     }
     Ok(json!({ "interruptedAfterMs": interruptions, "comparedWith": compared }))
@@ -264,6 +272,12 @@ mod tests {
         }
         let changed = serde_json::json!({ "comparedWith": [{ "dataset": "world.factories", "passed": false, "failures": "the first difference is at hour 9" }] });
         assert!(super::failures(&changed).iter().any(|f| f.contains("hour 9")), "a changed reference passed the check");
+    }
+
+    #[test]
+    fn exact_rejects_a_short_sampled_unit_even_when_the_sample_is_exact() {
+        let out = serde_json::json!({ "datasets": [{ "dataset": "world.factories", "hours": 4, "storeCompared": 4, "storeEqual": 4, "exceptions": [], "shortChunks": ["4300..4339"] }] });
+        assert!(super::failures(&out).iter().any(|f| f.contains("4300..4339")), "a sampled unit whose store is short passed the check: {:?}", super::failures(&out));
     }
 
     #[test]
