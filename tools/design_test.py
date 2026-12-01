@@ -314,6 +314,15 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", chart({"snappyMs": 45}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_glass_reference_and_max_must_be_distinct_as_f32(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            setting = lambda key, change: lambda t: t["appearance"][key].update(change)
+            self.refused(root, "tokens.json", setting("glass", {"max": 78.000001}), "appearance.glass", "f32")
+            self.refused(root, "tokens.json", setting("radius", {"reference": 1e-46, "min": 0}), "appearance.radius", "f32")
+            self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
         tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))
         schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
