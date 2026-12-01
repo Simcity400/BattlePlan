@@ -615,6 +615,7 @@ fn a_paused_side_with_an_overlay_rests_when_settled_and_wakes_on_refusal() {
         panic!("paused side with overlay did not settle within 64 woken turns");
     }
     side.anchor(0, false, 1.0, true);
+    side.entry.playhead().wait_newest(0).unwrap();
     side.ask(View::default(), Head::Paced(4), None, None);
     drive_until(&mut side, &woke_recv, |side| side.applied() == Some(4) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(4)));
     {
