@@ -316,7 +316,7 @@ fn hidden(_: &std::fs::DirEntry) -> bool {
     false
 }
 
-pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, document: &Stored<T>, stopped: &AtomicBool) -> Result<(), String> {
+pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, document: &Stored<T>, stopped: &AtomicBool) -> Result<Option<String>, String> {
     off_frame();
     let failed = |why: String| format!("Couldn’t save the {}: {why}", T::NAME);
     if let Some(folder) = path.parent() {

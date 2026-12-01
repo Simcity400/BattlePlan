@@ -82,7 +82,13 @@ pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
 
 fn output_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
-    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| out.write_all(text.as_bytes())).map_err(|why| format!("{}: {why}", path.display()))
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| out.write_all(text.as_bytes())).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+fn unconfirmed(path: &Path, warning: Option<String>) {
+    if let Some(warning) = warning {
+        eprintln!("battleplan: {}: {}: {warning}", crate::shell::UNCONFIRMED, path.display());
+    }
 }
 
 pub fn write_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
@@ -91,7 +97,7 @@ pub fn write_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Resul
 }
 
 fn output_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
-    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map_err(|why| format!("{}: {why}", path.display()))
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
@@ -121,7 +127,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let play = || -> Result<(), String> {
     for step in steps {
         match script::action(step)? {
-            Action::App(event) => app.push(event),
+            Action::App(event) => app.push(*event),
             Action::DownOn(label) => {
                 let at = shell.pressable(&label, shell.find(&label))?;
                 pointer = at;
@@ -155,6 +161,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Say(text) => script::say(&text)?,
             Action::WaitInput => script::wait_input()?,
             Action::FailWrites(writes) => shell.fail_writes(writes),
+            Action::UnconfirmWrites(writes) => shell.unconfirm_writes(writes),
             Action::FailJobs(jobs) => shell.fail_jobs(jobs),
             Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => failing.set(turns),
@@ -204,7 +211,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     Ok(())
     };
     let played = play();
-    let finished = shell.finish();
+    let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
     shell.shutdown();

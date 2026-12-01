@@ -75,7 +75,7 @@ fn every_order(left: &mut Vec<Step>, done: &mut Vec<Step>, out: &mut Vec<Vec<Ste
     }
 }
 
-const NOT_IN_A_REAL_ORDER_OF_WHOLE_TICKS: [(&str, &str, &str); 2] = [("stopping", "tick", "stopping"), ("exited-early", "not-started", "refused")];
+const NOT_IN_A_REAL_ORDER_OF_WHOLE_TICKS: [(&str, &str, &str); 3] = [("stopping", "tick", "stopping"), ("abandoned", "tick", "abandoned"), ("exited-early", "not-started", "refused")];
 
 #[test]
 fn every_order_of_a_childs_replies_ends_it_with_exactly_one_answer_and_at_most_one_stop() {
@@ -203,7 +203,7 @@ fn answer_everything(bakes: &mut Bakes, answers: &mut Answers) {
         let waiting: Vec<(Token, &'static str)> = bakes.launches().filter(|(_, launch)| launch.child.token().is_some()).map(|(token, launch)| (token, launch.child.kind())).collect();
         for (token, kind) in waiting {
             let reply = match kind {
-                "starting" | "exited-early" | "abandoned" => BakeEvent::Started { token, pid: PID },
+                "starting" | "exited-early" | "abandoned" | "unanswered" => BakeEvent::Started { token, pid: PID },
                 _ => BakeEvent::Exited { token, exit: Exit { code: None } },
             };
             record(bakes, reply, answers);
@@ -404,6 +404,32 @@ fn leaving_names_a_child_that_will_not_go_and_leaves_without_it() {
     let text = crate::bake::stuck(PID);
     assert!(app.notices().shown().iter().any(|notice| notice.text == text), "and the child that would not go is named: {:?}", app.notices().shown());
     assert_eq!(app.bakes().awaiting(), vec![token], "its exit is still accepted");
+}
+
+#[test]
+fn the_closing_deadline_counts_from_the_request_and_an_abandoned_spawn_times_out() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    assert!(!app.step(AppEvent::Leave(Leave::Close)).effects().contains(&AppEffect::Exit));
+    assert!(!app.step(AppEvent::Tick(STOP_SECONDS / 2.0)).effects().contains(&AppEffect::Exit), "an abandoned spawn is waited for a while");
+    let out = app.step(AppEvent::Tick(STOP_SECONDS)).effects();
+    assert!(out.contains(&AppEffect::Exit), "a spawn that never answers holds the ending only until its timeout: {out:?}");
+    assert!(app.notices().shown().iter().any(|notice| notice.text == crate::bake::unanswered()), "and it is named: {:?}", app.notices().shown());
+    assert_eq!(stopped(&app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID })).effects()), vec![token], "a child that starts after all is stopped");
+
+    let mut app = self::app();
+    let mut changed = app.settings().value().clone();
+    changed.sidebar.shown = !changed.sidebar.shown;
+    assert!(app.step(AppEvent::Settings(changed)).applied());
+    assert!(!app.step(AppEvent::Leave(Leave::Close)).effects().contains(&AppEffect::Exit), "a save in flight is waited for");
+    assert_eq!(app.leaving().kind(), "finishing");
+    assert!(!app.step(AppEvent::Tick(crate::leaving::FINISH_SECONDS / 2.0)).effects().contains(&AppEffect::Exit));
+    assert!(!app.step(AppEvent::Leave(Leave::Close)).effects().contains(&AppEffect::Exit), "a second close does not restart the bound");
+    let out = app.step(AppEvent::Tick(crate::leaving::FINISH_SECONDS / 2.0)).effects();
+    assert!(out.contains(&AppEffect::Exit), "the bound counts from the close request: {out:?}");
+    let crate::leaving::Leaving::Going { unfinished, .. } = app.leaving() else { panic!("{:?}", app.leaving()) };
+    assert_eq!(unfinished.unfinished(), "the save of the settings", "the save still outstanding is named");
 }
 
 #[test]
