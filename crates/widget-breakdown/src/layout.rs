@@ -93,7 +93,7 @@ pub struct ListArea {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slice {
     pub piece: Piece,
-    pub outer: bool,
+    pub radii: (f32, f32),
     pub a0: f32,
     pub a1: f32,
     pub then: (f32, f32),
