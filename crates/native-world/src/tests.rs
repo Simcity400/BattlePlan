@@ -388,3 +388,94 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     assert!(s47.missing.is_some(), "gap hour 47 is refused with the darkness reason");
     assert!(s47.table.is_empty());
 }
+
+fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {
+    let t = &state.table;
+    let (at, name, value) = (t.column("part")?, t.column("name")?, t.column("value")?);
+    (0..t.len()).find(|&i| (match t.cell(i, at) {
+        Cell::Text(text) => text.text().map(|t| t.as_str()),
+        _ => None,
+    }) == part).map(|i| (t.rows()[i].key.as_str().to_owned(), t.cell(i, name).clone(), t.cell(i, value).clone()))
+}
+
+fn integer(cell: &Cell) -> Option<i128> {
+    cell.value().and_then(widget_core::Value::exact).map(Fixed::units)
+}
+
+#[test]
+fn territory_share_is_the_world_whole_and_each_countrys_part_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Chain(&crate::territory_share::DATASET);
+    let instance = defaults(registration);
+    let states = bake::testing::states(&campaign(12, 120, ORDINARY), registration, &instance);
+    let at10 = &states[&10];
+    assert_eq!(at10.missing, None);
+    assert_eq!(at10.table.len(), 13, "the world's whole and one part for each of the twelve countries");
+    let (key, _, whole) = part_of(at10, None).expect("the whole is the world's row");
+    assert_eq!((key.as_str(), integer(&whole)), ("world", Some(900)), "the whole is the recorded whole-world count");
+    assert_eq!(part_of(at10, Some("K06#6")).map(|(key, _, value)| (key, integer(&value))), Some(("world/K06#6".to_owned(), Some(16))), "a part is the country's recorded count, keyed by its holder slot");
+    let (_, _, unread) = part_of(&states[&20], Some("K03#3")).expect("slot 3 keeps its part while its count is not recorded");
+    assert!(not_recorded(&unread).is_some_and(|why| why.contains("not recorded")), "a count not recorded keeps its reason, never zero: {unread:?}");
+    let (_, name, value) = part_of(&states[&35], Some("#3")).expect("slot 3 keeps its part while no tag names it");
+    assert_eq!(integer(&value), Some(14), "an unnamed slot keeps its recorded count");
+    assert!(matches!(&name, Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == crate::territory_share::NO_TAG), "an unnamed slot says why it has no name: {name:?}");
+    assert!(states[&47].missing.is_some(), "hours 45..=49 are a gap");
+    assert!(part_of(&states[&65], Some("K12#5")).is_some(), "slot 5 is named by the tag it holds after hour 60");
+    let worldless = bake::testing::states(&campaign(12, 120, Variant { world: false, ..ORDINARY }), registration, &instance);
+    let (_, _, whole) = part_of(&worldless[&10], None).expect("the whole stays without a world row");
+    assert!(not_recorded(&whole).is_some_and(|why| why.contains("whole-world row")), "no world row leaves the whole not recorded, never a sum: {whole:?}");
+    let fixed = bake::testing::fixed_campaign();
+    let blind = bake::testing::states(&fixed, registration, &instance);
+    let recorded = &blind[&fixed.stretches[0].1];
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Territory totals are not known at this hour")), "missing TerritoryTotals refuses the hour by name: {:?}", recorded.missing);
+    rekeyed_by_holder_slot(registration);
+    pinned(registration, 1, "12046 bytes ac332351113d12b21329dac4f94a6328ca8c4d19b1c7053dbae6fa238384a323");
+}
+
+fn share_state(rows: &[(Option<&str>, &str, Option<i64>)]) -> State {
+    use dataset::parts::Row;
+    let mut state = dataset::Fold::shown(&crate::territory_share::TerritoryShare::new()).clone();
+    for &(part, name, value) in rows {
+        let value = value.map_or_else(|| widget_core::Value::NotRecorded(Reason::new("not read").unwrap()), |v| widget_core::Value::known(Fixed::integer(i128::from(v))));
+        let paint = part.map(|_| Paint::Series(1));
+        let row = Row { owner: "world", parent: None, part, name: TextValue::from_option(Some(name), Reason::new("no name").unwrap()), paint, art: None, value, composition: None };
+        state.table.push(row.key(), row.cells()).unwrap();
+    }
+    state
+}
+
+fn shares(state: &State) -> (Option<i128>, Vec<(String, Option<i128>)>) {
+    let model = crate::territory_share::share(state, 9).unwrap();
+    let value = model.rows.column(widget_breakdown::col::VALUE).unwrap();
+    let parts = model.rows.rows().iter().map(|row| (row.key.as_str().to_owned(), row.cells[value].value().and_then(widget_core::Value::exact).map(Fixed::units))).collect();
+    (model.spec.0.whole.exact().map(Fixed::units), parts)
+}
+
+#[test]
+fn the_territory_share_is_each_countrys_part_of_the_world_with_the_land_no_country_holds() {
+    let owned = |pairs: &[(&str, Option<i128>)]| pairs.iter().map(|&(key, value)| (key.to_owned(), value)).collect::<Vec<_>>();
+    let all = share_state(&[(None, "World", Some(12)), (Some("KAA#1"), "Kandor", Some(6)), (Some("KBB#2"), "Brell", Some(1)), (Some("#3"), "", Some(0)), (Some("KCC#4"), "Covet", Some(2))]);
+    assert_eq!(shares(&all), (Some(12), owned(&[("KAA#1", Some(6)), ("KCC#4", Some(2)), ("KBB#2", Some(1)), ("unheld", Some(3))])), "countries by size, a country holding none left out, and the land no country holds is the world less the countries");
+    let unread = share_state(&[(None, "World", Some(12)), (Some("KAA#1"), "Kandor", Some(6)), (Some("KBB#2"), "Brell", None)]);
+    assert_eq!(shares(&unread), (Some(12), owned(&[("KAA#1", Some(6)), ("KBB#2", None)])), "no land is claimed unheld while a country's count is not recorded, and that country keeps its part");
+    let worldless = share_state(&[(None, "World", None), (Some("KAA#1"), "Kandor", Some(6))]);
+    assert_eq!(shares(&worldless), (None, owned(&[("KAA#1", Some(6))])), "the world not recorded leaves the whole unknown and keeps each recorded country");
+    let model = crate::territory_share::share(&all, 9).unwrap();
+    assert_eq!((model.spec.0.form, &*model.spec.0.label), (widget_breakdown::Form::Parts, "Controlled"), "the share is drawn in the parts form");
+    let view = &crate::territory_share::SHARE;
+    assert_eq!((view.kind, view.view, view.title, view.label), ("territory", "share", "Territory", "Share"), "the old app's kind, view, title and label");
+    assert_eq!(view.hosted(), Ok(()));
+}
+
+#[test]
+fn the_baked_territory_share_counts_the_land_no_country_holds_against_the_world() {
+    let registration = Registration::Chain(&crate::territory_share::DATASET);
+    let states = bake::testing::states(&campaign(12, 120, ORDINARY), registration, &defaults(registration));
+    let (whole, parts) = shares(&states[&10]);
+    let held: i128 = (0..12).map(|slot| 10 + slot).sum();
+    assert_eq!(whole, Some(900));
+    assert_eq!(parts.len(), 13, "twelve countries and the land no country holds");
+    assert_eq!(parts[0], ("K11#11".to_owned(), Some(21)), "the largest country first");
+    assert_eq!(parts.last(), Some(&("unheld".to_owned(), Some(900 - held))), "the world less every country's count");
+    let (_, parts) = shares(&states[&20]);
+    assert_eq!(parts.last(), Some(&("K03#3".to_owned(), None)), "a country not recorded comes last, and no land is claimed unheld");
+}
