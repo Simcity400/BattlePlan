@@ -1,4 +1,5 @@
 mod inventory;
+mod lend_lease;
 mod contracts;
 mod requests;
 
