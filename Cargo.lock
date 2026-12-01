@@ -247,6 +247,7 @@ name = "app-harness"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.1",
+ "catalogue",
  "dashboard-engine",
  "dataset",
  "dpi",
@@ -298,6 +299,7 @@ dependencies = [
  "app-state",
  "bake",
  "blake3",
+ "catalogue",
  "content-reader-layers",
  "dashboard-base",
  "dashboard-core",
@@ -645,6 +647,7 @@ name = "bake"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "catalogue",
  "content-reader-layers",
  "dashboard-base",
  "dashboard-core",
@@ -991,6 +994,16 @@ checksum = "374b7c592d9c00c1f4972ea58390ac6b18cbb6ab79011f3bdc90a0b82ca06b77"
 dependencies = [
  "serde",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "catalogue"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "native-diplomacy",
+ "native-world",
+ "views",
 ]
 
 [[package]]
@@ -5475,7 +5488,10 @@ dependencies = [
 name = "dashboard-engine"
 version = "0.1.0"
 dependencies = [
+ "catalogue",
  "dataset",
+ "native-diplomacy",
+ "native-world",
  "platform",
  "proptest",
  "recorder-derive-framework",
@@ -5487,8 +5503,15 @@ dependencies = [
  "timeline",
  "views",
  "widget-bars",
+ "widget-breakdown",
+ "widget-card",
  "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
  "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
 ]
 
 [[package]]
@@ -8967,26 +8990,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
-name = "linkme"
-version = "0.3.38"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10a4e12fd3f6b22d5bc28beccac0f53bb35db4a897c6ddb709c4a0161f72eb6e"
-dependencies = [
- "linkme-impl",
-]
-
-[[package]]
-name = "linkme-impl"
-version = "0.3.38"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22cd04c256b1cd686a45898c8fd150c79b801d96a3eb7bae1075f9eb3b4b85c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.5",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9419,6 +9422,8 @@ dependencies = [
  "dataset",
  "replay-data",
  "views",
+ "widget-core",
+ "widget-timeline",
 ]
 
 [[package]]
@@ -9445,6 +9450,8 @@ dependencies = [
  "dataset",
  "replay-data",
  "views",
+ "widget-core",
+ "widget-time-chart",
 ]
 
 [[package]]
@@ -17880,10 +17887,16 @@ name = "views"
 version = "0.1.0"
 dependencies = [
  "dataset",
- "linkme",
  "widget-bars",
+ "widget-breakdown",
+ "widget-card",
  "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
  "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
 ]
 
 [[package]]

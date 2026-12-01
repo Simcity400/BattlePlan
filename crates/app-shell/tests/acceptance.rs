@@ -722,7 +722,13 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
     let run = Run::new("edit");
     let recording = run.recording("campaign");
     let probe = run.play(script([opened(&recording)]), &[]);
-    let moved_widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| entry(&probe, w["placement"].as_u64().unwrap())["cell"]["x"].as_u64().unwrap() > 0).last().unwrap().clone();
+    let moved_widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| {
+        let cell = &entry(&probe, w["placement"].as_u64().unwrap())["cell"];
+        cell["x"].as_u64().unwrap() > 0 && cell["y"].as_u64().unwrap() == 0
+    })
+    .last()
+    .unwrap()
+    .clone();
     let placement = moved_widget["placement"].as_u64().unwrap();
     let title = moved_widget["name"].as_str().unwrap().to_owned();
     let select_all = json!({ "key": { "name": "A", "ctrl": true } });
@@ -755,7 +761,7 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let run = Run::new("discard");
     let recording = run.recording("campaign");
     let probe = run.play(script([opened(&recording)]), &[]);
-    let title = probe["dashboard"]["widgets"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_owned();
+    let title = probe["dashboard"]["widgets"].as_array().unwrap().first().unwrap()["name"].as_str().unwrap().to_owned();
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],

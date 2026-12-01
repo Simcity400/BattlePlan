@@ -26,14 +26,14 @@ pub struct Curve {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
-    Rect(Rect),
+    Rect(Tween<Rect>),
     Band { x: (f32, f32), edges: Tween<BandEdges>, curvature: f32 },
 }
 
 impl Hit {
     pub fn bounds(&self) -> Rect {
         match self {
-            Hit::Rect(r) => *r,
+            Hit::Rect(r) => r.from,
             Hit::Band { x, edges, .. } => {
                 let (lo, hi) = edges.from.span();
                 Rect::new(x.0.min(x.1), lo, x.0.max(x.1), hi)
@@ -43,7 +43,7 @@ impl Hit {
 
     pub fn inside(&self) -> Point {
         match self {
-            Hit::Rect(r) => r.centre(),
+            Hit::Rect(r) => r.from.centre(),
             Hit::Band { x, edges, curvature } => {
                 let (top, bottom) = edges.from.at(f32::midpoint(0.0, 1.0), *curvature);
                 Point::new(f32::midpoint(x.0, x.1), f32::midpoint(top, bottom))
