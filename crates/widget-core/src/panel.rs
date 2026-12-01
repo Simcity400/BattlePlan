@@ -53,7 +53,7 @@ pub struct Panel<F: Family> {
     hover: Option<FrameControl>,
     pressed: Option<Target<F::Target>>,
     pointer: Option<Point>,
-    under: Option<Hit<Target<F::Target>>>,
+    under: Option<Target<F::Target>>,
     picked: u64,
     dirty: bool,
 }
@@ -283,7 +283,7 @@ impl<F: Family> Panel<F> {
         self.picked = epoch;
         let Some(at) = self.pointer else { return Vec::new() };
         let over = self.pick(at);
-        if over == self.under {
+        if over.as_ref().map(|h| &h.target) == self.under.as_ref() {
             return Vec::new();
         }
         self.moved(cx, at, over)
@@ -366,7 +366,7 @@ impl<F: Family> Panel<F> {
     }
 
     fn moved(&mut self, cx: &Ctx<'_>, at: Point, over: Option<Hit<Target<F::Target>>>) -> Vec<Intent> {
-        self.under.clone_from(&over);
+        self.under = over.as_ref().map(|h| h.target.clone());
         self.set_hover(match over.as_ref().map(|h| &h.target) {
             Some(Target::Frame(c)) => Some(*c),
             _ => None,
