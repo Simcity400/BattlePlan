@@ -2072,6 +2072,7 @@ fn appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion
     use app_state::settings::{ChartMotion, Settings};
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
+        node(6, "GenericContainer", None, None),
         node(7, "Label", None, Some("Themes")),
         node(8, "TextRun", None, Some("Themes")),
         node(7, "Slider", Some("Glass"), None),
@@ -2138,10 +2139,11 @@ fn appearance_controls(tree: &[Value]) -> Vec<String> {
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
     let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
-    let page = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page opens with its themes");
+    let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
+    let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
     let mut offered = Vec::new();
     let mut grouped = std::collections::BTreeSet::new();
-    for at in (page..tree.len()).take_while(|&at| at == page || depth(at) >= depth(page)) {
+    for at in (page + 1..tree.len()).take_while(|&at| depth(at) > depth(page)) {
         match role(at) {
             r if VALUE_ROLES.contains(&r) => offered.push(name(at)),
             "SpinButton" if role(at - 1) == "Slider" => {}
@@ -2163,6 +2165,7 @@ fn appearance_controls(tree: &[Value]) -> Vec<String> {
 }
 
 
+const DISABLED_CAPTIONS: &str = "Text that informs is drawn outside any disabled scope; a disabled control's own caption (the timeline label, an unavailable picker row) stays at egui's disabled opacity and is exempt, because a control that cannot be used is not a message.";
 const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
 const CHROME: &str = "chrome";
 const PAGE: &str = "backdrop";
@@ -2179,8 +2182,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "title", CHROME, &[]),
     ("chrome.rs", "sidebar", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
-    ("chrome.rs", "transport", CHROME, &[]),
-    ("chrome.rs", "transport", CHROME_MENU, &["row_ink"]),
+    ("chrome.rs", "playback", CHROME, &[]),
+    ("chrome.rs", "playback", CHROME_MENU, &["row_ink"]),
     ("chrome.rs", "notices", CHROME, &[]),
     ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
     ("chrome.rs", "page", PAGE, &[]),
@@ -2213,7 +2216,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
 
 fn functions(source: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for line in source.lines() {
+    for line in source.lines().take_while(|line| line.trim() != "#[cfg(test)]") {
         let indent = line.len() - line.trim_start().len();
         let item = line.trim_start();
         let item = item.strip_prefix("pub(crate) ").or_else(|| item.strip_prefix("pub ")).unwrap_or(item);
@@ -2280,7 +2283,7 @@ fn family_styles() -> Value {
 #[test]
 fn every_chrome_ink_the_shell_draws_is_measured_on_the_ground_it_is_drawn_on() {
     let problems = site_problems(&family_styles());
-    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+    assert!(problems.is_empty(), "{DISABLED_CAPTIONS}\n{} problems:\n{}", problems.len(), problems.join("\n"));
 }
 
 fn site_problems(styles: &Value) -> Vec<String> {
@@ -2718,4 +2721,20 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let clicked = run.snapshot("clicked.json");
         assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}", clicked["app"]["location"]);
     }
+}
+
+#[test]
+fn appearance_controls_include_a_checkbox_before_the_themes_heading() {
+    let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
+    let tree = vec![
+        node(5, "GenericContainer", None, None),
+        node(6, "Button", Some("Settings sidebar row"), None),
+        node(6, "GenericContainer", None, None),
+        node(7, "CheckBox", Some("Before the themes"), None),
+        node(7, "Label", None, Some("Themes")),
+        node(8, "TextRun", None, Some("Themes")),
+        node(7, "Slider", Some("Glass"), None),
+        node(5, "CheckBox", Some("Outside the page"), None),
+    ];
+    assert_eq!(appearance_controls(&tree), ["Before the themes", "Glass"], "the whole page is enumerated, and nothing outside it");
 }

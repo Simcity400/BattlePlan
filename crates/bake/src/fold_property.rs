@@ -202,7 +202,6 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commi
     for (lane, (_, instance)) in lanes.iter_mut().zip(&units) {
         match drive::finish(cache, chunk, lane) {
             Finished::Done(Ok(Done::Baked)) => {}
-            Finished::Done(Ok(Done::Skipped(crate::Skip::DayUnheld))) if chunk.first() == chunk.last() => {}
             Finished::Done(other) => return Err(TestCaseError::fail(format!("{instance} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
             Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
         }

@@ -391,3 +391,25 @@ fn a_codecs_context_is_a_function_of_the_states_value_never_of_the_route() {
     assert_eq!(check_routes(&mut Keyed, &table_states(3, profile, 300)), Ok(()));
     assert_eq!(check_routes(&mut Opaque::default(), &opaque_states(3, 120, 400, 600)), Ok(()));
 }
+
+#[test]
+fn a_one_hour_chunk_ends_with_its_hour_and_its_day() {
+    for (name, hour) in [("a day's last hour", EPOCH + 23), ("a day's first hour", EPOCH + 24), ("inside a day", EPOCH + 30)] {
+        let scratch = Scratch::new("one-hour");
+        let path = scratch.file("t.bptl");
+        let span = Span::new(hour, hour).expect("span");
+        let states = table_states(3, Profile { rows: 3, columns: 2, change_per_mille: 500, rows_per_change: 1, churn_per_mille: 0 }, 1);
+        let writer = Writer::create(&path, &key("one-hour"), span, Keyed::default(), &states[0]).expect("create");
+        assert_eq!((writer.next_hour(), writer.next_day()), (None, None), "{name}: a one-hour chunk has nothing left to append");
+        let frontier = writer.close().expect("close");
+        assert_eq!((frontier.fine_through, frontier.coarse_through), (hour, Some(hour)), "{name}: the writer ends with its hour and its day");
+        let mut cursor = Cursor::open(&path, &key("one-hour"), span, Keyed::default()).expect("open");
+        assert_eq!((cursor.frontier().fine_through, cursor.frontier().coarse_through), (hour, Some(hour)), "{name}: a reader sees both");
+        cursor.verify_chain().expect("the hour chain and the day chain agree");
+        let position = cursor.seek(span.day_end(span.day_of(hour))).expect("seek the day's end");
+        assert_eq!((position.shows, position.quality), (hour, Quality::Exact), "{name}");
+        assert_eq!(cursor.state(), Some(&states[0]), "{name}: the day's end reads the hour's state");
+        let resumed = Writer::resume(&path, &key("one-hour"), Keyed::default()).expect("resume");
+        assert_eq!((resumed.next_hour(), resumed.next_day(), resumed.frontier().coarse_through), (None, None, Some(hour)), "{name}: a resumed writer finds the day already written");
+    }
+}
