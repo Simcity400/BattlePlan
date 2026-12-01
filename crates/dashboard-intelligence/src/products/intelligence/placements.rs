@@ -4,10 +4,7 @@ use serde::Serialize;
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
 
-pub const ACTIVE: u8 = 0;
-pub const CAPTURED: u32 = 0;
-pub const MISSION: u32 = 3;
-pub const OPERATION: u32 = 4;
+pub use game_model::operatives::{ACTIVE_ROSTER as ACTIVE, CAPTURED, MISSION, OPERATION};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
@@ -34,14 +31,11 @@ impl Operative {
 }
 
 pub fn working(row: &OperativeMembershipRow) -> bool {
-    if row.roster_kind != ACTIVE || row.assignment == CAPTURED {
-        return false;
-    }
-    match row.assignment {
-        MISSION => row.action_variant.is_some_and(|variant| variant != 0),
-        OPERATION => matches!(row.operation, Recorded::Value(Some(operation)) if operation != 0),
-        _ => false,
-    }
+    let operation = match row.operation {
+        Recorded::Value(operation) => operation,
+        Recorded::NotRecorded => None,
+    };
+    game_model::operatives::working(row.roster_kind, row.assignment, row.action_variant, operation)
 }
 
 pub fn target(row: &OperativeMembershipRow) -> Option<u32> {
