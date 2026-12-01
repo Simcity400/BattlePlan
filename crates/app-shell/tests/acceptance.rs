@@ -47,6 +47,10 @@ impl Run {
     }
 
     fn attempt_in(&self, data: &Path, steps: Value, end: &Path, extra: &[&str]) -> std::process::Output {
+        let mut steps = steps;
+        if let Value::Array(list) = &mut steps {
+            list.insert(0, json!({ "scratch": self.dir.to_string_lossy() }));
+        }
         let script = self.dir.join("script.json");
         std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = self.dir.join("elsewhere");
@@ -2581,12 +2585,30 @@ fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag
 
 #[test]
 fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
+    use std::io::{BufRead, Write};
     let run = Run::new("repoint");
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
     let moved = run.dir.join("moved.battleplan");
-    let steps = script([opened(own.to_str().unwrap()), vec![json!({ "rename": [own.to_string_lossy(), moved.to_string_lossy()] }), app(json!({ "Campaign": [0, { "Moved": moved.to_string_lossy() }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2)]]);
-    let end = run.play(steps, &[]);
+    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": moved.to_string_lossy() }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
+    let script_path = run.dir.join("repoint.json");
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+    assert_eq!(said.trim(), "ready");
+    std::fs::rename(&own, &moved).unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go
+").unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let end = run.snapshot("moved.json");
     let paths: Vec<String> = diagnostics_report(&end)["recordings"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().replace('\\', "/")).collect();
     assert_eq!(paths, [moved.to_string_lossy().replace('\\', "/")], "later disk reads use the moved file: {paths:?} {:?}", notices(&end));
 }
@@ -2721,7 +2743,7 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let mut scaled = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
         scaled["map"]["interface_scale"] = json!(scale);
         let script_path = run.dir.join("native.json");
-        let steps = script([vec![frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
+        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = run.dir.join("elsewhere");
         let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
@@ -2746,4 +2768,40 @@ fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement()
         let cache = &diagnostics_report(&end)["cache"];
         assert_eq!(cache["visit"], 2, "seed {seed}: the shown measurement is the current visit's: {cache:#}");
     }
+}
+
+#[test]
+fn shipping_script_steps_preserve_recordings_and_protected_sources_and_destinations() {
+    use app_shell::script::CONFINED;
+    let run = Run::new("confined-steps");
+    let recording = run.recording("campaign");
+    let own = own_copy(&run, &recording);
+    let original = std::fs::read(&own).unwrap();
+    let outside = std::env::temp_dir().join(format!("battleplan-shell-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let far = outside.join("far.txt");
+    std::fs::write(&far, b"far").unwrap();
+    let near = run.dir.join("near.txt");
+    std::fs::write(&near, b"near").unwrap();
+    let garbage = run.dir.join("garbage.bin");
+    std::fs::write(&garbage, vec![1u8; 64]).unwrap();
+    let outside_recording = outside.join("original.battleplan");
+    std::fs::copy(&own, &outside_recording).unwrap();
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let refused = |steps: Vec<Value>, what: &str| {
+        let out = run.attempt(script([steps]), &run.dir.join("end.json"), &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && (said.contains(CONFINED) || said.contains(app_shell::io::RECORDING_DESTINATION)), "{what} is refused by name: {said}");
+    };
+    refused(vec![json!({ "rename": [path(&far), path(&run.dir.join("moved.txt"))] })], "a source outside the run");
+    refused(vec![json!({ "rename": [path(&near), path(&outside.join("moved.txt"))] })], "a destination outside the run");
+    refused([opened(own.to_str().unwrap()), vec![json!({ "rename": [path(&own), path(&run.dir.join("moved.bin"))] })]].concat(), "the open recording as a source");
+    refused(vec![json!({ "replace-on-open": path(&far) })], "a replacement from outside the run");
+    let end = run.play(script([vec![json!({ "replace-on-open": path(&garbage) })], opened(outside_recording.to_str().unwrap())]), &[]);
+    assert!(end["app"]["campaigns"][0]["why"].as_str().unwrap_or("").contains(CONFINED), "a recording outside the run is not replaced: {:#}", end["app"]["campaigns"][0]);
+    assert!(far.exists() && near.exists(), "neither file moved");
+    assert_eq!(std::fs::read(&own).unwrap(), original);
+    assert_eq!(std::fs::read(&outside_recording).unwrap(), original, "the original outside the run is intact");
+    std::fs::remove_dir_all(&outside).unwrap();
 }

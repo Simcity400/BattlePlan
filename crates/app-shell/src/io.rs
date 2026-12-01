@@ -213,17 +213,17 @@ fn revision_of(path: &Path) -> Option<(same_file::Handle, u64, Option<std::time:
 }
 
 pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
-    open_watched(path, cache, joins, || {})
+    open_watched(path, cache, joins, || Ok(()))
 }
 
-pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins, between: impl FnOnce()) -> Result<(Recording, Reader), String> {
+pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
     let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
-    between();
+    between()?;
     let read = (|| -> Result<(Recording, Reader), String> {
     let revision = dashboard_core::protocol::replay_revision(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision };
