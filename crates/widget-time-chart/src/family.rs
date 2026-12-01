@@ -375,6 +375,7 @@ pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
 pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
 pub const PARTLY_ABSENT: &str = "Absent where recorded; not recorded at some of these hours.";
 pub const PARTLY_MISSING: &str = "Listed without a recorded value at some of these hours; not recorded at some of these hours.";
+pub const LEFT_WITHIN: &str = "It left the listing at some hour in";
 pub const NONE_MIXED: &str = "Listed without a recorded value at some of these hours and absent at the others.";
 
 fn held_note(held: &[((i32, i32), String)]) -> Option<String> {

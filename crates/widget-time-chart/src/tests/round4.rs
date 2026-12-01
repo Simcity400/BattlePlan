@@ -100,8 +100,8 @@ fn a_mixed_resolution_bucket_never_claims_one_carried_point_is_its_entire_range(
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 40, "Score", Format::Integer);
     b.partly(H1936 + 16, H1936 + 31);
     b.line("a", who("A", 0)).readings([(H1936 + 18, known(3)), (H1936 + 20, known(9))]);
-    let built = b.build();
-    assert!(built.is_err(), "an hourly reading inside hours held as one summary is refused by name: {:?}", built.map(|m| m.into_model().spec().partly.clone()));
+    let built = b.build().map(|m| m.into_model().spec().partly.clone());
+    assert_eq!(built, Err(crate::BuildError::HourlyInHeld { key: RowKey::from("a"), hour: H1936 + 18 }), "an hourly reading inside hours held as one summary is refused by name");
 }
 
 #[test]

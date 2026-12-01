@@ -935,7 +935,7 @@ fn relighting_without_a_country_dates_its_absence_to_the_first_lit_listing() {
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 9, 14, shift);
         for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
-            assert!(matches!(m.answer(&key, 12), Some(Answer::Absent { since: 12, .. })), "shift {shift}, {how}: absent since the listing at 12 that omits it: {:?}", m.answer(&key, 12));
+            assert!(matches!(m.answer(&key, 12), Some(Answer::Absent { onset: (12, 12), .. })), "shift {shift}, {how}: absent since the listing at 12 that omits it: {:?}", m.answer(&key, 12));
             assert_eq!(m.answer(&key, m.hour()), m.answer(&key, 12), "shift {shift}, {how}: the legend's last reading is the same fact with the same date");
             assert!(matches!(m.answer(&key, 10), Some(Answer::Dark { .. })), "shift {shift}, {how}: the blind hours are dark");
         }
@@ -1071,7 +1071,7 @@ fn absence_at_the_hourly_edge_cannot_predate_a_value_in_the_closed_bucket() {
     let played = Played::open(&mut source, 0, 16, 4);
     let model = crate::series::chart(&look, &played.slice(16), 16).unwrap();
     let answer = model.answer(&RowKey::new("7"), 16);
-    assert!(matches!(answer, Some(Answer::Absent { since, .. }) if since > 0 && since <= 12), "country 7 had a score at 0 to 11, so its absence is never dated before them: {answer:?}");
+    assert!(matches!(answer, Some(Answer::Absent { onset: (a, z), .. }) if a > 0 && a <= 12 && z >= 12), "country 7 had a score at 0 to 11, so its absence is never dated before them: {answer:?}");
 }
 
 mod oracle;

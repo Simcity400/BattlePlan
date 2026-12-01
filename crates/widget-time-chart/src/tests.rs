@@ -2555,21 +2555,6 @@ fn a_listed_country_with_a_missing_score_is_not_absent_where_recorded() {
 }
 
 #[test]
-fn partial_coverage_preserves_an_explicit_hourly_observation() {
-    use widget_core::model::series::{Summary, flag};
-    let five = Summary { first: 5.0, last: 5.0, min: 5.0, max: 5.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
-    let mut b = TimeChartBuilder::lines(H1936, H1936 + 40, "Score", Format::Integer);
-    b.partly(H1936 + 16, H1936 + 31);
-    b.line("a", who("A", 0)).window(4, H1936, vec![five, five], None, None);
-    b.line("b", who("B", 1)).readings([(H1936 + 20, known(6))]);
-    let m = b.build().unwrap().into_model();
-    let b_key = RowKey::from("b");
-    assert_eq!(m.answer(&b_key, H1936 + 20), Some(crate::Answer::At { hour: H1936 + 20, value: known(6) }), "the recorded value at a lit hour survives");
-    assert!(matches!(m.answer(&b_key, H1936 + 25), Some(crate::Answer::Held { partly: true, sum, .. }) if sum.has_value() && !sum.is_absent()), "carried through the partly dark bucket it is that value, qualified: {:?}", m.answer(&b_key, H1936 + 25));
-    assert!(matches!(m.answer(&b_key, H1936 + 17), Some(crate::Answer::Held { partly: true, sum, .. }) if sum.is_absent() && !sum.has_value()), "before its first point it is absent where recorded: {:?}", m.answer(&b_key, H1936 + 17));
-}
-
-#[test]
 fn a_coverage_only_blindness_suppresses_the_head_and_end_label() {
     use widget_core::tooltip::TipValue;
     let kit = Kit::new();

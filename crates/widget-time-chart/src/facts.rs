@@ -88,7 +88,11 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
     let (at, span, text, measured) = match model.answer(key, hour)? {
         Answer::At { hour, value: v } => (hour, None, value(&v), v.measured()),
         Answer::Listed { hour, value: v } => (hour, None, value(&v), None),
-        Answer::Absent { since, reason } => (since, None, value(&Value::NotApplicable(reason)), None),
+        Answer::Absent { onset: (a, z), reason } if a == z => (a, None, value(&Value::NotApplicable(reason)), None),
+        Answer::Absent { onset: (a, z), reason } => {
+            let why = Reason::new(format!("{} {} {}.", reason.as_str(), crate::family::LEFT_WITHIN, widget_core::date::format_date_range(a, z))).unwrap_or(reason);
+            (a, None, value(&Value::NotApplicable(why)), None)
+        }
         Answer::Dark { first, kind, reason } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None),
         Answer::Held { first, last, sum, exact, partly } => (first, Some((first, last)), held_text(model, &sum, exact, partly)?, None),
     };
