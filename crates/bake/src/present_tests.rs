@@ -114,7 +114,7 @@ fn a_run_over_a_baked_campaign_reads_and_writes_nothing() {
     let total = again.report.total();
     assert_eq!((total.hours, total.read_ns, total.store_ns, total.verify_ns), (0, 0, 0, 0), "a baked campaign was read, folded, opened for writing or scanned");
     assert_eq!(bytes(&paths), before, "a baked campaign's files changed");
-    assert!(again.outcomes.iter().all(|(_, done)| *done != Done::Baked), "a unit already whole under a published chain was baked again: {:?}", again.outcomes);
+    assert!(again.outcomes.iter().all(|(_, done)| *done == Done::Present), "a unit already whole under a published chain was not present: {:?}", again.outcomes);
 }
 
 #[test]
@@ -170,7 +170,8 @@ fn a_chain_with_a_series_reports_the_frontier_supported_by_both() {
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let level = files(&campaign, &plan, 2).pop().unwrap();
     std::fs::remove_file(level).unwrap();
-    let frontier = crate::frontier(&campaign.cache, &campaign.opened, &plan.instances[2], chunk(&campaign), Pass::Fine);
+    let registration = crate::registration_of(&plan.registered, &plan.instances[2]).unwrap();
+    let frontier = crate::frontier(&campaign.cache, &campaign.opened.recording, registration, &plan.instances[2], chunk(&campaign), Pass::Fine);
     assert_eq!(frontier, None, "a unit whose series lacks a level is not whole through any hour");
 }
 
