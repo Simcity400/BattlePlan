@@ -212,7 +212,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
             let end = after.iter().position(|m| matches!(m, Mark::Own(_))).unwrap_or(after.len());
             let (run, tail) = after.split_at(end);
             if run.iter().any(|m| m.axis() == Some(ai)) {
-                out.owned(t.clone(), Reach::EXACT, |out| {
+                out.owned(t.clone(), Reach::EXACT.span_y(0.0, p.height), |out| {
                     for m in run {
                         on_axis(l, ai, m, rows, &mut next_key, cx, out);
                     }
