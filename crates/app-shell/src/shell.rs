@@ -250,6 +250,7 @@ pub struct Shell {
     cache_bytes: Option<u64>,
     measuring: bool,
     pub(crate) copied: Option<String>,
+    draft_refused: [Option<String>; 2],
     pub(crate) countries: BTreeMap<Role, (i32, Vec<crate::header::Country>)>,
     countries_asked: Option<(Role, i32)>,
     header_flags: BTreeMap<String, Result<egui::TextureHandle, String>>,
@@ -389,6 +390,7 @@ impl Shell {
             cache_bytes: None,
             measuring: false,
             copied: None,
+            draft_refused: [None, None],
             countries: BTreeMap::new(),
             countries_asked: None,
             header_flags: BTreeMap::new(),
@@ -640,6 +642,10 @@ impl Shell {
         if self.look == look {
             return;
         }
+        self.draft_refused = match self.app.theme() {
+            app_state::settings::ThemeEditor::Editing { .. } => [scene_style::Mode::Dark, scene_style::Mode::Light].map(|mode| crate::style::theme(&settings, mode).err()),
+            _ => [None, None],
+        };
         if self.look.appearance.backdrop != look.appearance.backdrop {
             match &look.appearance.backdrop.kind {
                 app_state::settings::BackdropKind::Image(name) => {
@@ -770,6 +776,7 @@ impl Shell {
             unavailable: &self.unavailable,
             header: header.as_ref(),
             diagnostics: diagnostics.as_deref(),
+            draft_refused: &self.draft_refused,
         };
         let zoom = zoom(self.app.settings().value());
         let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
