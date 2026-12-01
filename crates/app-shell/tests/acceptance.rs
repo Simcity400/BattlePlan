@@ -3195,7 +3195,8 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let out = command.output().unwrap();
         assert!(out.status.success(), "{scale}%: the windowed run ended normally: {}", String::from_utf8_lossy(&out.stderr));
         let clicked = run.snapshot("clicked.json");
-        assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}", clicked["app"]["location"]);
+        assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}
+{}", clicked["app"]["location"], String::from_utf8_lossy(&out.stdout));
     }
 }
 
