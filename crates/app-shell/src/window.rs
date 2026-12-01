@@ -29,6 +29,7 @@ struct Driver {
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     clicking: Option<(String, Option<egui::Pos2>, u64, u32)>,
     delivering: Option<(String, egui::Pos2, u64)>,
+    after_click: Vec<egui::Event>,
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
@@ -36,14 +37,16 @@ struct Driver {
 }
 
 impl Driver {
-    fn delivering(&mut self, shell: &Shell, app: &mut Vec<AppEvent>, events: &[egui::Event]) -> Result<bool, String> {
+    fn delivering(&mut self, shell: &Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>) -> Result<bool, String> {
         let Some((label, sent, since)) = &self.delivering else { return Ok(false) };
-        let back = events.iter().find_map(|event| match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+        let back = events.iter().enumerate().find_map(|(at, event)| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some((at, *pos)),
             _ => None,
         });
-        if let Some(back) = back {
-            crate::script::say(&format!("os-click “{label}”: the release came back at {back:?} points"))?;
+        if let Some((at, back)) = back {
+            self.after_click = events.split_off(at + 1);
+            let held = if self.after_click.is_empty() { String::new() } else { format!("; held for the next turn: {:?}", self.after_click) };
+            crate::script::say(&format!("os-click “{label}”: the release came back at {back:?} points{held}"))?;
             self.delivering = None;
         } else if shell.frames_drawn() > since + DELIVERY_FRAMES {
             return Err(format!("{CLICK_LOST}: os-click “{label}” was posted at {sent:?} physical pixels and no release came back within {DELIVERY_FRAMES} drawn frames."));
@@ -55,6 +58,7 @@ impl Driver {
 
     fn before(&mut self, shell: &mut Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
         use crate::script::Action;
+        events.splice(0..0, std::mem::take(&mut self.after_click));
         if self.delivering(shell, app, events)? {
             return Ok(());
         }
