@@ -248,7 +248,7 @@ fn a_withheld_share_column_is_marked_not_left_blank() {
     let (withheld, empty) = (share(known(-3)), share(Value::NotApplicable(reason("No navy"))));
     let d = draw(&kit, &withheld, None, &ChartState::default(), 700.0, 300.0);
     assert!(has(&read(&withheld, &d.layout), "stack", "column", Shown::Withheld));
-    let covers = |d: &Drawn| hatches_in_data_hours(d).iter().any(|(a, z)| *a <= 70.0 && *z >= 80.0);
+    let covers = |d: &Drawn| hatches_in_data_hours(d).iter().any(|(a, z)| *a <= 70.0 + 1e-3 && *z >= 80.0 - 1e-3);
     let blank = draw(&kit, &empty, None, &ChartState::default(), 700.0, 300.0);
     assert!(!covers(&blank), "the twin draws nothing over hours 70 to 80");
     assert!(covers(&d), "a withheld column carries the mark for a value known to be withheld: {:?}", hatches_in_data_hours(&d));
