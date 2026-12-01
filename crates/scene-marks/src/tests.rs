@@ -3714,3 +3714,47 @@ fn abutting_owned_bands_areas_and_capsules_hold_their_shared_seams() {
     assert_eq!(cscene.pick(joint).map(|h| h.key), Some(Key::of("cap-b")), "later capsule wins at shared vertex");
     assert_eq!(cscene.pick(Point::new(seam.next_down(), 20.0)).map(|h| h.key), Some(Key::of("cap-b")));
 }
+
+#[test]
+fn reach_span_extends_only_its_axis_and_later_mark_wins_on_overlap() {
+    let fill = Color::hex(0x3d8bf0);
+    let mut b = SceneBuilder::new();
+    let row = b.slot(Key::of("row"), Transform::translate(0.0, 100.0));
+    b.set_slot(row);
+    b.own(Some((Key::of("first"), Reach::EXACT.span_y(0.0, 30.0))));
+    b.rect(Key::of("r1"), Rect::new(20.0, 10.0, 60.0, 20.0), &RectStyle::fill(fill).radius(3.0));
+    b.own(Some((Key::of("second"), Reach::EXACT.span_y(0.0, 30.0))));
+    b.rect(Key::of("r2"), Rect::new(50.0, 10.0, 90.0, 20.0), &RectStyle::fill(fill).radius(3.0));
+    b.own(Some((Key::of("horiz"), Reach::EXACT.span_x(120.0, 180.0))));
+    b.rect(Key::of("r3"), Rect::new(140.0, 10.0, 160.0, 20.0), &RectStyle::fill(fill));
+    b.own(Some((Key::of("bad-span"), Reach::EXACT.span_y(f32::NAN, 30.0))));
+    b.rect(Key::of("r4"), Rect::new(200.0, 10.0, 220.0, 20.0), &RectStyle::fill(fill));
+    b.own(None);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+
+    let probes = [
+        (Point::new(30.0, 102.0), Some(Key::of("first"))),
+        (Point::new(30.0, 128.0), Some(Key::of("first"))),
+        (Point::new(19.5, 115.0), None),
+        (Point::new(30.0, 99.5), None),
+        (Point::new(30.0, 130.5), None),
+        (Point::new(55.0, 102.0), Some(Key::of("second"))),
+        (Point::new(55.0, 128.0), Some(Key::of("second"))),
+        (Point::new(125.0, 115.0), Some(Key::of("horiz"))),
+        (Point::new(175.0, 115.0), Some(Key::of("horiz"))),
+        (Point::new(150.0, 105.0), None),
+        (Point::new(210.0, 105.0), None),
+        (Point::new(210.0, 115.0), Some(Key::of("bad-span"))),
+    ];
+    for (p, want) in probes {
+        assert_eq!(scene.pick(p), scene.pick_linear_oracle(p), "binned pick matches oracle at {p:?}");
+        assert_eq!(scene.hit(p), want, "at {p:?}");
+    }
+    assert_eq!(scene.extent(Key::of("first")), Some(Rect::new(20.0, 100.0, 60.0, 130.0)));
+    assert_eq!(scene.extent(Key::of("horiz")), Some(Rect::new(120.0, 110.0, 180.0, 120.0)));
+    scene.set_transform(Key::of("row"), Transform::translate(0.0, 200.0));
+    assert_eq!(scene.hit(Point::new(30.0, 202.0)), Some(Key::of("first")), "span follows the slot transform");
+    assert_eq!(scene.hit(Point::new(30.0, 102.0)), None);
+    assert_eq!(scene.extent(Key::of("first")), Some(Rect::new(20.0, 200.0, 60.0, 230.0)));
+}
