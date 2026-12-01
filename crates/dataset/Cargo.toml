@@ -14,6 +14,7 @@ test-support = ["dep:proptest", "dep:recorder-derive-framework", "dep:replay-jou
 
 [dependencies]
 blake3.workspace = true
+game-model.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-recording.workspace = true

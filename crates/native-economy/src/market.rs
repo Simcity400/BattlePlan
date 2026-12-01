@@ -2,36 +2,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use dataset::art::{self, EquipmentIcon};
-use dataset::fold::{self, Fold, HOLDER_TABLES, Holder, Holders, Hour, In, Input};
+use dataset::designs::{self, Design, Designs};
+use dataset::fold::{Fold, HOLDER_TABLES, Holders, Hour, In, Input};
 use dataset::rows::{Population, reason};
 use dataset::{Descriptor, Names, Shown, State};
-use game_model::equipment_names::{NamingCountry, naming_country, variant_suffix, with_suffix};
 use replay_data::rows::{MarketPool, TableId};
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Art, Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const FIXED5: u8 = 5;
 
-const VARIANT_FIELDS: [&str; 9] = ["equipment_token", "creator_link", "origin_link", "append_variant_name", "display_name", "variant_name", "icon_active", "icon_kind", "icon"];
-
-pub const BASE: [Input; 6] = [
-    HOLDER_TABLES[0],
-    HOLDER_TABLES[1],
-    Input { table: TableId::VariantDefinitions, columns: &VARIANT_FIELDS, keyed: true },
-    Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
-    Input { table: TableId::CountryAppearance, columns: &["name_tag"], keyed: false },
-    Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
-];
+pub const BASE: [Input; 6] = [HOLDER_TABLES[0], HOLDER_TABLES[1], designs::INPUTS[0], designs::INPUTS[1], designs::INPUTS[2], designs::INPUTS[3]];
 
 pub const OWN: usize = BASE.len();
 
-const DEFINITIONS: usize = 2;
-const LEXICAL: usize = 3;
-const APPEARANCE: usize = 4;
-const LINKS: usize = 5;
+const DESIGNS: usize = HOLDER_TABLES.len();
 
-pub const NOT_NAMED: &str = "The recording does not name this design at this hour";
 pub const NO_COUNTRY: &str = "The recording names no country here";
 
 pub fn text(value: &str) -> TextValue {
@@ -142,218 +128,6 @@ pub fn price_level(level: i32) -> TextValue {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Design {
-    pub name: TextValue,
-    pub art: Art,
-}
-
-impl Design {
-    fn missing(why: &str) -> Self {
-        Design { name: not_recorded(why), art: art::equipment(EquipmentIcon::Unresolved(why), "Equipment") }
-    }
-
-    pub fn name_cell(&self) -> Cell {
-        Cell::Text(self.name.clone())
-    }
-
-    pub fn art_cell(&self) -> Cell {
-        Cell::Art(self.art.clone())
-    }
-}
-
-fn shown_text(value: &TextValue) -> Option<&str> {
-    match value {
-        TextValue::Known(text) | TextValue::Partial { text, .. } => Some(text.as_str()),
-        _ => None,
-    }
-}
-
-fn suffixed(base: TextValue, suffix: &str) -> TextValue {
-    match base {
-        TextValue::Known(text) => Text::new(with_suffix(text.as_str(), suffix)).map_or(TextValue::Known(text), TextValue::Known),
-        TextValue::Partial { text, reason, bound } => TextValue::Partial { text: Text::new(with_suffix(text.as_str(), suffix)).unwrap_or(text), reason, bound },
-        other => other,
-    }
-}
-
-pub struct Designs {
-    names: Arc<Names>,
-    variant: [usize; 9],
-    literal: usize,
-    name_tag: usize,
-    link: usize,
-    originals: Result<HashMap<u32, Vec<u8>>, String>,
-    memo: HashMap<u64, Design>,
-    stale: bool,
-}
-
-pub struct Changed {
-    pub all: bool,
-    pub variants: Vec<u64>,
-}
-
-impl Designs {
-    pub fn new(names: Arc<Names>) -> Self {
-        Self {
-            names,
-            variant: VARIANT_FIELDS.map(|field| fold::column(TableId::VariantDefinitions, field)),
-            literal: fold::column(TableId::LexicalTokens, "literal"),
-            name_tag: fold::column(TableId::CountryAppearance, "name_tag"),
-            link: fold::column(TableId::CountryLinks, "canonical_slot"),
-            originals: Ok(HashMap::new()),
-            memo: HashMap::new(),
-            stale: true,
-        }
-    }
-
-    fn forget(&mut self) {
-        self.memo.clear();
-        self.stale = true;
-    }
-
-    fn changes(&mut self, at: &Hour<'_>, holders_changed: bool) -> Changed {
-        let (definitions, lexical, appearance, links) = (at.input(DEFINITIONS), at.input(LEXICAL), at.input(APPEARANCE), at.input(LINKS));
-        let changed = |input: &In<'_>| input.whole || input.moved || !input.quiet();
-        let originals = self.stale || changed(&appearance) || changed(&links);
-        if originals {
-            self.originals = self.originals(&appearance, &links);
-        }
-        let all = originals || holders_changed || changed(&lexical) || definitions.whole || definitions.moved;
-        self.stale = false;
-        if all {
-            self.memo.clear();
-            return Changed { all: true, variants: Vec::new() };
-        }
-        let mut variants: Vec<u64> = definitions.deleted().iter().map(|&(_, key)| key as u64).chain(definitions.touched().into_iter().map(|(_, key)| key as u64)).collect();
-        variants.sort_unstable();
-        variants.dedup();
-        for variant in &variants {
-            self.memo.remove(variant);
-        }
-        Changed { all: false, variants }
-    }
-
-    fn originals(&self, appearance: &In<'_>, links: &In<'_>) -> Result<HashMap<u32, Vec<u8>>, String> {
-        if !appearance.complete() {
-            return Err(format!("{}, so the equipment creator's original tag is unknown", appearance.refusal(TableId::CountryAppearance)));
-        }
-        if !links.complete() {
-            return Err(format!("{}, so the equipment creator's original tag is unknown", links.refusal(TableId::CountryLinks)));
-        }
-        let mut rows = appearance.rows();
-        rows.sort_unstable_by_key(|&(_, key)| key);
-        let mut originals = HashMap::with_capacity(rows.len());
-        for (slot, key) in rows {
-            if let Some(canonical) = links.find(key).and_then(|at| links.number(self.link, at)) {
-                originals.insert(canonical as u32, appearance.text(self.name_tag, slot).unwrap_or_default().to_vec());
-            }
-        }
-        Ok(originals)
-    }
-
-    fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> Design {
-        if let Some(design) = self.memo.get(&variant) {
-            return design.clone();
-        }
-        let design = self.read(at, holders, variant);
-        self.memo.insert(variant, design.clone());
-        design
-    }
-
-    fn read(&self, at: &Hour<'_>, holders: &Holders, variant: u64) -> Design {
-        let definitions = at.input(DEFINITIONS);
-        if !definitions.complete() {
-            return Design::missing(&definitions.refusal(TableId::VariantDefinitions));
-        }
-        let Some(slot) = definitions.find(u128::from(variant)) else { return Design::missing(NOT_NAMED) };
-        let number = |field: usize| definitions.number(self.variant[field], slot).unwrap_or(0);
-        let bytes = |field: usize| definitions.text(self.variant[field], slot).unwrap_or_default();
-        let name = self.name(at, holders, &definitions, slot);
-        let icon = art::recorded_equipment_icon(number(6) as u8, number(7) as u32, bytes(8));
-        let short = shown_text(&name).unwrap_or("Equipment").to_owned();
-        Design { name, art: art::equipment(icon, short) }
-    }
-
-    fn name(&self, at: &Hour<'_>, holders: &Holders, definitions: &In<'_>, slot: u32) -> TextValue {
-        let number = |field: usize| definitions.number(self.variant[field], slot).unwrap_or(0);
-        let bytes = |field: usize| definitions.text(self.variant[field], slot).unwrap_or_default();
-        let own = bytes(4);
-        let base = if own.is_empty() {
-            let token = match self.token(at, number(0) as u32) {
-                Ok(token) => token,
-                Err(why) => return not_recorded(&why),
-            };
-            match self.naming_tag(at, holders, number(1) as u32, number(2) as u32) {
-                Ok(tag) => self.localised(tag.as_deref(), &token),
-                Err(why) => return not_recorded(&why),
-            }
-        } else {
-            match std::str::from_utf8(own) {
-                Ok(own) => text(own),
-                Err(_) => return not_recorded("The design's own name is not UTF-8"),
-            }
-        };
-        let Ok(suffix) = std::str::from_utf8(bytes(5)) else { return not_recorded("The design's variant name is not UTF-8") };
-        match variant_suffix(number(3) != 0, suffix) {
-            Some(suffix) => suffixed(base, suffix),
-            None => base,
-        }
-    }
-
-    fn localised(&self, tag: Option<&str>, token: &str) -> TextValue {
-        if let Some(tag) = tag
-            && let Ok(Some(name)) = self.names.get(&format!("{tag}_{token}"))
-            && let Ok(name) = Text::new(name)
-        {
-            return TextValue::Known(name);
-        }
-        self.names.text(token)
-    }
-
-    fn token(&self, at: &Hour<'_>, token: u32) -> Result<String, String> {
-        let lexical = at.input(LEXICAL);
-        if !lexical.complete() {
-            return Err(lexical.refusal(TableId::LexicalTokens));
-        }
-        let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|literal| !literal.is_empty());
-        let literal = literal.ok_or_else(|| format!("Lexical tokens lack equipment type token {token}"))?;
-        std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "The equipment type token is not UTF-8".to_owned())
-    }
-
-    fn naming_tag(&self, at: &Hour<'_>, holders: &Holders, creator: u32, origin: u32) -> Result<Option<String>, String> {
-        let links = at.input(LINKS);
-        match naming_country(creator, origin) {
-            NamingCountry::Origin(raw) => tag_of(holders, linked(&links, self.link, raw)?).map(Some),
-            NamingCountry::Creator(0) => Ok(None),
-            NamingCountry::Creator(raw) => {
-                let slot = linked(&links, self.link, raw)?;
-                let originals = self.originals.as_ref().map_err(Clone::clone)?;
-                match originals.get(&slot) {
-                    Some(tag) if !tag.is_empty() => std::str::from_utf8(tag).map(|tag| Some(tag.to_owned())).map_err(|_| "The equipment creator's original tag is not UTF-8".to_owned()),
-                    Some(_) => tag_of(holders, slot).map(Some),
-                    None => Err(format!("Country appearance lacks the equipment creator's row (country slot {slot})")),
-                }
-            }
-        }
-    }
-}
-
-fn linked(links: &In<'_>, column: usize, raw: u32) -> Result<u32, String> {
-    if !links.complete() {
-        return Err(links.refusal(TableId::CountryLinks));
-    }
-    links.find(u128::from(raw)).and_then(|slot| links.number(column, slot)).and_then(|slot| u32::try_from(slot).ok()).ok_or_else(|| format!("Country {raw} has no country link at this hour"))
-}
-
-fn tag_of(holders: &Holders, slot: u32) -> Result<String, String> {
-    match holders.holding().holder(slot) {
-        Some(Holder::One { tag, .. }) => Ok(tag.to_owned()),
-        Some(Holder::Many(tags)) => Err(format!("Slot {slot} holds {} at this hour, so the equipment's naming country is not one tag", tags.join(" and "))),
-        None => Err(format!("No country holds slot {slot} at this hour, so the equipment's naming country has no tag")),
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Party {
     pub name: Cell,
     pub paint: Cell,
@@ -391,7 +165,7 @@ impl Cx<'_, '_> {
         if raw == 0 {
             return Party::none();
         }
-        let slot = match linked(&self.hour.input(LINKS), self.designs.link, raw) {
+        let slot = match self.designs.slot(self.hour, raw) {
             Ok(slot) => slot,
             Err(why) => return Party::unplaced(raw, &why),
         };
@@ -448,7 +222,7 @@ impl<R: Rows> Market<R> {
         Self {
             rows,
             shown: Shown::new(R::columns()),
-            designs: Designs::new(names),
+            designs: Designs::new(names, DESIGNS),
             owners: HashMap::new(),
             uses: HashMap::new(),
             extras: HashMap::new(),
