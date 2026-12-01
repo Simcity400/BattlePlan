@@ -1771,3 +1771,38 @@ fn stopping_a_dispatched_export_before_it_runs_preserves_the_destination() {
     assert_eq!(std::fs::read(&to).unwrap(), b"previous", "a stopped export publishes nothing");
     assert_eq!(end["app"]["files"], "idle");
 }
+
+#[test]
+fn a_second_instance_on_a_data_folder_in_use_is_refused_by_name() {
+    use std::io::{BufRead, Write};
+    let run = Run::new("second-instance");
+    let script_path = run.dir.join("first.json");
+    std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "say": "ready" }), json!("wait-input"), frames(1)]])).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut first = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(first.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+    if said.trim() != "ready" {
+        let ended = first.wait_with_output().unwrap();
+        panic!("the first instance is running: {said:?} {}", String::from_utf8_lossy(&ended.stderr));
+    }
+    let second = run.attempt(script([vec![frames(1)]]), &run.dir.join("second.json"), &[]);
+    first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let done = first.wait_with_output().unwrap();
+    assert!(done.status.success(), "the first instance ends normally: {}", String::from_utf8_lossy(&done.stderr));
+    let refused = String::from_utf8_lossy(&second.stderr);
+    assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "the second is refused by name: {refused}");
+    assert!(run.attempt(script([vec![frames(1)]]), &run.dir.join("third.json"), &[]).status.success(), "once the first has ended, the folder is free again");
+}
+
+#[test]
+fn a_narrow_window_draws_the_transport_without_a_panic() {
+    let run = Run::new("narrow");
+    let recording = run.recording("campaign");
+    run.play(script([opened(&recording), vec![json!({ "resize": [320, 200] }), frames(2), json!("settle"), frames(2)]]), &[]);
+}
