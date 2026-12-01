@@ -4,7 +4,8 @@ use widget_core::list::ListRules;
 use widget_core::model::RowKey;
 use widget_core::model::series::Point;
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
-use widget_core::{Button, Ctx, Family, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
+use widget_core::model::series::flag;
+use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, Skeleton, TextValue, Value};
 
 use crate::facts::{said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted};
@@ -45,8 +46,12 @@ impl Family for TimeChart {
         settle(model, layout, state)
     }
 
-    fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, _: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        let tip = tooltip(model, layout, target)?;
+        Some(match (target, posed) {
+            (ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            _ => tip,
+        })
     }
 
     fn drawn(model: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
@@ -84,11 +89,18 @@ fn gap_hours(model: &TimeChartModel, key: &RowKey) -> Option<(i32, i32)> {
     model.gap_spans().into_iter().find(|g| &g.key == key).map(|g| (g.first, g.last.unwrap_or(model.hour()).min(model.hour())))
 }
 
-pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, over: Option<&ChartTarget>) -> Option<Pin> {
+pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&Hit<ChartTarget>>) -> Option<Pin> {
     if !l.plot.contains(at) {
         return None;
     }
-    let h = l.hour_at(at.x);
+    let over = hit.map(|h| &h.target);
+    let h = match hit {
+        Some(Hit { target: ChartTarget::Plot | ChartTarget::Gap(_), local, .. }) => {
+            let at = (l.x_origin + local.x).round().clamp(0.0, (l.covered.saturating_sub(1)) as f32);
+            l.origin.saturating_add(at as i32)
+        }
+        _ => l.hour_at(at.x),
+    };
     let gap = match over {
         Some(ChartTarget::Gap(k)) => gap_hours(model, k).map(|span| (k, span)),
         _ => None,
@@ -184,7 +196,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 }
             }
             s.over = over.as_ref().map(|h| h.target.clone());
-            s.hover = under(model, l, *at, s.over.as_ref()).map(|p| p.hour);
+            s.hover = under(model, l, *at, over.as_ref()).map(|p| p.hour);
             s.pointer_y = s.hover.map(|_| at.y);
         }
         Input::Leave => {
@@ -213,8 +225,8 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         intents.push(Intent::Seek { hour: h });
                     }
                 }
-                Some(t @ (ChartTarget::Plot | ChartTarget::Gap(_))) => {
-                    if let Some(p) = under(model, l, *at, Some(t)) {
+                Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
+                    if let Some(p) = under(model, l, *at, over.as_ref()) {
                         s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) };
                     }
                 }
@@ -297,22 +309,66 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
     (s, intents)
 }
 
+pub const HELD: &str = "the chart holds these hours as one summary, and shows the lowest and highest reading in them";
+pub const PART_UNRECORDED: &str = "Not recorded at some of these hours.";
+pub const PART_ABSENT: &str = "Absent at some of these hours.";
+pub const NONE_RECORDED: &str = "Not recorded at any of these hours.";
+pub const NONE_HELD: &str = "Absent at all of these hours.";
+
+fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, (i32, i32))> {
+    let s = &model.series;
+    let line = s.line(key)?;
+    let p = line.history.prefix()?;
+    let b = s.offset(hour)? >> p.shift;
+    let sum = p.sums.get(usize::try_from(b.checked_sub(p.first)?).ok()?)?;
+    if sum.flags == 0 {
+        return None;
+    }
+    let span = (s.hour_of(b << p.shift), s.hour_of(((b + 1) << p.shift) - 1).min(model.hour()));
+    let printed = |v: f32| Fixed::from_f64(f64::from(v)).ok().map(|f| formatted(&Value::known(f), model).exact);
+    let tip = if sum.flags & flag::VALUE != 0 {
+        let range = if sum.min == sum.max { printed(sum.min)? } else { format!("{} – {}", printed(sum.min)?, printed(sum.max)?) };
+        if sum.flags & flag::MISSING != 0 {
+            TipValue::Partial { exact: range, reason: PART_UNRECORDED.to_owned() }
+        } else if sum.flags & flag::ABSENT != 0 {
+            TipValue::Partial { exact: range, reason: PART_ABSENT.to_owned() }
+        } else {
+            TipValue::Exact(range)
+        }
+    } else if sum.flags & flag::MISSING != 0 {
+        TipValue::NotRecorded(NONE_RECORDED.to_owned())
+    } else {
+        TipValue::NotApplicable(NONE_HELD.to_owned())
+    };
+    let name = crate::facts::name_of(model.name(key)).drawn;
+    Some((TipRow::new(name, tip).at(span.0), span))
+}
+
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     let s = &model.series;
     match target {
         ChartTarget::Hour(h) => {
             let mut rows = Vec::new();
+            let mut held = None;
             let nearest = l.hover.as_ref().and_then(|x| x.nearest.clone());
             for line in s.lines() {
-                let Some(said) = said_at(model, &line.key, *h) else { continue };
-                let mut row = said.row().swatch(model.paint(&line.key));
+                let row = match said_at(model, &line.key, *h) {
+                    Some(said) => said.row(),
+                    None => {
+                        let Some((row, span)) = held_row(model, &line.key, *h) else { continue };
+                        held = Some(span);
+                        row
+                    }
+                };
+                let mut row = row.swatch(model.paint(&line.key));
                 if nearest.as_ref() == Some(&line.key) {
                     row = row.tone(Tone::Positive);
                 }
                 rows.push(row);
             }
             let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
-            Some(Tooltip { title: format_date_time(*h), hour: Some(*h), rows, note: None, anchor: Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1) })
+            let note = held.map(|(a, z)| format!("{}: {HELD}", widget_core::date::format_date_range(a, z)));
+            Some(Tooltip { title: format_date_time(*h), hour: Some(*h), rows, note, anchor: Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1) })
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;

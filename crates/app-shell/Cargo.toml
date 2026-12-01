@@ -46,6 +46,7 @@ shader-pipeline = { path = "../shader-pipeline" }
 timeline.workspace = true
 viewer = { path = "../viewer" }
 viewer-runtime.workspace = true
+catalogue.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true
