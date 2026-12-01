@@ -1609,6 +1609,12 @@ impl Shell {
             match (intent, popover, placement) {
                 (Intent::Seek { hour }, ..) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
                 (Intent::Copy { text }, ..) => self.chrome.context().copy_text(text),
+                (Intent::SetView(at), _, Some(placement)) => {
+                    let chosen = self.app.pages().placement(placement).and_then(|shown| crate::catalogue::kin(&shown.view.kind).get(usize::from(at)).map(|view| crate::catalogue::view_ref(view)).filter(|view| *view != shown.view));
+                    if let Some(view) = chosen {
+                        self.act(AppEvent::Frames(FramesEvent::Set(placement, app_state::layout::Change::View(view))));
+                    }
+                }
                 (_, Some(popover), Some(placement)) => self.act(AppEvent::Frames(FramesEvent::Open(placement, popover))),
                 _ => {}
             }

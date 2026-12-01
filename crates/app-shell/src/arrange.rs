@@ -292,6 +292,10 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, spot: &Spot, placement: &Placement, grid: O
     }
 }
 
+pub fn own_views(kind: &str) -> Vec<(ViewRef, String)> {
+    crate::catalogue::kin(kind).into_iter().map(|view| (crate::catalogue::view_ref(view), crate::catalogue::view_label(view).to_owned())).collect()
+}
+
 pub fn view_name(entry: &ViewEntry) -> String {
     match crate::catalogue::find(&entry.view).map(|view| view.label).filter(|label| !label.is_empty()) {
         Some(label) => format!("{} · {label}", entry.title),
@@ -420,6 +424,17 @@ pub fn matches(entry: &ViewEntry, query: &str) -> bool {
     query.is_empty() || view_name(entry).to_lowercase().contains(&query) || entry.category.to_lowercase().contains(&query)
 }
 
+pub fn picker_groups<'a>(catalogue: &'a app_state::layout::Catalogue, query: &str) -> Vec<(&'a str, Vec<&'a ViewEntry>)> {
+    let mut groups: Vec<(&str, Vec<&ViewEntry>)> = Vec::new();
+    for entry in catalogue.views.iter().filter(|entry| matches(entry, query)) {
+        match groups.iter_mut().find(|(group, _)| *group == entry.category) {
+            Some((_, entries)) => entries.push(entry),
+            None => groups.push((entry.category.as_str(), vec![entry])),
+        }
+    }
+    groups
+}
+
 fn picker(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&ViewRef>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
     let c = &kit.c;
     kit_ui::modal(ctx, kit, "picker", |ui| {
@@ -430,11 +445,7 @@ fn picker(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option
         if response.changed() {
             acts.push(pages(PagesEvent::Query(text)));
         }
-        let catalogue = app.pages().catalogue();
-        let mut groups: BTreeMap<&str, Vec<&ViewEntry>> = BTreeMap::new();
-        for entry in catalogue.views.iter().filter(|entry| matches(entry, query)) {
-            groups.entry(entry.category.as_str()).or_default().push(entry);
-        }
+        let groups = picker_groups(app.pages().catalogue(), query);
         egui::ScrollArea::vertical().max_height(c.picker_height).show(ui, |ui| {
             if groups.is_empty() {
                 ui.label(kit.text("No widget matches.", scene_style::TypeRole::Body, c.overlay_quiet_ink));
@@ -496,7 +507,8 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
             kit_ui::heading(ui, kit, &format!("{} · {}", spot.title, popover_name(popover)));
             kit_ui::tabs(ui, kit, |ui| {
                 let has_countries = app.pages().catalogue().view(&placement.view).is_some_and(|entry| country_options(entry).next().is_some());
-                for each in [Popover::Settings, Popover::View, Popover::Countries, Popover::Time].into_iter().filter(|each| *each != Popover::Countries || has_countries) {
+                let has_views = crate::catalogue::kin(&placement.view.kind).len() > 1;
+                for each in [Popover::Settings, Popover::View, Popover::Countries, Popover::Time].into_iter().filter(|each| (*each != Popover::Countries || has_countries) && (*each != Popover::View || has_views)) {
                     if kit_ui::tab(ui, kit, each == popover, popover_name(each)).clicked() && each != popover {
                         acts.push(frames(FramesEvent::Open(id, each)));
                     }
@@ -510,9 +522,9 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
             match popover {
                 Popover::Settings => settings(ui, kit, app, placement, entry, acts, &set),
                 Popover::View => {
-                    for other in app.pages().catalogue().views.iter().filter(|other| other.category == entry.category) {
-                        if kit_ui::row(ui, kit, other.view == placement.view, &view_name(other)).clicked() && other.view != placement.view {
-                            acts.push(set(Change::View(other.view.clone())));
+                    for (other, label) in own_views(&placement.view.kind) {
+                        if kit_ui::row(ui, kit, other == placement.view, &label).clicked() && other != placement.view {
+                            acts.push(set(Change::View(other)));
                         }
                     }
                 }
