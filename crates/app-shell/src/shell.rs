@@ -1129,7 +1129,7 @@ impl Shell {
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.flags);
-        if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, &mut self.renderer) {
+        if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
     }

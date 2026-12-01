@@ -1074,3 +1074,46 @@ fn a_verdict_goes_with_the_answer_it_came_from() {
     assert_eq!(asks(&asked), [(source, 2_500, 0)], "the dropped answer is asked again");
     assert!(!matches!(engine.decide(source, false).body, Body::OutsideRecording { .. }), "and its verdict was dropped with it");
 }
+
+fn swapping(hour: i32) -> Arc<State> {
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
+        let value = match (tag, hour >= 101) {
+            ("AAA", false) => 10,
+            ("AAA", true) => 40,
+            ("BBB", _) => 30,
+            _ => 20,
+        };
+        let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(i as u8)), Cell::Empty, Cell::Value(Value::known(Fixed::from(value)))]).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn reduced_motion_snaps_a_rank_swap_during_playback() {
+    use scene_style::{Appearance, ChartMotion};
+    use widget_bars::Bars;
+    for motion in [ChartMotion::Snappy, ChartMotion::Smooth, ChartMotion::Cinematic] {
+        let theme = Theme::built_in(Mode::Dark).with_appearance(&Appearance { chart_motion: motion, ..Appearance::REFERENCE });
+        let kit = Kit { tokens: Tokens::resolve(&theme, Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } };
+        let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+        page.set_reduced(true);
+        for hour in 98..=101 {
+            let at = clock(f64::from(hour), 60.0, true, 0);
+            for request in page.requests(&at) {
+                page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(swapping(request.hour)) } });
+            }
+            page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        }
+        let panel = page.panel_of::<Bars>(0).unwrap();
+        assert_eq!((page.hosted(0).body(), panel.model().map(|m| m.hour)), (&Body::Picture, Some(101)), "{motion:?}: the swap is drawn");
+        let mut settled = widget_core::Panel::<Bars>::new(panel.frame().clone(), panel.subject().clone(), panel.size());
+        settled.set_model(panel.model().unwrap().clone(), None);
+        settled.set_body(panel.body().clone());
+        settled.rebuild(&kit.cx(), Fades::NONE);
+        settled.pose(&kit.cx(), &widget_core::Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 60.0, playing: true, reduced: true, reset: true });
+        let records = |p: &widget_core::Panel<Bars>| p.scene().draw_list().into_iter().map(|(r, s)| (scene_marks::record::Record { slot: 0, clip: 0, ..r }, s)).collect::<Vec<_>>();
+        assert!(records(panel) == records(&settled), "{motion:?}: under reduced motion the swapped rows are at their new places on the next frame");
+    }
+}

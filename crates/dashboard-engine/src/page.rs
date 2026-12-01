@@ -67,6 +67,7 @@ pub struct Page {
     widgets: Vec<Box<dyn Hosted>>,
     due: Vec<(SourceId, Reading)>,
     hidden: Vec<u64>,
+    reduced: bool,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -118,7 +119,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new() };
+        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -309,6 +310,10 @@ impl Page {
         self.engine.set_late(frames);
     }
 
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
     pub fn set_progress(&mut self, instance: &Instance, progress: Progress) {
         self.engine.set_progress(instance, progress);
     }
@@ -348,7 +353,7 @@ impl Page {
         for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
             let decision = self.engine.decide(source, clock.playing);
-            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: false, reset: false };
+            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: self.reduced, reset: false };
             let t0 = now();
             for (_, reading) in due.iter().filter(|(s, _)| *s == source) {
                 widget.offer(reading);
