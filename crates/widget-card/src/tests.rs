@@ -1417,3 +1417,36 @@ fn date_delta_uses_incoming_hour() {
     assert_eq!(held.apply(&d), Ok(()), "one delta that moves the hour and the date together is admitted");
     assert_eq!(*held, *then);
 }
+
+#[test]
+fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |first: bool| {
+        let mut b = CardBuilder::new(HOUR, "Progress", percent());
+        if first {
+            b.item("new", text("Newcomer"));
+        }
+        b.item("focus", text("Fall Gelb"));
+        b.item("plan", text("Weserubung"));
+        b.build().unwrap()
+    };
+    let mut p = panel((600.0, 400.0));
+    p.set_model(model(false), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(model(true), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock { dt: 0.02, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false });
+    let focus = CardTarget::Row(RowKey::from("focus"));
+    let l = p.layout().unwrap();
+    let settled = crate::family::tooltip(p.model().unwrap(), l, &focus).unwrap().anchor;
+    let x = l.body.centre().x;
+    let (at, hit) = (0..400)
+        .map(|y| Point::new(x, y as f32 + 0.5))
+        .find_map(|at| p.pick(at).filter(|h| h.target == Target::Body(focus.clone())).map(|h| (at, h.rect)))
+        .expect("Fall Gelb is drawn somewhere");
+    assert_ne!(hit, settled, "mid-glide, Fall Gelb is not yet at its settled row");
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(hit), "the tooltip points at Fall Gelb's row as drawn mid-glide");
+}
