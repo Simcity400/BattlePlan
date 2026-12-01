@@ -3,6 +3,7 @@ use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::fault::{Fault, FaultKind};
+use crate::pick::Reach;
 use crate::key::{KeyMap, StableHasher};
 use crate::record::{flag, kind, Record};
 use crate::semantics::{Node, NodeId};
@@ -331,12 +332,20 @@ impl Stamp {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Owner {
+    pub key: Key,
+    pub reach: Reach,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct BuiltMark {
     pub key: Key,
     pub slot: u16,
     pub text: bool,
     pub start: u32,
     pub len: u32,
+    pub owner: Option<Owner>,
+    pub laid: Option<Rect>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -344,6 +353,7 @@ pub(crate) enum HitShape {
     Rect(Tween<Rect>),
     Band(BandHit),
     Sector { centre: Point, radii: (f32, f32), angles: Tween<(f32, f32)> },
+    Mark { record: Record, laid: Option<Rect>, reach: Reach },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -445,6 +455,13 @@ impl Build {
     }
 }
 
+fn laid_box(text: &ShapedText) -> Option<Rect> {
+    let x0 = text.glyphs.iter().map(|g| g.x).min()? as f32;
+    let y0 = text.glyphs.iter().map(|g| g.y).min()? as f32;
+    let y1 = text.glyphs.iter().map(|g| g.y).max()? as f32;
+    Some(Rect::new(x0, y0 - text.ascent, x0 + text.width, y1 + text.descent))
+}
+
 pub(crate) type ClipMap = HashMap<[u32; 4], u16, BuildHasherDefault<StableHasher>>;
 
 pub(crate) fn clip_bits(rect: Rect) -> [u32; 4] {
@@ -467,6 +484,7 @@ struct Context {
     clip_refused: bool,
     parent: Option<Key>,
     parent_refused: bool,
+    owner: Option<(Key, [u32; 2])>,
 }
 
 #[derive(Clone, Copy)]
@@ -551,6 +569,7 @@ pub struct SceneBuilder {
     build_epoch: u32,
     owned: usize,
     pick: Pick,
+    owner: Option<Owner>,
     open: Option<Open>,
     join: Option<Join>,
     loose: bool,
@@ -765,6 +784,7 @@ impl SceneBuilder {
             clip_refused: matches!(clip, Handle::Refused(_) | Handle::Stale),
             parent: p.parent.and_then(|n| self.node_key(n)),
             parent_refused: p.parent.is_some_and(|n| n.0 == NO_NODE || self.node_handle(n) == NodeUse::Stale),
+            owner: self.owner.map(|o| (o.key, o.reach.bits())),
         }
     }
 
@@ -1158,6 +1178,7 @@ impl SceneBuilder {
         self.undo.clear();
         self.owned = 0;
         self.pick = Pick::default();
+        self.owner = None;
         self.open = None;
         self.join = None;
         self.loose = false;
@@ -1204,11 +1225,17 @@ impl SceneBuilder {
         }
     }
 
-    fn begin(&mut self, key: Key) {
-        self.begin_mark(key, false);
+    pub fn own(&mut self, owner: Option<(Key, Reach)>) -> Option<(Key, Reach)> {
+        let before = self.owner.map(|o| (o.key, o.reach));
+        self.owner = owner.map(|(key, reach)| Owner { key, reach });
+        before
     }
 
-    fn begin_mark(&mut self, key: Key, text: bool) {
+    fn begin(&mut self, key: Key) {
+        self.begin_mark(key, false, None);
+    }
+
+    fn begin_mark(&mut self, key: Key, text: bool, laid: Option<Rect>) {
         self.skipping = true;
         self.item();
         if self.admit(None).is_none() || !self.join_member(key) {
@@ -1230,7 +1257,7 @@ impl SceneBuilder {
             return;
         }
         self.skipping = false;
-        self.build.marks.push(BuiltMark { key, slot: self.pick.slot.id as u16, text, start: self.build.records.len() as u32, len: 0 });
+        self.build.marks.push(BuiltMark { key, slot: self.pick.slot.id as u16, text, start: self.build.records.len() as u32, len: 0, owner: self.owner, laid });
     }
 
     fn push(&mut self, mut r: Record) {
@@ -1242,6 +1269,10 @@ impl SceneBuilder {
         self.build.records.push(r);
         if let Some(m) = self.build.marks.last_mut() {
             m.len += 1;
+            if let Some(o) = m.owner {
+                let laid = m.laid;
+                self.build.hits.push(BuiltHit { key: o.key, slot: r.slot, clip: r.clip, shape: HitShape::Mark { record: r, laid, reach: o.reach } });
+            }
         }
     }
 
@@ -1291,7 +1322,7 @@ impl SceneBuilder {
 
     pub fn text(&mut self, key: Key, origin: impl Into<Tween<Point>>, text: &ShapedText, color: Color) {
         let o = origin.into();
-        self.begin_mark(key, true);
+        self.begin_mark(key, true, laid_box(text));
         for g in &text.glyphs {
             let (dx, dy) = (g.x as f32, g.y as f32);
             let (a, f, two) = Self::two([o.to.x, o.to.y, dx, dy], [o.from.x, o.from.y, dx, dy]);
