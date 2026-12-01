@@ -438,11 +438,11 @@ impl Pages {
             SaveAs::Update => {
                 let layout = entry.layout_mut();
                 layout.name = name.clone();
-                layout.placements = draft.clone();
+                layout.placements = draft;
             }
             SaveAs::New => {
                 let id = LayoutId(entry.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1);
-                entry.layouts.push(Layout { id, name: name.clone(), placements: draft.clone() });
+                entry.layouts.push(Layout { id, name: name.clone(), placements: draft });
                 entry.current = id;
             }
         }

@@ -91,7 +91,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         0 | 1 => PagesEvent::Show(page),
         2 => PagesEvent::AddPage,
         3 => PagesEvent::BeginRename(page),
-        32 => PagesEvent::AddBelow { source: id, view: some_view.clone() },
+        32 => PagesEvent::AddBelow { source: id, view: some_view },
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
@@ -220,7 +220,7 @@ fn moving_a_widget_onto_another_pushes_it_down_and_the_grid_compacts_up() {
     let cell = |x, y, w, h| Cell { x, y, w, h };
     let place = |id, kind, c| Placement { cell: c, ..catalogue.placement(&view(kind), PlacementId(id), None).unwrap() };
     let grid = vec![place(1, "chart", cell(0, 0, 6, 4)), place(2, "chart", cell(6, 0, 6, 4)), place(3, "chart", cell(0, 4, 12, 4))];
-    let moved = layout::arrange(grid.clone(), PlacementId(3), cell(3, 0, 12, 4), Size { w: 2, h: 2 }).unwrap();
+    let moved = layout::arrange(grid, PlacementId(3), cell(3, 0, 12, 4), Size { w: 2, h: 2 }).unwrap();
     let at = |grid: &[Placement], id| grid.iter().find(|p| p.id == PlacementId(id)).unwrap().cell;
     assert_eq!(at(&moved, 3), cell(0, 0, 12, 4), "the moved widget keeps its width inside the columns and rises");
     assert_eq!((at(&moved, 1).y, at(&moved, 2).y), (4, 4), "the widgets it landed on are pushed below it");

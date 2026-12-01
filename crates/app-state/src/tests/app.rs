@@ -112,9 +112,9 @@ fn a_recording_moved_on_disk_is_repointed_from_the_library_listing() {
     let role = open(&mut app, 0);
     let token = app.library().awaiting()[0];
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
-    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name.clone() }];
+    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name }];
     let effects = app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects();
-    assert!(matches!(&effects[..], [AppEffect::Campaign(r, CampaignEffect::Repoint { path, .. })] if *r == role && *path == PathBuf::from("moved/campaign-0.battleplan")), "{effects:?}");
+    assert!(matches!(&effects[..], [AppEffect::Campaign(r, CampaignEffect::Repoint { path, .. })] if *r == role && path.as_path() == std::path::Path::new("moved/campaign-0.battleplan")), "{effects:?}");
 }
 
 #[test]
@@ -388,7 +388,7 @@ fn choosing_a_recordings_folder_reads_it_and_a_channel_change_checks_again() {
     next.folders.recordings = Some(PathBuf::from("/elsewhere"));
     next.channel = crate::settings::Channel::Nightly;
     let effects = app.step(AppEvent::Settings(next)).effects();
-    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == PathBuf::from("/elsewhere"))), "{effects:?}");
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if folder.as_path() == std::path::Path::new("/elsewhere"))), "{effects:?}");
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Check { .. }))), "{effects:?}");
 }
 
@@ -500,7 +500,7 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
     let mut settings = Settings::default();
     settings.folders = saved.clone();
     let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: session.clone(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
-    assert!(matches!(&effects[..], [AppEffect::Library(LibraryEffect::List { folder, .. })] if *folder == PathBuf::from("/session/recordings")), "the session's folder is the one read: {effects:?}");
+    assert!(matches!(&effects[..], [AppEffect::Library(LibraryEffect::List { folder, .. })] if folder.as_path() == std::path::Path::new("/session/recordings")), "the session's folder is the one read: {effects:?}");
     assert_eq!(app.folders(), Folders { game: saved.game.clone(), user: session.user.clone(), recordings: session.recordings.clone() });
     assert_eq!(app.settings().value().folders, saved, "the saved folders are the document's own");
     let mut next = app.settings().value().clone();
@@ -508,7 +508,7 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
     next.folders.recordings = Some(PathBuf::from("/chosen/recordings"));
     let effects = app.step(AppEvent::Settings(next)).effects();
     let written: Vec<_> = effects.iter().filter_map(|effect| match effect { AppEffect::Settings(SaveEffect::Write { document, .. }) => Some(document.0.folders.clone()), _ => None }).collect();
-    assert_eq!(written, [Folders { game: saved.game.clone(), user: None, recordings: Some(PathBuf::from("/chosen/recordings")) }], "what is written is what the user chose, never the session's folders");
+    assert_eq!(written, [Folders { game: saved.game, user: None, recordings: Some(PathBuf::from("/chosen/recordings")) }], "what is written is what the user chose, never the session's folders");
     assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Library(_))), "the session's folder still stands, so the library is not read again: {effects:?}");
     assert_eq!(app.folders().recordings, session.recordings);
     assert_eq!(app.snapshot().settings.session, session);
@@ -614,7 +614,7 @@ fn undo_cannot_overwrite_another_page() {
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     assert_eq!(app.frames().kind(), "undoable");
     let land = crate::layout::PageId("land".into());
-    if let Some(token) = writes(&app.step(AppEvent::Pages(PagesEvent::Show(land.clone()))).effects()).first() {
+    if let Some(token) = writes(&app.step(AppEvent::Pages(PagesEvent::Show(land))).effects()).first() {
         app.step(AppEvent::LayoutsWrite(SaveEvent::Written(*token)));
     }
     assert_eq!(app.pages().placements()[0].id, id, "Land has a widget with the same id");
@@ -717,7 +717,7 @@ fn scripted_edits_obey_the_same_checks() {
     let notes = app.notes().clone();
     assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p9".into())))), Outcome::refuse(NO_JOIN), "a play the recording does not list is refused by name");
     assert_eq!(*app.notes(), notes);
-    let chosen = app.step(AppEvent::Note(NoteEdit::Join(recording.id.clone(), "s1".into(), Some("p1".into())))).effects();
+    let chosen = app.step(AppEvent::Note(NoteEdit::Join(recording.id, "s1".into(), Some("p1".into())))).effects();
     assert!(chosen.iter().any(|e| matches!(e, AppEffect::Campaign(_, CampaignEffect::Open { joins, .. }) if joins.get("s1").map(String::as_str) == Some("p1"))), "the live campaign takes the play it was given: {chosen:?}");
     assert_eq!(app.step(AppEvent::Note(NoteEdit::Join(crate::session::RecordingId("elsewhere".into()), "s1".into(), None))), Outcome::refuse(crate::app::OPEN_TO_CHOOSE_A_PLAY));
     let id = app.pages().placements()[0].id;
