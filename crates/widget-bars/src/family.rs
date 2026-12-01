@@ -120,6 +120,12 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
             if lit(&about) { row.tone(Tone::Positive) } else { row }
         })
         .collect();
+    if let BarTarget::Part(_, part) = target
+        && !rows.iter().any(|r| r.tone == Tone::Positive)
+        && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
+    {
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.to_owned())).tone(Tone::Positive));
+    }
     let name = match (&facts.shape, target) {
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,

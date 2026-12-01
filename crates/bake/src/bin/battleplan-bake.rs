@@ -148,19 +148,27 @@ fn run() -> io::Result<i32> {
     let report = if args.iter().any(|a| a == "--verify-only") {
         None
     } else {
+        let (baked_units, present_units) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         let progress = |p: Progress| {
             let pass = if p.pass == Pass::Coarse { "daily" } else { "hourly" };
             let (name, first, last) = (&plan.instances[p.instance], p.chunk.first(), p.chunk.last());
             match p.done {
                 Done::Baked => eprintln!("{name} {pass} {first}..{last} through {:?}", p.through),
                 Done::Skipped(skip) => eprintln!("{name} {pass} {first}..{last} skipped: {}", skip.reason()),
+                Done::Present => eprintln!("{name} {pass} {first}..{last} present"),
                 Done::Stopped => eprintln!("{name} {pass} {first}..{last} stopped through {:?}", p.through),
             }
+            match p.done {
+                Done::Baked => baked_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                Done::Present => present_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                Done::Skipped(_) | Done::Stopped => 0,
+            };
         };
         let baked = bake::bake(&opened, &cache, &plan, &progress, &STOP);
+        eprintln!("battleplan-bake: {} units baked, {} already present", baked_units.into_inner(), present_units.into_inner());
         skips(&baked.report.total());
         match baked.ended {
-            Ended::Complete => Some(baked.report),
+            Ended::Complete | Ended::Skipped => Some(baked.report),
             Ended::Failed(error) => return Err(error),
             Ended::Interrupted => {
                 eprintln!("battleplan-bake: interrupted; what was baked is kept and the next run resumes from it");

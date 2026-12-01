@@ -19,7 +19,7 @@ pub type Segments = Vec<(u32, i32, i32)>;
 
 pub fn baked(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: Option<&[(u32, i32, i32)]>) -> io::Result<Option<dataset::Manifest>> {
     let Some(segments) = segments else { return Ok(None) };
-    dataset::manifest_for(cache, identity, branch, segments)
+    Ok(dataset::chain_manifests(cache, identity, branch, segments)?.into_iter().next())
 }
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
@@ -81,7 +81,7 @@ impl Reader {
         };
         let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
         match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
-            bake::Done::Baked => Ok(Rebuilt::Done),
+            bake::Done::Baked | bake::Done::Present => Ok(Rebuilt::Done),
             bake::Done::Skipped(skip @ (bake::Skip::WriterBusy | bake::Skip::ReadersPresent)) => Ok(Rebuilt::Held(skip.reason())),
             bake::Done::Stopped => Err(failed(STOPPED)),
             bake::Done::Skipped(skip) => Err(failed(skip.reason())),

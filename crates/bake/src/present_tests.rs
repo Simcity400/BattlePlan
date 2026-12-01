@@ -1,0 +1,198 @@
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+
+use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
+use timeline::{Cache, Span};
+
+use crate::{Done, Ended, Pass, Plan};
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Campaign {
+    _root: Dir,
+    opened: crate::Opened,
+    cache: Cache,
+}
+
+fn campaign(name: &str) -> Campaign {
+    dashboard_base::test_fixtures::game::enter();
+    let root = Dir(std::env::temp_dir().join(format!("bake-present-{name}-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let country = |hour: i32| NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: i64::from(hour % 5) };
+    let frames = (100..148).map(|hour| named_frame(hour, &[country(hour)])).collect();
+    let names = ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n");
+    let (path, _) = recording_with_facts_frames(&root.0, &[names], frames, true);
+    let opened = crate::open_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
+    let cache = Cache::new(root.0.join("cache"), u64::MAX).unwrap();
+    Campaign { _root: root, opened, cache }
+}
+
+fn plan() -> Plan {
+    let army = &dataset::army::DATASET;
+    let factories = &dataset::factories::DATASET;
+    let world = native_world::DATASETS[0].descriptor();
+    let mut registered = crate::chains();
+    registered.extend(native_world::DATASETS.iter().copied());
+    let instances = vec![
+        army.descriptor.instance(army.descriptor.defaults()),
+        army.descriptor.instance(army.descriptor.params([("count", "host")]).unwrap()),
+        factories.descriptor.instance(factories.descriptor.defaults()),
+        world.instance(world.defaults()),
+    ];
+    Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered }
+}
+
+struct Run {
+    ended: Ended,
+    outcomes: Vec<(usize, Done)>,
+    report: crate::Report,
+}
+
+fn run(campaign: &Campaign, plan: &Plan) -> Run {
+    let outcomes = Mutex::new(Vec::new());
+    let progress = |p: crate::Progress| outcomes.lock().unwrap().push((p.instance, p.done));
+    let baked = crate::bake(&campaign.opened, &campaign.cache, plan, &progress, &AtomicBool::new(false));
+    Run { ended: baked.ended, outcomes: outcomes.into_inner().unwrap(), report: baked.report }
+}
+
+fn chunk(campaign: &Campaign) -> Span {
+    dataset::chunks(campaign.opened.span)[0]
+}
+
+fn files(campaign: &Campaign, plan: &Plan, at: usize) -> Vec<PathBuf> {
+    let instance = &plan.instances[at];
+    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let mut out = Vec::new();
+    if registration.chain() {
+        out.push(campaign.cache.path(&dataset::cache_key(&campaign.opened.recording, instance, chunk(campaign))));
+    }
+    if registration.streams().is_some() {
+        out.extend(crate::stream_keys(&campaign.opened.recording, instance, chunk(campaign)).iter().map(|(_, key)| campaign.cache.stream_path(key)));
+    }
+    out
+}
+
+fn bytes(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+    paths.iter().map(|path| std::fs::read(path).unwrap()).collect()
+}
+
+fn damage_a_record(path: &std::path::Path) {
+    let mut held = std::fs::read(path).unwrap();
+    let records: Vec<usize> = held.windows(4).enumerate().filter(|(at, w)| *at >= 256 && *w == b"BPTR").map(|(at, _)| at).collect();
+    let at = records[records.len() / 2] + 24;
+    held[at] ^= 0x55;
+    std::fs::write(path, &held).unwrap();
+}
+
+fn reads_every_hour(campaign: &Campaign, instance: &dataset::Instance) -> bool {
+    let span = chunk(campaign);
+    let Ok(Some(mut cursor)) = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, span), span, dataset::StateCodec) else { return false };
+    (span.first()..=span.last()).all(|hour| cursor.seek(hour).is_ok())
+}
+
+fn folded(run: &Run) -> Vec<String> {
+    run.report.costs.iter().filter(|(_, cost)| cost.hours > 0).map(|((label, _), _)| label.clone()).collect()
+}
+
+#[test]
+fn a_run_over_a_baked_campaign_reads_and_writes_nothing() {
+    let campaign = campaign("baked");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let paths: Vec<PathBuf> = (0..plan.instances.len()).flat_map(|at| files(&campaign, &plan, at)).collect();
+    let before = bytes(&paths);
+    let again = run(&campaign, &plan);
+    assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+    let total = again.report.total();
+    assert_eq!((total.hours, total.read_ns, total.store_ns, total.verify_ns), (0, 0, 0, 0), "a baked campaign was read, folded, opened for writing or scanned");
+    assert_eq!(bytes(&paths), before, "a baked campaign's files changed");
+    assert!(again.outcomes.iter().all(|(_, done)| *done == Done::Present), "a unit already whole under a published chain was not present: {:?}", again.outcomes);
+}
+
+#[test]
+fn a_damaged_unit_under_a_published_chain_is_present_refused_by_a_reader_and_rebaked() {
+    let campaign = campaign("damaged-published");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let instance = &plan.instances[2];
+    let chain = files(&campaign, &plan, 2)[0].clone();
+    damage_a_record(&chain);
+    assert!(campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, chunk(&campaign)), chunk(&campaign), dataset::StateCodec).unwrap().is_some(), "the damage leaves the header readable");
+    let damaged = std::fs::read(&chain).unwrap();
+    run(&campaign, &plan);
+    assert_eq!(std::fs::read(&chain).unwrap(), damaged, "a unit under a published chain was scanned or rewritten by the bake");
+    assert!(!reads_every_hour(&campaign, instance), "a reader is refused at the damaged record");
+    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    assert_eq!(crate::rebake_unit(&campaign.opened, &campaign.cache, registration, instance, chunk(&campaign), &AtomicBool::new(false)).unwrap(), Done::Baked);
+    assert!(reads_every_hour(&campaign, instance), "the rebaked unit reads at every hour");
+}
+
+#[test]
+fn a_damaged_unit_with_no_manifest_is_scanned_and_folded_again() {
+    let campaign = campaign("damaged-unpublished");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    damage_a_record(&files(&campaign, &plan, 2)[0]);
+    std::fs::remove_file(dataset::manifest_path(&campaign.cache, &campaign.opened.recording)).unwrap();
+    let again = run(&campaign, &plan);
+    assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+    assert!(reads_every_hour(&campaign, &plan.instances[2]), "the damaged unit was found by its scan and folded again");
+    assert_eq!(folded(&again), [plan.instances[2].to_string()], "only the damaged unit is folded: the whole ones are scanned and kept");
+    assert!(dataset::manifest_for(&campaign.cache, &campaign.opened.recording).unwrap().is_some(), "the chain is published again");
+}
+
+#[test]
+fn a_job_whose_other_units_are_present_folds_only_the_missing_one() {
+    let campaign = campaign("one-missing");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    for path in files(&campaign, &plan, 1) {
+        std::fs::remove_file(path).unwrap();
+    }
+    let again = run(&campaign, &plan);
+    assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+    assert_eq!(folded(&again), [plan.instances[1].to_string()], "the units already whole were folded again");
+    assert!(again.outcomes.contains(&(1, Done::Baked)), "{:?}", again.outcomes);
+}
+
+#[test]
+fn a_chain_with_a_series_reports_the_frontier_supported_by_both() {
+    let campaign = campaign("chain-series-frontier");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let level = files(&campaign, &plan, 2).pop().unwrap();
+    std::fs::remove_file(level).unwrap();
+    let registration = crate::registration_of(&plan.registered, &plan.instances[2]).unwrap();
+    let frontier = crate::frontier(&campaign.cache, &campaign.opened.recording, registration, &plan.instances[2], chunk(&campaign), Pass::Fine);
+    assert_eq!(frontier, None, "a unit whose series lacks a level is not whole through any hour");
+}
+
+#[test]
+fn a_reader_blocking_level_repair_preserves_the_verified_hour_file() {
+    let campaign = campaign("busy-level");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let instance = &plan.instances[3];
+    let span = chunk(&campaign);
+    let keys = crate::stream_keys(&campaign.opened.recording, instance, span);
+    let mut first_level = std::fs::read(campaign.cache.stream_path(&keys[1].1)).unwrap();
+    let at = first_level.len() - 3;
+    first_level[at] ^= 0x55;
+    std::fs::write(campaign.cache.stream_path(&keys[1].1), &first_level).unwrap();
+    let held = campaign.cache.open_stream(&keys[2].1, keys[2].0.span(span)).unwrap().expect("a reader holds the second level");
+    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let done = crate::rebake_unit(&campaign.opened, &campaign.cache, registration, instance, span, &AtomicBool::new(false)).unwrap();
+    assert_eq!(done, Done::Skipped(crate::Skip::ReadersPresent), "the held level is reported");
+    let mut hour = campaign.cache.open_stream(&keys[0].1, span).unwrap().expect("the verified hour file is kept");
+    assert_eq!(hour.verify().unwrap(), None, "and it still verifies");
+    assert_eq!(hour.frontier().fine_through, span.last());
+    drop(held);
+}
