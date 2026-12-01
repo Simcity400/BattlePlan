@@ -3083,3 +3083,55 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     let done = child.wait_with_output().unwrap();
     assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
 }
+
+#[test]
+fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
+    let run = Run::new("default-capture-replace");
+    let recording = run.recording("campaign");
+    let profile = run.dir.join("profile");
+    let default_folders = platform::Folders::under(&profile, &profile);
+    let captures = default_folders.captures().unwrap();
+    std::fs::create_dir_all(&captures).unwrap();
+    let capture = captures.join("real.battleplan");
+    std::fs::copy(&recording, &capture).unwrap();
+    let original = std::fs::read(&capture).unwrap();
+    let garbage = default_folders.data().unwrap().join("garbage.bin");
+    std::fs::write(&garbage, vec![9u8; 64]).unwrap();
+
+    let script_path = run.dir.join("default-profile.json");
+    let steps = script([vec![json!({ "replace-on-open": garbage.to_string_lossy() })], opened(capture.to_str().unwrap())]);
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, value) in platform::redirect(&profile, &profile) {
+        command.env(name, value);
+    }
+    let out = command.output().unwrap();
+    let said_default = said(&out);
+    assert!(!out.status.success() && said_default.contains(app_shell::script::NEEDS_DATA) && said_default.contains("replace-on-open"), "replace-on-open without --data is refused by name: {said_default}");
+    assert_eq!(std::fs::read(&capture).unwrap(), original, "an unopened capture in the default profile is untouched");
+
+    let mut same = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    same.arg("--headless").arg("--data").arg(&profile).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, value) in platform::redirect(&profile, &profile) {
+        same.env(name, value);
+    }
+    let out_same = same.output().unwrap();
+    let said_same = said(&out_same);
+    assert!(!out_same.status.success() && said_same.contains(app_shell::script::NEEDS_DATA) && said_same.contains("replace-on-open"), "replace-on-open with --data pointing at the default profile is refused by name: {said_same}");
+    assert_eq!(std::fs::read(&capture).unwrap(), original, "an unopened capture is untouched when --data matches the default profile");
+
+    let (game, user) = (run.dir.join("game"), run.dir.join("user"));
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    let in_user = user.join("saved.battleplan");
+    std::fs::copy(&recording, &in_user).unwrap();
+    let in_run_garbage = run.dir.join("garbage.bin");
+    std::fs::write(&in_run_garbage, vec![7u8; 64]).unwrap();
+    let end = run.play(
+        script([vec![json!({ "replace-on-open": in_run_garbage.to_string_lossy() })], opened(in_user.to_str().unwrap())]),
+        &["--game", game.to_str().unwrap(), "--user", user.to_str().unwrap()],
+    );
+    assert!(end["app"]["campaigns"][0]["why"].as_str().unwrap_or("").contains(app_shell::io::RECORDING_DESTINATION), "a target inside a configured user folder is refused: {:#}", end["app"]["campaigns"][0]);
+    assert_eq!(std::fs::read(&in_user).unwrap(), original, "the file inside the configured user folder is intact");
+}
