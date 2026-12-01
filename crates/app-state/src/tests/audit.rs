@@ -733,7 +733,7 @@ impl Children {
         let keys: BTreeSet<&crate::bake::Chain> = believed.values().collect();
         assert_eq!(keys.len(), believed.len(), "B2: two children bake one revision, branch and join chain, after {next:?}");
         let mut acting = BTreeSet::new();
-        for (_, launch) in app.bakes().launches().filter(|(_, launch)| launch.child.in_flight()) {
+        for (_, launch) in app.bakes().launches().filter(|(_, launch)| launch.child.holds_files()) {
             assert!(acting.insert(launch.order.chain.clone()), "B4: a child starts while another of its chain may still run, after {next:?}");
         }
         for rebuild in app.bakes().rebuilds().iter().filter(|rebuild| rebuild.now != crate::bake::Try::Waiting) {
