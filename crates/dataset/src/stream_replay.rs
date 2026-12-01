@@ -7,6 +7,7 @@ use crate::stream_out::Light;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SeriesEvent<'a> {
     Reading { key: u64, hour: i32, reading: &'a Reading },
+    Gone { key: u64, hour: i32 },
     GapBegins { hour: i32, reason: &'a Arc<str> },
     GapEnds { last: i32 },
 }
@@ -43,7 +44,7 @@ impl SeriesReplay {
     }
 
     pub fn hour(&mut self, hour: i32, records: &[Record], mut f: impl FnMut(SeriesEvent<'_>)) {
-        let mut listed: Option<(BTreeSet<u64>, Arc<str>)> = None;
+        let mut listed: Option<BTreeSet<u64>> = None;
         for record in records {
             match record {
                 Record::Sight { absent } => {
@@ -52,7 +53,7 @@ impl SeriesReplay {
                     }
                     self.light = Light::Lit;
                     self.absent = Some(Arc::clone(absent));
-                    listed = Some((BTreeSet::new(), Arc::clone(absent)));
+                    listed = Some(BTreeSet::new());
                 }
                 Record::Dark(dark) => {
                     if self.light == Light::Dark(dark.clone()) {
@@ -81,7 +82,7 @@ impl SeriesReplay {
                     self.light = Light::Dark(dark.clone());
                 }
                 Record::Set { key, reading } => {
-                    if let Some((seen, _)) = &mut listed {
+                    if let Some(seen) = &mut listed {
                         seen.insert(*key);
                     }
                     let line = self.lines.entry(*key).or_insert_with(|| (Reading::Missing(Arc::from("")), i32::MIN));
@@ -90,17 +91,20 @@ impl SeriesReplay {
                         f(SeriesEvent::Reading { key: *key, hour, reading: &line.0 });
                     }
                 }
+                Record::Gone { key } => {
+                    if self.lines.remove(key).is_some() {
+                        f(SeriesEvent::Gone { key: *key, hour });
+                    }
+                }
                 Record::Seed { absent } => self.absent = Some(Arc::clone(absent)),
                 Record::Open { .. } | Record::Close { .. } => {}
             }
         }
-        if let Some((seen, absent)) = listed {
-            let missing = Reading::Missing(absent);
-            for (&key, line) in &mut self.lines {
-                if !seen.contains(&key) && line.0 != missing {
-                    *line = (missing.clone(), hour);
-                    f(SeriesEvent::Reading { key, hour, reading: &line.0 });
-                }
+        if let Some(seen) = listed {
+            let gone: Vec<u64> = self.lines.keys().copied().filter(|key| !seen.contains(key)).collect();
+            for key in gone {
+                self.lines.remove(&key);
+                f(SeriesEvent::Gone { key, hour });
             }
         }
     }
@@ -207,7 +211,7 @@ impl HistoryReplay {
                         f(HistoryEvent::Closed(at), &self.runs);
                     }
                 }
-                Record::Set { .. } | Record::Seed { .. } => {}
+                Record::Set { .. } | Record::Gone { .. } | Record::Seed { .. } => {}
             }
         }
         if let Some(seen) = listed {
