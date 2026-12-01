@@ -1,4 +1,5 @@
 mod inventory;
+mod requests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
