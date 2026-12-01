@@ -44,10 +44,7 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
-unify-bytemuck = { workspace = true }
 unify-either = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
@@ -65,8 +62,5 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core", "std"] }
-unify-bytemuck = { package = "bytemuck", version = "1.25.2", default-features = false, features = ["aarch64_simd", "bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
 unify-either = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-smallvec = { workspace = true }
