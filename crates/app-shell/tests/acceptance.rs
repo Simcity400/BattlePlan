@@ -1243,8 +1243,6 @@ fn a_title_typed_in_the_popover_over_several_frames_takes() {
     let steps = script([opened(&recording), vec![
         app(json!({ "Frames": { "Open": [placement, "Settings"] } })), frames(2),
         json!({ "press": TITLE }), frames(2), json!({ "text": "My " }), frames(3), json!({ "text": "armies" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(2),
-        app(json!({ "Frames": { "Open": [placement, "Countries"] } })), frames(2),
-        json!({ "press": "Chosen countries (tags)" }), frames(2), json!({ "text": "GER, " }), frames(3), json!({ "text": "ENG" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(2),
     ]]);
     let end = run.play(steps, &[]);
     assert_eq!(entry(&end, placement)["title"], "My armies", "{:#}", entry(&end, placement));
@@ -2033,4 +2031,23 @@ fn reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome() {
     let again = run.snapshot("again.json");
     assert!(again["fileFailure"].as_str().unwrap_or("").contains(app_shell::theme_file::ALREADY_SAVED), "the second import says the theme is already saved: {} editor {}", again["fileFailure"], again["app"]["theme_editor"]);
     assert_eq!(end["documents"]["settings"]["themes"].as_array().unwrap().len(), 1, "and no duplicate is made");
+}
+
+#[test]
+fn a_widget_with_selected_country_tags_excludes_other_countries() {
+    let run = Run::new("country-filter");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    let placements: Vec<u64> = probe["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| w["placement"].as_u64().unwrap()).collect();
+    let mut steps = vec![opened(&recording)];
+    for placement in &placements {
+        steps.push(vec![app(json!({ "Frames": { "Open": [placement, "Countries"] } })), frames(2), json!({ "snapshot": run.path(&format!("countries{placement}.json")) }), app(json!({ "Frames": "Close" })), frames(1)]);
+    }
+    run.play(script(steps), &[]);
+    for placement in &placements {
+        let shown = run.snapshot(&format!("countries{placement}.json"));
+        for unread in ["Follow the map", "All countries", "Players", "Chosen countries (tags)"] {
+            assert!(find(&shown, unread).is_none(), "widget {placement} offers “{unread}”, a country choice the figures never read");
+        }
+    }
 }
