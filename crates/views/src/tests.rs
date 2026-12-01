@@ -823,3 +823,80 @@ fn a_history_resumed_inside_a_blindness_draws_one_band_of_its_kind() {
         assert!(m.spec.0.gaps.iter().all(|g| g.kind == widget_core::model::Darkness::Blind), "{how}: of its kind: {:?}", m.spec.0.gaps);
     }
 }
+
+fn slots_of(model: &widget_time_chart::TimeChartModel) -> Vec<(String, Paint)> {
+    model.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), model.paint(&r.key))).collect()
+}
+
+#[test]
+fn line_colours_are_distinct_for_the_lines_present_and_a_function_of_their_keys() {
+    let keys: [u64; 10] = [3, 23, 43, 7, 27, 100, 120, 5, 65, 85];
+    let mut source = series_hours(0, 63, |_, out| {
+        out.lit();
+        for key in keys {
+            out.set(key, Stored::Value(1));
+        }
+    });
+    let look = score_look();
+    let played = Played::open(&mut source, 0, 40, 4);
+    let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
+    let slots = slots_of(&model);
+    let distinct: std::collections::HashSet<Paint> = slots.iter().map(|(_, p)| *p).collect();
+    assert_eq!(distinct.len(), 10, "ten arbitrary keys get ten different slots: {slots:?}");
+    let added = |extra: &[(u64, i32)]| {
+        let mut source = series_hours(0, 63, |hour, out| {
+            out.lit();
+            for key in [3u64, 8, 23, 50] {
+                out.set(key, Stored::Value(1));
+            }
+            for &(key, from) in extra {
+                if hour >= from {
+                    out.set(key, Stored::Value(2));
+                }
+            }
+        });
+        let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
+        assert_eq!(slots_of(&stepped), slots_of(&projected), "a step gives the colours a projection gives");
+        slots_of(&stepped).into_iter().collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = added(&[]);
+    let quiet = added(&[(1, 40)]);
+    for key in ["3", "8", "23", "50"] {
+        assert_eq!(quiet[key], before[key], "a line with key 1 collides with none, so country {key} keeps its colour");
+    }
+    let colliding = added(&[(4, 40)]);
+    for key in ["3", "8", "50"] {
+        assert_eq!(colliding[key], before[key], "country {key} does not collide with key 4 and keeps its colour");
+    }
+    assert_ne!(colliding["23"], before["23"], "country 23 held the slot key 4 takes, and moves to the next free one");
+}
+
+#[test]
+fn a_run_held_before_the_window_stepped_across_a_seed_is_one_run() {
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let gains: Vec<(i32, crate::window::Gain)> = (0..=300)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            out.present(1, 1, -500, false);
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, crate::window::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 100, 300, gains.clone());
+    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
+    let mut stepped = crate::history::timeline(&look, &crate::window::Slice { window: Arc::clone(&window), through: 250 }, 250).unwrap();
+    crate::history::step(&look, &mut stepped, &gains, 290).unwrap();
+    let projected = crate::history::timeline(&look, &crate::window::Slice { window, through: 290 }, 290).unwrap();
+    for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
+        assert_eq!(m.runs.len(), 1, "{how}: the run held before the window is one run across the seed at 256");
+    }
+    assert_eq!(*stepped, *projected);
+}
