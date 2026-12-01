@@ -105,7 +105,7 @@ impl CellCx<'_, '_> {
     }
 
     fn figure_font(&self) -> TypeRole {
-        if self.strong { TypeRole::BodyStrong } else { self.cx.styles.table.figure_font }
+        if self.strong { TypeRole::FigureStrong } else { self.cx.styles.table.figure_font }
     }
 
     fn right_text(&mut self, right: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
@@ -685,7 +685,7 @@ fn stock(cc: &mut CellCx<'_, '_>, form: StockForm, operands: &[Item<'_>], ai: bo
             let words = if ai { format!("{} produced a day", drawn_text(f)) } else { format!("{} a day", drawn_text(f)) };
             let ink = if short(o) { cc.ink(st.negative_ink) } else { cc.primary() };
             let shown = Formatted { drawn: words.clone(), exact: words.clone(), ..f.clone() };
-            cc.figure_in(o.field, &shown, right, right - left, TypeRole::BodyStrong, ink);
+            cc.figure_in(o.field, &shown, right, right - left, TypeRole::FigureStrong, ink);
             words
         }
     }
