@@ -20,7 +20,7 @@ pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use state::{MISPLACED, Shown, State, StateCodec};
-pub use store::{CHUNK_HOURS, Failure, Level, Manifest, Recording, cache_key, chain_manifests, chunk_of, chunks, committed_identity, hours, manifest_for, manifest_path, read_manifests, recording_identity, recording_identity_with, stream_key, take_back_manifest, write_manifest};
+pub use store::{CHUNK_HOURS, Failure, Level, Manifest, Recording, cache_key, chain_manifests, chunk_of, chunks, committed_identity, frontier, hours, manifest_for, manifest_path, read_manifests, recording_identity, recording_identity_with, stream_frontier, stream_key, stream_keys, take_back_manifest, write_manifest};
 
 pub static DATASETS: &[&Dataset] = &[&army::DATASET, &factories::DATASET];
 

@@ -131,7 +131,7 @@ fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     engine.frame(&clock(500.0, 0.0, false, 0));
-    engine.set_progress(source, cover(1, 2));
+    engine.set_progress(&engine.instance(source).clone(), cover(1, 2));
     let sought = engine.frame(&clock(600.0, 0.0, false, 1)).requests;
     assert_eq!(hours(&sought), [600]);
     engine.deliver(Delivery { request: sought[0], found: Found::Nothing });
@@ -142,10 +142,10 @@ fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
 fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    engine.set_progress(source, cover(33_554_431, 33_554_432));
+    engine.set_progress(&engine.instance(source).clone(), cover(33_554_431, 33_554_432));
     let first = engine.frame(&clock(500.0, 0.0, false, 0)).requests;
     engine.deliver(Delivery { request: first[0], found: Found::Nothing });
-    engine.set_progress(source, cover(33_554_432, 33_554_432));
+    engine.set_progress(&engine.instance(source).clone(), cover(33_554_432, 33_554_432));
     assert_eq!(hours(&engine.frame(&clock(500.0, 0.0, false, 0)).requests), [500], "the last hour baked is a coverage change");
 }
 

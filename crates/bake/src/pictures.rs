@@ -97,7 +97,7 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &A
     }
     let hours = sample_hours(opened.span.first(), opened.span.last(), samples, seed);
     let baked: Vec<(Instance, std::collections::BTreeMap<i32, Arc<State>>)> = instances.iter().map(|i| fresh(opened, i, &hours).map(|states| (i.clone(), states))).collect::<io::Result<_>>()?;
-    let mut store = Store::new(cache.clone(), opened.recording.clone(), opened.span);
+    let mut store = Store::new(cache.clone(), opened.recording.clone(), opened.span, catalogue::dataset);
     let rect = Rect::new(0.0, 0.0, 520.0, 340.0);
     let mut out = Pictures::default();
     for (i, hour) in hours.into_iter().enumerate() {

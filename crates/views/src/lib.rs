@@ -129,6 +129,7 @@ pub enum ViewError {
     Dataset(&'static str),
     Param(ParamError),
     Option(OptionError),
+    Reads { view: String, datasets: Vec<&'static str> },
 }
 
 impl fmt::Display for ViewError {
@@ -137,6 +138,7 @@ impl fmt::Display for ViewError {
             ViewError::Dataset(name) => write!(f, "no dataset is named {name}"),
             ViewError::Param(e) => e.fmt(f),
             ViewError::Option(e) => e.fmt(f),
+            ViewError::Reads { view, datasets } => write!(f, "{view} reads {} datasets ({}), and a view is hosted on exactly one until a projection can take several", datasets.len(), datasets.join(", ")),
         }
     }
 }

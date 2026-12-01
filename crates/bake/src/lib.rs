@@ -21,7 +21,8 @@ pub use meter::{Cost, Report};
 pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
 pub use pictures::{Pictures, verify_pictures};
 pub use plan::{Pass, Plan, Unit, chains, units, units_of};
-pub use streams::{discard as discard_stream, stream_frontier, stream_keys};
+pub use dataset::{stream_frontier, stream_keys};
+pub use streams::discard as discard_stream;
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
 
 pub(crate) const COMMIT_HOURS: i32 = dataset::CHUNK_HOURS / 4;
@@ -646,13 +647,5 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
 }
 
 pub fn frontier(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, pass: Pass) -> Option<i32> {
-    let chain = match registration.chain() {
-        true => through(cache.open(&dataset::cache_key(recording, instance, chunk), chunk, StateCodec).ok().flatten()?.frontier(), chunk, pass)?,
-        false => chunk.last(),
-    };
-    let stream = match registration.streams() {
-        Some(_) => streams::stream_frontier(cache, &streams::stream_keys(recording, instance, chunk), chunk)?,
-        None => chunk.last(),
-    };
-    Some(chain.min(stream))
+    through(dataset::frontier(cache, recording, registration, instance, chunk).ok().flatten()?, chunk, pass)
 }

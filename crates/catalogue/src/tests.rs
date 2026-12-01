@@ -18,6 +18,7 @@ fn every_dataset_and_view_is_registered_once_and_every_view_reads_the_registered
     assert_eq!(distinct.len(), ids.len(), "a view is registered twice: {ids:?}");
     for v in views() {
         assert!(std::ptr::eq(view(v.kind, v.view).expect("a listed view is found by name"), v), "{}", v.id());
+        assert_eq!(hosted(v), Ok(()), "every listed view is hosted on its one dataset");
         for read in v.reads {
             let registered = dataset(read.dataset.name).unwrap_or_else(|| panic!("{} reads {}, which no batch registers", v.id(), read.dataset.name));
             assert!(std::ptr::eq(registered.descriptor(), read.dataset), "{} reads a descriptor named {} that is not the registered one", v.id(), read.dataset.name);
@@ -37,6 +38,31 @@ static UNLISTED: View = View {
     program: Program::Table(|_, _, _, _| Err("an unlisted view draws nothing".to_owned())),
     choose: None,
 };
+
+fn hosted(v: &View) -> Result<(), String> {
+    match v.reads {
+        [_] => Ok(()),
+        reads => Err(format!("{} declares {} reads, and a view is hosted on exactly one", v.id(), reads.len())),
+    }
+}
+
+static TWO: View = View {
+    kind: "unlisted",
+    view: "two",
+    title: "Two reads",
+    group: "Test",
+    label: "Two reads",
+    family: Family::Table,
+    reads: &[views::Read { dataset: &dataset::catalogue::ARMY, params: &[] }, views::Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }],
+    options: &[],
+    program: Program::Table(|_, _, _, _| Err("a view of two reads draws nothing".to_owned())),
+    choose: None,
+};
+
+#[test]
+fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
+    assert_eq!(hosted(&TWO), Err("unlisted/two declares 2 reads, and a view is hosted on exactly one".to_owned()));
+}
 
 #[test]
 fn a_view_no_batch_lists_is_not_found_by_name() {

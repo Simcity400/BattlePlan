@@ -177,6 +177,8 @@ pub trait Hosted {
 
     fn tooltip(&self) -> Option<Tooltip>;
 
+    fn wants(&self) -> &[std::sync::Arc<str>];
+
     fn lookahead(&self) -> Option<i32>;
 
     fn fraction(&self) -> f32;
@@ -428,6 +430,9 @@ impl<P: Projection> Hosted for Widget<P> {
                 (Body::Picture, Some(now)) => match self.draw(&now.clone(), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
                     Ok(b) => {
                         built = b;
+                        if let Some(generation) = decision.generation.filter(|_| self.kept.as_ref().is_none_or(|k| !k.content.same(now))) {
+                            self.kept = Some(Kept { content: now.clone(), shows: decision.hour, rank: (decision.hour, 2), generation, model: None });
+                        }
                         (Body::Picture, decision.chip, decision.generation)
                     }
                     Err(reason) => {
@@ -541,6 +546,10 @@ impl<P: Projection> Hosted for Widget<P> {
     fn tooltip(&self) -> Option<Tooltip> {
         let rect = self.placement.rect;
         self.panel.tooltip().map(|tip| Tooltip { anchor: Rect::new(tip.anchor.x0 + rect.x0, tip.anchor.y0 + rect.y0, tip.anchor.x1 + rect.x0, tip.anchor.y1 + rect.y0), ..tip })
+    }
+
+    fn wants(&self) -> &[std::sync::Arc<str>] {
+        &self.panel.picture().wants.art
     }
 
     fn lookahead(&self) -> Option<i32> {

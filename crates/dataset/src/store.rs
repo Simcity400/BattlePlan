@@ -138,6 +138,38 @@ pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level
     }
 }
 
+pub fn stream_keys(recording: &Recording, instance: &Instance, chunk: Span) -> Vec<(Level, CacheKey)> {
+    Level::all().map(|level| (level, stream_key(recording, instance, chunk, level))).collect()
+}
+
+pub fn stream_frontier(cache: &timeline::Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Result<Option<i32>, timeline::Error> {
+    let mut through = chunk.last();
+    for (level, key) in keys {
+        let Some(cursor) = cache.open_stream(key, level.span(chunk))? else { return Ok(None) };
+        let at = cursor.frontier().fine_through;
+        let hour = match level {
+            Level::Hour => at,
+            Level::Shift(shift) => i32::try_from(((i64::from(at) + 1) << shift) - 1).unwrap_or(i32::MAX).min(chunk.last()),
+        };
+        through = through.min(hour);
+    }
+    Ok((through >= chunk.first()).then_some(through))
+}
+
+pub fn frontier(cache: &timeline::Cache, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> Result<Option<timeline::Frontier>, timeline::Error> {
+    let mut out = timeline::Frontier { fine_through: chunk.last(), coarse_through: Some(chunk.last()) };
+    if registration.chain() {
+        let Some(cursor) = cache.open(&cache_key(recording, instance, chunk), chunk, crate::StateCodec)? else { return Ok(None) };
+        out = cursor.frontier();
+    }
+    if registration.streams().is_some() {
+        let Some(through) = stream_frontier(cache, &stream_keys(recording, instance, chunk), chunk)? else { return Ok(None) };
+        out.fine_through = out.fine_through.min(through);
+        out.coarse_through = out.coarse_through.map(|coarse| coarse.min(through));
+    }
+    Ok(Some(out))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Damaged { instance: Instance, chunk: Span },
