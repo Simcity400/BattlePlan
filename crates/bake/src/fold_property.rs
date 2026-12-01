@@ -414,6 +414,9 @@ fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: b
     let mut offset = 0i32;
     for (index, run) in plan.runs.iter_mut().enumerate() {
         if index > 0 {
+            if renew {
+                run.after = 0;
+            }
             offset += i32::from(run.after);
             if boundary && let Ok(cut) = u8::try_from(offset) {
                 cuts.push(cut);
