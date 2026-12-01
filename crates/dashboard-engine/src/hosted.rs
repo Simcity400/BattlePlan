@@ -246,7 +246,13 @@ pub(crate) fn subject(view: &View) -> Subject {
 }
 
 pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>, views: Option<&ViewSwitch>) -> FrameContent {
-    let summary = decision.and_then(|d| d.progress).map(|p: Progress| format!("Baked {:.0}% hourly, {:.0}% daily", p.hourly() * 100.0, p.daily() * 100.0));
+    let summary = decision.and_then(|d| d.progress.map(|p: Progress| (p, d.waiting.as_deref()))).map(|(p, why)| {
+        let baked = format!("Baked {:.0}% hourly, {:.0}% daily", p.hourly() * 100.0, p.daily() * 100.0);
+        match why {
+            Some(why) => format!("{baked}. {why}"),
+            None => baked,
+        }
+    });
     FrameContent {
         title: view.title.to_owned(),
         icon: None,

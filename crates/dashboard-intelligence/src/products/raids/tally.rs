@@ -1,14 +1,13 @@
 use super::{
     Content, Identity, RAID_COLUMNS, RAID_TYPE, RaidTallyMetric, TARGET_COLUMNS, TargetIdentity,
     cell_at, coalesce_spans, has_hour_in_range, lane_value, metric_unattributed, missing, pieces, scope_of, steps_of,
-    successful, validate,
+    validate,
 };
 use dashboard_base::{
     Source,
     products::{Country, LoadContext, Product},
 };
 use dashboard_query::{Query, series::MissingSpan};
-use engine_native_air::craid_instance as native;
 use replay_data::rows::TableId;
 use replay_lanes::lanes::{self, Keys};
 use serde::{Deserialize, Serialize};
@@ -261,7 +260,7 @@ fn build_branch_index(source: &Source, query: &Query<'_>) -> io::Result<BranchTa
                 if acc.launched_hour.is_none() && unit.launched {
                     acc.launched_hour = Some(piece.first);
                 }
-                if acc.succeeded_hour.is_none() && unit.phase == native::PHASE_ENDED && successful(unit.outcome) {
+                if acc.succeeded_hour.is_none() && game_model::raids::succeeded(unit.phase, unit.outcome) {
                     acc.succeeded_hour = Some(piece.first);
                 }
             }

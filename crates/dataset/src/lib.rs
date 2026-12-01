@@ -5,6 +5,7 @@ pub mod chart_read;
 pub mod countries;
 pub mod country_series;
 mod descriptor;
+pub mod designs;
 pub mod factories;
 pub mod fold;
 pub mod history;
