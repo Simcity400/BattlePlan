@@ -57,18 +57,15 @@ impl Folding {
         }
     }
 
-    fn settle(&mut self, chain: bool, stream: bool, scratch: &mut Vec<u8>) {
+    fn settle(&mut self, chunk: Span, hour: i32, chain: bool, stream: bool, out: &mut Outputs) {
         match self {
             Folding::Chain(fold) if chain || stream => {
                 if !chain {
-                    scratch.clear();
-                    fold.take(scratch);
-                    scratch.clear();
-                    fold.take_day(scratch);
+                    let _ = take_chain(fold.as_mut(), chunk, hour, &mut out.hour, &mut out.day);
                 }
                 if !stream && let Some(series) = fold.series() {
-                    scratch.clear();
-                    series.take(scratch);
+                    out.series.clear();
+                    series.take(&mut out.series);
                 }
             }
             Folding::Stream(_) if stream => {}
@@ -77,21 +74,20 @@ impl Folding {
         }
     }
 
-    fn drain(&mut self, scratch: &mut Vec<u8>) {
+    pub(crate) fn take_hour(&mut self, chunk: Span, hour: i32, out: &mut Outputs) -> io::Result<Took> {
+        out.series.clear();
         match self {
             Folding::Chain(fold) => {
-                fold.take(scratch);
-                scratch.clear();
                 if let Some(series) = fold.series() {
-                    series.take(scratch);
-                    scratch.clear();
+                    series.take(&mut out.series);
                 }
+                take_chain(fold.as_mut(), chunk, hour, &mut out.hour, &mut out.day)
             }
             Folding::Stream(stream) => {
-                stream.take(scratch);
-                scratch.clear();
+                stream.take(&mut out.series);
+                Ok(Took::default())
             }
-            Folding::Idle => {}
+            Folding::Idle => Ok(Took::default()),
         }
     }
 
@@ -121,6 +117,36 @@ impl Folding {
             Folding::Stream(stream) => stream.seed(out),
             Folding::Idle => {}
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Outputs {
+    pub hour: Vec<u8>,
+    pub day: Vec<u8>,
+    pub series: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Took {
+    pub changed: bool,
+    pub day: Option<bool>,
+}
+
+pub(crate) fn takes_day(chunk: Span, hour: i32) -> bool {
+    hour == chunk.first() || hour == chunk.last() || hour.rem_euclid(24) == 23
+}
+
+pub(crate) fn take_chain(fold: &mut dyn Fold, chunk: Span, hour: i32, bytes: &mut Vec<u8>, day: &mut Vec<u8>) -> io::Result<Took> {
+    bytes.clear();
+    let changed = fold.take(bytes);
+    let day = takes_day(chunk, hour).then(|| {
+        day.clear();
+        fold.take_day(day)
+    });
+    match fold.fault() {
+        Some(why) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})"))),
+        None => Ok(Took { changed, day }),
     }
 }
 
@@ -176,10 +202,11 @@ impl<'a> Readers<'a> {
         };
         let fields = datasets.iter().map(|d| d.inputs().iter().map(declared).collect()).collect();
         let holder_fields = dataset::fold::HOLDER_TABLES.iter().map(declared).collect();
-        let lends = datasets.iter().map(|d| [TableId::TagHolders, TableId::TagNames].iter().all(|table| d.inputs().iter().any(|input| input.table == *table))).collect();
+        let declares = |d: &Registration, holder: &dataset::fold::Input| d.inputs().iter().any(|input| input.table == holder.table && (input.keyed || !holder.keyed) && holder.columns.iter().all(|column| input.columns.contains(column)));
+        let lends: Vec<bool> = datasets.iter().map(|d| dataset::fold::HOLDER_TABLES.iter().all(|holder| declares(d, holder))).collect();
         let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
         let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
-        let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]);
+        let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]).filter(|_| lends.contains(&true));
         Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields, lends }
     }
 
@@ -262,11 +289,12 @@ impl Feed for Readers<'_> {
                 costs.iter_mut().for_each(|c| c.read_ns += spent / share);
                 let readers = opened?;
                 let mut held = Held { stretch: at, hour: start, before: vec![None; readers.len()], readers };
+                let ahead = Span::new(hour, hour).ok_or_else(|| io::Error::other("an hour is a span of one hour"))?;
+                let mut outputs = Outputs::default();
                 self.fold(&held, true, folds, costs);
                 while held.hour < hour {
-                    let mut scratch = Vec::new();
                     for fold in folds.iter_mut() {
-                        fold.drain(&mut scratch);
+                        let _ = fold.take_hour(ahead, held.hour, &mut outputs);
                     }
                     Self::settle(&mut held);
                     let (stepped, spent) = timed(|| self.step(&mut held));
@@ -315,33 +343,31 @@ impl Lane {
         self.writer.as_ref().is_some_and(|w| if self.hours { w.next_hour().is_none() } else { w.next_day().is_none() })
     }
 
-    fn misplaced(&mut self, hour: i32, fold: &dyn Fold) -> bool {
-        let Some(why) = fold.fault() else { return false };
-        self.done = Some(Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})"))));
-        true
+    fn take(&mut self, chunk: Span, hour: i32, fold: &mut dyn Fold) -> Option<Took> {
+        match take_chain(fold, chunk, hour, &mut self.bytes, &mut self.day_bytes) {
+            Ok(took) => Some(took),
+            Err(fault) => {
+                self.done = Some(Err(fault));
+                None
+            }
+        }
     }
 
     fn emit(&mut self, chunk: Span, hour: i32, fold: &mut dyn Fold) -> Result<(), Error> {
         if self.writer.is_none() {
             return Ok(());
         }
+        let Some(took) = self.take(chunk, hour, fold) else { return Ok(()) };
         let day = chunk.day_of(hour);
-        self.bytes.clear();
-        let changed = fold.take(&mut self.bytes);
-        let day_end = chunk.day_end(day) == hour;
-        let day_changed = day_end && {
-            self.day_bytes.clear();
-            fold.take_day(&mut self.day_bytes)
-        };
-        if self.misplaced(hour, fold) {
-            return Ok(());
-        }
         let Some(writer) = self.writer.as_mut() else { return Ok(()) };
-        if day_end && self.days && writer.next_day() == Some(day) {
+        if let Some(day_changed) = took.day
+            && self.days
+            && writer.next_day() == Some(day)
+        {
             writer.append_day_delta(day, day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
         }
         if self.hours && writer.next_hour() == Some(hour) {
-            writer.append_hour_delta(hour, changed.then_some(self.bytes.as_slice()), || fold.state())?;
+            writer.append_hour_delta(hour, took.changed.then_some(self.bytes.as_slice()), || fold.state())?;
         }
         self.since += 1;
         if self.since >= self.commit && (writer.pending_bytes() >= COMMIT_BYTES || self.since >= self.commit * 4) {
@@ -369,7 +395,7 @@ pub(crate) fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl 
 pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool) {
     let mut costs = vec![Cost::default(); folds.len()];
     let mut wanted = vec![(false, false); folds.len()];
-    let mut scratch = Vec::new();
+    let mut outputs = Outputs::default();
     for hour in chunk.first()..=chunk.last() {
         let settled = lanes.iter().all(|lane| lane.done.is_some() || lane.complete()) && streams.iter().all(|lane| lane.done.is_some() || lane.complete());
         if stop.load(Ordering::Relaxed) || settled && hour > chunk.first() {
@@ -393,9 +419,7 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
                 if hour != chunk.first() {
                     return lane.emit(chunk, hour, fold);
                 }
-                fold.take(&mut lane.bytes);
-                fold.take_day(&mut lane.day_bytes);
-                if lane.misplaced(hour, fold) {
+                if lane.take(chunk, hour, fold).is_none() {
                     return Ok(());
                 }
                 match acquire(cache, &lane.key, chunk, || fold.state())? {
@@ -456,7 +480,7 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
             wanted[lane.fold].1 = true;
         }
         for (fold, &(chain, stream)) in folds.iter_mut().zip(&wanted) {
-            fold.settle(chain, stream, &mut scratch);
+            fold.settle(chunk, hour, chain, stream, &mut outputs);
         }
     }
     let stopped = stop.load(Ordering::Relaxed);

@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use replay_columnar::manifest::Status;
-use replay_columnar::store::TableView;
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
 use scene_style::ColourRole;
@@ -129,16 +128,20 @@ impl<'a> In<'a> {
         !self.whole && changes.inserted.is_empty() && changes.deleted.is_empty() && self.written().all(Vec::is_empty)
     }
 
-    pub fn view(&self) -> TableView<'a> {
-        self.reader.view()
-    }
-
     pub fn complete(&self) -> bool {
         self.reader.status() == Status::Complete
     }
 
-    pub fn readable(&self) -> bool {
-        matches!(self.reader.status(), Status::Complete | Status::Truncated { .. })
+    pub fn witnessed(&self, slot: u32) -> bool {
+        match self.reader.status() {
+            Status::Complete => true,
+            Status::Truncated { .. } => self.reader.read_rows().is_some_and(|rows| rows.binary_search(&slot).is_ok()),
+            Status::NotRecorded | Status::Unavailable { .. } => false,
+        }
+    }
+
+    pub fn rewitnessed(&self) -> bool {
+        !self.reader.changes().witnessed.is_empty()
     }
 
     pub fn refusal(&self, table: TableId) -> String {
@@ -180,11 +183,22 @@ impl<'a> In<'a> {
         self.reader.slot(key)
     }
 
+    fn declared(&self, column: usize) {
+        let declared = match self.fields {
+            Some(fields) => fields.binary_search(&column).is_ok(),
+            None => self.reader.columns().contains(&column),
+        };
+        let table = self.reader.table();
+        assert!(declared, "a fold reads column {} of {table:?}, which its dataset does not declare (fold::Input)", table.field_name(column).unwrap_or("past the table's fields"));
+    }
+
     pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
+        self.declared(column);
         self.reader.view().number(column, slot)
     }
 
     pub fn text(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
+        self.declared(column);
         let view = self.reader.view();
         view.text(column, slot).and_then(|id| view.string(id))
     }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dataset::{Instance, Level, Recording, Registration, State, StateCodec};
 use timeline::{Cache, CacheKey, Cursor, Quality, Span, StreamCursor};
 
-use crate::drive::{Feed, Folding, Readers};
+use crate::drive::{Feed, Folding, Outputs, Readers, Took};
 use crate::{Cost, Opened, fold_of};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -103,30 +103,36 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
     wanted.sort_unstable();
     wanted.dedup();
     let mut out = BTreeMap::new();
+    let never = AtomicBool::new(false);
     opened.source.in_scope(|| {
         for chunk in dataset::chunks(opened.span) {
             let inside: Vec<i32> = wanted.iter().copied().filter(|&h| chunk.contains(h)).collect();
             let Some(&last) = inside.last() else { continue };
-            let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
-            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset], &opened.facts);
-            let mut costs = [Cost::default()];
-            let mut scratch = Vec::new();
-            for hour in chunk.first()..=last {
-                feed.hour(hour, &mut folds, &mut costs)?;
-                folds[0].chain().take(&mut scratch);
-                if let Some(why) = folds[0].chain().fault() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})")));
-                }
-                scratch.clear();
-                folds[0].stream_take(&mut scratch);
-                scratch.clear();
+            replay(opened, Registration::Chain(dataset), instance, chunk, last, &never, |hour, _, _, fold| {
                 if inside.binary_search(&hour).is_ok() {
-                    out.insert(hour, folds[0].chain().state());
+                    out.insert(hour, fold.chain().state());
                 }
-            }
+                Ok(())
+            })?;
         }
         Ok(out)
     })
+}
+
+fn replay(opened: &Opened, registration: Registration, instance: &Instance, chunk: Span, through: i32, stop: &AtomicBool, mut each: impl FnMut(i32, Took, &Outputs, &mut Folding) -> io::Result<()>) -> io::Result<bool> {
+    let mut folds = vec![Folding::open(registration, instance, &opened.facts)];
+    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
+    let mut costs = [Cost::default()];
+    let mut outputs = Outputs::default();
+    for hour in chunk.first()..=through {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        feed.hour(hour, &mut folds, &mut costs)?;
+        let took = folds[0].take_hour(chunk, hour, &mut outputs)?;
+        each(hour, took, &outputs, &mut folds[0])?;
+    }
+    Ok(false)
 }
 
 fn registration(instance: &Instance) -> io::Result<Registration> {
@@ -212,33 +218,33 @@ fn verify_streams(opened: &Opened, cache: &Cache, registration: Registration, in
     for chunk in dataset::chunks(opened.span) {
         let keys = crate::streams::stream_keys(&opened.recording, instance, chunk);
         let Some((hours, whole)) = held_stream(read_stream(&cache.stream_path(&keys[0].1), &keys[0].1, chunk)?, || whereabouts(instance, chunk, Level::Hour), "", chunk.first(), out) else { continue };
-        let mut folds = vec![Folding::open(registration, instance, &opened.facts)];
-        let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
-        let mut costs = [Cost::default()];
-        let mut scratch = Vec::new();
-        for (hour, stored) in &hours {
-            if stop.load(Ordering::Relaxed) {
+        if let Some(&(last, _)) = hours.last() {
+            let mut stored = hours.iter().peekable();
+            let mut seed = Vec::new();
+            let stopped = replay(opened, registration, instance, chunk, last, stop, |hour, _, outputs, fold| {
+                let fresh = if hour == chunk.first() {
+                    seed.clear();
+                    fold.stream_seed(&mut seed);
+                    &seed
+                } else {
+                    &outputs.series
+                };
+                while let Some((at, bytes)) = stored.next_if(|(at, _)| *at <= hour) {
+                    if *at != hour {
+                        continue;
+                    }
+                    out.compared += 1;
+                    if fresh == bytes {
+                        out.equal += 1;
+                    } else if out.first_difference.is_none() {
+                        out.first_difference = Some((hour, format!("{}: the stored hour is not what a fresh fold of the recording writes", whereabouts(instance, chunk, Level::Hour))));
+                    }
+                }
+                Ok(())
+            })?;
+            if stopped {
                 out.stopped = true;
                 return Ok(());
-            }
-            feed.hour(*hour, &mut folds, &mut costs)?;
-            if registration.chain() {
-                folds[0].chain().take(&mut scratch);
-                scratch.clear();
-            }
-            let mut fresh = Vec::new();
-            if *hour == chunk.first() {
-                folds[0].stream_take(&mut scratch);
-                scratch.clear();
-                folds[0].stream_seed(&mut fresh);
-            } else {
-                folds[0].stream_take(&mut fresh);
-            }
-            out.compared += 1;
-            if fresh == *stored {
-                out.equal += 1;
-            } else if out.first_difference.is_none() {
-                out.first_difference = Some((*hour, format!("{}: the stored hour is not what a fresh fold of the recording writes", whereabouts(instance, chunk, Level::Hour))));
             }
         }
         if !whole {
@@ -297,43 +303,29 @@ pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, inst
     Ok(out)
 }
 
-fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
-    let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
-    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset], &opened.facts);
-    let mut costs = [Cost::default()];
-    let mut scratch = Vec::new();
+pub(crate) fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
     let frontier = cursor.frontier();
     let through = frontier.fine_through.max(frontier.coarse_through.unwrap_or(chunk.first()));
-    for hour in chunk.first()..=through {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(true);
-        }
-        feed.hour(hour, &mut folds, &mut costs)?;
-        scratch.clear();
-        folds[0].stream_take(&mut scratch);
-        scratch.clear();
-        let changed = folds[0].chain().take(&mut scratch);
-        if let Some(why) = folds[0].chain().fault() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})")));
-        }
+    replay(opened, Registration::Chain(dataset), instance, chunk, through, stop, |hour, took, _, fold| {
         let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
         let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
-        if !(changed || position.shows == hour || day_end || hour == chunk.first()) {
-            continue;
+        if !(took.changed || position.shows == hour || day_end || hour == chunk.first()) {
+            return Ok(());
         }
         if position.quality != Quality::Exact && !(day_end && position.shows == hour) {
             out.not_exact += 1;
-            continue;
+            return Ok(());
         }
-        let Some(baked) = cursor.state() else { continue };
+        let Some(baked) = cursor.state() else { return Ok(()) };
         out.compared += 1;
-        if **baked == *folds[0].chain().shown() {
+        let shown = fold.chain().shown();
+        if **baked == *shown {
             out.equal += 1;
         } else if out.first_difference.is_none() {
-            out.first_difference = Some((hour, describe(baked, folds[0].chain().shown())));
+            out.first_difference = Some((hour, describe(baked, shown)));
         }
-    }
-    Ok(false)
+        Ok(())
+    })
 }
 
 pub fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, mut hours: Vec<i32>, cold: impl Fn(i32) -> Arc<State>, stop: &AtomicBool) -> io::Result<Verified> {
