@@ -969,3 +969,168 @@ fn the_gate_saturates_with_the_coefficients_the_backdrop_shader_uses() {
     assert_eq!(read, crate::colour::LUMA.to_vec(), "{line}");
     assert!(shader.contains("mix(vec3f(luma), rgb, pass_.saturation)"), "the shader mixes from luma towards the colour by the saturation");
 }
+
+fn appearance_themes() -> Vec<Theme> {
+    let mut themes = vec![Theme::dark().clone(), Theme::light().clone()];
+    for mode in [Mode::Dark, Mode::Light] {
+        themes.push(Theme::custom(ThemeInputs { contrast: least_contrast(), ..ThemeInputs::reference(mode) }).unwrap());
+    }
+    themes.push(Theme::custom(ThemeInputs { glow: hex("#c79af0"), ..ThemeInputs::LIGHT }).unwrap());
+    themes
+}
+
+fn scales() -> [Scale; 2] {
+    [Scale::ONE, Scale::new(1.5).unwrap()]
+}
+
+fn passes_gate(theme: &Theme) -> bool {
+    crate::gate::check(&Gate::of(&GATE, theme.colour(), theme.series().colours(), theme.mode())).is_ok()
+}
+
+#[test]
+fn the_reference_appearance_resolves_today_s_tokens_field_for_field() {
+    for theme in appearance_themes() {
+        let same = theme.with_appearance(&Appearance::REFERENCE);
+        assert_eq!(same, theme, "{:?}", theme.inputs());
+        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0, chart_motion: ChartMotion::Cinematic, country_colours: CountryColours::Fixed }).with_appearance(&Appearance::default());
+        assert_eq!(glazed_and_back, theme, "{:?}", theme.inputs());
+        for scale in scales() {
+            assert_eq!(Tokens::resolve(&same, scale), Tokens::resolve(&theme, scale), "{:?} at {scale:?}", theme.inputs());
+        }
+    }
+}
+
+#[test]
+fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
+    let theme = Theme::dark();
+    let plain = Tokens::resolve(theme, Scale::ONE);
+    let at = |appearance: Appearance| Tokens::resolve(&theme.with_appearance(&appearance), Scale::ONE);
+    let recipe = |tokens: &Tokens, surface| tokens.glass(GlassTier::Full, surface);
+    let flat = |tokens: &Tokens, surface| tokens.glass(GlassTier::Flat, surface).tint.alpha;
+
+    let stronger = at(Appearance { glass: 90.0, ..Appearance::REFERENCE });
+    for surface in [GlassSurface::Panel, GlassSurface::Overlay] {
+        assert!(recipe(&stronger, surface).tint.alpha > recipe(&plain, surface).tint.alpha, "{surface:?} is more opaque");
+        assert!(flat(&stronger, surface) > flat(&plain, surface), "{surface:?} flat is more opaque");
+        assert!(recipe(&stronger, surface).blur < recipe(&plain, surface).blur, "{surface:?} blurs less");
+        assert_eq!(recipe(&stronger, surface).tint.srgb, recipe(&plain, surface).tint.srgb, "{surface:?} keeps its tint");
+    }
+    assert_eq!(recipe(&stronger, GlassSurface::Chrome), recipe(&plain, GlassSurface::Chrome), "glass leaves the chrome alone");
+    assert_eq!(stronger.appearance.glass, 90.0);
+
+    let chrome = at(Appearance { chrome_glass: 95.0, ..Appearance::REFERENCE });
+    assert!(recipe(&chrome, GlassSurface::Chrome).tint.alpha > recipe(&plain, GlassSurface::Chrome).tint.alpha);
+    assert!(flat(&chrome, GlassSurface::Chrome) > flat(&plain, GlassSurface::Chrome));
+    assert!(recipe(&chrome, GlassSurface::Chrome).blur < recipe(&plain, GlassSurface::Chrome).blur);
+    for surface in [GlassSurface::Panel, GlassSurface::Overlay] {
+        assert_eq!(recipe(&chrome, surface), recipe(&plain, surface), "chrome glass leaves {surface:?} alone");
+    }
+
+    let solid = at(Appearance { glass: 100.0, chrome_glass: 100.0, ..Appearance::REFERENCE });
+    for surface in GlassSurface::ALL {
+        let glass = recipe(&solid, surface);
+        assert_eq!((glass.tint.alpha, glass.blur), (1.0, 0.0), "{surface:?} is solid at the top of the range");
+    }
+}
+
+#[test]
+fn radius_scales_every_radius_role_but_the_round_one() {
+    for scale in scales() {
+        let plain = Tokens::resolve(Theme::light(), scale);
+        let at = |radius: f32| Tokens::resolve(&Theme::light().with_appearance(&Appearance { radius, ..Appearance::REFERENCE }), scale);
+        let (double, square) = (at(16.0), at(0.0));
+        for role in RadiusRole::ALL {
+            let (want_double, want_square) = if role == RadiusRole::Round { (plain.radius.get(role), plain.radius.get(role)) } else { (plain.radius.get(role) * 2.0, 0.0) };
+            assert_eq!(double.radius.get(role), want_double, "{role:?} at {scale:?}");
+            assert_eq!(square.radius.get(role), want_square, "{role:?} at {scale:?}");
+        }
+        assert_eq!(double.focus_ring.row_radius, double.radius.get(RadiusRole::Control), "the focus ring follows the radius");
+        assert_eq!(double.glass(GlassTier::Full, GlassSurface::Panel).radius, double.radius.get(RadiusRole::Panel));
+        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, ..double }, plain, "radius changes nothing else");
+    }
+}
+
+#[test]
+fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
+    let mut held = 0;
+    for theme in appearance_themes() {
+        for glass in [40.0, 47.5, 55.0, 62.5, 70.0, 85.0, 92.5, 100.0] {
+            for chrome_glass in [40.0, 100.0] {
+                let wanted = Appearance { glass, chrome_glass, ..Appearance::REFERENCE };
+                let got = theme.with_appearance(&wanted);
+                assert!(passes_gate(&got), "{:?} at {wanted:?}", theme.inputs());
+                assert_eq!(got.gate_report(), &crate::gate::check(&Gate::of(&GATE, got.colour(), got.series().colours(), got.mode())).unwrap());
+                let effective = got.appearance();
+                assert!(Appearance::GLASS.contains(&effective.glass) && Appearance::CHROME_GLASS.contains(&effective.chrome_glass));
+                if effective.glass != glass {
+                    held += 1;
+                    assert!((effective.glass - glass).abs() <= (theme.appearance().glass - glass).abs(), "held between the reference and the wish");
+                    let further = Appearance { glass: f32::midpoint(effective.glass, glass), ..*effective };
+                    assert_ne!(theme.with_appearance(&further).appearance().glass, further.glass, "a value past the held one fails the gate");
+                }
+            }
+        }
+    }
+    assert!(held > 0, "some theme holds glass short of the lowest setting, so the clamp is exercised");
+}
+
+#[test]
+fn an_appearance_outside_its_ranges_is_clamped_into_them() {
+    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, radius: -3.0, ..Appearance::REFERENCE });
+    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, radius: 0.0, ..Appearance::REFERENCE });
+}
+
+#[test]
+fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
+    let at = |chart_motion| Tokens::resolve(&Theme::dark().with_appearance(&Appearance { chart_motion, ..Appearance::REFERENCE }), Scale::ONE);
+    let (snappy, smooth, cinematic) = (at(ChartMotion::Snappy), at(ChartMotion::Smooth), at(ChartMotion::Cinematic));
+    assert_eq!(Appearance::REFERENCE.chart_motion, ChartMotion::Smooth);
+    assert_eq!(smooth, Tokens::resolve(Theme::dark(), Scale::ONE));
+    let chart = [MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Axis];
+    for role in MotionRole::ALL {
+        let (s, m, c) = (snappy.motion.get(role), smooth.motion.get(role), cinematic.motion.get(role));
+        assert_eq!((s.easing, c.easing), (m.easing, m.easing), "{role:?} keeps its easing");
+        if chart.contains(&role) {
+            assert_eq!(s.duration_ms, m.duration_ms.div_ceil(2), "{role:?} snappy is half");
+            assert_eq!(c.duration_ms, (m.duration_ms * 16 + 4) / 9, "{role:?} cinematic is 16/9");
+        } else {
+            assert_eq!((s, c), (m, m), "{role:?} is interface motion, not chart motion");
+        }
+    }
+    let rank = |t: &Tokens| (t.followers.rank_follower.interval_count, t.followers.rank_follower.min_ms, t.followers.rank_follower.max_ms);
+    assert_eq!(rank(&snappy), (2, 60, 200));
+    assert_eq!(rank(&cinematic), (2, 213, 711));
+    let axis = |t: &Tokens| (t.followers.axis_follower.grow_ratio, t.followers.axis_follower.shrink_ratio, t.followers.axis_follower.shrink_delay_ms);
+    assert_eq!(axis(&snappy), (0.4, 0.18, 200));
+    assert_eq!(axis(&cinematic), (0.4, 0.18, 711));
+    let spring = |t: &Tokens| t.motion.axis.spring().unwrap().omega;
+    assert!(spring(&snappy) > spring(&smooth) && spring(&smooth) > spring(&cinematic), "the axis spring settles in its scaled time");
+    assert_eq!(Tokens { motion: smooth.motion, followers: smooth.followers, appearance: smooth.appearance, ..cinematic }, smooth, "chart motion changes nothing else");
+}
+
+#[test]
+fn a_fixed_country_colour_always_passes_the_mark_gate_and_a_raw_one_is_the_recording() {
+    const STEPS: [u8; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
+    let recorded: Vec<Srgb8> = STEPS.into_iter().flat_map(|r| STEPS.into_iter().flat_map(move |g| STEPS.into_iter().map(move |b| Srgb8::new(r, g, b)))).collect();
+    let mut moved = 0;
+    for base in appearance_themes() {
+        for glass in [Appearance::REFERENCE.glass, 100.0] {
+            let appearance = Appearance { glass, ..Appearance::REFERENCE };
+            let raw = Tokens::resolve(&base.with_appearance(&Appearance { country_colours: CountryColours::Raw, ..appearance }), Scale::ONE);
+            let theme = base.with_appearance(&Appearance { country_colours: CountryColours::Fixed, ..appearance });
+            let fixed = Tokens::resolve(&theme, Scale::ONE);
+            for &c in &recorded {
+                assert_eq!(raw.country_colour(c), Colour::opaque(c), "raw is the recorded colour untouched");
+                let drawn = fixed.country_colour(c);
+                assert_eq!(drawn.alpha, 1.0);
+                assert!(theme.mark_contrast(drawn).is_ok(), "{c:?} drawn as {:?} on {:?} at glass {glass}", drawn.srgb, theme.inputs());
+                if theme.mark_contrast(Colour::opaque(c)).is_ok() {
+                    assert_eq!(drawn, Colour::opaque(c), "a colour that already passes is drawn as recorded");
+                } else {
+                    moved += 1;
+                }
+            }
+        }
+    }
+    assert!(moved > 0, "some recorded colours are adjusted");
+}
