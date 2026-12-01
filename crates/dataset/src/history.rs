@@ -14,23 +14,24 @@ pub struct Presence {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Said {
     pub light: Option<Light>,
-    pub ended: BTreeSet<u64>,
+    pub absent: BTreeSet<u64>,
     pub presented: BTreeMap<u64, Presence>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Declared {
     pub light: Light,
-    pub ended: BTreeSet<u64>,
     pub open: BTreeMap<u64, Presence>,
 }
 
 impl Said {
     pub fn declare(&self, before: &Declared) -> Declared {
         let light = self.light.clone().unwrap_or_else(|| before.light.clone());
-        let carried = before.open.iter().filter(|(key, _)| !self.ended.contains(key)).map(|(&key, &p)| (key, Presence { began: false, ..p }));
-        let open = if light == Light::Lit { carried.chain(self.presented.iter().map(|(&key, &p)| (key, p))).collect() } else { BTreeMap::new() };
-        Declared { light, ended: self.ended.clone(), open }
+        if light != Light::Lit {
+            return Declared { light, open: BTreeMap::new() };
+        }
+        let carried = before.open.iter().filter(|(key, _)| !self.absent.contains(key)).map(|(&key, &p)| (key, Presence { began: false, ..p }));
+        Declared { light, open: carried.chain(self.presented.iter().map(|(&key, &p)| (key, p))).collect() }
     }
 
     pub fn of(records: &[Record]) -> (Said, bool) {
@@ -41,7 +42,7 @@ impl Said {
                 Record::Seed { .. } => seed = true,
                 Record::Sight { .. } => said.light = Some(Light::Lit),
                 Record::Dark(dark) => said.light = Some(Light::Dark(dark.clone())),
-                Record::Close { key } => _ = said.ended.insert(*key),
+                Record::Close { key } => _ = said.absent.insert(*key),
                 Record::Open { key, lane, id, known } => _ = said.presented.insert(*key, Presence { lane: *lane, id: *id, began: *known }),
                 Record::Set { .. } | Record::Gone { .. } => {}
             }
@@ -51,11 +52,11 @@ impl Said {
 }
 
 fn continues(before: &Declared, now: &Declared, key: u64) -> bool {
-    !now.ended.contains(&key) && matches!((now.open.get(&key), before.open.get(&key)), (Some(p), Some(carried)) if !p.began && p.lane == carried.lane && p.id == carried.id)
+    matches!((now.open.get(&key), before.open.get(&key)), (Some(p), Some(carried)) if !p.began && p.lane == carried.lane && p.id == carried.id)
 }
 
-pub fn ends<'a>(before: &'a Declared, now: &'a Declared) -> impl Iterator<Item = (u64, bool)> + 'a {
-    before.open.keys().filter(|&&key| !continues(before, now, key)).map(|&key| (key, now.ended.contains(&key) || now.light == Light::Lit))
+pub fn ends<'a>(before: &'a Declared, now: &'a Declared) -> impl Iterator<Item = u64> + 'a {
+    before.open.keys().copied().filter(|&key| !continues(before, now, key))
 }
 
 pub fn opens<'a>(before: &'a Declared, now: &'a Declared) -> impl Iterator<Item = (u64, Presence)> + 'a {
@@ -67,7 +68,7 @@ fn open(key: u64, p: Presence) -> Record {
 }
 
 pub fn delta(before: &Declared, now: &Declared) -> Vec<Record> {
-    let mut records: Vec<Record> = ends(before, now).filter(|&(_, seen)| seen).map(|(key, _)| Record::Close { key }).collect();
+    let mut records: Vec<Record> = if now.light == Light::Lit { ends(before, now).map(|key| Record::Close { key }).collect() } else { Vec::new() };
     if now.light != before.light {
         records.extend(now.light.mark(&Arc::from("")));
     }
@@ -77,7 +78,6 @@ pub fn delta(before: &Declared, now: &Declared) -> Vec<Record> {
 
 pub fn seed(now: &Declared) -> Vec<Record> {
     let mut records = vec![Record::Seed { absent: Arc::from("") }];
-    records.extend(now.ended.iter().map(|&key| Record::Close { key }));
     records.extend(now.light.mark(&Arc::from("")));
     records.extend(now.open.iter().map(|(&key, &p)| open(key, p)));
     records

@@ -59,23 +59,19 @@ fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>,
     }
 }
 
-fn shown_start(run: &Run, first: i32) -> (i32, Since) {
-    if run.start < first {
-        (first, Since::HeldBefore)
-    } else {
-        (run.start, if run.held_before { Since::HeldBefore } else { Since::Seen })
-    }
+fn since(run: &Run) -> Since {
+    if run.held_before { Since::HeldBefore } else { Since::Seen }
 }
 
-fn run_cells(look: &Look, run: &Run, first: i32) -> Vec<Cell> {
-    let (start, since) = shown_start(run, first);
+fn run_cells(look: &Look, run: &Run) -> Vec<Cell> {
+    let start = run.start;
     let mut cells = vec![Cell::Empty; widget_timeline::RUNS.len()];
     cells[R::Lane.at()] = Cell::Key(RowKey::new(lane_key(run.lane)));
     cells[R::Start.at()] = Cell::Int(i64::from(start));
     cells[R::End.at()] = run.end.map_or(Cell::Empty, |e| Cell::Int(i64::from(e.max(start))));
     cells[R::Label.at()] = Cell::Text(TextValue::from_option(Some((look.label)(run.key).as_str()), reason(NO_NAME)));
     cells[R::Shape.at()] = Cell::Int(tag(widget_timeline::SHAPES, &widget_timeline::Shape::Bar));
-    cells[R::Since.at()] = Cell::Int(tag(widget_timeline::SINCES, &since));
+    cells[R::Since.at()] = Cell::Int(tag(widget_timeline::SINCES, &since(run)));
     cells[R::Until.at()] = Cell::Int(tag(widget_timeline::UNTILS, &if run.unseen { Until::Unseen } else { Until::Seen }));
     cells
 }
@@ -119,13 +115,10 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
     let mut r = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay(&mut r, g, None, hour, &mut gaps, |_| {}));
-    let runs: Vec<&Run> = r.runs().filter(|run| run.end.is_none_or(|e| e >= first)).collect();
-    let mut lanes: Vec<u64> = Vec::new();
-    for run in &runs {
-        if !lanes.contains(&run.lane) {
-            lanes.push(run.lane);
-        }
-    }
+    let runs = r.shown(first).runs;
+    let mut lanes: Vec<u64> = runs.iter().map(|run| run.lane).collect();
+    lanes.sort_unstable();
+    lanes.dedup();
     let mut b = TimelineBuilder::new(hour, first);
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
@@ -133,11 +126,10 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
     for lane in lanes {
         b.lane(&lane_key(lane), TextValue::from_option(Some((look.lane)(lane).as_str()), reason(NO_NAME)));
     }
-    for run in runs {
-        let (start, since) = shown_start(run, first);
-        b.run(&lane_key(run.lane), &run_id(run), start, run.end.map(|e| e.max(start)))
+    for run in &runs {
+        b.run(&lane_key(run.lane), &run_id(run), run.start, run.end.map(|e| e.max(run.start)))
             .label(TextValue::from_option(Some((look.label)(run.key).as_str()), reason(NO_NAME)))
-            .since(since)
+            .since(since(run))
             .until(if run.unseen { Until::Unseen } else { Until::Seen });
     }
     b.build().map_err(|e| e.to_string())
@@ -145,7 +137,6 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
 
 pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let base = model.hour;
-    let first = model.spec.0.first;
     let open: Vec<Run> = model
         .open_runs()
         .filter_map(|row| {
@@ -174,7 +165,7 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
     let mut new_lanes: Vec<u64> = Vec::new();
     for run in touched.values() {
         let key = run_key(&lane_key(run.lane), &run_id(run));
-        let cells = run_cells(look, run, first);
+        let cells = run_cells(look, run);
         if model.runs.position(&key).is_some() {
             for column in [R::End, R::Until] {
                 runs.cells.push((key.clone(), u32::try_from(column.at()).unwrap_or(u32::MAX), cells[column.at()].clone()));
@@ -184,6 +175,14 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
                 new_lanes.push(run.lane);
             }
             runs.appended.push(Row { key, cells });
+        }
+    }
+    new_lanes.sort_unstable();
+    let drawn: Vec<u64> = model.lanes.rows().iter().filter_map(|row| row.key.as_str().strip_prefix("lane")?.parse().ok()).collect();
+    for (i, &lane) in new_lanes.iter().enumerate() {
+        let at = drawn.partition_point(|&d| d < lane) + i;
+        if at != drawn.len() + i {
+            lanes.moves.push((RowKey::new(lane_key(lane)), u32::try_from(at).unwrap_or(u32::MAX)));
         }
     }
     lanes.inserted = new_lanes.iter().map(|&lane| Row { key: RowKey::new(lane_key(lane)), cells: lane_cells(look, lane) }).collect();
