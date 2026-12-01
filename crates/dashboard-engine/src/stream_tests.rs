@@ -120,7 +120,7 @@ pub(crate) fn history(branch: Span, pairs: u64, dark: &[(i32, i32)]) -> Vec<(i32
             for pair in 0..pairs {
                 let period = 200 + 37 * i32::try_from(pair).unwrap_or(0);
                 if hour.rem_euclid(period) < period / 2 {
-                    out.present(pair, pair % 3, 0, !listing);
+                    out.present(pair, pair % 3, 0, !listing && hour.rem_euclid(period) == 0);
                 } else {
                     out.absent(pair);
                 }
@@ -710,7 +710,7 @@ fn subjects_with_darkness(branch: Span, gaps: &[(i32, i32)]) -> Vec<(i32, Vec<u8
             let listing = out.lit() || hour == branch.first();
             for (overlord, subject, from, to) in [(7u64, 21u64, 0, 9_000), (7, 22, 1_500, 4_000), (9, 23, 3_000, 9_000)] {
                 if (branch.first() + from..branch.first() + to).contains(&hour) {
-                    out.present(pair(overlord, subject), overlord, 0, !listing);
+                    out.present(pair(overlord, subject), overlord, 0, !listing && hour == branch.first() + from);
                 } else {
                     out.absent(pair(overlord, subject));
                 }
