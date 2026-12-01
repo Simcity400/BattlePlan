@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use viewer_gpu::frame::DayNight;
 use viewer_runtime::presentation::{Continuity, UnitRestart};
@@ -470,9 +470,10 @@ const FRAMES: usize = 10_000;
 
 fn by_its_clock(side: &mut viewer_playback::side::SideThread, wanted: Hour) {
     use viewer_layer_core::test_support::recorded::reads_landed;
+    let now = super::tests::origin();
     side.with_side_mut(|side| {
         for _ in 0..FRAMES {
-            let hour = side.entry().playhead().head(Instant::now());
+            let hour = side.entry().playhead().head(now);
             reads_landed(side);
             let before = side.entry().playhead().step_state();
             let frame = if side.composing() { side.frame_waiting(hour) } else { side.frame_synced(hour) }.unwrap();
@@ -809,7 +810,7 @@ fn a_branch_change_lets_the_reader_go_and_opens_one_on_the_clocks_branch() {
     shown(map(&mut viewer), 2);
     viewer.head_rows.end_frame(viewer.playhead_map.as_ref().map(|side| side.views()));
     let other = Playhead { branch: BRANCH + 1, hour: 5, fraction: 0.0 };
-    viewer.anchor_playback(other, false, 0.0, true, Duration::ZERO, Instant::now(), LAST);
+    viewer.anchor_playback(other, false, 0.0, true, Duration::ZERO, super::tests::origin(), LAST);
     assert!(viewer.playhead_map.is_none(), "the reader of branch {BRANCH} is let go");
     assert!(entry.upgrade().is_none(), "the map's click reader releases the closed playhead");
     assert!(!viewer.playhead_opened, "the next frame opens a reader at the clock");
@@ -848,7 +849,7 @@ fn the_load_ends_only_once_the_picture_asked_for_is_whole() {
     map(&mut viewer).anchor(2, false, 0.0, true);
     shown(map(&mut viewer), 2);
     gate.store(false, Ordering::Release);
-    viewer.anchor_playback(at(8), false, 0.0, true, Duration::ZERO, Instant::now(), LAST);
+    viewer.anchor_playback(at(8), false, 0.0, true, Duration::ZERO, super::tests::origin(), LAST);
     frames_at(map(&mut viewer), 8, |side| !side.composing() && side.applied() == Some(8));
     drawn(&mut viewer);
     whole_at(&mut viewer, 8);
@@ -885,13 +886,14 @@ fn the_windows_histories_follow_todays_continuity_over_the_hosts_pictures() {
     assert!(viewer.audio_reset);
     assert_eq!(viewer.follow_continuity(&gaps), None, "the same picture presents nothing new");
     running(&mut viewer, 2);
-    viewer.anchor_playback(at(4), false, 0.0, false, Duration::ZERO, Instant::now(), LAST);
+    let now = super::tests::origin();
+    viewer.anchor_playback(at(4), false, 0.0, false, Duration::ZERO, now, LAST);
     shown(map(&mut viewer), 4);
     assert_eq!(viewer.follow_continuity(&gaps), Some((Continuity::Continue, UnitRestart::Keep)), "forward on the branch");
     assert!(!viewer.audio_reset);
     assert!(!day_night_reset(&mut viewer, 4));
     running(&mut viewer, 4);
-    viewer.anchor_playback(at(3), false, 0.0, true, Duration::ZERO, Instant::now(), LAST);
+    viewer.anchor_playback(at(3), false, 0.0, true, Duration::ZERO, now, LAST);
     shown(map(&mut viewer), 3);
     assert_eq!(viewer.follow_continuity(&gaps), Some((Continuity::Reset, UnitRestart::All)), "the picture composed for the window's seek");
     assert!(viewer.audio_reset);
@@ -1053,7 +1055,8 @@ fn a_hosted_map_has_no_head_until_it_follows_a_sample() {
 fn composed(viewer: &mut Viewer) -> Hour {
     let at = viewer.wanted_head(true);
     let playhead = map(viewer).entry().playhead();
-    viewer_playback::side::composed_head(at, || playhead.head(Instant::now()), |asked| playhead.head_from(asked, Duration::from_millis(100))).0
+    let now = super::tests::origin();
+    viewer_playback::side::composed_head(at, || playhead.head(now), |asked| playhead.head_from(asked, Duration::from_millis(100))).0
 }
 
 fn gated_hosted(name: &str) -> (Viewer, Arc<AtomicBool>) {

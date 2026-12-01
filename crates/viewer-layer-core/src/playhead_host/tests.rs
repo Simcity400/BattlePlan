@@ -1949,9 +1949,13 @@ fn take_reset(entry: &super::Entry, consumer: &mut playhead::Consumer, head: i32
     }
 }
 
+fn origin() -> Instant {
+    Instant::now()
+}
+
 fn runs_from(entry: &super::Entry, hour: i32, held_by: &str) {
     assert_eq!(entry.playhead().holding(), None, "the clock is held at the seek by {held_by}");
-    let later = Instant::now() + Duration::from_secs(10);
+    let later = origin() + Duration::from_secs(10);
     assert!(entry.playhead().head(later) > hour, "the head stays at {hour}, held by {held_by}");
 }
 
@@ -2720,10 +2724,11 @@ fn an_exact_rebuild_decided_before_a_newer_seek_leaves_that_seek_in_place() {
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
     });
     let entry = open(units, hourly_steps()).unwrap();
-    entry.follow(4.75, false, 1.0, Instant::now(), true);
+    let now = origin();
+    entry.follow(4.75, false, 1.0, now, true);
     let decided = entry.playhead().epoch();
-    entry.follow(8.0, true, 1.0, Instant::now(), true);
+    entry.follow(8.0, true, 1.0, now, true);
     let sought = entry.playhead().epoch();
     assert!(!entry.exact(4, decided));
-    assert_eq!((entry.playhead().epoch(), entry.playhead().head(Instant::now())), (sought, 8), "the rebuild decided at hour 4 came after the seek to 8");
+    assert_eq!((entry.playhead().epoch(), entry.playhead().head(now)), (sought, 8), "the rebuild decided at hour 4 came after the seek to 8");
 }
