@@ -2163,6 +2163,7 @@ fn appearance_controls(tree: &[Value]) -> Vec<String> {
 }
 
 
+const DISABLED_CAPTIONS: &str = "Text that informs is drawn outside any disabled scope; a disabled control's own caption (the timeline label, an unavailable picker row) stays at egui's disabled opacity and is exempt, because a control that cannot be used is not a message.";
 const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
 const CHROME: &str = "chrome";
 const PAGE: &str = "backdrop";
@@ -2280,7 +2281,7 @@ fn family_styles() -> Value {
 #[test]
 fn every_chrome_ink_the_shell_draws_is_measured_on_the_ground_it_is_drawn_on() {
     let problems = site_problems(&family_styles());
-    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+    assert!(problems.is_empty(), "{DISABLED_CAPTIONS}\n{} problems:\n{}", problems.len(), problems.join("\n"));
 }
 
 fn site_problems(styles: &Value) -> Vec<String> {

@@ -448,13 +448,15 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
 
 fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let app = shown.app;
-    let sample = app.sample();
-    let extent = app.playback().extent();
+    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), acts);
+}
+
+fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, acts: &mut Vec<Act>) {
     ui.horizontal_centered(|ui| {
+        let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
+        let hour = sample.map_or(first, |sample| sample.hour());
+        let playing = sample.is_some_and(|sample| sample.playing);
         ui.add_enabled_ui(sample.is_some(), |ui| {
-            let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
-            let hour = sample.map_or(first, |sample| sample.hour());
-            let playing = sample.is_some_and(|sample| sample.playing);
             if kit_ui::mark(ui, kit, Mark::Back, PREVIOUS_HOUR, sample.is_some() && hour > first).clicked() {
                 acts.push(Act::App(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))));
             }
@@ -465,7 +467,6 @@ fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act
             if kit_ui::mark(ui, kit, Mark::On, NEXT_HOUR, sample.is_some() && hour < last).clicked() {
                 acts.push(Act::App(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn))));
             }
-            let current = app.playback().speed();
             egui::ComboBox::from_id_salt("speed").selected_text(current.label()).show_ui(ui, |ui| {
                 for speed in Speed::all() {
                     if kit_ui::row(ui, kit, speed == current, &speed.label()).clicked() && speed != current {
@@ -473,8 +474,10 @@ fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act
                     }
                 }
             });
-            let date = sample.map_or_else(|| "No campaign".to_owned(), |sample| widget_core::date::format_date_time(sample.hour()));
-            ui.label(kit.text(date, kit.c.date_font, kit.c.button_ink));
+        });
+        let date = sample.map_or_else(|| "No campaign".to_owned(), |sample| widget_core::date::format_date_time(sample.hour()));
+        ui.label(kit.text(date, kit.c.date_font, kit.c.button_ink));
+        ui.add_enabled_ui(sample.is_some(), |ui| {
             let mut position = sample.map_or(f64::from(first), |sample| sample.position);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let label = ui.label(kit.text(TIMELINE, kit.c.group_font, kit.c.group_ink));
@@ -617,4 +620,37 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
 
 pub fn role_name(role: Role) -> String {
     format!("campaign {}", role.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_transport_status_is_gated_at_its_drawn_opacity() {
+        let settings = app_state::settings::Settings::default();
+        let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
+        let kit = Kit::new(&styled.tokens, &styled.styles, false);
+        let ctx = egui::Context::default();
+        ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut acts));
+        for _ in 0..2 {
+            out.textures_delta.clear();
+            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut acts));
+        }
+        out.textures_delta.clear();
+        let status: Vec<egui::Color32> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("No campaign") => Some(text.galley.rows.iter().flat_map(|row| row.visuals.mesh.vertices.iter().map(|v| v.color)).collect::<Vec<_>>()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(!status.is_empty(), "the status text is drawn");
+        let ink = kit.ink(kit.c.button_ink);
+        assert!(status.iter().all(|&colour| colour == ink), "the status text is drawn at full opacity in its declared ink {ink:?}: {:?}", status.first());
+    }
 }
