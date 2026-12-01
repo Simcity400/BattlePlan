@@ -1043,8 +1043,8 @@
   "groupRuleHeight": 4,
   "topAxisHeight": 22,
   "topPad": 4,
-  "labelWidth": 150,
-  "labelMin": 96,
+  "labelWidth": 200,
+  "labelMin": 112,
   "labelMaxRatio": 0.38,
   "compactBelow": 360,
   "plotGap": 12,
@@ -1074,21 +1074,25 @@
   "eventSize": 9,
   "leadingEdge": 2,
   "leadingEdgeOpacity": 0.55,
-  "endedOpacity": 0.82,
+  "endedOpacity": 0.5,
   "tickGap": 8,
   "monthSteps": [1, 3, 6, 12, 24, 60, 120],
   "playheadWidth": 1,
-  "playheadDot": 2.5,
+  "dateChipHeight": 19,
+  "dateChipPad": 7,
+  "dateChipRadius": 4,
+  "dateChipClear": 6,
   "zoomMinHours": 720,
   "zoomStep": 2,
   "panRatio": 0.25,
-  "nameFont": "type-body",
+  "nameFont": "type-ui",
   "subFont": "type-label",
   "runLabel": "type-label",
   "tickFont": "type-label",
   "outcomeFont": "type-label",
   "headingFont": "type-label",
   "emptyFont": "type-body",
+  "dateChipFont": "type-micro",
   "hoverBand": "row-hover",
   "selectedBand": "row-selected",
   "nameInk": {
@@ -1116,7 +1120,7 @@
    "on": ["panel"]
   },
   "yearInk": {
-   "role": "text-primary",
+   "role": "text-secondary",
    "on": ["panel"]
   },
   "emptyInk": {
@@ -1135,9 +1139,15 @@
    "role": "text-secondary",
    "on": ["panel"]
   },
-  "laneDivider": "hairline",
   "groupDivider": "hairline-strong",
-  "yearGrid": "grid",
+  "tickGrid": "grid",
+  "dateChipPlate": "fill-control",
+  "dateChipInk": {
+   "role": "text-primary",
+   "on": [
+    "dateChipPlate"
+   ]
+  },
   "leadingEdgeLine": "text-primary"
  },
  "flow": {
@@ -1146,7 +1156,7 @@
   "labelWidthMax": 210,
   "nodeBarWidth": 6,
   "centreBarWidth": 8,
-  "nodeGap": 10,
+  "nodeGap": 6,
   "labelMin": 14,
   "labelGap": 6,
   "flagW": 20,
@@ -1160,12 +1170,12 @@
   "ribbonMin": 2,
   "missingRibbonHeight": 6,
   "totalMarkWidth": 1,
-  "ribbonOpacity": 0.34,
-  "ribbonHoverOpacity": 0.7,
+  "ribbonOpacity": 0.62,
+  "ribbonHoverOpacity": 0.9,
   "othersOpacity": 0.45,
   "ribbonCurvature": 0.5,
   "nameFont": "type-label",
-  "figureFont": "type-data",
+  "figureFont": "type-label",
   "headerFont": "type-label",
   "noneFont": "type-body",
   "nameInk": {
@@ -1181,7 +1191,7 @@
    ]
   },
   "figureInk": {
-   "role": "text-secondary",
+   "role": "text-primary",
    "on": [
     "panel"
    ]

@@ -261,13 +261,15 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let cx = pen.cx;
     let st = &cx.styles.flow;
     let tab_w = cx.styles.table.partial_tab_w;
-    let figure = cx.shape(&figure_text(&l.figure), st.figure_font, None);
     let bound = l.figure.look == Look::AtLeast;
     let partial = l.figure.look == Look::Partial;
     let sign = bound.then(|| cx.shape(AT_LEAST, st.figure_font, None));
     let extra = sign.as_ref().map_or(0.0, |s| s.width + st.label_gap) + if partial { tab_w + st.label_gap } else { 0.0 };
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let name_room = (room - figure.width - extra - st.label_gap - st.label_gap - flag).max(0.0);
+    let room_beside = |figure: &ShapedText| (room - figure.width - extra - st.label_gap - st.label_gap - flag).max(0.0);
+    let worded = l.figure.look.is_missing().then(|| cx.shape(NOT_RECORDED, st.figure_font, None)).filter(|w| cx.text.width(&l.name.drawn, &cx.ty(st.name_font)) <= room_beside(w));
+    let figure = worded.unwrap_or_else(|| cx.shape(&figure_text(&l.figure), st.figure_font, None));
+    let name_room = room_beside(&figure);
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let name = cx.shape(&l.name.drawn, st.name_font, Some(name_room));
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
@@ -614,6 +616,14 @@ fn ends_names(c: &Ctxs<'_, '_>, link: &crate::plan::Link) -> (String, String) {
 fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let shown = |fields: &[&str], s: &[Shown]| nodes.iter().chain(links).any(|p| p.marks.iter().any(|m| matches!(m, Mark::Shown { field, shown } if fields.contains(field) && s.contains(shown))));
     let mut entries = Vec::new();
+    if cols.parts.len() > 1 {
+        for &(_, p) in &cols.parts {
+            let r = &model.parts.rows()[p];
+            let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
+            let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
+            entries.push(LegendEntry { label, colour, hatched: false });
+        }
+    }
     if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
         entries.push(LegendEntry { label: NOT_RECORDED.into(), colour: Color::TRANSPARENT, hatched: true });
     }
@@ -622,14 +632,6 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
     }
     if shown(&["unaccounted"], &[Shown::Exact]) {
         entries.push(LegendEntry { label: UNACCOUNTED.into(), colour: Color::TRANSPARENT, hatched: true });
-    }
-    if cols.parts.len() > 1 {
-        for &(_, p) in &cols.parts {
-            let r = &model.parts.rows()[p];
-            let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
-            let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            entries.push(LegendEntry { label, colour, hatched: false });
-        }
     }
     entries
 }

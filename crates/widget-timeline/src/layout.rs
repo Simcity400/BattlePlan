@@ -46,6 +46,7 @@ pub enum Mark {
     Text { origin: Tween<Point>, text: ShapedText, ink: Color },
     Art { rect: Rect, art: widget_core::Art, radius: f32 },
     Ring { rect: Rect },
+    Plate { rect: Rect, radius: f32, ink: Color, edge: Color },
     Own(Option<TimelineTarget>),
     Area { target: TimelineTarget, rect: Rect },
     Node { key: Key, role: Role, rect: Rect, name: String, value: Option<(String, String)>, parent: Key },
@@ -214,6 +215,7 @@ pub struct TimelineLayout {
     pub gaps: Decor,
     pub legend: Option<(Rect, Vec<LegendEntry>, Stamp)>,
     pub playhead: Decor,
+    pub chip: Option<Rect>,
     pub empty: Option<Decor>,
 }
 
@@ -299,6 +301,7 @@ fn owned_boxes(marks: &[Mark]) -> Vec<(TimelineTarget, Rect)> {
                 continue;
             }
             Mark::Rect { rect, .. } | Mark::Hatch { rect, .. } => rect.from,
+            Mark::Plate { .. } => continue,
             Mark::Line { ends, width, .. } => {
                 let (a, b) = ends.from;
                 Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)).inset(-f32::midpoint(0.0, *width))
@@ -484,7 +487,9 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         let before = kept.remove(key);
         placed.push(place(&ctx, line, prior.as_ref(), before));
     }
-    let same_view = prior.as_ref().is_some_and(|p| p.layout.window == window && p.layout.scale == scale && p.layout.extent == extent && p.layout.scroll == scroll);
+    let chip = date_chip(&ctx);
+    let chip_rect = chip.as_ref().map(|(_, r)| *r);
+    let same_view = prior.as_ref().is_some_and(|p| p.layout.window == window && p.layout.scale == scale && p.layout.extent == extent && p.layout.scroll == scroll && p.layout.chip == chip_rect);
     let step_before = prior.as_ref().and_then(|p| p.layout.axis_step.filter(|(b, _)| scale.is_some_and(|s| s.bucket == *b)));
     let before = prior.map(|p| (p.layout.axis, p.layout.gaps, p.layout.legend, p.layout.playhead, p.layout.empty));
     let (axis_b, gaps_b, legend_b, playhead_b, empty_b) = match before {
@@ -494,10 +499,10 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let axis_step = scale.map(|s| step_before.unwrap_or_else(|| (s.bucket, crate::axis::step_for(window, s, cx))));
     let axis = match axis_b {
         Some(a) if same_view => a,
-        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k)), a),
+        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k), chip_rect), a),
     };
     let gaps = Decor::keep(gap_marks(&ctx, extent - scroll, scroll, &placed), gaps_b);
-    let playhead = Decor::keep(playhead_marks(&ctx, extent - scroll), playhead_b);
+    let playhead = Decor::keep(playhead_marks(&ctx, extent - scroll, chip), playhead_b);
     let legend = geo.legend.map(|r| {
         match legend_b {
             Some((pr, pe, s)) if pr == r && pe == entries => (pr, pe, s),
@@ -505,7 +510,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         }
     });
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(&ctx), empty_b));
-    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, placed, index, axis, gaps, legend, playhead, empty, geo }
+    TimelineLayout { body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, placed, index, axis, gaps, legend, playhead, chip: chip_rect, empty, geo }
 }
 
 struct Context<'a, 'c> {
@@ -655,7 +660,6 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
     }
     let hair = cx.hairline();
-    m.push(Mark::Rect { rect: Tween::from(Rect::new(x0, h - hair, x1, h)), radius: 0.0, ink: cx.ink(st.lane_divider) });
     if lane.kind == Kind::Group && line.top > 0.0 {
         m.push(Mark::Rect { rect: Tween::from(Rect::new(x0, 0.0, x1, hair)), radius: 0.0, ink: cx.ink(st.group_divider) });
     }
@@ -1132,24 +1136,29 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
     out
 }
 
-fn axis_marks(c: &Context<'_, '_>, step: i32) -> Vec<Mark> {
+fn axis_marks(c: &Context<'_, '_>, step: i32, chip: Option<Rect>) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
-    let Some(scale) = c.scale else { return Vec::new() };
+    if c.scale.is_none() {
+        return Vec::new();
+    }
     let geo = c.geo;
     let bottom = geo.rows_top + geo.viewport;
     let mut out = Vec::new();
     let all: Vec<Tick> = ticks(c.window, step, geo.plot, cx);
-    let _ = scale;
     let hair = cx.hairline();
     for t in &all {
         let x = c.data(t.hour);
-        if t.year {
-            out.push(Mark::Line { ends: Tween::from((Point::new(x, geo.axis.y1), Point::new(x, bottom))), width: hair, ink: cx.ink(st.year_grid) });
+        if t.year || t.labelled {
+            out.push(Mark::Line { ends: Tween::from((Point::new(x, geo.axis.y1), Point::new(x, bottom))), width: hair, ink: cx.ink(st.tick_grid) });
         }
         if t.labelled {
             let ink = cx.ink(if t.year { st.year_ink } else { st.tick_ink });
             let text = cx.shape(&t.text, st.tick_font, None);
+            let px = x_of(c.window, geo.plot, t.hour);
+            if chip.is_some_and(|r| px + text.width > r.x0 - st.date_chip_clear && px < r.x1 + st.date_chip_clear) {
+                continue;
+            }
             let y = baseline(geo.axis.y0, geo.axis.height(), &text);
             out.push(Mark::Text { origin: Tween::from(Point::new(x, y)), text, ink });
         }
@@ -1193,18 +1202,43 @@ fn gap_reading(g: &GapFacts<'_>, rect: Rect, out: &mut Vec<Mark>) {
     out.push(Mark::Node { key: Key::of(("timeline", "gap node", g.first)), role: Role::Label, rect, name: g.speech(), value: None, parent: list_key() });
 }
 
-fn playhead_marks(c: &Context<'_, '_>, shown_extent: f32) -> Vec<Mark> {
+fn playhead_x(c: &Context<'_, '_>) -> f32 {
+    x_of(c.window, c.geo.plot, c.model.hour.saturating_add(1))
+}
+
+fn date_chip(c: &Context<'_, '_>) -> Option<(ShapedText, Rect)> {
+    let cx = c.cx;
+    let st = &cx.styles.timeline;
+    let geo = c.geo;
+    let x = playhead_x(c);
+    if c.scale.is_none() || x < geo.plot.0 || x > geo.plot.1 {
+        return None;
+    }
+    let text = cx.shape(&widget_core::date::format_day(c.model.hour), st.date_chip_font, None);
+    let w = (text.width + st.date_chip_pad + st.date_chip_pad).ceil();
+    let x0 = (x - f32::midpoint(w, 0.0)).round().min(geo.plot.1 - w).max(geo.plot.0);
+    let y0 = (geo.axis.centre().y - f32::midpoint(st.date_chip_height, 0.0)).round();
+    Some((text, Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height)))
+}
+
+fn playhead_marks(c: &Context<'_, '_>, shown_extent: f32, chip: Option<(ShapedText, Rect)>) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let geo = c.geo;
     let bottom = geo.rows_top + shown_extent.min(geo.viewport).max(0.0);
     let ink = cx.ink(st.playhead);
-    let dot = f32::midpoint(geo.axis.y0, geo.axis.y1);
+    let top = chip.as_ref().map_or(geo.axis.y1, |(_, r)| r.y1);
     let half = f32::midpoint(0.0, st.playhead_width);
-    vec![
-        Mark::Rect { rect: Tween::from(Rect::new(-half, dot, half, bottom.max(dot))), radius: 0.0, ink },
-        Mark::Line { ends: Tween::from((Point::new(0.0, dot), Point::new(0.0, dot))), width: st.playhead_dot + st.playhead_dot, ink },
-    ]
+    let mut out = vec![Mark::Rect { rect: Tween::from(Rect::new(-half, top, half, bottom.max(top))), radius: 0.0, ink }];
+    if let Some((text, r)) = chip {
+        let px = playhead_x(c);
+        let plate = r.translate(-px, 0.0);
+        let y = baseline(plate.y0, plate.height(), &text);
+        let x = (f32::midpoint(plate.x0, plate.x1) - f32::midpoint(text.width, 0.0)).round();
+        out.push(Mark::Plate { rect: plate, radius: st.date_chip_radius, ink: cx.ink(st.date_chip_plate), edge: cx.ink(st.tick_grid) });
+        out.push(Mark::Text { origin: Tween::from(Point::new(x, y)), text, ink: cx.ink(st.date_chip_ink) });
+    }
+    out
 }
 
 fn empty_marks(c: &Context<'_, '_>) -> Vec<Mark> {
