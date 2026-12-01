@@ -48,7 +48,7 @@ impl Recording {
         self.segments.iter().filter_map(|&(_, first, last)| Span::new(first, last)).collect()
     }
 
-    fn key_bytes(&self) -> Vec<u8> {
+    fn key_bytes(&self, epoch: u32) -> Vec<u8> {
         let mut out = self.identity.clone();
         out.extend_from_slice(&self.branch.to_le_bytes());
         out.extend_from_slice(&u64::try_from(self.segments.len()).unwrap_or(u64::MAX).to_le_bytes());
@@ -57,9 +57,12 @@ impl Recording {
             out.extend_from_slice(&first.to_le_bytes());
             out.extend_from_slice(&last.to_le_bytes());
         }
+        out.extend_from_slice(&epoch.to_le_bytes());
         out
     }
 }
+
+pub const BAKE_EPOCH: u32 = 1;
 
 const BLOCK: usize = 1 << 20;
 
@@ -88,15 +91,7 @@ pub fn recording_identity_with(length: u64, mut read: impl FnMut(u64, &mut [u8])
 }
 
 pub fn cache_key(recording: &Recording, instance: &Instance, chunk: Span) -> CacheKey {
-    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string());
-    for (name, value) in instance.params.iter() {
-        view = view.param(format!("{DATASET_PARAM}{name}"), value);
-    }
-    let key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
-    match (&recording.content, instance.descriptor.content) {
-        (Some((content, language)), true) => key.with_content(content.to_vec(), language.clone()),
-        _ => key,
-    }
+    unit_key(BAKE_EPOCH, recording, instance, chunk, None)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,26 +115,69 @@ impl Level {
 
 const DATASET_PARAM: &str = "param.";
 
-pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level: Level) -> CacheKey {
-    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string()).param(
-        "level",
-        match level {
-            Level::Hour => "hour".to_owned(),
-            Level::Shift(shift) => format!("shift-{shift}-through-{}", chunk.last()),
-        },
-    );
+fn unit_key(epoch: u32, recording: &Recording, instance: &Instance, chunk: Span, level: Option<Level>) -> CacheKey {
+    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string());
+    match level {
+        None => {}
+        Some(Level::Hour) => view = view.param("level", "hour"),
+        Some(Level::Shift(shift)) => view = view.param("level", format!("shift-{shift}-through-{}", chunk.last())),
+    }
     for (name, value) in instance.params.iter() {
         view = view.param(format!("{DATASET_PARAM}{name}"), value);
     }
-    let key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
+    let key = CacheKey::new(recording.key_bytes(epoch), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
     match (&recording.content, instance.descriptor.content) {
         (Some((content, language)), true) => key.with_content(content.to_vec(), language.clone()),
         _ => key,
     }
 }
 
+pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level: Level) -> CacheKey {
+    unit_key(BAKE_EPOCH, recording, instance, chunk, Some(level))
+}
+
 pub fn stream_keys(recording: &Recording, instance: &Instance, chunk: Span) -> Vec<(Level, CacheKey)> {
     Level::all().map(|level| (level, stream_key(recording, instance, chunk, level))).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitKeys {
+    pub chain: Option<CacheKey>,
+    pub streams: Vec<(Level, CacheKey)>,
+}
+
+fn unit_keys_in(epoch: u32, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> UnitKeys {
+    UnitKeys {
+        chain: registration.chain().then(|| unit_key(epoch, recording, instance, chunk, None)),
+        streams: registration.streams().map_or_else(Vec::new, |_| Level::all().map(|level| (level, unit_key(epoch, recording, instance, chunk, Some(level)))).collect()),
+    }
+}
+
+pub fn unit_keys(recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> UnitKeys {
+    unit_keys_in(BAKE_EPOCH, recording, registration, instance, chunk)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn unit_keys_at(epoch: u32, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> UnitKeys {
+    unit_keys_in(epoch, recording, registration, instance, chunk)
+}
+
+impl UnitKeys {
+    pub fn paths(&self, cache: &timeline::Cache) -> Vec<std::path::PathBuf> {
+        self.chain.iter().map(|key| cache.path(key)).chain(self.streams.iter().map(|(_, key)| cache.stream_path(key))).collect()
+    }
+}
+
+pub fn discard_unit(cache: &timeline::Cache, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> io::Result<bool> {
+    let keys = unit_keys(recording, registration, instance, chunk);
+    let mut gone = true;
+    if let Some(key) = &keys.chain {
+        gone &= cache.discard(key)?;
+    }
+    for (_, key) in &keys.streams {
+        gone &= cache.discard_stream(key)?;
+    }
+    Ok(gone)
 }
 
 pub fn stream_frontier(cache: &timeline::Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Result<Option<i32>, timeline::Error> {
@@ -157,13 +195,14 @@ pub fn stream_frontier(cache: &timeline::Cache, keys: &[(Level, CacheKey)], chun
 }
 
 pub fn frontier(cache: &timeline::Cache, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> Result<Option<timeline::Frontier>, timeline::Error> {
+    let keys = unit_keys(recording, registration, instance, chunk);
     let mut out = timeline::Frontier { fine_through: chunk.last(), coarse_through: Some(chunk.last()) };
-    if registration.chain() {
-        let Some(cursor) = cache.open(&cache_key(recording, instance, chunk), chunk, crate::StateCodec)? else { return Ok(None) };
+    if let Some(key) = &keys.chain {
+        let Some(cursor) = cache.open(key, chunk, crate::StateCodec)? else { return Ok(None) };
         out = cursor.frontier();
     }
-    if registration.streams().is_some() {
-        let Some(through) = stream_frontier(cache, &stream_keys(recording, instance, chunk), chunk)? else { return Ok(None) };
+    if !keys.streams.is_empty() {
+        let Some(through) = stream_frontier(cache, &keys.streams, chunk)? else { return Ok(None) };
         out.fine_through = out.fine_through.min(through);
         out.coarse_through = out.coarse_through.map(|coarse| coarse.min(through));
     }
@@ -214,8 +253,10 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| text.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect()
 }
 
-fn manifest_name(recording: &Recording) -> String {
-    let mut key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), ViewKey::new("manifest"), 0);
+fn manifest_name(epoch: u32, manifest: &Manifest) -> String {
+    let (recording, span) = (&manifest.recording, manifest.span);
+    let view = ViewKey::new("manifest").param("first", span.first().to_string()).param("last", span.last().to_string());
+    let mut key = CacheKey::new(recording.key_bytes(epoch), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, 0);
     if let Some((content, language)) = &recording.content {
         key = key.with_content(content.to_vec(), language.clone());
     }
@@ -224,35 +265,25 @@ fn manifest_name(recording: &Recording) -> String {
     format!("branch-{:020}{:039}", recording.branch, u128::from_le_bytes(low))
 }
 
-pub fn manifest_path(cache: &timeline::Cache, recording: &Recording) -> std::path::PathBuf {
-    manifest_dir(cache, &recording.identity).join(format!("{}.manifest", manifest_name(recording)))
+pub fn manifest_path(cache: &timeline::Cache, manifest: &Manifest) -> std::path::PathBuf {
+    manifest_dir(cache, &manifest.recording.identity).join(format!("{}.manifest", manifest_name(BAKE_EPOCH, manifest)))
 }
 
-pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn manifest_path_at(cache: &timeline::Cache, epoch: u32, manifest: &Manifest) -> std::path::PathBuf {
+    manifest_dir(cache, &manifest.recording.identity).join(format!("{}.manifest", manifest_name(epoch, manifest)))
+}
+
+fn replace(manifest: &Manifest, path: &Path, text: &str) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = manifest_dir(cache, &manifest.recording.identity);
-    std::fs::create_dir_all(&dir)?;
-    let mut text = format!("identity={}
-branch={}
-first={}
-last={}
-", hex(&manifest.recording.identity), manifest.recording.branch, manifest.span.first(), manifest.span.last());
-    for (run, first, last) in &manifest.recording.segments {
-        text.push_str(&format!("segment={run},{first},{last}
-"));
-    }
-    if let Some((content, language)) = &manifest.recording.content {
-        text.push_str(&format!("content={}
-language={language}
-", hex(content)));
-    }
-    let path = manifest_path(cache, &manifest.recording);
+    let dir = path.parent().unwrap_or(path);
+    std::fs::create_dir_all(dir)?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let temp = dir.join(format!("{}.{}-{stamp:x}-{}.manifest-tmp", manifest_name(&manifest.recording), std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let temp = dir.join(format!("{}.{}-{stamp:x}-{}.manifest-tmp", manifest_name(BAKE_EPOCH, manifest), std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&temp, text)?;
     let mut tries = 0;
     loop {
-        match std::fs::rename(&temp, &path) {
+        match std::fs::rename(&temp, path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied && tries < 64 => {
                 tries += 1;
@@ -264,6 +295,17 @@ language={language}
             }
         }
     }
+}
+
+pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+    let mut text = format!("identity={}\nbranch={}\nfirst={}\nlast={}\n", hex(&manifest.recording.identity), manifest.recording.branch, manifest.span.first(), manifest.span.last());
+    for (run, first, last) in &manifest.recording.segments {
+        text.push_str(&format!("segment={run},{first},{last}\n"));
+    }
+    if let Some((content, language)) = &manifest.recording.content {
+        text.push_str(&format!("content={}\nlanguage={language}\n", hex(content)));
+    }
+    replace(manifest, &manifest_path(cache, manifest), &text)
 }
 
 fn parse_manifest(text: &str) -> Option<Manifest> {
@@ -289,17 +331,6 @@ fn parse_manifest(text: &str) -> Option<Manifest> {
     Some(Manifest { recording: Recording { identity, branch, segments, content }, span })
 }
 
-fn held_manifest(path: &Path) -> io::Result<Option<(String, Option<Manifest>)>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let parsed = parse_manifest(&text);
-            Ok(Some((text, parsed)))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 fn absent_ok(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -308,16 +339,15 @@ fn absent_ok(result: io::Result<()>) -> io::Result<()> {
 }
 
 pub fn take_back_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
-    let path = manifest_path(cache, &manifest.recording);
-    if held_manifest(&path)?.is_some_and(|(_, held)| held.as_ref() == Some(manifest)) {
-        absent_ok(std::fs::remove_file(&path))?;
-    }
-    Ok(())
+    absent_ok(std::fs::remove_file(manifest_path(cache, manifest)))
 }
 
-pub fn manifest_for(cache: &timeline::Cache, recording: &Recording) -> io::Result<Option<Manifest>> {
-    let Some((_, Some(held))) = held_manifest(&manifest_path(cache, recording))? else { return Ok(None) };
-    Ok(Some(held).filter(|held| held.recording == *recording))
+pub fn published(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<bool> {
+    match std::fs::read_to_string(manifest_path(cache, manifest)) {
+        Ok(text) => Ok(parse_manifest(&text).as_ref() == Some(manifest)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn chain_manifests(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &[(u32, i32, i32)]) -> io::Result<Vec<Manifest>> {
@@ -346,10 +376,58 @@ fn listed(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<(std::time
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let named = |m: &Manifest| path.file_stem().and_then(|s| s.to_str()) == Some(manifest_name(&m.recording).as_str());
+        let named = |m: &Manifest| path.file_stem().and_then(|s| s.to_str()) == Some(manifest_name(BAKE_EPOCH, m).as_str());
         let Some(manifest) = parse_manifest(&text).filter(|m| m.recording.identity == identity && named(m)) else { continue };
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
         out.push((modified, manifest));
     }
     Ok(out)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reported {
+    Whole,
+    Withheld(String),
+    Incomplete,
+}
+
+const REPORT_VERSION: &str = "battleplan-bake-report=1";
+
+pub fn report_path(cache: &timeline::Cache, manifest: &Manifest) -> std::path::PathBuf {
+    manifest_dir(cache, &manifest.recording.identity).join(format!("{}.report", manifest_name(BAKE_EPOCH, manifest)))
+}
+
+pub fn write_report(cache: &timeline::Cache, manifest: &Manifest, instances: &[(String, Reported)]) -> io::Result<()> {
+    let flat = |text: &str| text.replace(['\n', '\r', '\t'], " ");
+    let mut text = format!("{REPORT_VERSION}\n");
+    for (instance, reported) in instances {
+        match reported {
+            Reported::Whole => text.push_str(&format!("whole={}\n", flat(instance))),
+            Reported::Withheld(why) => text.push_str(&format!("withheld={}\t{}\n", flat(instance), flat(why))),
+            Reported::Incomplete => text.push_str(&format!("incomplete={}\n", flat(instance))),
+        }
+    }
+    replace(manifest, &report_path(cache, manifest), &text)
+}
+
+pub fn read_report(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<Option<Vec<(String, Reported)>>> {
+    let text = match std::fs::read_to_string(report_path(cache, manifest)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let refused = |why: &str| io::Error::new(io::ErrorKind::InvalidData, format!("the bake's report for branch {} is refused: {why}", manifest.recording.branch));
+    let mut lines = text.lines();
+    if lines.next() != Some(REPORT_VERSION) {
+        return Err(refused("it is not a version this build reads"));
+    }
+    lines
+        .map(|line| match line.split_once('=') {
+            Some(("whole", instance)) => Ok((instance.to_owned(), Reported::Whole)),
+            Some(("incomplete", instance)) => Ok((instance.to_owned(), Reported::Incomplete)),
+            Some(("withheld", rest)) => rest.split_once('\t').map(|(instance, why)| (instance.to_owned(), Reported::Withheld(why.to_owned()))).ok_or_else(|| refused("a withheld dataset has no reason")),
+            _ => Err(refused(&format!("it holds a line it does not know: {line}"))),
+        })
+        .collect::<io::Result<Vec<_>>>()
+        .map(Some)
 }

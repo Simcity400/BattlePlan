@@ -202,6 +202,7 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commi
     for (lane, (_, instance)) in lanes.iter_mut().zip(&units) {
         match drive::finish(cache, chunk, lane) {
             Finished::Done(Ok(Done::Baked)) => {}
+            Finished::Done(Ok(Done::Skipped(crate::Skip::DayUnheld))) if chunk.first() == chunk.last() => {}
             Finished::Done(other) => return Err(TestCaseError::fail(format!("{instance} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
             Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
         }
@@ -682,11 +683,11 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122639 bytes 04832c2b4e22deea1680edef7d2c4631e5bae3ec974ffcaa5fb4199209274f15", "91995 bytes e1d762d53d46e5b08f61c86f2fb3edc1ab6550efa83faba26ce39dfe8edf1f38"]);
+    assert_eq!(found, ["122639 bytes 04832c2b4e22deea1680edef7d2c4631e5bae3ec974ffcaa5fb4199209274f15", "91995 bytes e1d762d53d46e5b08f61c86f2fb3edc1ab6550efa83faba26ce39dfe8edf1f38"], "the stored bytes changed: raise the dataset's version when the change is that dataset's own, or dataset::BAKE_EPOCH when it comes from code every dataset shares (the record language, the level builder, the state codec, the driver's seed rule), then update these digests");
     let mut versions: Vec<(&str, u32)> = instances().iter().map(|(d, _)| (d.descriptor.name, d.descriptor.version)).chain(streamed().iter().map(|(r, _)| (r.name(), r.descriptor().version))).collect();
     versions.sort_unstable();
     versions.dedup();
-    assert_eq!(versions, [("diplomacy.subjects", 3), ("land.army", 7), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
+    assert_eq!(versions, [("diplomacy.subjects", 3), ("land.army", 8), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
