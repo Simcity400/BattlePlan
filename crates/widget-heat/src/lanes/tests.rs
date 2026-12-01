@@ -716,3 +716,30 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
 }
+
+#[test]
+fn a_live_run_tile_is_picked_where_it_is_drawn_mid_tween() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let at = |hour: i32| {
+        let mut b = LanesBuilder::new(s + hour, (s, s + 99), Scale::sequential(Format::Integer));
+        b.lane("r", LaneHead::named("Region")).run("r", s, None, level(known(40)));
+        b.build().unwrap()
+    };
+    let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (720.0, 160.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(at(40), Some(at(60)));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &widget_core::Clock::still(0.5));
+    let l = p.layout().unwrap();
+    let run = LaneTarget::Run(RowKey::from("r"), s);
+    let tile = l.visible[0].live.iter().find(|t| t.target == run).unwrap().rect;
+    assert!(tile.to.x1 > tile.from.x1 + 8.0, "the open run grows toward the next reading: {tile:?}");
+    let x = f32::midpoint(tile.from.x1, f32::midpoint(tile.from.x1, tile.to.x1));
+    let y = tile.from.centre().y + l.geo.rows_top - l.scroll;
+    let hit = p.pick(Point::new(x, y)).expect("something is under the grown tile");
+    assert_eq!(hit.target, Target::Body(run), "halfway to the next reading the tile reaches past its start, and that part is the run");
+    let posed_x1 = f32::midpoint(tile.from.x1, tile.to.x1);
+    assert!((hit.rect.x1 - posed_x1).abs() < 1e-3, "the hit is the tile as drawn: {} against {posed_x1}", hit.rect.x1);
+}

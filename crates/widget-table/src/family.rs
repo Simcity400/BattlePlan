@@ -49,8 +49,12 @@ impl Family for TableFamily {
         }
     }
 
-    fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, _: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        let anchor = posed.map(|r| match target {
+            TableTarget::Head(_) => r,
+            _ => Rect::new(layout.body.x0, r.y0, layout.body.x1, r.y1),
+        });
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
     }
 
     fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<Drawn> {
