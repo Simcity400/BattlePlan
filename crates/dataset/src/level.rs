@@ -18,10 +18,6 @@ pub fn differs(a: Option<&Arc<str>>, b: Option<&Arc<str>>) -> bool {
     matches!((a, b), (Some(x), Some(y)) if x != y)
 }
 
-pub const SHARE_DECIMALS: u8 = 6;
-
-pub const SHARE_OVERFLOW: &str = "the share does not fit the stored integer";
-
 pub fn recorded(replay: &SeriesReplay) -> Held {
     match replay.dark() {
         Some(dark) => Held::Missing(Arc::clone(dark.reason())),
