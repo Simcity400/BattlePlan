@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::history::{self, Declared, Presence, Said};
 use crate::stream::{Dark, Reading, Record};
 use crate::stream_out::Light;
 
@@ -110,7 +111,7 @@ impl SeriesReplay {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {
     pub key: u64,
     pub lane: u64,
@@ -122,32 +123,28 @@ pub struct Run {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HistoryEvent<'a> {
-    Opened(usize),
-    Closed(usize),
-    GapBegins { hour: i32, reason: &'a Arc<str> },
+pub enum HistoryEvent {
+    Closed(Run),
     GapEnds { last: i32 },
+    GapBegins { hour: i32, dark: Dark },
+    Opened(Run),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryReplay {
     light: Light,
-    open: BTreeMap<u64, usize>,
-    pub runs: Vec<Run>,
+    open: BTreeMap<u64, i32>,
+    runs: BTreeMap<(i32, u64), Run>,
 }
 
 impl HistoryReplay {
-    pub fn resume(open: Vec<Run>, dark: Option<Dark>) -> Self {
-        let mut replay = Self { light: dark.map_or(Light::Lit, Light::Dark), open: BTreeMap::new(), runs: Vec::new() };
+    pub fn resume(open: impl IntoIterator<Item = Run>, dark: Option<Dark>) -> Self {
+        let mut replay = Self { light: dark.map_or(Light::Lit, Light::Dark), ..Self::default() };
         for run in open {
-            replay.open.insert(run.key, replay.runs.len());
-            replay.runs.push(run);
+            replay.open.insert(run.key, run.start);
+            replay.runs.insert((run.start, run.key), Run { end: None, unseen: false, ..run });
         }
         replay
-    }
-
-    fn same_dark(&self, dark: &Dark) -> bool {
-        matches!(&self.light, Light::Dark(held) if held == dark)
     }
 
     pub fn dark(&self) -> Option<&Dark> {
@@ -157,77 +154,51 @@ impl HistoryReplay {
         }
     }
 
+    pub fn runs(&self) -> impl Iterator<Item = &Run> + '_ {
+        self.runs.values()
+    }
+
     pub fn open(&self) -> impl Iterator<Item = &Run> + '_ {
-        self.open.values().map(|&i| &self.runs[i])
+        let mut at: Vec<(i32, u64)> = self.open.iter().map(|(&key, &start)| (start, key)).collect();
+        at.sort_unstable();
+        at.into_iter().filter_map(|at| self.runs.get(&at))
     }
 
-    fn close(&mut self, key: u64, last: i32, unseen: bool) -> Option<usize> {
-        let at = self.open.remove(&key)?;
-        let run = &mut self.runs[at];
-        run.end = Some(last.max(run.start));
-        run.unseen = unseen;
-        Some(at)
+    pub fn declared(&self) -> Declared {
+        let open = self.open.iter().filter_map(|(&key, &start)| self.runs.get(&(start, key))).map(|run| (run.key, Presence { lane: run.lane, id: run.id, began: false })).collect();
+        Declared { light: self.light.clone(), ended: BTreeSet::new(), open }
     }
 
-    pub fn hour(&mut self, hour: i32, records: &[Record], mut f: impl FnMut(HistoryEvent<'_>, &[Run])) {
-        let mut listed: Option<BTreeSet<u64>> = None;
-        for record in records {
-            match record {
-                Record::Sight { .. } => {
-                    if matches!(self.light, Light::Dark(_)) {
-                        f(HistoryEvent::GapEnds { last: hour - 1 }, &self.runs);
-                    }
-                    self.light = Light::Lit;
-                    listed = Some(BTreeSet::new());
-                }
-                Record::Dark(dark) => {
-                    if self.same_dark(dark) {
-                        continue;
-                    }
-                    if matches!(self.light, Light::Dark(_)) {
-                        f(HistoryEvent::GapEnds { last: hour - 1 }, &self.runs);
-                    }
-                    let keys: Vec<u64> = self.open.keys().copied().collect();
-                    for key in keys {
-                        if let Some(at) = self.close(key, hour - 1, true) {
-                            f(HistoryEvent::Closed(at), &self.runs);
-                        }
-                    }
-                    f(HistoryEvent::GapBegins { hour, reason: dark.reason() }, &self.runs);
-                    self.light = Light::Dark(dark.clone());
-                }
-                Record::Open { key, lane, id, known } => {
-                    if let Some(seen) = &mut listed {
-                        seen.insert(*key);
-                    }
-                    match self.open.get(key).copied() {
-                        Some(at) if self.runs[at].id != *id => {
-                            self.close(*key, hour - 1, false);
-                            f(HistoryEvent::Closed(at), &self.runs);
-                        }
-                        Some(_) => continue,
-                        None => {}
-                    }
-                    self.runs.push(Run { key: *key, lane: *lane, start: hour, id: *id, held_before: !known, end: None, unseen: false });
-                    self.open.insert(*key, self.runs.len() - 1);
-                    f(HistoryEvent::Opened(self.runs.len() - 1), &self.runs);
-                }
-                Record::Close { key } => {
-                    if let Some(at) = self.close(*key, hour - 1, false) {
-                        f(HistoryEvent::Closed(at), &self.runs);
-                    }
-                }
-                Record::Set { .. } | Record::Gone { .. } | Record::Seed { .. } => {}
+    pub fn hour(&mut self, hour: i32, records: &[Record]) -> Vec<HistoryEvent> {
+        let (said, seed) = Said::of(records);
+        let before = self.declared();
+        let now = if seed { said.declare(&Declared { light: before.light.clone(), ..Declared::default() }) } else { said.declare(&before) };
+        let mut events = Vec::new();
+        for (key, seen) in history::ends(&before, &now) {
+            if let Some(start) = self.open.remove(&key)
+                && let Some(run) = self.runs.get_mut(&(start, key))
+            {
+                run.end = Some((hour - 1).max(run.start));
+                run.unseen = !seen;
+                events.push(HistoryEvent::Closed(*run));
             }
         }
-        if let Some(seen) = listed {
-            let gone: Vec<u64> = self.open.keys().copied().filter(|key| !seen.contains(key)).collect();
-            for key in gone {
-                if let Some(at) = self.close(key, hour - 1, false) {
-                    f(HistoryEvent::Closed(at), &self.runs);
-                }
+        if now.light != before.light {
+            if let Light::Dark(_) = before.light {
+                events.push(HistoryEvent::GapEnds { last: hour - 1 });
+            }
+            if let Light::Dark(dark) = &now.light {
+                events.push(HistoryEvent::GapBegins { hour, dark: dark.clone() });
             }
         }
+        for (key, p) in history::opens(&before, &now) {
+            let run = Run { key, lane: p.lane, start: hour, id: p.id, held_before: !p.began, end: None, unseen: false };
+            self.open.insert(key, hour);
+            self.runs.insert((hour, key), run);
+            events.push(HistoryEvent::Opened(run));
+        }
+        self.light = now.light;
+        events
     }
 }
 
