@@ -84,12 +84,18 @@ fn change(acts: &mut Vec<Act>, next: Settings) {
 
 pub const NOT_BUILT: &str = "This section isn’t built in the native app yet.";
 
+#[derive(Clone, Debug, Default)]
+pub struct DraftRefused {
+    pub dark: Option<String>,
+    pub light: Option<String>,
+}
+
 pub const COPY: &str = "Copy";
 pub const HELD_AT: &str = "Held at";
 pub const DRAFT_REFUSED: &str = "These colours can’t be used yet";
 pub const DIAGNOSTICS: &str = "Diagnostics";
 
-pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &[Option<String>; 2]), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &DraftRefused), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
         egui::Frame::new().inner_margin(kit.c.modal_pad_x as i8).show(ui, |ui| {
@@ -166,7 +172,7 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, label: &str, curren
     });
 }
 
-fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &[Option<String>; 2], acts: &mut Vec<Act>) {
+fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
     use app_state::files::Files;
     use app_state::settings::{ThemeEditor, ThemeEvent};
     kit_ui::heading(ui, kit, "Themes");
@@ -253,7 +259,7 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
             if let Some(name) = field(ui, "name", THEME_NAME, &draft.name) {
                 acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
             }
-            for ((mode, values), refused) in [("dark", &draft.dark), ("light", &draft.light)].into_iter().zip(draft_refused) {
+            for (mode, values, refused) in [("dark", &draft.dark, &draft_refused.dark), ("light", &draft.light, &draft_refused.light)] {
                 if let Some(why) = refused {
                     ui.label(kit.text(&format!("{DRAFT_REFUSED} ({mode}): {why}"), TypeRole::Body, kit.c.error_ink));
                 }
@@ -281,7 +287,7 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
     }
 }
 
-fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &[Option<String>; 2], acts: &mut Vec<Act>) {
+fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
     themes(ui, kit, app, settings, draft_refused, acts);
     kit_ui::heading(ui, kit, "Appearance");
     let look = &settings.appearance;
@@ -308,7 +314,7 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
         if ui.add(egui::Slider::new(&mut shown, range).text(label)).changed() && shown != value {
             out.push(with(&|s| set(s, shown)));
         }
-        if let Some(used) = held.filter(|used| (used - value).abs() >= 0.5) {
+        if let Some(used) = held.filter(|used| format!("{used:.0}") != format!("{value:.0}")) {
             ui.label(kit.text(&format!("{HELD_AT} {used:.0} so text stays readable on this theme (set to {value:.0})"), TypeRole::Body, kit.c.quiet_ink));
         }
     }

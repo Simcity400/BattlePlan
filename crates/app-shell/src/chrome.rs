@@ -54,7 +54,7 @@ pub struct Shown<'a> {
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,
-    pub draft_refused: &'a [Option<String>; 2],
+    pub draft_refused: &'a crate::settings_page::DraftRefused,
 }
 
 #[derive(Clone, Debug)]
