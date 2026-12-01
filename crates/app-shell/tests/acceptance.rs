@@ -2741,7 +2741,7 @@ fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
     let moved = run.dir.join("moved.battleplan");
-    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": moved.to_string_lossy() }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
+    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": [moved.to_string_lossy()] }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
     let script_path = run.dir.join("repoint.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
@@ -3082,4 +3082,73 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
     let done = child.wait_with_output().unwrap();
     assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
+}
+
+#[test]
+fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
+    let run = Run::new("default-capture-replace");
+    let recording = run.recording("campaign");
+    let profile = run.dir.join("profile");
+    let default_folders = platform::Folders::under(&profile, &profile);
+    let captures = default_folders.captures().unwrap();
+    std::fs::create_dir_all(&captures).unwrap();
+    let capture = captures.join("real.battleplan");
+    std::fs::copy(&recording, &capture).unwrap();
+    let original = std::fs::read(&capture).unwrap();
+    let garbage = default_folders.data().unwrap().join("garbage.bin");
+    std::fs::write(&garbage, vec![9u8; 64]).unwrap();
+
+    let script_path = run.dir.join("default-profile.json");
+    let steps = script([vec![json!({ "replace-on-open": garbage.to_string_lossy() })], opened(capture.to_str().unwrap())]);
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, value) in platform::redirect(&profile, &profile) {
+        command.env(name, value);
+    }
+    let out = command.output().unwrap();
+    let said_default = said(&out);
+    assert!(!out.status.success() && said_default.contains(app_shell::script::NEEDS_DATA) && said_default.contains("replace-on-open"), "replace-on-open without --data is refused by name: {said_default}");
+    assert_eq!(std::fs::read(&capture).unwrap(), original, "an unopened capture in the default profile is untouched");
+
+    let mut same = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    same.arg("--headless").arg("--data").arg(&profile).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, value) in platform::redirect(&profile, &profile) {
+        same.env(name, value);
+    }
+    let out_same = same.output().unwrap();
+    let said_same = said(&out_same);
+    assert!(!out_same.status.success() && said_same.contains(app_shell::script::NEEDS_DATA) && said_same.contains("replace-on-open"), "replace-on-open with --data pointing at the default profile is refused by name: {said_same}");
+    assert_eq!(std::fs::read(&capture).unwrap(), original, "an unopened capture is untouched when --data matches the default profile");
+
+    let (game, user) = (run.dir.join("game"), run.dir.join("user"));
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    let in_user = user.join("saved.battleplan");
+    std::fs::copy(&recording, &in_user).unwrap();
+    let in_run_garbage = run.dir.join("garbage.bin");
+    std::fs::write(&in_run_garbage, vec![7u8; 64]).unwrap();
+    let end = run.play(
+        script([vec![json!({ "replace-on-open": in_run_garbage.to_string_lossy() })], opened(in_user.to_str().unwrap())]),
+        &["--game", game.to_str().unwrap(), "--user", user.to_str().unwrap()],
+    );
+    assert!(end["app"]["campaigns"][0]["why"].as_str().unwrap_or("").contains(app_shell::io::RECORDING_DESTINATION), "a target inside a configured user folder is refused: {:#}", end["app"]["campaigns"][0]);
+    assert_eq!(std::fs::read(&in_user).unwrap(), original, "the file inside the configured user folder is intact");
+}
+
+#[test]
+fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
+    let run = Run::new("idle-before-close");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let idle = json!({ "frames": { "count": 1, "dt": app_state::leaving::FINISH_SECONDS + 1.0 } });
+    let closing = run.dir.join("closing.json");
+    let steps = script([vec![frames(1), json!("hold-pool"), app(json!({ "Settings": changed })), frames(5), idle, app(json!({ "Leave": "Close" })), frames(1), json!({ "snapshot": closing.to_string_lossy() }), json!("release-pool"), frames(60)]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    assert!(closing.exists(), "the app did not leave on the turn of the request, before the save could drain: {}", said(&out));
+    let at_close = run.snapshot("closing.json");
+    assert_eq!(at_close["app"]["leaving"]["state"], "finishing", "the idle seconds before the request are not charged to the drain: {:#}", at_close["app"]["leaving"]);
+    assert!(out.status.success(), "the save finished within its deadline once the writer was released: {}", said(&out));
+    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert_eq!(written["document"]["appearance"]["scheme"], "Light", "the change reached the disk");
 }

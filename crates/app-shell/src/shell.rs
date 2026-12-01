@@ -63,6 +63,7 @@ pub struct Folders {
     pub documents: Documents,
     pub baker: PathBuf,
     pub roots: Vec<PathBuf>,
+    pub explicit_data: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -149,7 +150,7 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
-    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool },
+    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
     BakeExited { token: Token, exit: app_state::bake::Exit },
@@ -245,6 +246,7 @@ pub struct Shell {
     pub(crate) progress: Option<(RecordingId, u64, Progress)>,
     progressing: bool,
     progressed_for: Option<u64>,
+    progress_order: crate::progress::Accepted,
     visible: bool,
     typing: Option<app_state::input::Field>,
     pub(crate) last_lost: Option<String>,
@@ -433,6 +435,7 @@ impl Shell {
             progress: None,
             progressing: false,
             progressed_for: None,
+            progress_order: crate::progress::Accepted::default(),
             visible: true,
             typing: None,
             last_lost: None,
@@ -707,15 +710,19 @@ impl Shell {
         self.resting += input.dt;
     }
 
+    fn rested(&mut self) -> AppEvent {
+        AppEvent::Tick(std::mem::take(&mut self.resting))
+    }
+
     fn hidden(&mut self, input: FrameInput) {
         let _in = InFrame::enter();
         self.counts.hidden_turns += 1;
         self.time += input.dt;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
         self.redraw = true;
         self.deadline = f64::INFINITY;
-        let FrameInput { app, events, .. } = input;
-        let mut queue: VecDeque<AppEvent> = app.into();
+        let FrameInput { app, events, dt, .. } = input;
+        let mut queue: VecDeque<AppEvent> = [self.rested()].into();
+        queue.extend(app);
         let hiding = self.visible;
         if hiding {
             self.visible = false;
@@ -743,9 +750,9 @@ impl Shell {
 
     fn lost_turn(&mut self, input: FrameInput, why: String) -> FrameOutput {
         self.time += input.dt;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
-        let FrameInput { app, events, .. } = input;
-        let mut queue: VecDeque<AppEvent> = app.into();
+        let FrameInput { app, events, dt, .. } = input;
+        let mut queue: VecDeque<AppEvent> = [self.rested()].into();
+        queue.extend(app);
         queue.push_back(AppEvent::Tick(dt));
         self.drain(queue);
         self.cancel_pointer();
@@ -846,7 +853,7 @@ impl Shell {
         let cpu = cpu_now();
         let _in = InFrame::enter();
         self.counts.frames += 1;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
+        let dt = self.resting + input.dt;
         self.time += input.dt;
         self.redraw = false;
         self.deadline = f64::INFINITY;
@@ -859,6 +866,8 @@ impl Shell {
         }
         self.replies();
         self.dashboard.offer();
+        let rested = self.rested();
+        self.drain([rested].into());
         self.drain(input.app.into());
         for event in input.events {
             self.route(event);
@@ -867,7 +876,7 @@ impl Shell {
             self.watched += 1;
             self.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
         }
-        self.drain([AppEvent::Tick(dt)].into());
+        self.drain([AppEvent::Tick(input.dt)].into());
         let out = self.chrome_pass(dt, input.focused);
         self.follow_resources();
         let sample = self.app.sample();
@@ -1017,10 +1026,10 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::flags::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.flags.show(Some(set)) {
-            let (token, choices, cache, guard) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard());
+            let (token, choices, cache, guard, revision) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision());
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
-                let result = match (&set.game, &set.user, guard.check(&cache).err()) {
+                let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
                     (Some(game), Some(user), None) => crate::flags::read(&set.recording, &choices, game, user, &cache),
                     (_, _, None) => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
@@ -1097,6 +1106,7 @@ impl Shell {
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
         let (scope, reader) = self.country_scope()?;
+        self.flag_pass(&reader);
         let (role, branch, hour) = (scope.role, scope.branch, scope.hour);
         let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == scope) || self.countries_failed.get(&role) == Some(&scope);
         if !fresh && self.countries_asked.is_none() {
@@ -1275,9 +1285,11 @@ impl Shell {
                 (arranged.id, scene_marks::Rect::new((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round(), (area.x0 + (r.x + r.w) * ppp).round(), (area.y0 + (r.y + r.h) * ppp).round()))
             })
             .collect();
+        let catalogue = self.app.pages().catalogue();
         let content = Content {
             page: self.app.pages().shown().clone(),
             placements: self.app.pages().placements().to_vec(),
+            unavailable: self.app.pages().placements().iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect(),
             recording: recording.clone(),
             role,
             branch: branch.id,
@@ -1309,7 +1321,6 @@ impl Shell {
                 Done::Delivered { generation: asks.generation, deliveries }
             }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
         }
-        self.flag_pass(&reader);
         let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
         self.drain(damaged);
         let fresh = self.progressed_for != Some(self.dashboard.generation());
@@ -1320,13 +1331,14 @@ impl Shell {
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
                 let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
+                let measured = crate::progress::measuring();
                 let (progress, baked) = match reader.store(branch) {
                     Ok(Some(store)) => (io::progress(&store, &instances), true),
                     _ => (instances.iter().map(|_| Progress::default()).collect(), false),
                 };
                 let progress = instances.into_iter().zip(progress).collect();
-                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false }
-            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false }));
+                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false, measured }
+            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false, measured: 0 }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
@@ -1667,6 +1679,18 @@ impl Shell {
         self.drawn_zoom
     }
 
+    pub fn explicit_data(&self) -> bool {
+        self.folders.explicit_data
+    }
+
+    fn require_explicit_data(&self, step: &str) -> Result<(), String> {
+        if self.folders.explicit_data {
+            Ok(())
+        } else {
+            Err(format!("{}: “{step}” was refused.", crate::script::NEEDS_DATA))
+        }
+    }
+
     pub fn set_scratch(&mut self, folder: PathBuf) {
         self.scratch = Some(folder);
     }
@@ -1680,19 +1704,24 @@ impl Shell {
         }
         let protection = self.protection();
         if recording {
+            self.require_explicit_data("replace-on-open")?;
             let open = same_file::Handle::from_path(path).ok().is_some_and(|here| protection.open.iter().any(|open| same_file::Handle::from_path(open).is_ok_and(|handle| handle == here)));
-            return if open { Err(format!("{}: {} was not written.", io::RECORDING_DESTINATION, path.display())) } else { Ok(()) };
+            let protected = crate::publish::within(&resolved, &protection.folders)
+                || crate::publish::nearest_existing(path).is_some_and(|ancestor| crate::publish::within(&ancestor, &protection.folders));
+            return if open || protected { Err(format!("{}: {} was not written.", io::RECORDING_DESTINATION, path.display())) } else { Ok(()) };
         }
         crate::publish::judge(&protection, path)
     }
 
     pub fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.require_explicit_data("rename")?;
         self.confine(from, false)?;
         self.confine(to, false)?;
         std::fs::rename(from, to).map_err(|error| format!("{}: {error}", from.display()))
     }
 
     pub fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
+        self.require_explicit_data("replace-on-open")?;
         self.confine(&from, false)?;
         self.replace_on_open = Some(from);
         Ok(())
@@ -1736,10 +1765,12 @@ impl Shell {
     }
 
     pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
+        self.require_explicit_data("damage")?;
         io::damage(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
     }
 
     pub fn hold_writer(&self, recording: &Path) -> Result<timeline::Writer<dataset::StateCodec>, String> {
+        self.require_explicit_data("hold-writer")?;
         io::hold_writer(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
     }
 
@@ -1851,7 +1882,7 @@ impl Shell {
 
     fn execute(&mut self, effect: AppEffect, queue: &mut VecDeque<AppEvent>) {
         match effect {
-            AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins }) => {
+            AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
                 let cache = self.folders.data.clone();
                 let replace = match self.replace_on_open.take() {
                     Some(from) => match self.confine(&path, true) {
@@ -1864,7 +1895,10 @@ impl Shell {
                     let result = replace.and_then(|replace| io::open_watched(&path, &cache, &joins, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
-                    }));
+                    })).and_then(|opened| match revision {
+                        Some(revision) if opened.0.revision != revision => Err(format!("{} {}", crate::revision::ANOTHER_REVISION, path.display())),
+                        _ => Ok(opened),
+                    });
                     Done::Opened { role, token, result: result.map(Box::new) }
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
@@ -1876,12 +1910,11 @@ impl Shell {
                     self.dashboard.clear(&mut self.renderer);
                 }
             }
-            AppEffect::Campaign(role, CampaignEffect::Check { token, revision, path }) => {
+            AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
                 self.pool.run(move || {
-                    let event = match io::revision(&path) {
-                        Ok(found) if found == revision => CampaignEvent::Repointed { token },
-                        Ok(_) => CampaignEvent::NotRepointed { token, why: format!("{} {}", io::MOVED_ELSEWHERE, path.display()) },
-                        Err(error) => CampaignEvent::NotRepointed { token, why: format!("Couldn’t follow the moved recording to {}: {error}", path.display()) },
+                    let event = match crate::revision::first(&paths, &revision, crate::revision::at) {
+                        Ok(to) => CampaignEvent::Repointed { token, to },
+                        Err(why) => CampaignEvent::NotRepointed { token, why },
                     };
                     Done::Moved { role, event }
                 }, move |why| Done::Moved { role, event: CampaignEvent::NotRepointed { token, why } });
@@ -1902,6 +1935,7 @@ impl Shell {
                 }
                 None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
             },
+            AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
             AppEffect::Map(surface, MapEffect::Create { token, camera, showing }) => {
                 let folders = self.map_folders();
                 let made = self.map.create(surface, token, camera, (&showing.recording, &showing.path), &self.gpu.map, self.gpu.format, &folders);
@@ -2066,7 +2100,7 @@ impl Shell {
                 self.pump();
             }
             Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
-            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended } => {
+            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended, measured } => {
                 if ended {
                     self.dashboard.bake_ended(generation);
                     self.bakes_ended += 1;
@@ -2074,10 +2108,10 @@ impl Shell {
                 } else {
                     self.progressing = false;
                 }
-                let whole = crate::dashboard::aggregate(&progress);
-                let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
-                self.dashboard.progressed(generation, progress);
-                if generation == self.dashboard.generation() {
+                if generation == self.dashboard.generation() && self.progress_order.newer(generation, measured) {
+                    let whole = crate::dashboard::aggregate(&progress);
+                    let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
+                    self.dashboard.progressed(generation, progress);
                     self.progress = Some((recording, branch, whole));
                     if incomplete {
                         let from = self.app.sample().map(|sample| sample.hour());
@@ -2205,15 +2239,16 @@ impl Shell {
             };
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
-                let (progress, baked) = match reader.store(branch) {
+                let (progress, baked, measured) = match reader.store(branch) {
                     Ok(Some(store)) => {
                         store.lock().unwrap_or_else(PoisonError::into_inner).bake_ended();
-                        (io::progress(&store, &instances), true)
+                        let measured = crate::progress::measuring();
+                        (io::progress(&store, &instances), true, measured)
                     }
-                    _ => (instances.iter().map(|_| Progress::default()).collect(), false),
+                    _ => (instances.iter().map(|_| Progress::default()).collect(), false, crate::progress::measuring()),
                 };
-                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true }
-            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true }));
+                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true, measured }
+            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true, measured: 0 }));
         }
     }
 
@@ -2226,14 +2261,17 @@ impl Shell {
                 let start = move || {
                     guard.check(&data)?;
                     guard.check(&content)?;
+                    crate::revision::follow(&order.path, &order.chain.revision)?;
                     let joins = crate::bake::joins(&order.chain.joins)?;
                     crate::bake::start(token, &crate::bake::order(&baker, &order.path, order.chain.branch, order.from, &data, &content, &joins), exits)
                 };
                 self.pool.run(move || Done::BakeStarted { token, child: start() }, move |why| Done::BakeStarted { token, child: Err(why) });
             }
             BakeEffect::Stop { token } => self.children.stop(token),
-            BakeEffect::Rebake { token, role, branch, part } => {
-                let (reader, damage) = match (self.readers.get(&role).map(Arc::clone), crate::bake::damage(&part)) {
+            BakeEffect::Rebake { token, chain, part } => {
+                let branch = chain.branch;
+                let holder = self.app.holders(&chain).find_map(|role| self.readers.get(&role).map(Arc::clone));
+                let (reader, damage) = match (holder, crate::bake::damage(&part)) {
                     (Some(reader), Ok(damage)) => (reader, damage),
                     (None, _) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(app_state::session::NO_CAMPAIGN.into()) })),
                     (_, Err(why)) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(why) })),

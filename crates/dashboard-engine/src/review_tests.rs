@@ -120,8 +120,9 @@ fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
     assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
     engine.deliver(exact(&exact_now[0]));
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
+    assert!(engine.frame(&paused).requests.is_empty(), "unchanged progress does not ask again");
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert!(engine.frame(&paused).requests.is_empty(), "an exact reading for the hour is final");
+    assert_eq!(engine.frame(&paused).requests.len(), 1, "a changed revision asks again even after an exact reading");
 }
 
 #[test]

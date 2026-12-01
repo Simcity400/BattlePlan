@@ -374,19 +374,44 @@ where
         all.swap_remove(k % n)
     }
 
+    fn pose_checked(&mut self, what: &str, fraction: f32, must_stay_clean: bool) -> Result<(), String> {
+        let (kcx, fcx) = (self.kcx(), self.fcx());
+        for (name, panel, cx) in [("kept", &mut self.kept, &kcx), ("rebuilt", &mut self.full, &fcx)] {
+            let before = panel.picked_epoch();
+            panel.pose(cx, &Clock::still(fraction));
+            if panel.picked_epoch() != before
+                && let Some(at) = panel.pointer()
+            {
+                if let Some((after_rest, settled)) = panel.unsettled() {
+                    return Err(format!(
+                        "{what}, fraction {fraction}, resting at {at:?}: after a pose that delivers a rest, settling the {name} panel again changes its state: after rest {after_rest:?}, settled {settled:?}"
+                    ));
+                }
+                if must_stay_clean && panel.needs_rebuild(cx) {
+                    return Err(format!(
+                        "{what}, fraction {fraction}, resting at {at:?}: after a pose that delivers a rest, the {name} panel still asks for another rebuild"
+                    ));
+                }
+            } else if must_stay_clean && panel.needs_rebuild(cx) {
+                return Err(format!(
+                    "{what}, fraction {fraction}: the {name} panel still asks for another rebuild after settling at rest"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn compare(&mut self, what: &str) -> Result<(), String> {
         for (name, panel) in [("kept", &self.kept), ("rebuilt", &self.full)] {
             if let Some((settled, again)) = panel.unsettled() {
                 return Err(format!("{what}: settling the {name} panel again changes its state, so what it shows depends on how often it rebuilt: settled {settled:?}, settled again {again:?}"));
             }
         }
-        let (kcx, fcx) = (self.kcx(), self.fcx());
         let silent = self.kept.model().is_some() && matches!(self.kept.body(), Body::Picture) && self.kept.drawn().is_empty();
         let drawn = self.kept.layout().map(self.kit.targets).unwrap_or_default().into_iter().find(|r| r.width() > 0.0 && r.height() > 0.0);
         for &fraction in self.kit.fractions {
             let fail = |e: String| format!("{what}, fraction {fraction}: {e}");
-            self.kept.pose(&kcx, &Clock::still(fraction));
-            self.full.pose(&fcx, &Clock::still(fraction));
+            self.pose_checked(what, fraction, false)?;
             self.kept_shown.apply(&self.kept.patch());
             self.full_shown.apply(&self.full.patch());
             let (kept, full) = (self.kept.scene().faults(), self.full.scene().faults());
@@ -423,8 +448,7 @@ where
         }
         let between = f32::midpoint(f32::midpoint(0.0, 1.0), 1.0);
         for fraction in [0.0, 1.0, between] {
-            self.kept.pose(&kcx, &Clock::still(fraction));
-            self.full.pose(&fcx, &Clock::still(fraction));
+            self.pose_checked(what, fraction, false)?;
             self.hits_agree().map_err(|e| format!("{what}, posed at {fraction}: {e}"))?;
             owned_picks(&self.kept).map_err(|e| format!("{what}, posed at {fraction}, kept panel: {e}"))?;
             owned_picks(&self.full).map_err(|e| format!("{what}, posed at {fraction}, rebuilt panel: {e}"))?;
@@ -436,9 +460,7 @@ where
         same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())?;
         self.rebuild();
-        let (kcx, fcx) = (self.kcx(), self.fcx());
-        self.kept.pose(&kcx, &Clock::still(between));
-        self.full.pose(&fcx, &Clock::still(between));
+        self.pose_checked(what, between, true)?;
         Ok(())
     }
 

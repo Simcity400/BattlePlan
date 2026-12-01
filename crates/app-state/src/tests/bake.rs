@@ -159,31 +159,84 @@ fn part(n: u32) -> Part {
     Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 719 + (n % 2) as i32 }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Real {
+    replied: bool,
+    refused: bool,
+    exited: bool,
+}
+
+#[derive(Clone, Default)]
 struct Answers {
     spawned: BTreeSet<Token>,
     started: BTreeSet<Token>,
     refused: BTreeSet<Token>,
     stopped: BTreeSet<Token>,
+    children: BTreeMap<Token, (Chain, Real)>,
+    discards: BTreeMap<Token, (Chain, Part)>,
+    unclean: BTreeSet<(Chain, Part)>,
 }
 
-fn bake_event(bakes: &Bakes, choice: u8, pick: u32) -> BakeEvent {
-    let child = token(&bakes.awaiting(), pick);
+impl Answers {
+    fn running(&self) -> Vec<Token> {
+        self.children.iter().filter(|(_, (_, real))| !real.refused && !(real.exited && real.replied)).map(|(token, _)| *token).collect()
+    }
+
+    fn actors(&self) -> Vec<&Chain> {
+        let children = self.children.values().filter(|(_, real)| !real.refused && !real.exited).map(|(chain, _)| chain);
+        children.chain(self.discards.values().map(|(chain, _)| chain)).collect()
+    }
+
+    fn saw(&mut self, event: &BakeEvent) {
+        fn real<'a>(answers: &'a mut Answers, token: &Token) -> Option<&'a mut Real> {
+            answers.children.get_mut(token).map(|(_, real)| real)
+        }
+        match event {
+            BakeEvent::Started { token, .. } => {
+                if let Some(real) = real(self, token) {
+                    real.replied = true;
+                }
+            }
+            BakeEvent::NotStarted { token, .. } => {
+                if let Some(real) = real(self, token) {
+                    (real.replied, real.refused) = (true, true);
+                }
+            }
+            BakeEvent::Exited { token, .. } => {
+                if let Some(real) = real(self, token) {
+                    real.exited = true;
+                }
+            }
+            BakeEvent::Rebaked { token, outcome } => {
+                if let Some(acted) = self.discards.remove(token) {
+                    if *outcome == Rebaked::Done {
+                        self.unclean.remove(&acted);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn bake_event(answers: &Answers, choice: u8, pick: u32) -> BakeEvent {
+    let child = token(&answers.running(), pick);
+    let real = answers.children.get(&child).map(|(_, real)| *real).unwrap_or_default();
+    let discards: Vec<Token> = answers.discards.keys().copied().collect();
     match choice % 9 {
         0 => BakeEvent::Held { held: (0..2).filter(|n| pick >> n & 1 == 1).map(holding).collect(), leaving: pick % 11 == 0 },
         1 | 2 => BakeEvent::Missing(order(pick, u64::from(pick / 2 % 2))),
-        3 => BakeEvent::Started { token: child, pid: PID + pick % 5 },
-        4 => BakeEvent::NotStarted { token: child, why: "Not installed.".into() },
-        5 => BakeEvent::Exited { token: child, exit: Exit { code: Some(0) } },
-        6 => BakeEvent::Damaged { chain: chain(pick, 0), role: Role(0), part: part(pick / 2) },
-        7 => BakeEvent::Rebaked { token: token(&bakes.rebuilding(), pick), outcome: [Rebaked::Done, Rebaked::Held("readers present".into()), Rebaked::Failed("Access is denied.".into())][pick as usize / 3 % 3].clone() },
+        3 | 4 if !real.replied && (choice % 9 == 3 || real.exited) => BakeEvent::Started { token: child, pid: PID + pick % 5 },
+        4 if !real.replied => BakeEvent::NotStarted { token: child, why: "Not installed.".into() },
+        3..=5 => BakeEvent::Exited { token: child, exit: Exit { code: Some(0) } },
+        6 => BakeEvent::Damaged { chain: chain(pick, 0), part: part(pick / 2) },
+        7 => BakeEvent::Rebaked { token: token(&discards, pick), outcome: [Rebaked::Done, Rebaked::Held("readers present".into()), Rebaked::Failed("Access is denied.".into())][pick as usize / 3 % 3].clone() },
         _ => BakeEvent::Tick([0.5, 2.0, STOP_SECONDS][pick as usize % 3]),
     }
 }
 
-fn holds(bakes: &Bakes) {
+fn holds(bakes: &Bakes, answers: &Answers) {
     let awaited = bakes.awaiting();
-    let mut live = BTreeSet::new();
     for (token, launch) in bakes.launches() {
         if launch.child.token().is_some() {
             assert!(awaited.contains(&token), "{token:?} may still run but is not awaited, so nothing could stop it: {bakes:?}");
@@ -191,29 +244,26 @@ fn holds(bakes: &Bakes) {
         if matches!(launch.child, Child::Running { .. } | Child::Starting { .. }) {
             assert!(bakes.wants(&launch.order.chain), "{token:?} runs for a chain nothing wants: {bakes:?}");
         }
-        if launch.child.live() || launch.child.holds_files() {
-            assert!(live.insert(launch.order.chain.clone()), "two launches occupy one chain: {bakes:?}");
-        }
         assert_ne!(launch.child, Child::Gone, "a gone child is still listed");
     }
     let mut acting = BTreeSet::new();
-    for rebuild in bakes.rebuilds().iter().filter(|rebuild| rebuild.now != crate::bake::Try::Waiting) {
-        assert!(acting.insert(rebuild.chain.clone()), "two discards act on one chain: {bakes:?}");
-        assert!(!bakes.launches().any(|(_, launch)| launch.order.chain == rebuild.chain && launch.child.holds_files()), "a discard acts beside a child of its chain: {bakes:?}");
+    for chain in answers.actors() {
+        assert!(acting.insert(chain), "two actors on one chain (a child from its spawn until its exit is reported, a discard from its dispatch until it answers): {chain:?} in {bakes:?}");
     }
 }
 
 fn answer_everything(bakes: &mut Bakes, answers: &mut Answers) {
     for _ in 0..4 {
-        let waiting: Vec<(Token, &'static str)> = bakes.launches().filter(|(_, launch)| launch.child.token().is_some()).map(|(token, launch)| (token, launch.child.kind())).collect();
-        for (token, kind) in waiting {
-            let reply = match kind {
-                "starting" | "exited-early" | "abandoned" | "unanswered" => BakeEvent::Started { token, pid: PID },
-                _ => BakeEvent::Exited { token, exit: Exit { code: None } },
-            };
-            record(bakes, reply, answers);
+        for token in answers.running() {
+            let real = answers.children[&token].1;
+            if !real.replied {
+                record(bakes, BakeEvent::Started { token, pid: PID }, answers);
+            }
+            if !real.exited {
+                record(bakes, BakeEvent::Exited { token, exit: Exit { code: None } }, answers);
+            }
         }
-        for token in bakes.rebuilding() {
+        for token in answers.discards.keys().copied().collect::<Vec<_>>() {
             record(bakes, BakeEvent::Rebaked { token, outcome: Rebaked::Done }, answers);
         }
     }
@@ -230,6 +280,7 @@ fn record(bakes: &mut Bakes, event: BakeEvent, answers: &mut Answers) -> Outcome
     };
     let reply = crate::machine::Event::reply(&event);
     let rebuilt = matches!(event, BakeEvent::Rebaked { .. });
+    answers.saw(&event);
     let outcome = bakes.step(event);
     if let (Some(token), false) = (reply, rebuilt) {
         if !awaited.contains(&token) {
@@ -252,13 +303,19 @@ fn record(bakes: &mut Bakes, event: BakeEvent, answers: &mut Answers) -> Outcome
             BakeEffect::Spawn { token, order } => {
                 assert!(answers.spawned.insert(token), "{token:?} was spawned twice");
                 assert!(bakes.wants(&order.chain), "a spawn for a chain nothing wants");
+                assert!(!answers.unclean.iter().any(|(chain, _)| *chain == order.chain), "a bake was launched on {:?}, whose discarded part has not been removed cleanly", order.chain);
+                answers.children.insert(token, (order.chain, Real::default()));
             }
             BakeEffect::Stop { token } => {
                 assert!(answers.started.contains(&token), "{token:?} was stopped before it started");
                 assert!(!answers.refused.contains(&token), "{token:?} was stopped after it was refused");
                 assert!(answers.stopped.insert(token), "{token:?} was stopped twice");
             }
-            BakeEffect::Rebake { .. } | BakeEffect::Tell { .. } => {}
+            BakeEffect::Rebake { token, chain, part } => {
+                answers.discards.insert(token, (chain.clone(), part.clone()));
+                answers.unclean.insert((chain, part));
+            }
+            BakeEffect::Tell { .. } => {}
         }
     }
     outcome
@@ -271,14 +328,15 @@ fn bakes_answer_every_spawn_once_stop_only_what_started_and_close_to_nothing() {
         let mut bakes = Bakes::default();
         let mut answers = Answers::default();
         for (choice, pick) in ops {
-            let event = bake_event(&bakes, choice, pick);
+            let event = bake_event(&answers, choice, pick);
             kinds.borrow_mut().insert(event.kind());
             record(&mut bakes, event, &mut answers);
-            holds(&bakes);
+            holds(&bakes, &answers);
             let mut closed = bakes.clone();
-            let mut after = Answers { spawned: answers.spawned.clone(), started: answers.started.clone(), refused: answers.refused.clone(), stopped: answers.stopped.clone() };
+            let mut after = answers.clone();
             record(&mut closed, BakeEvent::Held { held: BTreeSet::new(), leaving: false }, &mut after);
             answer_everything(&mut closed, &mut after);
+            holds(&closed, &after);
             assert!(closed.awaiting().is_empty() && closed.rebuilding().is_empty(), "after closing everything something is still awaited: {closed:?}");
             assert_eq!(closed.launches().count(), 0, "after closing everything a launch is still held: {closed:?}");
             assert!(!closed.in_flight(), "and nothing holds the app open");
@@ -591,8 +649,8 @@ fn repairing_a_damaged_unit_discards_the_variant_that_failed_and_the_bake_child_
     app.step(AppEvent::Bake(BakeEvent::Exited { token: child, exit: Exit { code: Some(0) } }));
     assert!(spawned(&missing(&mut app, role, "a1")).is_empty(), "an ended bake is not started again by itself");
     let effects = damaged(&mut app, role, "a1");
-    let [AppEffect::Bake(BakeEffect::Rebake { token, role: asked, branch: 1, ref part })] = effects[..] else { panic!("the damaged unit is discarded at once: {effects:?}") };
-    assert_eq!((asked, part.clone()), (role, super::bake::part(0)), "for the role that read it");
+    let [AppEffect::Bake(BakeEffect::Rebake { token, ref chain, ref part })] = effects[..] else { panic!("the damaged unit is discarded at once: {effects:?}") };
+    assert_eq!((app.holders(chain).collect::<Vec<_>>(), chain.branch, part.clone()), (vec![role], 1, super::bake::part(0)), "for the chain the reader holds");
     assert!(spawned(&missing(&mut app, role, "a1")).is_empty(), "no bake while the discard runs");
     app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Done }));
     let [(again, ref order)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!("once the unit is gone the ordinary bake writes it again") };
@@ -611,7 +669,7 @@ fn a_held_units_retry_waits_for_a_child_that_came_back_and_discards_after_it_exi
     bakes.step(held());
     bakes.step(BakeEvent::Tick(STOP_SECONDS));
     assert_eq!(bakes.launches().map(|(_, launch)| launch.child.kind()).collect::<Vec<_>>(), ["unanswered"], "a child whose spawn reply never came may still start");
-    let mut asked = rebakes(bakes.step(BakeEvent::Damaged { chain: chain(0, 0), role: Role(0), part: part(0) }));
+    let mut asked = rebakes(bakes.step(BakeEvent::Damaged { chain: chain(0, 0), part: part(0) }));
     if let [discard] = asked[..] {
         bakes.step(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Held("readers present".into()) });
         asked.clear();
@@ -626,4 +684,79 @@ fn a_held_units_retry_waits_for_a_child_that_came_back_and_discards_after_it_exi
     let exited = rebakes(bakes.step(BakeEvent::Exited { token: child, exit: Exit { code: None } }));
     assert_eq!(exited.len(), 1, "the discard runs once the child has gone: {bakes:?}");
     assert_eq!(bakes.rebuilds()[0].tries, tries, "waiting spent no try");
+}
+
+#[test]
+fn reopening_waits_for_a_discard_already_on_the_pool() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let discard = rebake_of(&damaged(&mut app, role, "a1")).expect("a damaged part is discarded");
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    assert!(spawned(&missing(&mut app, role, "a1")).is_empty(), "no bake while the first discard may still be removing files");
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Done }));
+    assert_eq!(spawned(&missing(&mut app, role, "a1")).len(), 1, "once the discard answers, the chain bakes");
+}
+
+#[test]
+fn a_waiting_discard_cannot_use_a_recycled_role() {
+    let mut app = app();
+    let first = opened(&mut app, "/r/a.battleplan", "a1");
+    let copy = opened(&mut app, "/r/copy.battleplan", "a1");
+    let [(child, _)] = spawned(&missing(&mut app, first, "a1"))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Started { token: child, pid: PID }));
+    assert!(rebake_of(&damaged(&mut app, first, "a1")).is_none(), "the discard waits for the running child");
+    app.step(AppEvent::Campaign(first, CampaignEvent::Close));
+    let other = opened(&mut app, "/r/other.battleplan", "b1");
+    assert_eq!(other, first, "the closed role is given to the next recording");
+    let exited = app.step(AppEvent::Bake(BakeEvent::Exited { token: child, exit: Exit { code: None } })).effects();
+    let reached = exited.iter().find_map(|effect| match effect {
+        AppEffect::Bake(BakeEffect::Rebake { chain, .. }) => app.holders(chain).next(),
+        _ => None,
+    });
+    let revision = |role: Role| match app.campaigns().slot(role).map(crate::session::Slot::state) {
+        Some(crate::session::Campaign::Open { recording, .. }) => recording.revision.clone(),
+        _ => String::new(),
+    };
+    let reached = reached.expect("the discard runs once the child has gone");
+    assert_eq!(revision(reached), "a1", "the discard reaches a reader that holds the damaged chain");
+    assert_eq!(reached, copy);
+}
+
+#[test]
+fn a_stuck_child_blocks_a_replacement_until_its_exit() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID }));
+    assert_eq!(stopped(&app.step(AppEvent::Campaign(role, CampaignEvent::Close)).effects()), vec![token]);
+    app.step(AppEvent::Tick(STOP_SECONDS));
+    assert_eq!(app.bakes().launches().map(|(_, launch)| launch.child.kind()).collect::<Vec<_>>(), ["stuck"]);
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    assert!(spawned(&missing(&mut app, role, "a1")).is_empty(), "a child that did not stop may still hold a unit");
+    assert!(rebake_of(&damaged(&mut app, role, "a1")).is_none(), "nor is anything discarded beside it");
+    let exited = app.step(AppEvent::Bake(BakeEvent::Exited { token, exit: Exit { code: None } })).effects();
+    let discard = rebake_of(&exited).expect("its exit frees the chain for the discard");
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Done }));
+    assert_eq!(spawned(&missing(&mut app, role, "a1")).len(), 1, "and then for the bake");
+}
+
+#[test]
+fn an_exhausted_partial_discard_cannot_launch_a_bake() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let discard = rebake_of(&damaged(&mut app, role, "a1")).expect("a damaged part is discarded");
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Failed("Access is denied.".into()) }));
+    assert!(spawned(&missing(&mut app, role, "a1")).is_empty(), "a part that failed to be discarded may be half removed");
+    let mut token = rebake_of(&damaged(&mut app, role, "a1")).expect("a later damage report discards it again");
+    for wait in [1.0, 2.0, 4.0, 8.0, 16.0] {
+        app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Held("readers present".into()) }));
+        token = rebake_of(&app.step(AppEvent::Tick(wait)).effects()).expect("retried");
+    }
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Held("readers present".into()) }));
+    assert!(app.bakes().rebuilds().is_empty(), "the bounded retries ended");
+    assert!(spawned(&missing(&mut app, role, "a1")).is_empty(), "an exhausted discard leaves the part unclean");
+    let token = rebake_of(&damaged(&mut app, role, "a1")).expect("another damage report discards it again");
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Done }));
+    assert_eq!(spawned(&missing(&mut app, role, "a1")).len(), 1, "a discard that succeeds makes the chain clean");
 }

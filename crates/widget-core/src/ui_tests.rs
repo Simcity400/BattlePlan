@@ -737,7 +737,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
     ]
 }
 
-const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "legacy_hit", "legacy_hit_sector", "owned", "area", "still"];
+const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "owned", "area", "still"];
 
 #[test]
 fn every_declaration_through_out_survives_a_kept_group() {
@@ -1562,6 +1562,100 @@ fn the_kit_fails_a_family_whose_settled_state_settles_again_to_another() {
     assert_eq!(settles_kept::<true>(), Ok(()), "a settle that reaches its answer at once passes");
     let e = settles_kept::<false>().expect_err("a settle that moves the state again on a second pass is caught");
     assert!(e.starts_with("step 1: settling the kept panel again changes its state"), "{e}");
+}
+
+struct RestLoop<const MODE: u8>;
+
+impl<const MODE: u8> Family for RestLoop<MODE> {
+    type Model = ();
+    type State = Option<u8>;
+    type Layout = (Rect, scene_marks::Stamp);
+    type Target = u8;
+    type Hover = Option<u8>;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &Option<u8>, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
+        (body, scene_marks::Stamp::fresh())
+    }
+
+    fn relayout(_: &(), _: Option<&()>, state: &Option<u8>, body: Rect, _: &Ctx<'_>, previous: crate::Previous<'_, Self>) -> (Rect, scene_marks::Stamp) {
+        let same = previous.body == body && (MODE != 2 || (*previous.state == Some(1)) == (*state == Some(1)));
+        (body, if same { previous.layout.1 } else { scene_marks::Stamp::fresh() })
+    }
+
+    fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), state: &Option<u8>, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let shift = if MODE == 2 && *state == Some(1) { 120.0 } else { 0.0 };
+        let rect = Rect::new(body.x0 + 10.0 + shift, body.y0 + 10.0, body.x0 + 90.0 + shift, body.y0 + 50.0);
+        let style = scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent));
+        out.group(scene_marks::Key::of("rest-loop-group"), *stamp, |out| {
+            out.owned(1, scene_marks::Reach::EXACT, |out| {
+                out.b.rect(scene_marks::Key::of("rest-loop"), rect, &style);
+            });
+        });
+    }
+
+    fn reduce(_: &(), _: &(Rect, scene_marks::Stamp), s: &Option<u8>, input: &Input<u8>, _: &Ctx<'_>) -> (Option<u8>, Vec<Intent>) {
+        let next = match input {
+            Input::Move { over, .. } => over.as_ref().map(|h| h.target),
+            Input::Leave => None,
+            _ => *s,
+        };
+        (next, Vec::new())
+    }
+
+    fn hover(s: &Option<u8>) -> Option<u8> {
+        *s
+    }
+
+    fn hovered(_: &Option<u8>, hover: Option<u8>) -> Option<u8> {
+        hover
+    }
+
+    fn rest(_: &(), _: &(Rect, scene_marks::Stamp), _: &Option<u8>, rest: &Rest<u8>) -> Option<u8> {
+        rest.over.as_ref().map(|h| h.target)
+    }
+
+    fn settle(_: &(), _: &(Rect, scene_marks::Stamp), s: &Option<u8>) -> Option<u8> {
+        if MODE == 1 { None } else { *s }
+    }
+
+    fn pointed(_: &(), _: &Option<u8>, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(Rect, scene_marks::Stamp), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
+        one_reading("rest")
+    }
+}
+
+fn rest_loop_kept<const MODE: u8>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &(Rect, scene_marks::Stamp)| String::new();
+    let check = KeptKit::<RestLoop<MODE>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let mut probe = Panel::<RestLoop<MODE>>::new(content(), subject(), (600.0, 400.0));
+    probe.set_body(Body::Picture);
+    probe.set_model(unit(), None);
+    probe.rebuild(&cx, scene_marks::Fades::NONE);
+    let body = probe.body_rect().expect("body rect");
+    let at = Point::new(body.x0 + 50.0, body.y0 + 30.0);
+    let step = |pokes: Vec<Poke>| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
+    kept_matches_full(&check, &[step(vec![Poke::Move(at)])]).map(|_| ())
+}
+
+#[test]
+fn the_kit_fails_a_family_whose_rest_is_undone_by_settle_or_rebuilds_again() {
+    assert_eq!(rest_loop_kept::<0>(), Ok(()), "a settled rest passes");
+    let undone = rest_loop_kept::<1>().expect_err("a rest undone by settle is caught");
+    assert!(undone.contains("after a pose that delivers a rest, settling the kept panel again changes its state"), "{undone}");
+    let again = rest_loop_kept::<2>().expect_err("a rest that asks for another rebuild is caught");
+    assert!(again.contains("after a pose that delivers a rest, the kept panel still asks for another rebuild"), "{again}");
 }
 
 struct Colliding;
