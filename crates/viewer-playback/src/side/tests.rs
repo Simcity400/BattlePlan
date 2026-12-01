@@ -487,6 +487,7 @@ fn a_paused_side_wakes_on_seek_mode_switch_and_landed_answer_and_stops_at_rest()
     drive_until(&mut side, &woke_recv, |side| side.applied() == Some(3) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(3)));
 
     side.anchor(6, false, 0.0, true);
+    side.entry.playhead().wait_newest(6).unwrap();
     side.ask(View::default(), Head::Paced(6), None, None);
     drive_until(&mut side, &woke_recv, |side| side.applied() == Some(6) && side.on_screen().is_some_and(|on| on.settled && on.drawn == Some(6)));
 
