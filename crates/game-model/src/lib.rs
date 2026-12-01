@@ -22,6 +22,7 @@ pub mod occupation;
 pub mod occupation_effect;
 pub mod occupation_map;
 pub mod operatives;
+pub mod power_spending;
 pub mod production;
 pub mod raids;
 pub mod resources;

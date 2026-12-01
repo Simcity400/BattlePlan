@@ -243,18 +243,22 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         if let Some(note) = note_of(i) {
             row.tip_note(note);
         }
-        for &c in rows.iter().filter(|&&c| text(t, c, parent_col) == Some(key)) {
-            let Some(child_part) = text(t, c, part_col) else { continue };
-            let child_key = format!("{key}/{child_part}");
-            let child = b
-                .row(&child_key)
-                .parent(key)
-                .who(item_col, who_of(c))
-                .value(spent_col, val_of(c))
-                .value(share_col, Value::NotApplicable(reason(CHILD_SHARE)))
-                .date(date_col, last_of(c));
-            if let Some(note) = note_of(c) {
-                child.tip_note(note);
+        let mut splits = vec![(key, key.to_owned())];
+        while let Some((part, row_key)) = splits.pop() {
+            for &c in rows.iter().filter(|&&c| text(t, c, parent_col) == Some(part)) {
+                let Some(child_part) = text(t, c, part_col).filter(|&child| child != part) else { continue };
+                let child_key = format!("{row_key}/{child_part}");
+                let child = b
+                    .row(&child_key)
+                    .parent(&row_key)
+                    .who(item_col, who_of(c))
+                    .value(spent_col, val_of(c))
+                    .value(share_col, Value::NotApplicable(reason(CHILD_SHARE)))
+                    .date(date_col, last_of(c));
+                if let Some(note) = note_of(c) {
+                    child.tip_note(note);
+                }
+                splits.push((child_part, child_key));
             }
         }
     }

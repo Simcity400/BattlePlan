@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use dataset::parts::{NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, State};
+use dataset::definitions::{self, DefinitionSource, Definitions};
+use dataset::{Arg, COMPOSITION, Facts, Identities, Identity, NameSource, Names, Registration, State};
 use native_politics::power_spending::{DATASET, GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 use native_politics::{power_spending_breakdown, power_spending_table};
 use replay_data::rows::{
-    CharacterRow, CountryLinkRow, IndustrialOrganisationRow, LexicalTokenRow, PowerAction, PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow,
+    CharacterRow, CountryLinkRow, IndustrialOrganisationRow, LexicalTokenRow, ModifierDefinitionRow, PowerAction, PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow,
     PowerSpendDayRow, PowerSpendGainRow, PowerSpendPaymentRow, Recorded, TableId, TagHolderRow, TagNameRow,
 };
 use timeline::Span;
@@ -39,15 +40,87 @@ fn identities() -> Identities {
     ids
 }
 
+struct Localised(BTreeMap<&'static str, &'static str>);
+
+impl NameSource for Localised {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.0.get(key).map(|text| (*text).to_owned()))
+    }
+
+    fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        let Some(mut text) = self.lookup(key)? else { return Ok(None) };
+        for (name, arg) in args {
+            let Arg::Text(value) = arg else { return Err(format!("{key} takes text arguments")) };
+            text = text.replace(&format!("${name}$"), value);
+        }
+        Ok(Some(text))
+    }
+
+    fn digest(&self, _: &mut dataset::definitions::Hasher) {}
+}
+
 fn names() -> Names {
-    let mut names = Names::default();
-    names.insert("synth_dec_bridge", "Bridge Program");
-    names.insert("synth_char_kestrel", "Maren Kestrel");
-    names.insert("synth_focus_charter", "Grand Charter");
-    names.insert("synth_dec_border", "Border Pact");
-    names.insert("synth_trait_vanguard", "Vanguard Tactician");
-    names.insert("synth_ability_force", "Force Push");
-    names
+    Names::with_source(Arc::new(Localised(BTreeMap::from([
+        ("synth_dec_bridge", "Bridge Program"),
+        ("synth_char_kestrel", "Maren Kestrel"),
+        ("synth_focus_charter_title", "Grand Charter"),
+        ("synth_dec_border", "Border Pact"),
+        ("synth_trait_vanguard", "Vanguard Tactician"),
+        ("synth_ability_force", "Force Push"),
+        ("synth_cat_works", "Public Works"),
+        ("synth_council", "Civic Council"),
+        ("synth_cat_economy", "Economy Spirits"),
+        ("synth_idea_mill_name", "Mill Spirit"),
+        ("synth_law_open", "Open Ledger"),
+        ("SYNTH_COST_MOD", "Upkeep of $ARG$"),
+    ]))))
+}
+
+struct Content;
+
+impl DefinitionSource for Content {
+    fn idea(&self, token: &str) -> Result<Option<definitions::Idea>, String> {
+        let idea = |name_key: Option<&str>, law, slot: &str| Ok(Some(definitions::Idea { name_key: name_key.map(str::to_owned), law, slot: slot.to_owned() }));
+        match token {
+            "synth_idea_mill" => idea(Some("synth_idea_mill_name"), false, "synth_slot_economy"),
+            "synth_law_open" => idea(None, true, "synth_slot_ledger"),
+            _ => Ok(None),
+        }
+    }
+
+    fn idea_category(&self, slot: &str) -> Result<Option<String>, String> {
+        Ok(match slot {
+            "synth_seat_civic" => Some("synth_council".to_owned()),
+            "synth_slot_economy" => Some("synth_cat_economy".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
+        Ok(matches!(token, "synth_dec_bridge" | "synth_dec_border").then(|| definitions::Decision { category: "synth_cat_works".to_owned() }))
+    }
+
+    fn focus(&self, token: &str) -> Result<Option<definitions::Focus>, String> {
+        Ok((token == "synth_focus_charter").then(|| definitions::Focus { name_key: "synth_focus_charter_title".to_owned() }))
+    }
+
+    fn faction_template(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
+        Ok(None)
+    }
+
+    fn digest(&self, _: &mut definitions::Hasher) {}
 }
 
 fn tag_name(number: u32, tag: &str) -> TagNameRow {
@@ -135,7 +208,7 @@ fn synthetic_campaign() -> Campaign {
 
         let items = vec![
             PowerItemRow { item_key: b"synth_dec_bridge".to_vec(), ..item(0, 1, PowerCurrency::Political, PowerCause::Decision) },
-            PowerItemRow { character: Some(7), ..item(0, 2, PowerCurrency::Political, PowerCause::Advisor) },
+            PowerItemRow { character: Some(7), slot_key: b"synth_seat_civic".to_vec(), ..item(0, 2, PowerCurrency::Political, PowerCause::Advisor) },
             PowerItemRow { item_token: Some(401), ..item(0, 3, PowerCurrency::Political, PowerCause::Focus) },
             PowerItemRow {
                 item_key: b"synth_dec_border".to_vec(),
@@ -152,8 +225,16 @@ fn synthetic_campaign() -> Campaign {
             PowerItemRow { item_key: b"synth_mod_custom_dec".to_vec(), ..item(1, 2, PowerCurrency::Political, PowerCause::Decision) },
             PowerItemRow { item_token: Some(402), ..item(0, 10, PowerCurrency::Command, PowerCause::LeaderTrait) },
             PowerItemRow { item_key: b"synth_ability_force".to_vec(), ..item(0, 11, PowerCurrency::Command, PowerCause::AbilityActivation) },
+            PowerItemRow { item_key: b"synth_idea_mill".to_vec(), ..item(0, 5, PowerCurrency::Political, PowerCause::Idea) },
+            PowerItemRow { item_key: b"synth_law_open".to_vec(), ..item(0, 6, PowerCurrency::Political, PowerCause::Idea) },
+            PowerItemRow {
+                kind: PowerItemRow::COST,
+                component: Some(PowerDailyCostKind::PoliticalPowerCostModifier as u32),
+                ..item(0, 7, PowerCurrency::Political, PowerCause::DailyGain)
+            },
         ];
         snapshot(s, TableId::PowerItems, &items);
+        snapshot(s, TableId::ModifierDefinitions, &[ModifierDefinitionRow { index: 0x26, name_key: b"SYNTH_COST_MOD".to_vec(), argument: b"synth_quarry".to_vec(), ..ModifierDefinitionRow::default() }]);
 
         if h != 6 {
             let coverage = match h {
@@ -384,6 +465,24 @@ fn synthetic_campaign() -> Campaign {
                     latest_ordinal: Some(0),
                 });
             }
+            12 => {
+                for (entry, ordinal, known) in [(0, 5, 1_000_000), (1, 6, 2_000_000), (2, 7, 3_000_000)] {
+                    payments.push(PowerSpendPaymentRow {
+                        holder: 0,
+                        hour: h,
+                        currency: PowerCurrency::Political as u8,
+                        entry,
+                        ordinal,
+                        known: Recorded::Value(known),
+                        payments: 1,
+                        unknown: 0,
+                        uncovered: 0,
+                        latest_hour: Some(h),
+                        latest_sequence: Some(11 + u64::from(entry)),
+                        latest_ordinal: Some(0),
+                    });
+                }
+            }
             _ => {}
         }
 
@@ -396,7 +495,7 @@ fn synthetic_campaign() -> Campaign {
         recording: rec,
         stretches: vec![(0, 0, 7), (0, 10, 13)],
         span: Span::new(0, 13).unwrap(),
-        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() },
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
         witnessed: BTreeMap::new(),
     }
 }
@@ -439,9 +538,9 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     assert_eq!(cell(h2, "KRR#0/advisors", VALUE), &Cell::Value(Value::known(Fixed::from_i64(15_000_000, 5).unwrap())));
 
     let krr_rows = rows_of_owner(h2, "KRR#0");
-    let dec_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/decisions/")).expect("decision child row");
+    let dec_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/decision:synth_cat_works/")).expect("decision child row");
     assert!(matches!(cell(h2, dec_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Bridge Program"));
-    let adv_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/advisors/")).expect("advisor child row");
+    let adv_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/advisor:synth_council/")).expect("advisor child row");
     assert!(matches!(cell(h2, adv_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Maren Kestrel"));
 
     assert_eq!(cell(h2, "ZYY#1", VALUE), &Cell::Value(Value::known(Fixed::from_i64(4_500_000, 5).unwrap())));
@@ -491,7 +590,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let h11 = &by_hour[&11];
     assert_eq!(h11.missing, None);
     assert_eq!(cell(h11, "QRR#0", VALUE), &Cell::Value(Value::known(Fixed::from_i64(4_000_000, 5).unwrap())));
-    let targeted_child = rows_of_owner(h11, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/decisions/")).expect("targeted decision child");
+    let targeted_child = rows_of_owner(h11, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/decision:synth_cat_works/")).expect("targeted decision child");
     assert!(matches!(cell(h11, targeted_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Border Pact: Zeyy Federation"));
 }
 
@@ -518,7 +617,7 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     assert!(unavail.spec().empty.as_ref().is_some_and(|e| e.unavailable));
 
     let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
-    assert_eq!(model.rows().len(), 4);
+    assert_eq!(model.rows().len(), 6, "two categories, each with its kind and the item under it");
     let spent_col = model.columns().iter().position(|c| &*c.key == "spent").unwrap();
     let share_col = model.columns().iter().position(|c| &*c.key == "share").unwrap();
     let last_col = model.columns().iter().position(|c| &*c.key == "last").unwrap();
@@ -536,7 +635,12 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     let child_rows: Vec<usize> = (0..model.rows().len())
         .filter(|&i| matches!(model.rows().cell(i, 0), TableCell::Info(info) if info.parent.is_some()))
         .collect();
-    assert_eq!(child_rows.len(), 2);
+    assert_eq!(child_rows.len(), 4);
+    let item = model.rows().position(&RowKey::from("decisions/decision:synth_cat_works/")).map_or_else(
+        || (0..model.rows().len()).find(|&i| matches!(model.rows().cell(i, 0), TableCell::Info(info) if info.parent.as_ref().is_some_and(|p| p.as_str() == "decisions/decision:synth_cat_works"))),
+        Some,
+    );
+    assert!(item.is_some(), "an item sits under its kind, which sits under its category");
     for child in child_rows {
         assert!(matches!(model.rows().cell(child, share_col).value(), Some(Value::NotApplicable(_))));
     }
@@ -558,8 +662,8 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
         Registration::Chain(&DATASET),
         &instance,
         &[4, 11],
-        1,
-        "12213 bytes 8a1378268b11c0ba3df806d8c355eab3b7fd0709eb1704531eadd59feef13895",
+        2,
+        "16526 bytes 135a3b1c03b7830ee41a63e489cc4785ae8a36fca2f14f44499db86a6c84d8c5",
     );
 }
 
@@ -628,8 +732,8 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
         Registration::Chain(&DATASET),
         &instance,
         &[4, 11],
-        1,
-        "6130 bytes 3a32ff2d04ec4bac364f7e7f61f0e7bba4c234a8a2a6c96242580c57647b1b88",
+        2,
+        "6315 bytes 5a8140f5097add5f4c43d5867eb97b575a68aedff0206cd7b9ee6cebdb6d602a",
     );
 }
 
@@ -672,4 +776,46 @@ fn political_power_spending_breakdown_ring_shows_whole_parts_children_comparison
     let partial = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     assert!(matches!(partial.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));
     assert!(partial.rows.position(&RowKey::from("focus")).is_some());
+}
+
+#[test]
+fn politics_power_spending_groups_by_the_recorded_definitions_with_category_icons_and_filled_templates() {
+    let campaign = synthetic_campaign();
+    let by_hour = capture(&campaign, "political");
+    let named = |state: &State, key: &str| match cell(state, key, NAME.key) {
+        Cell::Text(text) => text.clone(),
+        other => panic!("{key} has no name: {other:?}"),
+    };
+    let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
+
+    let h2 = &by_hour[&2];
+    assert_eq!(cell(h2, "KRR#0/decisions", dataset::parts::ART.key), &Cell::Art(dataset::art::text_icon("decision_icon_small", "Decisions")), "a category carries its text icon");
+    assert_eq!(named(h2, "KRR#0/decisions/decision:synth_cat_works"), known("Public Works"), "a decision is grouped under its recorded category");
+    assert_eq!(cell(h2, "KRR#0/decisions/decision:synth_cat_works", VALUE), &Cell::Value(Value::known(Fixed::from_i64(5_000_000, 5).unwrap())));
+    assert_eq!(named(h2, "KRR#0/advisors/advisor:synth_council"), known("Civic Council"), "an advisor is grouped under the idea category of its seat");
+    let zyy = rows_of_owner(h2, "ZYY#1");
+    let undefined = zyy.iter().copied().find(|k| k.starts_with("ZYY#1/decisions/")).expect("the undefined decision stays under its category");
+    assert!(matches!(cell(h2, undefined, COMPOSITION.key), Cell::Text(t) if t.text().is_some_and(|s| s.as_str().contains("not defined in the recording's content"))), "and says why it is not grouped");
+
+    let h3 = &by_hour[&3];
+    let focus = rows_of_owner(h3, "KRR#0").into_iter().find(|k| k.starts_with("KRR#0/focus/")).expect("focus child row");
+    assert_eq!(named(h3, focus), known("Grand Charter"), "a focus is named by its definition's name key");
+
+    let h12 = &by_hour[&12];
+    assert_eq!(named(h12, "QRR#0/ideas:synth_cat_economy"), known("Economy Spirits"), "an idea's category is the idea category of its slot");
+    assert_eq!(cell(h12, "QRR#0/ideas:synth_cat_economy", dataset::parts::ART.key), &Cell::Art(dataset::art::text_icon("pol_idea", "Economy Spirits")));
+    let mill = rows_of_owner(h12, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/ideas:synth_cat_economy/")).expect("idea row");
+    assert_eq!(named(h12, mill), known("Mill Spirit"), "an idea with a name of its own is named by it");
+    let law = rows_of_owner(h12, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/laws/")).expect("a law is filed under laws");
+    assert_eq!(named(h12, law), known("Open Ledger"));
+    let upkeep = rows_of_owner(h12, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/dailyCosts/")).expect("daily cost row");
+    assert_eq!(named(h12, upkeep), known("Upkeep of synth_quarry"), "a modifier's template is filled with its recorded argument");
+
+    let mut unread = synthetic_campaign();
+    unread.facts.definitions = Arc::default();
+    let unread = capture(&unread, "political");
+    let flat = rows_of_owner(&unread[&2], "KRR#0");
+    assert!(flat.iter().any(|k| k.starts_with("KRR#0/decisions/") && !k.contains("decision:")), "without the recording's definitions an item stays under its category: {flat:?}");
+    let focus = rows_of_owner(&unread[&3], "KRR#0").into_iter().find(|k| k.starts_with("KRR#0/focus/")).expect("focus child row");
+    assert!(matches!(named(&unread[&3], focus), TextValue::Partial { reason, .. } if reason.as_str().contains("not opened")), "and a name its definition would give says why it is not given");
 }
