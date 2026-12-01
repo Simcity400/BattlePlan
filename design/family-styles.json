@@ -46,6 +46,7 @@
   "skeletonFigureWidth": 36,
   "skeletonRingRatio": 0.36,
   "skeletonLineCount": 3,
+  "viewSegmentCount": 3,
   "stateIconStroke": 1.5,
   "platePad": 12,
   "partialSwatch": 10,
@@ -72,6 +73,11 @@
    "role": "text-primary",
    "on": ["chipBand+chipSelectedBand"]
   },
+  "viewMenuInk": {
+   "role": "text-primary",
+   "on": ["chipBand", "chipHoverBand"]
+  },
+  "viewMenuRadius": "radius-round",
   "gripMark": "text-tertiary",
   "menuMark": "text-tertiary",
   "menuHoverMark": {
