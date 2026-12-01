@@ -47,9 +47,12 @@ impl Family for TimeChart {
     }
 
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        if let (ChartTarget::Hour(h), Some(column)) = (target, posed) {
+            return hour_tooltip(model, layout, *h, column);
+        }
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
-            (ChartTarget::Hour(_) | ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            (ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
     }
@@ -57,6 +60,27 @@ impl Family for TimeChart {
     fn drawn(model: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
         marks::drawn(model, layout)
     }
+}
+
+fn hour_tooltip(model: &TimeChartModel, l: &ChartLayout, hour: i32, column: Rect) -> Option<Tooltip> {
+    let plot = l.plot;
+    let width = plot.width();
+    let ((s0, e0), (s1, e1)) = (l.window, l.window_next);
+    let at = (hour - l.origin) as f32;
+    let placed = column.x0 > plot.x0 && width > 0.0;
+    let c = (column.x0 - plot.x0) / width;
+    let (ds, de) = (s1 - s0, e1 - e0);
+    let den = c * (de - ds) + ds;
+    let f = if placed && den != 0.0 { ((at - s0 - c * (e0 - s0)) / den).clamp(0.0, 1.0) } else { 0.0 };
+    let (a, z) = (s0 + f * ds, e0 + f * de);
+    let to_px = |d: f32| plot.x0 + (d - a) / (z - a) * width;
+    let shown = match l.pointer.filter(|_| placed && z > a) {
+        Some(px) => (l.origin.saturating_add((a + (px - plot.x0) / width * (z - a)).round() as i32)).clamp(model.series.origin(), model.hour()),
+        None => hour,
+    };
+    let x = if placed && z > a { to_px((shown - l.origin) as f32) } else { column.x0 };
+    let tip = tooltip(model, l, &ChartTarget::Hour(shown))?;
+    Some(Tooltip { anchor: Rect::new(x, tip.anchor.y0, x + 1.0, tip.anchor.y1), ..tip })
 }
 
 fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {
@@ -146,6 +170,7 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     let mut s = state.clone();
     s.hover = s.hover.filter(inside);
     s.pointer_y = s.pointer_y.filter(|_| s.hover.is_some());
+    s.pointer_x = s.pointer_x.filter(|_| s.hover.is_some());
     s.cursor = s.cursor.filter(inside);
     s.pinned = s.pinned.take().filter(|p| inside(&p.hour)).and_then(|p| match p.gap {
         None => Some(p),
@@ -198,10 +223,12 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             s.over = over.as_ref().map(|h| h.target.clone());
             s.hover = under(model, l, *at, over.as_ref()).map(|p| p.hour);
             s.pointer_y = s.hover.map(|_| at.y);
+            s.pointer_x = s.hover.map(|_| at.x);
         }
         Input::Leave => {
             s.hover = None;
             s.pointer_y = None;
+            s.pointer_x = None;
             s.over = None;
             s.drag = None;
         }
