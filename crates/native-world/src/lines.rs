@@ -44,3 +44,7 @@ lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines"
 pub const TERRITORY: Look = Look { measure: "States controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 
 lines!(TERRITORY_LINES, TERRITORY, territory, territory_step, "territory", "lines", "Territory", "World", "Lines", crate::territory::TERRITORY);
+
+pub const POLITICAL_POWER: Look = Look { measure: "Political power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
+
+lines!(POLITICAL_POWER_LINES, POLITICAL_POWER, political_power, political_power_step, "political-power", "default", "Political power", "Politics", "Lines", crate::political_power::POLITICAL_POWER);
