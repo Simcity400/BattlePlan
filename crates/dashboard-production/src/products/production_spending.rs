@@ -109,12 +109,10 @@ pub enum Domain {
 
 impl Domain {
     pub fn of(category: u64) -> Self {
-        if category & engine_executable::native_values::equipment_type::PLANE_MASK != 0 {
-            Self::Air
-        } else if category & engine_executable::native_values::equipment_type::SHIP_MASK != 0 {
-            Self::Naval
-        } else {
-            Self::Land
+        match replay_data::rows::EquipmentDomain::of(category) {
+            replay_data::rows::EquipmentDomain::Land => Self::Land,
+            replay_data::rows::EquipmentDomain::Air => Self::Air,
+            replay_data::rows::EquipmentDomain::Naval => Self::Naval,
         }
     }
 }

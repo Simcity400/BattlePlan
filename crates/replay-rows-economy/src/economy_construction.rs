@@ -100,6 +100,35 @@ value_struct!(ConstructionCompletion {
 });
 impl OpaqueValue for ConstructionCompletion {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EquipmentDomain {
+    Land,
+    Air,
+    Naval,
+}
+
+impl EquipmentDomain {
+    pub fn of(classifier_flags: u64) -> Self {
+        use engine_reference_values::native_values::equipment_type::{PLANE_MASK, SHIP_MASK};
+        if classifier_flags & PLANE_MASK != 0 {
+            Self::Air
+        } else if classifier_flags & SHIP_MASK != 0 {
+            Self::Naval
+        } else {
+            Self::Land
+        }
+    }
+
+    pub fn flags(self) -> u64 {
+        use engine_reference_values::native_values::equipment_type::{PLANE_MASK, SHIP_MASK};
+        match self {
+            Self::Land => 0,
+            Self::Air => PLANE_MASK,
+            Self::Naval => SHIP_MASK,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct VariantDefinitionRow {
