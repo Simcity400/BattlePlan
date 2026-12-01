@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::fold::{Facts, Hour};
+use dataset::fold::{Dataset, Facts, Fold, Hour};
 use dataset::level::Held;
 use dataset::stream::{Dark, Reading, Stream, StreamDataset};
 use dataset::testing::{Campaign, holder, recording, snapshot};
@@ -59,7 +59,7 @@ fn occupier(variant: Variant, slot: u32, h: u32) -> Option<OccupierTotalRow> {
 }
 
 fn occupier_of(state: u32, h: u32) -> u32 {
-    if state == 9 && h >= 80 { 5 } else { state % 4 }
+    if (state == 9 || state == 10) && h >= 80 { 5 } else { state % 4 }
 }
 
 fn owner_of(state: u32) -> u32 {
@@ -86,6 +86,9 @@ fn resistance(variant: Variant, state: u32, h: u32) -> StateResistanceRow {
 }
 
 fn levels(state: u32, h: u32) -> (i64, i64) {
+    if state == 10 {
+        return (5_000_000, 1_000_000);
+    }
     (i64::from(state) * 500_000 + i64::from(h) * 1_000, i64::from(state) * 100_000 + i64::from(h) * 500)
 }
 
@@ -301,4 +304,144 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
         other => panic!("no reading at the playhead: {other:?}"),
     };
     assert_eq!(at, Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
+}
+
+thread_local! {
+    static STATES_TAKEN: RefCell<Vec<(i32, State)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Watch {
+    inner: Box<dyn Fold>,
+    hour: i32,
+}
+
+impl Fold for Watch {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.hour = at.hour;
+        self.inner.hour(at);
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.inner.gap(reason);
+    }
+
+    fn gap_at(&mut self, hour: i32, reason: &str) {
+        self.hour = hour;
+        self.inner.gap_at(hour, reason);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let changed = self.inner.take(out);
+        let state = self.inner.shown().clone();
+        STATES_TAKEN.with(|taken| taken.borrow_mut().push((self.hour, state)));
+        changed
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.inner.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.inner.shown()
+    }
+}
+
+static WATCHED_STATES: Dataset = Dataset {
+    descriptor: &crate::occupied_states::OCCUPIED_STATES,
+    inputs: crate::occupied_states::DATASET.inputs,
+    stored: crate::occupied_states::DATASET.stored,
+    seed: crate::occupied_states::DATASET.seed,
+    series: false,
+    open: |instance, facts| Box::new(Watch { inner: (crate::occupied_states::DATASET.open)(instance, facts), hour: 0 }),
+};
+
+fn states_hours(campaign: &Campaign) -> BTreeMap<i32, State> {
+    STATES_TAKEN.with(|taken| taken.borrow_mut().clear());
+    let registration = Registration::Chain(&WATCHED_STATES);
+    bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
+    STATES_TAKEN.with(|taken| std::mem::take(&mut *taken.borrow_mut())).into_iter().collect()
+}
+
+fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
+    let t = &state.table;
+    Some(t.cell(t.position(&RowKey::from(row))?, t.column(column)?))
+}
+
+fn text(cell: Option<&Cell>) -> Option<(String, bool)> {
+    match cell? {
+        Cell::Text(TextValue::Known(text)) => Some((text.as_str().to_owned(), true)),
+        Cell::Text(TextValue::Partial { text, .. }) => Some((text.as_str().to_owned(), false)),
+        _ => None,
+    }
+}
+
+fn why(cell: Option<&Cell>) -> Option<String> {
+    match cell? {
+        Cell::Text(TextValue::NotRecorded(why)) | Cell::Value(widget_core::Value::NotRecorded(why)) => Some(why.as_str().to_owned()),
+        Cell::Text(TextValue::Partial { reason, .. }) => Some(reason.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+fn figure(cell: Option<&Cell>) -> Option<Fixed> {
+    cell?.value().and_then(widget_core::Value::measured)
+}
+
+fn keys(state: &State) -> Vec<&str> {
+    state.table.rows().iter().map(|row| row.key.as_str()).collect()
+}
+
+#[test]
+fn occupied_states_show_each_state_with_active_resistance_hour_by_hour() {
+    let hours = states_hours(&campaign(ORDINARY));
+    let at = |h: i32| &hours[&h];
+    let mut seven = keys(at(7));
+    seven.sort_unstable();
+    let mut expected: Vec<String> = (1..=12).map(|state| format!("state#{state}")).collect();
+    expected.sort_unstable();
+    assert_eq!(seven, expected, "a row for every state whose resistance is active against an occupied country; none for an inactive one or one with no occupied country");
+    assert_eq!(text(cell(at(7), "state#2", "name")), Some(("Northmarch".to_owned(), true)), "the custom name the game stored");
+    assert_eq!(text(cell(at(7), "state#3", "name")), Some(("Vale of Osk".to_owned(), true)), "else the name its owner gave it");
+    assert_eq!(text(cell(at(7), "state#5", "name")), Some(("State 5".to_owned(), false)), "else the state's id, marked as not named");
+    assert!(why(cell(at(7), "state#5", "name")).is_some_and(|why| why.contains("content template")), "and it says why");
+    assert_eq!(text(cell(at(7), "state#1", "owner")).map(|t| t.0), Some(tag(owner_of(1))), "the owner is named through its country link and slot");
+    assert_eq!(text(cell(at(7), "state#1", "occupier")).map(|t| t.0), Some(tag(occupier_of(1, 7))), "the occupier is the state's controller");
+    assert!(matches!(cell(at(7), "state#1", "owner-art"), Some(Cell::Art(_)) | Some(Cell::Empty)), "the owner's flag sits beside its name");
+    let (level, compliance) = levels(6, 7);
+    assert_eq!(figure(cell(at(7), "state#6", "resistance")), Some(Fixed::new(i128::from(level), 5).unwrap()), "resistance in percent from hundred-thousandths");
+    assert_eq!(figure(cell(at(7), "state#6", "compliance")), Some(Fixed::new(i128::from(compliance), 5).unwrap()));
+    assert!(why(cell(at(7), "state#7", "occupier")).is_some_and(|why| why.contains("no recorded country link")), "a controller with no country link is not recorded, with why");
+    assert!(at(7).population.refused.as_ref().is_some_and(|why| why.as_str().starts_with("1 occupied state is not shown")), "a state that States does not hold is counted, not dropped silently: {:?}", at(7).population);
+    assert!(keys(at(40)).contains(&"state#4") && !keys(at(55)).contains(&"state#4"), "a state whose resistance ends leaves the table");
+    assert_eq!(text(cell(at(85), "state#9", "occupier")).map(|t| t.0), Some(tag(COUNT)), "a new occupier is named by the tag its slot holds at the hour");
+    assert_eq!(text(cell(at(85), "state#10", "occupier")).map(|t| t.0), Some(tag(COUNT)), "a new occupier is shown even while the state's resistance stands still");
+    assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused: {:?}", at(46).missing);
+    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Occupied states are not known at this hour")), "the hour is refused, naming the table, while StateResistance is not recorded: {:?}", at(101).missing);
+    assert_eq!(keys(at(110)).len(), 11, "the rows come back with the table, less the state whose resistance ended");
+}
+
+#[test]
+fn occupied_states_are_keyed_by_state_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Chain(&crate::occupied_states::DATASET);
+    assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "countries are named through their slots, so other ids on the same slots store the same bytes");
+    assert_eq!(stored(registration, Variant { alias: true, ..ORDINARY }), stored(registration, ORDINARY), "a controller named through another link of the same slot is the same occupier");
+    pinned(registration, 1, "49596 bytes a2114b7d67b49460b444c02d14ba1331d035abd63a7d6eb874d2e384c04cf536");
+}
+
+#[test]
+fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_with_their_flags() {
+    let view: &View = &crate::occupied_states_table::TABLE;
+    let Program::Table(program) = view.program else { panic!("occupied states is a table") };
+    let state = states_hours(&campaign(ORDINARY)).remove(&7).unwrap();
+    let model = program(&view.options(Vec::new()).unwrap(), &state, &dataset::rows::population(&state), &views::Beside::NONE, 7).unwrap();
+    let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(columns[1..], ["item", "owner", "resistance", "compliance", "occupier"], "the state, its owner, resistance, compliance and its occupier");
+    let resistance = model.column("resistance").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(resistance).unwrap(), widget_core::Direction::Descending)), "the most resisted state first");
+    assert_eq!(model.len(), 12);
+    assert!(model.spec().warnings.iter().any(|w| w.contains("1 occupied state is not shown")), "the table says a state is missing: {:?}", model.spec().warnings);
 }
