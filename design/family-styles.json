@@ -1428,18 +1428,21 @@
   "buttonPressBand": "fill-press",
   "buttonInk": {
    "role": "text-primary",
-   "on": ["buttonBand", "buttonHoverBand", "buttonPressBand"]
+   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand"]
   },
   "primaryBand": "accent",
   "primaryInk": {
    "role": "text-on-accent",
-   "on": ["primaryBand"]
+   "on": ["chrome+primaryBand"]
   },
-  "quietInk": "text-secondary",
+  "quietInk": {
+   "role": "text-secondary",
+   "on": ["chrome"]
+  },
   "dangerBand": {"role": "negative", "opacity": "dangerOpacity"},
   "dangerInk": {
    "role": "text-primary",
-   "on": ["dangerBand"]
+   "on": ["chrome+dangerBand"]
   },
   "controlLine": "hairline-strong",
   "dividerLine": "hairline",
@@ -1447,19 +1450,22 @@
   "rowSelectedBand": "row-selected",
   "rowInk": {
    "role": "text-primary",
-   "on": ["rowHoverBand", "rowSelectedBand"]
+   "on": ["chrome+rowHoverBand", "chrome+rowSelectedBand"]
   },
   "tabTrackBand": "fill-control",
   "tabSelectedBand": "accent-soft",
   "tabInk": {
    "role": "text-secondary",
-   "on": ["tabTrackBand"]
+   "on": ["chrome+tabTrackBand"]
   },
   "tabSelectedInk": {
    "role": "text-primary",
-   "on": ["tabTrackBand+tabSelectedBand"]
+   "on": ["chrome+tabTrackBand+tabSelectedBand"]
   },
-  "groupInk": "text-secondary",
+  "groupInk": {
+   "role": "text-secondary",
+   "on": ["chrome"]
+  },
   "overlayPlate": "glass-overlay-flat",
   "overlayGround": "surface-canvas",
   "overlayLine": "glass-edge",
@@ -1482,12 +1488,12 @@
   "noticeBand": {"role": "warning", "opacity": "noticeOpacity"},
   "noticeInk": {
    "role": "text-primary",
-   "on": ["noticeBand"]
+   "on": ["chrome+noticeBand"]
   },
   "errorBand": {"role": "negative", "opacity": "noticeOpacity"},
   "errorInk": {
    "role": "text-primary",
-   "on": ["errorBand"]
+   "on": ["chrome+errorBand"]
   },
   "scrimBand": {"role": "surface-canvas", "opacity": "scrimOpacity"},
   "dropBand": {"role": "accent", "opacity": "dropOpacity"},
@@ -1495,7 +1501,7 @@
   "focusLine": "focus-ring",
   "transportMark": {
    "role": "text-primary",
-   "on": ["buttonBand", "buttonHoverBand"]
+   "on": ["chrome+buttonBand", "chrome+buttonHoverBand"]
   },
   "scrollTint": "hairline-strong"
  }

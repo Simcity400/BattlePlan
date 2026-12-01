@@ -129,7 +129,7 @@ fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
         Zoom::Window(a, z) => {
             let (first, last) = (i64::from(first), i64::from(last));
             let span = i64::from(z) - i64::from(a);
-            if span >= last - first {
+            if span > last - first {
                 return Zoom::Whole;
             }
             let a = i64::from(a).clamp(first, last - span);

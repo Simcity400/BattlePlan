@@ -51,7 +51,7 @@ impl Demo {
         let cache = Cache::new(cache, u64::MAX)?;
         let manifest: Manifest = dataset::read_manifests(&cache, &identity)?.into_iter().next().ok_or_else(|| io::Error::other("nothing is baked for this recording yet: run battleplan-bake on it"))?;
         let span = manifest.span;
-        let mut store = Store::new(cache, manifest.recording, span);
+        let mut store = Store::new(cache, manifest.recording, span, catalogue::dataset);
         let country = country.or_else(|| leader(&mut store, i32::try_from(i64::from(span.first()) + (dataset::hours(span) - 1) / 3).unwrap_or(span.first())));
         let tag = country.clone().map(Arc::from);
         let grid = [

@@ -20,7 +20,7 @@ use crate::cadence::{Clock, on_grid, stride};
 use crate::core::{AHEAD, Content, Damage, Delivery, Found, Progress, Request};
 use crate::hosted::{BuiltProgram, model};
 use crate::page::{Page, Placement};
-use crate::store::{Read, window_at};
+use crate::store::{Read, reach, window_at};
 use crate::stream_tests::{CHART, Memory, chart};
 use dataset::chart_read::{self, Edge};
 use dataset::stream::Reading as Said;
@@ -49,6 +49,15 @@ fn unit_of(hour: i32) -> Span {
 
 fn within(unit: Span, hour: i32) -> bool {
     (unit.first()..=unit.last()).contains(&hour)
+}
+
+fn touched(scope: Option<Scope>, hour: i32) -> (i32, i32) {
+    scope.map_or((hour, hour), |scope| reach(Span::new(FIRST, LAST).unwrap(), scope, hour))
+}
+
+fn blocked(unit: Span, scope: Option<Scope>, hour: i32) -> bool {
+    let (first, last) = touched(scope, hour);
+    unit.first() <= last && unit.last() >= first
 }
 
 fn refused(hour: i32) -> bool {
@@ -239,7 +248,7 @@ impl World {
         if !recorded(hour) {
             return Found::Outside;
         }
-        if let Some(unit) = damaged.iter().find(|u| within(**u, hour)) {
+        if let Some(unit) = damaged.iter().filter(|u| blocked(**u, request.window, hour)).min_by_key(|u| u.first()) {
             return Found::Damaged(*unit);
         }
         if let Some(scope) = request.window {
@@ -281,7 +290,7 @@ enum How {
     Now,
     Then,
     Fail,
-    Damage,
+    Damage(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -495,7 +504,8 @@ impl Run {
 
     fn known_damaged(&self, source: usize, hour: i32) -> Option<Span> {
         let instance = self.page.engine().instance(source);
-        self.reports.iter().map(|d| (&d.instance, d.chunk)).chain(self.owed.iter().map(|(i, c)| (i, *c))).find(|(i, c)| *i == instance && within(*c, hour)).map(|(_, c)| c)
+        let scope = self.page.engine().scope(source);
+        self.reports.iter().map(|d| (&d.instance, d.chunk)).chain(self.owed.iter().map(|(i, c)| (i, *c))).filter(|(i, c)| *i == instance && blocked(*c, scope, hour)).map(|(_, c)| c).min_by_key(|c| c.first())
     }
 
     fn told(&self, source: usize, hour: i32) -> Option<&Told> {
@@ -682,9 +692,11 @@ impl Run {
             How::Now => self.world.answer(self.world.now, &request),
             How::Then => self.world.answer_with(then, &damaged, &request),
             How::Fail => Found::Failed(FAILURE.into()),
-            How::Damage => {
-                if recorded(request.hour) && !self.world.damaged.contains(&unit_of(request.hour)) {
-                    self.world.damaged.push(unit_of(request.hour));
+            How::Damage(pick) => {
+                let (first, last) = touched(request.window, request.hour);
+                let hour = first + i32::try_from(pick % usize::try_from(last - first + 1).unwrap_or(1)).unwrap_or(0);
+                if recorded(request.hour) && recorded(hour) && !self.world.damaged.contains(&unit_of(hour)) {
+                    self.world.damaged.push(unit_of(hour));
                 }
                 self.world.answer(self.world.now, &request)
             }
@@ -1209,7 +1221,7 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 let at = pick % run.pending.len();
                 let how = match op {
                     Op::Fail { .. } => How::Fail,
-                    Op::Damage { .. } => How::Damage,
+                    Op::Damage { pick } => How::Damage(pick / 7),
                     _ if case.then => How::Then,
                     _ => How::Now,
                 };

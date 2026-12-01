@@ -55,7 +55,6 @@ PENDING = [
     "table.tertiaryInk",
     "timeChart.secondaryOpacity",
     "timeChart.stackFillOpacity",
-    "timeline.playhead",
 ]
 
 
@@ -273,14 +272,14 @@ class Design(unittest.TestCase):
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
         self.assertEqual([e["pairing"] for e in tokens["gate"]["pending"]], PENDING)
-        self.assertEqual(len(PENDING), 17)
+        self.assertEqual(len(PENDING), 16)
         self.assertTrue(all(e["reason"].strip() for e in tokens["gate"]["pending"]))
 
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.edit(root, "family-styles.json", lambda s: s["frame"].update(
-                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand"], "opacity": "heldOpacity"},
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand"], "opacity": "heldOpacity"},
                 chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
                 chipSelectedBand="accent-soft",
                 heldOpacity=0.37,
@@ -288,11 +287,12 @@ class Design(unittest.TestCase):
             ))
             self.assertEqual(run(root, "generate")[0], 0)
             line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
-            self.assertIn("on: &[&[], &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]], opacity: 0.37 }", line)
+            self.assertIn("on: &[(GlassSurface::Panel, &[]), (GlassSurface::Panel, &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]), (GlassSurface::Chrome, &[]), (GlassSurface::Chrome, &[(ColourRole::FillControl, 0.25)])], opacity: 0.37 }", line)
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["subtitleInk"]}), ("frame.titleInk.on", "subtitleInk")),
+                ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["chipBand+chrome"]}), ("frame.titleInk.on", "chrome", "not a surface")),
                 ("family-styles.json", lambda s: s["frame"].update(artEdge={"role": "glass-edge", "on": ["chipBand"]}), ("frame.artEdge", "decoration")),
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "opacity": "titleKeepRatio"}), ("frame.titleInk.opacity", "titleKeepRatio")),
                 ("family-styles.json", lambda s: s["frame"].update(panelTint="glass-panel"), ("frame.panelTint", "glass.surfaces.panel.tint")),
@@ -301,6 +301,35 @@ class Design(unittest.TestCase):
             for name, change, needles in cases:
                 with self.subTest(needles[0]):
                     self.refused(root, name, change, *needles)
+            self.edit(root, "schema.json", lambda c: c["families"]["frame"].append("chrome"))
+            self.refused(root, "family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["chrome"]}, chrome="accent-soft"), "frame.titleInk.on", "'chrome' names both a glass surface and a key of frame")
+
+    def test_positive_rank_settling_time_survives_chart_motion_scaling(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            chart = lambda change: lambda t: t["appearance"]["chartMotion"].update(change)
+            self.refused(root, "tokens.json", chart({"smoothMs": 72001}), "appearance.chartMotion.snappyMs", "to 0 ms")
+            self.refused(root, "tokens.json", chart({"smoothMs": 200001, "snappyMs": 200001}), "appearance.chartMotion.cinematicMs", "to 0 ms")
+            self.edit(root, "tokens.json", chart({"snappyMs": 45}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
+    def test_glass_reference_and_max_must_be_distinct_as_f32(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            setting = lambda key, change: lambda t: t["appearance"][key].update(change)
+            self.refused(root, "tokens.json", setting("glass", {"max": 78.000001}), "appearance.glass", "f32")
+            self.refused(root, "tokens.json", setting("radius", {"reference": 1e-46, "min": 0}), "appearance.radius", "f32")
+            self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
+    def test_chrome_at_max_has_zero_blur_when_panel_and_chrome_share_a_role(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            surfaces = lambda change: lambda t: change(t["glass"]["surfaces"], t["glass"]["backdrop"])
+            self.refused(root, "tokens.json", surfaces(lambda g, b: g["chrome"].update(blur="blur-panel")), "glass.surfaces.chrome.blur", "blur-panel", "appearance.glass", "appearance.chromeGlass")
+            self.refused(root, "tokens.json", surfaces(lambda g, b: b.update(bakeBlur="blur-panel")), "glass.backdrop.bakeBlur", "blur-panel", "appearance.glass")
+            self.edit(root, "tokens.json", surfaces(lambda g, b: g["overlay"].update(blur="blur-panel")))
+            self.assertEqual(run(root, "generate")[0], 0)
 
     def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
         tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))
