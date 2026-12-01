@@ -258,6 +258,24 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
     Ok(())
 }
 
+#[test]
+fn a_zoom_made_against_a_longer_recording_settles_inside_the_shorter_one() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |hour: i32| {
+        let mut b = TimeChartBuilder::lines(H1936, hour, "Value", Format::Integer);
+        b.line("L0", who("Line L0", 0));
+        widget_core::model::Valid::new(b.build().unwrap().into_model()).unwrap()
+    };
+    let mut panel = chart_panel((200.0, 140.0));
+    panel.set_model(model(H1936 + 26), None);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.set_model(model(H1936 + 24), None);
+    let _ = panel.wheel(&cx, Point::new(79.94, 85.2), Point::new(0.0, -1.0));
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(names_only_what_is_displayed(&panel), Ok(()));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
 
@@ -318,4 +336,259 @@ fn the_legend_pages_by_key_across_a_reorder() {
     panel.set_model(widget_core::model::Valid::new(legend_of(&keys)).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!(first_entry(&panel), Some(paged), "the page starts at the same series after the lines reorder");
+}
+
+fn marked(hour: i32, markers: &[(&str, i32, bool)]) -> TimeChartModel {
+    marked_from(H1936, hour, markers)
+}
+
+fn marked_from(origin: i32, hour: i32, markers: &[(&str, i32, bool)]) -> TimeChartModel {
+    let mut b = TimeChartBuilder::lines(origin, hour, "V", Format::Integer);
+    b.line("A", who("A", 0)).readings((origin..=hour).step_by(10).map(|h| (h, known(i64::from(h % 7)))));
+    for &(key, at, icon) in markers {
+        let m = b.marker(key, at, "Event");
+        if icon {
+            m.art(Art::new("icon:e", "E"));
+        }
+    }
+    b.build().unwrap().into_model()
+}
+
+fn press_release(kit: &Kit, panel: &mut widget_core::Panel<TimeChart>, at: Point) -> Vec<Intent> {
+    let cx = kit.cx();
+    let mut i = panel.press(&cx, at, widget_core::Button::Primary);
+    i.extend(panel.release(&cx, at, widget_core::Button::Primary));
+    i
+}
+
+#[test]
+fn an_icon_keeps_its_pixel_hit_width_when_the_campaign_window_grows() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = marked(H1936 + 100, &[("m", H1936 + 50, true)]);
+    let mut b = a.clone();
+    let mut st = a.step(H1936 + 200).unwrap();
+    st.reading("A", &known(3));
+    b.change(&st.finish().unwrap()).unwrap();
+    let mut panel = chart_panel((700.0, 300.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    assert_eq!((l.window, l.window_next), ((0.0, 100.0), (0.0, 200.0)), "the whole campaign doubles");
+    let icon = &l.markers[0];
+    assert!(icon.icon.is_some());
+    panel.pose(&cx, &Clock::still(1.0));
+    let centre = l.plot.x0 + (icon.at - l.window_next.0) * l.plot.width() / (l.window_next.1 - l.window_next.0);
+    let at = Point::new(centre + 7.0, l.marker_lane.centre().y);
+    assert_eq!(press_release(&kit, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the icon is still 18 px wide at the end of the glide, so 7 px right of its centre is the icon");
+}
+
+#[test]
+fn a_marker_cannot_take_a_tick_click_before_its_own_slot_is_half_visible() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut panel = shown_panel(&kit, marked(H1936 + 100, &[("tick", H1936 + 50, false)]), (700.0, 300.0));
+    panel.set_model(widget_core::model::Valid::new(marked(H1936 + 100, &[("tick", H1936 + 50, false), ("icon", H1936 + 51, true)])).unwrap(), None);
+    panel.rebuild(&cx, Fades { enter: 0.25, exit: 0.25 });
+    let l = panel.layout().unwrap().clone();
+    let (tick, icon) = (&l.markers[0], &l.markers[1]);
+    assert!(tick.icon.is_none() && icon.icon.is_some());
+    let at = Point::new(icon.hit.centre().x, l.marker_lane.centre().y);
+    assert!((l.to_px(tick.at) - at.x).abs() < f32::midpoint(kit.styles.time_chart.marker_icon, 0.0), "the tick reaches under the icon's centre");
+    panel.pose(&cx, &Clock::still(0.0));
+    assert_eq!(press_release(&kit, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the entering icon is invisible, so the tick under it takes the click");
+    panel.pose(&cx, &Clock { dt: 0.25, ..Clock::still(0.0) });
+    assert_eq!(press_release(&kit, &mut panel, at), vec![Intent::Seek { hour: H1936 + 51 }], "the icon has entered and is painted over the tick");
+}
+
+fn trailing_glide() -> (TimeChartModel, TimeChartModel) {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 96, "V", Format::Integer);
+    b.trailing_days(4);
+    b.line("A", who("A", 0)).readings((0..=96).map(|h| (H1936 + h, known(i64::from(h)))));
+    let a = b.build().unwrap().into_model();
+    let mut n = a.clone();
+    let mut st = a.step(H1936 + 120).unwrap();
+    for h in 97..=120 {
+        st.reading_at("A", H1936 + h, &known(i64::from(h)));
+    }
+    n.change(&st.finish().unwrap()).unwrap();
+    (a, n)
+}
+
+fn resting_in_a_glide(kit: &Kit, x: f32) -> widget_core::Panel<TimeChart> {
+    let cx = kit.cx();
+    let (a, n) = trailing_glide();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(n).unwrap()));
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    assert_eq!((l.window, l.window_next), ((0.0, 96.0), (24.0, 120.0)));
+    panel.pose(&cx, &Clock::still(0.0));
+    let _ = panel.pointer_move(&cx, Point::new(l.plot.x0 + x * l.plot.width(), l.plot.centre().y));
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.0));
+    panel
+}
+
+#[test]
+fn keyboard_pin_uses_the_hour_shown_under_a_resting_pointer() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut panel = resting_in_a_glide(&kit, 0.5);
+    assert_eq!(panel.state().hover, Some(H1936 + 48));
+    panel.pose(&cx, &Clock::still(0.5));
+    assert_eq!(panel.tooltip().and_then(|t| t.hour), Some(H1936 + 60), "half way through the glide the pointer rests over hour 60");
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.5));
+    assert_eq!(panel.layout().unwrap().hover.as_ref().map(|h| h.hour), Some(H1936 + 60), "the crosshair stands at the hour the tooltip names");
+    assert_eq!(panel.tooltip().and_then(|t| t.hour), Some(H1936 + 60));
+    let _ = keyed(&kit, &mut panel, Nav::Pin);
+    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: H1936 + 60, gap: None }), "Pin pins the hour the tooltip named");
+}
+
+#[test]
+fn a_resting_hover_survives_its_original_column_leaving_the_clip() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut panel = resting_in_a_glide(&kit, 0.05);
+    assert_eq!(panel.state().hover, Some(H1936 + 5));
+    panel.pose(&cx, &Clock::still(0.5));
+    assert_eq!(panel.tooltip().and_then(|t| t.hour), Some(H1936 + 17), "hour 5 has left the plot; the pointer rests over hour 17");
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.5));
+    let l = panel.layout().unwrap().clone();
+    let tip = panel.tooltip().expect("the hour under the resting pointer");
+    assert_eq!(tip.hour, Some(H1936 + 17));
+    let drawn = l.plot.x0 + (17.0 - 12.0) * l.plot.width() / 96.0;
+    assert!((tip.anchor.x0 - drawn).abs() < 0.05, "hour 17 is drawn at {drawn} and its tooltip points at {}", tip.anchor.x0);
+}
+
+fn zoomed_and_dragged(kit: &Kit) -> (widget_core::Panel<TimeChart>, Point, Option<crate::Zoom>) {
+    let cx = kit.cx();
+    let mut panel = shown_panel(kit, branch(H1936, H1936 + 2000), (700.0, 300.0));
+    let plot = panel.layout().unwrap().plot;
+    let from = Point::new(plot.x0 + 0.25 * plot.width(), plot.centre().y);
+    for _ in 0..6 {
+        let _ = panel.wheel(&cx, from, Point::new(0.0, -1.0));
+        panel.rebuild(&cx, Fades::NONE);
+    }
+    assert!(matches!(panel.state().zoom, Some(crate::Zoom::Window(..))));
+    let to = Point::new(from.x + 40.0, from.y);
+    let _ = panel.pointer_move(&cx, from);
+    let _ = panel.press(&cx, from, widget_core::Button::Primary);
+    let _ = panel.pointer_move(&cx, to);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.0));
+    let zoom = panel.state().zoom;
+    (panel, to, zoom)
+}
+
+#[test]
+fn resizing_under_a_stationary_drag_does_not_pan_the_chart_again() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let (mut panel, _, panned) = zoomed_and_dragged(&kit);
+    assert!(panel.state().drag.as_ref().is_some_and(|d| d.moved), "the drag has panned");
+    panel.resize((450.0, 300.0));
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.0));
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.state().zoom, panned, "a resize under the still pointer is not a pointer move");
+}
+
+#[test]
+fn losing_focus_ends_a_chart_drag() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let (mut panel, to, panned) = zoomed_and_dragged(&kit);
+    let _ = panel.focus(&cx, false);
+    assert_eq!(panel.state().drag, None, "losing focus ends the drag");
+    let _ = panel.pointer_move(&cx, Point::new(to.x + 60.0, to.y));
+    assert_eq!(panel.state().zoom, panned, "a later move does not pan");
+}
+
+#[test]
+fn replacing_a_marker_during_a_press_cannot_seek_to_its_replacement() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |origin: i32| marked_from(origin, origin + 100, &[("m", origin + 50, false)]);
+    let mut panel = shown_panel(&kit, with(H1936), (700.0, 300.0));
+    let l = panel.layout().unwrap().clone();
+    let at = Point::new(l.markers[0].hit.centre().x, l.marker_lane.centre().y);
+    let _ = panel.pointer_move(&cx, at);
+    let _ = panel.press(&cx, at, widget_core::Button::Primary);
+    shown(&kit, &mut panel, marked(H1936 + 100, &[]));
+    shown(&kit, &mut panel, with(H1936 + 500));
+    let again = panel.layout().unwrap();
+    assert!((again.markers[0].hit.centre().x - at.x).abs() < 0.5, "the replacement stands where the pressed marker stood");
+    assert_eq!(panel.release(&cx, at, widget_core::Button::Primary), Vec::new(), "the pressed marker is gone, so its release seeks nowhere");
+}
+
+fn pinned_gap_recordings() -> (TimeChartModel, TimeChartModel) {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 80, "V", Format::Integer);
+    b.gap(H1936 + 15, Some(H1936 + 35), crate::Darkness::Gap, "Game not running");
+    b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 10, known(2)), (H1936 + 40, known(3)), (H1936 + 80, known(4))]);
+    let a = b.build().unwrap().into_model();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 80, "V", Format::Integer);
+    b.first(H1936 + 25);
+    b.gap(H1936 + 15, Some(H1936 + 24), crate::Darkness::Gap, "Game not running");
+    b.line("A", who("A", 0)).readings([(H1936 + 30, known(3)), (H1936 + 80, known(4))]);
+    (a, b.build().unwrap().into_model())
+}
+
+#[test]
+fn a_gap_pin_settles_once_when_the_new_recording_starts_after_the_gap() {
+    let kit = Kit::new();
+    let size = (600.0, 300.0);
+    let (a, b) = pinned_gap_recordings();
+    let mut panel = shown_panel(&kit, a.clone(), size);
+    let l = panel.layout().unwrap().clone();
+    let at = Point::new(l.to_px(25.0), l.plot.centre().y);
+    let _ = click(&kit, &mut panel, at);
+    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: H1936 + 25, gap: Some(RowKey::from(format!("gap:{}", H1936 + 15).as_str())) }), "the click pins hour 25 in the gap");
+    let valid = |m: &TimeChartModel| Some((widget_core::model::Valid::new(m.clone()).unwrap(), None));
+    let step = |model, pokes| widget_core::testing::Step { model, revision: 1, size, pokes };
+    let steps = vec![step(valid(&a), Vec::new()), step(None, vec![widget_core::testing::Poke::Click(at)]), step(valid(&b), vec![widget_core::testing::Poke::Leave])];
+    let check = widget_core::testing::KeptKit { seed: 1, ..super::reading::kit_of(&kit) };
+    let result = widget_core::testing::kept_matches_full(&check, &steps);
+    assert!(result.is_ok(), "{result:?}");
+    shown(&kit, &mut panel, b);
+    assert_eq!(panel.state().pinned, None, "the gap now ends before the recording's first hour, so the pin goes on the first settle");
+}
+
+fn many_gaps(n: i32) -> TimeChartModel {
+    let hour = H1936 + 10 * n + 200;
+    let mut b = TimeChartBuilder::lines(H1936, hour, "V", Format::Integer);
+    b.trailing_days(4);
+    let reason = "The game was not running while this stretch of the campaign was played elsewhere";
+    for i in 0..n {
+        b.gap(H1936 + 10 * i, Some(H1936 + 10 * i + 4), crate::Darkness::Gap, reason);
+    }
+    b.gap(hour - 50, Some(hour - 30), crate::Darkness::Gap, reason);
+    b.line("A", who("A", 0)).readings([(hour - 90, known(1)), (hour - 60, known(2)), (hour - 20, known(3)), (hour, known(4))]);
+    b.build().unwrap().into_model()
+}
+
+fn second_move_allocations(kit: &Kit, n: i32) -> u64 {
+    let cx = kit.cx();
+    let mut panel = shown_panel(kit, many_gaps(n), (700.0, 300.0));
+    let l = panel.layout().unwrap().clone();
+    assert_eq!(l.gaps.len(), 1, "one gap is in the window");
+    let g = &l.gaps[0];
+    let y = l.plot.centre().y;
+    let _ = panel.pointer_move(&cx, Point::new(l.to_px(g.x0 + 2.0), y));
+    assert!(matches!(panel.state().over, Some(ChartTarget::Gap(_))), "{:?}", panel.state().over);
+    let before = super::allocations();
+    let _ = panel.pointer_move(&cx, Point::new(l.to_px(g.x0 + 6.0), y));
+    let spent = super::allocations() - before;
+    assert!(matches!(panel.state().over, Some(ChartTarget::Gap(_))));
+    spent
+}
+
+#[test]
+fn hovering_one_chart_gap_does_not_allocate_for_offscreen_gaps() {
+    let kit = Kit::new();
+    let few = second_move_allocations(&kit, 15);
+    let many = second_move_allocations(&kit, 1500);
+    assert_eq!(many, few, "a move within the one visible gap allocates the same with 1,500 gaps behind the window as with 15");
 }

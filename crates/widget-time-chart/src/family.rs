@@ -39,8 +39,12 @@ impl Family for TimeChart {
         reduce(model, layout, state, input, cx)
     }
 
-    fn pointed(_: &TimeChartModel, state: &ChartState, _: &ChartLayout) -> Option<ChartTarget> {
-        state.pointed()
+    fn pointed(_: &TimeChartModel, state: &ChartState, layout: &ChartLayout) -> Option<ChartTarget> {
+        let shown = state.pointed();
+        match (&shown, &layout.hover, layout.pointer) {
+            (Some(ChartTarget::Hour(_)), Some(h), Some(px)) if state.pinned.is_none() && state.pointer_x == Some(px) && holds(layout, h.at) => Some(ChartTarget::Hour(h.hour)),
+            _ => shown,
+        }
     }
 
     fn hover(state: &ChartState) -> Self::Hover {
@@ -51,12 +55,8 @@ impl Family for TimeChart {
         ChartState { over, hover, pointer_x, pointer_y, ..state.clone() }
     }
 
-    fn rest(model: &TimeChartModel, layout: &ChartLayout, hover: &Self::Hover, rest: &widget_core::Rest<ChartTarget>) -> Self::Hover {
-        if rest.over.as_ref().map(|h| &h.target) == hover.0.as_ref() {
-            return hover.clone();
-        }
-        let hour = under(model, layout, rest.at, rest.over.as_ref()).map(|p| p.hour);
-        (rest.over.as_ref().map(|h| h.target.clone()), hour, hour.map(|_| rest.at.x), hour.map(|_| rest.at.y))
+    fn rest(model: &TimeChartModel, layout: &ChartLayout, _: &Self::Hover, rest: &widget_core::Rest<ChartTarget>) -> Self::Hover {
+        hovered_at(model, layout, rest.at, rest.over.as_ref())
     }
 
     fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {
@@ -77,6 +77,15 @@ impl Family for TimeChart {
     fn drawn(model: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
         marks::drawn(model, layout)
     }
+}
+
+fn hovered_at(model: &TimeChartModel, l: &ChartLayout, at: Point2, over: Option<&Hit<ChartTarget>>) -> <TimeChart as Family>::Hover {
+    let hour = under(model, l, at, over).map(|p| p.hour);
+    (over.map(|h| h.target.clone()), hour, hour.map(|_| at.x), hour.map(|_| at.y))
+}
+
+fn holds(l: &ChartLayout, at: f32) -> bool {
+    [l.window, l.window_next].iter().all(|&(a, z)| a <= at && at < z)
 }
 
 fn hour_tooltip(model: &TimeChartModel, l: &ChartLayout, hour: i32, column: Rect) -> Option<Tooltip> {
@@ -127,7 +136,7 @@ fn shown(model: &TimeChartModel, l: &ChartLayout, zoom: Option<Zoom>) -> (i32, i
 }
 
 fn gap_hours(model: &TimeChartModel, key: &RowKey) -> Option<(i32, i32)> {
-    model.gap_spans().into_iter().find(|g| &g.key == key).map(|g| (g.first, g.last.unwrap_or(model.hour()).min(model.hour())))
+    model.gap(key).map(|g| (g.first, g.last.unwrap_or(model.hour()).min(model.hour())))
 }
 
 pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&Hit<ChartTarget>>) -> Option<Pin> {
@@ -167,7 +176,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
 fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
     match zoom {
         Zoom::Whole => Zoom::Whole,
-        Zoom::Window(a, z) if (first..=last).contains(&a) => Zoom::Window(a, z),
+        Zoom::Window(a, z) if (first..=last).contains(&a) && z <= last => Zoom::Window(a, z),
         Zoom::Window(a, z) => {
             let (first, last) = (i64::from(first), i64::from(last));
             let span = i64::from(z) - i64::from(a);
@@ -190,10 +199,14 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     s.pointer_y = s.pointer_y.filter(|_| s.hover.is_some());
     s.pointer_x = s.pointer_x.filter(|_| s.hover.is_some());
     s.cursor = s.cursor.filter(inside);
-    s.pinned = s.pinned.take().filter(|p| inside(&p.hour)).and_then(|p| match p.gap {
-        None => Some(p),
-        Some(k) => gap_hours(model, &k).map(|(a, z)| Pin { hour: p.hour.clamp(a, z.max(a)), gap: Some(k) }),
-    });
+    s.pinned = s
+        .pinned
+        .take()
+        .and_then(|p| match p.gap {
+            None => Some(p),
+            Some(k) => gap_hours(model, &k).map(|(a, z)| Pin { hour: p.hour.clamp(a, z.max(a)), gap: Some(k) }),
+        })
+        .filter(|p| inside(&p.hour));
     s.drag = s.drag.take().filter(|d| inside(&d.window.0) && inside(&d.window.1)).map(|d| Drag { pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d });
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
     s.line = s.line.take().filter(line);
@@ -238,10 +251,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                     s.drag = Some(Drag { moved: true, ..d });
                 }
             }
-            s.over = over.as_ref().map(|h| h.target.clone());
-            s.hover = under(model, l, *at, over.as_ref()).map(|p| p.hour);
-            s.pointer_y = s.hover.map(|_| at.y);
-            s.pointer_x = s.hover.map(|_| at.x);
+            (s.over, s.hover, s.pointer_x, s.pointer_y) = hovered_at(model, l, *at, over.as_ref());
         }
         Input::Leave => {
             s.hover = None;
@@ -349,6 +359,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             s.focused = *on;
             if !on {
                 s.cursor = None;
+                s.drag = None;
             }
         }
     }
@@ -436,7 +447,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         }
         ChartTarget::LegendMore | ChartTarget::Plot => None,
         ChartTarget::Gap(k) => {
-            let g = model.gap_spans().into_iter().find(|g| &g.key == k)?;
+            let g = model.gap(k)?;
             let last = g.last.unwrap_or(model.hour()).min(model.hour());
             let reason = widget_core::value::Reason::new(g.reason.clone()).ok()?;
             let f = formatted(&widget_core::Value::NotRecorded(reason), model);
