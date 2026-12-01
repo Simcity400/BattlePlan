@@ -21,12 +21,6 @@ pub enum Motion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HeaderFlag {
-    Native,
-    Large,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChartMotion {
     Snappy,
     Smooth,
@@ -65,7 +59,6 @@ pub struct Appearance {
     pub chrome_glass: f32,
     pub radius: f32,
     pub motion: Motion,
-    pub header_flag: HeaderFlag,
     pub chart_motion: ChartMotion,
     pub frame_rate: FrameRate,
     pub backdrop: Backdrop,
@@ -237,7 +230,6 @@ impl Default for Settings {
                 chrome_glass: 82.4,
                 radius: 8.0,
                 motion: Motion::System,
-                header_flag: HeaderFlag::Native,
                 chart_motion: ChartMotion::Smooth,
                 frame_rate: FrameRate::Sixty,
                 backdrop,
