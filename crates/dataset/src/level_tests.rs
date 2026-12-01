@@ -116,13 +116,7 @@ pub(crate) fn oracle(replay: &SeriesReplay) -> BTreeMap<u64, Held> {
     let mut state: BTreeMap<u64, Held> = BTreeMap::new();
     if replay.dark().is_none() {
         for (&key, (reading, _)) in &replay.lines {
-            let held = match reading {
-                Reading::Missing(why) if replay.absent() == Some(why) => Held::Absent,
-                reading => Held::of(reading),
-            };
-            if held != Held::Absent {
-                state.insert(key, held);
-            }
+            state.insert(key, Held::of(reading));
         }
     }
     state.insert(level::RECORDED, match replay.dark() {
@@ -232,11 +226,17 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> 
                 prop_assert_eq!(&sums, &want, "level {} bucket {} built {} against the hour stream (cuts {:?})", shift, bucket, name, starts);
             }
             let end = i32::try_from(level::bucket_start(bucket + 1, shift) - 1).unwrap_or(last).min(last);
+            let begin = i32::try_from(level::bucket_start(bucket, shift)).unwrap_or(first).max(first);
             let truth = &states[&end];
             for (name, got) in [("one piece", &from_one), ("in chunks", &from_chunks)] {
                 for (key, b) in got.get(&(l, bucket)).into_iter().flatten() {
                     let want = truth.get(key).cloned().unwrap_or_default();
                     prop_assert_eq!(&b.end, &want, "level {} bucket {} key {} built {}: the end state is the state at the bucket's last hour", shift, bucket, key, name);
+                    let reason = (begin..=end).find_map(|h| match states[&h].get(key) {
+                        Some(Held::Missing(why)) => Some(Arc::clone(why)),
+                        _ => None,
+                    });
+                    prop_assert_eq!(&b.reason, &reason, "level {} bucket {} key {} built {} (cuts {:?}): the reason is the bucket's first missing reason", shift, bucket, key, name, starts);
                 }
             }
         }
@@ -309,4 +309,95 @@ fn a_share_is_a_scaled_integer_set_at_the_hour_so_every_level_holds_its_exact_ra
     assert!((summary.max - 1.0 / 3.0).abs() < 1e-6 && (summary.min - 0.25).abs() < 1e-6, "the chart reads the share as a fraction: {summary:?}");
     assert_eq!(Reading::share(-1, 3, ZERO), Reading::Value(-333_333));
     assert_eq!(Reading::share(i64::MAX, 1, ZERO), Reading::Missing(Arc::from(level::SHARE_OVERFLOW)), "a share past what an integer holds is missing, not clamped");
+}
+
+fn emitted(hours: std::ops::Range<i32>, mut each: impl FnMut(i32, &mut SeriesOut)) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(ABSENT);
+    hours
+        .map(|hour| {
+            out.begin(hour);
+            each(hour, &mut out);
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_series_key_cannot_silently_alias_recording_coverage() {
+    let stream = emitted(0..16, |hour, out| {
+        out.lit();
+        if hour == 0 {
+            out.set(level::RECORDED, Reading::Value(9));
+        }
+    });
+    let refused = level::build(Span::new(0, 15).unwrap(), &stream).expect_err("a series key equal to the coverage marker is refused, not overwritten");
+    assert!(refused.to_string().contains("coverage"), "the refusal names why: {refused}");
+}
+
+#[test]
+fn a_stream_with_an_empty_initial_seed_cannot_verify_as_recorded() {
+    let stream = emitted(0..16, |_, _| {});
+    let refused = level::build(Span::new(0, 15).unwrap(), &stream).expect_err("a first hour that is neither lit nor dark is refused");
+    assert!(refused.to_string().contains("neither"), "the refusal names why: {refused}");
+}
+
+#[test]
+fn a_positive_share_below_one_millionth_is_distinguishable_from_zero() {
+    const ZERO: &str = "the world total was zero at this hour";
+    assert_eq!(Reading::share(1, 2_000_001, ZERO), Reading::Value(1), "a positive part is never a recorded zero: it is the smallest unit");
+    assert_eq!(Reading::share(-1, 2_000_001, ZERO), Reading::Value(-1));
+    assert_eq!(Reading::share(0, 2_000_001, ZERO), Reading::Value(0), "only a zero part is a zero share");
+    let stream = emitted(0..16, |hour, out| {
+        out.lit();
+        out.set(1, Reading::share(i64::from(hour % 2), 2_000_001, ZERO));
+    });
+    let got = read(std::slice::from_ref(&level::build(Span::new(0, 15).unwrap(), &stream).unwrap())).unwrap();
+    let bucket = &got[&(0, 0)][&1];
+    assert_eq!((bucket.sum.min, bucket.sum.max), (0, 1), "the level tells the hours with a part from the hours without one");
+    let n = 1_500i64;
+    let sum: i64 = (0..n).map(|_| match Reading::share(1, n, ZERO) {
+        Reading::Value(v) => v,
+        Reading::Missing(_) => 0,
+    }).sum();
+    assert!((sum - 1_000_000).abs() <= n / 2, "each share is rounded on its own, so a whole partition is within half a unit per key of one: {sum}");
+}
+
+fn chunked(first: i32, hours: &[Hour], starts: &[i32]) -> Read {
+    let last = first + i32::try_from(hours.len()).unwrap_or(1) - 1;
+    let stream = write(first, hours, starts);
+    let mut firsts = vec![first];
+    firsts.extend(starts);
+    let built: Vec<_> = firsts
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| {
+            let chunk = Span::new(f, firsts.get(i + 1).map_or(last, |n| n - 1)).unwrap();
+            let hours: Vec<(i32, Vec<u8>)> = stream.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
+            level::build(chunk, &hours).unwrap()
+        })
+        .collect();
+    read(&built).unwrap()
+}
+
+#[test]
+fn a_bucket_keeps_its_entering_missing_reason_across_chunk_cuts() {
+    let mut hours: Vec<Hour> = vec![Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] }];
+    hours.extend((1..4).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Set(1, 7)] });
+    hours.extend((5..10).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.extend((10..20).map(|_| Hour::Blind(1)));
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Set(1, 7)] });
+    hours.extend((21..32).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    for cuts in [&[][..], &[4], &[20], &[4, 20]] {
+        let got = chunked(0, &hours, cuts);
+        assert_eq!(got[&(0, 0)][&1].reason.as_deref(), Some(WHY[0]), "cuts {cuts:?}: a bucket that begins missing keeps the reason it entered with");
+        assert_eq!(got[&(0, 1)][&level::RECORDED].reason.as_deref(), Some(WHY[1]), "cuts {cuts:?}: a bucket that begins dark keeps the darkness's reason");
+    }
 }

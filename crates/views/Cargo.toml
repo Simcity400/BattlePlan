@@ -22,5 +22,8 @@ widget-table.workspace = true
 widget-time-chart.workspace = true
 widget-timeline.workspace = true
 
+[dev-dependencies]
+timeline.workspace = true
+
 [lints]
 workspace = true
