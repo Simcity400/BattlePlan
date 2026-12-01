@@ -73,7 +73,7 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
     match request {
         Request::Campaign { role } => AppEvent::Campaign(*role, CampaignEvent::NotOpened { token, why }),
         Request::Bake => match app.bakes().launches().find(|(_, launch)| launch.child.token() == Some(token)).map(|(_, launch)| &launch.child) {
-            Some(Child::Starting { .. } | Child::Abandoned { .. }) => AppEvent::Bake(BakeEvent::NotStarted { token, why }),
+            Some(Child::Starting { .. } | Child::Abandoned { .. } | Child::Unanswered { .. }) => AppEvent::Bake(BakeEvent::NotStarted { token, why }),
             _ => AppEvent::Bake(BakeEvent::Exited { token, exit: Exit { code: None } }),
         },
         Request::Rebuild => AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Failed(why) }),
@@ -254,8 +254,17 @@ struct Before {
 }
 
 fn prompted(app: &App) -> BTreeSet<Item> {
-    use crate::leaving::{Item as Listed, Pending};
     let crate::leaving::Leaving::Asking { unsaved, .. } = app.leaving() else { return BTreeSet::new() };
+    listed(unsaved)
+}
+
+fn unfinished(app: &App) -> BTreeSet<Item> {
+    let crate::leaving::Leaving::Going { unfinished, .. } = app.leaving() else { return BTreeSet::new() };
+    listed(unfinished)
+}
+
+fn listed(unsaved: &crate::leaving::Unsaved) -> BTreeSet<Item> {
+    use crate::leaving::{Item as Listed, Pending};
     let state = |pending: &Pending| if *pending == Pending::InFlight { "saving" } else { "failed" };
     unsaved
         .items
@@ -411,8 +420,10 @@ impl Oracle {
             _ => {}
         }
         if effects.iter().any(|effect| matches!(effect, AppEffect::Exit | AppEffect::Update(UpdateEffect::Install { .. }))) {
-            let unasked: Vec<Item> = items(app).into_iter().filter(|item| !self.answered.contains(item)).collect();
-            assert!(unasked.is_empty(), "O2: the app left over {unasked:?}, which the user was not asked about, after {next:?}");
+            let named = unfinished(app);
+            let unasked: Vec<Item> = items(app).into_iter().filter(|item| !self.answered.contains(item) && !named.contains(item)).collect();
+            assert!(unasked.is_empty(), "O2: the app left over {unasked:?}, which the user was not asked about and the deadline did not name, after {next:?}");
+            assert!(named.is_empty() || matches!(next, AppEvent::Tick(_)), "O2: only the finishing deadline leaves work unfinished, after {next:?}");
         }
         if app.settings().value() != &before.settings {
             let named = match next {
@@ -657,7 +668,7 @@ fn baking(app: &App, pick: u32) -> AppEvent {
     let part = Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 719 + (pick / 7 % 2) as i32 };
     let exit = Exit { code: [Some(0), Some(3), None][pick as usize / 8 % 3] };
     match (pick % 10, child) {
-        (0 | 1, Some((token, "starting" | "exited-early" | "abandoned"))) => AppEvent::Bake(if pick / 10 % 3 == 0 { BakeEvent::NotStarted { token, why: "Not installed.".into() } } else { BakeEvent::Started { token, pid: 100 + pick % 50 } }),
+        (0 | 1, Some((token, "starting" | "exited-early" | "abandoned" | "unanswered"))) => AppEvent::Bake(if pick / 10 % 3 == 0 { BakeEvent::NotStarted { token, why: "Not installed.".into() } } else { BakeEvent::Started { token, pid: 100 + pick % 50 } }),
         (0 | 1 | 2, Some((token, _))) => AppEvent::Bake(BakeEvent::Exited { token, exit }),
         (0..=3, None) => AppEvent::Missing { role, revision, branch, from: None },
         (3, Some(_)) => AppEvent::Missing { role, revision: [revision, "other".into()][pick as usize / 10 % 2].clone(), branch, from: None },

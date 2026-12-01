@@ -200,7 +200,6 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let spec = &c.model.spec.0;
     let narrow = body.width() < st.narrow_below;
     let mut picture = Vec::new();
-    let mut hits = Vec::new();
     let mut y = body.y0;
     let none: Arc<str> = Arc::from("");
     if !narrow {
@@ -281,6 +280,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         let angles = Tween::new((arc.a0, arc.a1), to);
         let key = Key::of(("breakdown", "arc", n as u64, format!("{:?}", arc.piece).as_str()));
         let dimmed = |piece: &Piece| active.is_some() && active.as_ref() != Some(piece) && active_part.as_ref() != parent_of(piece).as_ref();
+        picture.push(Mark::Own(Some(arc.piece.clone())));
         match &arc.kind {
             Kind::Part { row, hatched } => {
                 let colour = part_colour(&c.model.rows, &c.cols, *row, cx);
@@ -401,6 +401,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
             }
         }
     }
+    picture.push(Mark::Own(None));
     for &p in &undrawn {
         let v = c.value(p);
         let subject = c.subject(p);
@@ -409,8 +410,9 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     }
 
     let hole = Rect::new(centre.x - inner.0, centre.y - inner.0, centre.x + inner.0, centre.y + inner.0);
+    picture.push(Mark::Own(Some(Piece::Whole)));
     let whole_rect = centre_marks(c, hole, bounds.width(), narrow, now.is_empty(), &mut picture);
-    hits.push((Piece::Whole, Tween::from(whole_rect)));
+    picture.push(Mark::Own(None));
     entries[0].node = Some((whole_rect, whole_spoken(c)));
 
     if footnote {
@@ -473,7 +475,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         .collect();
     composition_shown(c, &mut picture);
     let ring = Some(RingGeo { centre, inner, outer: if w2 < st.outer_min { (0.0, 0.0) } else { outer }, slices, bounds });
-    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, unlisted, ring, open, expandable, composition: Default::default() }
+    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_stamp: Stamp::fresh(), whole_rect, list, entries, unlisted, ring, open, expandable, composition: Default::default(), index: Default::default() }
 }
 
 fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {
@@ -571,7 +573,7 @@ fn chevron(key: Key, x: f32, mid: f32, open: bool, cx: &widget_core::Ctx<'_>, ma
     marks.push(Mark::Line { key: key.child("b"), from: b, to: d, width: f.chevron_stroke, colour });
 }
 
-fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Vec<(Piece, Rect)>, Spoken) {
+fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Spoken) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -582,7 +584,6 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Vec<(Pie
     list::bands(c, &line.piece, band, &mut marks);
     let (group, _) = list::group_key(&line.piece);
     let k = |s: &'static str| group.child(s);
-    let hits = vec![(line.piece.clone(), band)];
     let share_right = rect.x1;
     let value_right = share_right - st.legend_share_width - st.legend_gap;
     let value_left = value_right - st.legend_value_width;
@@ -597,7 +598,7 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Vec<(Pie
         marks.push(text_mark(k("name"), name_x, 0.0, h, cx.shape(facts::REST, st.name_font, Some(name_w)), ink.secondary));
         legend_value(c, &rest, value_right, h, k("value"), &mut marks);
         shown_as(&mut marks, &Arc::from(""), "unaccounted", Shown::Missing);
-        return (marks, hits, rest_spoken(c, &rest));
+        return (marks, rest_spoken(c, &rest));
     };
     let it = c.item(i);
     let subject = c.subject(i);
@@ -639,7 +640,7 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect) -> (Vec<Mark>, Vec<(Pie
     if let Some(_a) = &it.art {
         shown_as(&mut marks, &subject, "art", Shown::Missing);
     }
-    (marks, hits, item_spoken(c, &it))
+    (marks, item_spoken(c, &it))
 }
 
 fn legend_value(c: &Ctx2<'_, '_>, v: &Value, right: f32, h: f32, key: Key, marks: &mut Vec<Mark>) {
