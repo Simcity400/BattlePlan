@@ -1,0 +1,34 @@
+use views::series::{self, LABELS, Lines, Look, OPTIONS};
+use views::{Beside, Family, Gain, Options, Program, Read, Slice, Stepping, View};
+use widget_core::Format;
+use widget_core::model::Valid;
+use widget_time_chart::TimeChartModel;
+
+macro_rules! lines {
+    ($view:ident, $look:ident, $project:ident, $step:ident, $kind:literal, $name:literal, $title:literal, $group:literal, $label:literal, $dataset:path) => {
+        fn $project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+            series::chart(&$look, &Lines::of(options, beside), slice, hour)
+        }
+
+        fn $step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+            series::step(&$look, &Lines::of(options, beside), slice, model, gains, hour)
+        }
+
+        pub static $view: View = View {
+            kind: $kind,
+            view: $name,
+            title: $title,
+            group: $group,
+            label: $label,
+            family: Family::TimeChart,
+            reads: &[Read { dataset: &$dataset, params: &[] }, LABELS],
+            options: OPTIONS,
+            choose: None,
+            program: Program::TimeChart(Stepping { project: $project, step: $step, trailing: |_| None }),
+        };
+    };
+}
+
+pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
+
+lines!(AIR_FORCE_LINES, AIR_FORCE, air_force, air_force_step, "air-force-size", "lines", "Air force size", "Air", "Lines", crate::air_force::AIR_FORCE);
