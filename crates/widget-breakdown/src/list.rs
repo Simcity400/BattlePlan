@@ -257,6 +257,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let mut lines = Vec::with_capacity(t.len() + 1);
     let mut expandable = Vec::new();
     let mut opened = Vec::new();
+    let mut unlisted = Vec::new();
     for &p in &c.tree.parts {
         let has = !narrow && rows_below(c, p) > 0;
         if has {
@@ -265,6 +266,9 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         if open[p] {
             opened.push(t.rows()[p].key.clone());
         }
+        let at = lines.len() + 1;
+        let kids = segmented(c, &c.item(p), has.then_some(open[p])).unwrap_or_default();
+        unlisted.extend(kids.into_iter().filter(|&kid| positive(&c.value(kid)).is_some()).map(|kid| (Piece::Row(t.rows()[kid].key.clone()), at)));
         lines.push(Line { piece: Piece::Row(t.rows()[p].key.clone()), row: Some(p), depth: 0, height: st.parts_row_height, open: has.then_some(open[p]), last: false });
         if open[p] {
             let kids = c.kids(p);
@@ -291,7 +295,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         picture.extend(m);
         picture.push(Mark::Own(None));
     }
-    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, unlisted: Vec::new(), ring: None, open: opened, expandable, composition: Default::default(), index: Default::default() }
+    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, unlisted, ring: None, open: opened, expandable, composition: Default::default(), index: Default::default() }
 }
 
 fn scale_of(parts: &[usize], value: impl Fn(usize) -> Value, rest: Option<&Value>) -> f64 {
@@ -303,6 +307,11 @@ pub fn parts_max(m: &BreakdownModel) -> f64 {
     let tree = facts::Tree::of(&m.rows, &cols);
     let whole = facts::whole(&m.rows, &cols, &tree, &m.spec.0);
     scale_of(&tree.parts, |p| facts::cell_value(&m.rows, p, cols.value).into_owned(), whole.rest.as_ref())
+}
+
+fn segmented(c: &Ctx2<'_, '_>, it: &facts::Item<'_>, open: Option<bool>) -> Option<Vec<usize>> {
+    let kids = c.kids(it.row);
+    (open != Some(true) && !it.below_zero && positive(&it.value.value()).is_some() && matches!(it.split, Split::Drawn { .. }) && !kids.is_empty()).then_some(kids)
 }
 
 fn bar_fill(v: Option<f64>, max: f64, width: f32, min: f32) -> f32 {
@@ -406,11 +415,10 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
             1 => st.child_bar_opacity,
             _ => st.item_bar_opacity,
         };
-        let kids = c.kids(i);
-        let segmented = line.depth == 0 && line.open != Some(true) && fill > 0.0 && matches!(it.split, Split::Drawn { .. }) && !kids.is_empty();
+        let segments = (line.depth == 0).then(|| segmented(c, &it, line.open)).flatten();
         if it.below_zero {
             shown_as(&mut marks, &subject, "bar", Shown::Withheld);
-        } else if segmented {
+        } else if let Some(kids) = segments {
             let pv = now.unwrap_or(0.0);
             let mut sx = g.bar_x;
             let usable = fill;
