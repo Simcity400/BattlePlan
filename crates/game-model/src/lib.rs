@@ -1,5 +1,7 @@
 
 pub mod acclimatization;
+pub mod air_losses;
+pub mod air_missions;
 pub mod air_participants;
 pub mod air_power;
 pub mod autonomy;
