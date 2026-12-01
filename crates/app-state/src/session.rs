@@ -67,6 +67,8 @@ pub enum Notice {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recording {
     pub id: RecordingId,
+    #[serde(default)]
+    pub revision: String,
     pub path: PathBuf,
     pub name: String,
     pub branches: Vec<Branch>,

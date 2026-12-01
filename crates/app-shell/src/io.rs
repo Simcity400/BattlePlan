@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use app_state::document::{Document, Stored};
 use app_state::library::Entry;
 use app_state::session::{Branch, Evidence, Join, JoinChoice, Notice, Recording, RecordingId};
-use dashboard_engine::{Delivery, Progress, Read, Request, Store};
+use dashboard_engine::{Delivery, Progress, Read, Request, Store, Wanted};
 use dataset::Instance;
 use playback_clock::Extent;
 
@@ -111,7 +111,7 @@ impl Reader {
             None => "the variant that reads no installed content".to_owned(),
         };
         self.variants.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, variant);
-        let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span)));
+        let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span, catalogue::dataset)));
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
     }
@@ -272,7 +272,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     notices.extend(metadata.build_warnings.iter().map(|warning| Notice::UnrecognisedBuild { version: warning.clone() }));
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
-    let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
+    let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
     Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default(), variants: Mutex::default() }))
     })();
     if revision_of(path).as_ref() != Some(&before) {
@@ -338,10 +338,13 @@ pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {
     }
 }
 
-pub fn deliver(store: &Mutex<Store>, asks: &[(Instance, Request)]) -> Vec<Delivery> {
+pub fn deliver(store: &Mutex<Store>, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
     off_frame();
+    if !asks.iter().any(|(_, request)| wanted.wants(request)) {
+        return Vec::new();
+    }
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    asks.iter().map(|(instance, request)| store.read(instance, request)).collect()
+    asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(instance, request)| store.read(instance, request)).collect()
 }
 
 pub fn progress(store: &Mutex<Store>, instances: &[Instance]) -> Vec<Progress> {

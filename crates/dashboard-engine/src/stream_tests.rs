@@ -5,7 +5,7 @@ use dataset::chart_read::{self, Source};
 use dataset::level::{self, LEVELS, level_span};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::{HistoryOut, SeriesOut};
-use dataset::{Cadence, Descriptor, Instance, Recording, Shape};
+use dataset::{Cadence, Descriptor, Instance, Kind, Recording, Registration, Seed, Shape, StreamDataset};
 use scene_marks::{Fades, Rect};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use timeline::{Cache, Quality, Span};
@@ -47,6 +47,17 @@ pub(crate) static PAIRS: Descriptor = Descriptor {
     params: &[],
     missing: "The synthetic recording holds no pair at this hour.",
 };
+
+static SCORES_SET: StreamDataset = StreamDataset { descriptor: &SCORES, inputs: &[], kind: Kind::Series, seed: Seed::HourBefore, open: |_, _| panic!("the synthetic scores are written by the tests, never folded") };
+static PAIRS_SET: StreamDataset = StreamDataset { descriptor: &PAIRS, inputs: &[], kind: Kind::History, seed: Seed::HourBefore, open: |_, _| panic!("the synthetic pairs are written by the tests, never folded") };
+
+pub(crate) fn registered(name: &str) -> Option<Registration> {
+    match name {
+        "test.scores" => Some(Registration::Stream(&SCORES_SET)),
+        "test.pairs" => Some(Registration::Stream(&PAIRS_SET)),
+        _ => ::catalogue::dataset(name),
+    }
+}
 
 pub(crate) const ABSENT: &str = "The synthetic recording holds no row for this country at this hour.";
 pub(crate) const GAP: &str = "No session was recorded at these hours.";
@@ -170,8 +181,50 @@ impl Root {
         }
     }
 
+    pub(crate) fn write_chain(&self, instance: &Instance) {
+        for chunk in dataset::chunks(self.branch) {
+            let key = dataset::cache_key(&self.recording, instance, chunk);
+            let mut writer = self.cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(dataset::State::default())).unwrap();
+            for day in 0..chunk.day_count() {
+                writer.append_day(day, None).unwrap();
+            }
+            for hour in chunk.first() + 1..=chunk.last() {
+                writer.append_hour(hour, None).unwrap();
+            }
+            writer.close().unwrap();
+        }
+    }
+
+    pub(crate) fn levels(&self, instance: &Instance, hours: &[(i32, Vec<u8>)], through: i32) {
+        for chunk in dataset::chunks(self.branch) {
+            let stored: Vec<(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h) && *h <= through).cloned().collect();
+            if stored.is_empty() {
+                continue;
+            }
+            let built = level::build(chunk, &stored).unwrap();
+            for (l, &shift) in LEVELS.iter().enumerate() {
+                let key = stream_key(&self.recording, instance, chunk, Level::Shift(shift));
+                assert!(self.cache.discard_stream(&key).unwrap(), "no reader holds the level being rewritten");
+                let Some((first, rest)) = built[l].split_first() else { continue };
+                let mut writer = self.cache.stream_writer(&key, level_span(chunk, shift), &first.1).unwrap();
+                for (bucket, bytes) in rest {
+                    writer.append_hour(*bucket, bytes).unwrap();
+                }
+                writer.close().unwrap();
+            }
+        }
+    }
+
+    pub(crate) fn discard(&self, instance: &Instance) {
+        for chunk in dataset::chunks(self.branch) {
+            for level in Level::all() {
+                self.cache.discard_stream(&stream_key(&self.recording, instance, chunk, level)).unwrap();
+            }
+        }
+    }
+
     pub(crate) fn store(&self) -> Store {
-        Store::new(self.cache.clone(), self.recording.clone(), self.branch)
+        Store::new(self.cache.clone(), self.recording.clone(), self.branch, registered)
     }
 }
 
@@ -340,8 +393,11 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     let scope = Scope { trailing: None, px: 256, zoom: None };
     let found = ask(&mut store, &scores(), 4_320 + 900, scope);
     let (slice, shows, quality) = window(&found);
-    assert_eq!((shows, quality), (frontier, Quality::Beyond), "the window shows the stored hours and says it is short of the hour asked");
-    assert_eq!(slice.through, frontier);
+    let partial = dataset::chunks(branch)[1];
+    let unit = dataset::frontier(&root.cache, &root.recording, registered("test.scores").unwrap(), &scores(), partial).unwrap().unwrap().fine_through;
+    assert!(unit > partial.first() && unit <= frontier, "the unit is partly baked: {unit}");
+    assert_eq!((shows, quality), (unit, Quality::Beyond), "the window shows what all the unit's files hold and says it is short of the hour asked");
+    assert_eq!(slice.through, unit);
     let chunk = dataset::chunks(branch)[0];
     let key = stream_key(&root.recording, &scores(), chunk, Level::Shift(LEVELS[1]));
     let path = root.cache.stream_path(&key);
@@ -355,7 +411,7 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16, zoom: None });
     assert!(matches!(again, Found::Damaged(c) if c == chunk), "and is not opened again until it is repaired: {again:?}");
     let progress = root.store().progress(&scores());
-    assert_eq!(progress.hours_baked, u64::try_from(frontier + 1).unwrap());
+    assert_eq!(progress.hours_baked, u64::try_from(unit + 1).unwrap(), "progress is the same answer as the window's");
 }
 
 fn page(views: &[(&'static View, Rect)], branch: Span) -> Page {
@@ -373,7 +429,7 @@ fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_w
     let dark = [(20_300, 20_420)];
     let root = Root::new("hosted", branch);
     root.write(&scores(), &series(branch, 8, &dark), branch.last(), true);
-    root.write(&pairs(), &history(branch, 9, &dark), branch.last(), false);
+    root.write(&pairs(), &history(branch, 9, &dark), branch.last(), true);
     let mut store = root.store();
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
@@ -404,29 +460,38 @@ fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_w
 fn a_stepped_chart_steps_in_place_with_at_most_one_clone_per_projection_and_reads_only_its_hours() {
     let branch = Span::new(40_000, 40_000 + 2 * YEAR).unwrap();
     let root = Root::new("stepped", branch);
-    root.write(&scores(), &series(branch, 10, &[(49_000, 49_050)]), branch.last(), true);
+    let gaps = [(48_950, 48_955), (49_000, 49_050), (49_080, 49_084), (49_110, 49_112)];
+    root.write(&scores(), &series(branch, 10, &gaps), branch.last(), true);
+    root.write(&pairs(), &history(branch, 9, &gaps), branch.last(), true);
     let mut store = root.store();
     let kit = Kit::new();
-    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0)), (&TIMELINE, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
     let mut clock = Clock { position: f64::from(48_900), speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 };
     drive(&mut page, &mut store, &kit, &clock);
     let first = store.cost();
     for _ in 0..240 {
         clock.position += 1.0;
         drive(&mut page, &mut store, &kit, &clock);
-        assert_eq!(page.hosted(0).body(), &Body::Picture);
-        assert_eq!(page.lookahead(0), None, "a stepped widget holds no second model");
+        for widget in 0..2 {
+            assert_eq!(page.hosted(widget).body(), &Body::Picture);
+            assert_eq!(page.lookahead(widget), None, "a stepped widget holds no second model");
+        }
     }
-    let work = page.hosted(0).work();
-    assert_eq!(work.projected, 1, "one projection, then steps: {work:?}");
-    assert!(work.stepped >= 239 && work.cloned <= work.projected, "each hour is a step of a held model, never a clone of it: {work:?}");
+    for widget in 0..2 {
+        let work = page.hosted(widget).work();
+        assert_eq!(work.projected, 1, "widget {widget}: one projection, then steps across four gaps: {work:?}");
+        assert!(work.stepped >= 239 && work.cloned <= work.projected, "widget {widget}: each hour is a step of a held model, never a clone of it: {work:?}");
+    }
     let spent = store.cost();
     assert_eq!((spent.level_entries, spent.window_records), (first.level_entries, first.window_records), "playing reads no level again");
-    assert!(spent.hour_entries - first.hour_entries <= 241 + 16, "only the hours played: {spent:?}");
+    assert!(spent.hour_entries - first.hour_entries <= 2 * (241 + 16), "only the hours played, for the chart and the timeline: {spent:?}");
     let (content, hour) = page.hosted(0).shows().unwrap();
     let model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
     assert_eq!(hour, 49_140);
-    assert_eq!(**model, *chart(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "the stepped model is its window projected at the hour, across a gap");
+    assert_eq!(**model, *chart(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "the stepped model is its window projected at the hour, across the gaps");
+    let (content, hour) = page.hosted(1).shows().unwrap();
+    let runs_model = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
+    assert_eq!(**runs_model, *runs(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "and so is the stepped timeline");
     clock = Clock { position: f64::from(40_000 + YEAR / 2), generation: 1, ..clock };
     drive(&mut page, &mut store, &kit, &clock);
     drive(&mut page, &mut store, &kit, &clock);
@@ -578,7 +643,7 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     let branch = Span::new(60_000, 60_000 + YEAR).unwrap();
     let root = Root::new("families", branch);
     root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
-    root.write(&pairs(), &history(branch, 7, &[]), branch.last(), false);
+    root.write(&pairs(), &history(branch, 7, &[]), branch.last(), true);
     let mut both = Both { store: root.store() };
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 520.0, 300.0);
@@ -674,7 +739,7 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     let instance = |view: &'static View| view.sources(&view.options(Vec::new()).unwrap()).unwrap().remove(0);
     let root = Root::new("real-views", branch);
     root.write(&instance(game), &scores_with_darkness(branch, 6, &[held, crossed], &[blind]), branch.last(), true);
-    root.write(&instance(subjects), &subjects_with_darkness(branch, &[held, crossed]), branch.last(), false);
+    root.write(&instance(subjects), &subjects_with_darkness(branch, &[held, crossed]), branch.last(), true);
     let mut store = root.store();
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
@@ -829,6 +894,7 @@ fn a_table_dataset_with_a_series_answers_its_chart_from_its_series_files_and_its
     let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
     let root = Root::new("table-series", branch);
     root.write(&army, &series(branch, 5, &[]), branch.last(), true);
+    root.write_chain(&army);
     let mut store = root.store();
     let options = ARMY_LINES.options(Vec::new()).unwrap();
     let scope = crate::page::scope(&ARMY_LINES, &options, &army, Rect::new(0.0, 0.0, 640.0, 300.0)).expect("a chart has a window rule");
@@ -838,5 +904,401 @@ fn a_table_dataset_with_a_series_answers_its_chart_from_its_series_files_and_its
     assert_eq!((shows, quality), (branch.last(), Quality::Exact));
     assert!(matches!(slice.window.base, views::Base::Series(_)), "read as a series");
     let table = store.read(&army, &Request { source: 0, hour: branch.last(), generation: 0, serial: 0, window: None }).found;
-    assert!(matches!(table, Found::Nothing), "the table is asked of its chain file, which this test did not write: {table:?}");
+    assert!(matches!(table, Found::Reading { content: Content::Table(_), .. }), "the table is asked of its chain file: {table:?}");
+}
+
+static BOTH: View = View {
+    kind: "test",
+    view: "both",
+    title: "Synthetic scores and pairs",
+    group: "Test",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Reads { dataset: &SCORES, params: &[] }, Reads { dataset: &PAIRS, params: &[] }],
+    options: &[],
+    program: Program::TimeChart(Stepping { project: chart, step: chart_step, trailing: |_| None }),
+    choose: None,
+};
+
+#[test]
+fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
+    let branch = Span::new(0, 1_000).unwrap();
+    let placed = Page::new(vec![Placement { key: 0, view: &BOTH, options: BOTH.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }], branch);
+    let refused = placed.err().expect("a view that reads two datasets is not hosted on the first");
+    assert_eq!(refused, views::ViewError::Reads { view: "test/both".to_owned(), datasets: vec!["test.scores", "test.pairs"] });
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let again = page.arrange(vec![Placement { key: 0, view: &BOTH, options: BOTH.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }]);
+    assert!(matches!(again, Err(views::ViewError::Reads { .. })), "nor arranged onto a page: {again:?}");
+}
+
+#[test]
+fn paused_charts_of_different_widths_both_recover_when_the_bake_finishes() {
+    let branch = Span::new(180_000, 180_000 + 2 * YEAR).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("recover", branch);
+    root.write(&scores(), &hours, branch.first() + 3_000, true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0)), (&CHART, Rect::new(0.0, 0.0, 1_400.0, 300.0))], branch);
+    assert_ne!(page.hosted(0).source(), page.hosted(1).source(), "two widths are two sources of one instance");
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    page.progress(&mut store);
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    for widget in 0..2 {
+        assert!(matches!(page.hosted(widget).body(), Body::Held { .. }), "widget {widget} holds what is baked: {:?}", page.hosted(widget).body());
+    }
+    drop(store);
+    root.discard(&scores());
+    root.write(&scores(), &hours, branch.last(), true);
+    let mut store = root.store();
+    let progress = store.progress(&scores());
+    page.set_progress(&scores(), progress);
+    for _ in 0..2 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    for widget in 0..2 {
+        assert_eq!(page.hosted(widget).body(), &Body::Picture, "widget {widget} wakes when its instance's bake finishes");
+    }
+}
+
+#[test]
+fn a_complete_army_table_with_a_missing_series_is_incomplete_until_the_series_arrives() {
+    let branch = Span::new(200_000, 200_000 + 6_000).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let root = Root::new("army-unit", branch);
+    root.write_chain(&army);
+    let mut store = root.store();
+    let table = store.progress(&army);
+    assert!(table.hours_baked < table.hours && table.days_baked < table.days, "a complete table without its series files is not a baked unit: {table:?}");
+    root.write(&army, &series(branch, 5, &[]), branch.last(), true);
+    let whole = store.progress(&army);
+    assert_eq!((whole.hours_baked, whole.days_baked), (whole.hours, whole.days), "the unit is baked once its series files arrive, and the store sees it: {whole:?}");
+    root.write(&scores(), &series(branch, 5, &[]), branch.last(), false);
+    let hours_only = store.progress(&scores());
+    assert_eq!((hours_only.hours_baked, hours_only.days_baked), (0, 0), "an hour file without its levels is not a baked unit: {hours_only:?}");
+    let scope = Scope { trailing: None, px: 512, zoom: None };
+    assert!(matches!(ask(&mut store, &scores(), branch.last(), scope), Found::Nothing), "and a window shows nothing of it");
+}
+
+#[test]
+fn a_window_blocked_by_an_earlier_chunk_waits_for_its_repair() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("blocked", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let hour = 5_000;
+    let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
+    let (_, shift) = window_at(branch, scope, hour);
+    let level = chart_read::level_for(shift).map_or(Level::Hour, |l| Level::Shift(LEVELS[l]));
+    let early = dataset::chunks(branch)[0];
+    let path = root.cache.stream_path(&stream_key(&root.recording, &scores(), early, level));
+    let good = std::fs::read(&path).unwrap();
+    let mut bad = good.clone();
+    let at = bad.len() / 2;
+    bad[at] ^= 0x5a;
+    std::fs::write(&path, &bad).unwrap();
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(hour) + 0.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let named = dataset::Failure::Damaged { instance: scores(), chunk: early }.to_string();
+    let mut reports = Vec::new();
+    for frame in 0..4 {
+        let asked = page.frame(&clock);
+        reports.extend(asked.damaged);
+        assert!(frame == 0 || asked.requests.is_empty(), "frame {frame}: a window whose earlier chunk is damaged is not asked again before its repair: {:?}", asked.requests);
+        for request in asked.requests {
+            let delivery = store.read(page.engine().instance(request.source), &request);
+            page.deliver(delivery);
+        }
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        if frame > 0 {
+            let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("frame {frame}: the widget shows {:?}", page.hosted(0).body()) };
+            assert_eq!(failure.reason.as_deref(), Some(named.as_str()), "the failure names the earlier chunk");
+        }
+    }
+    assert_eq!(reports, [crate::core::Damage { instance: scores(), chunk: early }], "the damaged chunk is reported once");
+    std::fs::write(&path, &good).unwrap();
+    store.repaired(&reports[0]);
+    page.repaired(&reports[0]);
+    for _ in 0..2 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "after the repair the window is read again");
+}
+
+pub(crate) fn rewrite_hours(root: &Root, instance: &Instance, chunk: Span, hours: &[(i32, Vec<u8>)]) {
+    let key = stream_key(&root.recording, instance, chunk, Level::Hour);
+    assert!(root.cache.discard_stream(&key).unwrap());
+    let kept: Vec<&(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h)).collect();
+    let (first, rest) = kept.split_first().unwrap();
+    let mut writer = root.cache.stream_writer(&key, chunk, &first.1).unwrap();
+    for (hour, bytes) in rest {
+        writer.append_hour(*hour, bytes).unwrap();
+    }
+    writer.close().unwrap();
+}
+
+#[test]
+fn an_invalid_history_record_names_its_chunk_for_rebake() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("bad-record", branch);
+    let good = history(branch, 5, &[]);
+    root.write(&pairs(), &good, branch.last(), true);
+    let early = dataset::chunks(branch)[0];
+    let mut bad = good.clone();
+    bad[300].1.push(0xff);
+    rewrite_hours(&root, &pairs(), early, &bad);
+    let mut store = root.store();
+    let found = ask(&mut store, &pairs(), 5_000, Scope { trailing: None, px: 0, zoom: None });
+    assert!(matches!(found, Found::Damaged(c) if c == early), "a stream that reads but holds a malformed record is damage of its unit: {found:?}");
+    let lines = series(branch, 5, &[]);
+    root.write(&scores(), &lines, branch.last(), true);
+    let late = dataset::chunks(branch)[1];
+    let scope = Scope { trailing: None, px: 512, zoom: None };
+    let (_, shift) = window_at(branch, scope, 5_000);
+    let edge = i32::try_from(dataset::level::bucket_start(dataset::level::bucket_of(5_000, shift), shift)).unwrap();
+    let mut bad = lines.clone();
+    let at = bad.iter().position(|(h, _)| *h == edge + 1).unwrap();
+    bad[at].1.push(0xff);
+    rewrite_hours(&root, &scores(), late, &bad);
+    let found = ask(&mut store, &scores(), 5_000, scope);
+    assert!(matches!(found, Found::Damaged(c) if c == late), "and so is a series record the open bucket reads: {found:?}");
+}
+
+#[test]
+fn discarding_zoom_scopes_releases_their_store_windows() {
+    let branch = Span::new(220_000, 220_000 + 2 * YEAR).unwrap();
+    let root = Root::new("zooms", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
+    let mut store = root.store();
+    let mut engine = crate::core::Engine::new();
+    engine.set_extent(branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let mut shown: Option<usize> = None;
+    for range in 0..100 {
+        let a = branch.first() + range * 97;
+        let source = engine.source(scores(), Some(Scope { trailing: None, px: 512, zoom: Some((a, a + 400)) }));
+        if let Some(old) = shown.replace(source).filter(|old| *old != source) {
+            engine.release(old);
+        }
+        for request in engine.frame(&clock).requests {
+            let delivery = store.read(engine.instance(request.source), &request);
+            engine.deliver(delivery);
+        }
+        engine.presented();
+        assert!(engine.decide(source, false).now.is_some(), "range {range} is read and shown");
+    }
+    assert_eq!(store.windows(), 1, "after a hundred ranges the store holds the one window still shown");
+}
+
+#[test]
+fn a_resized_chart_holds_its_last_displayed_resolution_while_the_next_hour_loads() {
+    let branch = Span::new(240_000, 240_000 + 3 * YEAR).unwrap();
+    let root = Root::new("resize-hold", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let hour = branch.last() - 10;
+    let mut clock = Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    let (coarse, _) = page.hosted(0).shows().unwrap();
+    page.place(0, Rect::new(0.0, 0.0, 1_400.0, 300.0));
+    drive(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+    let (fine, _) = page.hosted(0).shows().unwrap();
+    assert!(fine.slice().unwrap().window.shift() < coarse.slice().unwrap().window.shift(), "the wider chart displays a finer window");
+    clock.position += 1.0;
+    let _late = page.frame(&clock);
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!(matches!(page.hosted(0).body(), Body::Held { .. }), "the next hour is not answered yet: {:?}", page.hosted(0).body());
+    let (held, at) = page.hosted(0).shows().unwrap();
+    assert_eq!((held.slice().unwrap().window.shift(), at), (fine.slice().unwrap().window.shift(), hour), "the picture held is the finer one last displayed, not the superseded coarse window");
+}
+
+#[test]
+fn hovering_after_a_fine_zoom_keeps_the_selected_window() {
+    let branch = Span::new(260_000, 260_000 + 3 * YEAR).unwrap();
+    let root = Root::new("zoom-hover", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 500.0, 300.0);
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    let centre = page.panel_of::<TimeChart>(0).unwrap().layout().unwrap().plot.centre();
+    let at = scene_marks::Point::new(centre.x + rect.x0, centre.y + rect.y0);
+    for _ in 0..60 {
+        if page.hosted(0).zoom().is_some_and(|(a, z)| z - a <= 400) {
+            break;
+        }
+        page.input(0, &kit.cx(), crate::page::Input::Wheel { at, delta: scene_marks::Point::new(0.0, -1.0) });
+    }
+    let zoom = page.hosted(0).zoom().expect("the chart is zoomed in");
+    assert!(zoom.1 - zoom.0 <= 400, "zoomed to hourly resolution: {zoom:?}");
+    drive(&mut page, &mut store, &kit, &clock);
+    drive(&mut page, &mut store, &kit, &clock);
+    let (content, _) = page.hosted(0).shows().unwrap();
+    assert_eq!(content.slice().unwrap().window.shift(), 0, "the zoom is read hour by hour");
+    let (source, projected) = (page.hosted(0).source(), page.hosted(0).work().projected);
+    page.input(0, &kit.cx(), crate::page::Input::Move(at));
+    drive(&mut page, &mut store, &kit, &clock);
+    page.input(0, &kit.cx(), crate::page::Input::Move(scene_marks::Point::new(at.x + 20.0, at.y)));
+    drive(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).zoom(), Some(zoom), "the zoom survives the hover");
+    assert_eq!(page.engine().scope(page.hosted(0).source()).and_then(|s| s.zoom), Some(zoom), "and so does the source's window");
+    assert_eq!((page.hosted(0).source(), page.hosted(0).work().projected), (source, projected), "nothing is read or projected again for a pointer move");
+}
+
+#[test]
+fn seeking_repeatedly_with_a_stalled_reader_bounds_the_store_work_before_the_latest_seek() {
+    let branch = Span::new(280_000, 280_000 + 3 * YEAR).unwrap();
+    let root = Root::new("scrub", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut queued: Vec<Vec<Request>> = Vec::new();
+    let mut clock = Clock { position: 0.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    for seek in 0..20 {
+        clock = Clock { position: f64::from(branch.first() + 500 + seek * 1_000), generation: u64::try_from(seek).unwrap(), ..clock };
+        queued.push(page.frame(&clock).requests);
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    }
+    let last = queued.last().unwrap().len();
+    let wanted = page.wanted();
+    let mut read = Vec::new();
+    for job in queued {
+        for request in job.into_iter().filter(|request| wanted.wants(request)) {
+            read.push(request.generation);
+            let delivery = store.read(page.engine().instance(request.source), &request);
+            page.deliver(delivery);
+        }
+    }
+    assert_eq!(read, vec![19; last], "twenty queued scrub positions read only what the latest seek asked");
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+}
+
+fn flagged_chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    let origin = slice.window.first.max(hour - 10);
+    let mut b = widget_time_chart::TimeChartBuilder::lines(origin, hour, "Score", Format::Integer);
+    for (slot, tag) in ["AAA", "BBB"].into_iter().enumerate() {
+        let who = widget_time_chart::Who::named(tag, widget_core::model::Paint::Series(u8::try_from(slot).unwrap())).art(widget_core::Art::new(format!("flag:{tag}"), tag));
+        b.line(tag, who).reading(hour, widget_core::Value::known(widget_core::Fixed::from(i64::try_from(slot).unwrap() + 1)));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn flagged_runs(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    let first = slice.window.first.max(hour - 10);
+    let mut b = widget_timeline::TimelineBuilder::new(hour, first);
+    let name = widget_core::TextValue::from_option(Some("CCC"), widget_core::Reason::new("no name").unwrap());
+    b.lane("CCC", name).flag(widget_core::Art::new("flag:CCC", "CCC"));
+    b.run("CCC", "r", first, None);
+    b.build().map_err(|e| e.to_string())
+}
+
+fn chart_unstepped(_: &Options, _: &mut Valid<TimeChartModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+    Err("projected each hour".to_owned())
+}
+
+fn runs_unstepped(_: &Options, _: &mut Valid<TimelineModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+    Err("projected each hour".to_owned())
+}
+
+static FLAG_CHART: View = View { program: Program::TimeChart(Stepping { project: flagged_chart, step: chart_unstepped, trailing: |_| None }), view: "flag-chart", ..CHART };
+static FLAG_RUNS: View = View { program: Program::Timeline(Stepping { project: flagged_runs, step: runs_unstepped, trailing: |_| None }), view: "flag-runs", ..TIMELINE };
+
+#[test]
+fn a_chart_and_a_timeline_whose_lines_are_countries_ask_for_those_countries_flags() {
+    let branch = Span::new(300_000, 300_000 + YEAR).unwrap();
+    let root = Root::new("flags", branch);
+    root.write(&scores(), &series(branch, 4, &[]), branch.last(), true);
+    root.write(&pairs(), &history(branch, 4, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let mut page = page(&[(&FLAG_CHART, rect), (&FLAG_RUNS, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    for _ in 0..2 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    let wants = |widget: usize| -> Vec<String> {
+        page.hosted(widget).wants().iter().map(ToString::to_string).collect()
+    };
+    assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
+    let chart_flags = wants(0);
+    assert!(chart_flags.contains(&"flag:AAA".to_owned()) && chart_flags.contains(&"flag:BBB".to_owned()), "the chart asks for its countries' flags: {chart_flags:?}");
+    assert!(wants(1).contains(&"flag:CCC".to_owned()), "the timeline asks for its lane's flag: {:?}", wants(1));
+}
+
+fn settle_paused(page: &mut Page, store: &mut Store, kit: &Kit, clock: &Clock) {
+    page.progress(store);
+    for _ in 0..3 {
+        drive(page, store, kit, clock);
+    }
+}
+
+#[test]
+fn completion_retries_both_paused_scopes_of_one_score_instance() {
+    let branch = Span::new(320_000, 320_000 + 2 * YEAR).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("level-wakes", branch);
+    root.write(&scores(), &hours, branch.last(), false);
+    root.levels(&scores(), &hours, branch.last() - 3_000);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0)), (&CHART, Rect::new(0.0, 0.0, 1_400.0, 300.0))], branch);
+    assert_ne!(page.hosted(0).source(), page.hosted(1).source(), "two scopes of one instance");
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    for widget in 0..2 {
+        assert!(matches!(page.hosted(widget).body(), Body::Held { .. }), "widget {widget}: the hour file is whole but a level lags, so the chart holds what every file supports: {:?}", page.hosted(widget).body());
+    }
+    drop(store);
+    root.levels(&scores(), &hours, branch.last());
+    let mut store = root.store();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    for widget in 0..2 {
+        assert_eq!(page.hosted(widget).body(), &Body::Picture, "widget {widget}: the level's commit moves the unit's frontier, and every scope of the instance asks again");
+    }
+}
+
+#[test]
+fn a_table_series_level_becoming_available_wakes_its_chart() {
+    let branch = Span::new(340_000, 340_000 + 6_000).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let hours = series(branch, 5, &[]);
+    let root = Root::new("army-level-wakes", branch);
+    root.write_chain(&army);
+    root.write(&army, &hours, branch.last(), false);
+    root.levels(&army, &hours, branch.last() - 2_000);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&ARMY_LINES, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert!(matches!(page.hosted(0).body(), Body::Held { .. }), "a complete table and hour file with a lagging level: {:?}", page.hosted(0).body());
+    drop(store);
+    root.levels(&army, &hours, branch.last());
+    let mut store = root.store();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the level's commit moves the unit's progress and wakes the chart");
+}
+
+#[test]
+fn a_stream_opened_at_the_minimum_representable_hour_reads_that_hour_once() {
+    let branch = Span::new(i32::MIN, i32::MIN + 2_000).unwrap();
+    let root = Root::new("minimum", branch);
+    root.write(&scores(), &series(branch, 3, &[]), branch.last(), true);
+    let mut store = root.store();
+    let found = ask(&mut store, &scores(), i32::MIN, Scope { trailing: None, px: 512, zoom: None });
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality, slice.through, slice.window.first), (i32::MIN, Quality::Exact, i32::MIN, i32::MIN), "the first representable hour is read");
+    assert_eq!(store.cost().hour_entries, 1, "and read once");
 }
