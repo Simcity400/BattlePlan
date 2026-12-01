@@ -118,6 +118,7 @@ pub struct Army {
     mix: HashMap<u32, BTreeMap<u32, Option<i64>>>,
     literals: HashMap<u32, Arc<str>>,
     named: HashMap<Arc<str>, Arc<Part>>,
+    placed: HashMap<u32, Option<usize>>,
     unresolved: bool,
     parts: Vec<Arc<Part>>,
     index: HashMap<String, usize>,
@@ -153,6 +154,7 @@ impl Army {
             mix: HashMap::new(),
             literals: HashMap::new(),
             named: HashMap::new(),
+            placed: HashMap::new(),
             unresolved: false,
             parts: Vec::new(),
             index: HashMap::new(),
@@ -212,6 +214,16 @@ impl Army {
         Arc::clone(self.named.entry(Arc::clone(&name)).or_insert_with(|| Arc::new(groups.part(&name))))
     }
 
+    fn column_of(&mut self, token: u32, tokens: &fold::In<'_>) -> Option<usize> {
+        if let Some(&at) = self.placed.get(&token) {
+            return at;
+        }
+        let part = self.part(token, tokens);
+        let at = self.index.get(&part.key).copied();
+        self.placed.insert(token, at);
+        at
+    }
+
     fn part_set(&mut self, holders: &Holders, tokens: &fold::In<'_>) -> Vec<Arc<Part>> {
         fold::visit(self.mix.len());
         let held: Vec<u32> = self.mix.iter().filter(|(slot, _)| self.totals.contains_key(slot) && holders.holding().held(**slot)).flat_map(|(_, held)| held.keys().copied()).collect();
@@ -261,8 +273,7 @@ impl Army {
             Some(why) => (Vec::new(), total.map(|_| why.as_str())),
             None => {
                 let mix: Vec<(u32, Option<i64>)> = self.mix.get(&slot).into_iter().flatten().map(|(&token, &value)| (token, value)).collect();
-                let parts: Vec<(Arc<Part>, Option<i64>)> = mix.into_iter().map(|(token, value)| (self.part(token, tokens), value)).collect();
-                let held: Vec<(usize, Option<i64>)> = parts.iter().filter_map(|(part, value)| Some((*self.index.get(&part.key)?, *value))).collect();
+                let held: Vec<(usize, Option<i64>)> = mix.into_iter().filter_map(|(token, value)| Some((self.column_of(token, tokens)?, value))).collect();
                 split(total, &held, groups)
             }
         };
@@ -300,6 +311,7 @@ impl Fold for Army {
         let mut gone_slots: Vec<u32> = Vec::new();
         if held.whole() {
             self.literals.clear();
+            self.placed.clear();
         }
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
@@ -361,6 +373,7 @@ impl Fold for Army {
         }
         if self.unresolved && !tokens.quiet() {
             self.unresolved = false;
+            self.placed.clear();
             shape = true;
             all = true;
         }
@@ -372,6 +385,7 @@ impl Fold for Army {
                 self.shown.populate(Population::default());
                 self.parts.clear();
                 self.index.clear();
+                self.placed.clear();
                 self.incomplete.clear();
                 self.unplaced = None;
                 self.shown.refuse(Some(Arc::from(why)));
@@ -395,6 +409,7 @@ impl Fold for Army {
             let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(held, &tokens) };
             if parts != self.parts {
                 self.index = parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
+                self.placed.clear();
                 self.parts = parts;
                 self.shown.reset(self.columns());
                 all = true;
