@@ -581,7 +581,7 @@ fn a_cell_too_narrow_for_its_missing_mark_still_shows_the_state_with_area() {
         let key = format!("{chain}5");
         let p = placed(&d, &key);
         let cell = cell_of(p, v.index()).rect;
-        assert!(cell.width() < kit.cx().styles.table.missing_chip_w + kit.cx().styles.table.tree_indent * 5.0, "the case needs a cell narrower than its indent and chip: {cell:?}");
+        assert!(cell.width() < kit.cx().styles.missing.stub_width + kit.cx().styles.table.tree_indent * 5.0, "the case needs a cell narrower than its indent and chip: {cell:?}");
         let area = |r: Rect| r.width() > 0.0 && r.height() > 0.0;
         let inside = |r: Rect| r.x0 >= cell.x0 - 1e-3 && r.x1 <= cell.x1 + 1e-3 && r.y0 >= cell.y0 - 1e-3 && r.y1 <= cell.y1 + 1e-3;
         let marks = marks_of(p, v.index());
