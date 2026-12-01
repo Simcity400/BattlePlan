@@ -2805,3 +2805,42 @@ fn shipping_script_steps_preserve_recordings_and_protected_sources_and_destinati
     assert_eq!(std::fs::read(&outside_recording).unwrap(), original, "the original outside the run is intact");
     std::fs::remove_dir_all(&outside).unwrap();
 }
+
+#[test]
+fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
+    use std::io::{BufRead, Write};
+    let run = Run::new("shared-config");
+    let (config_root, first_local, second_local) = (run.dir.join("config"), run.dir.join("local-a"), run.dir.join("local-b"));
+    let launch = |local: &Path, steps: Value, piped: bool| {
+        let script_path = run.dir.join(format!("{}.json", local.file_name().unwrap().to_string_lossy()));
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+        command.arg("--headless").arg("--script").arg(&script_path).arg("--size").arg("640x400");
+        for (name, value) in platform::redirect(&config_root, local) {
+            command.env(name, value);
+        }
+        if piped {
+            command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        }
+        command
+    };
+    let mut first = launch(&first_local, script([vec![frames(1), json!({ "say": "ready" }), json!("wait-input"), frames(1)]]), true).spawn().unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(first.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+    assert_eq!(said.trim(), "ready");
+    let second = launch(&second_local, script([vec![frames(1)]]), false).output().unwrap();
+    first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    assert!(first.wait_with_output().unwrap().status.success());
+    let refused = String::from_utf8_lossy(&second.stderr);
+    assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "a second instance on the same documents is refused: {refused}");
+}
+
+#[test]
+fn publishing_output_cannot_replace_the_active_instance_lock() {
+    let run = Run::new("lock-output");
+    let folder = config(&run);
+    for name in ["instance.lock", "settings.lock"] {
+        let out = run.attempt(script([vec![frames(1), json!({ "snapshot": folder.join(name).to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(app_shell::publish::COORDINATION), "{name} is not a destination: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
