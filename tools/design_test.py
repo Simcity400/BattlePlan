@@ -313,6 +313,15 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", chart({"snappyMs": 45}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_accepted_radius_ranges_produce_finite_radii_at_scale_one(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            radius = lambda change: lambda t: t["appearance"]["radius"].update(change)
+            self.refused(root, "tokens.json", radius({"reference": 1e-45, "min": 0}), "appearance.radius", "finite")
+            self.refused(root, "tokens.json", radius({"max": 3e38}), "appearance.radius", "finite")
+            self.edit(root, "tokens.json", radius({"reference": 0.5, "min": 0}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_glass_reference_and_max_must_be_distinct_as_f32(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
