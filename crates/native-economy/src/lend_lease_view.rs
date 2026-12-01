@@ -1,0 +1,45 @@
+use dataset::State;
+use views::table::{Shown, TableLook, table};
+use views::{Beside, Family, Options, Population, Program, Read, View};
+use widget_core::Direction;
+use widget_core::model::Valid;
+use widget_table::TableModel;
+
+use crate::lend_lease::LEND_LEASE;
+
+const READS: &[Read] = &[Read { dataset: &LEND_LEASE, params: &[] }];
+
+const LOOK: TableLook = TableLook {
+    who: "Giver",
+    countries: false,
+    shown: &[
+        Shown::Who { name: "receiver", art: "receiver-art" },
+        Shown::Who { name: "equipment", art: "equipment-art" },
+        Shown::Figure("monthly"),
+        Shown::Figure("delivered"),
+        Shown::Figure("lost"),
+        Shown::Date("last"),
+        Shown::Date("since"),
+    ],
+    sort: Some(("delivered", Direction::Descending)),
+    ranked: false,
+    absent: "The recording holds no lend-lease agreement for this row at this hour.",
+    missing: "The dataset holds no lend-lease agreements",
+};
+
+fn lend_lease_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    table(&LOOK, options, state, population, hour)
+}
+
+pub static LEND_LEASE_VIEW: View = View {
+    kind: "lend-lease-agreements",
+    view: "default",
+    title: "Lend-lease agreements",
+    group: "Economy",
+    label: "Table",
+    family: Family::Table,
+    reads: READS,
+    options: &[],
+    choose: None,
+    program: Program::Table(lend_lease_table),
+};
