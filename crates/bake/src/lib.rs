@@ -1,6 +1,7 @@
 mod drive;
 mod meter;
 mod open;
+pub mod oracles;
 mod pictures;
 mod plan;
 mod streams;

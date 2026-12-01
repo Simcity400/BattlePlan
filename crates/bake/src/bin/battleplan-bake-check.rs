@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bake::{Ended, Plan};
-use dashboard_base::datasets::{Context, Evaluate, open};
+use dashboard_base::datasets::Context;
 use dataset::{Instance, State};
 use serde_json::{Value, json};
 use widget_core::model::{Cell, RowKey, Table};
@@ -119,29 +119,15 @@ fn differences(hour: i32, old: &State, new: &State) -> Vec<Value> {
     out
 }
 
-fn oracle(context: &Context, instance: &Instance) -> io::Result<Box<dyn Evaluate>> {
-    let made = match instance.name() {
-        "world.factories" => open::<dashboard_world::products::scalars::FactoriesByCountry>(context, &instance.params),
-        "land.army" => open::<dashboard_land::products::army::ArmyByCountry>(context, &instance.params),
-        other => Err(format!("no old product answers {other}")),
-    };
-    made.map_err(io::Error::other)
-}
-
 fn exact(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
     let samples = number(args, "--samples", 200u32)?;
     let seed = number(args, "--seed", 0x5eed_u64)?;
     let context = Context { source: Arc::clone(&opened.source), load: opened.load(), branch: opened.branch, identities: Arc::clone(&opened.facts.identities) };
-    let army = &dataset::catalogue::ARMY;
-    let instances = [
-        dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults()),
-        army.instance(army.defaults()),
-        army.instance(army.params([("count", "host")]).map_err(|e| io::Error::other(e.to_string()))?),
-    ];
+    let instances = bake::oracles::instances()?;
     let hours = bake::sample_hours(opened.span.first(), opened.span.last(), samples, seed);
     let mut out = Vec::new();
     for instance in &instances {
-        let evaluator = opened.source.in_scope(|| oracle(&context, instance))?;
+        let evaluator = opened.source.in_scope(|| bake::oracles::evaluate(&context, instance))?;
         let fresh = bake::fresh(opened, instance, &hours)?;
         let (mut equal, mut store_equal, mut store_compared) = (0u32, 0u32, 0u32);
         let mut exceptions = Vec::new();
