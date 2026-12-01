@@ -2,10 +2,17 @@ pub mod elections;
 pub mod exiles;
 pub mod governments_in_exile;
 pub mod next_elections;
+pub mod power_spending;
+pub mod power_spending_table;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&elections::DATASET),
     dataset::Registration::Chain(&exiles::DATASET),
+    dataset::Registration::Chain(&power_spending::DATASET),
 ];
 
-pub static VIEWS: &[&views::View] = &[&next_elections::DEFAULT, &governments_in_exile::DEFAULT];
+pub static VIEWS: &[&views::View] = &[
+    &next_elections::DEFAULT,
+    &governments_in_exile::DEFAULT,
+    &power_spending_table::POLITICAL,
+];
