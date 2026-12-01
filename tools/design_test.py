@@ -555,8 +555,13 @@ class Property(unittest.TestCase):
             entry.update(dark="rgba(0,0,0,0)", light="rgba(0,0,0,0)", derive={"keep": "fixed"})
         return f"unseen-{cls}-{role}", f"refuse {cls}", None, change
 
+    def test_handed_flat_tint_and_regenerated_build_hold_the_same_chrome_glass(self):
+        self.handed([("base", "hold", lambda t, s: None), ("chrome-flat-tint-is-the-highlight", "hold", lambda t, s: t["glass"]["surfaces"]["chrome"].update(flatTint="glass-highlight"))])
+
     def test_handed_chrome_tint_edit_refuses_secondary_ink_on_itself(self):
-        cases = [("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))]
+        self.handed([("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))])
+
+    def handed(self, cases):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             out = temp / "designs"

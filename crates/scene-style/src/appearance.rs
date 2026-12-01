@@ -1,13 +1,13 @@
 use std::ops::RangeInclusive;
 
-use crate::gate::{self, Gate, GateDesign, GateReport};
+use crate::gate::{self, Gate, GateReport};
 use crate::generated::{
     BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers,
     GLASS_SETTING, GlassSurface, MotionRole, Motions, RADIUS_SETTING, Radii, RadiusRole,
 };
 use crate::motion::Motion;
 use crate::palette::Palette;
-use crate::theme::{Mode, ModeDesign};
+use crate::theme::ModeDesign;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChartMotion {
@@ -157,14 +157,13 @@ fn blurred_by(role: BlurRole) -> Option<&'static Follows> {
     GlassSurface::ALL.into_iter().filter(|surface| surface.spec().blur == role).find_map(follows)
 }
 
-fn glazed(colours: &ColourRoles, mode: Mode, appearance: &Appearance) -> ColourRoles {
-    let design = ModeDesign::live(mode);
+fn glazed(view: &ModeDesign, colours: &ColourRoles, appearance: &Appearance) -> ColourRoles {
     let mut out = ColourRole::ALL.map(|role| colours.get(role));
     for surface in GlassSurface::ALL {
         let Some(follows) = follows(surface) else { continue };
-        let spec = surface.spec();
-        for role in [spec.tint, spec.flat_tint] {
-            let alpha = follows.setting.alpha(design.reference_value(role).alpha, (follows.get)(appearance));
+        let (tint, flat) = view.gate.glass[surface as usize];
+        for role in [tint, flat] {
+            let alpha = follows.setting.alpha(view.reference_value(role).alpha, (follows.get)(appearance));
             out[role as usize] = out[role as usize].with_alpha(alpha);
         }
     }
@@ -179,11 +178,12 @@ pub(crate) struct Glazed {
     pub report: GateReport,
 }
 
-pub(crate) fn glaze(design: &GateDesign, colours: &ColourRoles, series: &Palette, mode: Mode, wanted: &Appearance) -> Option<Glazed> {
+pub(crate) fn glaze(view: &ModeDesign, colours: &ColourRoles, series: &Palette, wanted: &Appearance) -> Option<Glazed> {
     let wanted = wanted.within();
+    let mode = view.reference.mode;
     let check = |appearance: &Appearance| {
-        let colour = glazed(colours, mode, appearance);
-        gate::check(&Gate::of(design, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
+        let colour = glazed(view, colours, appearance);
+        gate::check(&Gate::of(view.gate, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
     };
     if let Some((colour, report)) = check(&wanted) {
         return Some(Glazed { appearance: wanted, colour, report });
