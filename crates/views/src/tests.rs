@@ -795,12 +795,12 @@ fn a_history_resumed_inside_a_blindness_draws_one_band_of_its_kind() {
     let mut decoder = dataset::stream::Decoder::default();
     let gains: Vec<(i32, crate::window::Gain)> = (0..=300)
         .map(|hour| {
-            out.begin(hour, hour == 0);
+            out.begin(hour);
             if (240..=270).contains(&hour) {
                 out.dark(Dark::Blind(Arc::from("the subjects table was not read")));
             } else {
                 out.lit();
-                out.present(1, 1, 0);
+                out.present(1, 1, 0, false);
             }
             let mut bytes = Vec::new();
             if hour == 0 {
