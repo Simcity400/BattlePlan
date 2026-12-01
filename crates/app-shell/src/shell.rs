@@ -2232,8 +2232,10 @@ impl Shell {
                 self.pool.run(move || Done::BakeStarted { token, child: start() }, move |why| Done::BakeStarted { token, child: Err(why) });
             }
             BakeEffect::Stop { token } => self.children.stop(token),
-            BakeEffect::Rebake { token, role, branch, part } => {
-                let (reader, damage) = match (self.readers.get(&role).map(Arc::clone), crate::bake::damage(&part)) {
+            BakeEffect::Rebake { token, chain, part } => {
+                let branch = chain.branch;
+                let holder = self.app.holders(&chain).find_map(|role| self.readers.get(&role).map(Arc::clone));
+                let (reader, damage) = match (holder, crate::bake::damage(&part)) {
                     (Some(reader), Ok(damage)) => (reader, damage),
                     (None, _) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(app_state::session::NO_CAMPAIGN.into()) })),
                     (_, Err(why)) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(why) })),

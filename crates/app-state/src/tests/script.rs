@@ -337,7 +337,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Leaving(LeavingEvent::RestartFailed),
         AppEvent::Bake(BakeEvent::Held { held: BTreeSet::new(), leaving: true }),
         AppEvent::Bake(BakeEvent::Missing(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None })),
-        AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, role: Role(0), part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
+        AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
         AppEvent::Bake(BakeEvent::Tick(1.0)),
     ]
 }
