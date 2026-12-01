@@ -96,11 +96,8 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
-unify-bytemuck = { workspace = true }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-uuid = { workspace = true }
 unify-winapi-util = { workspace = true }
@@ -129,11 +126,8 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core", "std"] }
-unify-bytemuck = { package = "bytemuck", version = "1.25.2", default-features = false, features = ["aarch64_simd", "bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-uuid = { workspace = true }
 windows-sys = { version = "0.61.2", default-features = false, features = ["Wdk", "Wdk_System", "Wdk_System_SystemInformation", "Wdk_System_Threading", "Win32", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "default"] }
