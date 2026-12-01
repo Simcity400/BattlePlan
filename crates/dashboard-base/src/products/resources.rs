@@ -106,9 +106,32 @@ struct Declared {
     icon: Option<String>,
 }
 
-struct Icons {
+pub struct ResourceIcons {
     sprite: content_reader_gfx::gfx::SpriteType,
     frames: Frames,
+}
+
+impl ResourceIcons {
+    pub fn load(catalogue: &Catalogue) -> Result<Self, String> {
+        icons(catalogue)
+            .map(|(icons, _)| icons)
+            .map_err(|error| format!("Resource icons are unavailable: {error}"))
+    }
+
+    pub fn resolve(
+        &self,
+        catalogue: &Catalogue,
+        token: &str,
+        ordinal: u32,
+        max_edge: u32,
+    ) -> Result<super::artwork::ArtResolution, String> {
+        let frame = self
+            .frames
+            .of(token, ordinal)?
+            .and_then(|frame| frame.checked_sub(1))
+            .ok_or_else(|| format!("{token}: the recorded content gives no usable icon frame."))?;
+        Ok(super::artwork::resolve_sprite_type(catalogue, &self.sprite, frame, max_edge))
+    }
 }
 
 #[derive(Default)]
@@ -146,7 +169,7 @@ impl Frames {
     }
 }
 
-fn icons(catalogue: &Catalogue) -> io::Result<(Icons, Vec<String>)> {
+fn icons(catalogue: &Catalogue) -> io::Result<(ResourceIcons, Vec<String>)> {
     let mut warnings = Vec::new();
     let guis = catalogue
         .guis()
@@ -161,7 +184,7 @@ fn icons(catalogue: &Catalogue) -> io::Result<(Icons, Vec<String>)> {
     let (resources, notes) = content_reader_key_names::resources::read(&catalogue.content.layers)?;
     warnings.extend(notes.into_iter().map(|(_, message)| message));
     Ok((
-        Icons {
+        ResourceIcons {
             sprite,
             frames: Frames::new(&resources),
         },
