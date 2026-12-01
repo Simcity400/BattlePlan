@@ -87,6 +87,7 @@ pub struct Progress {
 pub enum Ended {
     Complete,
     Skipped,
+    Withheld(Vec<(String, String)>),
     Interrupted,
     Failed(io::Error),
 }
@@ -138,7 +139,7 @@ fn passes(plan: &Plan) -> impl Iterator<Item = Pass> {
     [(plan.fine, Pass::Fine), (plan.coarse, Pass::Coarse)].into_iter().filter_map(|(wanted, pass)| wanted.then_some(pass))
 }
 
-pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> io::Result<Vec<Planned>> {
+pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> Vec<Planned> {
     let mut decided = Vec::new();
     let mut folded = Vec::new();
     for unit in units(opened, plan) {
@@ -158,18 +159,9 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
             }
             continue;
         }
-        let key = dataset::cache_key(recording, instance, chunk);
-        let days_shut = plan.coarse && registration.chain() && cache.open(&key, chunk, StateCodec).ok().flatten().is_some_and(|cursor| {
-            let frontier = cursor.frontier();
-            frontier.fine_through == chunk.last() && frontier.coarse_through != Some(chunk.last())
-        });
-        if days_shut && !cache.discard(&key)? {
-            decided.push(Planned::Decided(unit, Done::Skipped(Skip::ReadersPresent)));
-            continue;
-        }
         folded.push(unit);
     }
-    Ok(decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect())
+    decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect()
 }
 
 fn through(frontier: timeline::Frontier, chunk: Span, pass: Pass) -> Option<i32> {
@@ -248,11 +240,34 @@ fn pool<T: Work, W: Default>(items: &[&T], workers: usize, stop: &AtomicBool, ru
 
 pub(crate) type Outcome = (Unit, Cost, io::Result<Done>);
 
+#[derive(Default)]
+pub(crate) struct Withheld {
+    held: Mutex<Vec<(usize, String, String)>>,
+}
+
+impl Withheld {
+    pub(crate) fn holds(&self, instance: usize) -> bool {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(held, ..)| *held == instance)
+    }
+
+    fn add(&self, unit: &Unit, why: String) {
+        let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !held.iter().any(|(at, ..)| *at == unit.instance) {
+            held.push((unit.instance, unit.label.clone(), why));
+        }
+    }
+
+    fn named(&self) -> Vec<(String, String)> {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(_, label, why)| (label.clone(), why.clone())).collect()
+    }
+}
+
 pub(crate) fn run_units<T: Work, W: Default>(
     items: &[T],
     workers: usize,
     stop: &AtomicBool,
     progress: &(dyn Fn(Progress) + Sync),
+    withheld: &Withheld,
     run: impl Fn(&T, &mut W) -> Vec<Outcome> + Sync,
     through: impl Fn(&Unit) -> Option<i32> + Sync,
 ) -> (Report, Ended) {
@@ -266,6 +281,10 @@ pub(crate) fn run_units<T: Work, W: Default>(
             kept.add(&unit, cost);
             let done = match done {
                 Ok(done) => done,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    withheld.add(&unit, error.to_string());
+                    continue;
+                }
                 Err(error) => {
                     failed.get_or_insert(error);
                     continue;
@@ -281,7 +300,9 @@ pub(crate) fn run_units<T: Work, W: Default>(
         }
         failed.map_or(Ok(finished), Err)
     });
+    let named = withheld.named();
     let ended = match ended {
+        Ended::Complete | Ended::Skipped if !named.is_empty() => Ended::Withheld(named),
         Ended::Complete if skipped.into_inner() => Ended::Skipped,
         ended => ended,
     };
@@ -427,11 +448,14 @@ pub fn rebake_unit(opened: &Opened, cache: &Cache, registration: dataset::Regist
             platform::refuse_overwriting(&opened.path, &cache.path(&key))?;
             timeline_unit(cache, &key, chunk)?;
         }
+        let chain_damaged = registration.chain() && chain_damaged(cache, &key, chunk);
+        let mut stream_damaged = Vec::new();
         if let Some(keys) = &keys {
-            for (_, k) in keys {
+            for (level, k) in keys {
                 platform::refuse_overwriting(&opened.path, &cache.stream_path(k))?;
+                stream_damaged.push(stream_damaged_at(cache, k, level.span(chunk)));
             }
-            if !registration.chain() {
+            if !chain_damaged && !stream_damaged[0] && stream_damaged.iter().any(|&damaged| damaged) {
                 match streams::rebuild_levels(cache, keys, chunk)? {
                     streams::Levels::Rebuilt => return Ok(Done::Baked),
                     streams::Levels::Held => return Ok(Done::Skipped(Skip::ReadersPresent)),
@@ -439,13 +463,13 @@ pub fn rebake_unit(opened: &Opened, cache: &Cache, registration: dataset::Regist
                 }
             }
         }
-        if registration.chain() && !cache.discard(&key)? {
+        if chain_damaged && !cache.discard(&key)? {
             return Ok(Done::Skipped(Skip::ReadersPresent));
         }
-        if let Some(keys) = &keys
-            && !streams::discard(cache, keys)?
-        {
-            return Ok(Done::Skipped(Skip::ReadersPresent));
+        for ((_, k), _) in keys.iter().flatten().zip(&stream_damaged).filter(|(_, damaged)| **damaged) {
+            if !cache.discard_stream(k)? {
+                return Ok(Done::Skipped(Skip::ReadersPresent));
+            }
         }
         rebuild_unit(opened, cache, registration, instance, chunk, stop).1
     })?;
@@ -463,6 +487,25 @@ pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::Cache
         return Ok(Done::Skipped(Skip::ReadersPresent));
     }
     drive::rebuild(cache, key, chunk, stop, make).1
+}
+
+fn chain_damaged(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> bool {
+    let damage = |error: &timeline::Error| matches!(error, timeline::Error::Corrupt(_) | timeline::Error::Codec(_) | timeline::Error::WrongDelta { .. });
+    match timeline::Cursor::open(&cache.path(key), key, chunk, StateCodec) {
+        Ok(mut cursor) => cursor.scan_chain().is_err_and(|error| damage(&error)),
+        Err(error) => damage(&error),
+    }
+}
+
+fn stream_damaged_at(cache: &Cache, key: &timeline::CacheKey, span: Span) -> bool {
+    let damage = |error: &timeline::Error| matches!(error, timeline::Error::Corrupt(_) | timeline::Error::Codec(_));
+    match timeline::StreamCursor::open(&cache.stream_path(key), key, span) {
+        Ok(mut cursor) => match cursor.verify() {
+            Ok(found) => found.is_some(),
+            Err(error) => damage(&error),
+        },
+        Err(error) => damage(&error),
+    }
 }
 
 fn timeline_unit(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<()> {
@@ -573,13 +616,15 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let publication = Publication::default();
     let published = dataset::manifest_for(cache, &opened.recording).is_ok_and(|held| held.as_ref() == Some(&manifest));
-    let planned = match plan_units(cache, opened, plan, published) {
-        Ok(planned) => planned,
-        Err(error) => return Baked { report: Report::new(), ended: Ended::Failed(error) },
-    };
+    let planned = plan_units(cache, opened, plan, published);
+    let withheld = Withheld::default();
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
-            Planned::Fold(job) => opened.source.in_scope(|| run_job(opened, cache, plan, job, stop)),
+            Planned::Fold(job) => {
+                let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect(), ..job.clone() };
+                if job.units.is_empty() { Vec::new() } else { opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop)) }
+            }
+            Planned::Decided(unit, _) if withheld.holds(unit.instance) => Vec::new(),
             Planned::Decided(unit, done) => vec![(unit.clone(), Cost::default(), Ok(*done))],
         };
         let keyed = outcomes
@@ -595,7 +640,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
         let instance = &plan.instances[unit.instance];
         registration_of(&plan.registered, instance).ok().and_then(|r| frontier(cache, &opened.recording, r, instance, unit.chunk, unit.pass))
     };
-    let (mut report, ended) = run_units(&planned, plan.workers, stop, progress, run, through);
+    let (mut report, ended) = run_units(&planned, plan.workers, stop, progress, &withheld, run, through);
     report.finish(cache, opened, plan);
     Baked { report, ended }
 }
