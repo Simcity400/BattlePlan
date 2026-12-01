@@ -76,7 +76,8 @@ impl Driver {
                             if settled && now.is_some() && now == at || tries >= crate::headless::PRESS_FRAMES {
                                 let window = self.window.as_ref().ok_or("os-click needs the window")?;
                                 let at = shell.pressable(&label, now)? * (window.scale_factor() as f32 * shell.drawn_zoom());
-                                native_click(window, at)?;
+                                let proxy = self.proxy.as_ref().ok_or("os-click needs the event loop")?;
+                                proxy.send_event(Back::Click(at)).map_err(|error| error.to_string())?;
                                 continue;
                             }
                             tries + 1
@@ -163,6 +164,7 @@ enum Back {
     Platform(Box<egui::PlatformOutput>),
     Access(egui_winit::accesskit_winit::Event),
     Resize([u32; 2]),
+    Click(egui::Pos2),
     Exit,
 }
 
@@ -267,6 +269,14 @@ impl ApplicationHandler<Back> for Main {
             Back::Resize([width, height]) => {
                 if let Some(window) = &self.window {
                     let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                }
+            }
+            Back::Click(at) => {
+                if let Some(window) = &self.window
+                    && let Err(error) = native_click(window, at)
+                {
+                    *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+                    event_loop.exit();
                 }
             }
             Back::Exit => event_loop.exit(),
