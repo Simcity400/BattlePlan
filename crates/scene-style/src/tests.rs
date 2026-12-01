@@ -1137,3 +1137,19 @@ fn positive_rank_settling_time_survives_chart_motion_scaling() {
     let gliding = Spring::settling_in(0.4).step(moving, 40.0, 1.0 / 60.0);
     assert!(gliding.position > 0.0 && gliding.position < 40.0, "{gliding:?}");
 }
+
+#[test]
+fn a_passing_joint_glass_request_is_preserved() {
+    use crate::appearance::glaze;
+    let base = Theme::dark();
+    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::GlassOverlayFlat, 1.0), (ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.14)];
+    let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
+    let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
+    let design = GateDesign { pairings, pending: &[], ..GATE };
+    let at = |glass: f32, chrome_glass: f32| Appearance { glass, chrome_glass, ..Appearance::REFERENCE };
+    let passes = |appearance: Appearance| glaze(&design, base.colour(), base.series(), Mode::Dark, &appearance).is_some_and(|g| g.appearance == appearance);
+    assert!(!passes(at(95.0, Appearance::REFERENCE.chrome_glass)), "the fixture fails with chrome glass at its reference");
+    let wanted = at(95.0, 100.0);
+    let fitted = glaze(&design, base.colour(), base.series(), Mode::Dark, &wanted).expect("the request passes");
+    assert_eq!((fitted.appearance.glass, fitted.appearance.chrome_glass), (95.0, 100.0), "a request that passes jointly comes back as asked");
+}

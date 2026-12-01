@@ -1,6 +1,6 @@
 use std::ops::RangeInclusive;
 
-use crate::gate::{self, Gate, GateReport};
+use crate::gate::{self, Gate, GateDesign, GateReport};
 use crate::generated::{
     AxisFollower, BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers, GATE,
     GLASS_SETTING, GlassSurface, MotionRole, Motions, RADIUS_SETTING, Radii, RadiusRole, RankFollower,
@@ -181,35 +181,52 @@ pub(crate) struct Glazed {
     pub report: GateReport,
 }
 
-pub(crate) fn glaze(colours: &ColourRoles, series: &Palette, mode: Mode, wanted: &Appearance) -> Option<Glazed> {
+pub(crate) fn glaze(design: &GateDesign, colours: &ColourRoles, series: &Palette, mode: Mode, wanted: &Appearance) -> Option<Glazed> {
     let wanted = wanted.within();
     let check = |appearance: &Appearance| {
         let colour = glazed(colours, mode, appearance);
-        gate::check(&Gate::of(&GATE, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
+        gate::check(&Gate::of(design, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
     };
-    let mut held = wanted;
-    for follows in &FOLLOWS {
-        (follows.set)(&mut held, follows.setting.reference);
+    if let Some((colour, report)) = check(&wanted) {
+        return Some(Glazed { appearance: wanted, colour, report });
     }
+    let mut reference = wanted;
     for follows in &FOLLOWS {
-        let (from, to) = ((follows.get)(&held), (follows.get)(&wanted));
-        let mut trial = held;
-        (follows.set)(&mut trial, to);
-        if from == to || check(&trial).is_some() {
-            held = trial;
-            continue;
-        }
+        (follows.set)(&mut reference, follows.setting.reference);
+    }
+    let nearest = |from: f32, to: f32, at: &dyn Fn(f32) -> Appearance| {
         let (mut pass, mut fail) = (from, to);
         for _ in 0..FIT_STEPS {
             let mid = f32::midpoint(pass, fail);
-            (follows.set)(&mut trial, mid);
-            if check(&trial).is_some() {
+            if check(&at(mid)).is_some() {
                 pass = mid;
             } else {
                 fail = mid;
             }
         }
-        (follows.set)(&mut held, pass);
+        pass
+    };
+    let mut held = reference;
+    for follows in &FOLLOWS {
+        let (from, to) = ((follows.get)(&reference), (follows.get)(&wanted));
+        let alone = |value: f32| {
+            let mut trial = reference;
+            (follows.set)(&mut trial, value);
+            trial
+        };
+        let value = if from == to || check(&alone(to)).is_some() { to } else { nearest(from, to, &alone) };
+        (follows.set)(&mut held, value);
+    }
+    if check(&held).is_none() {
+        let toward = |t: f32| {
+            let mut trial = reference;
+            for follows in &FOLLOWS {
+                let (from, to) = ((follows.get)(&reference), (follows.get)(&held));
+                (follows.set)(&mut trial, from + (to - from) * t);
+            }
+            trial
+        };
+        held = toward(nearest(0.0, 1.0, &toward));
     }
     let (colour, report) = check(&held)?;
     Some(Glazed { appearance: held, colour, report })

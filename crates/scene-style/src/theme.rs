@@ -329,7 +329,7 @@ impl Theme {
             theme.appearance = Appearance { glass: self.appearance.glass, chrome_glass: self.appearance.chrome_glass, ..wanted };
             return theme;
         }
-        match glaze(&self.colour, &self.series, self.mode(), &wanted) {
+        match glaze(&GATE, &self.colour, &self.series, self.mode(), &wanted) {
             Some(glazed) => {
                 theme.panel = Panel::of(&GATE, |role| glazed.colour.get(role));
                 theme.colour = glazed.colour;
