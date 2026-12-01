@@ -594,6 +594,17 @@ proptest! {
         let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(800.0, 1200.0));
         let g = d.layout.geo;
         let nodes = d.scene.semantics();
+        let rows = d.layout.rows(&m);
+        for p in d.layout.visible.iter().filter(|p| p.section.is_none()) {
+            let runs: Vec<&crate::Run> = d.layout.index.runs(&m, &p.key).collect();
+            let holes = crate::lanes::facts::uncovered(&m, &runs);
+            for h in m.spec.0.start - 1..=m.hour + 1 {
+                let run = widget_core::Rows::position(&rows, &LaneTarget::Run(p.key.clone(), h)).is_some();
+                let hole = widget_core::Rows::position(&rows, &LaneTarget::Hole(p.key.clone(), h)).is_some();
+                prop_assert_eq!(run, runs.iter().any(|r| r.start == h), "a run of {:?} starting at {}", p.key, h);
+                prop_assert_eq!(hole, holes.iter().any(|(a, ..)| *a == h), "a hole of {:?} starting at {}", p.key, h);
+            }
+        }
         for gap in m.spec.0.gaps.iter().filter(|gap| gap.first <= m.hour) {
             let (gx0, gx1) = (g.x(gap.first), g.x(gap.last.min(m.hour) + 1));
             let mid = f32::midpoint(gx0, gx1);
@@ -742,4 +753,68 @@ fn a_live_run_tile_is_picked_where_it_is_drawn_mid_tween() {
     assert_eq!(hit.target, Target::Body(run), "halfway to the next reading the tile reaches past its start, and that part is the run");
     let posed_x1 = f32::midpoint(tile.from.x1, tile.to.x1);
     assert!((hit.rect.x1 - posed_x1).abs() < 1e-3, "the hit is the tile as drawn: {} against {posed_x1}", hit.rect.x1);
+}
+
+fn holes_and_gaps(n: i32) -> Valid<LanesModel> {
+    let s = jan_1936();
+    let hour = s + 8 * n;
+    let mut b = LanesBuilder::new(hour, (s, hour), Scale::sequential(Format::Integer));
+    for i in 0..n {
+        b.gap(s + 4 * i + 2, s + 4 * i + 2, reason("The collector was paused."));
+        if i == n - 1 {
+            b.gap(s + 4 * i + 3, s + 4 * i + 3, reason("The game was saved."));
+        }
+    }
+    b.lane("r", LaneHead::named("Region"));
+    for i in 0..n {
+        b.run("r", s + 4 * i, Some(s + 4 * i + 1), level(known(i64::from(i % 50))));
+    }
+    b.build().unwrap()
+}
+
+#[test]
+fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let cost = |n: i32| {
+        let m = holes_and_gaps(n);
+        let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (720.0, 160.0));
+        p.set_body(widget_core::Body::Picture);
+        p.set_model(m.clone(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        let l = p.layout().unwrap();
+        let rows = l.rows(&m);
+        let runs: Vec<&crate::Run> = l.index.runs(&m, &RowKey::from("r")).collect();
+        let holes = crate::lanes::facts::uncovered(&m, &runs);
+        for h in s - 1..=m.hour + 1 {
+            let lane = RowKey::from("r");
+            let run = widget_core::Rows::position(&rows, &LaneTarget::Run(lane.clone(), h)).is_some();
+            let hole = widget_core::Rows::position(&rows, &LaneTarget::Hole(lane, h)).is_some();
+            assert_eq!(run, runs.iter().any(|r| r.start == h), "a run starting at {h}");
+            assert_eq!(hole, holes.iter().any(|(a, ..)| *a == h), "a hole starting at {h}");
+        }
+        let tail = LaneTarget::Hole(RowKey::from("r"), s + 4 * n);
+        let tile = l.visible[0].done.iter().chain(&l.visible[0].live).find(|t| t.target == tail).unwrap().rect.from;
+        let y = tile.centre().y + l.geo.rows_top - l.scroll;
+        let (a, b) = (Point::new(tile.x0 + 2.0, y), Point::new(tile.x0 + 4.0, y));
+        p.pointer_move(&cx, a);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock::still(0.0));
+        assert_eq!(p.state().list.hover, Some(tail.clone()), "the trailing hole is hovered");
+        crate::work::take(&crate::work::VISITS);
+        crate::kit_tests::counting::take();
+        let intents = p.pointer_move(&cx, b);
+        let allocations = crate::kit_tests::counting::take();
+        let visits = crate::work::take(&crate::work::VISITS);
+        assert!(intents.is_empty());
+        assert_eq!(p.state().list.hover, Some(tail), "the second move stays in the same hole");
+        (allocations, visits)
+    };
+    let (small_allocations, small) = cost(10);
+    let (allocations, visits) = cost(1000);
+    assert_eq!((small_allocations, allocations), (0, 0), "a move within the hovered hole allocates nothing");
+    let bound = |n: i32| 4 * (n.ilog2() as usize + 2);
+    assert!(small <= bound(10) && visits <= bound(1000), "checking the hole searches the runs and the gaps, it does not walk them: {small} at 10, {visits} at 1,000");
 }
