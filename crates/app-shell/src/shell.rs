@@ -149,7 +149,7 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
-    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool },
+    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
     BakeExited { token: Token, exit: app_state::bake::Exit },
@@ -245,6 +245,7 @@ pub struct Shell {
     pub(crate) progress: Option<(RecordingId, u64, Progress)>,
     progressing: bool,
     progressed_for: Option<u64>,
+    progress_order: crate::progress::Accepted,
     visible: bool,
     typing: Option<app_state::input::Field>,
     pub(crate) last_lost: Option<String>,
@@ -433,6 +434,7 @@ impl Shell {
             progress: None,
             progressing: false,
             progressed_for: None,
+            progress_order: crate::progress::Accepted::default(),
             visible: true,
             typing: None,
             last_lost: None,
@@ -1326,13 +1328,14 @@ impl Shell {
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
                 let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
+                let measured = crate::progress::measuring();
                 let (progress, baked) = match reader.store(branch) {
                     Ok(Some(store)) => (io::progress(&store, &instances), true),
                     _ => (instances.iter().map(|_| Progress::default()).collect(), false),
                 };
                 let progress = instances.into_iter().zip(progress).collect();
-                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false }
-            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false }));
+                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false, measured }
+            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false, measured: 0 }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
@@ -2072,7 +2075,7 @@ impl Shell {
                 self.pump();
             }
             Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
-            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended } => {
+            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended, measured } => {
                 if ended {
                     self.dashboard.bake_ended(generation);
                     self.bakes_ended += 1;
@@ -2080,10 +2083,10 @@ impl Shell {
                 } else {
                     self.progressing = false;
                 }
-                let whole = crate::dashboard::aggregate(&progress);
-                let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
-                self.dashboard.progressed(generation, progress);
-                if generation == self.dashboard.generation() {
+                if generation == self.dashboard.generation() && self.progress_order.newer(generation, measured) {
+                    let whole = crate::dashboard::aggregate(&progress);
+                    let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
+                    self.dashboard.progressed(generation, progress);
                     self.progress = Some((recording, branch, whole));
                     if incomplete {
                         let from = self.app.sample().map(|sample| sample.hour());
@@ -2211,15 +2214,16 @@ impl Shell {
             };
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
-                let (progress, baked) = match reader.store(branch) {
+                let (progress, baked, measured) = match reader.store(branch) {
                     Ok(Some(store)) => {
                         store.lock().unwrap_or_else(PoisonError::into_inner).bake_ended();
-                        (io::progress(&store, &instances), true)
+                        let measured = crate::progress::measuring();
+                        (io::progress(&store, &instances), true, measured)
                     }
-                    _ => (instances.iter().map(|_| Progress::default()).collect(), false),
+                    _ => (instances.iter().map(|_| Progress::default()).collect(), false, crate::progress::measuring()),
                 };
-                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true }
-            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true }));
+                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true, measured }
+            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true, measured: 0 }));
         }
     }
 
