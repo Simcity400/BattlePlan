@@ -36,6 +36,7 @@ pub fn column(table: TableId, name: &str) -> usize {
 pub struct Facts {
     pub identities: Arc<Identities>,
     pub groups: Arc<crate::army::Groups>,
+    pub names: Arc<crate::Names>,
 }
 
 pub struct Dataset {

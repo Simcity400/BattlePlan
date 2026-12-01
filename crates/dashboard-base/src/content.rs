@@ -90,6 +90,37 @@ pub fn name_localisation(
     }
 }
 
+struct RecordedNames(Arc<Localisation>);
+
+impl dataset::NameSource for RecordedNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        if self.0.get(key).is_none() {
+            return Ok(None);
+        }
+        crate::catalogue::localised(&self.0, key, crate::catalogue::View::Scripted).map(Some)
+    }
+
+    fn digest(&self, hash: &mut blake3::Hasher) {
+        hash.update(&(self.0.len() as u64).to_le_bytes());
+        for (key, value) in self.0.iter() {
+            hash.update(&(key.len() as u64).to_le_bytes());
+            hash.update(key.as_bytes());
+            hash.update(&(value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+    }
+}
+
+pub fn names(source: &Source, content: Option<&ContentOptions>) -> dataset::Names {
+    let Some(content) = content else {
+        return dataset::Names::unavailable("The recording's content localisation was not opened for this bake");
+    };
+    match localisation(source, content) {
+        Ok(localisation) => dataset::Names::with_source(Arc::new(RecordedNames(localisation))),
+        Err(error) => dataset::Names::unavailable(format!("Content names are unavailable from the recording's own facts: {error}")),
+    }
+}
+
 pub fn recorded_language(replay: &replay::campaign::Replay) -> String {
     let language = &replay.identity.language;
     language.strip_prefix("l_").unwrap_or(language).to_owned()
