@@ -1750,61 +1750,412 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
 
 #[test]
 fn the_appearance_page_offers_no_control_whose_value_nothing_reads() {
-    use app_shell::style;
-    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme, Settings};
-    use scene_style::Mode;
-    enum Reads {
-        Output(fn(&Settings) -> String),
-        Source(&'static str, &'static str),
-    }
-    let dark: fn(&Settings) -> String = |s| format!("{:?}", style::theme(s, Mode::Dark).and_then(|theme| style::styled(&theme, 1.0)).map(|styled| styled.tokens));
-    let light: fn(&Settings) -> String = |s| format!("{:?}", style::theme(s, Mode::Light).and_then(|theme| style::styled(&theme, 1.0)).map(|styled| styled.tokens));
-    let controls: [(&str, fn(&mut Settings), &str, Reads); 10] = [
-        ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "style::theme, Mode::Dark", Reads::Output(dark)),
-        ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "style::theme, Mode::Light", Reads::Output(light)),
-        ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "style::theme_mode", Reads::Output(|s| format!("{:?}", style::theme_mode(s, true)))),
-        ("Motion", |s| s.appearance.motion = Motion::Reduced, "style::reduced", Reads::Output(|s| style::reduced(s).to_string())),
-        ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "style::theme, the tokens' motion and followers", Reads::Output(dark)),
-        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Thirty, "the shell's frame_rate, into the dashboard clock", Reads::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
-        ("Contrast", |s| s.appearance.contrast = 75.0, "style::theme, the theme inputs", Reads::Output(dark)),
-        ("Glass", |s| s.appearance.glass = 92.0, "style::theme, the panel and overlay glass", Reads::Output(dark)),
-        ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "style::theme, the chrome glass", Reads::Output(dark)),
-        ("Corner radius", |s| s.appearance.radius = 12.0, "style::theme, the radii", Reads::Output(dark)),
-    ];
-
+    use app_state::settings::Settings;
     let run = Run::new("appearance-controls");
     let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
-    let tree = end["accessibility"].as_array().unwrap();
-    let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
-    let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
-    let page = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page opens with its themes");
-    let mut offered = Vec::new();
-    for (at, node) in tree.iter().enumerate().skip(page).take_while(|&(at, _)| depth(at) >= depth(page)) {
-        match role(at) {
-            "Slider" => offered.push(node["label"].as_str().unwrap().to_owned()),
-            "Label" => {
-                let track = (at + 1..tree.len()).find(|&next| role(next) != "TextRun").filter(|&next| depth(next) == depth(at) && role(next) == "GenericContainer");
-                let Some(track) = track else { continue };
-                let inside = (track + 1..tree.len()).take_while(|&next| depth(next) > depth(at));
-                if inside.into_iter().any(|next| role(next) == "Button") {
-                    offered.push(node["value"].as_str().unwrap().to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    let listed: Vec<&str> = controls.iter().map(|(label, ..)| *label).collect();
-    assert_eq!(offered, listed, "every control the Appearance page offers is listed with what reads it");
+    let offered = appearance_controls(end["accessibility"].as_array().unwrap());
+    let listed: Vec<&str> = APPEARANCE_CONTROLS.iter().map(|(label, ..)| *label).collect();
+    assert_eq!(offered, listed, "every control the Appearance page offers is listed with what it drives");
 
     let mut base = Settings::default();
-    base.themes = vec![app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), dark: [("canvas".to_owned(), "#101820".to_owned())].into(), light: [("canvas".to_owned(), "#e8e4dc".to_owned())].into() }];
-    for (label, change, reader, reads) in &controls {
+    base.themes = vec![probe_theme()];
+    for (label, change, drives, read) in APPEARANCE_CONTROLS {
         let mut changed = base.clone();
         change(&mut changed);
         assert_ne!(changed, base, "{label}: the change is a change");
-        match reads {
-            Reads::Output(read) => assert_ne!(read(&changed), read(&base), "{label} is read by {reader}, and changing it changes what that gives"),
-            Reads::Source(source, read) => assert!(source.contains(read), "{label} is read by {reader}"),
+        match read {
+            Driven::By(read) => {
+                let (was, now) = (read(&base), read(&changed));
+                assert!(was.is_some() && now.is_some(), "{label}: both settings resolve");
+                assert_ne!(was, now, "{label} drives {drives}, and changing it changes that");
+            }
+            Driven::Source(source, read) => assert!(source.contains(read), "{label} drives {drives}"),
         }
+    }
+}
+
+#[test]
+fn appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion() {
+    use app_state::settings::{ChartMotion, Settings};
+    let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
+    let tree = vec![
+        node(7, "Label", None, Some("Themes")),
+        node(8, "TextRun", None, Some("Themes")),
+        node(7, "Slider", Some("Glass"), None),
+        node(7, "SpinButton", None, Some("78.0")),
+        node(7, "CheckBox", Some("Large header flag"), None),
+        node(7, "Button", Some("Something new"), None),
+    ];
+    assert_eq!(appearance_controls(&tree), ["Glass", "Large header flag", "Something new"], "a checkbox and a stray button are controls the table must name");
+
+    let tokens = |settings: &Settings| app_shell::style::styled(&app_shell::style::theme(settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap().tokens;
+    let plain = tokens(&Settings::default());
+    let mut cinematic = Settings::default();
+    cinematic.appearance.chart_motion = ChartMotion::Cinematic;
+    let scaled = tokens(&cinematic);
+    let inert = scene_style::Tokens { appearance: scaled.appearance, ..plain.clone() };
+    assert_ne!(chart_motion_drives(&scaled), chart_motion_drives(&plain), "chart motion drives the chart durations and followers");
+    assert_eq!(chart_motion_drives(&inert), chart_motion_drives(&plain), "a choice that only echoes itself in the tokens drives nothing");
+}
+
+enum Driven {
+    By(fn(&app_state::settings::Settings) -> Option<String>),
+    Source(&'static str, &'static str),
+}
+
+fn probe_theme() -> app_state::settings::Theme {
+    app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), dark: [("glow".to_owned(), "#ff8800".to_owned())].into(), light: [("glow".to_owned(), "#ff8800".to_owned())].into() }
+}
+
+fn tokens_of(settings: &app_state::settings::Settings, mode: scene_style::Mode) -> Option<scene_style::Tokens> {
+    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.tokens)
+}
+
+fn chart_motion_drives(tokens: &scene_style::Tokens) -> String {
+    format!("{:?} {:?}", tokens.motion, tokens.followers)
+}
+
+fn glass_drives(tokens: &scene_style::Tokens, surfaces: &[scene_style::GlassSurface]) -> String {
+    use scene_style::GlassTier;
+    surfaces.iter().map(|&surface| [GlassTier::Full, GlassTier::Flat].map(|tier| tokens.glass(tier, surface)).map(|g| format!("{:?} {}", g.tint, g.blur)).join(" ")).collect::<Vec<_>>().join(" | ")
+}
+
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 10] = {
+    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme};
+    use scene_style::{GlassSurface, Mode};
+    [
+        ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "the dark theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
+        ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "the light theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Light).map(|t| *t.inputs()))))),
+        ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
+        ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s).to_string()))),
+        ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
+        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Thirty, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Contrast", |s| s.appearance.contrast = 75.0, "the theme's colours", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.colour)))),
+        ("Glass", |s| s.appearance.glass = 92.0, "the panel and overlay glass tints and blurs", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Panel, GlassSurface::Overlay])))),
+        ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
+        ("Corner radius", |s| s.appearance.radius = 12.0, "the radii", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.radius)))),
+    ]
+};
+
+const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
+
+fn appearance_controls(tree: &[Value]) -> Vec<String> {
+    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, STORE_IMAGE};
+    let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
+    let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
+    let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
+    let page = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page opens with its themes");
+    let mut offered = Vec::new();
+    let mut grouped = std::collections::BTreeSet::new();
+    for at in (page..tree.len()).take_while(|&at| at == page || depth(at) >= depth(page)) {
+        match role(at) {
+            r if VALUE_ROLES.contains(&r) => offered.push(name(at)),
+            "SpinButton" if role(at - 1) == "Slider" => {}
+            "SpinButton" => offered.push(name(at)),
+            "Label" => {
+                let track = (at + 1..tree.len()).find(|&next| role(next) != "TextRun").filter(|&next| depth(next) == depth(at) && role(next) == "GenericContainer");
+                let Some(track) = track else { continue };
+                let tabs: Vec<usize> = (track + 1..tree.len()).take_while(|&next| depth(next) > depth(at)).filter(|&next| role(next) == "Button").collect();
+                if !tabs.is_empty() {
+                    offered.push(name(at));
+                    grouped.extend(tabs);
+                }
+            }
+            "Button" if !grouped.contains(&at) && !action(&name(at)) => offered.push(name(at)),
+            _ => {}
+        }
+    }
+    offered
+}
+
+
+const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
+const CHROME: &str = "chrome";
+const PAGE: &str = "backdrop";
+const WIDGET: &str = "panel";
+const CHROME_MENU: &str = "chrome+overlayPlate";
+const PAGE_PLATE: &str = "backdrop+overlayPlate";
+const PLATE: &str = "backdrop+overlayGround+overlayPlate";
+const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu_button(", "egui::TextEdit"];
+const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
+const SITES: &[(&str, &str, &str, &[&str])] = &[
+    ("chrome.rs", "run", PLATE, &[]),
+    ("chrome.rs", "header_country", CHROME, &["button_ink", "quiet_ink"]),
+    ("chrome.rs", "header_country", CHROME_MENU, &[]),
+    ("chrome.rs", "title", CHROME, &[]),
+    ("chrome.rs", "sidebar", CHROME, &[]),
+    ("chrome.rs", "campaigns", CHROME, &[]),
+    ("chrome.rs", "transport", CHROME, &[]),
+    ("chrome.rs", "transport", CHROME_MENU, &["row_ink"]),
+    ("chrome.rs", "notices", CHROME, &[]),
+    ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
+    ("chrome.rs", "page", PAGE, &[]),
+    ("arrange.rs", "toolbar", PAGE, &["tab_ink", "tab_selected_ink", "quiet_ink", "button_ink", "primary_ink"]),
+    ("arrange.rs", "toolbar", PAGE_PLATE, &["row_ink", "overlay_quiet_ink", "danger_ink"]),
+    ("arrange.rs", "edit_spot", WIDGET, &[]),
+    ("arrange.rs", "overlays", PLATE, &[]),
+    ("arrange.rs", "confirm", PLATE, &[]),
+    ("arrange.rs", "naming", PLATE, &[]),
+    ("arrange.rs", "picker", PLATE, &[]),
+    ("arrange.rs", "popover_area", PLATE, &[]),
+    ("arrange.rs", "settings", PLATE, &[]),
+    ("arrange.rs", "option_control", PLATE, &[]),
+    ("arrange.rs", "choice_option", PLATE, &[]),
+    ("arrange.rs", "toggle_option", PLATE, &[]),
+    ("arrange.rs", "count_option", PLATE, &[]),
+    ("arrange.rs", "tags_field", PLATE, &[]),
+    ("arrange.rs", "countries", PLATE, &[]),
+    ("arrange.rs", "time", PLATE, &[]),
+    ("settings_page.rs", "nav", CHROME, &[]),
+    ("settings_page.rs", "page", PAGE, &[]),
+    ("settings_page.rs", "folders", PAGE, &[]),
+    ("settings_page.rs", "choice", PAGE, &[]),
+    ("settings_page.rs", "themes", PAGE, &[]),
+    ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
+    ("settings_page.rs", "appearance", PAGE, &[]),
+    ("settings_page.rs", "map", PAGE, &[]),
+    ("settings_page.rs", "prompt", PLATE, &[]),
+];
+
+fn functions(source: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let item = line.trim_start();
+        let item = item.strip_prefix("pub(crate) ").or_else(|| item.strip_prefix("pub ")).unwrap_or(item);
+        match item.strip_prefix("fn ").and_then(|rest| rest.split(['(', '<']).next()) {
+            Some(name) if indent <= 4 => out.push((name.to_owned(), String::new())),
+            _ => {
+                if let Some((_, body)) = out.last_mut() {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+fn named_inks(body: &str, inks: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    for (at, _) in body.match_indices("c.") {
+        if body[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let name: String = body[at + 2..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        if inks.contains(&name) {
+            found.insert(name);
+        }
+    }
+    found
+}
+
+fn called<'a>(body: &str, names: impl Iterator<Item = &'a String>, prefixes: &[&str]) -> Vec<String> {
+    names.filter(|name| prefixes.iter().any(|prefix| body.contains(&format!("{prefix}{name}(")))).cloned().collect()
+}
+
+const BUTTON_KINDS: [(&str, &str); 4] = [("Kind::Primary", "primary_ink"), ("Kind::Secondary", "button_ink"), ("Kind::Quiet", "quiet_ink"), ("Kind::Danger", "danger_ink")];
+
+fn through(component: &str, body: &str, drawn_by: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>) -> std::collections::BTreeSet<String> {
+    let kinds: std::collections::BTreeSet<String> = BUTTON_KINDS.iter().filter(|(kind, _)| body.contains(kind)).map(|(_, ink)| (*ink).to_owned()).collect();
+    if component == "button" && !kinds.is_empty() { kinds } else { drawn_by[component].clone() }
+}
+
+fn snake(key: &str) -> String {
+    key.chars().fold(String::new(), |mut out, c| {
+        if c.is_uppercase() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+        out
+    })
+}
+
+fn stack_of(stack: &str) -> Vec<String> {
+    let mut parts: Vec<String> = stack.split('+').map(str::to_owned).collect();
+    if !GROUNDS.contains(&parts[0].as_str()) {
+        parts.insert(0, "panel".to_owned());
+    }
+    parts
+}
+
+fn family_styles() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/family-styles.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn every_chrome_ink_the_shell_draws_is_measured_on_the_ground_it_is_drawn_on() {
+    let problems = site_problems(&family_styles());
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+fn site_problems(styles: &Value) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut declared: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+    for (key, value) in styles["chrome"].as_object().unwrap() {
+        if !(key.ends_with("Ink") || key.ends_with("Mark")) {
+            continue;
+        }
+        let stacks = value["on"].as_array().map_or_else(|| vec![stack_of("panel")], |on| on.iter().map(|s| stack_of(s.as_str().unwrap())).collect());
+        declared.insert(snake(key), stacks);
+    }
+    let inks: BTreeSet<String> = declared.keys().cloned().collect();
+    let read = |file: &str| std::fs::read_to_string(root.join("src").join(file)).unwrap();
+    let components = functions(&read("components.rs"));
+    let mut drawn_by: BTreeMap<String, BTreeSet<String>> = components.iter().map(|(name, body)| (name.clone(), named_inks(body, &inks))).collect();
+    if let Some(field) = drawn_by.get_mut("field") {
+        field.extend(VISUALS.map(str::to_owned));
+    }
+    for _ in 0..components.len() {
+        for (name, body) in &components {
+            let inner: BTreeSet<String> = called(body, components.iter().map(|(n, _)| n).filter(|n| *n != name), &[" ", "("]).iter().flat_map(|n| through(n, body, &drawn_by)).collect();
+            drawn_by.get_mut(name).unwrap().extend(inner);
+        }
+    }
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut files: Vec<String> = std::fs::read_dir(root.join("src")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    for file in files {
+        if ["components.rs", "style.rs"].contains(&file.as_str()) {
+            continue;
+        }
+        for (name, body) in functions(&read(&file)) {
+            let mut drawn = named_inks(&body, &inks);
+            for component in called(&body, drawn_by.keys(), &["kit_ui::", "components::"]) {
+                drawn.extend(through(&component, &body, &drawn_by));
+            }
+            if NATIVE.iter().any(|native| body.contains(native)) {
+                drawn.extend(VISUALS.map(str::to_owned));
+            }
+            let sites: Vec<_> = SITES.iter().filter(|(f, n, ..)| *f == file && *n == name).collect();
+            if drawn.is_empty() {
+                continue;
+            }
+            seen.insert((file.clone(), name.clone()));
+            let mut covered = BTreeSet::new();
+            for (_, _, ground, listed) in sites {
+                let at: Vec<String> = if listed.is_empty() { drawn.iter().cloned().collect() } else { listed.iter().map(|s| (*s).to_owned()).collect() };
+                for ink in at {
+                    if !drawn.contains(&ink) {
+                        problems.push(format!("{file} {name} lists {ink} on {ground}, which it does not draw"));
+                        continue;
+                    }
+                    if !declared[&ink].iter().any(|stack| stack.starts_with(&stack_of(ground))) {
+                        problems.push(format!("{ink} is drawn by {file} {name} on {ground}, and its pairing does not declare that ground"));
+                    }
+                    covered.insert(ink);
+                }
+            }
+            for ink in drawn.difference(&covered) {
+                problems.push(format!("{file} {name} draws {ink} and no site says on what ground"));
+            }
+        }
+    }
+    for (file, name, ..) in SITES {
+        if !seen.contains(&((*file).to_owned(), (*name).to_owned())) {
+            problems.push(format!("{file} {name} is listed but draws no chrome ink"));
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    problems
+}
+
+fn composite(top: scene_style::Colour, under: [f64; 3]) -> [f64; 3] {
+    let a = f64::from(scene_style::pack_alpha(top.alpha)) / 255.0;
+    let c = [top.srgb.r, top.srgb.g, top.srgb.b].map(|v| f64::from(v) / 255.0);
+    [0, 1, 2].map(|i| c[i] * a + under[i] * (1.0 - a))
+}
+
+fn ratio(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let lum = |c: [f64; 3]| {
+        let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn worst_over_backdrop(tokens: &scene_style::Tokens, bands: &[scene_style::Colour], ink: scene_style::Colour) -> f64 {
+    let backdrop = tokens.backdrop();
+    let canvas = composite(backdrop.canvas, [0.0; 3]);
+    let lights = backdrop.lights.len();
+    (0..1usize << lights)
+        .map(|lit| {
+            let ground = backdrop.lights.iter().enumerate().fold(canvas, |acc, (i, &light)| if lit >> i & 1 == 1 { composite(light, acc) } else { acc });
+            let under = bands.iter().fold(ground, |acc, &band| composite(band, acc));
+            ratio(composite(ink, under), under)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+fn reported(theme: &scene_style::Theme, name: &str) -> f64 {
+    f64::from(theme.gate_report().text.iter().find(|ink| ink.name == name).unwrap_or_else(|| panic!("{name} is reported")).worst)
+}
+
+#[test]
+fn light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop() {
+    use app_state::settings::{Scheme, Settings};
+    use scene_style::Mode;
+    let mut settings = Settings::default();
+    settings.appearance.scheme = Scheme::Light;
+    settings.appearance.contrast = *app_state::settings::CONTRAST.start();
+    let theme = app_shell::style::theme(&settings, Mode::Light).unwrap();
+    let styled = app_shell::style::styled(&theme, 1.0).unwrap();
+    let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
+    let measured = worst_over_backdrop(tokens, &[tokens.colour(c.tab_track_band), tokens.colour(c.tab_selected_band)], tokens.colour(c.tab_selected_ink));
+    assert!(measured >= 4.5, "the selected tab over the bare backdrop measures {measured}");
+    assert!(reported(&theme, "chrome.tabSelectedInk") <= measured + 0.005, "the gate reports {} where the tab measures {measured}", reported(&theme, "chrome.tabSelectedInk"));
+}
+
+#[test]
+fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
+    use app_state::settings::Settings;
+    use scene_style::Mode;
+    let mut settings = Settings::default();
+    settings.appearance.glass = 100.0;
+    settings.appearance.chrome_glass = 100.0;
+    let theme = app_shell::style::theme(&settings, Mode::Dark).unwrap();
+    let styled = app_shell::style::styled(&theme, 1.0).unwrap();
+    let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
+    let plate = tokens.colour(c.overlay_plate);
+    assert_eq!(plate.alpha, 1.0, "at glass 100 the theme editor's plate is opaque");
+    let on_plate = f64::from(scene_style::contrast_ratio(tokens.colour(c.group_ink).srgb, plate.srgb));
+    assert!(reported(&theme, "chrome.groupInk") <= on_plate + 0.005, "the group heading measures {on_plate} on the editor's plate; the gate reports {}", reported(&theme, "chrome.groupInk"));
+    let ground = composite(tokens.colour(c.overlay_ground), [0.0; 3]);
+    let band = tokens.colour(c.notice_band);
+    let under = composite(band.with_alpha(band.alpha * c.notice_opacity), ground);
+    let notice = ratio(composite(tokens.colour(c.notice_ink), under), under);
+    assert!(reported(&theme, "chrome.noticeInk") <= notice + 0.005, "a warning measures {notice} on its opaque ground; the gate reports {}", reported(&theme, "chrome.noticeInk"));
+}
+
+#[test]
+fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
+    let mut styles = family_styles();
+    styles["chrome"]["groupInk"]["on"] = json!(["panel"]);
+    let problems = site_problems(&styles);
+    assert!(problems.iter().any(|p| p == "group_ink is drawn by chrome.rs sidebar on chrome, and its pairing does not declare that ground"), "{problems:#?}");
+}
+
+#[test]
+fn sidebar_fill_follows_the_configured_flat_chrome_recipe() {
+    use app_state::settings::Settings;
+    use scene_style::{GlassSurface, GlassTier, Mode};
+    for (mode, chrome_glass) in [(Mode::Dark, 40.0), (Mode::Dark, 100.0), (Mode::Light, 40.0)] {
+        let mut settings = Settings::default();
+        settings.appearance.chrome_glass = chrome_glass;
+        let styled = app_shell::style::styled(&app_shell::style::theme(&settings, mode).unwrap(), 1.0).unwrap();
+        let recipe = styled.tokens.glass(GlassTier::Flat, GlassSurface::Chrome).tint;
+        let drawn = egui::Color32::from_rgba_unmultiplied(recipe.srgb.r, recipe.srgb.g, recipe.srgb.b, scene_style::pack_alpha(recipe.alpha));
+        let style = app_shell::style::egui_style(&styled.tokens, &styled.styles, false);
+        assert_eq!((style.visuals.panel_fill, style.visuals.widgets.noninteractive.bg_fill), (drawn, drawn), "{mode:?} at chrome glass {chrome_glass}");
+    }
+    let source = include_str!("../src/style.rs");
+    let named: Vec<&str> = scene_style::ColourRole::ALL.iter().map(|role| role.name()).filter(|name| name.starts_with("glass-")).collect();
+    for role in scene_style::ColourRole::ALL.into_iter().filter(|role| named.contains(&role.name())) {
+        assert!(!source.contains(&format!("ColourRole::{role:?}")), "style.rs reads {role:?} directly instead of the glass recipe");
     }
 }

@@ -46,7 +46,9 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     visuals.hyperlink_color = ink(ColourRole::AccentInk);
     visuals.warn_fg_color = ink(ColourRole::TextWarning);
     visuals.error_fg_color = ink(ColourRole::TextNegative);
-    visuals.panel_fill = ink(ColourRole::GlassChromeFlat);
+    let chrome = tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Chrome).tint;
+    let chrome = egui::Color32::from_rgba_unmultiplied(chrome.srgb.r, chrome.srgb.g, chrome.srgb.b, scene_style::pack_alpha(chrome.alpha));
+    visuals.panel_fill = chrome;
     visuals.window_fill = ink(c.overlay_plate);
     visuals.window_stroke = Stroke::new(line, ink(c.overlay_line));
     visuals.window_corner_radius = radius(tokens, c.overlay_radius);
@@ -60,14 +62,14 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     visuals.disabled_alpha = c.disabled_opacity;
     let control = radius(tokens, c.chip_radius);
     for (state, fill) in [
-        (&mut visuals.widgets.noninteractive, ColourRole::GlassChromeFlat),
-        (&mut visuals.widgets.inactive, c.button_band),
-        (&mut visuals.widgets.hovered, c.button_hover_band),
-        (&mut visuals.widgets.active, c.button_press_band),
-        (&mut visuals.widgets.open, c.button_press_band),
+        (&mut visuals.widgets.noninteractive, chrome),
+        (&mut visuals.widgets.inactive, ink(c.button_band)),
+        (&mut visuals.widgets.hovered, ink(c.button_hover_band)),
+        (&mut visuals.widgets.active, ink(c.button_press_band)),
+        (&mut visuals.widgets.open, ink(c.button_press_band)),
     ] {
-        state.bg_fill = ink(fill);
-        state.weak_bg_fill = ink(fill);
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(line, ink(c.control_line));
         state.fg_stroke = Stroke::new(line, ink(c.button_ink));
         state.corner_radius = control;

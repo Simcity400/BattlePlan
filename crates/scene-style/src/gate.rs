@@ -13,11 +13,32 @@ pub(crate) struct PaletteRules {
     pub lightness: (f64, f64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ground {
+    Glass(GlassSurface),
+    Backdrop,
+}
+
+impl Ground {
+    pub const COUNT: usize = GlassSurface::COUNT + 1;
+    pub const PANEL: Self = Self::Glass(GlassSurface::Panel);
+
+    pub fn all() -> [Self; Self::COUNT] {
+        std::array::from_fn(|i| GlassSurface::ALL.get(i).map_or(Self::Backdrop, |&surface| Self::Glass(surface)))
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Glass(surface) => surface as usize,
+            Self::Backdrop => GlassSurface::COUNT,
+        }
+    }
+}
+
 pub(crate) struct GateDesign {
     pub canvas: ColourRole,
     pub lights: &'static [ColourRole],
-    pub tint: ColourRole,
-    pub flat_tint: ColourRole,
+    pub glass: [(ColourRole, ColourRole); GlassSurface::COUNT],
     pub saturation: f32,
     pub text: f64,
     pub marks: f64,
@@ -51,21 +72,19 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub fn of(design: &GateDesign, get: impl Fn(ColourRole) -> Colour) -> Self {
-        Self::on(design, GlassSurface::Panel, get)
+        Self::on(design, Ground::PANEL, get)
     }
 
-    pub fn on(design: &GateDesign, ground: GlassSurface, get: impl Fn(ColourRole) -> Colour) -> Self {
-        let (tint, flat_tint) = match ground {
-            GlassSurface::Panel => (design.tint, design.flat_tint),
-            other => (other.spec().tint, other.spec().flat_tint),
+    pub fn on(design: &GateDesign, ground: Ground, get: impl Fn(ColourRole) -> Colour) -> Self {
+        let canvas = get(design.canvas);
+        let (tint, flat_tint, saturation) = match ground {
+            Ground::Glass(surface) => {
+                let (tint, flat) = design.glass[surface as usize];
+                (get(tint), get(flat), design.saturation)
+            }
+            Ground::Backdrop => (canvas.with_alpha(0.0), canvas.with_alpha(0.0), 1.0),
         };
-        Self {
-            canvas: get(design.canvas),
-            lights: design.lights.iter().map(|&role| get(role)).collect(),
-            tint: get(tint),
-            flat_tint: get(flat_tint),
-            saturation: design.saturation,
-        }
+        Self { canvas, lights: design.lights.iter().map(|&role| get(role)).collect(), tint, flat_tint, saturation }
     }
 
     fn fold(&self, row: Rgb) -> [f64; 2] {
@@ -92,7 +111,7 @@ fn layer(c: Colour, bottom: Rgb) -> Rgb {
 }
 
 pub(crate) fn calm(design: &GateDesign, get: impl Fn(ColourRole) -> Colour) -> Rgb {
-    layer(get(design.tint), get(design.canvas).srgb.encoded())
+    layer(get(design.glass[GlassSurface::Panel as usize].0), get(design.canvas).srgb.encoded())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -193,21 +212,21 @@ impl Layered {
     }
 }
 
-pub(crate) struct Grounds([Option<PanelSurfaces>; GlassSurface::COUNT]);
+pub(crate) struct Grounds([Option<PanelSurfaces>; Ground::COUNT]);
 
 impl Grounds {
-    pub fn over(panels: &[Panel; GlassSurface::COUNT], used: impl IntoIterator<Item = GlassSurface>) -> Result<Self, ThemeError> {
-        let mut grounds = [None; GlassSurface::COUNT];
+    pub fn over(panels: &[Panel; Ground::COUNT], used: impl IntoIterator<Item = Ground>) -> Result<Self, ThemeError> {
+        let mut grounds = [None; Ground::COUNT];
         for ground in used {
-            if grounds[ground as usize].is_none() {
-                grounds[ground as usize] = Some(PanelSurfaces::over(&panels[ground as usize])?);
+            if grounds[ground.index()].is_none() {
+                grounds[ground.index()] = Some(PanelSurfaces::over(&panels[ground.index()])?);
             }
         }
         Ok(Self(grounds))
     }
 
-    pub fn get(&self, ground: GlassSurface) -> &PanelSurfaces {
-        self.0[ground as usize].as_ref().expect("every ground a pairing names is measured")
+    pub fn get(&self, ground: Ground) -> &PanelSurfaces {
+        self.0[ground.index()].as_ref().expect("every ground a pairing names is measured")
     }
 }
 
@@ -311,7 +330,7 @@ pub(crate) struct Pairing {
     pub name: &'static str,
     pub ink: PairingInk,
     pub text: bool,
-    pub on: &'static [(GlassSurface, &'static [(ColourRole, f32)])],
+    pub on: &'static [(Ground, &'static [(ColourRole, f32)])],
     pub opacity: f32,
 }
 
@@ -319,18 +338,18 @@ pub(crate) struct Pairing {
 pub(crate) struct Ink {
     pub name: &'static str,
     pub colour: Colour,
-    pub on: Vec<(GlassSurface, Vec<Colour>)>,
+    pub on: Vec<(Ground, Vec<Colour>)>,
 }
 
 impl Ink {
     pub fn on_panel(name: &'static str, colour: Colour) -> Self {
-        Self { name, colour, on: vec![(GlassSurface::Panel, Vec::new())] }
+        Self { name, colour, on: vec![(Ground::PANEL, Vec::new())] }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gate<'a> {
-    pub grounds: [Panel; GlassSurface::COUNT],
+    pub grounds: [Panel; Ground::COUNT],
     pub text: Vec<Ink>,
     pub text_floor: f64,
     pub marks: Vec<Ink>,
@@ -342,7 +361,7 @@ pub(crate) struct Gate<'a> {
 
 impl<'a> Gate<'a> {
     pub fn panel(&self) -> &Panel {
-        &self.grounds[GlassSurface::Panel as usize]
+        &self.grounds[Ground::PANEL.index()]
     }
 
     pub fn of(design: &GateDesign, colours: &ColourRoles, series: &'a [Colour], mode: Mode) -> Self {
@@ -351,7 +370,7 @@ impl<'a> Gate<'a> {
             c.with_alpha(c.alpha * opacity)
         };
         let inks = |p: &Pairing| -> Vec<Ink> {
-            let on: Vec<(GlassSurface, Vec<Colour>)> = p.on.iter().map(|&(ground, bands)| (ground, bands.iter().map(|&(role, opacity)| faded(role, opacity)).collect())).collect();
+            let on: Vec<(Ground, Vec<Colour>)> = p.on.iter().map(|&(ground, bands)| (ground, bands.iter().map(|&(role, opacity)| faded(role, opacity)).collect())).collect();
             let colours: Vec<Colour> = match p.ink {
                 PairingInk::Role(role) => vec![faded(role, p.opacity)],
                 PairingInk::Series => series.iter().map(|c| c.with_alpha(c.alpha * p.opacity)).collect(),
@@ -359,7 +378,7 @@ impl<'a> Gate<'a> {
             colours.into_iter().map(|colour| Ink { name: p.name, colour, on: on.clone() }).collect()
         };
         Self {
-            grounds: GlassSurface::ALL.map(|ground| Panel::on(design, ground, |role| colours.get(role))),
+            grounds: Ground::all().map(|ground| Panel::on(design, ground, |role| colours.get(role))),
             text: design.pairings.iter().filter(|p| p.text).flat_map(inks).collect(),
             text_floor: design.text,
             marks: design.pairings.iter().filter(|p| !p.text).flat_map(inks).collect(),
@@ -373,8 +392,8 @@ impl<'a> Gate<'a> {
 
 pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
     let used = gate.text.iter().chain(&gate.marks).flat_map(|ink| ink.on.iter().map(|&(ground, _)| ground));
-    let grounds = Grounds::over(&gate.grounds, std::iter::once(GlassSurface::Panel).chain(used))?;
-    let surfaces = *grounds.get(GlassSurface::Panel);
+    let grounds = Grounds::over(&gate.grounds, std::iter::once(Ground::PANEL).chain(used))?;
+    let surfaces = *grounds.get(Ground::PANEL);
     for ink in gate.text.iter().chain(&gate.marks) {
         in_range(|| ink.name.to_owned(), ink.colour)?;
         for band in ink.on.iter().flat_map(|(_, bands)| bands) {
