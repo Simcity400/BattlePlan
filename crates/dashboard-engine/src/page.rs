@@ -16,7 +16,7 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
-use crate::core::{Damage, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId};
+use crate::core::{Damage, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, Wanted};
 use crate::hosted::{At, BuiltProgram, Hosted, Steps, Widget};
 use crate::store::Read;
 
@@ -258,6 +258,10 @@ impl Page {
         let frame = self.engine.frame(clock);
         self.due.extend(frame.due);
         PageFrame { requests: frame.requests, damaged: frame.damaged }
+    }
+
+    pub fn wanted(&self) -> Wanted {
+        self.engine.wanted()
     }
 
     pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {

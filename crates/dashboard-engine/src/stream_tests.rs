@@ -1124,3 +1124,33 @@ fn hovering_after_a_fine_zoom_keeps_the_selected_window() {
     assert_eq!(page.engine().scope(page.hosted(0).source()).and_then(|s| s.zoom), Some(zoom), "and so does the source's window");
     assert_eq!((page.hosted(0).source(), page.hosted(0).work().projected), (source, projected), "nothing is read or projected again for a pointer move");
 }
+
+#[test]
+fn seeking_repeatedly_with_a_stalled_reader_bounds_the_store_work_before_the_latest_seek() {
+    let branch = Span::new(280_000, 280_000 + 3 * YEAR).unwrap();
+    let root = Root::new("scrub", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut queued: Vec<Vec<Request>> = Vec::new();
+    let mut clock = Clock { position: 0.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    for seek in 0..20 {
+        clock = Clock { position: f64::from(branch.first() + 500 + seek * 1_000), generation: u64::try_from(seek).unwrap(), ..clock };
+        queued.push(page.frame(&clock).requests);
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    }
+    let last = queued.last().unwrap().len();
+    let wanted = page.wanted();
+    let mut reads = 0;
+    for job in queued {
+        for request in job.into_iter().filter(|request| wanted.wants(request)) {
+            reads += 1;
+            let delivery = store.read(page.engine().instance(request.source), &request);
+            page.deliver(delivery);
+        }
+    }
+    assert_eq!(reads, last, "twenty queued scrub positions read only what the latest seek asked");
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+}

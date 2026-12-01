@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dataset::{Instance, State};
 use timeline::Quality;
@@ -18,6 +19,15 @@ pub struct Request {
     pub generation: u64,
     pub serial: u64,
     pub window: Option<Scope>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Wanted(Arc<AtomicU64>);
+
+impl Wanted {
+    pub fn wants(&self, request: &Request) -> bool {
+        self.0.load(Ordering::Acquire) == request.generation
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -345,6 +355,7 @@ pub struct Engine {
     floor: u64,
     motion: Option<(f64, bool, f64)>,
     serials: u64,
+    wanted: Wanted,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -423,6 +434,10 @@ impl Engine {
         self.generation
     }
 
+    pub fn wanted(&self) -> Wanted {
+        self.wanted.clone()
+    }
+
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -456,6 +471,7 @@ impl Engine {
     pub fn frame(&mut self, clock: &Clock) -> Frame {
         if clock.generation != self.generation {
             self.generation = clock.generation;
+            self.wanted.0.store(clock.generation, Ordering::Release);
             for source in &mut self.sources {
                 source.asked.clear();
                 source.answers.clear();

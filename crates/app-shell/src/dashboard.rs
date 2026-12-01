@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use app_state::layout::{PageId, Placement, PlacementId};
 use app_state::session::RecordingId;
-use dashboard_engine::{Clock, Damage, Delivery, FrameStats, Input, Page, Progress, Request, SourceId};
+use dashboard_engine::{Clock, Damage, Delivery, FrameStats, Input, Page, Progress, Request, SourceId, Wanted};
 use dataset::Instance;
 use playback_clock::{Extent, Sample};
 use scene_marks::{Fades, Patch, Rect};
@@ -46,6 +46,7 @@ pub struct Widget {
 pub struct Asks {
     pub generation: u64,
     pub asks: Vec<(Instance, Request)>,
+    pub wanted: Wanted,
 }
 
 #[derive(Default)]
@@ -272,7 +273,7 @@ impl Dashboard {
             return None;
         }
         let asks = frame.requests.into_iter().map(|request| (page.engine().instance(request.source).clone(), request)).collect();
-        Some(Asks { generation: self.generation, asks })
+        Some(Asks { generation: self.generation, asks, wanted: page.wanted() })
     }
 
     pub fn take_damaged(&mut self) -> Vec<Damage> {
