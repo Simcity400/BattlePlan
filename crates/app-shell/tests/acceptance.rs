@@ -3083,3 +3083,20 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     let done = child.wait_with_output().unwrap();
     assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
 }
+
+#[test]
+fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
+    let run = Run::new("idle-before-close");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let idle = json!({ "frames": { "count": 1, "dt": app_state::leaving::FINISH_SECONDS + 1.0 } });
+    let closing = run.dir.join("closing.json");
+    let steps = script([vec![frames(1), json!("hold-pool"), app(json!({ "Settings": changed })), frames(5), idle, app(json!({ "Leave": "Close" })), frames(1), json!({ "snapshot": closing.to_string_lossy() }), json!("release-pool"), frames(60)]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    assert!(closing.exists(), "the app did not leave on the turn of the request, before the save could drain: {}", said(&out));
+    let at_close = run.snapshot("closing.json");
+    assert_eq!(at_close["app"]["leaving"]["state"], "finishing", "the idle seconds before the request are not charged to the drain: {:#}", at_close["app"]["leaving"]);
+    assert!(out.status.success(), "the save finished within its deadline once the writer was released: {}", said(&out));
+    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert_eq!(written["document"]["appearance"]["scheme"], "Light", "the change reached the disk");
+}
