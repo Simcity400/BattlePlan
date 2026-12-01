@@ -714,7 +714,27 @@ fn a_bake_child_exit_refreshes_the_store_then_the_page() {
     let run = Run::new("damage");
     let recording = run.recording("campaign");
     let Some(baker) = real_baker().filter(|_| run.baked(&recording)) else { return };
-    let steps = script([vec![json!({ "damage": recording })], opened(&recording), vec![json!("settle"), frames(1), json!("settle"), frames(1), json!("wait-bakes"), frames(2), json!("settle"), frames(2), json!({ "shot": run.path("repaired.png") })]]);
+    let steps = script([
+        vec![json!({ "damage": recording })],
+        opened(&recording),
+        vec![
+            json!("settle"),
+            frames(1),
+            json!("wait-bakes"),
+            json!("settle"),
+            frames(1),
+            json!("settle"),
+            frames(1),
+            json!("settle"),
+            frames(1),
+            json!("wait-bakes"),
+            json!("settle"),
+            frames(1),
+            json!("settle"),
+            frames(2),
+            json!({ "shot": run.path("repaired.png") }),
+        ],
+    ]);
     let end = run.play(steps, &["--baker", &baker]);
     assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
     assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "the damaged unit was discarded: {:#} {:?}", end["rebakes"], notices(&end));
@@ -728,13 +748,229 @@ fn a_paused_dashboard_reads_the_data_when_its_bake_exits() {
     let run = Run::new("paused-bake");
     let recording = run.recording("campaign");
     let Some(baker) = real_baker() else { return };
-    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("waiting.json") }), json!("wait-bakes"), frames(2), json!("settle"), frames(1)]]);
+    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("waiting.json") }), json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2)]]);
     let end = run.play(steps, &["--baker", &baker]);
     let waiting = run.snapshot("waiting.json");
     assert!(waiting["bakes"].as_array().unwrap().iter().any(|bake| bake["bake"]["state"] == "running" || bake["bake"]["state"] == "starting"), "the bake was running while the dashboard waited: {:#}", waiting["bakes"]);
     assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "{:#}", end["rebakes"]);
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
     assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "a paused dashboard reads what its bake prepared within frames of its exit: {bodies:?} {:?}", notices(&end));
+}
+
+#[cfg(windows)]
+fn pipe_gate(tag: &str) -> (String, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    use std::io::Write;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_OUTBOUND;
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+    let name = format!(r"\\.\pipe\battleplan-stage-{tag}-{}", std::process::id());
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: the name is a NUL-terminated wide string that outlives the call; no security attributes are passed.
+    let pipe = unsafe { CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 0, 0, std::ptr::null()) };
+    assert_ne!(pipe, INVALID_HANDLE_VALUE, "the stage pipe is made: {}", std::io::Error::last_os_error());
+    let pipe = pipe as usize;
+    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let handle = pipe as windows_sys::Win32::Foundation::HANDLE;
+        // SAFETY: the handle is open and owned exclusively by this thread; no overlapped I/O is used.
+        let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED };
+        // SAFETY: the handle is open and nothing else closes it.
+        let mut file = unsafe { std::fs::File::from_raw_handle(handle.cast()) };
+        if connected {
+            let _ = arrived_tx.send(());
+            let _ = go_rx.recv();
+            let _ = file.write_all(b"go\r\n");
+            let _ = file.flush();
+        }
+    });
+    (name, arrived_rx, go_tx)
+}
+
+#[cfg(windows)]
+fn staged_baker(run: &Run, baker: &str) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (before_pipe, before_at, before_go) = pipe_gate("before");
+    let (after_pipe, after_at, after_go) = pipe_gate("after");
+    let path = run.dir.join("staged-baker.cmd");
+    let script = format!("@echo off\r\nset /p _= < {before_pipe}\r\n\"{baker}\" %* --dataset world.factories\r\nif errorlevel 1 exit /b %errorlevel%\r\nset /p _= < {after_pipe}\r\n\"{baker}\" %*\r\n");
+    std::fs::write(&path, script).unwrap();
+    (path, before_at, before_go, after_at, after_go)
+}
+
+#[cfg(target_os = "linux")]
+fn fifo_gate(dir: &Path, tag: &str) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let fifo = dir.join(format!("stage-{tag}"));
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "the stage fifo is made");
+    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let _ = arrived_tx.send(());
+            let _ = go_rx.recv();
+            let _ = file.write_all(b"go\n");
+            let _ = file.flush();
+        }
+    });
+    (fifo, arrived_rx, go_tx)
+}
+
+#[cfg(target_os = "linux")]
+fn staged_baker(run: &Run, baker: &str) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    use std::os::unix::fs::PermissionsExt;
+    let (before_fifo, before_at, before_go) = fifo_gate(&run.dir, "before");
+    let (after_fifo, after_at, after_go) = fifo_gate(&run.dir, "after");
+    let path = run.dir.join("staged-baker.sh");
+    let script = format!("#!/bin/sh\nread _ < '{}'\n'{}' \"$@\" --dataset world.factories || exit $?\nread _ < '{}'\nexec '{}' \"$@\"\n", before_fifo.display(), baker, after_fifo.display(), baker);
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (path, before_at, before_go, after_at, after_go)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
+    use std::io::{BufRead, BufReader, Write};
+    let run = Run::new("first-bake");
+    let recording = run.recording("campaign");
+    let Some(real) = real_baker() else { return };
+    let (baker, before_at, before_go, after_at, after_go) = staged_baker(&run, &real);
+    let waiting_path = run.path("waiting.json");
+    let mid_path = run.path("mid.json");
+    let end_path = run.dir.join("end.json");
+    let progress_frames = u32::try_from(app_shell::shell::PROGRESS_FRAMES).unwrap();
+    let steps = script([
+        vec![json!({ "scratch": run.dir.to_string_lossy() })],
+        opened(&recording),
+        vec![
+            json!({ "snapshot": waiting_path }),
+            json!({ "say": "waiting" }),
+            json!("wait-input"),
+            frames(progress_frames),
+            json!("settle"),
+            frames(1),
+            json!("settle"),
+            frames(2),
+            json!({ "snapshot": mid_path }),
+            json!({ "say": "mid" }),
+            json!("wait-input"),
+            json!("wait-bakes"),
+            json!("settle"),
+            frames(1),
+            json!("settle"),
+            frames(2),
+        ],
+    ]);
+    let script_path = run.dir.join("script.json");
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command
+        .arg("--headless")
+        .arg("--data")
+        .arg(run.data())
+        .arg("--script")
+        .arg(&script_path)
+        .arg("--snapshot")
+        .arg(&end_path)
+        .arg("--size")
+        .arg("1280x800")
+        .arg("--baker")
+        .arg(&baker)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    let mut app = ChildGuard(Some(command.spawn().unwrap()));
+    let mut stdin = app.0.as_mut().unwrap().stdin.take().unwrap();
+    let mut stdout = BufReader::new(app.0.as_mut().unwrap().stdout.take().unwrap());
+    let mut line = String::new();
+
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "waiting", "the shell reached its waiting snapshot");
+    before_at.recv_timeout(SAID_WITHIN).expect("the bake child started");
+    before_go.send(()).unwrap();
+    after_at.recv_timeout(SAID_WITHIN).expect("the first unit finished baking while the child stays alive");
+
+    writeln!(stdin).unwrap();
+    stdin.flush().unwrap();
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "mid", "the shell reached its mid-bake snapshot");
+
+    after_go.send(()).unwrap();
+    writeln!(stdin).unwrap();
+    stdin.flush().unwrap();
+    drop(stdin);
+    let mut child = app.0.take().unwrap();
+    let status = child.wait().unwrap();
+    let mut stderr = String::new();
+    let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr);
+    assert!(status.success(), "the headless run failed: {stderr}");
+
+    let waiting = run.snapshot("waiting.json");
+    let mid = run.snapshot("mid.json");
+    let end = run.snapshot("end.json");
+
+    let widget_bodies = |snap: &Value| -> std::collections::BTreeMap<String, String> {
+        snap["dashboard"]["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["name"].as_str().unwrap().to_owned(), w["body"].as_str().unwrap().to_owned()))
+            .collect()
+    };
+
+    let waiting_bodies = widget_bodies(&waiting);
+    assert!(
+        waiting_bodies.iter().filter(|(name, _)| name.starts_with("Factories · ") && *name != "Factories · One country").all(|(_, body)| body == "waiting"),
+        "before any unit is written, factory widgets are waiting: {waiting_bodies:?}"
+    );
+
+    assert!(
+        mid["bakes"].as_array().unwrap().iter().any(|bake| bake["bake"]["state"] == "running"),
+        "the bake child is still running at the mid-bake snapshot: {:#}",
+        mid["bakes"]
+    );
+    assert_eq!(mid["rebakes"]["bakesEnded"], 0, "the bake child has not ended yet: {:#}", mid["rebakes"]);
+    let mid_bodies = widget_bodies(&mid);
+    let factories_pictured: Vec<&String> = mid_bodies
+        .iter()
+        .filter(|(name, body)| name.starts_with("Factories · ") && *body == "picture")
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        !factories_pictured.is_empty(),
+        "factory widgets became pictures while the first bake child was still running: {mid_bodies:?}"
+    );
+    assert!(
+        mid_bodies.iter().filter(|(name, _)| !name.starts_with("Factories · ")).any(|(_, body)| body == "waiting"),
+        "unbaked units are still waiting while the first bake child runs: {mid_bodies:?}"
+    );
+
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the bake child ended: {:#}", end["rebakes"]);
+    let end_bodies = widget_bodies(&end);
+    assert!(
+        end_bodies.values().all(|body| body == "picture" || body == "choose"),
+        "every widget is a picture or choose once the bake ends: {end_bodies:?} {:?}",
+        notices(&end)
+    );
 }
 
 #[test]
