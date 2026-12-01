@@ -12,7 +12,7 @@ use widget_core::art::ArtAtlas;
 use widget_core::body::Subject;
 use widget_core::model::Paint;
 use widget_core::value::{Direction, Reason};
-use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Nav, Panel, Text, TextValue, TimeChip, Value};
+use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Nav, Panel, Text, TextValue, TimeChip, Value, ViewSwitch};
 use widget_table::{TableBuilder, TableFamily, Who};
 
 const USAGE: &str = "usage: look-shot <spec.json> <out folder>
@@ -32,6 +32,8 @@ struct Spec {
     rows: Vec<Row>,
     #[serde(default)]
     icon: Option<String>,
+    #[serde(default)]
+    views: Vec<String>,
     #[serde(default)]
     old: Option<PathBuf>,
     states: Vec<State>,
@@ -139,6 +141,7 @@ fn frame(spec: &Spec) -> FrameContent {
     FrameContent {
         title: spec.title.clone(),
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current: 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX) - 1) }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }
