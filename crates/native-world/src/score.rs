@@ -9,13 +9,15 @@ use replay_data::rows::{CountryGameScoreRow, TableId};
 
 pub const ABSENT: &str = "CountryGameScores holds no row for this country at this hour";
 
+pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "The country's total game score in points; the recording holds hundred-thousandths of a point").label("Total score").decimals(5);
+
 pub static SCORE: Descriptor = Descriptor {
     name: "world.score",
     version: 1,
     title: "Game score by country",
     shape: Shape::Series,
     key: "The recording's own country id, as CountryGameScores holds it; names and colours come from world.countries",
-    columns: &[ColumnSpec::new("total", CellKind::Value, "The country's total game score in points; the recording holds hundred-thousandths of a point").label("Total score").decimals(5)],
+    columns: &[TOTAL],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
