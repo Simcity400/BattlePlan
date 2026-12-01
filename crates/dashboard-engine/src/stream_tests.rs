@@ -219,7 +219,7 @@ impl Source for Memory {
     }
 }
 
-pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, step: true, absent: ABSENT, name: |key| format!("#{key}") };
+pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: ABSENT, name: |key| format!("#{key}") };
 pub(crate) const RUNS: views::history::Look = views::history::Look { lane: |lane| format!("Overlord #{lane}"), label: |key| format!("Pair #{key}") };
 
 pub(crate) fn chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -702,6 +702,8 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     assert!(recorded.flags & widget_core::model::series::flag::MISSING != 0 && recorded.flags & widget_core::model::series::flag::VALUE != 0, "the partly blind bucket says it is partly not recorded");
     assert!(chart_model.gap_spans().iter().all(|g| g.reason == GAP || g.reason.contains("read only in part")), "each gap says why");
     assert_eq!(**chart_model, *native_world_chart(&shown, hour), "the stepped chart is its window projected at the hour");
+    let (_, said) = chart_model.series.value_at(&widget_core::model::RowKey::from("100"), hour).unwrap();
+    assert_eq!(said.measured(), Some(widget_core::Fixed::new(i128::from(score(0, hour)), native_world::game_score::POINTS_DECIMALS).unwrap()), "a stored score is the game's points times 100,000, and the chart says the points");
     let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
     let (window, _) = page.hosted(1).shows().unwrap();
     assert_eq!(**runs, *views::history::timeline(&native_diplomacy::subjects_view::LOOK, window.slice().unwrap(), hour).unwrap());
