@@ -322,7 +322,7 @@ impl<T: Hash + Clone> Out<T> {
 
     fn hit_any(&mut self, target: Target<T>, rect: impl Into<Tween<Rect>>) -> Key {
         let key = hit_key(&target);
-        self.b.hit(key, rect);
+        self.b.hit_area(key, rect);
         self.claim(key, target)
     }
 
@@ -334,7 +334,7 @@ impl<T: Hash + Clone> Out<T> {
         key
     }
 
-    pub fn hit(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
+    pub fn legacy_hit(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
         self.hit_any(Target::Body(target), rect)
     }
 
@@ -351,10 +351,10 @@ impl<T: Hash + Clone> Out<T> {
         self.hit_any(Target::Body(target), rect)
     }
 
-    pub fn hit_sector(&mut self, target: T, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) -> Key {
+    pub fn legacy_hit_sector(&mut self, target: T, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) -> Key {
         let target = Target::Body(target);
         let key = hit_key(&target);
-        self.b.hit_sector(key, centre, radii, angles);
+        self.b.legacy_hit_sector(key, centre, radii, angles);
         self.claim(key, target)
     }
 

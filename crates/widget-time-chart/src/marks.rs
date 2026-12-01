@@ -174,17 +174,17 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
             out.b.select_slot(time);
             if let Some(h) = &l.hover {
                 let x = h.at - l.x_origin;
-                out.hit(ChartTarget::Hour(h.hour), Rect::new(x, plot.y0, x + l.px_per_hour.recip(), plot.y1));
+                out.legacy_hit(ChartTarget::Hour(h.hour), Rect::new(x, plot.y0, x + l.px_per_hour.recip(), plot.y1));
             }
             let (a, z) = (l.window.0.min(l.window_next.0), l.window.1.max(l.window_next.1));
-            out.hit(ChartTarget::Plot, Rect::new(a - l.x_origin - 1.0, plot.y0, z - l.x_origin + 1.0, plot.y1));
+            out.legacy_hit(ChartTarget::Plot, Rect::new(a - l.x_origin - 1.0, plot.y0, z - l.x_origin + 1.0, plot.y1));
             out.still();
         }
         None => {
             if let Some(h) = &l.hover {
-                out.hit(ChartTarget::Hour(h.hour), Rect::new(h.px, plot.y0, h.px + 1.0, plot.y1));
+                out.legacy_hit(ChartTarget::Hour(h.hour), Rect::new(h.px, plot.y0, h.px + 1.0, plot.y1));
             }
-            out.hit(ChartTarget::Plot, plot);
+            out.legacy_hit(ChartTarget::Plot, plot);
         }
     }
     out.group(Key::of(("tc", "g", "time")), stamps.time, |out| time(l, &slots, cx, out));
@@ -229,7 +229,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| {
             legend(out, Key::of(("tc", "legend")), *rect, entries, model.spec().unit.as_deref(), cx);
             for (k, r) in hits {
-                out.hit(k.clone(), *r);
+                out.legacy_hit(k.clone(), *r);
             }
         });
     }
@@ -274,7 +274,7 @@ fn time(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
         }
     }
     for g in &l.gaps {
-        out.hit(ChartTarget::Gap(g.key.clone()), Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1));
+        out.legacy_hit(ChartTarget::Gap(g.key.clone()), Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1));
     }
 }
 
@@ -318,7 +318,7 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
     for m in l.markers.iter().filter(|m| m.icon.is_none()).chain(l.markers.iter().filter(|m| m.icon.is_some())) {
         let half = f32::midpoint(m.hit.width(), 0.0) / l.px_per_hour.max(f32::MIN_POSITIVE);
         let x = m.at - l.x_origin;
-        out.hit(ChartTarget::Marker(m.key.clone()), Rect::new(x - half, m.hit.y0, x + half, m.hit.y1));
+        out.legacy_hit(ChartTarget::Marker(m.key.clone()), Rect::new(x - half, m.hit.y0, x + half, m.hit.y1));
     }
 }
 
@@ -358,7 +358,7 @@ fn label(e: &EndLabel, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
         let tx = (x + e.value.width + cx.styles.bars.partial_tab_gap).round();
         out.b.hatch(k.child("partial"), Rect::from_size(tx, (-f32::midpoint(tab.partial_tab_h, 0.0)).round(), tab.partial_tab_w, tab.partial_tab_h), &hatch(cx, 0.0));
     }
-    out.hit(ChartTarget::Label(e.key.clone()), Rect::new(0.0, row.0, e.width.max(x + e.value.width), row.0 + row.1));
+    out.legacy_hit(ChartTarget::Label(e.key.clone()), Rect::new(0.0, row.0, e.width.max(x + e.value.width), row.0 + row.1));
 }
 
 fn heads(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {

@@ -714,7 +714,7 @@ impl Widget {
                 b.text(Key::of(("fig", e, ci)), Point::new((col_x[ci] - t.width).round(), baseline(ry, row_h, &t)), &t, c.ink(ColourRole::TextPrimary));
             }
             b.rect(Key::of(("div", e)), Rect::new(body.x0, ry + row_h - c.hair(), body.x1, ry + row_h), &RectStyle::fill(c.ink(st.divider)));
-            b.hit(Key::of(("row", e)), Rect::new(body.x0, ry, body.x1, ry + row_h));
+            b.hit_area(Key::of(("row", e)), Rect::new(body.x0, ry, body.x1, ry + row_h));
             let row = b.node(Node::new(Key::of(("row", e)), Role::Row, Rect::new(body.x0, ry, body.x1, ry + row_h)).parent(table).name(ent.name.clone()).hour(fig as i32));
             b.node(Node::new(Key::of(("cell", e)), Role::Cell, Rect::new(col_x[0] - fig_w, ry, col_x[0], ry + row_h)).parent(row).value(group(vals[0]), format!("{} people", vals[0].round())).hour(fig as i32));
         }

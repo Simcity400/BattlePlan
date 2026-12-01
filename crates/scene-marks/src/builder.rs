@@ -353,7 +353,6 @@ pub(crate) enum HitShape {
     Rect(Tween<Rect>),
     Band(BandHit),
     Sector { centre: Point, radii: (f32, f32), angles: Tween<(f32, f32)> },
-    Mark { record: Record, laid: Option<Rect>, reach: Reach },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1269,10 +1268,6 @@ impl SceneBuilder {
         self.build.records.push(r);
         if let Some(m) = self.build.marks.last_mut() {
             m.len += 1;
-            if let Some(o) = m.owner {
-                let laid = m.laid;
-                self.build.hits.push(BuiltHit { key: o.key, slot: r.slot, clip: r.clip, shape: HitShape::Mark { record: r, laid, reach: o.reach } });
-            }
         }
     }
 
@@ -1465,7 +1460,7 @@ impl SceneBuilder {
         });
     }
 
-    pub fn hit(&mut self, key: Key, rect: impl Into<Tween<Rect>>) {
+    pub fn hit_area(&mut self, key: Key, rect: impl Into<Tween<Rect>>) {
         let rect = rect.into();
         if ![rect.from, rect.to].iter().flat_map(|r| r.to_array()).all(f32::is_finite) {
             return;
@@ -1473,7 +1468,7 @@ impl SceneBuilder {
         self.push_hit(key, HitShape::Rect(rect));
     }
 
-    pub fn hit_band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, curvature: f32) {
+    pub fn legacy_hit_band(&mut self, key: Key, x: (f32, f32), edges: impl Into<Tween<BandEdges>>, curvature: f32) {
         let edges = edges.into();
         if !BandEdges::finite(x, &edges, curvature) {
             return;
@@ -1485,7 +1480,7 @@ impl SceneBuilder {
         self.push_hit(key, HitShape::Band(BandHit { x, edges, curvature }));
     }
 
-    pub fn hit_sector(&mut self, key: Key, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) {
+    pub fn legacy_hit_sector(&mut self, key: Key, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) {
         let angles = angles.into();
         let all = [centre.x, centre.y, radii.0, radii.1, angles.from.0, angles.from.1, angles.to.0, angles.to.1];
         if !all.iter().all(|v| v.is_finite()) {

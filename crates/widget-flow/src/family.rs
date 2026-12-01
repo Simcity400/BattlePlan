@@ -18,6 +18,7 @@ impl Family for Flow {
     type State = FlowState;
     type Layout = FlowLayout;
     type Target = FlowTarget;
+    type Hover = Option<FlowTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -52,6 +53,20 @@ impl Family for Flow {
             }
         }
         (FlowState { list }, intents)
+    }
+
+    fn hover(state: &FlowState) -> Option<FlowTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &FlowState, hover: Option<FlowTarget>) -> FlowState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &FlowModel, _: &FlowLayout, _: &Option<FlowTarget>, rest: &widget_core::Rest<FlowTarget>) -> Option<FlowTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &FlowModel, state: &FlowState, layout: &FlowLayout) -> Option<FlowTarget> {
