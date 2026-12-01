@@ -61,6 +61,8 @@ class UnifyManifest(unittest.TestCase):
         self.assertEqual(host['package']['name'], 'test-unify-host-linux')
         self.assertTrue(host['lib']['proc-macro'])
         self.assertNotIn('target', host)
+        self.assertIsInstance(host['package']['edition'], str)
+        self.assertEqual(fu.unexcluded_hosts(), [])
         self.assertEqual({spec['version']: spec['features'] for spec in host['dependencies'].values()},
                          {'2.0.0': ['visit-mut'], '3.0.0': []})
 
