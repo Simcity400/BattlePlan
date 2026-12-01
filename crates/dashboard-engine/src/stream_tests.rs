@@ -195,6 +195,26 @@ impl Root {
         }
     }
 
+    pub(crate) fn levels(&self, instance: &Instance, hours: &[(i32, Vec<u8>)], through: i32) {
+        for chunk in dataset::chunks(self.branch) {
+            let stored: Vec<(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h) && *h <= through).cloned().collect();
+            if stored.is_empty() {
+                continue;
+            }
+            let built = level::build(chunk, &stored).unwrap();
+            for (l, &shift) in LEVELS.iter().enumerate() {
+                let key = stream_key(&self.recording, instance, chunk, Level::Shift(shift));
+                assert!(self.cache.discard_stream(&key).unwrap(), "no reader holds the level being rewritten");
+                let Some((first, rest)) = built[l].split_first() else { continue };
+                let mut writer = self.cache.stream_writer(&key, level_span(chunk, shift), &first.1).unwrap();
+                for (bucket, bytes) in rest {
+                    writer.append_hour(*bucket, bytes).unwrap();
+                }
+                writer.close().unwrap();
+            }
+        }
+    }
+
     pub(crate) fn discard(&self, instance: &Instance) {
         for chunk in dataset::chunks(self.branch) {
             for level in Level::all() {
@@ -1215,4 +1235,58 @@ fn a_chart_and_a_timeline_whose_lines_are_countries_ask_for_those_countries_flag
     let chart_flags = wants(0);
     assert!(chart_flags.contains(&"flag:AAA".to_owned()) && chart_flags.contains(&"flag:BBB".to_owned()), "the chart asks for its countries' flags: {chart_flags:?}");
     assert!(wants(1).contains(&"flag:CCC".to_owned()), "the timeline asks for its lane's flag: {:?}", wants(1));
+}
+
+fn settle_paused(page: &mut Page, store: &mut Store, kit: &Kit, clock: &Clock) {
+    page.progress(store);
+    for _ in 0..3 {
+        drive(page, store, kit, clock);
+    }
+}
+
+#[test]
+fn completion_retries_both_paused_scopes_of_one_score_instance() {
+    let branch = Span::new(320_000, 320_000 + 2 * YEAR).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("level-wakes", branch);
+    root.write(&scores(), &hours, branch.last(), false);
+    root.levels(&scores(), &hours, branch.last() - 3_000);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0)), (&CHART, Rect::new(0.0, 0.0, 1_400.0, 300.0))], branch);
+    assert_ne!(page.hosted(0).source(), page.hosted(1).source(), "two scopes of one instance");
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    for widget in 0..2 {
+        assert!(matches!(page.hosted(widget).body(), Body::Held { .. }), "widget {widget}: the hour file is whole but a level lags, so the chart holds what every file supports: {:?}", page.hosted(widget).body());
+    }
+    drop(store);
+    root.levels(&scores(), &hours, branch.last());
+    let mut store = root.store();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    for widget in 0..2 {
+        assert_eq!(page.hosted(widget).body(), &Body::Picture, "widget {widget}: the level's commit moves the unit's frontier, and every scope of the instance asks again");
+    }
+}
+
+#[test]
+fn a_table_series_level_becoming_available_wakes_its_chart() {
+    let branch = Span::new(340_000, 340_000 + 6_000).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let hours = series(branch, 5, &[]);
+    let root = Root::new("army-level-wakes", branch);
+    root.write_chain(&army);
+    root.write(&army, &hours, branch.last(), false);
+    root.levels(&army, &hours, branch.last() - 2_000);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&ARMY_LINES, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert!(matches!(page.hosted(0).body(), Body::Held { .. }), "a complete table and hour file with a lagging level: {:?}", page.hosted(0).body());
+    drop(store);
+    root.levels(&army, &hours, branch.last());
+    let mut store = root.store();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the level's commit moves the unit's progress and wakes the chart");
 }
