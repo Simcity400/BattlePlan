@@ -319,7 +319,7 @@ mod tests {
         let asked = order(&root.join("bake.exe"), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
         assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"]);
 
-        let admirals = self::wants(&[], &[placed("generals", "navy", 7, None), placed("generals", "land", 8, None)]);
+        let admirals = self::wants(&[], &[placed("admirals", "default", 7, None), placed("generals", "default", 8, None)]);
         assert_eq!(admirals.also, BTreeSet::from(["land.leaders?force=navy".to_owned()]), "a view that fixes a parameter is baked at the instance it reads, its sibling at the default needs nothing added");
     }
 }
