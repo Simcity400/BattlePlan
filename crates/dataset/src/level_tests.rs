@@ -325,3 +325,38 @@ fn a_closed_dark_bucket_does_not_call_a_recorded_blind_stretch_a_session_gap() {
         assert_eq!(got[&(0, 3)][&1].sum.summary().flags & level::VARIED, 0, "the chart's summary is never handed the store's own flag");
     }
 }
+
+fn emitted(hours: std::ops::Range<i32>, mut each: impl FnMut(i32, &mut SeriesOut)) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(ABSENT);
+    hours
+        .map(|hour| {
+            out.begin(hour);
+            each(hour, &mut out);
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect()
+}
+
+fn chunked(first: i32, hours: &[Hour], starts: &[i32]) -> Read {
+    let last = first + i32::try_from(hours.len()).unwrap_or(1) - 1;
+    let stream = write(first, hours, starts);
+    let mut firsts = vec![first];
+    firsts.extend(starts);
+    let built: Vec<_> = firsts
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| {
+            let chunk = Span::new(f, firsts.get(i + 1).map_or(last, |n| n - 1)).unwrap();
+            let hours: Vec<(i32, Vec<u8>)> = stream.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
+            level::build(chunk, &hours).unwrap()
+        })
+        .collect();
+    read(&built).unwrap()
+}
