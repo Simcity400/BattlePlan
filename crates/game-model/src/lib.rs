@@ -1,5 +1,7 @@
 
 pub mod acclimatization;
+pub mod air_losses;
+pub mod air_missions;
 pub mod air_participants;
 pub mod air_power;
 pub mod autonomy;
@@ -13,6 +15,7 @@ pub mod factories;
 pub mod fixed5;
 pub mod fuel_demand;
 pub mod industrial_organisations;
+pub mod lexicon;
 pub mod modifier_breakdown;
 pub mod modifiers;
 pub mod movement;
@@ -22,9 +25,11 @@ pub mod occupation;
 pub mod occupation_effect;
 pub mod occupation_map;
 pub mod operatives;
+pub mod power_spending;
 pub mod production;
 pub mod raids;
 pub mod resources;
 pub mod script_flag;
 pub mod strategic_action;
 pub mod war_participation;
+pub mod wargoals;

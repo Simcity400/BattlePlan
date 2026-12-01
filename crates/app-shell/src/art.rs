@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use dashboard_base::catalogue::Catalogue;
 use dashboard_base::flags::{Flags, Image, Unavailable};
-use dashboard_base::products::artwork::{ArtResolution, resolve_equipment_icon, resolve_portrait_entry, resolve_sprite, sprites::unit_icon_key, url_bytes};
+use dashboard_base::products::artwork::{ArtResolution, resolve_equipment_icon, resolve_portrait_entry, resolve_sprite, resolve_text_icon, sprites::unit_icon_key, url_bytes};
 use dashboard_base::products::equipment_icon::Icon;
 use dashboard_base::products::resources::ResourceIcons;
 use dataset::art::EquipmentIcon;
@@ -35,6 +35,8 @@ pub trait Loader: Send + Sync {
     fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable>;
 
     fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable>;
+
+    fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable>;
 }
 
 pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable> {
@@ -45,6 +47,7 @@ pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable>
         dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
         dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
         dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
+        dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
     }
 }
 
@@ -130,6 +133,11 @@ impl Loader for Installed {
         let icons = self.resources.get_or_init(|| self.source.in_scope(|| ResourceIcons::load(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
         let resolution = self.source.in_scope(|| icons.resolve(catalogue, token, ordinal, edge)).map_err(unavailable)?;
         decode_resolution(resolution)
+    }
+
+    fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        decode_resolution(self.source.in_scope(|| resolve_text_icon(catalogue, name, edge)))
     }
 }
 
@@ -325,6 +333,10 @@ mod tests {
         fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable> {
             ok(format!("resource:{token}:{ordinal}:{edge}"), [7, 0, 0, 255])
         }
+
+        fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("text-icon:{name}:{edge}"), [8, 0, 0, 255])
+        }
     }
 
     #[test]
@@ -352,6 +364,9 @@ mod tests {
 
         let resource = dataset::art::resource("zz_ore", 1, "ore");
         assert_eq!(dispatch(&Stub, &resource.handle).unwrap().name, format!("resource:zz_ore:1:{ICON_EDGE}"));
+
+        let text_icon = dataset::art::text_icon("zz_quill_icon", "Quills");
+        assert_eq!(dispatch(&Stub, &text_icon.handle).unwrap().name, format!("text-icon:zz_quill_icon:{ICON_EDGE}"));
 
         let bad = dispatch(&Stub, "bogus/1/nope").expect_err("unknown handle must become a named placeholder");
         assert!(bad.reason.contains("bogus/1/nope"), "{}", bad.reason);
@@ -382,6 +397,7 @@ mod tests {
             "  spriteType = { name = \"GFX_unit_zz_troopers_icon_medium\" texturefile = \"gfx/interface/zz_unit.png\" }\n",
             "  spriteType = { name = \"GFX_zz_portrait\" texturefile = \"gfx/leaders/zz_portrait.png\" }\n",
             "  spriteType = { name = \"GFX_zz_resources\" texturefile = \"gfx/interface/zz_resources.png\" noOfFrames = 2 }\n",
+            "  spriteType = { name = \"GFX_zz_quill_icon\" texturefile = \"gfx/interface/zz_sprite.png\" }\n",
             "}\n",
         );
         let gui = concat!(
@@ -459,6 +475,10 @@ mod tests {
         check_shader_sprite(&dataset::art::unit("zz_troopers", "tr").handle, [77, 88, 99, 255], "GFX_unit_zz_troopers_icon_medium");
         check_shader_sprite(&dataset::art::portrait(0, "GFX_zz_portrait", "p").handle, [111, 122, 133, 255], "GFX_zz_portrait");
         check_shader_sprite(&dataset::art::resource("zz_ore", 1, "ore").handle, [200, 150, 50, 255], "GFX_zz_resources");
+
+        check_shader_sprite(&dataset::art::text_icon("zz_quill_icon", "q").handle, [11, 22, 33, 255], "GFX_zz_quill_icon");
+        let missing_text_icon = dispatch(&*loader, &dataset::art::text_icon("zz_absent_icon", "abs").handle).expect_err("an undeclared text icon becomes a named placeholder");
+        assert!(missing_text_icon.reason.contains("zz_absent_icon"), "{}", missing_text_icon.reason);
 
         let missing_sprite = dispatch(&*loader, &dataset::art::sprite("GFX_zz_absent", "abs").handle).expect_err("undeclared sprite becomes a placeholder");
         assert!(missing_sprite.reason.contains("GFX_zz_absent"), "{}", missing_sprite.reason);

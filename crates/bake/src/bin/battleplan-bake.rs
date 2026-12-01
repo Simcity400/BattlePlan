@@ -306,7 +306,7 @@ mod tests {
         let defaults: Vec<Instance> = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
         let (host, owner, factories) = (named("land.army?count=host"), named("land.army"), named("world.factories"));
         let first = [host.clone(), factories.clone(), host.clone()];
-        let instances = super::planned(&[], &[host.clone(), owner.clone()]);
+        let instances = super::planned(&[], &[host, owner.clone()]);
         assert!(defaults.iter().all(|d| instances.contains(d)), "every registered dataset is planned at its defaults, so the run is full and publishes: {:?}", labels(&instances));
         assert_eq!(instances.iter().filter(|i| **i == owner).count(), 1, "an instance named twice is planned once");
         assert_eq!(instances.len(), defaults.len() + 1, "the placed instance that is not a default is the only one added: {:?}", labels(&instances));
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(super::runs(&plan(instances), &[]).len(), 1, "with nothing shown first, one run");
 
         let partial = super::planned(std::slice::from_ref(&factories), &[]);
-        let runs = super::runs(&plan(partial.clone()), &first);
+        let runs = super::runs(&plan(partial), &first);
         assert_eq!(runs.iter().map(|run| labels(&run.instances)).collect::<Vec<_>>(), [labels(&[factories])], "an instance shown first is only ordered: a partial run of named datasets bakes exactly those, in one run");
     }
 
