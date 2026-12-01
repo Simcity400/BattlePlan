@@ -1,0 +1,68 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::pool::off_frame;
+
+pub const FOLLOW_PLAYER: &str = "Follow the player";
+pub const FIND_COUNTRY: &str = "Find a country";
+pub const HEADER: &str = "Header country";
+pub const PLAYER: &str = "The player";
+pub const NO_FLAG: &str = "This country has no recorded flag";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Country {
+    pub tag: String,
+    pub slot: u32,
+    pub name: Option<String>,
+    pub art: Option<Arc<str>>,
+}
+
+impl Country {
+    pub fn label(&self) -> String {
+        match &self.name {
+            Some(name) => format!("{name} ({})", self.tag),
+            None => self.tag.clone(),
+        }
+    }
+}
+
+pub struct Countries {
+    holders: BTreeMap<u32, Vec<(String, i32, i32)>>,
+    identities: Arc<dataset::Identities>,
+}
+
+impl Countries {
+    pub fn read(opened: bake::Opened) -> Result<Self, String> {
+        off_frame();
+        let query = dashboard_base::queries::query(&opened.source, opened.branch).map_err(|error| format!("Couldn’t read the recording’s countries: {error}"))?;
+        let mut holders: BTreeMap<u32, Vec<(String, i32, i32)>> = BTreeMap::new();
+        for (tag, runs) in &query.holders.tags {
+            for run in runs {
+                if let dashboard_query::identity::Holder::Found { slot, .. } = run.holder {
+                    holders.entry(slot).or_default().push((tag.clone(), run.first, run.last));
+                }
+            }
+        }
+        let identities = Arc::clone(&opened.facts.identities);
+        drop(query);
+        drop(opened);
+        let fresh = Arc::new(dataset::Identities::clone(&identities));
+        drop(identities);
+        Ok(Self { holders, identities: fresh })
+    }
+
+    pub fn holder(&self, slot: u32, hour: i32) -> Option<String> {
+        self.holders.get(&slot)?.iter().find(|(_, first, last)| (*first..=*last).contains(&hour)).map(|(tag, ..)| tag.clone())
+    }
+
+    pub fn country(&self, tag: &str, slot: u32, hour: i32) -> Country {
+        let identity = self.identities.at(tag, hour);
+        Country { tag: tag.to_owned(), slot, name: identity.name.text().map(|text| text.as_str().to_owned()), art: identity.art.map(|art| art.handle) }
+    }
+
+    pub fn at(&self, hour: i32) -> Vec<Country> {
+        let mut out: Vec<Country> = self.holders.keys().filter_map(|slot| self.holder(*slot, hour).map(|tag| self.country(&tag, *slot, hour))).collect();
+        out.sort_by_key(Country::label);
+        out
+    }
+}

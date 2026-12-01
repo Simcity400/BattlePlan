@@ -7,7 +7,7 @@ use app_state::pages::{Edit, PageTask, PagesEvent, Panel, SaveAs, Shift};
 use egui::{Id, Order, Ui, Vec2};
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Mark, Size};
+use crate::components::{self as kit_ui, Kind, Kit, Size};
 
 pub const EDIT: &str = "Edit layout";
 pub const DONE: &str = "Done";
@@ -34,6 +34,7 @@ pub const NAME: &str = "Name";
 pub const SAVE: &str = "Save";
 pub const RESET_WIDGET: &str = "Reset widget";
 pub const REMOVE: &str = "Remove widget";
+pub const REMOVE_SHORT: &str = "Remove";
 pub const ADD_BELOW: &str = "Add below";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom %";
@@ -168,20 +169,6 @@ pub fn guides(ui: &Ui, kit: &Kit, grid: egui::Rect, columns: &[(f32, f32)]) {
     }
 }
 
-fn bar<R>(ui: &mut Ui, kit: &Kit, rect: egui::Rect, salt: (&str, u32), layout: egui::Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let c = &kit.c;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(salt).layout(layout), |ui| {
-        kit_ui::overlay(ui, kit, kit.overlay().inner_margin(c.tab_track_pad as i8), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = c.tab_gap;
-                add(ui)
-            })
-            .inner
-        })
-    })
-    .inner
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub columns: u16,
@@ -220,24 +207,12 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, spot: &Spot, placement: &Placement, grid: O
     let id = placement.id;
     let title = &spot.title;
     let inner = spot.rect.shrink(c.tab_track_pad);
-    let height = c.icon_button_size + c.tab_track_pad + c.tab_track_pad + c.tab_track_pad + c.tab_track_pad;
-    let top = egui::Rect::from_min_size(inner.min + Vec2::new(0.0, kit.bar), Vec2::new(inner.width(), height));
-    let body = egui::Rect::from_min_max(egui::pos2(inner.left(), top.bottom()), inner.max);
+    let header = egui::Rect::from_min_max(inner.min, egui::pos2(inner.right() - c.icon_button_size, spot.rect.top() + kit.bar));
+    let body = egui::Rect::from_min_max(egui::pos2(inner.left(), header.bottom()), inner.max);
     let dragged = ui.interact(body, Id::new(("body", id.0)), egui::Sense::click_and_drag());
     dragged.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{MOVE_OR_RESIZE} “{title}”")));
-    bar(ui, kit, top, ("move", id.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-        let moves = [
-            (Mark::Left, "left", cell.x > 0, (cell.x.saturating_sub(1), cell.y)),
-            (Mark::Right, "right", cell.x + cell.w < app_state::layout::COLUMNS, (cell.x + 1, cell.y)),
-            (Mark::Up, "up", cell.y > 0, (cell.x, cell.y.saturating_sub(1))),
-            (Mark::Down, "down", true, (cell.x, cell.y + 1)),
-        ];
-        for (mark, way, enabled, (x, y)) in moves {
-            if kit_ui::mark(ui, kit, mark, &format!("Move “{title}” {way}"), enabled).clicked() {
-                acts.push(pages(PagesEvent::Move(id, x, y)));
-            }
-        }
-        let response = kit_ui::button(ui, kit, Kind::Danger, Size::Small, REMOVE);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(header).id_salt(("remove", id.0)).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        let response = kit_ui::button(ui, kit, Kind::Danger, Size::Small, REMOVE_SHORT);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{REMOVE}: “{title}”")));
         if response.clicked() {
             acts.push(pages(PagesEvent::Remove(id)));
@@ -249,6 +224,9 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, spot: &Spot, placement: &Placement, grid: O
     ui.painter().add(egui::Shape::convex_polygon(vec![handle.right_top(), handle.right_bottom(), handle.left_bottom()], kit.ink(c.guide_line), egui::Stroke::NONE));
     if dragged.clicked() || dragged.drag_started() {
         dragged.request_focus();
+    }
+    if dragged.has_focus() && !ui.memory(|memory| memory.had_focus_last_frame(dragged.id)) {
+        ui.ctx().request_repaint();
     }
     if dragged.has_focus() {
         ui.memory_mut(|memory| memory.set_focus_lock_filter(dragged.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
@@ -639,7 +617,7 @@ fn count_option(ui: &mut Ui, label: &str, min: u32, max: u32, default: Option<u3
     (changed && next != current).then_some(OptionValue::Count(next))
 }
 
-fn drafted(ui: &Ui, id: Id, saved: String) -> String {
+pub fn drafted(ui: &Ui, id: Id, saved: String) -> String {
     if ui.memory(|memory| memory.has_focus(id)) {
         ui.data(|data| data.get_temp::<String>(id)).unwrap_or(saved)
     } else {
@@ -647,7 +625,7 @@ fn drafted(ui: &Ui, id: Id, saved: String) -> String {
     }
 }
 
-fn keep(ui: &Ui, id: Id, text: &str) {
+pub fn keep(ui: &Ui, id: Id, text: &str) {
     ui.data_mut(|data| data.insert_temp(id, text.to_owned()));
 }
 
