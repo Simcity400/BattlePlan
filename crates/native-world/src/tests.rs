@@ -303,14 +303,42 @@ fn labels() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0), (&crate::lines::NUCLEAR_LINES, 0), (&crate::lines::TERRITORY_LINES, 0), (&crate::lines::POLITICAL_POWER_LINES, 5)];
+const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
+    (&crate::game_score::LINES, Some(&crate::game_score::RACE), 5),
+    (&crate::lines::AIR_FORCE_LINES, Some(&crate::air_force::RACE), 0),
+    (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), 0),
+    (&crate::lines::NUCLEAR_LINES, Some(&crate::nuclear::RACE), 0),
+    (&crate::lines::TERRITORY_LINES, Some(&crate::territory::RACE), 0),
+    (&crate::lines::POLITICAL_POWER_LINES, None, 5),
+];
+
+fn race_at_the_playhead(race: &'static View, lines: &View, decimals: u8) {
+    use dataset::level::{Held, RECORDED};
+    assert_eq!((race.kind, race.view, race.title, race.label, race.family), (lines.kind, "race", lines.title, "Race", views::Family::Bars), "{}: the race is a view of the line chart's kind", lines.kind);
+    assert_eq!(race.reads.iter().map(|read| read.dataset.name).collect::<Vec<_>>(), [lines.reads[0].dataset.name, "world.countries"], "{}: the race reads the line chart's series at the playhead, with the labels beside it", lines.kind);
+    assert_eq!(race.hosted(), Ok(()), "{}", race.kind);
+    let Program::Bars(bind) = race.program else { panic!("{} race is a bars view", race.kind) };
+    let held: BTreeMap<u64, Held> = [(RECORDED, Held::Value(1)), (3, Held::Value(30)), (5, Held::Value(20)), (9, Held::Value(10))].into();
+    let sides = [views::Side::Read(labels())];
+    let state = views::series::label_state(&views::series::state(race.reads[0].dataset, &held), &views::Beside::new(race.beside(), &sides));
+    let options = race.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let model = widget_bars::project_population(&bind(&options), &state.table, &widget_bars::Population::default(), 10).unwrap();
+    let keys: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys, ["KAA#3", "KBB#5"], "{}: the two highest countries at the playhead, keyed by their labels", race.kind);
+    let (value, name) = (model.rows.column(widget_bars::col::VALUE).unwrap(), model.rows.column(widget_bars::col::NAME).unwrap());
+    assert_eq!(model.rows.cell(0, value).value().and_then(widget_core::Value::measured), Some(Fixed::new(30, decimals).unwrap()), "{}: the stored number is read at the dataset's scale", race.kind);
+    assert!(matches!(model.rows.cell(0, name), Cell::Text(text) if text.text().map(|t| t.as_str()) == Some("Kandor")), "{}: a bar is named by the country in its slot", race.kind);
+}
 
 #[test]
-fn every_country_line_view_names_its_lines_from_the_labels_and_shows_the_top_countries() {
+fn every_country_line_view_and_its_race_name_the_countries_from_the_labels_and_show_the_top_countries() {
     let mut source = three_countries(10);
     let slice = slice(&mut source, 10);
     let sides = [views::Side::Read(labels())];
-    for &(view, decimals) in LINE_VIEWS {
+    for &(view, race, decimals) in LINE_VIEWS {
+        if let Some(race) = race {
+            race_at_the_playhead(race, view, decimals);
+        }
         let Program::TimeChart(stepping) = view.program else { panic!("{} is a line chart", view.kind) };
         assert_eq!(view.reads[1].dataset.name, "world.countries", "{} reads the labels beside its series", view.kind);
         let options = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
