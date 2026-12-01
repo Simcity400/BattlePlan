@@ -262,3 +262,33 @@ fn a_default_bake_verifies_every_catalogued_dataset_and_names_a_changed_level() 
     assert_eq!(hour, changed << 4, "the first hour of the differing bucket is named: {why}");
     assert!(why.contains("world.score") && why.contains("level of 16 hours"), "the difference names the dataset and the level: {why}");
 }
+
+fn chain_frontiers(campaign: &Campaign, plan: &Plan) -> Vec<(String, timeline::Frontier)> {
+    let span = chunk(campaign);
+    plan.instances
+        .iter()
+        .filter(|instance| crate::registration_of(&plan.registered, instance).is_ok_and(dataset::Registration::chain))
+        .map(|instance| {
+            let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, span), span, dataset::StateCodec).unwrap().expect("the chain is stored");
+            (instance.to_string(), cursor.frontier())
+        })
+        .collect()
+}
+
+#[test]
+fn a_default_bake_after_hourly_only_fills_the_daily_frontier() {
+    let last = |campaign: &Campaign| chunk(campaign).last();
+    for (name, second) in [("then-default", Plan { coarse: true, fine: true, ..plan() }), ("then-daily", Plan { coarse: true, fine: false, ..plan() })] {
+        let campaign = campaign(&format!("hourly-only-{name}"));
+        assert!(matches!(run(&campaign, &Plan { coarse: false, ..plan() }).ended, Ended::Complete));
+        assert!(chain_frontiers(&campaign, &plan()).iter().all(|(_, f)| f.fine_through == last(&campaign) && f.coarse_through.is_none()), "an hourly-only bake writes no day");
+        let again = run(&campaign, &second);
+        assert!(matches!(again.ended, Ended::Complete), "{name}: {:?}", again.ended);
+        for (instance, frontier) in chain_frontiers(&campaign, &plan()) {
+            assert_eq!(frontier.coarse_through, Some(last(&campaign)), "{name}: {instance}: the run asked for the daily pass and reported {:?}", again.outcomes);
+        }
+        assert!(again.outcomes.iter().all(|(_, done)| matches!(done, Done::Baked | Done::Present)), "{name}: {:?}", again.outcomes);
+        let third = run(&campaign, &plan());
+        assert!(third.outcomes.iter().all(|(_, done)| *done == Done::Present), "{name}: a unit whole in both passes is present: {:?}", third.outcomes);
+    }
+}
