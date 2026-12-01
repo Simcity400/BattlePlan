@@ -161,49 +161,66 @@ fn placements_reading_one_dataset_share_its_source() {
     assert_eq!(engine.frame(&clock(5.0, 0.0, false, 0)).requests.len(), 2);
 }
 
+type Step = (f64, f64, bool, u64);
+
+fn stride_case(steps: &[Step]) -> Result<(), TestCaseError> {
+    let mut engine = Engine::new();
+    let source = engine.source(army(), None);
+    let mut position = 61_000_000.0;
+    let mut generation = 0;
+    let mut fetched_next: Option<(i32, u64)> = None;
+    let mut last_read: Option<(i32, i32, u64)> = None;
+    let mut motion = None;
+    for &(advance, speed, playing, seek) in steps {
+        position += advance;
+        generation += seek;
+        let c = clock(position, speed, playing && speed > 0.0, generation);
+        let requests = engine.frame(&c).requests;
+        let cadence = engine.cadence().unwrap();
+        let hour = position.floor() as i32;
+        prop_assert_eq!(cadence.hour, hour);
+        if motion.replace((c.speed, c.playing)).is_some_and(|m| m != (c.speed, c.playing)) {
+            fetched_next = fetched_next.filter(|&(next, _)| next <= hour);
+        }
+        let reading_frame = last_read != Some((cadence.slot, cadence.stride, generation));
+        let now: Vec<_> = requests.iter().filter(|r| r.hour == hour).collect();
+        let next: Vec<_> = requests.iter().filter(|r| Some(r.hour) == cadence.next).collect();
+        prop_assert!(now.len() <= 1 && next.len() <= 1 && now.len() + next.len() == requests.len(), "{:?}", requests);
+        for r in &now {
+            prop_assert_eq!(r.hour, hour);
+            prop_assert!(reading_frame, "a frame inside a stride read again");
+            prop_assert!(fetched_next != Some((hour, generation)), "the next reading was fetched again as now");
+        }
+        for r in &next {
+            prop_assert_eq!(Some(r.hour), cadence.next);
+            fetched_next = Some((r.hour, generation));
+        }
+        if reading_frame { last_read = Some((cadence.slot, cadence.stride, generation)); }
+        for r in &requests {
+            prop_assert_eq!(r.source, source);
+            prop_assert_eq!(r.generation, generation);
+            prop_assert!(engine.deliver(exact(r)).accepted());
+        }
+        let decision = engine.decide(source, c.playing);
+        prop_assert_eq!(decision.body, Body::Picture);
+        prop_assert!((cadence.slot..=hour).contains(&decision.hour), "a picture of {} outside the stride {}..={hour}", decision.hour, cadence.slot);
+        prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_next_reading_a_pause_dropped_is_read_again_when_a_step_reaches_its_hour() {
+    let steps = [(0.0, 0.0, false, 0), (0.0, 0.0, false, 0), (41.293_897_231_002_23, 0.0, false, 0), (0.0, 0.0, false, 0), (0.0, 1.0, true, 0), (0.0, 0.0, false, 0), (1.196_544_548_577_766_8, 0.0, false, 0)];
+    stride_case(&steps).unwrap();
+}
+
 proptest! {
     #[test]
     fn every_request_is_for_the_clock_hour_or_the_next_each_new_hour_is_read_once_and_every_frame_shows_its_stride(
         steps in proptest::collection::vec((0.0f64..48.0, prop_oneof![Just(0.0), Just(1.0), Just(30.0), Just(60.0), Just(240.0), Just(500.0), Just(1_440.0), Just(5_000.0)], any::<bool>(), 0u64..3), 1..60)
     ) {
-        let mut engine = Engine::new();
-        let source = engine.source(army(), None);
-        let mut position = 61_000_000.0;
-        let mut generation = 0;
-        let mut fetched_next: Option<(i32, u64)> = None;
-        let mut last_read: Option<(i32, i32, u64)> = None;
-        for (advance, speed, playing, seek) in steps {
-            position += advance;
-            generation += seek;
-            let c = clock(position, speed, playing && speed > 0.0, generation);
-            let requests = engine.frame(&c).requests;
-            let cadence = engine.cadence().unwrap();
-            let hour = position.floor() as i32;
-            prop_assert_eq!(cadence.hour, hour);
-            let reading_frame = last_read != Some((cadence.slot, cadence.stride, generation));
-            let now: Vec<_> = requests.iter().filter(|r| r.hour == hour).collect();
-            let next: Vec<_> = requests.iter().filter(|r| Some(r.hour) == cadence.next).collect();
-            prop_assert!(now.len() <= 1 && next.len() <= 1 && now.len() + next.len() == requests.len(), "{:?}", requests);
-            for r in &now {
-                prop_assert_eq!(r.hour, hour);
-                prop_assert!(reading_frame, "a frame inside a stride read again");
-                prop_assert!(fetched_next != Some((hour, generation)), "the next reading was fetched again as now");
-            }
-            for r in &next {
-                prop_assert_eq!(Some(r.hour), cadence.next);
-                fetched_next = Some((r.hour, generation));
-            }
-            if reading_frame { last_read = Some((cadence.slot, cadence.stride, generation)); }
-            for r in &requests {
-                prop_assert_eq!(r.source, source);
-                prop_assert_eq!(r.generation, generation);
-                prop_assert!(engine.deliver(exact(r)).accepted());
-            }
-            let decision = engine.decide(source, c.playing);
-            prop_assert_eq!(decision.body, Body::Picture);
-            prop_assert!((cadence.slot..=hour).contains(&decision.hour), "a picture of {} outside the stride {}..={hour}", decision.hour, cadence.slot);
-            prop_assert_eq!(decision.next.is_some(), cadence.next.is_some());
-        }
+        stride_case(&steps)?;
     }
 
     #[test]
