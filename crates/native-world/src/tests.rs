@@ -130,7 +130,30 @@ fn navy_size_is_a_function_of_the_recording_and_pinned() {
 
 #[test]
 fn nuclear_arsenal_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned() {
+    use bake::testing::{Dark, Held};
     let registration = Registration::Stream(&crate::nuclear::DATASET);
+    let instance = defaults(registration);
+    let ordinary = campaign(12, 120, ORDINARY);
+    let read = bake::testing::series(&ordinary, registration, &instance);
+    assert_eq!(read.at(10, 6), Held::Value(2), "slot 6 holds its recorded nuclear arsenal at hour 10");
+    assert_eq!(read.at(10, 7), Held::Absent, "slot 7 has no row before hour 20");
+    assert_eq!(read.at(10, u64::from(STRAY)), Held::Absent, "an id held by no slot is withheld");
+    assert!(!read.keys(10).contains_key(&u64::from(STRAY)));
+    assert!(matches!(read.at(15, 0), Held::Missing(why) if why.contains("not recorded")), "slot 0 not recorded keeps its reason: {:?}", read.at(15, 0));
+    assert_eq!(read.at(25, 7), Held::Value(2), "slot 7 appears once recorded");
+    assert_eq!(read.at(25, 3), Held::Value(1));
+    assert_eq!(read.at(35, 3), Held::Absent, "slot 3 disappears while unheld in TagHolders");
+    assert!(matches!(read.dark(47), Some(Dark::Gap(_))), "hours 45..=49 are a gap: {:?}", read.dark(47));
+    assert!(matches!(read.at(47, 6), Held::Dark(Dark::Gap(_))));
+    assert_eq!(read.at(55, 3), Held::Value(2), "slot 3 returns after the gap and holder recovery");
+    let fixed = bake::testing::fixed_campaign();
+    let blind = bake::testing::series(&fixed, registration, &instance);
+    let recorded_hour = fixed.stretches[0].1;
+    assert!(
+        matches!(blind.at(recorded_hour, 0), Held::Dark(Dark::Blind(why)) if why.contains("not recorded")),
+        "missing CountryNukeTotals blinds the hour by name: {:?}",
+        blind.at(recorded_hour, 0)
+    );
     keyed_by_holder_slot(registration);
     pinned(registration, 1, "4078 bytes ae4c6288811722f5cefc6293c28d87183afa534127da2de45c5e4ecde27cc7f4");
 }
