@@ -359,6 +359,9 @@ fn production_spending_stored_bytes_and_version_pins() {
         let descriptor = dataset.descriptor;
         let instance = descriptor.instance(descriptor.params(params).unwrap());
         bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
+        if dataset.seed == dataset::Seed::RunStart {
+            bake::carried::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
+        }
         bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &[3, 10], 1, digest);
     }
 }

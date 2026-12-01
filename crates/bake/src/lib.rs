@@ -28,6 +28,9 @@ pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod carried;
+
 pub(crate) const COMMIT_HOURS: i32 = dataset::CHUNK_HOURS / 4;
 
 #[cfg(test)]

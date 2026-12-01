@@ -258,7 +258,7 @@ fn run() -> io::Result<i32> {
     let hours = dataset::hours(opened.span);
     let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|(name, c)| json!({
-        "dataset": name, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
+        "dataset": name, "hours": c.hours, "tableHours": c.table_hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
         "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "unsettled": c.unsettled, "rebuilt": c.rebuilt, "damaged": c.damaged,
         "readMs": c.read_ns as f64 / 1e6, "foldMs": c.fold_ns as f64 / 1e6, "storeMs": c.store_ns as f64 / 1e6, "verifyMs": c.verify_ns as f64 / 1e6,
     })).collect();
