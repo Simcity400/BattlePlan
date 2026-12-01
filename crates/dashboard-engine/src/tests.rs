@@ -1034,7 +1034,7 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
 
 static PROJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
     PROJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut b = widget_table::TableBuilder::new(hour);
     let value = b.figure("value", "Battalions", widget_core::Format::Integer).id();

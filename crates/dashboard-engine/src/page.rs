@@ -1,11 +1,12 @@
 use std::any::Any;
+use std::sync::Arc;
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
-use views::{Options, Program, Scope, View, ViewError};
+use views::{Options, Program, Scope, Side, View, ViewError};
 use widget_bars::Bars;
 use widget_core::body::{Action, Retry};
-use widget_core::{Button, Ctx, Family, Intent, Mods, Nav, Panel};
+use widget_core::{Body, Button, Ctx, Family, Intent, Mods, Nav, Panel};
 use widget_breakdown::Breakdown;
 use widget_card::Card;
 use widget_flow::Flow;
@@ -16,7 +17,7 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
-use crate::core::{Damage, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, Wanted};
+use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, Wanted};
 use crate::hosted::{At, BuiltProgram, Hosted, Steps, Widget};
 use crate::store::Read;
 
@@ -68,6 +69,7 @@ pub struct Page {
     due: Vec<(SourceId, Reading)>,
     hidden: Vec<u64>,
     reduced: bool,
+    sides: Vec<(SourceId, Side)>,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -101,14 +103,28 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
     Some(Scope { trailing, px, zoom: None })
 }
 
-fn source_of(placement: &Placement) -> Result<(Instance, Option<Scope>), ViewError> {
-    let mut sources = placement.view.sources(&placement.options)?;
-    if sources.len() > 1 {
-        return Err(ViewError::Reads { view: placement.view.id(), datasets: placement.view.reads.iter().map(|read| read.dataset.name).collect() });
-    }
-    let instance = sources.pop().ok_or(ViewError::Dataset("no dataset"))?;
+type Sourced = (Instance, Option<Scope>, Vec<Instance>);
+
+fn source_of(placement: &Placement) -> Result<Sourced, ViewError> {
+    placement.view.hosted()?;
+    let mut sources = placement.view.sources(&placement.options)?.into_iter();
+    let instance = sources.next().ok_or(ViewError::Dataset("no dataset"))?;
     let scope = scope(placement.view, &placement.options, &instance, placement.rect);
-    Ok((instance, scope))
+    Ok((instance, scope, sources.collect()))
+}
+
+const OUTSIDE: &str = "The hour is outside the recording";
+const UNREASONED: &str = "The recording gives no reason";
+
+fn side(decision: &Decision) -> Option<Side> {
+    let without = |why: &str| Some(Side::Without(Arc::from(why)));
+    match &decision.body {
+        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| Side::Read(Arc::clone(state))),
+        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
+        Body::OutsideRecording { .. } => without(OUTSIDE),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        _ => None,
+    }
 }
 
 fn now() -> u64 {
@@ -119,7 +135,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false };
+        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new() };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -127,7 +143,8 @@ impl Page {
     pub fn arrange(&mut self, placements: Vec<Placement>) -> Result<(), ViewError> {
         let sources = placements.iter().map(source_of).collect::<Result<Vec<_>, _>>()?;
         let mut old: Vec<Option<Box<dyn Hosted>>> = std::mem::take(&mut self.widgets).into_iter().map(Some).collect();
-        for (placement, (instance, scope)) in placements.into_iter().zip(sources) {
+        for (placement, (instance, scope, beside)) in placements.into_iter().zip(sources) {
+            let sides: Vec<SourceId> = beside.into_iter().map(|instance| self.engine.source(instance, None)).collect();
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| w.placement().key == placement.key)).and_then(Option::take);
             let kept = same.filter(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
             let widget = match kept {
@@ -151,6 +168,8 @@ impl Page {
                     widget
                 }
             };
+            let mut widget = widget;
+            widget.set_sides(sides);
             self.widgets.push(widget);
         }
         let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
@@ -160,7 +179,7 @@ impl Page {
     }
 
     fn settle(&mut self) {
-        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source)).collect();
+        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source || w.sides().contains(&source))).collect();
         for source in unseen {
             self.engine.release(source);
         }
@@ -213,7 +232,7 @@ impl Page {
     fn hush(&mut self) {
         let live: Vec<SourceId> = self.engine.live().collect();
         for source in live {
-            let heard = self.widgets.iter().any(|w| w.source() == source && !self.hidden.contains(&w.placement().key));
+            let heard = self.widgets.iter().any(|w| (w.source() == source || w.sides().contains(&source)) && !self.hidden.contains(&w.placement().key));
             self.engine.quiet(source, !heard);
         }
     }
@@ -345,6 +364,20 @@ impl Page {
         (requests.len(), delivered)
     }
 
+    fn decide_sides(&mut self, playing: bool) {
+        let engine = &self.engine;
+        self.sides.retain(|(source, _)| engine.is_live(*source));
+        let wanted: Vec<SourceId> = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).flat_map(|w| w.sides().iter().copied()).collect();
+        for source in wanted {
+            let Some(side) = side(&self.engine.decide(source, playing)) else { continue };
+            match self.sides.iter_mut().find(|(s, _)| *s == source) {
+                Some((_, held)) if held.same(&side) => {}
+                Some((_, held)) => *held = side,
+                None => self.sides.push((source, side)),
+            }
+        }
+    }
+
     pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, mut out: impl FnMut(usize, Patch)) -> FrameStats {
         let mut stats = FrameStats::default();
         let cadence = self.engine.cadence();
@@ -354,8 +387,15 @@ impl Page {
         };
         let mut due = std::mem::take(&mut self.due);
         due.sort_by(|(_, a), (_, b)| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
+        self.decide_sides(clock.playing);
         for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
+            for at in 0..widget.sides().len() {
+                let held = self.sides.iter().find(|(s, _)| *s == widget.sides()[at]).map(|(_, side)| side.clone());
+                if let Some(side) = held {
+                    widget.beside(at, side);
+                }
+            }
             let decision = self.engine.decide(source, clock.playing);
             let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: self.reduced, reset: false };
             let t0 = now();

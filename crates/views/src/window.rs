@@ -1,6 +1,8 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use dataset::chart_read::{self, Read};
+use dataset::level::{Held, RECORDED};
 use dataset::stream::Record;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +24,8 @@ pub enum Gain {
     History { hour: i32, records: Vec<Record> },
 }
 
+pub type Values = Arc<BTreeMap<u64, i64>>;
+
 #[derive(Debug, Default)]
 struct Log {
     through: i32,
@@ -34,11 +38,12 @@ pub struct Window {
     pub first: i32,
     pub read: i32,
     log: RwLock<Log>,
+    values: Mutex<Vec<(i32, Values)>>,
 }
 
 impl Window {
     pub fn new(base: Base, first: i32, read: i32, gains: Vec<(i32, Gain)>) -> Arc<Window> {
-        Arc::new(Window { base, first, read, log: RwLock::new(Log { through: read, gains }) })
+        Arc::new(Window { base, first, read, log: RwLock::new(Log { through: read, gains }), values: Mutex::new(Vec::new()) })
     }
 
     pub fn shift(&self) -> u32 {
@@ -69,6 +74,30 @@ impl Window {
         f(&log.gains[from..to.max(from)])
     }
 
+    pub fn values_at(&self, hour: i32) -> Option<Values> {
+        let Base::Series(read) = &self.base else { return None };
+        let log = self.log.read().unwrap_or_else(PoisonError::into_inner);
+        let hour = hour.min(log.through);
+        let mut memo = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        let (from, values) = match memo.iter().filter(|(at, _)| *at <= hour).max_by_key(|(at, _)| *at) {
+            Some((at, values)) => (Some(*at), Arc::clone(values)),
+            None => (None, Arc::new(read.entered.iter().filter_map(|(key, held)| ranked(*key, held)).collect())),
+        };
+        let start = from.map_or(0, |at| log.gains.partition_point(|(h, _)| *h <= at));
+        let end = log.gains.partition_point(|(h, _)| *h <= hour);
+        let values = advanced(values, log.gains[start..end.max(start)].iter());
+        kept(&mut memo, hour, &values);
+        Some(values)
+    }
+
+    pub fn values_after(&self, base: i32, gains: &[(i32, Gain)], hour: i32) -> Option<Values> {
+        let mut memo = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        let values = memo.iter().find(|(at, _)| *at == base).map(|(_, values)| Arc::clone(values))?;
+        let values = advanced(values, gains.iter().filter(|(h, _)| *h > base && *h <= hour));
+        kept(&mut memo, hour, &values);
+        Some(values)
+    }
+
     pub fn memory(&self) -> usize {
         let log = self.log.read().unwrap_or_else(PoisonError::into_inner);
         let gain = |g: &Gain| match g {
@@ -81,6 +110,58 @@ impl Window {
             Base::History { .. } => 0,
         };
         size_of::<Window>() + base + log.gains.capacity() * size_of::<(i32, Gain)>() + log.gains.iter().map(|(_, g)| gain(g)).sum::<usize>()
+    }
+}
+
+const KEPT: usize = 4;
+
+fn kept(memo: &mut Vec<(i32, Values)>, hour: i32, values: &Values) {
+    memo.retain(|(at, _)| *at != hour);
+    memo.push((hour, Arc::clone(values)));
+    if memo.len() > KEPT {
+        memo.remove(0);
+    }
+}
+
+fn advanced<'g>(mut values: Values, gains: impl Iterator<Item = &'g (i32, Gain)>) -> Values {
+    for (_, gain) in gains {
+        let Gain::Series(chart_read::Gain::Hour { changes, .. }) = gain else { continue };
+        if let Some((_, coverage)) = changes.iter().find(|(key, _)| *key == RECORDED) {
+            let dark = matches!(coverage, Held::Dark(_));
+            if dark != values.contains_key(&RECORDED) {
+                let map = Arc::make_mut(&mut values);
+                if dark {
+                    map.insert(RECORDED, 0);
+                } else {
+                    map.remove(&RECORDED);
+                }
+            }
+        }
+        let dark = values.contains_key(&RECORDED);
+        for (key, held) in changes.iter().filter(|(key, _)| *key != RECORDED) {
+            match held {
+                Held::Value(v) => {
+                    Arc::make_mut(&mut values).insert(*key, *v);
+                }
+                Held::Dark(_) => {}
+                Held::Absent if dark => {}
+                Held::Missing(_) | Held::Absent => {
+                    if values.contains_key(key) {
+                        Arc::make_mut(&mut values).remove(key);
+                    }
+                }
+            }
+        }
+    }
+    values
+}
+
+fn ranked(key: u64, held: &Held) -> Option<(u64, i64)> {
+    match (key, held) {
+        (RECORDED, Held::Dark(_)) => Some((RECORDED, 0)),
+        (RECORDED, _) => None,
+        (_, Held::Value(v)) => Some((key, *v)),
+        _ => None,
     }
 }
 
