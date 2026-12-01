@@ -182,6 +182,9 @@ impl<'a> Raw<'a> {
 
     pub fn sum(&mut self, at: u64, n: u64) -> Summary {
         let (h, lo, hi) = (self.history, self.lo, self.hi);
+        if h.prefix().is_some_and(|p| at < p.end()) {
+            return h.range(at, at + n, 0);
+        }
         let hours = self.hours.get_or_insert_with(|| {
             let mut v = Vec::new();
             h.buckets(0, lo, usize::try_from(hi.saturating_sub(lo)).unwrap_or_default(), &mut v);
