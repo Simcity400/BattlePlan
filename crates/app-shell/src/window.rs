@@ -25,6 +25,7 @@ struct Driver {
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     pointer: egui::Pos2,
+    until: Option<u32>,
     writers: Vec<timeline::Writer<dataset::StateCodec>>,
 }
 
@@ -65,6 +66,7 @@ impl Driver {
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
                 Action::HoldPool(held) => shell.hold_pool(held),
+                Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
                 Action::Say(text) => crate::script::say(&text)?,
                 Action::WaitInput => crate::script::wait_input()?,
                 Action::FailWrites(writes) => shell.fail_writes(writes),
@@ -73,10 +75,18 @@ impl Driver {
                 Action::Timeout(_) => {}
                 Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
                 Action::HoldWriter(recording) => self.writers.push(shell.hold_writer(&recording)?),
-                Action::Until { label, .. } => {
+                Action::Until { label, frames } => {
                     if shell.find(&label).is_none() {
-                        self.actions.push_front(Action::Until { label, frames: 0 });
+                        let left = self.until.get_or_insert(frames);
+                        if *left == 0 {
+                            self.until = None;
+                            return Err(format!("“{label}” did not appear within {frames} frames."));
+                        }
+                        *left -= 1;
+                        self.actions.push_front(Action::Until { label, frames });
                         self.wait = f64::MIN_POSITIVE;
+                    } else {
+                        self.until = None;
                     }
                 }
                 Action::Resize(size) => drop(self.proxy.as_ref().map(|proxy| proxy.send_event(Back::Resize(size)))),

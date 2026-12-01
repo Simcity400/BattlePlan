@@ -1806,3 +1806,45 @@ fn a_narrow_window_draws_the_transport_without_a_panic() {
     let recording = run.recording("campaign");
     run.play(script([opened(&recording), vec![json!({ "resize": [320, 200] }), frames(2), json!("settle"), frames(2)]]), &[]);
 }
+
+#[test]
+fn close_finishes_with_a_named_error_when_a_worker_never_replies() {
+    let run = Run::new("stuck-worker");
+    let out = run.attempt(script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), frames(1)]]), &run.dir.join("end.json"), &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "ending with a worker that never replies is a failure: {said}");
+    assert!(said.contains(app_shell::shell::NOT_SETTLED) && said.contains(app_shell::shell::HELD_BY_SCRIPT), "named, with what the worker was doing: {said}");
+}
+
+#[test]
+fn script_exit_reports_the_final_save_failure_and_drains_after_output_errors() {
+    let run = Run::new("final-save");
+    std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let out = run.attempt(script([vec![frames(1), app(json!({ "Settings": changed.clone() })), frames(1)]]), &run.dir.join("end.json"), &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED) && said.contains("settings"), "the failed last save is named: {said}");
+
+    let run = Run::new("after-output-error");
+    let out = run.attempt(script([vec![frames(1), json!("hold-files"), app(json!({ "Settings": changed })), frames(1), json!({ "snapshot": run.dir.join("elsewhere").to_string_lossy() }), frames(1)]]), &run.dir.join("end.json"), &[]);
+    assert!(!out.status.success(), "the output error is reported");
+    let saved: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["document"]["appearance"]["scheme"], "Light", "the change queued before the error was still saved: {saved:#}");
+}
+
+#[test]
+fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
+    let run = Run::new("windowed-until");
+    let script_path = run.dir.join("until.json");
+    std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 5 } })]])).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let out = command.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
+}
