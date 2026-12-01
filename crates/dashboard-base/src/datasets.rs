@@ -9,11 +9,10 @@ use crate::products::at_hour::{AtHour, TypedProduct, typed_product};
 
 pub trait Dataset: 'static {
     type Product: AtHour;
-    const DESCRIPTOR: &'static Descriptor;
 
     fn params(branch: u64, params: &Params) -> <Self::Product as AtHour>::Params;
 
-    fn state(reply: &<Self::Product as AtHour>::Reply, identities: &Identities, hour: i32) -> State;
+    fn state(descriptor: &'static Descriptor, reply: &<Self::Product as AtHour>::Reply, identities: &Identities, hour: i32) -> State;
 }
 
 pub struct Context {
@@ -29,6 +28,7 @@ pub trait Evaluate: Send {
 
 struct Evaluator<D: Dataset> {
     product: TypedProduct<D::Product>,
+    descriptor: &'static Descriptor,
     identities: Arc<Identities>,
 }
 
@@ -44,17 +44,17 @@ where
     fn cold(&self, hour: i32) -> Arc<State> {
         let cancelled = AtomicBool::new(false);
         Arc::new(match self.product.cold(hour, &cancelled) {
-            Ok(reply) => D::state(&reply, &self.identities, hour),
+            Ok(reply) => D::state(self.descriptor, &reply, &self.identities, hour),
             Err(error) => refused(crate::products::Finish::refusal(&error)),
         })
     }
 }
 
-pub fn open<D: Dataset>(context: &Context, params: &Params) -> Result<Box<dyn Evaluate>, String>
+pub fn open<D: Dataset>(context: &Context, descriptor: &'static Descriptor, params: &Params) -> Result<Box<dyn Evaluate>, String>
 where
     <D::Product as AtHour>::Params: Sync,
     <D::Product as AtHour>::Context: Sync,
 {
     let product = typed_product::<D::Product>(&context.source, &context.load, context.branch, D::params(context.branch, params))?;
-    Ok(Box::new(Evaluator::<D> { product, identities: Arc::clone(&context.identities) }))
+    Ok(Box::new(Evaluator::<D> { product, descriptor, identities: Arc::clone(&context.identities) }))
 }
