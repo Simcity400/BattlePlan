@@ -1,25 +1,15 @@
-use dataset::fold::Dataset;
 use dataset::level::Held;
-use dataset::stream::{Dark, StreamDataset};
+use dataset::stream::Dark;
 use dataset::Registration;
 use views::{Program, View};
 use widget_core::model::RowKey;
 use widget_core::{Fixed, TextValue};
 
-use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, Watch, built, campaign, cell, country, figure, goal_progress, keys, members_side, pinned, pool_row, stored, tag, text, watched, why};
-
-static WATCHED_GOALS: Dataset = Dataset {
-    descriptor: &crate::faction_goals::FACTION_GOALS,
-    inputs: crate::faction_goals::DATASET.inputs,
-    stored: crate::faction_goals::DATASET.stored,
-    seed: crate::faction_goals::DATASET.seed,
-    series: false,
-    open: |instance, facts| Box::new(Watch { inner: (crate::faction_goals::DATASET.open)(instance, facts), hour: 0 }),
-};
+use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, figure, goal_progress, keys, members_side, pinned, pool_row, states, stored, tag, text, why};
 
 #[test]
 fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_hour() {
-    let hours = watched(&WATCHED_GOALS, &campaign(ORDINARY));
+    let hours = states(&crate::faction_goals::DATASET);
     let at = |h: i32| &hours[&h];
     let held = |n: u32| pool_row(EMBER, &format!("held#{n}"));
     let ember_key = crate::factions::key(EMBER);
@@ -51,7 +41,7 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     let view: &View = &crate::faction_goals_table::TABLE;
     let Program::Table(program) = view.program else { panic!("faction goals is a table") };
     assert_eq!((view.kind, view.view), ("faction-goals", "default"));
-    let state = watched(&WATCHED_GOALS, &campaign(ORDINARY)).remove(&10).unwrap();
+    let state = states(&crate::faction_goals::DATASET).remove(&10).unwrap();
     let sides = [members_side(10)];
     let beside = views::Beside::new(view.beside(), &sides);
     let population = dataset::rows::population(&state);
@@ -66,18 +56,11 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
 }
 
-static CAPTURED_STRENGTH: StreamDataset = StreamDataset {
-    descriptor: &crate::faction_strength::FACTION_STRENGTH,
-    inputs: crate::faction_strength::DATASET.inputs,
-    kind: crate::faction_strength::DATASET.kind,
-    seed: crate::faction_strength::DATASET.seed,
-    open: |instance, facts| Box::new(crate::tests::Capture { inner: (crate::faction_strength::DATASET.open)(instance, facts), hour: 0 }),
-};
-
 #[test]
 fn faction_strength_sums_its_members_available_factories_hour_by_hour() {
-    let hours = crate::tests::series_hours(&CAPTURED_STRENGTH, &campaign(ORDINARY));
-    let at = |h: i32, key: u64| hours[&h].get(&key).cloned().unwrap_or_default();
+    let registration = Registration::Stream(&crate::faction_strength::DATASET);
+    let read = bake::testing::series(&campaign(ORDINARY), registration, &defaults(registration));
+    let at = |h: i32, key: u64| read.at(h, key);
     let sum = |slots: &[u32]| Held::Value(slots.iter().map(|&slot| built(slot)).sum());
     assert_eq!(at(10, EMBER), sum(&[0, 1, 2]), "the members' available factories, whole factories only");
     assert_eq!(at(10, GREY), sum(&[4, 5]));
@@ -87,9 +70,8 @@ fn faction_strength_sums_its_members_available_factories_hour_by_hour() {
     assert!(matches!(at(22, GREY), Held::Missing(ref why) if why.contains(&format!("country {UNLINKED}"))), "a member the recording cannot place leaves the total not recorded, naming it: {:?}", at(22, GREY));
     assert!(matches!(at(85, GREY), Held::Missing(ref why) if why.contains(&tag(5))), "a member whose factories are not recorded leaves the total not recorded, naming it: {:?}", at(85, GREY));
     assert_eq!(at(10, 0), Held::Absent, "a country outside every faction draws no line");
-    let recorded = dataset::level::RECORDED;
-    assert!(matches!(at(46, recorded), Held::Dark(Dark::Gap(_))), "an hour no session recorded is a gap");
-    assert!(matches!(at(101, recorded), Held::Dark(Dark::Blind(ref why)) if why.contains("action members")), "the hour is blind while FactionMembers is not recorded, naming it: {:?}", hours[&101]);
+    assert!(matches!(read.dark(46), Some(Dark::Gap(_))), "an hour no session recorded is a gap");
+    assert!(matches!(read.dark(101), Some(Dark::Blind(why)) if why.contains("action members")), "the hour is blind while FactionMembers is not recorded, naming it: {:?}", read.dark(101));
     assert_eq!(at(110, EMBER), sum(&[0, 1, 6]), "the lines come back with the table");
 }
 

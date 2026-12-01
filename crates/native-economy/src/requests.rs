@@ -1,0 +1,110 @@
+use dataset::fold::{self, Dataset, Input, Seed, Stored};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
+use replay_data::rows::{SharedMarketPool, SharedMarketPriceLevels, TableId};
+use widget_core::model::{Cell, Column, RowKey};
+
+use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
+
+pub static REQUESTS: Descriptor = Descriptor {
+    name: "economy.market-requests",
+    version: 1,
+    title: "Market requests",
+    shape: Shape::Table,
+    key: "The request's recorded terms key (seller id, handle and kind packed as one number); one row for every open request on the international market at the hour",
+    columns: &[
+        NAME,
+        PAINT,
+        ART,
+        TAG,
+        ColumnSpec::new("seller", CellKind::Text, "The country asked to sell, at the hour; its recorded id with the reason when it has no country").label("Seller"),
+        ColumnSpec::new("seller-art", CellKind::Art, "The seller's recorded flag chain at the hour").label("Seller flag"),
+        ColumnSpec::new("equipment", CellKind::Text, "The wanted design's name, from the recording's own design definitions and localisation; the first design, marked, when the terms list several").label("Wants"),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The wanted design's recorded icon; a named placeholder when the game chooses it at the hour from rules the recording does not hold").label("Equipment icon"),
+        ColumnSpec::new("amount", CellKind::Value, "Units wanted (recorded in hundred-thousandths); not applicable when the terms list several designs or none").label("Amount").decimals(5),
+        ColumnSpec::new("level", CellKind::Text, "The price level offered for the design: Low, Normal or High; not recorded when the terms hold none for it or one this app does not know").label("Price offered"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "The hour is refused, naming why, while who holds each tag or MarketContractTerms is not complete; the buyer and seller without a country keep their recorded ids with the reason; terms that do not read are left out and counted in the population refusal; a design or price level the recording does not hold is not recorded with its reason",
+};
+
+const TERMS_FIELDS: [&str; 3] = ["buyer", "equipment", "price_levels"];
+
+const INPUTS: [Input; 7] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5], Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true }];
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &REQUESTS,
+    inputs: &INPUTS,
+    stored: Stored::Chain,
+    seed: Seed::HourBefore,
+    series: false,
+    open: |_, facts| fold::lent(Market::new(Requests::new(), facts.names.clone()), facts, DATASET.inputs),
+};
+
+pub const REQUEST: u8 = 0;
+pub const NO_LEVEL: &str = "The request holds no price level for this design";
+pub const LEVELS_NOT_RECORDED: &str = "The request's price levels were not recorded at this hour";
+
+pub fn seller_of(key: u128) -> u32 {
+    (key >> 72) as u32
+}
+
+pub fn kind_of(key: u128) -> u8 {
+    key as u8
+}
+
+pub struct Requests {
+    buyer: usize,
+    equipment: usize,
+    levels: usize,
+}
+
+impl Default for Requests {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Requests {
+    pub fn new() -> Self {
+        let column = |name| fold::column(TableId::MarketContractTerms, name);
+        Self { buyer: column(TERMS_FIELDS[0]), equipment: column(TERMS_FIELDS[1]), levels: column(TERMS_FIELDS[2]) }
+    }
+}
+
+impl Rows for Requests {
+    type Id = u128;
+    const TABLE: TableId = TableId::MarketContractTerms;
+    const WHAT: &'static str = "Market requests and contracts";
+
+    fn columns() -> Vec<Column> {
+        market::columns(&REQUESTS, &["amount"], &[])
+    }
+
+    fn build(&self, cx: &mut Cx<'_, '_>, slot: u32, key: u128, out: &mut Built<Self::Id>, variants: &mut Vec<u64>) -> Result<(), String> {
+        if kind_of(key) != REQUEST {
+            return Ok(());
+        }
+        let buyer = cx.main.number(self.buyer, slot).and_then(|buyer| u32::try_from(buyer).ok()).ok_or_else(|| format!("the buyer of request {key} is not recorded"))?;
+        let pool = match cx.main.opaque::<SharedMarketPool>(self.equipment, slot) {
+            Some(Ok(pool)) => pool,
+            Some(Err(error)) => return Err(format!("the equipment of request {key} does not decode: {error}")),
+            None => return Err(format!("the equipment of request {key} is not recorded")),
+        };
+        let levels = cx.main.opaque::<SharedMarketPriceLevels>(self.levels, slot);
+        let ([name, art], listed) = market::listed(cx, &pool, variants);
+        let level = listed.text(|variant| match &levels {
+            Some(Ok(levels)) => levels.iter().find(|level| level.variant == variant).map_or_else(|| market::not_recorded(NO_LEVEL), |level| market::price_level(level.level)),
+            Some(Err(error)) => market::not_recorded(&format!("The request's price levels do not decode: {error}")),
+            None => market::not_recorded(LEVELS_NOT_RECORDED),
+        });
+        let amount = listed.figure(|_, amount_raw| market::fixed(amount_raw, FIXED5));
+        let seller = cx.party(seller_of(key));
+        let mut cells = Vec::with_capacity(REQUESTS.columns.len());
+        cells.extend(cx.party(buyer).cells());
+        cells.extend([seller.name, seller.art, name, art, Cell::Value(amount), Cell::Text(level)]);
+        out.push((key, RowKey::new(key.to_string()), cells));
+        Ok(())
+    }
+}
