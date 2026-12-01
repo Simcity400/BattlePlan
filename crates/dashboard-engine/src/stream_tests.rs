@@ -1557,3 +1557,80 @@ fn two_stores_of_one_file_with_different_content_give_their_own_recordings() {
     let b = Store::new(root.cache.clone(), german.clone(), branch, registered);
     assert_eq!((a.recording(), b.recording()), (&english, &german), "each store says the variant it was opened with");
 }
+
+fn report(root: &Root, lines: &[(Instance, dataset::Reported)]) {
+    let manifest = dataset::Manifest { recording: root.recording.clone(), span: root.branch };
+    let version = |instance: &Instance| registered(instance.name()).map_or(0, |registration| registration.descriptor().version);
+    let lines: Vec<(String, u32, dataset::Reported)> = lines.iter().map(|(instance, reported)| (instance.to_string(), version(instance), reported.clone())).collect();
+    dataset::write_report(&root.cache, &manifest, &lines).unwrap();
+}
+
+#[test]
+fn a_report_only_withholding_wakes_a_paused_window_with_unchanged_frontiers() {
+    let branch = Span::new(420_000, 420_000 + YEAR).unwrap();
+    let root = Root::new("report-only", branch);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert!(!matches!(page.hosted(0).body(), Body::Failed { .. } | Body::Picture), "nothing is baked yet: {:?}", page.hosted(0).body());
+    let before = store.progress(&scores());
+    let reason = "the fold refused hour 420000 of the scores";
+    report(&root, &[(scores(), dataset::Reported::Withheld(reason.to_owned()))]);
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    let after = store.progress(&scores());
+    assert_eq!((before.hours_baked, before.days_baked), (after.hours_baked, after.days_baked), "the bake wrote no hour");
+    let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("the paused window learns of the withholding: {:?}", page.hosted(0).body()) };
+    assert!(failure.detail.contains(reason), "{}", failure.detail);
+}
+
+#[test]
+fn an_unreadable_report_cannot_reenable_a_previously_withheld_prefix() {
+    let branch = Span::new(460_000, 460_000 + YEAR).unwrap();
+    let root = Root::new("unreadable-report", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.first() + 3_000, true);
+    root.write(&pairs(), &history(branch, 5, &[]), branch.last(), true);
+    let reason = "the fold refused hour 463001 of the scores";
+    report(&root, &[(scores(), dataset::Reported::Withheld(reason.to_owned()))]);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut clock = Clock { position: f64::from(branch.first() + 2_000), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert!(matches!(page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains(reason)), "{:?}", page.hosted(0).body());
+    let manifest = dataset::Manifest { recording: root.recording.clone(), span: branch };
+    std::fs::write(dataset::report_path(&root.cache, &manifest), "battleplan-bake-report=99\n").unwrap();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    clock = Clock { position: f64::from(branch.first() + 1_500), generation: 1, ..clock };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("an unreadable report does not re-enable the withheld prefix: {:?}", page.hosted(0).body()) };
+    assert!(failure.detail.contains(reason), "the last known withholding is kept: {}", failure.detail);
+    let found = ask(&mut root.store(), &pairs(), branch.first() + 1_500, Scope { trailing: None, px: 0, zoom: None });
+    assert!(matches!(&found, Found::Failed(why) if why.contains("report cannot be read")), "an instance with no known status while the report is unreadable is a named failure: {found:?}");
+}
+
+#[test]
+fn a_level_rebuilt_between_progress_polls_wakes_the_paused_chart() {
+    let branch = Span::new(440_000, 440_000 + 4_000).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("rebuilt-level", branch);
+    root.write(&scores(), &hours, branch.last(), true);
+    let mut store = root.store();
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
+    let (_, shift) = window_at(branch, scope, branch.last());
+    let level = chart_read::level_for(shift).map(|l| Level::Shift(LEVELS[l])).expect("the chart reads a stored level");
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    page.progress(&mut store);
+    assert!(root.cache.discard_stream(&stream_key(&root.recording, &scores(), dataset::chunks(branch)[0], level)).unwrap());
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_ne!(page.hosted(0).body(), &Body::Picture, "the read found the level gone");
+    root.levels(&scores(), &hours, branch.last());
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the rebuilt level wakes the chart although every poll saw the unit whole");
+}

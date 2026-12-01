@@ -91,7 +91,7 @@ pub fn aggregate(progress: &[(Instance, Progress)]) -> Progress {
             continue;
         }
         counted.push(instance);
-        sum = Progress { hours_baked: sum.hours_baked + p.hours_baked, hours: sum.hours + p.hours, days_baked: sum.days_baked + p.days_baked, days: sum.days + p.days };
+        sum = Progress { hours_baked: sum.hours_baked + p.hours_baked, hours: sum.hours + p.hours, days_baked: sum.days_baked + p.days_baked, days: sum.days + p.days, revision: 0 };
     }
     sum
 }
@@ -509,11 +509,11 @@ mod tests {
     #[test]
     fn adding_a_second_width_of_one_dataset_does_not_change_aggregate_bake_progress() {
         let (score, subjects) = (FACTORIES.instance(FACTORIES.defaults()), ARMY.instance(ARMY.defaults()));
-        let baked = Progress { hours_baked: 1_000, hours: 1_000, days_baked: 42, days: 42 };
-        let unbaked = Progress { hours_baked: 0, hours: 1_000, days_baked: 0, days: 42 };
+        let baked = Progress { hours_baked: 1_000, hours: 1_000, days_baked: 42, days: 42, revision: 0 };
+        let unbaked = Progress { hours_baked: 0, hours: 1_000, days_baked: 0, days: 42, revision: 0 };
         let one = super::aggregate(&[(score.clone(), baked), (subjects.clone(), unbaked)]);
         let two = super::aggregate(&[(score.clone(), baked), (score, baked), (subjects, unbaked)]);
-        assert_eq!(one, Progress { hours_baked: 1_000, hours: 2_000, days_baked: 42, days: 84 }, "two datasets, one baked: half");
+        assert_eq!(one, Progress { hours_baked: 1_000, hours: 2_000, days_baked: 42, days: 84, revision: 0 }, "two datasets, one baked: half");
         assert_eq!(two, one, "a second width of the baked chart is the same instance and counts once");
     }
 }

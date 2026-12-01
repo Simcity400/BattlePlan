@@ -46,6 +46,7 @@ pub struct Progress {
     pub hours: u64,
     pub days_baked: u64,
     pub days: u64,
+    pub revision: u64,
 }
 
 impl Progress {
