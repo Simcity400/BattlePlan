@@ -1,4 +1,5 @@
 mod inventory;
+mod contracts;
 mod requests;
 
 use std::collections::BTreeMap;
