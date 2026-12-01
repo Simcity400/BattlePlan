@@ -311,6 +311,30 @@ fn a_damaged_cell_delta_changes_nothing() {
     assert_eq!(held, base, "and changes nothing");
 }
 
+#[test]
+fn a_role_painted_state_stores_each_role_by_name_and_keeps_a_role_it_does_not_know() {
+    use widget_core::model::{Paint, UnknownRole};
+    let missing = Paint::Role(scene_style::ColourRole::Missing);
+    let unknown = Paint::UnknownRole(UnknownRole::named("a-role-from-a-newer-design"));
+    let mut table = Table::new(vec![Column::new("paint", "Colour").paint(missing), Column::new("battalions", "Battalions")]);
+    table.push(RowKey::new("AAA"), vec![Cell::Paint(missing), known(3)]).unwrap();
+    table.push(RowKey::new("BBB"), vec![Cell::Paint(unknown), known(4)]).unwrap();
+    let base = Arc::new(State::new(table));
+    let mut full = Vec::new();
+    timeline::Codec::encode_full(&mut StateCodec, &base, &mut full);
+    for name in [scene_style::ColourRole::Missing.name(), "a-role-from-a-newer-design"] {
+        assert!(full.windows(name.len()).any(|at| at == name.as_bytes()), "{name} is stored by its name");
+    }
+    assert_eq!(timeline::Codec::decode_full(&mut StateCodec, &full).unwrap(), base, "the unit decodes whole, the unknown role with it");
+    let mut next = (*base).clone();
+    next.table.set(0, 0, Cell::Paint(unknown));
+    next.table.set(1, 0, Cell::Paint(missing));
+    let next = Arc::new(next);
+    let mut delta = Vec::new();
+    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut delta);
+    assert_eq!(applied(&base, &delta), *next);
+}
+
 fn shown_rows(ids: &[u32]) -> crate::Shown<u32> {
     let mut shown = crate::Shown::<u32>::new(vec![Column::new("name", "name"), Column::new("battalions", "Battalions")]);
     for &id in ids {
