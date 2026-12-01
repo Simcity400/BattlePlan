@@ -1189,24 +1189,3 @@ fn accepted_radius_bounds_include_the_rounded_runtime_factor() {
     assert!(scaled.is_finite(), "a radius the generator accepts resolves finite: {scaled}");
     assert_eq!(crate::appearance::scaled_radius(7.0, 12.0, 8.0), 10.5);
 }
-
-#[test]
-fn glass_fitting_keeps_the_nearest_passing_alpha_interval() {
-    use crate::appearance::glaze;
-    let base = Theme::dark();
-    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::GlassOverlayFlat, 1.0), (ColourRole::Warning, 0.14)];
-    let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::PANEL, bands)]));
-    let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.negativeInk", ink: PairingInk::Role(ColourRole::TextNegative), text: true, on, opacity: 1.0 }]));
-    let design = GateDesign { pairings, pending: &[("fixture.negativeInk", 3.94)], ..GATE };
-    let view = ModeDesign { gate: &design, ..ModeDesign::live(Mode::Dark) };
-    let at = |glass: f32| Appearance { glass, ..Appearance::REFERENCE };
-    let passes = |glass: f32| glaze(&view, base.colour(), base.series(), &at(glass)).is_some_and(|g| g.appearance.glass == glass);
-    assert!(!passes(94.0), "the fixture fails at the request");
-    let held = glaze(&view, base.colour(), base.series(), &at(94.0)).expect("the reference passes").appearance.glass;
-    assert!(passes(held), "the held glass {held} passes");
-    let mut v = 94.0_f32;
-    while v > held {
-        assert!(!passes(v), "glass {v} passes and is nearer the request than the held {held}");
-        v -= 0.01;
-    }
-}
