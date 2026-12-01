@@ -250,7 +250,7 @@ pub struct Shell {
     cache_bytes: Option<u64>,
     measuring: bool,
     pub(crate) copied: Option<String>,
-    draft_refused: [Option<String>; 2],
+    draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (i32, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, i32>,
     countries_asked: Option<(Role, i32)>,
@@ -392,7 +392,7 @@ impl Shell {
             cache_bytes: None,
             measuring: false,
             copied: None,
-            draft_refused: [None, None],
+            draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
             countries_asked: None,
@@ -647,8 +647,8 @@ impl Shell {
             return;
         }
         self.draft_refused = match self.app.theme() {
-            app_state::settings::ThemeEditor::Editing { .. } => [scene_style::Mode::Dark, scene_style::Mode::Light].map(|mode| crate::style::theme(&settings, mode).err()),
-            _ => [None, None],
+            app_state::settings::ThemeEditor::Editing { .. } => crate::settings_page::DraftRefused { dark: crate::style::theme(&settings, scene_style::Mode::Dark).err(), light: crate::style::theme(&settings, scene_style::Mode::Light).err() },
+            _ => crate::settings_page::DraftRefused::default(),
         };
         if self.look.appearance.backdrop != look.appearance.backdrop {
             match &look.appearance.backdrop.kind {
