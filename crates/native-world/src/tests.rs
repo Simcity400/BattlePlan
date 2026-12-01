@@ -132,6 +132,13 @@ fn nuclear_arsenal_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_p
     pinned(registration, 1, "4078 bytes ae4c6288811722f5cefc6293c28d87183afa534127da2de45c5e4ecde27cc7f4");
 }
 
+#[test]
+fn territory_never_shows_the_world_row_and_is_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Stream(&crate::territory::DATASET);
+    assert_eq!(stored(registration, Variant { world: false, ..ORDINARY }), stored(registration, ORDINARY), "the recording's whole-world row is not a country, so it stores nothing");
+    pinned(registration, 1, "4607 bytes aee254a314f8bd09ee08db65df018b618428c49ac463c8e681df9237eec3cb72");
+}
+
 struct Hours {
     chunks: Vec<Span>,
     hours: Vec<(i32, Vec<u8>)>,
@@ -198,7 +205,7 @@ fn labels() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0), (&crate::lines::NUCLEAR_LINES, 0)];
+const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0), (&crate::lines::NUCLEAR_LINES, 0), (&crate::lines::TERRITORY_LINES, 0)];
 
 #[test]
 fn every_country_line_view_names_its_lines_from_the_labels_and_shows_the_top_countries() {
