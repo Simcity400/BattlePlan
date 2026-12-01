@@ -256,9 +256,10 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
                 Form::Hidden => {}
             }
         }
-        if let Some(v) = &content.views {
+        if let Some(v) = content.views.as_ref().filter(|v| v.choices.len() > 1) {
             let current = v.choices.get(usize::from(v.current)).map_or("", String::as_str);
-            match st.view {
+            let form = if st.view == Form::Full && v.choices.len() > f.view_segment_count as usize { Form::Compact } else { st.view };
+            match form {
                 Form::Full => out.push((FrameControl::View(0), m.segments(v).iter().sum())),
                 Form::Compact => out.push((FrameControl::ViewMenu, m.chip(Some(current), false, true, Mark::None))),
                 Form::Hidden => {}
@@ -461,6 +462,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             Look::Segments(segs) => {
                 let v = content.views.as_ref().expect("view switch");
                 out.b.rect(Key::of(("frame", "views")), p.rect, &RectStyle::fill(cx.ink(cx.styles.frame.chip_band)).radius(chip_radius));
+                let group = out.node(Node::new(Key::of(("frame", "views", "group")), Role::Group, p.rect).name(v.label.clone()));
                 for (i, (r, label)) in segs.iter().zip(&v.choices).enumerate() {
                     let index = u16::try_from(i).unwrap_or(u16::MAX);
                     let control = FrameControl::View(index);
@@ -477,7 +479,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     let ink = if selected { cx.styles.frame.view_selected_ink } else { cx.styles.frame.view_ink };
                     out.b.text(k, Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), &t)), &t, cx.ink(ink));
                     out.hit_frame(control, hit_of(*r, f.hit_target, f.header_height));
-                    out.node(Node::new(Key::of(("hit", crate::out::Target::<T>::Frame(control))), Role::Button, *r).name(label.clone()).value(
+                    out.node(Node::new(Key::of(("hit", crate::out::Target::<T>::Frame(control))), Role::Button, *r).parent(group).name(label.clone()).value(
                         if selected { "selected" } else { "" },
                         if selected { "selected" } else { "" },
                     ));
@@ -489,7 +491,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 let plate = hovered || held || p.control != FrameControl::Time;
                 if plate {
                     let fill = if hovered || held { cx.styles.frame.chip_hover_band } else { cx.styles.frame.chip_band };
-                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(chip_radius));
+                    let radius = if p.control == FrameControl::ViewMenu { cx.radius(f.view_menu_radius).min(f32::midpoint(p.rect.height(), 0.0)) } else { chip_radius };
+                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(radius));
                 }
                 let pad = cx.space(SpaceRole::Md);
                 let gap = cx.space(SpaceRole::Sm);
@@ -517,7 +520,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     x = r.x1 + gap;
                 }
                 if let Some(t) = text {
-                    let ink = if held { cx.styles.frame.chip_held_ink } else { cx.styles.frame.chip_ink };
+                    let ink = match p.control {
+                        FrameControl::ViewMenu => cx.styles.frame.view_menu_ink,
+                        _ if held => cx.styles.frame.chip_held_ink,
+                        _ => cx.styles.frame.chip_ink,
+                    };
                     out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
                     x += t.width + gap;
                 }
