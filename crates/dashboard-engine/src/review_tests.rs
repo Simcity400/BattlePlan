@@ -111,16 +111,16 @@ fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
     let paused = clock(500.0, 0.0, false, 0);
     let first = engine.frame(&paused).requests[0];
     engine.deliver(Delivery { request: first, found: Found::Nothing });
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10, revision: 0 });
     let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "a waiting widget asks again once coverage grows");
     engine.deliver(Delivery { request: again[0], found: Found::Reading { shows: 479, quality: Quality::Coarse, content: Content::Table(state(479)) } });
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
     let exact_now = engine.frame(&paused).requests;
     assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
     engine.deliver(exact(&exact_now[0]));
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10, revision: 0 });
     assert!(engine.frame(&paused).requests.is_empty(), "an exact reading for the hour is final");
 }
 
