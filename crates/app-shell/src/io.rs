@@ -43,7 +43,7 @@ pub struct Reader {
     opened: Mutex<Option<Arc<bake::Opened>>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
     segments: HashMap<u64, Segments>,
-    countries: Mutex<Option<(u64, Arc<crate::header::Countries>)>>,
+    countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
 }
 
 impl Reader {
@@ -56,13 +56,12 @@ impl Reader {
         if let Some((held, countries)) = self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             && *held == branch
         {
-            return Ok(Arc::clone(countries));
+            return countries.clone();
         }
         let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-        let opened = bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))?;
-        let countries = Arc::new(crate::header::Countries::read(opened)?);
-        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, Arc::clone(&countries)));
-        Ok(countries)
+        let countries = bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}")).and_then(crate::header::Countries::read).map(Arc::new);
+        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
+        countries
     }
 
     pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
