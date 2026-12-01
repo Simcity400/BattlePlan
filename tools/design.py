@@ -3,9 +3,6 @@
 usage:
   python tools/design.py generate   write crates/scene-style/src/generated.rs from design/*.json
   python tools/design.py check      exit 1 when the committed generated.rs differs from design/*.json
-  python tools/design.py data --out FILE
-                                    write the resolved colour design and gate, one record a line, as
-                                    generate writes them into Rust; scene-style's tests read it
 
 design/tokens.json and design/family-styles.json are the one source of every colour, size,
 radius, stroke, blur, opacity and duration the interface draws. A restyle edits them and runs
@@ -55,7 +52,6 @@ from decimal import Context, Decimal, InvalidOperation, localcontext
 import re
 import sys
 from pathlib import Path
-from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENS = Path("design") / "tokens.json"
@@ -201,10 +197,6 @@ def srgb8(channels):
     return "Srgb8::new(%d, %d, %d)" % channels
 
 
-def hex_of(channels):
-    return "#%02x%02x%02x" % channels
-
-
 def number(text, where):
     try:
         return Decimal(text)
@@ -295,13 +287,9 @@ class Gen:
         self.out = []
         self.enums = {}
         self.sources = {m: {} for m in MODES}
-        self.data = []
 
     def w(self, line=""):
         self.out.append(line)
-
-    def d(self, *tokens):
-        self.data.append(" ".join(str(t) for t in tokens))
 
     def role_enum(self, name, roles, names=None):
         names = names or roles
@@ -495,7 +483,6 @@ class Gen:
         if len(set(roles)) != len(roles):
             fail("colour: a role is listed twice")
         self.role_enum("ColourRole", roles)
-        self.d("roles", *roles)
         self.w("#[derive(Clone, Copy, Debug, PartialEq)]")
         self.w("pub struct ColourRoles {")
         for r in roles:
@@ -538,7 +525,6 @@ class Gen:
             self.w(f"    contrast: {real(i['contrast'], f'themeInputs.{mode}.contrast')},")
             self.w("};")
             self.w()
-            self.d("reference", mode, *(hex_of(channels[k]) for k in INPUTS), real(i["contrast"], f"themeInputs.{mode}.contrast"))
 
         lo, hi = t["derivation"]["contrastRange"]
         if not decimal(lo, "derivation.contrastRange") <= decimal(hi, "derivation.contrastRange"):
@@ -546,8 +532,6 @@ class Gen:
         self.w(f"pub(crate) const NEUTRAL_CHROMA_MIN: f64 = {real(t['derivation']['neutralChromaMin'], 'derivation.neutralChromaMin', 'f64')};")
         self.w(f"pub(crate) const CONTRAST_RANGE: (f64, f64) = ({real(lo, 'derivation.contrastRange', 'f64')}, {real(hi, 'derivation.contrastRange', 'f64')});")
         self.w()
-        self.d("neutral", real(t["derivation"]["neutralChromaMin"], "derivation.neutralChromaMin", "f64"))
-        self.d("range", real(lo, "derivation.contrastRange", "f64"), real(hi, "derivation.contrastRange", "f64"))
 
         steps = {name: len(t[name]["dark"]) for name in ("sequential", "diverging")}
         deps = {r: set() for r in roles}
@@ -563,12 +547,12 @@ class Gen:
 
         def anchor(name, where, role):
             if name in INPUTS:
-                return f"Anchor::Input(Input::{pascal(name)})", f"input:{name}"
+                return f"Anchor::Input(Input::{pascal(name)})"
             if name == "neutral":
-                return "Anchor::Neutral", "neutral"
+                return "Anchor::Neutral"
             if name in deps:
                 depend(role, [name])
-                return f"Anchor::Role({self.role('ColourRole', name, where)})", f"role:{name}"
+                return f"Anchor::Role({self.role('ColourRole', name, where)})"
             fail(f"{where}: unknown anchor {name!r}")
 
         def rule(spec, where, role):
@@ -579,14 +563,12 @@ class Gen:
             if keep == "fixed":
                 if "from" in spec:
                     fail(f"{where}: a fixed role names no anchor")
-                k, tokens = "Keep::Fixed", ["fixed", "-"]
+                k = "Keep::Fixed"
             elif keep in ("offset", "hue"):
-                rust, token = anchor(spec.get("from", ""), where, role)
-                k, tokens = f"Keep::{pascal(keep)}({rust})", [keep, token]
+                k = f"Keep::{pascal(keep)}({anchor(spec.get('from', ''), where, role)})"
             else:
                 fail(f"{where}: keep is fixed, offset or hue")
             floor = "None"
-            tokens += ["-", "-"]
             if f := spec.get("floor"):
                 on = f["on"]
                 floors.append((role, mode, on))
@@ -601,9 +583,8 @@ class Gen:
                     target = f"FloorOn::Role({self.role('ColourRole', on, where)})"
                 ratio = real(f["ratio"], where, "f64")
                 floor = f"Some(Floor {{ ratio: {ratio}, on: {target} }})"
-                tokens[2:] = [ratio, on if on in ("calm", "panels") else f"role:{on}"]
             fade = "true" if spec.get("fade", False) is True else "false"
-            return f"Rule {{ keep: {k}, floor: {floor}, fade: {fade} }}", [*tokens, fade]
+            return f"Rule {{ keep: {k}, floor: {floor}, fade: {fade} }}"
 
         floors = []
         self.w(f"pub(crate) const COLOUR_SOURCES: [[Source; {len(roles)}]; 2] = [")
@@ -620,10 +601,8 @@ class Gen:
                     if spec is not None:
                         fail(f"{where}: a reference follows its referent and takes no derive rule")
                     name, step, alpha = m[1], m[2], m[3]
-                    token = "-" if alpha is None else real(number(alpha, where), where)
                     if name in INPUTS and step is None:
                         src = f"Source::Input {{ input: Input::{pascal(name)}, alpha: {alpha_opt(alpha, where)} }}"
-                        self.d("source", mode, role, "input", name, token)
                         self.sources[mode][role] = ("input", 1.0 if alpha is None else number(alpha, where))
                     elif name in ("sequential", "diverging") and step is not None:
                         n = int(step)
@@ -632,14 +611,12 @@ class Gen:
                         if alpha is not None:
                             fail(f"{where}: a ramp step takes no alpha")
                         src = f"Source::Ramp {{ ramp: RampKind::{pascal(name)}, step: {n - 1} }}"
-                        self.d("source", mode, role, "ramp", name, n - 1)
                         self.sources[mode][role] = ("ramp", 1.0)
                     elif name in deps and step is None:
                         if alpha is None and name in self.glass_tints():
                             fail(f"{where}: {value!r}: a colour may not alias a glass tint: appearance settings rewrite the tint and would not follow")
                         depend(role, [name])
                         src = f"Source::Role {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)} }}"
-                        self.d("source", mode, role, "role", name, token)
                         self.sources[mode][role] = ("role", name, None if alpha is None else number(alpha, where))
                     else:
                         fail(f"{where}: {value!r} names nothing")
@@ -647,9 +624,7 @@ class Gen:
                     channels, alpha = rgb(value, where)
                     if spec is None:
                         fail(f"{where}: a literal role needs a derive rule")
-                    rust, tokens = rule(spec, where, role)
-                    src = f"Source::Literal {{ srgb: {srgb8(channels)}, alpha: {real(alpha, where)}, rule: {rust} }}"
-                    self.d("source", mode, role, "literal", hex_of(channels), real(alpha, where), *tokens)
+                    src = f"Source::Literal {{ srgb: {srgb8(channels)}, alpha: {real(alpha, where)}, rule: {rule(spec, where, role)} }}"
                     self.sources[mode][role] = ("literal", alpha)
                 self.w(f"        {src},")
             self.w("    ],")
@@ -686,8 +661,6 @@ class Gen:
             for mode in MODES:
                 order = resolve_order(listed, mode)
                 self.w(f"    [{', '.join(f'ColourRole::{pascal(r)}' for r in order)}],")
-                if not test_only:
-                    self.d("order", mode, *order)
             self.w("];")
             self.w()
 
@@ -706,25 +679,21 @@ class Gen:
             const = name.upper()
             self.w(f"pub(crate) const {const}: [[Srgb8; {n}]; 2] = [")
             for mode in MODES:
-                values, hexes = [], []
+                values = []
                 for i, v in enumerate(block[mode]):
                     channels, alpha = rgb(v, f"{name}.{mode}[{i}]")
                     if alpha != 1.0:
                         fail(f"{name}.{mode}[{i}]: data colours are opaque")
                     values.append(srgb8(channels))
-                    hexes.append(hex_of(channels))
                 self.w(f"    [{', '.join(values)}],")
-                self.d(name, mode, *hexes)
             self.w("];")
             self.w()
         spec = t["sequential"].get("derive", {"keep": "fixed"})
         keep = spec.get("keep")
         if keep == "fixed":
             k = "Keep::Fixed"
-            self.d("keep", "fixed", "-")
         elif keep in ("offset", "hue") and spec.get("from") in INPUTS:
             k = f"Keep::{pascal(keep)}(Anchor::Input(Input::{pascal(spec['from'])}))"
-            self.d("keep", keep, f"input:{spec['from']}")
         else:
             fail("sequential.derive: keep fixed, or offset or hue from a theme input")
         self.w(f"pub(crate) const SEQUENTIAL_KEEP: Keep = {k};")
@@ -746,7 +715,6 @@ class Gen:
             low, high = g["lightnessBand"][m]
             if not 0 <= decimal(low, "gate.lightnessBand") <= decimal(high, "gate.lightnessBand") <= 1:
                 fail(f"gate.lightnessBand.{m}: give a band from 0 to 1, lowest first")
-        panel = glass["surfaces"]["panel"]
         backdrop = glass["backdrop"]
         canvas = backdrop["canvas"]
         self.role("ColourRole", canvas, "glass.backdrop.canvas")
@@ -779,25 +747,10 @@ class Gen:
             ink = "Ink::Series" if role is None else f"Ink::Role({self.role('ColourRole', role, name)})"
             on = ", ".join(f"({'Ground::Backdrop' if ground == BACKDROP else f'Ground::Glass(GlassSurface::{pascal(ground)})'}, &[" + ", ".join(f"({self.role('ColourRole', band, name)}, {o})" for band, o in layers) + "])" for ground, layers in stacks)
             self.w(f"        Pairing {{ name: {json.dumps(name)}, ink: {ink}, text: {'true' if cls == 'text' else 'false'}, on: &[{on}], opacity: {opacity} }},")
-            surfaces = ["+".join([quote(ground, safe=""), *(f"{band}@{o}" for band, o in layers)]) for ground, layers in stacks]
-            self.d("pairing", name, role or "series", cls, opacity, *surfaces)
         self.w("    ],")
         self.w(f"    pending: &[{', '.join(f'({json.dumps(n)}, {at})' for n, _, at in self.pending)}],")
         self.w("};")
         self.w()
-        self.d(
-            "gate", backdrop["canvas"], panel["tint"], panel["flatTint"], real(glass["saturation"], "glass.saturation"),
-            real(g["text"], "gate.text", "f64"), real(g["marks"], "gate.marks", "f64"), real(g["cvdTarget"], "gate.cvdTarget", "f64"),
-            real(g["normalFloor"], "gate.normalFloor", "f64"), real(g["chromaFloor"], "gate.chromaFloor", "f64"),
-        )
-        self.d("lights", *backdrop["lights"])
-        for name, spec in glass["surfaces"].items():
-            self.d("glass", quote(name, safe=""), spec["tint"], spec["flatTint"])
-        self.d("surfaces", *(quote(name, safe="") for name in glass["surfaces"]))
-        for m in MODES:
-            self.d("band", m, *(real(v, "gate.lightnessBand", "f64") for v in g["lightnessBand"][m]))
-        for n, _, at in self.pending:
-            self.d("pending", n, at)
 
     def type_scale(self):
         entries = self.t["type"]
@@ -1272,28 +1225,11 @@ def render(root=ROOT):
     return generator(root).generate()
 
 
-def render_data(root=ROOT):
-    gen = generator(root)
-    gen.generate()
-    return "\n".join(gen.data) + "\n"
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("generate", "check", "data"))
+    parser.add_argument("command", choices=("generate", "check"))
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--out", type=Path, help="data: the file the resolved design is written to")
     args = parser.parse_args(argv)
-    if args.command == "data":
-        if args.out is None:
-            parser.error("data: give --out")
-        try:
-            args.out.write_text(render_data(args.root), encoding="utf-8", newline="\n")
-        except (DesignError, KeyError, ValueError) as error:
-            print(f"FAIL design source: {error}")
-            return 1
-        print(f"wrote {args.out}")
-        return 0
     try:
         text = render(args.root)
     except (DesignError, KeyError, ValueError) as error:
