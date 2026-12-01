@@ -133,9 +133,9 @@ thread_local! {
     static HOURS_TAKEN: RefCell<Vec<(i32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
 }
 
-struct Capture {
-    inner: Box<dyn Stream>,
-    hour: i32,
+pub(crate) struct Capture {
+    pub(crate) inner: Box<dyn Stream>,
+    pub(crate) hour: i32,
 }
 
 impl Stream for Capture {
@@ -175,7 +175,7 @@ static CAPTURED_OCCUPIERS: StreamDataset = StreamDataset {
     open: |instance, facts| Box::new(Capture { inner: (crate::occupiers::DATASET.open)(instance, facts), hour: 0 }),
 };
 
-fn series_hours(dataset: &'static StreamDataset, campaign: &Campaign) -> BTreeMap<i32, BTreeMap<u64, Held>> {
+pub(crate) fn series_hours(dataset: &'static StreamDataset, campaign: &Campaign) -> BTreeMap<i32, BTreeMap<u64, Held>> {
     HOURS_TAKEN.with(|taken| taken.borrow_mut().clear());
     let registration = Registration::Stream(dataset);
     bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
@@ -216,7 +216,7 @@ fn occupiers_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned
     pinned(registration, 1, "8581 bytes 90e7c40e4e99177ce17fac1d0f34c967b70e8ff0b5c89697a26f2d30d1e25f59");
 }
 
-struct Hours {
+pub(crate) struct Hours {
     chunks: Vec<Span>,
     hours: Vec<(i32, Vec<u8>)>,
     levels: [Vec<(i32, Vec<u8>)>; dataset::level::LEVELS.len()],
@@ -242,14 +242,18 @@ impl dataset::chart_read::Source for Hours {
 }
 
 fn three_occupiers(last: i32) -> Hours {
-    let mut out = dataset::stream_out::SeriesOut::new(crate::occupiers::ABSENT);
+    source(crate::occupiers::ABSENT, &[(3, 4_250_000), (5, 1_000_000), (9, 2_500_000)], last)
+}
+
+pub(crate) fn source(absent: &str, values: &[(u64, i64)], last: i32) -> Hours {
+    let mut out = dataset::stream_out::SeriesOut::new(absent);
     let hours: Vec<(i32, Vec<u8>)> = (0..=last)
         .map(|hour| {
             out.begin(hour);
             out.lit();
-            out.set(3, Reading::Value(4_250_000));
-            out.set(5, Reading::Value(1_000_000));
-            out.set(9, Reading::Value(2_500_000));
+            for &(key, value) in values {
+                out.set(key, Reading::Value(value));
+            }
             let mut bytes = Vec::new();
             if hour == 0 {
                 out.take(&mut Vec::new());
@@ -265,7 +269,7 @@ fn three_occupiers(last: i32) -> Hours {
     Hours { chunks: vec![chunk], hours, levels }
 }
 
-fn slice(source: &mut Hours, last: i32) -> views::Slice {
+pub(crate) fn slice(source: &mut Hours, last: i32) -> views::Slice {
     let read = dataset::chart_read::read(source, None, 0, last, 0).unwrap();
     let window = views::Window::new(views::Base::Series(Box::new(read)), 0, last, Vec::new());
     views::Slice { window, through: last }
