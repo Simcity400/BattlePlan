@@ -1,0 +1,180 @@
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::rows::reason;
+use dataset::{Descriptor, State};
+use widget_core::model::{Paint, RowKey, Valid};
+use widget_core::{TextValue, Value};
+use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
+
+use crate::common::{COUNTRIES, FOLLOW, TOP};
+use crate::pairs::{self, Pairs};
+use crate::series::Labels;
+use crate::{Beside, Options, Side};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rank {
+    pub by: &'static Descriptor,
+    pub column: &'static str,
+    pub none: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MatrixLook {
+    pub value: &'static str,
+    pub names: &'static Descriptor,
+    pub corner: &'static str,
+    pub own: &'static str,
+    pub scale: fn() -> Scale,
+    pub unread: &'static str,
+    pub unheld: &'static str,
+    pub rank: Option<Rank>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Axis {
+    Held(u64),
+    Unheld(Arc<str>),
+}
+
+struct End {
+    key: String,
+    axis: Axis,
+    head: Head,
+    sort: String,
+}
+
+fn slot_of(key: &RowKey) -> Option<u64> {
+    key.as_str().rsplit_once('#').and_then(|(_, s)| s.parse().ok())
+}
+
+fn data_paint(paint: Option<Paint>) -> Option<Paint> {
+    match paint {
+        Some(Paint::Role(_)) | None => None,
+        Some(other) => Some(other),
+    }
+}
+
+fn meta(look: &MatrixLook, beside: &Beside<'_>) -> HashMap<u64, (String, Option<String>)> {
+    let Some(Side::Read(state)) = beside.of(look.names) else { return HashMap::new() };
+    if state.missing.is_some() {
+        return HashMap::new();
+    }
+    let tag = state.table.column(dataset::TAG.key);
+    state
+        .table
+        .rows()
+        .iter()
+        .enumerate()
+        .filter_map(|(at, row)| {
+            let short = tag.and_then(|c| state.table.cell(at, c).text()).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+            Some((slot_of(&row.key)?, (row.key.as_str().to_owned(), short)))
+        })
+        .collect()
+}
+
+fn ranks(rank: &Rank, beside: &Beside<'_>) -> Result<HashMap<u64, i64>, String> {
+    let state = match beside.of(rank.by) {
+        Some(Side::Read(state)) => state,
+        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(rank.none.to_owned()),
+    };
+    if let Some(why) = &state.missing {
+        return Err(format!("Top countries cannot be ranked at this hour: {why}"));
+    }
+    let Some(column) = state.table.column(rank.column) else { return Ok(HashMap::new()) };
+    let mut out: HashMap<u64, i64> = HashMap::with_capacity(state.table.len());
+    for (at, row) in state.table.rows().iter().enumerate() {
+        let Some(slot) = slot_of(&row.key) else { continue };
+        if let Some(v) = state.table.cell(at, column).value().and_then(Value::measured) {
+            let total = i64::try_from(v.trunc()).unwrap_or(i64::MAX);
+            let held = out.entry(slot).or_insert(0);
+            *held = (*held).max(total);
+        }
+    }
+    Ok(out)
+}
+
+fn held(slot: u64, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>) -> End {
+    let (name, paint, art) = labels.who(slot);
+    let (key, short) = meta.get(&slot).cloned().unwrap_or_else(|| (format!("#{slot}"), None));
+    let sort = name.text().map(|t| t.as_str().to_owned()).or_else(|| short.clone()).unwrap_or_else(|| key.clone());
+    let mut head = Head::new(name);
+    if let Some(art) = art {
+        head = head.art(art);
+    }
+    if let Some(paint) = data_paint(paint) {
+        head = head.paint(paint);
+    }
+    if let Some(short) = short.as_deref() {
+        head = head.short(short);
+    }
+    End { key, axis: Axis::Held(slot), head, sort }
+}
+
+fn unheld(look: &MatrixLook, tag: &str) -> End {
+    let head = Head::new(TextValue::from_option(Some(tag), reason(look.unheld))).short(tag);
+    End { key: format!("unheld:{tag}"), axis: Axis::Unheld(Arc::from(tag)), head, sort: tag.to_owned() }
+}
+
+fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs) -> Result<Vec<End>, String> {
+    let chosen = options.countries(COUNTRIES.name);
+    let mut slots: BTreeSet<u64> = BTreeSet::new();
+    let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
+    let add = |tag: &str, slots: &mut BTreeSet<u64>, tags: &mut BTreeSet<Arc<str>>| match labels.slots(tag).as_slice() {
+        [] => {
+            tags.insert(Arc::from(tag));
+        }
+        held => slots.extend(held),
+    };
+    if chosen.is_empty() {
+        let mut candidates: Vec<u64> = owners.owners.keys().copied().collect();
+        if let (Some(limit), Some(rank)) = (options.count(TOP.name), &look.rank) {
+            let totals = ranks(rank, beside)?;
+            candidates.sort_by(|a, b| totals.get(b).copied().unwrap_or(0).cmp(&totals.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
+            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        slots.extend(candidates);
+    } else {
+        chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
+    }
+    if let Some(tag) = options.country(FOLLOW.name) {
+        add(tag, &mut slots, &mut tags);
+    }
+    let meta = meta(look, beside);
+    let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, labels, &meta)).chain(tags.iter().map(|tag| unheld(look, tag))).collect();
+    ends.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.key.cmp(&b.key)));
+    Ok(ends)
+}
+
+pub fn matrix(look: &MatrixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+    let read = pairs::read(state, look.value, look.unread)?;
+    let at = pairs::column(state, look.value)?;
+    let labels = Labels::from(beside, look.names);
+    let ends = axis(look, options, beside, &labels, &read)?;
+    let mut b = MatrixBuilder::new(hour, (look.scale)());
+    b.corner(look.corner).own(look.own);
+    for end in &ends {
+        b.column(&end.key, end.head.clone());
+    }
+    for from in &ends {
+        let mut row = b.row(&from.key, from.head.clone());
+        let absent = match &from.axis {
+            Axis::Held(slot) => read.owners.get(slot).cloned().unwrap_or_else(|| Value::NotRecorded(reason(look.unread))),
+            Axis::Unheld(_) => Value::NotRecorded(reason(look.unheld)),
+        };
+        row = row.absent(Entry::value(absent));
+        for to in ends.iter().filter(|to| to.key != from.key) {
+            match (&from.axis, &to.axis) {
+                (Axis::Held(_), Axis::Unheld(_)) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(look.unheld)))),
+                (Axis::Held(a), Axis::Held(z)) => {
+                    if let Some(&pair) = read.pairs.get(&(*a, *z)) {
+                        row = row.cell(&to.key, Entry::value(pairs::value(state, pair, at, look.unread)));
+                    }
+                }
+                (Axis::Unheld(_), _) => {}
+            }
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
