@@ -15,7 +15,7 @@ pub const PART: &str = "part:";
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 6,
+    version: 7,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour",
@@ -197,6 +197,9 @@ impl Army {
     }
 
     fn literal(&mut self, token: u32, tokens: &fold::In<'_>) -> Option<Arc<str>> {
+        if !tokens.readable() {
+            return None;
+        }
         if let Some(literal) = self.literals.get(&token) {
             return Some(Arc::clone(literal));
         }
@@ -371,9 +374,11 @@ impl Fold for Army {
                 touched.insert(owner);
             }
         }
-        if self.unresolved && !tokens.quiet() {
-            self.unresolved = false;
+        let respelled = || tokens.deleted().iter().map(|&(_, key)| key as u32).chain(tokens.touched().into_iter().map(|(_, key)| key as u32)).any(|token| self.literals.contains_key(&token));
+        if tokens.whole || tokens.moved || (!tokens.quiet() && (self.unresolved || respelled())) {
+            self.literals.clear();
             self.placed.clear();
+            self.unresolved = false;
             shape = true;
             all = true;
         }
