@@ -646,29 +646,25 @@ impl Stream for Scaled {
     }
 }
 
-fn bake_one(cache: &Cache, chunk: Span, stream: Scaled) -> io::Result<Done> {
+fn versioned(name: &str, chunk: Span, version: u32) -> Vec<(Level, CacheKey)> {
+    Level::all().map(|level| (level, CacheKey::new(b"recording".to_vec(), 1, ViewKey::new(name).param("chunk", chunk.first().to_string()).param("level", format!("{level:?}")), version))).collect()
+}
+
+fn bake_one(cache: &Cache, chunk: Span, version: u32, stream: Scaled, stop_at: Option<i32>) -> io::Result<Done> {
     let stop = AtomicBool::new(false);
-    let mut lanes = [StreamLane::new(0, keys("scaled", chunk), chunk)];
+    let mut lanes = [StreamLane::new(0, versioned("scaled", chunk, version), chunk)];
     lanes[0].commit = 4;
     let mut folds = [Folding::Stream(Box::new(stream))];
-    drive::produce(cache, chunk, &mut Vec::<Lane>::new(), &mut lanes, &mut folds, &mut Hours { stop: None }, &stop);
+    drive::produce(cache, chunk, &mut Vec::<Lane>::new(), &mut lanes, &mut folds, &mut Hours { stop: stop_at.map(|at| (&stop, at)) }, &stop);
     match streams::finish(cache, chunk, &mut lanes[0]) {
         streams::Finished::Done(done) => done,
         streams::Finished::Rebuild => Err(io::Error::other("rebuild")),
     }
 }
 
-#[test]
-fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
-    let chunk = Span::new(0, 47).unwrap();
-    let root = crate::test_fold::temp_dir("stream-refused-resume");
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let refused = bake_one(&cache, chunk, Scaled::new(2, Some(30))).expect_err("the refused unit does not bake").to_string();
-    assert!(refused.contains("coverage"), "the unit ends with the refusal's own text: {refused}");
-    assert!(keys("scaled", chunk).iter().all(|(level, key)| cache.open_stream(key, level.span(chunk)).map_or(true, |c| c.is_none())), "nothing of the refused unit can be read");
-    assert_eq!(bake_one(&cache, chunk, Scaled::new(3, None)).unwrap(), Done::Baked, "a corrected fold bakes the unit");
-    let mut fresh = Scaled::new(3, None);
-    let hours: Vec<(i32, Vec<u8>)> = (chunk.first()..=chunk.last())
+fn scaled_hours(chunk: Span, factor: i64) -> Vec<(i32, Vec<u8>)> {
+    let mut fresh = Scaled::new(factor, None);
+    (chunk.first()..=chunk.last())
         .map(|hour| {
             fresh.hour(&Hour::new(hour, false, &[], &[], &[]));
             let mut bytes = Vec::new();
@@ -680,13 +676,44 @@ fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
             }
             (hour, bytes)
         })
-        .collect();
-    let stored = read_back(&cache, &keys("scaled", chunk), chunk);
-    assert_eq!(stored[0], hours, "the corrected unit holds only the corrected fold's hours");
-    let levels = dataset::level::build(chunk, &hours).unwrap();
+        .collect()
+}
+
+fn holds_only(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span, hours: &[(i32, Vec<u8>)], what: &str) {
+    let stored = read_back(cache, keys, chunk);
+    assert_eq!(stored[0], hours, "{what}: the unit holds only the corrected fold's hours");
+    let levels = dataset::level::build(chunk, hours).unwrap();
     for (l, &shift) in LEVELS.iter().enumerate() {
-        assert_eq!(stored[l + 1], levels[l], "and its level of 2^{shift} hours summarises them");
+        assert_eq!(stored[l + 1], levels[l], "{what}: its level of 2^{shift} hours summarises them");
     }
+}
+
+#[test]
+fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
+    let chunk = Span::new(0, 47).unwrap();
+    let root = crate::test_fold::temp_dir("stream-refused-resume");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let refused = bake_one(&cache, chunk, 1, Scaled::new(2, Some(30)), None).expect_err("the refused unit does not bake").to_string();
+    assert!(refused.contains("coverage"), "the unit ends with the refusal's own text: {refused}");
+    assert!(versioned("scaled", chunk, 1).iter().all(|(level, key)| cache.open_stream(key, level.span(chunk)).map_or(true, |c| c.is_none())), "nothing of the refused unit can be read");
+    assert_eq!(bake_one(&cache, chunk, 2, Scaled::new(3, None), None).unwrap(), Done::Baked, "the corrected fold, a new version of its dataset, bakes the unit");
+    holds_only(&cache, &versioned("scaled", chunk, 2), chunk, &scaled_hours(chunk, 3), "the corrected version");
+}
+
+#[test]
+fn a_held_hour_prefix_cannot_certify_levels_from_a_corrected_fold() {
+    let chunk = Span::new(0, 47).unwrap();
+    let root = crate::test_fold::temp_dir("stream-held-prefix");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let old = versioned("scaled", chunk, 1);
+    assert_eq!(bake_one(&cache, chunk, 1, Scaled::new(2, Some(30)), Some(20)).unwrap(), Done::Stopped, "a stopped bake leaves a committed prefix");
+    let held = cache.open_stream(&old[0].1, chunk).unwrap().expect("the old hour prefix is stored");
+    let refused = bake_one(&cache, chunk, 1, Scaled::new(2, Some(30)), None).expect_err("the resumed old fold is refused at hour 30").to_string();
+    assert!(refused.contains("reader holds"), "a held prefix is said to be held, not removed: {refused}");
+    assert_eq!(bake_one(&cache, chunk, 2, Scaled::new(3, None), None).unwrap(), Done::Baked, "the corrected fold bakes under its raised version");
+    holds_only(&cache, &versioned("scaled", chunk, 2), chunk, &scaled_hours(chunk, 3), "the new key");
+    assert_ne!(cache.stream_path(&old[0].1), cache.stream_path(&versioned("scaled", chunk, 2)[0].1), "the old and new versions are different files");
+    drop(held);
 }
 
 #[test]
