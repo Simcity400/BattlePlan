@@ -229,32 +229,34 @@ fn overlap(a: Rect, b: Rect) -> f32 {
     shared / (a.width() * a.height() + b.width() * b.height() - shared)
 }
 
-fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
+fn holdings<F: Family>(p: &Panel<F>) -> Vec<Vec<Held>> {
     let scene = p.scene();
     let mut held = Vec::new();
     for (mark, drawn) in scene.drawn_regions().into_iter().enumerate() {
         let Some(drawn) = drawn else { continue };
-        let best = scene.regions_at(drawn.at).map(|(region, _, hit)| (overlap(drawn.extent, hit), region, hit)).fold(None, |best: Option<(f32, usize, Rect)>, c| if best.is_some_and(|b| b.0 >= c.0) { best } else { Some(c) });
-        if let Some((share, region, hit)) = best
-            && share >= f32::midpoint(0.0, 1.0)
-        {
-            held.push(Held { region, mark, hit, drawn: drawn.extent });
+        let fits: Vec<(f32, usize, Rect)> = scene.regions_at(drawn.at).filter(|(_, _, hit)| inside(drawn.extent, *hit)).map(|(region, _, hit)| (overlap(drawn.extent, hit), region, hit)).collect();
+        let best = fits.iter().map(|f| f.0).fold(f32::midpoint(0.0, 1.0), f32::max);
+        let holders: Vec<Held> = fits.into_iter().filter(|f| f.0 >= best).map(|(_, region, hit)| Held { region, mark, hit, drawn: drawn.extent }).collect();
+        if !holders.is_empty() {
+            held.push(holders);
         }
     }
     held
 }
 
-fn followed<F: Family>(p: &Panel<F>, held: &[Held]) -> Result<(), String> {
+fn followed<F: Family>(p: &Panel<F>, held: &[Vec<Held>]) -> Result<(), String> {
     let regions: Vec<(scene_marks::Key, Option<Rect>)> = p.scene().hit_regions().collect();
     let marks = p.scene().drawn_regions();
-    for h in held {
-        let (Some(&(key, now)), Some(&Some(drawn))) = (regions.get(h.region), marks.get(h.mark)) else { continue };
+    for holders in held {
+        let Some(h) = holders.first() else { continue };
+        let Some(&Some(drawn)) = marks.get(h.mark) else { continue };
         let drawn = drawn.extent;
-        if drawn == h.drawn || now.is_some_and(|now| inside(drawn, now)) {
+        if drawn == h.drawn || holders.iter().any(|h| regions.get(h.region).is_some_and(|(_, now)| now.is_some_and(|now| inside(drawn, now)))) {
             continue;
         }
+        let (key, now) = regions.get(h.region).copied().unwrap_or((scene_marks::Key::of("gone"), None));
         return Err(format!(
-            "the mark drawn at {:?} was held by the hit for {:?} at {:?} at the start of the tween (the hit under the mark's own paint that fits it best); it has moved to {drawn:?} and that hit is at {now:?}, so what is under the pointer is not what is on the screen",
+            "the mark drawn at {:?} was held by the hit for {:?} at {:?} at the start of the tween (the hit under the mark's own paint that holds it and fits it best); it has moved to {drawn:?} and that hit is at {now:?}, so what is under the pointer is not what is on the screen",
             h.drawn,
             p.picture().target(key),
             h.hit
