@@ -94,7 +94,7 @@ fn chart_zoom(state: &ChartState) -> Option<(i32, i32)> {
 pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) -> Option<Scope> {
     let trailing = view.program.trailing(options)?;
     let px = match instance.descriptor.shape {
-        Shape::Series => (rect.width().max(1.0).ceil() as u32).next_power_of_two(),
+        Shape::Series => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
         Shape::Table | Shape::History => 0,
     };
     Some(Scope { trailing, px, zoom: None })
