@@ -1,4 +1,4 @@
-use crate::gate::{Against, Gate, GateDesign, Ink, PaletteRules, Pairing, PairingInk, Panel, PanelSurfaces};
+use crate::gate::{Against, Gate, GateDesign, Ground, Ink, PaletteRules, Pairing, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_LIGHTS, CONTRAST_RANGE, FOCUS_RING_WIDTH, GATE, GLASS_EDGE, GLASS_EDGE_WIDTH,
     GLASS_HIGHLIGHT, GLASS_SATURATION, SPRING_OMEGA_SETTLE,
@@ -53,8 +53,7 @@ impl Design {
             gate: GateDesign {
                 canvas: CANVAS,
                 lights: &[],
-                tint: CANVAS,
-                flat_tint: CANVAS,
+                glass: [(CANVAS, CANVAS); GlassSurface::COUNT],
                 saturation: 1.0,
                 text: 4.5,
                 marks: 3.0,
@@ -99,7 +98,7 @@ fn literal(srgb: &str, alpha: f32, keep: Keep, fade: bool, floor: Option<Floor>)
 }
 
 fn text_pairing(name: &'static str, role: ColourRole) -> &'static [Pairing] {
-    Box::leak(Box::new([Pairing { name, ink: PairingInk::Role(role), text: true, on: &[(GlassSurface::Panel, &[])], opacity: 1.0 }]))
+    Box::leak(Box::new([Pairing { name, ink: PairingInk::Role(role), text: true, on: &[(Ground::PANEL, &[])], opacity: 1.0 }]))
 }
 
 fn labels<const N: usize>() -> [ColourRole; N] {
@@ -473,10 +472,10 @@ fn an_ink_is_measured_on_every_surface_it_is_drawn_on() {
     let band = with("#000000", 0.3);
     let on_panel = Gate { text: vec![Ink::on_panel("label", grey)], ..gate.clone() };
     assert!(crate::gate::check(&on_panel).is_ok());
-    let on_band = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![(GlassSurface::Panel, Vec::new()), (GlassSurface::Panel, vec![band])] }], ..gate.clone() };
+    let on_band = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![(Ground::PANEL, Vec::new()), (Ground::PANEL, vec![band])] }], ..gate.clone() };
     let refused = crate::gate::check(&on_band).unwrap_err();
     assert!(matches!(refused, ThemeError::TextBelowGate { name: "label", .. }), "{refused}");
-    let stacked = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![(GlassSurface::Panel, vec![with("#ffffff", 0.5), band])] }], ..gate };
+    let stacked = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![(Ground::PANEL, vec![with("#ffffff", 0.5), band])] }], ..gate };
     let Err(ThemeError::TextBelowGate { ratio, .. }) = crate::gate::check(&stacked) else { panic!("refused on the stack") };
     let under = crate::colour::over_encoded(hex("#000000").encoded(), f64::from(pack_alpha(0.3)) / 255.0, hex("#ffffff").encoded());
     let by_hand = crate::colour::ratio_encoded(grey.srgb.encoded(), under);
@@ -486,7 +485,7 @@ fn an_ink_is_measured_on_every_surface_it_is_drawn_on() {
 #[test]
 fn a_pairing_is_drawn_at_its_opacity_on_its_surfaces_at_theirs() {
     let [ink, band] = labels();
-    let on: &'static [(GlassSurface, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(GlassSurface::Panel, &[] as &[_]), (GlassSurface::Panel, Box::leak(Box::new([(band, 0.5)])))]));
+    let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::PANEL, &[] as &[_]), (Ground::PANEL, Box::leak(Box::new([(band, 0.5)])))]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.ink", ink: PairingInk::Role(ink), text: true, on, opacity: 0.25 }]));
     let design = GateDesign { pairings, ..Design::new(Mode::Dark).gate };
     let colours = ColourRoles::from_array(ColourRole::ALL.map(|r| Colour::new(hex("#808080"), if r == band { 0.8 } else { 1.0 })));
@@ -611,7 +610,7 @@ fn a_family_checks_a_fill_it_derives_against_the_mark_floor() {
             Ok(ratio) | Err(ThemeError::FillBelowGate { ratio, .. }) => ratio,
             Err(other) => panic!("{other}"),
         };
-        for p in GATE.pairings.iter().filter(|p| !p.text && !GATE.pending.iter().any(|(n, _)| *n == p.name) && p.on == [(GlassSurface::Panel, &[] as &[_])] && p.opacity == 1.0) {
+        for p in GATE.pairings.iter().filter(|p| !p.text && !GATE.pending.iter().any(|(n, _)| *n == p.name) && p.on == [(Ground::PANEL, &[] as &[_])] && p.opacity == 1.0) {
             let PairingInk::Role(role) = p.ink else { continue };
             let fill = theme.colour().get(role);
             assert!(theme.mark_contrast(fill).is_ok(), "{mode:?} {}", p.name);
@@ -709,7 +708,7 @@ fn at_lower_contrast_a_text_role_clears_the_surfaces_its_aliases_are_drawn_on() 
     design.set(alias, Source::Role { role: ink, alpha: None });
     design.set(faint, Source::Role { role: alias, alpha: Some(0.9) });
     design.set(band, literal("#5a5f66", 1.0, Keep::Fixed, false, None));
-    let on: &'static [(GlassSurface, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(GlassSurface::Panel, &[] as &[_]), (GlassSurface::Panel, Box::leak(Box::new([(band, 1.0)])))]));
+    let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::PANEL, &[] as &[_]), (Ground::PANEL, Box::leak(Box::new([(band, 1.0)])))]));
     let pairing = |name, role| Pairing { name, ink: PairingInk::Role(role), text: true, on, opacity: 1.0 };
     design.gate.pairings = Box::leak(Box::new([pairing("fixture.aliasInk", alias), pairing("fixture.faintInk", faint)]));
     let theme = design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }).unwrap();
@@ -1113,15 +1112,17 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
 #[test]
 fn chrome_group_ink_report_follows_sidebar_glass() {
     let at = |chrome_glass: f32| Theme::dark().with_appearance(&Appearance { glass: 100.0, chrome_glass, ..Appearance::REFERENCE });
-    let on_chrome = GATE.pairings.iter().find(|p| p.ink == PairingInk::Role(ColourRole::TextSecondary) && p.on == [(GlassSurface::Chrome, &[] as &[_])]).expect("secondary text is drawn on the chrome").name;
-    let group = |theme: &Theme| *theme.gate_report().text.iter().find(|ink| ink.name == on_chrome).expect("the chrome ink is reported");
+    let on_chrome = |theme: &Theme| {
+        let panel = Panel::on(&GATE, Ground::Glass(GlassSurface::Chrome), |role| theme.colour().get(role));
+        PanelSurfaces::over(&panel).unwrap().all().worst(theme.colour().get(ColourRole::TextSecondary))
+    };
     let (solid, glazed) = (at(100.0), at(40.0));
     assert!(glazed.appearance().chrome_glass < 100.0, "chrome glass moves: {:?}", glazed.appearance());
-    let sidebar = solid.colour().get(ColourRole::GlassChromeFlat);
+    let sidebar = solid.colour().get(GATE.glass[GlassSurface::Chrome as usize].1);
     assert_eq!(sidebar.alpha, 1.0);
-    let opaque = contrast_ratio(solid.colour().get(ColourRole::TextSecondary).srgb, sidebar.srgb);
-    assert!((group(&solid).worst - opaque).abs() < 0.01, "on the opaque sidebar it measures {} against {opaque}", group(&solid).worst);
-    assert_ne!(group(&solid).worst, group(&glazed).worst, "the report follows the sidebar's glass");
+    let opaque = f64::from(contrast_ratio(solid.colour().get(ColourRole::TextSecondary).srgb, sidebar.srgb));
+    assert!((on_chrome(&solid) - opaque).abs() < 0.01, "on the opaque sidebar it measures {} against {opaque}", on_chrome(&solid));
+    assert_ne!(on_chrome(&solid), on_chrome(&glazed), "the chrome ground follows the sidebar's glass");
 }
 
 #[test]
@@ -1135,4 +1136,47 @@ fn positive_rank_settling_time_survives_chart_motion_scaling() {
     }
     let gliding = Spring::settling_in(0.4).step(moving, 40.0, 1.0 / 60.0);
     assert!(gliding.position > 0.0 && gliding.position < 40.0, "{gliding:?}");
+}
+
+#[test]
+fn a_passing_joint_glass_request_is_preserved() {
+    use crate::appearance::glaze;
+    let base = Theme::dark();
+    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::GlassOverlayFlat, 1.0), (ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.14)];
+    let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
+    let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
+    let design = GateDesign { pairings, pending: &[], ..GATE };
+    let at = |glass: f32, chrome_glass: f32| Appearance { glass, chrome_glass, ..Appearance::REFERENCE };
+    let passes = |appearance: Appearance| glaze(&design, base.colour(), base.series(), Mode::Dark, &appearance).is_some_and(|g| g.appearance == appearance);
+    assert!(!passes(at(95.0, Appearance::REFERENCE.chrome_glass)), "the fixture fails with chrome glass at its reference");
+    let wanted = at(95.0, 100.0);
+    let fitted = glaze(&design, base.colour(), base.series(), Mode::Dark, &wanted).expect("the request passes");
+    assert_eq!((fitted.appearance.glass, fitted.appearance.chrome_glass), (95.0, 100.0), "a request that passes jointly comes back as asked");
+}
+
+#[test]
+fn lower_contrast_honours_a_pending_chrome_pairings_recorded_floor() {
+    let [ink, faint] = labels();
+    let mut design = Design::new(Mode::Dark);
+    design.set(ink, literal("#e9edf3", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+    design.set(faint, Source::Role { role: ink, alpha: None });
+    let on: &'static [(Ground, &'static [(ColourRole, f32)])] = &[(Ground::PANEL, &[])];
+    design.gate.pairings = Box::leak(Box::new([
+        Pairing { name: "fixture.ink", ink: PairingInk::Role(ink), text: true, on, opacity: 1.0 },
+        Pairing { name: "fixture.faintInk", ink: PairingInk::Role(faint), text: true, on, opacity: 0.14 },
+    ]));
+    design.gate.pending = &[("fixture.faintInk", 1.05)];
+    let theme = design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }).expect("a pending pairing is held to its recorded floor, not to the text floor");
+    let faint = theme.gate_report().pending.iter().find(|p| p.name == "fixture.faintInk").expect("the pending pairing is reported").worst;
+    assert!(faint >= 1.05, "{faint}");
+}
+
+#[test]
+fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
+    let held = Follower { position: 1.0, velocity: 0.0 };
+    assert_eq!(Spring::settling_in(1.0).step(held, 33_554_432.0, 0.0), held, "a zero-length step changes nothing");
+    let moving = Follower { position: 2.5, velocity: -7.0 };
+    assert_eq!(Spring::settling_in(0.4).step(moving, -3.0, 0.0), moving);
+    let decayed = Spring::settling_in(1e-37).step(Follower { position: 0.0, velocity: 0.0 }, 40.0, 1.0 / 60.0);
+    assert_eq!(decayed, Follower { position: 40.0, velocity: 0.0 }, "a spring that has fully decayed is on its target");
 }
