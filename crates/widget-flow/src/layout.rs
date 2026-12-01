@@ -527,16 +527,17 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let split = facts.as_ref().filter(|f| f.split_drawn());
     let x = curve.x();
     let k = curve.curvature;
+    let next_parts: Option<(f64, Vec<f64>)> = split.zip(next).zip(then.as_ref()).and_then(|((f, (nm, nc)), _)| {
+        let e = nm.edges.position(&link.edges[0])?;
+        let nf = compose_edge(nm, nc, e);
+        let same = nf.parts.len() == f.parts.len() && nf.parts.iter().zip(&f.parts).all(|(a, b)| a.key == b.key && a.amount.amount().is_some() == b.amount.amount().is_some()) && nf.split_drawn();
+        same.then(|| (nf.amount.amount().unwrap_or(0.0), nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect()))
+    });
+    let then = then.filter(|_| split.is_none() || next_parts.is_some());
     if g.band > 0.0 {
         match split {
             Some(f) => {
                 let whole = f.amount.amount().unwrap_or(0.0);
-                let next_parts: Option<(f64, Vec<f64>)> = next.zip(then.as_ref()).and_then(|((nm, nc), _)| {
-                    let e = nm.edges.position(&link.edges[0])?;
-                    let nf = compose_edge(nm, nc, e);
-                    let same = nf.parts.len() == f.parts.len() && nf.parts.iter().zip(&f.parts).all(|(a, b)| a.key == b.key && a.amount.amount().is_some() == b.amount.amount().is_some()) && nf.split_drawn();
-                    same.then(|| (nf.amount.amount().unwrap_or(0.0), nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect()))
-                });
                 let share = |v: f64, of: f64| if of > 0.0 { (v / of) as f32 } else { 0.0 };
                 let (mut off_now, mut off_then) = (0.0f32, 0.0f32);
                 let moving = then.as_ref().zip(next_parts.as_ref());
