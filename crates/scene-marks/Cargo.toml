@@ -23,13 +23,7 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-bytemuck = { version = "1.25.2", default-features = false, features = ["bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
-unify-num-traits = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-bytemuck = { version = "1.25.2", default-features = false, features = ["aarch64_simd", "bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core", "std"] }
-unify-num-traits = { workspace = true }

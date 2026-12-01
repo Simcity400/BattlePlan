@@ -28,7 +28,8 @@ GENERATED = {
     "Cargo.lock", "package-lock.json", "fuzz/Cargo.lock",
     "crates/engine-sites/src/generated.rs", "crates/scene-style/src/generated.rs", "ui/src/generated/dashboard.ts",
     "crates/engine-executable/src/executable_tables/registries/pinned.rs",
-    "crates/test-unify/Cargo.toml", "crates/test-unify/build.rs", "crates/test-unify/src/lib.rs",
+    "crates/test-unify/Cargo.toml", "crates/test-unify/src/lib.rs",
+    "crates/test-unify/host-windows/Cargo.toml", "crates/test-unify/host-linux/Cargo.toml",
 }
 CARGO_GENERATED = frozenset({
     b"# Begin generated declarations (tools/check-feature-unification.py --fix; do not edit).",
