@@ -216,11 +216,17 @@ fn inside(mark: Rect, hit: Rect) -> bool {
     mark.x0 >= hit.x0 - slack && mark.y0 >= hit.y0 - slack && mark.x1 <= hit.x1 + slack && mark.y1 <= hit.y1 + slack
 }
 
+fn probe_points() -> Vec<(f32, f32)> {
+    let half = f32::midpoint(0.0, 1.0);
+    let near = half * half * half;
+    vec![(half, half), (near, half), (1.0 - near, half), (half, near), (half, 1.0 - near)]
+}
+
 struct Held {
-    region: usize,
     mark: usize,
-    hit: Rect,
     drawn: Rect,
+    holders: Vec<(usize, scene_marks::Key, Rect, Vec<usize>)>,
+    spans: Vec<scene_marks::Key>,
 }
 
 fn overlap(a: Rect, b: Rect) -> f32 {
@@ -229,37 +235,59 @@ fn overlap(a: Rect, b: Rect) -> f32 {
     shared / (a.width() * a.height() + b.width() * b.height() - shared)
 }
 
-fn holdings<F: Family>(p: &Panel<F>) -> Vec<Vec<Held>> {
+fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
     let scene = p.scene();
     let mut held = Vec::new();
-    for (mark, drawn) in scene.drawn_regions().into_iter().enumerate() {
+    for (mark, drawn) in scene.drawn_regions(&probe_points()).into_iter().enumerate() {
         let Some(drawn) = drawn else { continue };
-        let fits: Vec<(f32, usize, Rect)> = scene.regions_at(drawn.at).filter(|(_, _, hit)| inside(drawn.extent, *hit)).map(|(region, _, hit)| (overlap(drawn.extent, hit), region, hit)).collect();
-        let best = fits.iter().map(|f| f.0).fold(f32::midpoint(0.0, 1.0), f32::max);
-        let holders: Vec<Held> = fits.into_iter().filter(|f| f.0 >= best).map(|(_, region, hit)| Held { region, mark, hit, drawn: drawn.extent }).collect();
-        if !holders.is_empty() {
-            held.push(holders);
+        let under: Vec<Vec<(usize, scene_marks::Key, Rect)>> = drawn.points.iter().map(|at| at.map_or_else(Vec::new, |at| scene.regions_at(at).collect())).collect();
+        let fit = |hit: Rect| overlap(drawn.extent, hit);
+        let best = under.iter().filter_map(|regions| regions.first()).map(|&(_, _, hit)| fit(hit)).fold(0.0, f32::max);
+        if best <= f32::midpoint(0.0, 1.0) {
+            continue;
         }
+        let mut holders: Vec<(usize, scene_marks::Key, Rect, Vec<usize>)> = Vec::new();
+        for (point, regions) in under.iter().enumerate() {
+            for &(region, key, hit) in regions.iter().filter(|&&(_, _, hit)| fit(hit) >= best) {
+                match holders.iter_mut().find(|h| h.0 == region) {
+                    Some(h) => h.3.push(point),
+                    None => holders.push((region, key, hit, vec![point])),
+                }
+            }
+        }
+        let spans = under.iter().filter_map(|regions| regions.first().map(|r| r.1)).collect();
+        held.push(Held { mark, drawn: drawn.extent, holders, spans });
     }
     held
 }
 
-fn followed<F: Family>(p: &Panel<F>, held: &[Vec<Held>]) -> Result<(), String> {
-    let regions: Vec<(scene_marks::Key, Option<Rect>)> = p.scene().hit_regions().collect();
-    let marks = p.scene().drawn_regions();
-    for holders in held {
-        let Some(h) = holders.first() else { continue };
-        let Some(&Some(drawn)) = marks.get(h.mark) else { continue };
-        let drawn = drawn.extent;
-        if drawn == h.drawn || holders.iter().any(|h| regions.get(h.region).is_some_and(|(_, now)| now.is_some_and(|now| inside(drawn, now)))) {
+fn followed<F: Family>(p: &Panel<F>, held: &[Held]) -> Result<(), String> {
+    let scene = p.scene();
+    let marks = scene.drawn_regions(&probe_points());
+    for h in held {
+        let Some(Some(now)) = marks.get(h.mark) else { continue };
+        if now.extent == h.drawn {
             continue;
         }
-        let (key, now) = regions.get(h.region).copied().unwrap_or((scene_marks::Key::of("gone"), None));
+        let keeps = |key: scene_marks::Key, points: &[usize]| {
+            points.iter().all(|&i| {
+                now.points.get(i).copied().flatten().is_none_or(|at| {
+                    let mut under = scene.regions_at(at);
+                    let top = under.next();
+                    top.is_some_and(|(_, k, _)| k == key || h.spans.contains(&k)) || under.any(|(_, k, _)| k == key) || scene.painted_over(h.mark, at)
+                })
+            })
+        };
+        if h.holders.iter().any(|(_, key, _, points)| keeps(*key, points)) {
+            continue;
+        }
+        let Some((region, key, hit, _)) = h.holders.first() else { continue };
+        let at = scene.hit_regions().nth(*region).and_then(|(_, r)| r);
         return Err(format!(
-            "the mark drawn at {:?} was held by the hit for {:?} at {:?} at the start of the tween (the hit under the mark's own paint that holds it and fits it best); it has moved to {drawn:?} and that hit is at {now:?}, so what is under the pointer is not what is on the screen",
+            "the mark drawn at {:?} was held by the hit for {:?} at {hit:?} at the start of the tween (a hit picked at a point the mark paints, fitting it best); it has moved to {:?} and that hit, now at {at:?}, no longer holds the points of the mark it held, so what is under the pointer is not what is on the screen",
             h.drawn,
-            p.picture().target(key),
-            h.hit
+            p.picture().target(*key),
+            now.extent
         ));
     }
     Ok(())

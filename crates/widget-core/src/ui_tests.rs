@@ -676,10 +676,33 @@ impl<const CASE: u8> Family for Probe<CASE> {
                 out.b.sector(Key::of("inner slice"), centre, (20.0, 29.0), turning, 0.0, ink);
                 out.hit_sector(1, centre, (20.0, 29.0), turning);
             }
-            _ => {
+            3 => {
                 out.hit(0, r(0.0, 0.0, 160.0, 40.0));
                 out.hit(1, r(0.0, 2.0, 110.0, 38.0));
                 out.b.rect(Key::of("part"), Tween::new(r(0.0, 4.0, 110.0, 36.0), r(0.0, 4.0, 150.0, 36.0)), &RectStyle::fill(ink));
+            }
+            4 => {
+                let across = |y0: f32, y1: f32| Tween::new(r(120.0, y0, 120.216, y1), r(130.0, y0, 130.216, y1));
+                out.b.hatch(Key::of("gap hatch"), across(82.0, 110.0), &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
+                out.hit(0, across(86.0, 106.0));
+                out.hit(1, across(106.0, 110.0));
+            }
+            5 => {
+                let gap = Tween::new(r(163.15, 70.0, 164.0, 108.0), r(8.963, 70.0, 11.347, 108.0));
+                out.b.rect(Key::of("data at the gap's edge"), Tween::new(r(162.31, 70.0, 164.0, 108.0), r(8.11, 70.0, 10.93, 108.0)), &RectStyle::fill(ink));
+                out.b.hatch(Key::of("gap hatch"), gap, &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
+                out.hit(0, gap);
+            }
+            6 => {
+                out.hit(0, Tween::new(r(200.0, 40.0, 201.0, 300.0), r(150.0, 40.0, 151.0, 300.0)));
+                out.hit(1, r(40.0, 40.0, 500.0, 300.0));
+                out.b.rect(Key::of("thin data"), Tween::new(r(200.1, 45.0, 200.9, 295.0), r(260.1, 45.0, 260.9, 295.0)), &RectStyle::fill(ink));
+            }
+            _ => {
+                let tile = Tween::new(r(141.63, 64.0, 142.63, 88.0), r(142.40, 64.0, 143.40, 88.0));
+                out.b.rect(Key::of("tile"), tile, &RectStyle::fill(ink));
+                out.hit(1, tile);
+                out.hit(0, r(141.63, 64.0, 142.63, 88.0));
             }
         });
     }
@@ -734,6 +757,26 @@ fn the_probe_passes_a_slice_inside_a_neighbouring_slice_box() {
 fn the_probe_fails_a_still_hit_under_a_moving_mark_inside_a_still_row_band() {
     let e = probe_kept::<3>().expect_err("the part's still hit is caught although a still row band still encloses the moving mark");
     assert!(e.contains("posed at 0.75") && e.contains("Body(1)"), "{e}");
+}
+
+#[test]
+fn the_probe_passes_a_mark_spanning_several_targets_that_moves_with_all_of_them() {
+    assert_eq!(probe_kept::<4>(), Ok(()), "a hatch drawn across two lanes' gap hits, all moving together, is not a still hit under a moving mark");
+}
+
+#[test]
+fn the_probe_passes_a_thin_mark_at_the_edge_of_another_targets_hit() {
+    assert_eq!(probe_kept::<5>(), Ok(()), "a data mark half covered by a gap's hit is not that gap's mark");
+}
+
+#[test]
+fn the_probe_passes_a_hit_with_no_mark_that_is_never_the_topmost_at_its_place() {
+    assert_eq!(probe_kept::<6>(), Ok(()), "a hidden column beneath the plot's hit never takes a pick, so it holds no mark");
+}
+
+#[test]
+fn the_probe_passes_a_tile_whose_box_is_exactly_a_still_holes_box() {
+    assert_eq!(probe_kept::<7>(), Ok(()), "a tile whose own hit, beneath a still hole of the same box, moves with it");
 }
 
 #[test]
