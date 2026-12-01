@@ -85,6 +85,7 @@ fn change(acts: &mut Vec<Act>, next: Settings) {
 pub const NOT_BUILT: &str = "This section isn’t built in the native app yet.";
 
 pub const COPY: &str = "Copy";
+pub const HELD_AT: &str = "Held at";
 pub const DIAGNOSTICS: &str = "Diagnostics";
 
 pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, diagnostics: Option<&str>, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
@@ -290,15 +291,19 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, acts
     choice(ui, kit, "Playback frame rate", look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, "Uncapped")], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
     choice(ui, kit, "Header flag", look.header_flag, &[(HeaderFlag::Native, "Native"), (HeaderFlag::Large, "Large")], |flag| out.push(with(&|s| s.appearance.header_flag = flag)));
     choice(ui, kit, "Country colours", look.country_colours, &[(CountryColours::Raw, "As recorded"), (CountryColours::Fixed, "Fixed")], |colours| out.push(with(&|s| s.appearance.country_colours = colours)));
-    for (label, value, range, set) in [
-        ("Contrast", look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32)),
-        ("Glass", look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v),
-        ("Chrome glass", look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v),
-        ("Corner radius", look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v),
+    let used = &kit.tokens.appearance;
+    for (label, value, range, set, held) in [
+        ("Contrast", look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32), None),
+        ("Glass", look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v, Some(used.glass)),
+        ("Chrome glass", look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v, Some(used.chrome_glass)),
+        ("Corner radius", look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v, None),
     ] {
         let mut shown = value;
         if ui.add(egui::Slider::new(&mut shown, range).text(label)).changed() && shown != value {
             out.push(with(&|s| set(s, shown)));
+        }
+        if let Some(used) = held.filter(|used| (used - value).abs() >= 0.5) {
+            ui.label(kit.text(&format!("{HELD_AT} {used:.0} so text stays readable on this theme (set to {value:.0})"), TypeRole::Body, kit.c.quiet_ink));
         }
     }
     for next in out {

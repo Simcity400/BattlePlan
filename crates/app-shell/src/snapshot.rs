@@ -71,6 +71,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "copied": shell.copied,
         "countries": shell.countries.values().next().map(|(hour, list)| json!({ "hour": hour, "list": list.iter().map(|c| json!({ "tag": c.tag, "slot": c.slot, "name": c.name, "art": c.art.as_deref() })).collect::<Vec<_>>() })),
         "fileFailure": match app.files().state() { app_state::files::Files::Failed { why, .. } => Some(why.clone()), _ => None },
+        "appearanceInUse": { "glass": shell.tokens.appearance.glass, "chromeGlass": shell.tokens.appearance.chrome_glass, "radius": shell.tokens.appearance.radius },
         "themeInUse": { "dark": shell.look.appearance.dark_theme, "light": shell.look.appearance.light_theme },
         "pagesSent": shell.paged,
         "repaintCauses": shell.chrome.causes,
