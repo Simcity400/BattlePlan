@@ -65,6 +65,7 @@ struct Files<'a> {
     failed: Option<(usize, timeline::Error)>,
     reading: Option<usize>,
     lacking: Vec<usize>,
+    delivered: Option<i32>,
     malformed: Option<usize>,
 }
 
@@ -89,9 +90,12 @@ impl Files<'_> {
         read.map(|chunk| (chunk, timeline::Error::Corrupt(MALFORMED)))
     }
 
-    fn lacks(&mut self, chunk: usize) {
+    fn lacks(&mut self, chunk: usize, level: Option<u32>, delivered: i32) {
         if !self.lacking.contains(&chunk) {
             self.lacking.push(chunk);
+        }
+        if level.is_none() {
+            self.delivered = Some(self.delivered.map_or(delivered, |held| held.min(delivered)));
         }
     }
 
@@ -111,13 +115,15 @@ impl Files<'_> {
                     return before(from);
                 }
                 let read = cursor.each_hour(from, through, |hour, bytes| each(hour, bytes)).map(|p| p.shows);
-                if read.as_ref().is_ok_and(|&shows| shows < through) {
-                    self.lacks(chunk);
+                if let Ok(shows) = read.as_ref().copied()
+                    && shows < through
+                {
+                    self.lacks(chunk, level, shows);
                 }
                 read
             }
             Ok(None) => {
-                self.lacks(chunk);
+                self.lacks(chunk, level, from.saturating_sub(1));
                 return before(from);
             }
             Err(error) => Err(error),
@@ -380,7 +386,7 @@ impl Store {
     }
 
     fn files<'a>(cache: &'a Cache, recording: &'a Recording, instance: &'a Instance, chunks: &'a [Span], streams: &'a mut Streams) -> Files<'a> {
-        Files { cache, recording, instance, chunks, streams, failed: None, reading: None, lacking: Vec::new(), malformed: None }
+        Files { cache, recording, instance, chunks, streams, failed: None, reading: None, lacking: Vec::new(), delivered: None, malformed: None }
     }
 
     fn supported(&mut self, instance: &Instance, registration: Registration, chunk: usize) -> Result<Option<Frontier>, timeline::Error> {
@@ -478,6 +484,20 @@ impl Store {
         };
         let failed = files.damage();
         let lacking = std::mem::take(&mut files.lacking);
+        let delivered = files.delivered.filter(|&cap| result.is_err() && failed.is_none() && cap >= first);
+        if let Some(cap) = delivered {
+            let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
+            let mut cost = chart_read::Cost::default();
+            if let Err(why) = Self::open(&mut files, first, cap, shift, series, &mut cost)
+                && files.lacking.is_empty()
+                && let Some(damage) = files.damage()
+            {
+                add(&mut self.cost, cost);
+                self.windows.remove(&key);
+                return self.failure(instance, Some(damage), why);
+            }
+            add(&mut self.cost, cost);
+        }
         let stale = lacking.into_iter().fold(false, |stale, chunk| self.forget(instance, chunk) | stale);
         if stale && again && failed.is_none() {
             self.windows.remove(&key);
