@@ -80,11 +80,9 @@ impl Reader {
         };
         let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
         let registration = catalogue::dataset(instance.name()).ok_or_else(|| failed("no dataset of that name is registered"))?;
-        match bake::rebake_unit(&opened, &self.cache, registration, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
-            bake::Done::Baked | bake::Done::Present => Ok(Rebuilt::Done),
-            bake::Done::Skipped(skip @ (bake::Skip::WriterBusy | bake::Skip::ReadersPresent)) => Ok(Rebuilt::Held(skip.reason())),
-            bake::Done::Stopped => Err(failed(STOPPED)),
-            bake::Done::Skipped(skip) => Err(failed(skip.reason())),
+        match dataset::discard_unit(&self.cache, &opened.recording, registration, instance, chunk).map_err(|error| failed(&error.to_string()))? {
+            true => Ok(Rebuilt::Done),
+            false => Ok(Rebuilt::Held(bake::Skip::ReadersPresent.reason())),
         }
     }
 

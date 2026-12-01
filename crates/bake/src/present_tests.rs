@@ -465,3 +465,97 @@ fn recovery_scan_work_and_stream_bytes_appear_in_the_bake_report() {
     let score = plan.instances[3].to_string();
     assert!(again.report.file_bytes.get(&score).is_some_and(|&bytes| bytes > 0), "a stream-only dataset's files were not counted: {:?}", again.report.file_bytes);
 }
+
+fn discard(campaign: &Campaign, plan: &Plan, at: usize) -> bool {
+    let instance = &plan.instances[at];
+    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    dataset::discard_unit(&campaign.cache, &campaign.opened.recording, registration, instance, chunk(campaign)).unwrap()
+}
+
+#[test]
+fn a_held_discard_removes_what_it_can_leaves_publication_alone_and_the_bake_writes_the_unit_again() {
+    let campaign = campaign("discard-held");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let several = files(&campaign, &plan, 2);
+    assert_eq!(several.len(), 5, "factories is a chain, an hour file and three level files");
+    let manifest_file = dataset::manifest_path(&campaign.cache, &manifest(&campaign));
+    let published = std::fs::read(&manifest_file).unwrap();
+    let span = chunk(&campaign);
+    let keys = crate::stream_keys(&campaign.opened.recording, &plan.instances[2], span);
+    let reader = campaign.cache.open_stream(&keys[2].1, keys[2].0.span(span)).unwrap().expect("a reader holds a healthy level");
+    assert!(!discard(&campaign, &plan, 2), "a unit a reader holds a file of is not reported gone");
+    assert!(several[3].exists(), "the held file is kept");
+    assert!(several.iter().filter(|path| **path != several[3]).all(|path| !path.exists()), "every file no one holds is removed");
+    assert_eq!(std::fs::read(&manifest_file).unwrap(), published, "a refused discard leaves publication exactly as it was");
+    drop(reader);
+    let again = run(&campaign, &plan);
+    assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+    assert!(again.outcomes.contains(&(2, Done::Baked)), "the half-removed unit is not whole and is baked again: {:?}", again.outcomes);
+    assert!(crate::streams::verify_unit(&campaign.cache, &keys, span).unwrap().into_iter().all(|ok| ok) && reads_every_hour(&campaign, &plan.instances[2]), "every file of the unit is whole again");
+}
+
+#[test]
+fn a_discard_is_refused_by_a_writer_and_an_absent_unit_is_gone() {
+    let campaign = campaign("discard-writer");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let span = chunk(&campaign);
+    let key = dataset::cache_key(&campaign.opened.recording, &plan.instances[0], span);
+    let writer = crate::acquire(&campaign.cache, &key, span, || std::sync::Arc::new(dataset::State::default())).unwrap().expect("the writer of a whole unit");
+    assert!(!discard(&campaign, &plan, 0), "a unit a writer holds is not reported gone");
+    assert!(campaign.cache.path(&key).exists(), "and its chain is kept");
+    drop(writer);
+    assert!(discard(&campaign, &plan, 0), "once the writer lets go the unit is discarded");
+    assert!(files(&campaign, &plan, 0).iter().all(|path| !path.exists()), "every file of the unit is gone");
+    assert!(discard(&campaign, &plan, 0), "a unit already absent is gone");
+}
+
+#[test]
+fn a_score_level_baked_before_missing_reasons_were_preserved_is_rebuilt() {
+    let campaign = campaign("previous-epoch");
+    let plan = catalogued();
+    let names: Vec<&str> = plan.instances.iter().map(dataset::Instance::name).collect();
+    assert!(names.contains(&"world.score") && names.contains(&"diplomacy.subjects"), "both stream datasets are baked: {names:?}");
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let (recording, span) = (&campaign.opened.recording, chunk(&campaign));
+    for instance in &plan.instances {
+        let registration = crate::registration_of(&plan.registered, instance).unwrap();
+        let now = dataset::unit_keys(recording, registration, instance, span).paths(&campaign.cache);
+        let before = dataset::unit_keys_at(dataset::BAKE_EPOCH - 1, recording, registration, instance, span).paths(&campaign.cache);
+        for (now, before) in now.iter().zip(&before) {
+            std::fs::create_dir_all(before.parent().unwrap()).unwrap();
+            std::fs::rename(now, before).unwrap();
+        }
+    }
+    let published = manifest(&campaign);
+    std::fs::rename(dataset::manifest_path(&campaign.cache, &published), dataset::manifest_path_at(&campaign.cache, dataset::BAKE_EPOCH - 1, &published)).unwrap();
+    let again = run(&campaign, &plan);
+    assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+    assert!(again.outcomes.iter().all(|(_, done)| *done == Done::Baked), "a unit stored under the previous epoch was taken for this one: {:?}", again.outcomes);
+    for instance in &plan.instances {
+        let registration = crate::registration_of(&plan.registered, instance).unwrap();
+        assert_eq!(crate::frontier(&campaign.cache, recording, registration, instance, span), Some(span.last()), "{instance} is baked again under this epoch");
+    }
+}
+
+#[test]
+fn background_bake_preserves_the_withheld_instance_and_reason() {
+    let campaign = campaign_over("report", 4_300..4_340);
+    let factories = &dataset::factories::DATASET;
+    let world = native_world::DATASETS[0].descriptor();
+    let mut instances = armies();
+    instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
+    instances.push(world.instance(world.defaults()));
+    let registered = vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(faulty(false, |_, _| Box::new(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1))))))];
+    let plan = Plan { instances, from: None, through: None, workers: 1, registered };
+    let done = run(&campaign, &plan);
+    assert!(matches!(done.ended, Ended::Withheld(_)), "{:?}", done.ended);
+    let report = dataset::read_report(&campaign.cache, &manifest(&campaign)).unwrap().expect("the run left a report beside its chain's manifest");
+    let outcome = |at: usize| report.iter().find(|(name, _)| *name == plan.instances[at].to_string()).map(|(_, outcome)| outcome.clone());
+    assert_eq!((outcome(0), outcome(1)), (Some(dataset::Reported::Whole), Some(dataset::Reported::Whole)), "{report:?}");
+    let Some(dataset::Reported::Withheld(why)) = outcome(2) else { panic!("the failed dataset is reported withheld: {report:?}") };
+    assert!(why.contains(dataset::MISPLACED) && why.contains("hour 4310"), "with its reason: {why}");
+    let Some(dataset::Reported::Withheld(why)) = outcome(3) else { panic!("a dataset with no registration is reported withheld: {report:?}") };
+    assert!(why.contains("no fold is registered"), "with its reason: {why}");
+}
