@@ -25,7 +25,7 @@ struct Driver {
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     pointer: egui::Pos2,
-    until: Option<u32>,
+    until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
     writers: Vec<timeline::Writer<dataset::StateCodec>>,
 }
@@ -85,14 +85,20 @@ impl Driver {
                 Action::HoldWriter(recording) => self.writers.push(shell.hold_writer(&recording)?),
                 Action::Until { label, frames } => {
                     if shell.find(&label).is_none() {
-                        let left = self.until.get_or_insert(frames);
-                        if *left == 0 {
-                            self.until = None;
-                            return Err(format!("“{label}” did not appear within {frames} frames."));
+                        let drawn = shell.frames_drawn();
+                        let (left, seen, first) = self.until.get_or_insert((frames, drawn, drawn));
+                        if drawn > *seen {
+                            *left = left.saturating_sub(u32::try_from(drawn - *seen).unwrap_or(u32::MAX));
+                            *seen = drawn;
                         }
-                        *left -= 1;
+                        if *left == 0 {
+                            let spent = drawn - *first;
+                            self.until = None;
+                            return Err(format!("“{label}” did not appear within {frames} frames (waited through {spent} drawn frames)."));
+                        }
                         self.actions.push_front(Action::Until { label, frames });
                         self.wait = f64::MIN_POSITIVE;
+                        app.push(AppEvent::Tick(0.0));
                     } else {
                         self.until = None;
                     }

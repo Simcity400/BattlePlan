@@ -1570,6 +1570,10 @@ impl Shell {
         });
     }
 
+    pub fn frames_drawn(&self) -> u64 {
+        self.counts.frames
+    }
+
     pub fn interface_zoom(&self) -> f32 {
         zoom(self.app.settings().value())
     }
