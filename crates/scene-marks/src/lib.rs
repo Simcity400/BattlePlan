@@ -3,6 +3,7 @@ mod fault;
 mod geom;
 mod key;
 pub mod motion;
+mod pick;
 pub mod record;
 mod scene;
 mod semantics;
@@ -45,6 +46,7 @@ pub use builder::{
 pub use fault::{Fault, FaultKind, Faults};
 pub use geom::{Color, Point, Rect, Transform, Tween};
 pub use key::{Key, KeyMap, StableHasher};
-pub use scene::{DrawnRegion, Fades, Hit, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
+pub use pick::Reach;
+pub use scene::{Fades, Hit, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
 pub use semantics::{Node, NodeId, Role, SpokenValue};
 pub use text::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};

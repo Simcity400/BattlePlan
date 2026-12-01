@@ -1518,11 +1518,11 @@ fn a_resting_pointer_s_tooltip_names_the_hour_drawn_under_it_as_the_chart_glides
     panel.rebuild(&cx, Fades::NONE);
     let l = panel.layout().unwrap().clone();
     let x = l.plot.x0 + 0.4 * l.plot.width();
-    let _ = panel.pose(&cx, &Clock::still(0.0));
+    panel.pose(&cx, &Clock::still(0.0));
     let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
     panel.rebuild(&cx, Fades::NONE);
     for f in [0.0, 0.5, 1.0] {
-        let _ = panel.pose(&cx, &Clock::still(f));
+        panel.pose(&cx, &Clock::still(f));
         let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
         let under = w0 + (x - l.plot.x0) * (w1 - w0) / l.plot.width();
         let hour = l.origin + under.round() as i32;
@@ -2436,4 +2436,26 @@ fn a_line_breaks_across_a_dark_band_without_a_point_in_the_line() {
         .filter(|&(a, z)| a < 30.0 && z > 20.0)
         .collect();
     assert!(crossing.is_empty(), "no segment of the line crosses the dark hours 20 to 30: {crossing:?}");
+}
+
+#[test]
+fn a_bucket_that_only_touches_a_dark_band_joins_neither_neighbour() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 4_000, "V", Format::Integer);
+    b.gap(H1936 + 1_003, Some(H1936 + 1_050), crate::Darkness::Gap, "Game not running");
+    b.line("A", who("A", 0)).readings((0..=4_000).filter(|h| !(1_003..=1_050).contains(h)).map(|h| (H1936 + h, known(5))));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 640.0, 240.0);
+    let l = &d.layout;
+    assert!(l.shift >= 1, "the band's start at 1,003 falls inside a drawing bucket: shift {}", l.shift);
+    let crossing: Vec<(f64, f64)> = presented(&d)
+        .into_iter()
+        .filter(|(r, slot)| r.kind == kind::CAPSULE && in_data(slot))
+        .map(|(r, slot)| {
+            let (a, z) = (local_hour(l, &slot, r.a[0]), local_hour(l, &slot, r.a[2]));
+            (a.min(z), a.max(z))
+        })
+        .filter(|&(a, z)| z > a && a < 1_050.0 && z > 1_003.0)
+        .collect();
+    assert!(crossing.is_empty(), "no segment joins a bucket that only touches the dark hours: {crossing:?}");
 }

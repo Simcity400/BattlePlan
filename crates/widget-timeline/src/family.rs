@@ -18,6 +18,7 @@ impl Family for Timeline {
     type State = TimelineState;
     type Layout = TimelineLayout;
     type Target = TimelineTarget;
+    type Hover = Option<TimelineTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -74,6 +75,20 @@ impl Family for Timeline {
             }
         }
         (next, intents)
+    }
+
+    fn hover(state: &TimelineState) -> Option<TimelineTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &TimelineState, hover: Option<TimelineTarget>) -> TimelineState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &TimelineModel, _: &TimelineLayout, _: &Option<TimelineTarget>, rest: &widget_core::Rest<TimelineTarget>) -> Option<TimelineTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &TimelineModel, state: &TimelineState, layout: &TimelineLayout) -> Option<TimelineTarget> {

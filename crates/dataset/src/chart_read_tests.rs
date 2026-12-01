@@ -475,7 +475,7 @@ fn a_second_seed_cannot_borrow_the_first_seeds_sight() {
     let mut twice = seed_header(true);
     twice.extend(seed_header(false));
     source.hours[0][at].1 = twice.clone();
-    let mut tampered = stream.clone();
+    let mut tampered = stream;
     tampered[at].1 = twice;
     let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a second seed without its own mark cannot be baked");
     assert!(refused.to_string().contains("neither lit nor dark"), "the builder names it: {refused}");

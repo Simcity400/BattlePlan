@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Key, Node, Point, Rect, RectStyle, Role, Tween};
+use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{AxisKey, Moving, Out};
@@ -22,17 +22,13 @@ fn k(what: &str, lane: &str) -> Key {
 }
 
 pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
+    let mut owner: Option<&TimelineTarget> = None;
     for (n, m) in marks.iter().enumerate() {
         let at = key.child(n);
         match m {
-            Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
-            Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
-            Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
-            Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
-            Mark::Art { rect, art: a, radius } => art(out, at, *rect, a, *radius, cx),
-            Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
-            Mark::Hit { target, rect } => {
-                out.hit(target.clone(), *rect);
+            Mark::Own(t) => owner = t.as_ref(),
+            Mark::Area { target, rect } => {
+                out.area(target.clone(), *rect);
             }
             Mark::Node { key, role, rect, name, value, parent } => {
                 let mut node = Node::new(*key, *role, *rect).name(name.clone());
@@ -42,7 +38,25 @@ pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_
                 out.b.node_in(node, *parent);
             }
             Mark::Shown { .. } => {}
+            drawn => match owner {
+                Some(t) => {
+                    out.owned(t.clone(), Reach::EXACT, |out| paint(out, at, drawn, cx));
+                }
+                None => paint(out, at, drawn, cx),
+            },
         }
+    }
+}
+
+fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
+    match m {
+        Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
+        Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
+        Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
+        Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
+        Mark::Art { rect, art: a, radius } => art(out, at, *rect, a, *radius, cx),
+        Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
+        Mark::Own(_) | Mark::Area { .. } | Mark::Node { .. } | Mark::Shown { .. } => {}
     }
 }
 

@@ -17,6 +17,7 @@ impl Family for Breakdown {
     type State = BreakdownState;
     type Layout = BreakdownLayout;
     type Target = Piece;
+    type Hover = Option<Piece>;
 
     const SKELETON: Skeleton = Skeleton::Ring;
 
@@ -61,6 +62,20 @@ impl Family for Breakdown {
             }
         }
         (next, intents)
+    }
+
+    fn hover(state: &BreakdownState) -> Option<Piece> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &BreakdownState, hover: Option<Piece>) -> BreakdownState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &BreakdownModel, _: &BreakdownLayout, _: &Option<Piece>, rest: &widget_core::Rest<Piece>) -> Option<Piece> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {

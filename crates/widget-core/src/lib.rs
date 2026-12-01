@@ -24,7 +24,7 @@ pub use art::{Art, ArtAtlas, NoArt};
 pub use body::{Body, BodyFacts, Subject, decide, decision_table};
 pub use ctx::Ctx;
 pub use fact::{Drawn, Fact, Share, Shown};
-pub use family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Skeleton};
+pub use family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest, Skeleton};
 pub use fixed::{Fixed, NumberError, Overflow, Ratio};
 pub use format::{
     Format, FormatError, FormatOptions, Formatted, Look, NumberFormat, Percent, format_value,

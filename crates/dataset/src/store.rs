@@ -169,15 +169,33 @@ impl UnitKeys {
 }
 
 pub fn discard_unit(cache: &timeline::Cache, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> io::Result<bool> {
-    let keys = unit_keys(recording, registration, instance, chunk);
-    let mut gone = true;
+    discard_keys(cache, recording, &unit_keys(recording, registration, instance, chunk), || {})
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn discard_unit_between(cache: &timeline::Cache, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span, between: impl FnMut()) -> io::Result<bool> {
+    discard_keys(cache, recording, &unit_keys(recording, registration, instance, chunk), between)
+}
+
+fn discard_keys(cache: &timeline::Cache, recording: &Recording, keys: &UnitKeys, mut between: impl FnMut()) -> io::Result<bool> {
+    let paths = keys.paths(cache);
+    if let Some(path) = paths.iter().find(|path| recording_identity(path).is_ok_and(|held| held == recording.identity)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} is the recording itself, so no file of the unit was removed", path.display())));
+    }
     if let Some(key) = &keys.chain {
-        gone &= cache.discard(key)?;
+        cache.discard(key)?;
+        between();
     }
     for (_, key) in &keys.streams {
-        gone &= cache.discard_stream(key)?;
+        cache.discard_stream(key)?;
+        between();
     }
-    Ok(gone)
+    for path in &paths {
+        if path.try_exists()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn stream_frontier(cache: &timeline::Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Result<Option<i32>, timeline::Error> {
@@ -388,29 +406,30 @@ fn listed(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<(std::time
 pub enum Reported {
     Whole,
     Withheld(String),
-    Incomplete,
+    Incomplete(String),
 }
 
-const REPORT_VERSION: &str = "battleplan-bake-report=1";
+const REPORT_VERSION: &str = "battleplan-bake-report=2";
 
 pub fn report_path(cache: &timeline::Cache, manifest: &Manifest) -> std::path::PathBuf {
     manifest_dir(cache, &manifest.recording.identity).join(format!("{}.report", manifest_name(BAKE_EPOCH, manifest)))
 }
 
-pub fn write_report(cache: &timeline::Cache, manifest: &Manifest, instances: &[(String, Reported)]) -> io::Result<()> {
+pub fn write_report(cache: &timeline::Cache, manifest: &Manifest, instances: &[(String, u32, Reported)]) -> io::Result<()> {
     let flat = |text: &str| text.replace(['\n', '\r', '\t'], " ");
     let mut text = format!("{REPORT_VERSION}\n");
-    for (instance, reported) in instances {
+    for (instance, version, reported) in instances {
+        let instance = flat(instance);
         match reported {
-            Reported::Whole => text.push_str(&format!("whole={}\n", flat(instance))),
-            Reported::Withheld(why) => text.push_str(&format!("withheld={}\t{}\n", flat(instance), flat(why))),
-            Reported::Incomplete => text.push_str(&format!("incomplete={}\n", flat(instance))),
+            Reported::Whole => text.push_str(&format!("whole={version}\t{instance}\n")),
+            Reported::Withheld(why) => text.push_str(&format!("withheld={version}\t{instance}\t{}\n", flat(why))),
+            Reported::Incomplete(why) => text.push_str(&format!("incomplete={version}\t{instance}\t{}\n", flat(why))),
         }
     }
     replace(manifest, &report_path(cache, manifest), &text)
 }
 
-pub fn read_report(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<Option<Vec<(String, Reported)>>> {
+pub fn read_report(cache: &timeline::Cache, manifest: &Manifest, version: impl Fn(&str) -> Option<u32>) -> io::Result<Option<Vec<(String, Reported)>>> {
     let text = match std::fs::read_to_string(report_path(cache, manifest)) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -421,13 +440,24 @@ pub fn read_report(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<O
     if lines.next() != Some(REPORT_VERSION) {
         return Err(refused("it is not a version this build reads"));
     }
-    lines
-        .map(|line| match line.split_once('=') {
-            Some(("whole", instance)) => Ok((instance.to_owned(), Reported::Whole)),
-            Some(("incomplete", instance)) => Ok((instance.to_owned(), Reported::Incomplete)),
-            Some(("withheld", rest)) => rest.split_once('\t').map(|(instance, why)| (instance.to_owned(), Reported::Withheld(why.to_owned()))).ok_or_else(|| refused("a withheld dataset has no reason")),
-            _ => Err(refused(&format!("it holds a line it does not know: {line}"))),
-        })
-        .collect::<io::Result<Vec<_>>>()
-        .map(Some)
+    let mut out = Vec::new();
+    for line in lines {
+        let (outcome, rest) = line.split_once('=').ok_or_else(|| refused(&format!("it holds a line it does not know: {line}")))?;
+        let mut fields = rest.splitn(3, '\t');
+        let (Some(written), Some(instance)) = (fields.next().and_then(|v| v.parse::<u32>().ok()), fields.next()) else {
+            return Err(refused(&format!("a line names no version and instance: {line}")));
+        };
+        let why = fields.next().map(str::to_owned);
+        let reported = match (outcome, why) {
+            ("whole", None) => Reported::Whole,
+            ("withheld", Some(why)) => Reported::Withheld(why),
+            ("incomplete", Some(why)) => Reported::Incomplete(why),
+            _ => return Err(refused(&format!("it holds a line it does not know: {line}"))),
+        };
+        let name = instance.split_once('?').map_or(instance, |(name, _)| name);
+        if version(name) == Some(written) {
+            out.push((instance.to_owned(), reported));
+        }
+    }
+    Ok(Some(out))
 }
