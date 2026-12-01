@@ -64,6 +64,8 @@ libc.workspace = true
 
 [dev-dependencies]
 widget-time-chart.workspace = true
+widget-flow.workspace = true
+widget-timeline.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
