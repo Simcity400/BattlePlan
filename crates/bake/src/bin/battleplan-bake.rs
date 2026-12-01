@@ -93,7 +93,6 @@ fn skips(total: &bake::Cost) {
         (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
         (total.readers_present, "must be rebuilt but are open in a reader; close the app's view of them and bake again"),
         (total.corrupt, "were found corrupt again after a rebuild in this run and were removed"),
-        (total.day_unheld, "are one hour long, and the timeline store cannot yet hold their day, so they are not whole"),
         (total.damaged, "were found damaged or unusable but are open in a reader, so they were kept and this variant was not published"),
     ] {
         if count > 0 {
@@ -225,7 +224,7 @@ fn run() -> io::Result<i32> {
     let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|(name, c)| json!({
         "dataset": name, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "dayUnheld": c.day_unheld, "rebuilt": c.rebuilt, "damaged": c.damaged,
+        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "rebuilt": c.rebuilt, "damaged": c.damaged,
         "readMs": c.read_ns as f64 / 1e6, "foldMs": c.fold_ns as f64 / 1e6, "storeMs": c.store_ns as f64 / 1e6, "verifyMs": c.verify_ns as f64 / 1e6,
     })).collect();
     let out = json!({
@@ -246,7 +245,6 @@ fn run() -> io::Result<i32> {
         "inUse": total.in_use,
         "readersPresent": total.readers_present,
         "corrupt": total.corrupt,
-        "dayUnheld": total.day_unheld,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
     Ok(if withheld && !differed { 1 } else { status(total.skips(), differed) })
