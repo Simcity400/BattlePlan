@@ -74,6 +74,7 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dataset = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 map-content = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
@@ -82,7 +83,6 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -103,6 +103,7 @@ content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
 dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dataset = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 map-content = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
@@ -112,8 +113,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core", "std"] }
-unify-bytemuck-linux = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-uuid = { workspace = true }
