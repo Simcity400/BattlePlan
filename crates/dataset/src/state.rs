@@ -689,6 +689,11 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         self.fault.as_deref()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn day_records(&self) -> usize {
+        self.day.rows.len() + self.day.cells.len()
+    }
+
     pub fn has(&self, id: K) -> bool {
         match self.rows.get(&id) {
             Some(row) => row.is_some(),
