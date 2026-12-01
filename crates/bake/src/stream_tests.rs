@@ -290,6 +290,18 @@ fn the_game_score_series_says_why_a_total_is_missing_and_goes_dark_while_scores_
 }
 
 #[test]
+fn a_score_seeded_after_a_blind_hour_lists_what_a_continuous_run_shows() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::CountryGameScores, Coverage::Truncated), HourPlan::recorded(Vec::new())];
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let registration = Registration::Stream(&native_world::score::DATASET);
+    let instance = defaults(registration);
+    let (continuous, _) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let last = campaign.span.last();
+    let (cold, _) = viewed(registration, &stream_hours(&campaign, registration, &instance, Span::new(last, last).unwrap()));
+    assert_eq!(cold.last(), continuous.last(), "a stream started cold after a blind hour lists every row, as the continuous run does");
+}
+
+#[test]
 fn a_score_whose_id_no_slot_holds_is_withheld_and_comes_back_with_its_holder() {
     let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Release { slot: 2, number: 2 }]), HourPlan::recorded(vec![Op::Hold { slot: 2, number: 2 }])];
     let registration = Registration::Stream(&native_world::score::DATASET);
@@ -519,10 +531,10 @@ fn a_recorded_score_has_the_same_game_units_in_a_bucket_and_at_the_edge() {
     let bucket = dataset::level::bucket_of(chunk.first(), 4);
     let last = i32::try_from(dataset::level::bucket_start(bucket + 1, 4) - 1).unwrap();
     let Seen::Series(edge) = &seen[usize::try_from(last - chunk.first()).unwrap()] else { panic!("a series") };
-    let summary = buckets[&bucket][&100].sum.summary_scaled(decimals);
-    let at_edge = edge[&100].scaled(decimals).expect("a value").plotted();
+    let summary = buckets[&bucket][&0].sum.summary_scaled(decimals);
+    let at_edge = edge[&0].scaled(decimals).expect("a value").plotted();
     assert_eq!(summary.last, at_edge, "a bucket's last value and the hour's value are read in the same units");
-    let Held::Value(raw) = edge[&100] else { panic!("a recorded total") };
+    let Held::Value(raw) = edge[&0] else { panic!("a recorded total") };
     assert!((f64::from(at_edge) - raw as f64 * 1e-5).abs() < 1e-9, "the game's own scale: {raw} is {at_edge} points");
 }
 

@@ -10,7 +10,7 @@ pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "The cou
 
 pub static SCORE: Descriptor = Descriptor {
     name: "world.score",
-    version: 3,
+    version: 4,
     title: "Game score by country",
     shape: Shape::Series,
     key: "The slot holding the country's id (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); a score whose id no slot holds is not shown",

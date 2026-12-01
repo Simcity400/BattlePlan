@@ -39,6 +39,10 @@ fn campaign_over(name: &str, hours: std::ops::Range<i32>) -> Campaign {
     Campaign { _root: root, opened, cache }
 }
 
+fn countries() -> dataset::Instance {
+    dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults())
+}
+
 fn plan() -> Plan {
     let army = &dataset::army::DATASET;
     let factories = &dataset::factories::DATASET;
@@ -50,6 +54,7 @@ fn plan() -> Plan {
         army.descriptor.instance(army.descriptor.params([("count", "host")]).unwrap()),
         factories.descriptor.instance(factories.descriptor.defaults()),
         world.instance(world.defaults()),
+        countries(),
     ];
     Plan { instances, from: None, through: None, workers: 1, registered }
 }
@@ -669,7 +674,7 @@ fn duplicate_canonical_instances_produce_one_outcome() {
     let factories = &dataset::factories::DATASET;
     let world = native_world::DATASETS[0].descriptor();
     let spelled = army.descriptor.instance(army.descriptor.params([("count", "owner")]).unwrap());
-    let instances = vec![army.descriptor.instance(army.descriptor.defaults()), spelled, factories.descriptor.instance(factories.descriptor.defaults()), world.instance(world.defaults())];
+    let instances = vec![army.descriptor.instance(army.descriptor.defaults()), spelled, factories.descriptor.instance(factories.descriptor.defaults()), world.instance(world.defaults()), countries()];
     assert_eq!(instances[0], instances[1], "the two spellings are one instance");
     let mut registered = crate::chains();
     registered.extend(native_world::DATASETS.iter().copied());
