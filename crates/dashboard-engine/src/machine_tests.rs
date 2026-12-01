@@ -141,7 +141,7 @@ struct Frontiers {
 impl Frontiers {
     fn progress(self) -> Progress {
         let count = |through: i32| u64::try_from(through.min(LAST) - FIRST + 1).unwrap_or(0);
-        Progress { hours_baked: count(self.fine), hours: count(LAST), days_baked: count(self.coarse) / 24, days: count(LAST) / 24 }
+        Progress { hours_baked: count(self.fine), hours: count(LAST), days_baked: count(self.coarse) / 24, days: count(LAST) / 24, revision: 0 }
     }
 }
 

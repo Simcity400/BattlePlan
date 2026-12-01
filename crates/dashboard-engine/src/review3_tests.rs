@@ -23,7 +23,7 @@ fn army() -> Instance {
 }
 
 fn cover(baked: u64, total: u64) -> Progress {
-    Progress { hours_baked: baked, hours: total, days_baked: 1, days: 1 }
+    Progress { hours_baked: baked, hours: total, days_baked: 1, days: 1, revision: 0 }
 }
 
 fn hours(requests: &[Request]) -> Vec<i32> {

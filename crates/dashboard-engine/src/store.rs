@@ -155,6 +155,9 @@ pub struct Store {
     span: Span,
     chunks: Vec<Span>,
     withheld: HashMap<String, String>,
+    report: Option<Option<(u64, std::time::SystemTime)>>,
+    unreadable: Option<String>,
+    known: bool,
     cursors: HashMap<(Instance, usize), Vec<Cursor<StateCodec>>>,
     registered: fn(&str) -> Option<Registration>,
     whole: HashSet<(Instance, usize)>,
@@ -163,6 +166,8 @@ pub struct Store {
     windows: HashMap<(Instance, Scope), Held>,
     refreshes: u64,
     bakes: u64,
+    revisions: HashMap<String, u64>,
+    epoch: u64,
     cost: chart_read::Cost,
 }
 
@@ -195,6 +200,9 @@ impl Store {
             span: branch,
             chunks: dataset::chunks(branch),
             withheld: HashMap::new(),
+            report: None,
+            unreadable: None,
+            known: false,
             cursors: HashMap::new(),
             registered,
             whole: HashSet::new(),
@@ -203,6 +211,8 @@ impl Store {
             windows: HashMap::new(),
             refreshes: 0,
             bakes: 0,
+            revisions: HashMap::new(),
+            epoch: 0,
             cost: chart_read::Cost::default(),
         };
         store.reread_report();
@@ -211,21 +221,53 @@ impl Store {
 
     pub fn bake_ended(&mut self) {
         self.bakes += 1;
+        self.epoch += 1;
         self.damaged.clear();
+        self.report = None;
         self.reread_report();
     }
 
     fn reread_report(&mut self) {
         let manifest = Manifest { recording: self.recording.clone(), span: self.span };
+        let seen = std::fs::metadata(dataset::report_path(&self.cache, &manifest)).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+        if self.report == Some(seen) {
+            return;
+        }
+        self.report = Some(seen);
         let registered = self.registered;
-        self.withheld = match dataset::read_report(&self.cache, &manifest, |name| registered(name).map(|registration| registration.descriptor().version)) {
+        let read = dataset::read_report(&self.cache, &manifest, |name| registered(name).map(|registration| registration.descriptor().version));
+        let unreadable = read.as_ref().err().map(ToString::to_string);
+        if unreadable != self.unreadable {
+            self.epoch += 1;
+        }
+        self.unreadable = unreadable;
+        let withheld: HashMap<String, String> = match read {
             Ok(Some(lines)) => lines.into_iter().filter_map(|(instance, reported)| if let Reported::Withheld(why) = reported { Some((instance, why)) } else { None }).collect(),
-            Ok(None) | Err(_) => HashMap::new(),
+            Ok(None) => HashMap::new(),
+            Err(_) => return,
         };
+        self.known = true;
+        let changed: Vec<String> = withheld.iter().filter(|(instance, why)| self.withheld.get(*instance) != Some(why)).chain(self.withheld.iter().filter(|(instance, _)| !withheld.contains_key(*instance))).map(|(instance, _)| instance.clone()).collect();
+        for instance in changed {
+            *self.revisions.entry(instance).or_default() += 1;
+        }
+        self.withheld = withheld;
+    }
+
+    fn raise(&mut self, instance: &Instance) {
+        *self.revisions.entry(instance.to_string()).or_default() += 1;
+    }
+
+    fn revision(&self, instance: &Instance) -> u64 {
+        self.epoch + self.revisions.get(&instance.to_string()).copied().unwrap_or(0)
     }
 
     fn withheld(&self, instance: &Instance) -> Option<Found> {
-        self.withheld.get(&instance.to_string()).map(|why| Found::Failed(format!("The bake withheld {instance}: {why}")))
+        if let Some(why) = self.withheld.get(&instance.to_string()) {
+            return Some(Found::Failed(format!("The bake withheld {instance}: {why}")));
+        }
+        let why = self.unreadable.as_ref().filter(|_| !self.known)?;
+        Some(Found::Failed(format!("The bake's report cannot be read, so whether {instance} was withheld is not known: {why}")))
     }
 
     pub fn chunks(&self) -> &[Span] {
@@ -323,6 +365,7 @@ impl Store {
         if stale {
             self.cursors.remove(&key);
             self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
+            self.raise(instance);
         }
         stale
     }
@@ -333,6 +376,7 @@ impl Store {
         self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
         self.windows.retain(|(i, _), _| i != instance);
         self.damaged.insert((instance.clone(), chunk), why);
+        self.raise(instance);
     }
 
     fn files<'a>(cache: &'a Cache, recording: &'a Recording, instance: &'a Instance, chunks: &'a [Span], streams: &'a mut Streams) -> Files<'a> {
@@ -566,7 +610,7 @@ impl Read for Store {
             hourly += u64::try_from(i64::from(frontier.fine_through) - i64::from(span.first()) + 1).unwrap_or(0);
             daily += frontier.coarse_through.filter(|&coarse| coarse >= span.first()).map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
         }
-        Progress { hours_baked: hourly, hours, days_baked: daily, days }
+        Progress { hours_baked: hourly, hours, days_baked: daily, days, revision: self.revision(instance) }
     }
 }
 
