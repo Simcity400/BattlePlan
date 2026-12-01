@@ -267,13 +267,12 @@ pub struct BandHit {
 }
 
 impl BandHit {
-    pub fn posed(&self, t: &Transform) -> BandHit {
+    pub fn posed(&self, t: &Transform, fraction: f32) -> BandHit {
         let x = |v: f32| v * t.scale.x + t.translate.x;
-        let y = |e: BandEdges| {
-            let y = |v: f32| v * t.scale.y + t.translate.y;
-            BandEdges { a0: y(e.a0), a1: y(e.a1), b0: y(e.b0), b1: y(e.b1) }
-        };
-        BandHit { x: (x(self.x.0), x(self.x.1)), edges: Tween::new(y(self.edges.from), y(self.edges.to)), curvature: self.curvature }
+        let y = |v: f32| v * t.scale.y + t.translate.y;
+        let e = self.edges.from.lerp(self.edges.to, fraction);
+        let edges = BandEdges { a0: y(e.a0), a1: y(e.a1), b0: y(e.b0), b1: y(e.b1) };
+        BandHit { x: (x(self.x.0), x(self.x.1)), edges: Tween::from(edges), curvature: self.curvature }
     }
 
     pub fn contains(&self, p: Point, fraction: f32) -> bool {
