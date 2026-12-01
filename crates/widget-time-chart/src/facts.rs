@@ -4,11 +4,11 @@ use widget_core::date::format_date_time;
 use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
-use widget_core::model::series::{History, Summary, flag};
+use widget_core::model::series::{Summary, flag};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::{Fact, Formatted, Shown, TextValue, Value};
 
-use crate::model::{Answer, Form, Interpolation, TimeChartModel};
+use crate::model::{Answer, Form, Interpolation, TimeChartModel, Trace};
 use widget_core::value::Reason;
 
 pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
@@ -122,7 +122,7 @@ impl Said<'_> {
     }
 }
 
-pub fn end_piece(h: &History, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> {
+pub fn end_piece(h: Trace<'_>, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> {
     let sum = h.bucket(shift, b);
     if sum.is_empty() {
         return None;
@@ -134,7 +134,7 @@ pub fn end_piece(h: &History, shift: u32, b: u64, head: f32, last: bool) -> Opti
     if last { all.last().copied() } else { all.first().copied() }
 }
 
-pub fn edge(h: &History, shift: u32, b: u64, at: f32, head: f32, step: bool) -> Option<f32> {
+pub fn edge(h: Trace<'_>, shift: u32, b: u64, at: f32, head: f32, step: bool) -> Option<f32> {
     let a = end_piece(h, shift, b, head, true)?;
     let z = end_piece(h, shift, b + 1, head, false)?;
     let joined = a.sum.has_value() && !a.sum.breaks_after() && z.sum.has_value() && !z.sum.breaks_before();
@@ -142,14 +142,15 @@ pub fn edge(h: &History, shift: u32, b: u64, at: f32, head: f32, step: bool) -> 
 }
 
 pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Option<(f64, f64)> {
-    let s = &model.series;
-    let head = s.covered().checked_sub(1)?;
+    let covered = model.covered();
+    let head = covered.checked_sub(1)?;
     let headf = head as f32;
     let (w0, w1) = (window.0.max(0.0), window.1.min(headf).max(window.0.max(0.0)));
     let b0 = (w0.floor() as u64).min(head) >> shift;
     let b1 = (w1.floor() as u64).min(head) >> shift;
-    let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(s.covered()));
-    let ranges: Vec<Summary> = s.lines().iter().map(|l| l.history.range(lo, hi, shift)).collect();
+    let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(covered));
+    let traces: Vec<Trace<'_>> = model.keys().filter_map(|k| model.trace(k)).collect();
+    let ranges: Vec<Summary> = traces.iter().map(|t| t.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
     match model.spec().form {
         Form::Lines => {
@@ -162,8 +163,7 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
             for r in valued() {
                 add(r.drawn_min(), r.drawn_max());
             }
-            for line in s.lines() {
-                let h = &line.history;
+            for &h in &traces {
                 if b0 > 0
                     && let Some(y) = edge(h, shift, b0 - 1, w0, headf, step)
                 {
@@ -201,24 +201,24 @@ pub struct Piece {
 }
 
 pub struct Raw<'a> {
-    history: &'a History,
+    history: Trace<'a>,
     lo: u64,
     hi: u64,
     hours: Option<Vec<Summary>>,
 }
 
 impl<'a> Raw<'a> {
-    pub fn new(history: &'a History, lo: u64, hi: u64) -> Self {
+    pub fn new(history: Trace<'a>, lo: u64, hi: u64) -> Self {
         Raw { history, lo, hi, hours: None }
     }
 
     pub fn floor(&self, b: u64, shift: u32) -> u32 {
-        self.history.prefix().filter(|p| u128::from(b) << shift < u128::from(p.end())).map_or(0, |p| p.shift)
+        self.history.floor(b, shift)
     }
 
     pub fn sum(&mut self, at: u64, n: u64) -> Summary {
         let (h, lo, hi) = (self.history, self.lo, self.hi);
-        if h.prefix().is_some_and(|p| at < p.end()) {
+        if h.floor(at, 0) > 0 {
             return h.range(at, at + n, 0);
         }
         let hours = self.hours.get_or_insert_with(|| {
@@ -261,7 +261,7 @@ pub fn split(raw: &mut Raw<'_>, shift: u32, b: u64, sum: Summary, head: f32, out
     split(raw, k, (b << 1) + 1, r, head, out);
 }
 
-pub fn pieces_of(h: &History, shift: u32, b: u64, head: f32) -> Vec<Piece> {
+pub fn pieces_of(h: Trace<'_>, shift: u32, b: u64, head: f32) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut raw = Raw::new(h, b << shift, (b + 1) << shift);
     split(&mut raw, shift, b, h.bucket(shift, b), head, &mut out);
@@ -269,25 +269,19 @@ pub fn pieces_of(h: &History, shift: u32, b: u64, head: f32) -> Vec<Piece> {
 }
 
 pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bool {
-    let (Some(a), Some(b)) = (model.series.line(key), next.series.line(key)) else { return false };
-    let (Some(at), Some(na)) = (model.series.covered().checked_sub(1), next.series.covered().checked_sub(1)) else { return false };
-    let Some(here) = a.history.at(at) else { return false };
-    let Some(v) = here.reading.drawn() else { return false };
-    if na <= at || next.series.origin() != model.series.origin() {
+    let (at, na) = (model.hour(), next.hour());
+    if na <= at || next.origin() != model.origin() {
         return false;
     }
-    let span = b.history.range(at, na + 1, 0);
-    let between = b.history.range(at + 1, na, 0);
-    let partial = matches!(here.reading, widget_core::model::Reading::Value { bound: Some(_), .. });
-    span.whole() && (na == at + 1 || (between.whole() && between.drawn_min() == v && between.drawn_max() == v && between.is_partial() == partial))
+    let here = model.answer(key, at);
+    matches!(here, Some(Answer::At { .. })) && next.answer(key, at) == here && matches!(next.answer(key, na), Some(Answer::At { .. })) && next.change_hour(key, at, true).is_none_or(|c| c >= na)
 }
 
 pub fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
-    let s = &model.series;
-    let none = vec![None; s.lines().len()];
-    let mut values: Vec<Option<f64>> = Vec::with_capacity(s.lines().len());
-    for line in s.lines() {
-        match model.answer(&line.key, model.hour()) {
+    let none = vec![None; model.keys().len()];
+    let mut values: Vec<Option<f64>> = Vec::with_capacity(model.keys().len());
+    for key in model.keys() {
+        match model.answer(key, model.hour()) {
             Some(Answer::At { value: Value::Partial { .. }, .. }) => return none,
             Some(Answer::At { value, .. }) => values.push(value.measured().map(|m| f64::from(m.plotted()))),
             Some(Answer::Absent { .. }) | None => values.push(None),
@@ -316,12 +310,4 @@ pub fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
             })
         })
         .collect()
-}
-
-pub fn stepped(before: &TimeChartModel, now: &TimeChartModel) -> (bool, bool) {
-    let (a, b) = (&before.series, &now.series);
-    let same_lines = a.origin() == b.origin() && a.lines().len() == b.lines().len() && b.reasons().starts_with(a.reasons());
-    let extends = same_lines && a.lines().iter().zip(b.lines()).all(|(x, y)| x.key == y.key && x.lineage == y.lineage && y.history.extends(&x.history));
-    let still = extends && a.covered() == b.covered() && a.lines().iter().zip(b.lines()).all(|(x, y)| x.history.count() == y.history.count());
-    (extends, still)
 }

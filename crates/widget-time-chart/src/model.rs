@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::series::Summary;
+use widget_core::model::series::{History, Summary};
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, Row, RowKey, Series, SeriesDelta, SeriesError, Spec, Table, TableDelta, Writer};
 use widget_core::value::{Reason, Text};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
@@ -103,9 +103,35 @@ fn gap_columns() -> Vec<Column> {
 pub struct TimeChartModel {
     pub spec: Spec<ChartSpec>,
     pub looks: Table,
-    pub series: Series,
+    series: Series,
     pub markers: Log,
     pub gaps: Log,
+}
+
+#[derive(Clone, Copy)]
+pub struct Trace<'a> {
+    history: &'a History,
+}
+
+impl Trace<'_> {
+    pub fn bucket(&self, shift: u32, b: u64) -> Summary {
+        self.history.bucket(shift, b)
+    }
+
+    pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
+        self.history.buckets(shift, first, count, out);
+    }
+
+    pub fn floor(&self, b: u64, shift: u32) -> u32 {
+        self.history.prefix().filter(|p| u128::from(b) << shift < u128::from(p.end())).map_or(0, |p| p.shift)
+    }
+
+    pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
+        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.history.range(lo, hi, shift) };
+        let (a, z) = ((lo >> p.shift).max(p.first), (hi.min(p.end()) - 1) >> p.shift);
+        let held = (a..=z).filter_map(|b| p.sums.get(usize::try_from(b - p.first).ok()?)).fold(Summary::EMPTY, |s, b| s.then(*b));
+        if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -146,6 +172,146 @@ pub struct GapSpan {
 impl TimeChartModel {
     pub fn hour(&self) -> i32 {
         self.series.hour()
+    }
+
+    pub fn origin(&self) -> i32 {
+        self.series.origin()
+    }
+
+    pub fn covered(&self) -> u64 {
+        self.series.covered()
+    }
+
+    pub fn offset(&self, hour: i32) -> Option<u64> {
+        self.series.offset(hour)
+    }
+
+    pub fn hour_of(&self, at: u64) -> i32 {
+        self.series.hour_of(at)
+    }
+
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &RowKey> + Clone {
+        self.series.lines().iter().map(|l| &l.key)
+    }
+
+    pub fn has_line(&self, key: &RowKey) -> bool {
+        self.series.line(key).is_some()
+    }
+
+    pub fn lineage(&self, key: &RowKey) -> Option<u64> {
+        self.series.line(key).map(|l| l.lineage)
+    }
+
+    pub fn floor(&self) -> u32 {
+        self.series.shift()
+    }
+
+    pub fn held_end(&self) -> u64 {
+        self.series.lines().iter().filter_map(|l| l.history.prefix().map(|p| p.end())).max().unwrap_or(0)
+    }
+
+    pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
+        self.series.line(key).map(|l| Trace { history: &l.history })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn series(&self) -> &Series {
+        &self.series
+    }
+
+    pub fn steps_from(&self, before: &TimeChartModel) -> (bool, bool) {
+        let (a, b) = (&before.series, &self.series);
+        let same_lines = a.origin() == b.origin() && a.lines().len() == b.lines().len() && b.reasons().starts_with(a.reasons());
+        let extends = same_lines && a.lines().iter().zip(b.lines()).all(|(x, y)| x.key == y.key && x.lineage == y.lineage && y.history.extends(&x.history));
+        let still = extends && a.covered() == b.covered() && a.lines().iter().zip(b.lines()).all(|(x, y)| x.history.count() == y.history.count());
+        (extends, still)
+    }
+
+    pub fn change_hour(&self, key: &RowKey, from: i32, forward: bool) -> Option<i32> {
+        let line = self.series.line(key)?;
+        let (first, last) = (self.first(), self.hour());
+        let mut at = from;
+        loop {
+            let c = if forward { self.next_boundary(&line.history, at)? } else { self.previous_boundary(&line.history, at)? };
+            if !(first..=last).contains(&c) {
+                return None;
+            }
+            if c == first || self.answer(key, c) != self.answer(key, c - 1) {
+                return Some(c);
+            }
+            at = c;
+        }
+    }
+
+    pub fn shows(&self, key: &RowKey, lo: i32, hi: i32) -> bool {
+        let valued = |a: Option<Answer>| matches!(a, Some(Answer::At { .. })) || matches!(a, Some(Answer::Held { sum, .. }) if sum.has_value());
+        let lo = lo.max(self.first());
+        if valued(self.answer(key, lo)) {
+            return true;
+        }
+        let mut at = lo;
+        while let Some(c) = self.change_hour(key, at, true).filter(|c| *c <= hi) {
+            if valued(self.answer(key, c)) {
+                return true;
+            }
+            at = c;
+        }
+        false
+    }
+
+    fn next_boundary(&self, h: &History, from: i32) -> Option<i32> {
+        let first = self.first();
+        if from < first {
+            return Some(first);
+        }
+        let at = self.series.offset(from)?;
+        let mut best = h.after(at).map(|p| self.series.hour_of(u64::from(p.at)));
+        let mut take = |c: Option<i32>| {
+            if let Some(c) = c.filter(|c| *c > from) {
+                best = Some(best.map_or(c, |b| b.min(c)));
+            }
+        };
+        let next_band = self.band_index(from).map_or(0, |i| i + 1);
+        take(self.band(next_band).map(|(f, _)| f));
+        take(self.band_index(from).and_then(|i| self.band(i)).and_then(|(_, l)| l).and_then(|l| l.checked_add(1)));
+        let spans = &self.spec.0.partly;
+        let i = spans.partition_point(|&(a, _)| a <= from);
+        take(spans.get(i).map(|&(a, _)| a));
+        take(i.checked_sub(1).and_then(|i| spans.get(i)).and_then(|&(_, z)| z.checked_add(1)));
+        if let Some(p) = h.prefix().filter(|p| at < p.end()) {
+            take(Some(self.series.hour_of(((at >> p.shift) + 1) << p.shift)));
+        }
+        best
+    }
+
+    fn previous_boundary(&self, h: &History, from: i32) -> Option<i32> {
+        let first = self.first();
+        if from <= first {
+            return None;
+        }
+        let from = from.min(self.hour().saturating_add(1));
+        let back = from - 1;
+        let at = self.series.offset(back)?;
+        let mut best = Some(first);
+        let mut take = |c: Option<i32>| {
+            if let Some(c) = c.filter(|c| *c <= back) {
+                best = Some(best.map_or(c, |b| b.max(c)));
+            }
+        };
+        take(h.before(at + 1).map(|p| self.series.hour_of(u64::from(p.at))));
+        if let Some((f, l)) = self.band_index(back).and_then(|i| self.band(i)) {
+            take(Some(f));
+            take(l.and_then(|l| l.checked_add(1)));
+        }
+        let spans = &self.spec.0.partly;
+        if let Some(&(a, z)) = spans.partition_point(|&(a, _)| a <= back).checked_sub(1).and_then(|i| spans.get(i)) {
+            take(Some(a));
+            take(z.checked_add(1));
+        }
+        if let Some(p) = h.prefix() {
+            take(Some(self.series.hour_of(if at < p.end() { at >> p.shift << p.shift } else { p.end() })));
+        }
+        best
     }
 
     pub fn first(&self) -> i32 {

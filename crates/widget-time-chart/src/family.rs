@@ -2,14 +2,13 @@ use scene_marks::{Point as Point2, Rect};
 use widget_core::date::format_date_time;
 use widget_core::list::ListRules;
 use widget_core::model::RowKey;
-use widget_core::model::series::Point;
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
 use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
 
 use crate::facts::{said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted};
 use crate::marks;
-use crate::model::{TimeChartModel, col};
+use crate::model::{Answer, TimeChartModel, col};
 
 pub struct TimeChart;
 
@@ -100,7 +99,7 @@ fn hour_tooltip(model: &TimeChartModel, l: &ChartLayout, hour: i32, column: Rect
     let (a, z) = (s0 + f * ds, e0 + f * de);
     let to_px = |d: f32| plot.x0 + (d - a) / (z - a) * width;
     let shown = match l.pointer.filter(|_| placed && z > a) {
-        Some(px) => (l.origin.saturating_add((a + (px - plot.x0) / width * (z - a)).round() as i32)).clamp(model.series.origin(), model.hour()),
+        Some(px) => (l.origin.saturating_add((a + (px - plot.x0) / width * (z - a)).round() as i32)).clamp(model.origin(), model.hour()),
         None => hour,
     };
     let x = if placed && z > a { to_px((shown - l.origin) as f32) } else { column.x0 };
@@ -109,7 +108,7 @@ fn hour_tooltip(model: &TimeChartModel, l: &ChartLayout, hour: i32, column: Rect
 }
 
 fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {
-    let o = model.series.origin();
+    let o = model.origin();
     (o.saturating_add(l.window.0.floor() as i32), o.saturating_add(l.window.1.ceil() as i32))
 }
 
@@ -192,7 +191,7 @@ fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
 pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> ChartState {
     let (first, last) = (model.first(), model.hour());
     let inside = |h: &i32| (first..=last).contains(h);
-    let line = |k: &RowKey| model.series.line(k).is_some();
+    let line = |k: &RowKey| model.has_line(k);
     let mut s = state.clone();
     s.hover = s.hover.filter(inside);
     s.pointer_y = s.pointer_y.filter(|_| s.hover.is_some());
@@ -216,23 +215,25 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
 }
 
 fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: bool) -> Option<i32> {
-    let s = &model.series;
-    let at = s.offset(hour)?;
-    let pick = |h: &widget_core::model::series::History| -> Option<Point> { if forward { h.after(at) } else { h.before(at) } };
-    let found = s.lines().iter().filter(|l| line.is_none_or(|k| &l.key == k)).filter_map(|l| pick(&l.history)).map(|p| p.at);
-    let best = if forward { found.min() } else { found.max() }?;
-    Some(s.hour_of(u64::from(best)))
+    let found = model.keys().filter(|k| line.is_none_or(|l| *k == l)).filter_map(|k| model.change_hour(k, hour, forward));
+    if forward { found.min() } else { found.max() }
 }
 
 fn first_reading(model: &TimeChartModel, line: Option<&RowKey>) -> Option<i32> {
-    let s = &model.series;
-    let found = s.lines().iter().filter(|l| line.is_none_or(|k| &l.key == k)).filter_map(|l| l.history.at(0).or_else(|| l.history.after(0))).map(|p| p.at).min()?;
-    Some(s.hour_of(u64::from(found)))
+    let seen = |k: &RowKey| {
+        let mut at = model.first();
+        loop {
+            if !matches!(model.answer(k, at), Some(Answer::Absent { .. }) | None) {
+                return Some(at);
+            }
+            at = model.change_hour(k, at, true)?;
+        }
+    };
+    model.keys().filter(|k| line.is_none_or(|l| *k == l)).filter_map(seen).min()
 }
 
 fn announce(model: &TimeChartModel, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
-    let s = &model.series;
-    let key = line.cloned().or_else(|| s.lines().first().map(|l| l.key.clone()))?;
+    let key = line.cloned().or_else(|| model.keys().next().cloned())?;
     Some(Intent::Announce(said_at(model, &key, hour)?.spoken()))
 }
 
@@ -316,7 +317,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 Nav::Home => s.cursor = first_reading(model, line.as_ref()).or(Some(first)),
                 Nav::End => s.cursor = Some(l.hour),
                 Nav::Up | Nav::Down => {
-                    let keys: Vec<&RowKey> = model.series.lines().iter().map(|x| &x.key).collect();
+                    let keys: Vec<&RowKey> = model.keys().collect();
                     if !keys.is_empty() {
                         let at = line.as_ref().and_then(|k| keys.iter().position(|x| *x == k));
                         let n = keys.len();
@@ -389,19 +390,18 @@ fn held_note(held: &[((i32, i32), String)]) -> Option<String> {
 }
 
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
-    let s = &model.series;
     match target {
         ChartTarget::Hour(h) => {
             let mut rows = Vec::new();
             let mut held = Vec::new();
             let nearest = l.hover.as_ref().and_then(|x| x.nearest.clone());
-            for line in s.lines() {
-                let Some(said) = said_at(model, &line.key, *h) else { continue };
+            for key in model.keys() {
+                let Some(said) = said_at(model, key, *h) else { continue };
                 if let Some(span) = said.span {
                     held.push((span, said.name.drawn.clone()));
                 }
-                let mut row = said.row().swatch(model.paint(&line.key));
-                if nearest.as_ref() == Some(&line.key) {
+                let mut row = said.row().swatch(model.paint(key));
+                if nearest.as_ref() == Some(key) {
                     row = row.tone(Tone::Positive);
                 }
                 rows.push(row);
@@ -414,7 +414,8 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let said = said_last(model, k)?;
             let mut rows = vec![TipRow::new(said.label, said.tip()).swatch(model.paint(k)).at(said.at)];
             rows.extend(l.labels.iter().find(|e| &e.key == k).and_then(|e| e.unshown.as_deref()).map(crate::facts::unshown_row));
-            Some(Tooltip { title: said.name.drawn, hour: Some(said.at), rows, note: None, anchor: l.plot })
+            let note = said.span.and_then(|span| held_note(&[(span, said.name.drawn.clone())]));
+            Some(Tooltip { title: said.name.drawn, hour: Some(said.at), rows, note, anchor: l.plot })
         }
         ChartTarget::LegendMore | ChartTarget::Plot => None,
         ChartTarget::Gap(k) => {

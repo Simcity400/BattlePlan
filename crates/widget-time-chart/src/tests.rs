@@ -293,7 +293,7 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     let zoom = (H1936 + 24 * 400, H1936 + 24 * 500);
     let state = ChartState { zoom: Some(crate::Zoom::Window(zoom.0, zoom.1)), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 800.0, 300.0);
-    assert_eq!(d.layout.window, ((zoom.0 - m.series.origin()) as f32, (zoom.1 - m.series.origin()) as f32));
+    assert_eq!(d.layout.window, ((zoom.0 - m.series().origin()) as f32, (zoom.1 - m.series().origin()) as f32));
     assert!(d.layout.axis.lo < 0.0 && d.layout.axis.hi < 200.0, "the zoomed window holds its own -10 and is not flattened by the 220 recorded after it: {:?}", d.layout.axis);
     assert!(d.layout.labels.is_empty(), "end labels belong to the head, which is out of view");
     let plot = d.layout.plot;
@@ -410,10 +410,10 @@ fn chart(n: usize, start: i32, end: i32, every: i32, trailing: Option<u32>) -> T
 
 fn step_to(m: &TimeChartModel, to: i32, every: i32) -> TimeChartDelta {
     let mut st = m.step(to).unwrap();
-    let n = m.series.lines().len();
+    let n = m.series().lines().len();
     let mut h = m.hour() + 1;
     while h <= to {
-        if (h - m.series.origin()) % every == 0 {
+        if (h - m.series().origin()) % every == 0 {
             for e in 0..n {
                 st.reading_at(&format!("C{e:02}"), h, &known(wave(e, h)));
             }
@@ -591,7 +591,7 @@ proptest! {
         let kit = Kit::new();
         prop_assume!(m.spec().form == crate::Form::Lines && lines.len() == 1);
         let d = draw(&kit, &m, None, &ChartState::default(), w, 400.0);
-        let bad = crossings(&d, &m.series.lines()[0].history);
+        let bad = crossings(&d, &m.series().lines()[0].history);
         prop_assert!(bad.is_empty(), "{:?}", bad);
     }
 
@@ -679,7 +679,7 @@ fn a_line_never_joins_across_a_missing_hour_inside_a_compressed_bucket() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 640.0, 240.0);
     assert_eq!(d.layout.shift, 2, "a bucket holds four hours at this size");
-    let bad = crossings(&d, &m.series.lines()[0].history);
+    let bad = crossings(&d, &m.series().lines()[0].history);
     assert!(bad.is_empty(), "{bad:?}");
 }
 
@@ -1871,7 +1871,7 @@ fn stepped_by(m: &TimeChartModel, (k, values, gap): &(i32, Vec<Option<G>>, u8)) 
         _ => {}
     }
     if *gap != 1 {
-        for (line, v) in m.series.lines().iter().zip(values) {
+        for (line, v) in m.series().lines().iter().zip(values) {
             if let Some(g) = v {
                 st.reading_at(line.key.as_str(), to, &g.value());
             }
@@ -1910,7 +1910,7 @@ fn posed_hour(l: &ChartLayout, fraction: f32, px: f32) -> f64 {
 fn posed_crossings(l: &ChartLayout, list: &Drawn2, truth: &TimeChartModel, fraction: f32) -> Vec<String> {
     let mut bad = Vec::new();
     let rgb = |c: u32| scene_marks::Color(c).with_alpha(1.0).0;
-    let lines = truth.series.lines();
+    let lines = truth.series().lines();
     for (r, slot) in list {
         if !in_data(slot) {
             continue;
@@ -2179,6 +2179,7 @@ fn a_legend_never_takes_the_plot_and_its_overflow_can_be_reached() {
 mod interaction;
 mod said;
 mod reading;
+mod round4;
 
 fn extents_of(h: &widget_core::model::series::History, shift: u32, count: usize) -> Option<widget_core::model::series::Exact> {
     use widget_core::model::series::{Exact, Reading};
@@ -2204,7 +2205,7 @@ fn extents_of(h: &widget_core::model::series::History, shift: u32, count: usize)
 }
 
 pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> TimeChartModel {
-    let s = &full.series;
+    let s = &full.series();
     let origin = s.origin();
     let edge = u64::try_from(edge_hour - origin).unwrap() >> shift << shift;
     let mut b = TimeChartBuilder::lines(origin, full.hour(), &full.spec().measure, full.spec().format.clone());
@@ -2266,7 +2267,7 @@ fn a_held_window_never_draws_a_line_through_a_missing_hour_it_cannot_place() {
     let whole = draw(&kit, &full, None, &ChartState::default(), 500.0, 300.0);
     let held = windowed(&full, whole.layout.shift, full.hour() - 200);
     let part = draw(&kit, &held, None, &ChartState::default(), 500.0, 300.0);
-    for line in full.series.lines() {
+    for line in full.series().lines() {
         let bad = crossings(&part, &line.history);
         assert!(bad.is_empty(), "{}: {bad:?}", line.key.as_str());
     }
@@ -2280,7 +2281,7 @@ fn a_held_window_steps_in_place_by_what_its_edge_gained() {
     let shift = 7;
     let edge = end - 200;
     let mut held = widget_core::model::Valid::new(windowed(&full, shift, edge)).unwrap();
-    let window = Arc::clone(held.series.lines()[0].history.prefix().unwrap());
+    let window = Arc::clone(held.series().lines()[0].history.prefix().unwrap());
     for _ in 0..30 {
         let to = held.hour() + 1;
         let delta = step_to(&held, to, 24);
@@ -2288,7 +2289,7 @@ fn a_held_window_steps_in_place_by_what_its_edge_gained() {
         assert!(delta.to_bytes().len() < 2_048, "and that is small: {} bytes", delta.to_bytes().len());
         held.apply(&delta).unwrap();
     }
-    let after = held.series.lines()[0].history.prefix().unwrap();
+    let after = held.series().lines()[0].history.prefix().unwrap();
     assert!(Arc::ptr_eq(&window, after), "the window is stepped in place, never copied");
     let rebuilt = windowed(&chart(20, H1936, end + 30, 24, None), shift, edge);
     assert_eq!(*held, rebuilt, "kept equals rebuilt");
@@ -2304,9 +2305,9 @@ fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its
     let shift = whole.layout.shift;
     let held = windowed(&full, shift, full.hour() - 200);
     let laid = draw(&kit, &held, None, &ChartState::default(), 500.0, 300.0);
-    let line = &held.series.lines()[0];
+    let line = &held.series().lines()[0];
     let p = line.history.prefix().expect("a held window");
-    let at = |b: u64| held.series.hour_of((p.first + b) << p.shift) + 3;
+    let at = |b: u64| held.series().hour_of((p.first + b) << p.shift) + 3;
     let mixed = (0..p.sums.len() as u64).find(|&b| p.sums[b as usize].flags & (flag::VALUE | flag::MISSING) == flag::VALUE | flag::MISSING).expect("a bucket with a reading and a missing hour");
     let plain = (0..p.sums.len() as u64).find(|&b| p.sums[b as usize].flags & (flag::MISSING | flag::ABSENT) == 0 && p.sums[b as usize].flags & flag::VALUE != 0 && p.sums[b as usize].min != p.sums[b as usize].max).expect("a bucket of readings only");
     let tip = |hour: i32| crate::family::tooltip(&held, &laid.layout, &ChartTarget::Hour(hour)).expect("an hour tooltip");
@@ -2314,7 +2315,7 @@ fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its
     let sum = p.sums[mixed as usize];
     assert!(matches!(&row(at(mixed)).value, TipValue::Partial { exact, reason } if exact.contains('–') && reason == crate::family::PART_UNRECORDED), "a bucket with a missing hour says its range and that part is not recorded: {:?} for {sum:?}", row(at(mixed)).value);
     assert!(matches!(&row(at(plain)).value, TipValue::Exact(range) if range.contains('–')), "a bucket of readings says its lowest and highest: {:?}", row(at(plain)).value);
-    assert!(full.series.value_at(&line.key, at(plain)).is_some() && held.series.value_at(&line.key, at(plain)).is_none(), "the held window has no reading at that hour, and invents none");
+    assert!(full.series().value_at(&line.key, at(plain)).is_some() && held.series().value_at(&line.key, at(plain)).is_none(), "the held window has no reading at that hour, and invents none");
     assert!(tip(at(plain)).note.is_some_and(|n| n.contains(crate::family::HELD)), "the tooltip says the hours are one summary");
     let edge = held.hour() - 10;
     assert!(matches!(&row(edge).value, TipValue::Exact(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
@@ -2370,11 +2371,13 @@ fn a_held_partial_reading_of_thirty_is_reported_as_partial_thirty() {
 
 #[test]
 fn a_wider_draw_bucket_keeps_the_valued_child_of_a_mixed_held_bucket() {
-    use widget_core::model::series::{History, Summary, flag};
+    use widget_core::model::series::{Summary, flag};
     let known = Summary { first: 5.0, last: 5.0, min: 5.0, max: 5.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
     let missing = Summary { flags: flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY };
-    let h = History::windowed(4, 0, vec![known, missing], None, None, 32);
-    let pieces = crate::facts::pieces_of(&h, 5, 0, 31.0);
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 31, "Score", Format::Integer);
+    b.line("a", who("A", 0)).window(4, H1936, vec![known, missing], None, None);
+    let m = b.build().unwrap().into_model();
+    let pieces = crate::facts::pieces_of(m.trace(&RowKey::from("a")).unwrap(), 5, 0, 31.0);
     assert!(pieces.iter().any(|p| p.sum.has_value() && p.lo == 0 && p.hi == 16), "the known half is drawn: {pieces:?}");
     assert!(pieces.iter().any(|p| p.sum.is_missing() && p.lo == 16), "and the missing half is a break: {pieces:?}");
 }
