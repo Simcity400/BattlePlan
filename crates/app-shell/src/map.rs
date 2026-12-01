@@ -111,7 +111,7 @@ impl MapView {
         if output.shown.is_some() {
             held.shown = output.shown;
         }
-        self.refused = output.clock_refused.clone();
+        self.refused = output.clock_refused;
         let Some(why) = held.map.failure() else { return (None, repaint) };
         let (token, ever) = (held.token, held.shown.is_some());
         self.drop_page();
