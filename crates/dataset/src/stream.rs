@@ -39,7 +39,7 @@ pub enum Record {
     Dark(Dark),
     Set { key: u64, reading: Reading },
     Gone { key: u64 },
-    Open { key: u64, lane: u64, known: bool },
+    Open { key: u64, lane: u64, id: i64, known: bool },
     Close { key: u64 },
 }
 
@@ -133,10 +133,11 @@ impl Encoder {
                     w.u64(id);
                 }
             }
-            Record::Open { key, lane, known } => {
+            Record::Open { key, lane, id, known } => {
                 w.u8(if *known { OPEN_KNOWN } else { OPEN_CARRIED });
                 w.u64(*key);
                 w.u64(*lane);
+                w.i64(*id);
             }
             Record::Close { key } => {
                 w.u8(CLOSE);
@@ -225,7 +226,7 @@ impl Decoder {
                     let id = self.id(&mut r)?;
                     if self.absent == Some(id) { Record::Gone { key } } else { Record::Set { key, reading: Reading::Missing(Arc::clone(&self.table[id])) } }
                 }
-                OPEN_KNOWN | OPEN_CARRIED => Record::Open { key: r.u64()?, lane: r.u64()?, known: tag == OPEN_KNOWN },
+                OPEN_KNOWN | OPEN_CARRIED => Record::Open { key: r.u64()?, lane: r.u64()?, id: r.i64()?, known: tag == OPEN_KNOWN },
                 CLOSE => Record::Close { key: r.u64()? },
                 tag => return Err(CodecError::BadTag(tag)),
             });

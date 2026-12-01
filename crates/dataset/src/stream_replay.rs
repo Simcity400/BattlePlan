@@ -115,6 +115,7 @@ pub struct Run {
     pub key: u64,
     pub lane: u64,
     pub start: i32,
+    pub id: Option<i64>,
     pub held_before: bool,
     pub end: Option<i32>,
     pub unseen: bool,
@@ -195,19 +196,22 @@ impl HistoryReplay {
                     f(HistoryEvent::GapBegins { hour, reason: dark.reason() }, &self.runs);
                     self.light = Light::Dark(dark.clone());
                 }
-                Record::Open { key, lane, known } => {
+                Record::Open { key, lane, id, known } => {
                     if let Some(seen) = &mut listed {
                         seen.insert(*key);
                     }
-                    match self.open.get(key) {
-                        Some(&at) if *known && self.runs[at].start < hour => {
+                    match self.open.get(key).copied() {
+                        Some(at) if self.runs[at].id.is_some_and(|carried| carried != *id) => {
                             self.close(*key, hour - 1, false);
                             f(HistoryEvent::Closed(at), &self.runs);
                         }
-                        Some(_) => continue,
+                        Some(at) => {
+                            self.runs[at].id = Some(*id);
+                            continue;
+                        }
                         None => {}
                     }
-                    self.runs.push(Run { key: *key, lane: *lane, start: hour, held_before: !known, end: None, unseen: false });
+                    self.runs.push(Run { key: *key, lane: *lane, start: hour, id: Some(*id), held_before: !known, end: None, unseen: false });
                     self.open.insert(*key, self.runs.len() - 1);
                     f(HistoryEvent::Opened(self.runs.len() - 1), &self.runs);
                 }
