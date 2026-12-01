@@ -32,7 +32,7 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "patches": widget.patches,
                 "source": shell.dashboard.source_of(at),
                 "requests": shell.dashboard.source_of(at).map(|source| shell.dashboard.asked.get(&source).copied().unwrap_or(0)),
-                "semantics": shell.dashboard.semantics(at).iter().map(|node| json!({ "role": format!("{:?}", node.role), "name": node.name, "hour": node.hour })).collect::<Vec<_>>(),
+                "semantics": shell.dashboard.semantics(at).iter().map(|node| json!({ "role": format!("{:?}", node.role), "name": node.name, "hour": node.hour, "value": node.value.as_ref().map(|value| value.spoken.clone()), "shown": [shown.x0 + node.bounds.x0, shown.y0 + node.bounds.y0, shown.x0 + node.bounds.x1, shown.y0 + node.bounds.y1] })).collect::<Vec<_>>(),
             })
         })
         .collect();
