@@ -85,7 +85,7 @@ fn item_3_coverage_that_grows_while_a_read_is_outstanding_retries_it_once() {
     let source = engine.source(army(), None);
     let paused = clock(500.0, 0.0, false, 0);
     let first = engine.frame(&paused).requests[0];
-    engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
     engine.deliver(Delivery { request: first, found: Found::Nothing });
     let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "the answer predates the final coverage, so it is asked once more");
@@ -184,7 +184,7 @@ fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     engine.deliver(exact(&first));
     let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests[0];
     engine.deliver(Delivery { request: outside, found: Found::Outside });
-    engine.set_progress(source, Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10 });
     assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.is_empty(), "a delivered outside is final");
 }
 

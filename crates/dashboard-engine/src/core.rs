@@ -441,9 +441,8 @@ impl Engine {
         self.extent = Some(extent);
     }
 
-    pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
-        let source = &mut self.sources[source];
-        if source.progress != progress {
+    pub fn set_progress(&mut self, instance: &Instance, progress: Progress) {
+        for source in self.sources.iter_mut().filter(|s| s.live && s.instance == *instance && s.progress != progress) {
             source.progress = progress;
             source.revision += 1;
         }

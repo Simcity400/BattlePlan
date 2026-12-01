@@ -305,16 +305,20 @@ impl Page {
         self.engine.set_late(frames);
     }
 
-    pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
-        self.engine.set_progress(source, progress);
+    pub fn set_progress(&mut self, instance: &Instance, progress: Progress) {
+        self.engine.set_progress(instance, progress);
     }
 
     pub fn progress(&mut self, store: &mut dyn Read) {
-        for source in 0..self.engine.sources() {
-            if self.engine.is_live(source) {
-                let progress = store.progress(self.engine.instance(source));
-                self.set_progress(source, progress);
+        let mut instances: Vec<Instance> = Vec::new();
+        for (_, instance) in self.sources() {
+            if !instances.contains(instance) {
+                instances.push(instance.clone());
             }
+        }
+        for instance in instances {
+            let progress = store.progress(&instance);
+            self.set_progress(&instance, progress);
         }
     }
 

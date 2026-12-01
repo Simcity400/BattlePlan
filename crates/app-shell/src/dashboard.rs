@@ -313,10 +313,8 @@ impl Dashboard {
 
     pub fn progressed(&mut self, generation: u64, progress: Vec<(Instance, Progress)>) {
         let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return };
-        let live: Vec<(SourceId, Instance)> = page.sources().map(|(source, instance)| (source, instance.clone())).collect();
         for (instance, progress) in progress {
-            let Some((source, _)) = live.iter().find(|(_, held)| *held == instance) else { continue };
-            page.set_progress(*source, progress);
+            page.set_progress(&instance, progress);
         }
     }
 
