@@ -27,6 +27,10 @@ impl PlaybackProducts for Products {
     fn overlay_viewer(made: &Made) -> u32 {
         made.tables.ours()
     }
+
+    fn overlay_matches(made: &Made, layers: viewer_layer_core::playhead_host::LayerParts<'_>, branch: Option<replay_data::BranchId>, seek: u64) -> bool {
+        crate::overlay::RaidOverlaySource::current(layers, branch, seek).is_none_or(|source| source.admits(&made.raid_source()))
+    }
 }
 
 #[derive(Clone)]
@@ -138,7 +142,7 @@ impl ForMap {
             Box::new(trains::Trains::new(Arc::clone(&document) as Arc<dyn trains::Yard>, None).reading_vision()),
             Box::new(names::Names::new(Arc::clone(&document) as Arc<dyn names::Atlas>).in_window(Arc::clone(&entry), views::Recording { branch: recording })?),
             Box::new(labels::Labels::new(Arc::clone(&document.names.localisation), None).reading_vision()),
-            Box::new(crate::layer_sources::scripts(&document)),
+            Box::new(crate::layer_sources::scripts(&document).for_first_picture(policy)),
         ];
         keep_registered(&mut layers);
         let anchored = entry.anchored();

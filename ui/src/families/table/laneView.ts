@@ -1229,7 +1229,8 @@ function fillsBetween(
     || shape.model.hideHeader !== target.model.hideHeader || !sameFieldValue(shape.columns, target.columns)) return null;
 
   const whole = !shape.panes && shape.windowOffset === 0 && shape.flatRows.length === shape.totalCount;
-  const tracks = whole && stable && shape.orderKeys.length === shape.flatRows.length
+  const tracks = stable && (whole ? shape.orderKeys.length === shape.flatRows.length
+    : !shape.panes && shape.flatRows.every((item, index) => item.kind === target.flatRows[index]!.kind && item.key === target.flatRows[index]!.key))
     && proof.columns.length && sameFieldValue(proof.columns, after.columns)
     && sameFillStructure(proof.structure, after.structure) ? proof.columns : [];
   const behind = whole && stable && !!proof.behindColumns?.length && !!after.behindColumns?.length
@@ -1348,7 +1349,7 @@ function tableFillFrame(frame: TableFrame, next: TableModel, fraction: number, n
     if (diagnostic) diagnostic.rowChange = 'reading';
     return null;
   }
-  const stable = (model.nextChangeAt ?? Infinity) > next.hour;
+  const stable = (model.nextChangeAt ?? Infinity) > next.hour || proof.withinReading === true && model.nextChangeAt === next.hour;
   const haveShapes = proof.shapeColumns?.length && after.shapeColumns?.length;
   const haveWidths = stable && (proof.columns.length && after.columns.length || proof.behindColumns?.length && after.behindColumns?.length);
   if (!haveShapes && !haveWidths) return null;
@@ -1383,6 +1384,7 @@ export const tableLane: LaneFamily<FamilyTableBinding, TableModel, TableLayout> 
     enabled: binding => !binding.reducedMotion && !binding.motion,
     supports: (_model, form) => form === true,
     unavailable: model => model.refused !== undefined || model.emptyKind === 'unavailable',
+    stepsWithinReading: model => model.fillPlayback?.withinReading === true,
     frame: tableFillFrame,
   },
   boundary: nextTableChange,
