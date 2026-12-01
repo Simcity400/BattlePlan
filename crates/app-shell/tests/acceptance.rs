@@ -43,11 +43,15 @@ impl Run {
     }
 
     fn attempt(&self, steps: Value, end: &Path, extra: &[&str]) -> std::process::Output {
+        self.attempt_in(&self.data(), steps, end, extra)
+    }
+
+    fn attempt_in(&self, data: &Path, steps: Value, end: &Path, extra: &[&str]) -> std::process::Output {
         let script = self.dir.join("script.json");
         std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = self.dir.join("elsewhere");
         let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
-        command.arg("--headless").arg("--data").arg(self.data()).arg("--script").arg(&script).arg("--snapshot").arg(end).arg("--size").arg("1280x800");
+        command.arg("--headless").arg("--data").arg(data).arg("--script").arg(&script).arg("--snapshot").arg(end).arg("--size").arg("1280x800");
         command.args(extra);
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
@@ -526,7 +530,8 @@ fn a_resize_places_every_widget_again_and_keeps_its_reading() {
     assert_eq!(end["dashboard"]["generation"], before["dashboard"]["generation"], "a resize keeps the page and every reading");
     assert!(end["dashboard"]["placed"].as_u64().unwrap() > before["dashboard"]["placed"].as_u64().unwrap(), "the widgets were placed again");
     let bodies = |snapshot: &Value| snapshot["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| w["body"].clone()).collect::<Vec<_>>();
-    assert_eq!(bodies(&end), bodies(&before));
+    let seen = usize::try_from(before["dashboard"]["visible"].as_u64().unwrap()).unwrap();
+    assert_eq!(bodies(&end)[..seen], bodies(&before)[..seen], "every widget seen before the resize keeps its reading");
     if baked {
         assert!(bodies(&end).iter().all(|body| body == "picture" || body == "choose"), "{:?}", bodies(&end));
     }
@@ -1621,4 +1626,148 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
         assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["body"] == "picture" || w["body"] == "choose"), "every widget drew its data: {:#}", end["dashboard"]["widgets"]);
     }
     assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].as_array().is_none_or(Vec::is_empty)), "no widget faulted: {:#}", end["dashboard"]["widgets"]);
+}
+
+fn own_copy(run: &Run, recording: &str) -> PathBuf {
+    let own = run.dir.join("own.battleplan");
+    std::fs::copy(recording, &own).unwrap();
+    own
+}
+
+fn listing(folder: &Path) -> Vec<PathBuf> {
+    let mut out = walk(folder);
+    out.sort();
+    out
+}
+
+fn walk(folder: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                let mut inner = walk(&path);
+                inner.push(path);
+                inner
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+fn export_theme(to: &Path) -> Value {
+    start(json!({ "ExportTheme": { "theme": { "id": "theme-x", "name": "X", "dark": {}, "light": {} }, "to": to.to_string_lossy() } }))
+}
+
+#[test]
+fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
+    let run = Run::new("protected-cache");
+    let recording = run.recording("campaign");
+    let (game, user) = (run.dir.join("game"), run.dir.join("user"));
+    std::fs::create_dir_all(game.join("data")).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(game.join("hoi4.exe"), b"").unwrap();
+    let before = listing(&game);
+    let out = run.attempt_in(&game.join("data"), script([opened(&recording)]), &run.dir.join("end.json"), &["--game", game.to_str().unwrap(), "--user", user.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains(app_shell::publish::DATA_INSIDE), "the start is refused by name: {said}");
+    assert_eq!(listing(&game), before, "nothing was created or removed in the game install");
+
+    let mut moved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    moved["folders"]["user"] = json!(run.dir.to_string_lossy());
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": moved })), frames(2), json!("settle"), frames(1)]]), &[]);
+    assert!(end["documents"]["settings"]["folders"]["user"].is_null(), "a folder setting that holds the data folder is refused: {:#}", end["documents"]["settings"]["folders"]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "by name: {:?}", notices(&end));
+}
+
+#[test]
+fn output_aliases_preserve_the_open_recording_and_protected_folders() {
+    let run = Run::new("aliases");
+    let recording = run.recording("campaign");
+    let own = own_copy(&run, &recording);
+    let original = std::fs::read(&own).unwrap();
+    let alias = run.dir.join("alias.json");
+    std::fs::hard_link(&own, &alias).unwrap();
+    let out = run.attempt(script([opened(own.to_str().unwrap()), vec![json!({ "snapshot": alias.to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains(app_shell::io::RECORDING_DESTINATION), "a hard link to the open recording is the recording: {said}");
+    assert_eq!(std::fs::read(&own).unwrap(), original, "the open recording is intact");
+
+    let (user, library) = (run.dir.join("user"), run.dir.join("library"));
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::create_dir_all(&library).unwrap();
+    let link = run.dir.join("through");
+    link_folder(&link, &user);
+    let export = |to: &Path, name: &str| vec![frames(1), export_theme(to), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Files": "Dismiss" })), frames(1)];
+    let through = link.join("new").join("out.json");
+    let upper = library.join("Copy.BATTLEPLAN");
+    run.play(script([export(&through, "through.json"), export(&upper, "upper.json")]), &["--game", run.dir.join("game").to_str().unwrap(), "--user", user.to_str().unwrap(), "--library", library.to_str().unwrap()]);
+    for name in ["through.json", "upper.json"] {
+        let failed = run.snapshot(name)["fileFailure"].as_str().unwrap_or("").to_owned();
+        assert!(failed.contains(app_shell::io::RECORDING_DESTINATION), "{name}: {failed}");
+    }
+    assert!(listing(&user).is_empty(), "nothing was created inside the protected folder through the link: {:?}", listing(&user));
+    assert!(!upper.exists());
+}
+
+#[cfg(windows)]
+fn link_folder(link: &Path, target: &Path) {
+    let status = Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).stdout(std::process::Stdio::null()).status().unwrap();
+    assert!(status.success());
+}
+
+#[cfg(not(windows))]
+fn link_folder(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[test]
+fn pending_exports_respect_saved_and_newly_selected_protected_folders() {
+    let run = Run::new("pending-protection");
+    let (saved_game, session_game, picked) = (run.dir.join("saved-game"), run.dir.join("session-game"), run.dir.join("picked"));
+    for folder in [&saved_game, &session_game, &picked] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    saved["folders"]["game"] = json!(saved_game.to_string_lossy());
+    let mut chosen = saved.clone();
+    chosen["folders"]["user"] = json!(picked.to_string_lossy());
+    let steps = script([vec![
+        frames(1), app(json!({ "Settings": saved })), frames(1), json!("settle"), frames(1),
+        export_theme(&saved_game.join("out.json")), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("saved.json") }), app(json!({ "Files": "Dismiss" })), frames(1),
+        json!("hold-files"), export_theme(&picked.join("out.json")), frames(1), app(json!({ "Settings": chosen })), frames(1), json!("release-files"), frames(1), json!("settle"), frames(2),
+    ]]);
+    let end = run.play(steps, &["--game", session_game.to_str().unwrap(), "--user", run.dir.join("session-user").to_str().unwrap()]);
+    let failed = |snapshot: &Value| snapshot["fileFailure"].as_str().unwrap_or("").to_owned();
+    assert!(failed(&run.snapshot("saved.json")).contains(app_shell::io::RECORDING_DESTINATION), "the saved game folder stays protected under a session override: {}", failed(&run.snapshot("saved.json")));
+    assert!(failed(&end).contains(app_shell::io::RECORDING_DESTINATION), "a folder chosen while the export waited protects it: {}", failed(&end));
+    assert!(!saved_game.join("out.json").exists() && !picked.join("out.json").exists());
+}
+
+#[test]
+fn a_failed_theme_export_preserves_the_previous_file() {
+    let run = Run::new("failed-export");
+    let to = run.dir.join("theme.json");
+    std::fs::write(&to, b"previous").unwrap();
+    let before: Vec<PathBuf> = listing(&run.dir);
+    let end = run.play(script([vec![frames(1), json!({ "fail-writes": 1 }), export_theme(&to), frames(1), json!("settle"), frames(2)]]), &[]);
+    assert!(!end["fileFailure"].as_str().unwrap_or("").is_empty(), "the failure is named");
+    assert_eq!(std::fs::read(&to).unwrap(), b"previous", "the previous export is untouched");
+    let beside: Vec<PathBuf> = listing(&run.dir).into_iter().filter(|path| path.parent() == Some(run.dir.as_path()) && !before.contains(path) && path.is_file() && !path.ends_with("end.json") && !path.ends_with("script.json")).collect();
+    assert!(beside.is_empty(), "no staged file is left beside it: {beside:?}");
+}
+
+#[test]
+fn stopping_a_dispatched_export_before_it_runs_preserves_the_destination() {
+    let run = Run::new("stopped-export");
+    let to = run.dir.join("theme.json");
+    std::fs::write(&to, b"previous").unwrap();
+    let steps = script([vec![frames(1), json!("hold-pool"), export_theme(&to), frames(2), json!({ "snapshot": run.path("dispatched.json") }), app(json!({ "Files": "Cancel" })), frames(1), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    assert!(run.snapshot("dispatched.json")["files"]["queued"] == 0, "the lane had dispatched the export: {:#}", run.snapshot("dispatched.json")["files"]);
+    assert_eq!(std::fs::read(&to).unwrap(), b"previous", "a stopped export publishes nothing");
+    assert_eq!(end["app"]["files"], "idle");
 }

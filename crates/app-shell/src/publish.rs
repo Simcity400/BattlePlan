@@ -1,0 +1,131 @@
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use same_file::Handle;
+
+use crate::io::RECORDING_DESTINATION;
+
+pub const DATA_INSIDE: &str = "BattlePlan keeps its data folder outside the game install, the Paradox user folder and the recordings folder";
+pub const STOPPED: &str = "it was stopped before it was written";
+pub const FAILED_WRITE: &str = "the write failed part way (injected by the script)";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Protection {
+    pub open: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+    pub recordings: Vec<PathBuf>,
+}
+
+impl Protection {
+    pub fn of(open: Vec<PathBuf>, saved: &app_state::settings::Folders, session: &app_state::settings::Folders) -> Self {
+        let both = |pick: fn(&app_state::settings::Folders) -> &Option<PathBuf>| [pick(saved), pick(session)].into_iter().flatten().cloned().collect::<Vec<_>>();
+        let mut folders = both(|folders| &folders.game);
+        folders.extend(both(|folders| &folders.user));
+        Self { open, folders, recordings: both(|folders| &folders.recordings) }
+    }
+}
+
+#[derive(Default)]
+pub struct Published {
+    protection: RwLock<Protection>,
+    failing: AtomicU32,
+}
+
+pub type Shared = Arc<Published>;
+
+impl Published {
+    pub fn set(&self, protection: Protection) {
+        let mut held = self.protection.write().unwrap_or_else(PoisonError::into_inner);
+        if *held != protection {
+            *held = protection;
+        }
+    }
+
+    pub fn now(&self) -> Protection {
+        self.protection.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn fail_next(&self, writes: u32) {
+        self.failing.store(writes, Ordering::Relaxed);
+    }
+
+    fn failing(&self) -> bool {
+        self.failing.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
+    }
+}
+
+fn nearest_existing(path: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(path).ok()?;
+    absolute.ancestors().skip(1).find(|ancestor| ancestor.exists()).and_then(|ancestor| std::fs::canonicalize(ancestor).ok())
+}
+
+fn within(path: &Path, folders: &[PathBuf]) -> bool {
+    let held: Vec<Handle> = folders.iter().filter_map(|folder| Handle::from_path(folder).ok()).collect();
+    !held.is_empty() && path.ancestors().any(|ancestor| Handle::from_path(ancestor).is_ok_and(|handle| held.contains(&handle)))
+}
+
+pub fn is_recording_name(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("battleplan"))
+}
+
+pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> {
+    let refused = || Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
+    if is_recording_name(destination) {
+        return refused();
+    }
+    if let Ok(existing) = Handle::from_path(destination) {
+        if protection.open.iter().any(|open| Handle::from_path(open).is_ok_and(|handle| handle == existing)) {
+            return refused();
+        }
+        if destination.is_file() && replay_files::recording_files::is_recording(destination) {
+            return refused();
+        }
+    }
+    match nearest_existing(destination) {
+        Some(ancestor) if within(&ancestor, &protection.folders) => refused(),
+        Some(_) => Ok(()),
+        None => Err(format!("{} names no folder that exists, so it was not written.", destination.display())),
+    }
+}
+
+pub fn data_inside(data: &Path, protection: &Protection) -> Result<(), String> {
+    let resolved = match std::fs::canonicalize(data) {
+        Ok(found) => found,
+        Err(_) => nearest_existing(&data.join("_")).unwrap_or_else(|| data.to_owned()),
+    };
+    let folders: Vec<PathBuf> = protection.folders.iter().chain(&protection.recordings).cloned().collect();
+    if within(&resolved, &folders) {
+        return Err(format!("{DATA_INSIDE}: {} is inside one of them.", data.display()));
+    }
+    Ok(())
+}
+
+pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<(), String> {
+    use replay_settings::exit::{EXIT, Receipt, What};
+    judge(&published.now(), destination)?;
+    let failing = published.failing();
+    let stage = |receipt: &Receipt<'_>| {
+        receipt.replace(destination, |out| {
+            write(out)?;
+            out.flush()?;
+            if failing {
+                return Err(io::Error::other(FAILED_WRITE));
+            }
+            if stopped.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, STOPPED));
+            }
+            judge(&published.now(), destination).map_err(io::Error::other)
+        })
+    };
+    let applied = match lock {
+        Some(lock) => EXIT.under_lock(lock, What::Change, stage),
+        None => EXIT.admit(What::Change).and_then(|receipt| stage(&receipt)),
+    };
+    applied.map(drop).map_err(|error| error.to_string())
+}
+
+pub fn never() -> AtomicBool {
+    AtomicBool::new(false)
+}

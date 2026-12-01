@@ -320,6 +320,7 @@ dependencies = [
  "replay-files",
  "replay-settings",
  "rfd",
+ "same-file",
  "scene-marks",
  "scene-render",
  "scene-style",
