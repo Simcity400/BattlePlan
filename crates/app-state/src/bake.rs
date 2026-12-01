@@ -73,7 +73,8 @@ pub enum Child {
     Running { token: Token, pid: u32 },
     Ended { pid: u32, exit: Exit },
     Refused { why: String },
-    Abandoned { token: Token, exited: bool },
+    Abandoned { token: Token, exited: bool, waited: f64 },
+    Unanswered { token: Token, exited: bool },
     Stopping { token: Token, pid: u32, waited: f64 },
     Stuck { token: Token, pid: u32 },
     Gone,
@@ -127,7 +128,7 @@ impl Child {
 
     pub fn token(&self) -> Option<Token> {
         match self {
-            Child::Starting { token, .. } | Child::Running { token, .. } | Child::Abandoned { token, .. } | Child::Stopping { token, .. } | Child::Stuck { token, .. } => Some(*token),
+            Child::Starting { token, .. } | Child::Running { token, .. } | Child::Abandoned { token, .. } | Child::Unanswered { token, .. } | Child::Stopping { token, .. } | Child::Stuck { token, .. } => Some(*token),
             Child::Ended { .. } | Child::Refused { .. } | Child::Gone => None,
         }
     }
@@ -168,12 +169,18 @@ impl Machine for Child {
         "abandoned", "started" => "gone";
         "abandoned", "not-started" => "gone";
         "abandoned", "exited" => "abandoned";
+        "abandoned", "tick" => "abandoned";
+        "abandoned", "tick" => "unanswered";
+        "unanswered", "started" => "stopping" ["stop"];
+        "unanswered", "started" => "gone";
+        "unanswered", "not-started" => "gone";
+        "unanswered", "exited" => "unanswered";
         "stopping", "exited" => "gone";
         "stopping", "tick" => "stopping";
         "stopping", "tick" => "stuck";
         "stuck", "exited" => "gone";
     };
-    const RESTING: &'static [&'static str] = &["starting", "exited-early", "running", "ended", "refused", "abandoned", "stopping", "stuck", "gone"];
+    const RESTING: &'static [&'static str] = &["starting", "exited-early", "running", "ended", "refused", "abandoned", "unanswered", "stopping", "stuck", "gone"];
 
     fn step(&mut self, event: ChildEvent) -> Outcome<ChildEffect> {
         if let Some(token) = event.reply() {
@@ -186,7 +193,7 @@ impl Machine for Child {
             (Child::Starting { exited: Some(exit), .. }, ChildEvent::Started { pid, .. }) => Child::Ended { pid, exit: *exit },
             (Child::Starting { .. }, ChildEvent::NotStarted { why, .. }) => Child::Refused { why },
             (Child::Starting { token, exited: None }, ChildEvent::Exited { exit, .. }) => Child::Starting { token: *token, exited: Some(exit) },
-            (Child::Starting { token, exited }, ChildEvent::Unwanted) => Child::Abandoned { token: *token, exited: exited.is_some() },
+            (Child::Starting { token, exited }, ChildEvent::Unwanted) => Child::Abandoned { token: *token, exited: exited.is_some(), waited: 0.0 },
             (Child::Running { pid, .. }, ChildEvent::Exited { exit, .. }) => Child::Ended { pid: *pid, exit },
             (Child::Running { token, pid }, ChildEvent::Unwanted) => {
                 let (token, pid) = (*token, *pid);
@@ -194,12 +201,17 @@ impl Machine for Child {
                 return Outcome::one(ChildEffect::Stop { token });
             }
             (Child::Ended { .. } | Child::Refused { .. }, ChildEvent::Unwanted) => Child::Gone,
-            (Child::Abandoned { exited: false, .. }, ChildEvent::Started { token, pid }) => {
+            (Child::Abandoned { exited: false, .. } | Child::Unanswered { exited: false, .. }, ChildEvent::Started { token, pid }) => {
                 *self = Child::Stopping { token, pid, waited: 0.0 };
                 return Outcome::one(ChildEffect::Stop { token });
             }
-            (Child::Abandoned { exited: true, .. }, ChildEvent::Started { .. }) | (Child::Abandoned { .. }, ChildEvent::NotStarted { .. }) => Child::Gone,
-            (Child::Abandoned { token, exited: false }, ChildEvent::Exited { .. }) => Child::Abandoned { token: *token, exited: true },
+            (Child::Abandoned { exited: true, .. } | Child::Unanswered { exited: true, .. }, ChildEvent::Started { .. }) | (Child::Abandoned { .. } | Child::Unanswered { .. }, ChildEvent::NotStarted { .. }) => Child::Gone,
+            (Child::Abandoned { token, exited: false, waited }, ChildEvent::Exited { .. }) => Child::Abandoned { token: *token, exited: true, waited: *waited },
+            (Child::Unanswered { token, exited: false }, ChildEvent::Exited { .. }) => Child::Unanswered { token: *token, exited: true },
+            (Child::Abandoned { token, exited, waited }, ChildEvent::Tick(seconds)) if seconds > 0.0 => {
+                let waited = waited + seconds;
+                if waited >= STOP_SECONDS { Child::Unanswered { token: *token, exited: *exited } } else { Child::Abandoned { token: *token, exited: *exited, waited } }
+            }
             (Child::Stopping { .. } | Child::Stuck { .. }, ChildEvent::Exited { .. }) => Child::Gone,
             (Child::Stopping { token, pid, waited }, ChildEvent::Tick(seconds)) if seconds > 0.0 => {
                 let waited = waited + seconds;
@@ -220,6 +232,7 @@ impl Machine for Child {
             Child::Ended { .. } => "ended",
             Child::Refused { .. } => "refused",
             Child::Abandoned { .. } => "abandoned",
+            Child::Unanswered { .. } => "unanswered",
             Child::Stopping { .. } => "stopping",
             Child::Stuck { .. } => "stuck",
             Child::Gone => "gone",
@@ -332,6 +345,10 @@ pub fn stuck(pid: u32) -> String {
     format!("The background bake (process {pid}) didn’t stop within {STOP_SECONDS:.0} seconds of being asked; the system ends it when BattlePlan closes.")
 }
 
+pub fn unanswered() -> String {
+    format!("A background bake that was no longer wanted didn’t answer within {STOP_SECONDS:.0} seconds of being started; if it starts later, BattlePlan stops it.")
+}
+
 pub fn still_held(part: &Part, tries: u32, spent: f64, reason: &str) -> String {
     format!("Couldn’t rebuild a damaged part of {}: {STILL_HELD} after {tries} tries over {spent:.0} seconds ({reason}), so BattlePlan stopped asking.", part.label())
 }
@@ -367,7 +384,7 @@ impl Bakes {
 
     pub fn wake(&self) -> Option<f64> {
         let stops = self.launches.values().filter_map(|launch| match launch.child {
-            Child::Stopping { waited, .. } => Some(STOP_SECONDS - waited),
+            Child::Stopping { waited, .. } | Child::Abandoned { waited, .. } => Some(STOP_SECONDS - waited),
             _ => None,
         });
         let retries = self.rebuilds.iter().filter_map(|rebuild| match rebuild.now {
@@ -428,6 +445,9 @@ impl Bakes {
                 changed = true;
                 if let (Child::Stuck { pid, .. }, true) = (&launch.child, was != "stuck") {
                     effects.push(BakeEffect::Tell { about: format!("{ABOUT} {pid} stopping"), text: stuck(*pid) });
+                }
+                if let (Child::Unanswered { .. }, true) = (&launch.child, was != "unanswered") {
+                    effects.push(BakeEffect::Tell { about: format!("{ABOUT} unanswered"), text: unanswered() });
                 }
             }
         }

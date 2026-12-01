@@ -64,11 +64,11 @@ pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {
 }
 
 fn pages(event: PagesEvent) -> Act {
-    Act::App(AppEvent::Pages(event))
+    Act::app(AppEvent::Pages(event))
 }
 
 fn frames(event: FramesEvent) -> Act {
-    Act::App(AppEvent::Frames(event))
+    Act::app(AppEvent::Frames(event))
 }
 
 pub fn toolbar(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -249,6 +249,10 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, spot: &Spot, placement: &Placement, grid: O
     let Some(grid) = grid else { return };
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     let (pointer, origin) = ui.input(|input| (input.pointer.interact_pos(), input.pointer.press_origin()));
+    let release = ui.input(|input| input.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pos, pressed: false, .. } => Some(*pos),
+        _ => None,
+    }));
     let released = ui.input(|input| input.pointer.any_released() || !input.pointer.any_down());
     for (response, resizing) in [(&dragged, false), (&corner, true)] {
         let cancelled = response.id.with(CANCELLED);
@@ -272,7 +276,8 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, spot: &Spot, placement: &Placement, grid: O
         if response.drag_stopped() {
             ui.data_mut(|data| data.remove::<egui::Pos2>(kept));
         }
-        let Some(travel) = pointer.map(|pointer| pointer - start) else { continue };
+        let at = if response.drag_stopped() { release.or(pointer) } else { pointer };
+        let Some(travel) = at.map(|at| at - start) else { continue };
         let target = if resizing {
             let (w, h) = grid.span(spot.rect.size() + travel);
             app_state::layout::Cell { w, h, ..cell }
@@ -561,7 +566,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             }
         });
         if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, RESET_WIDGET).clicked() {
-            acts.push(Act::App(AppEvent::ResetWidget(id)));
+            acts.push(Act::app(AppEvent::ResetWidget(id)));
         }
         if editing(app).is_some() && kit_ui::button(ui, kit, Kind::Danger, Size::Small, REMOVE).clicked() {
             acts.push(pages(PagesEvent::Remove(id)));
