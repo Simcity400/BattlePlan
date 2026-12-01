@@ -87,7 +87,7 @@ fn a_new_session_cannot_vouch_for_when_a_run_began() {
         out.begin(hour, fresh);
         out.lit();
         for key in keys {
-            out.present(key, 9);
+            out.present(key, 9, 0);
         }
         let mut bytes = Vec::new();
         out.take(&mut bytes);
@@ -95,7 +95,7 @@ fn a_new_session_cannot_vouch_for_when_a_run_began() {
     }
     let runs = replayed(&hours).runs;
     let run = |key: u64| runs.iter().find(|r| r.key == key).cloned().unwrap();
-    assert_eq!(run(1), Run { key: 1, lane: 9, start: 100, held_before: true, end: None, unseen: false }, "a run held at a session's first hour began then or earlier");
+    assert_eq!(run(1), Run { key: 1, lane: 9, start: 100, id: Some(0), held_before: true, end: None, unseen: false }, "a run held at a session's first hour began then or earlier");
     assert!(!run(2).held_before, "a run first seen inside a session began when seen");
     assert!(run(3).held_before, "a run first seen at a new session's first hour began then or earlier");
 }
@@ -218,11 +218,11 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
         out.begin(hour, false);
         out.lit();
         if hour == 250 {
-            out.present(7, 1);
+            out.present(7, 1, 0);
         }
         if hour == 256 {
             out.absent(7);
-            out.present(7, 2);
+            out.present(7, 2, 0);
         }
         let mut bytes = Vec::new();
         if hour == 250 {
@@ -236,7 +236,7 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
     let continuous = replayed(&hours);
     assert_eq!(
         continuous.runs,
-        vec![Run { key: 7, lane: 1, start: 250, held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, held_before: false, end: None, unseen: false }],
+        vec![Run { key: 7, lane: 1, start: 250, id: Some(0), held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, id: Some(0), held_before: false, end: None, unseen: false }],
         "a key closed and reopened at a checkpoint is two runs to a reader that reads through the seed"
     );
     let fresh = replayed(&hours[6..]);

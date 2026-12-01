@@ -326,9 +326,9 @@ fn the_subjects_history_opens_and_closes_a_run_per_pair_and_a_gap_ends_runs_unse
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, held_before: true, end: Some(first + 1), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, held_before: false, end: Some(first + 2), unseen: true },
-            Run { key: pair(101, 102), lane: 101, start: first + 4, held_before: true, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 1), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 2), unseen: true },
+            Run { key: pair(101, 102), lane: 101, start: first + 4, id: Some(i64::from(first + 1)), held_before: true, end: None, unseen: false },
         ],
         "a pair held when first seen began then or earlier, one that appears began that hour, and a gap ends what was open unseen"
     );
@@ -459,10 +459,10 @@ fn a_subject_run_ends_at_its_recorded_expiry_even_when_the_row_stays() {
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, held_before: true, end: Some(first + 3), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, held_before: false, end: Some(first + 3), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 2, held_before: false, end: Some(first + 4), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 5, held_before: false, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 3), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 3), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 2, id: Some(i64::from(first + 2)), held_before: false, end: Some(first + 4), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 5, id: Some(i64::from(first + 5)), held_before: false, end: None, unseen: false },
         ],
         "a relation is open through the hour before its recorded end, closes when cancelled though its row stays, and a renewed relation is a run of its own"
     );
@@ -687,4 +687,23 @@ fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
     for (l, &shift) in LEVELS.iter().enumerate() {
         assert_eq!(stored[l + 1], levels[l], "and its level of 2^{shift} hours summarises them");
     }
+}
+
+#[test]
+fn a_backdated_subject_renewal_survives_a_cold_stretch_boundary() {
+    let first_run = RunPlan::new(vec![HourPlan::recorded(Vec::new()); 6]);
+    let mut renewed = vec![HourPlan::recorded(vec![Op::SubjectRenew { overlord: 0, subject: 1, back: 3 }])];
+    renewed.extend(vec![HourPlan::recorded(Vec::new()); 5]);
+    let campaign = Plan::new(vec![first_run, RunPlan::new(renewed)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let boundary = campaign.span.first() + 6;
+    let chunks = [Span::new(campaign.span.first(), boundary - 1).unwrap(), Span::new(boundary, campaign.span.last()).unwrap()];
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let chunked: Vec<(i32, Vec<u8>)> = chunks.iter().flat_map(|&chunk| stream_hours(&campaign, registration, &instance, chunk)).collect();
+    let (_, read_through) = viewed(registration, &chunked);
+    let pair = (100u64 << 32) | 101;
+    let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end, r.held_before)).collect::<Vec<_>>();
+    assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1), true), (boundary, None, true)], "a continuous fold closes the relation renewed with an earlier start and lists its successor as held before");
+    assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the boundary reads through to the same two runs");
 }

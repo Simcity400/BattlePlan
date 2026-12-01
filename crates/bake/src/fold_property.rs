@@ -408,6 +408,9 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
 }
 
 fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: bool) -> (Plan, Vec<u8>) {
+    let renewal = Op::SubjectRenew { overlord: 0, subject: 1, back: 5 };
+    let segment = 1i32 << dataset::stream::SEGMENT_SHIFT;
+    let first_hour = plan.first_hour();
     let mut offset = 0i32;
     for (index, run) in plan.runs.iter_mut().enumerate() {
         if index > 0 {
@@ -416,7 +419,14 @@ fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: b
                 cuts.push(cut);
             }
             if renew && let Some(first) = run.hours.first_mut() {
-                first.ops.insert(0, Op::Subject { overlord: 0, subject: 1, on: true });
+                first.ops.insert(0, renewal);
+            }
+        }
+        if renew {
+            let start = first_hour + offset;
+            let at = (start + segment - 1).div_euclid(segment) * segment - start;
+            if let Some(hour) = usize::try_from(at).ok().and_then(|at| run.hours.get_mut(at)) {
+                hour.ops.insert(0, renewal);
             }
         }
         offset += i32::try_from(run.hours.len()).unwrap_or(0);

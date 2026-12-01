@@ -133,6 +133,7 @@ impl SeriesOut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Opened {
     lane: u64,
+    id: i64,
     hour: i32,
     known: bool,
 }
@@ -183,20 +184,15 @@ impl HistoryOut {
         true
     }
 
-    pub fn present(&mut self, key: u64, lane: u64) {
-        self.open_run(key, lane, !self.listing);
-    }
-
-    pub fn began(&mut self, key: u64, lane: u64) {
-        self.open_run(key, lane, true);
-    }
-
-    fn open_run(&mut self, key: u64, lane: u64, known: bool) {
-        if self.open.contains_key(&key) {
-            return;
+    pub fn present(&mut self, key: u64, lane: u64, id: i64) {
+        match self.open.get(&key) {
+            Some(held) if held.id == id => return,
+            Some(_) => self.absent(key),
+            None => {}
         }
-        self.out.push(&Record::Open { key, lane, known });
-        self.open.insert(key, Opened { lane, hour: self.hour, known });
+        let known = !self.listing;
+        self.out.push(&Record::Open { key, lane, id, known });
+        self.open.insert(key, Opened { lane, id, hour: self.hour, known });
     }
 
     pub fn absent(&mut self, key: u64) {
@@ -223,7 +219,7 @@ impl HistoryOut {
         let mark = self.light.mark(&Arc::from(""));
         let hour = self.hour;
         let reopened = self.open.keys().filter(|key| self.closed.contains(key)).map(|&key| Record::Close { key });
-        let listing: Vec<Record> = reopened.chain(self.open.iter().map(|(&key, o)| Record::Open { key, lane: o.lane, known: o.known && o.hour == hour })).collect();
+        let listing: Vec<Record> = reopened.chain(self.open.iter().map(|(&key, o)| Record::Open { key, lane: o.lane, id: o.id, known: o.known && o.hour == hour })).collect();
         self.out.seed(out, &Arc::from(""), mark.into_iter().chain(listing));
     }
 }
