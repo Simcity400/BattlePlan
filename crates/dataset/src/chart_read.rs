@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use timeline::Span;
 
@@ -92,9 +91,9 @@ fn wanted(keys: Option<&BTreeSet<u64>>, key: u64) -> bool {
     key == RECORDED || keys.is_none_or(|k| k.contains(&key))
 }
 
-fn reason_of(held: &Held) -> Option<Arc<str>> {
+fn dark_of(held: &Held) -> Option<crate::stream::Dark> {
     match held {
-        Held::Missing(why) => Some(Arc::clone(why)),
+        Held::Dark(dark) => Some(dark.clone()),
         _ => None,
     }
 }
@@ -133,13 +132,14 @@ impl Window {
                     .into_iter()
                     .map(|(key, mut pieces)| {
                         pieces.sort_by_key(|(i, _)| *i);
-                        let (mut sum, mut reason, mut end, mut next) = (Sum::EMPTY, None, Held::Absent, from);
+                        let (mut sum, mut reason, mut dark, mut end, mut next) = (Sum::EMPTY, None, None, Held::Absent, from);
                         for (i, b) in pieces {
                             if i > next {
                                 sum = sum.then(Sum::held(&Held::Absent));
                             }
-                            sum = sum.then(b.sum).vary(crate::level::differs(reason.as_ref(), b.reason.as_ref()));
+                            sum = sum.then(b.sum).vary(crate::level::unlike((reason.as_ref(), dark.as_ref()), (b.reason.as_ref(), b.dark.as_ref())));
                             reason = reason.or(b.reason);
+                            dark = dark.or(b.dark);
                             end = b.end;
                             next = i + 1;
                         }
@@ -147,7 +147,7 @@ impl Window {
                             sum = sum.then(Sum::held(&Held::Absent));
                             end = Held::Absent;
                         }
-                        (key, Bucket { sum, end, reason })
+                        (key, Bucket { sum, end, reason, dark })
                     })
                     .collect()
             })
@@ -155,12 +155,14 @@ impl Window {
     }
 }
 
-fn seeded(records: &[Record]) -> bool {
-    records.iter().any(|r| matches!(r, Record::Seed { .. }))
-}
-
-fn unseeded(hour: i32) -> String {
-    format!("the hour stream holds no seed at {hour}, where a read must start")
+fn unseeded(records: &[Record], hour: i32) -> Option<String> {
+    if !records.iter().any(|r| matches!(r, Record::Seed { .. })) {
+        return Some(format!("the hour stream holds no seed at {hour}, where a read must start"));
+    }
+    if !records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_))) {
+        return Some(format!("the seed at hour {hour} is neither lit nor dark, so it cannot say what was recorded"));
+    }
+    None
 }
 
 fn short(shows: i32, needs: i32) -> Result<(), String> {
@@ -217,7 +219,13 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 if let Ok(needs) = i32::try_from(needs)
                     && needs >= chunks[chunk].first()
                 {
-                    short(source.hours(chunk, needs, needs, &mut |_, _| cost.hour_entries += 1)?, needs)?;
+                    short(
+                        source.hours(chunk, needs, needs, &mut |_, bytes| {
+                            cost.hour_entries += 1;
+                            cost.hour_bytes += bytes.len() as u64;
+                        })?,
+                        needs,
+                    )?;
                 }
             }
             reader.finish(|unit, parts| window.put(unit, parts, keys, &mut cost));
@@ -232,7 +240,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                         return;
                     }
                     match decoder.hour(hour, bytes) {
-                        Ok(records) if hour == segment && !seeded(&records) => failed = Err(unseeded(segment)),
+                        Ok(records) if let Some(why) = (hour == segment).then(|| unseeded(&records, hour)).flatten() => failed = Err(why),
                         Ok(records) => drop(population.hour(hour, &records)),
                         Err(e) => failed = Err(e.to_string()),
                     }
@@ -263,10 +271,10 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                         return;
                     }
                     match decoder.hour(hour, bytes) {
-                        Ok(records) if (hour == from || segment_starts(hour)) && !seeded(&records) => failed = Err(unseeded(hour)),
+                        Ok(records) if let Some(why) = (hour == from || segment_starts(hour)).then(|| unseeded(&records, hour)).flatten() => failed = Err(why),
                         Ok(records) => {
                             population.hour(hour, &records);
-                            let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h) })).collect();
+                            let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: h.missing().cloned(), dark: dark_of(h) })).collect();
                             window.put(i64::from(hour), parts, keys, &mut cost);
                         }
                         Err(e) => failed = Err(e.to_string()),
@@ -301,7 +309,7 @@ impl Edge {
                     return;
                 }
                 match self.decoder.hour(hour, bytes) {
-                    Ok(records) if (hour == first || segment_starts(hour)) && !seeded(&records) => failed = Err(unseeded(hour)),
+                    Ok(records) if let Some(why) = (hour == first || segment_starts(hour)).then(|| unseeded(&records, hour)).flatten() => failed = Err(why),
                     Ok(records) => {
                         if hour > self.from && i64::from(hour) & ((1i64 << self.shift) - 1) == 0 {
                             gains.push(Gain::Closed { bucket: bucket_of(hour, self.shift) - 1 });

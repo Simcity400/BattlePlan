@@ -126,7 +126,7 @@ impl Chart {
         }
         let gap = self == Chart::Gaps && hour >= GAP.0;
         if gap {
-            b.gap(GAP.0, (hour > GAP.1).then_some(GAP.1), "The game was not running");
+            b.gap(GAP.0, (hour > GAP.1).then_some(GAP.1), widget_time_chart::Darkness::Gap, "The game was not running");
         }
         for e in 0..self.lines() {
             let who = match self {
@@ -165,7 +165,7 @@ impl Chart {
         let mut st = model.step(to).expect("forward step");
         for h in from + 1..=to {
             if self == Chart::Gaps && h == GAP.0 {
-                st.gap_begins(h, "The game was not running");
+                st.gap_begins(h, widget_time_chart::Darkness::Gap, "The game was not running");
             }
             if self == Chart::Gaps && h == GAP.1 + 1 {
                 st.gap_ends(GAP.1);

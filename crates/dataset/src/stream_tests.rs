@@ -87,7 +87,7 @@ fn a_new_session_cannot_vouch_for_when_a_run_began() {
         out.begin(hour, fresh);
         out.lit();
         for key in keys {
-            out.present(key, 9);
+            out.present(key, 9, 0);
         }
         let mut bytes = Vec::new();
         out.take(&mut bytes);
@@ -95,7 +95,7 @@ fn a_new_session_cannot_vouch_for_when_a_run_began() {
     }
     let runs = replayed(&hours).runs;
     let run = |key: u64| runs.iter().find(|r| r.key == key).cloned().unwrap();
-    assert_eq!(run(1), Run { key: 1, lane: 9, start: 100, held_before: true, end: None, unseen: false }, "a run held at a session's first hour began then or earlier");
+    assert_eq!(run(1), Run { key: 1, lane: 9, start: 100, id: Some(0), held_before: true, end: None, unseen: false }, "a run held at a session's first hour began then or earlier");
     assert!(!run(2).held_before, "a run first seen inside a session began when seen");
     assert!(run(3).held_before, "a run first seen at a new session's first hour began then or earlier");
 }
@@ -127,7 +127,7 @@ fn a_key_without_a_row_and_every_key_in_the_dark_is_absent_as_a_function_of_the_
     assert_eq!(seen[1].get(&1), Some(&Held::Absent), "a row that is gone is no line at that hour");
     assert_eq!(seen[2].get(&2), Some(&Held::Missing(Arc::from("inputs were not complete"))), "a row whose value is not recorded is missing, with its reason");
     assert_eq!(seen[3].get(&2), Some(&Held::Absent), "while the table is not complete nothing says who is there");
-    assert_eq!(seen[3].get(&RECORDED), Some(&Held::Missing(Arc::from("Scores read only in part"))), "and the darkness keeps its reason for the chart's gap");
+    assert_eq!(seen[3].get(&RECORDED), Some(&Held::Dark(Dark::Blind(Arc::from("Scores read only in part")))), "and the darkness keeps its kind and its reason for the chart's gap");
 }
 
 static LEVELLED: crate::Descriptor = crate::Descriptor {
@@ -218,11 +218,11 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
         out.begin(hour, false);
         out.lit();
         if hour == 250 {
-            out.present(7, 1);
+            out.present(7, 1, 0);
         }
         if hour == 256 {
             out.absent(7);
-            out.present(7, 2);
+            out.present(7, 2, 0);
         }
         let mut bytes = Vec::new();
         if hour == 250 {
@@ -236,7 +236,7 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
     let continuous = replayed(&hours);
     assert_eq!(
         continuous.runs,
-        vec![Run { key: 7, lane: 1, start: 250, held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, held_before: false, end: None, unseen: false }],
+        vec![Run { key: 7, lane: 1, start: 250, id: Some(0), held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, id: Some(0), held_before: false, end: None, unseen: false }],
         "a key closed and reopened at a checkpoint is two runs to a reader that reads through the seed"
     );
     let fresh = replayed(&hours[6..]);
@@ -255,4 +255,79 @@ fn a_dataset_parameter_named_chunk_keeps_every_chain_key_distinct() {
             assert!(files.insert(crate::cache_key(&recording, instance, span).file_name()), "{instance} {}..{} has a chain file of its own", span.first(), span.last());
         }
     }
+}
+
+#[test]
+fn a_blind_checkpoint_with_the_same_reason_as_a_gap_changes_the_replayed_kind() {
+    const WHY: &str = "input unavailable";
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    for hour in 250..260 {
+        out.begin(hour, false);
+        match hour {
+            255 => out.dark(Dark::Gap(Arc::from(WHY))),
+            256.. => out.dark(Dark::Blind(Arc::from(WHY))),
+            _ => {
+                out.lit();
+            }
+        }
+        let mut bytes = Vec::new();
+        if hour == 250 {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    let blind = Some(Dark::Blind(Arc::from(WHY)));
+    assert_eq!(replayed(&hours).dark().cloned(), blind, "a replay reading through the gap sees the blindness the checkpoint records");
+    assert_eq!(replayed(&hours[6..]).dark().cloned(), blind, "and so does one starting at the checkpoint");
+    let mut out = SeriesOut::new(ABSENT);
+    let stream: Vec<(i32, Vec<u8>)> = (256..272)
+        .map(|hour| {
+            out.begin(hour);
+            if hour < 264 {
+                out.dark(Dark::Gap(Arc::from(WHY)));
+            } else {
+                out.dark(Dark::Blind(Arc::from(WHY)));
+            }
+            let mut bytes = Vec::new();
+            if hour == 256 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let levels = crate::level::build(timeline::Span::new(256, 271).unwrap(), &stream).unwrap();
+    let buckets = crate::testing::stored_buckets(&levels[0]).unwrap();
+    assert!(buckets[&16][&crate::level::RECORDED].sum.varied(), "a gap then a blindness with the same text are two explanations in one bucket: {:?}", buckets[&16]);
+}
+
+#[test]
+fn a_definition_before_a_failed_seed_cannot_shift_retry_reason_ids() {
+    let mut out = SeriesOut::new(ABSENT);
+    out.begin(0);
+    out.lit();
+    let mut seed = Vec::new();
+    out.seed(&mut seed);
+    let mut decoder = Decoder::default();
+    decoder.hour(0, &seed).unwrap();
+    let mut failed = widget_core::model::Writer::default();
+    failed.u8(9);
+    failed.str("spurious");
+    failed.u8(0);
+    failed.str("a seed the hour does not hold");
+    failed.u8(200);
+    assert!(decoder.hour(10, &failed.bytes).is_err(), "a payload with a bad tag fails");
+    let mut valid = widget_core::model::Writer::default();
+    valid.u8(9);
+    valid.str("table incomplete");
+    valid.u8(5);
+    valid.u64(1);
+    valid.u64(1);
+    assert_eq!(decoder.hour(10, &valid.bytes).unwrap(), vec![Record::Set { key: 1, reading: missing("table incomplete") }], "the retry resolves the reason a clean decode would");
 }
