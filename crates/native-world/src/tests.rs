@@ -102,9 +102,12 @@ fn stored(registration: Registration, variant: Variant) -> String {
 }
 
 fn keyed_by_holder_slot(registration: Registration) {
-    let ordinary = stored(registration, ORDINARY);
-    assert_eq!(stored(registration, Variant { stray: false, ..ORDINARY }), ordinary, "{}: a row whose country id no slot holds is withheld, so it stores nothing", registration.name());
-    assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), ordinary, "{}: rows are keyed by the slot holding their id, so other ids held by the same slots store the same bytes", registration.name());
+    assert_eq!(stored(registration, Variant { stray: false, ..ORDINARY }), stored(registration, ORDINARY), "{}: a row whose country id no slot holds is withheld, so it stores nothing", registration.name());
+    rekeyed_by_holder_slot(registration);
+}
+
+fn rekeyed_by_holder_slot(registration: Registration) {
+    assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "{}: rows are keyed by the slot holding their id, so other ids held by the same slots store the same bytes", registration.name());
 }
 
 fn pinned(registration: Registration, version: u32, digest: &str) {
@@ -144,6 +147,71 @@ fn political_power_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_p
     let registration = Registration::Stream(&crate::political_power::DATASET);
     keyed_by_holder_slot(registration);
     pinned(registration, 1, "15279 bytes 301a1f82067e19d786ee56819254bb49deb859bdfd95efe1c160689cbea93d81");
+}
+
+#[test]
+fn game_scores_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Chain(&crate::game_scores::DATASET);
+    rekeyed_by_holder_slot(registration);
+    assert_ne!(stored(registration, Variant { stray: false, ..ORDINARY }), stored(registration, ORDINARY), "a score whose id no slot holds is counted as not placed, so the table can say its ranking is incomplete");
+    pinned(registration, 1, "28835 bytes fb97b6c2b2f84c16171548a0f44fa4e0e0e47ff37bc7f6043cbe6f6382dbf1bd");
+}
+
+fn not_recorded(cell: &Cell) -> Option<String> {
+    match cell {
+        Cell::Value(widget_core::Value::NotRecorded(why)) => Some(why.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_score_part_not_recorded_keeps_its_reason_and_the_other_parts_their_values() {
+    use crate::game_scores::{PARTS, cell, reading};
+    let parts = [reading(Some(12_345_000), Some(0)), reading(Some(400_000), Some(i64::from(CountryGameScoreRow::NO_LINK))), reading(None, Some(i64::from(CountryGameScoreRow::NO_LINK))), reading(None, Some(0)), reading(None, Some(200)), reading(Some(0), Some(0))];
+    let cells: Vec<Cell> = PARTS.iter().zip(parts).map(|(column, part)| cell(column, part)).collect();
+    assert_eq!(cells[0].value().and_then(widget_core::Value::measured), Some(Fixed::new(12_345_000, 5).unwrap()), "a recorded score is in points, from hundred-thousandths");
+    assert_eq!(cells[1].value().and_then(widget_core::Value::measured), Some(Fixed::new(400_000, 5).unwrap()), "a recorded value is shown, as the score's line shows it");
+    assert_eq!(not_recorded(&cells[2]).as_deref(), Some("The navy score was not recorded: no link resolves the country, so its air bases' registrations cannot be joined"), "a part not recorded says why, from the row's own reason");
+    assert_eq!(not_recorded(&cells[3]).as_deref(), Some("The air score was not recorded at this hour"), "a part not recorded without a reason says so");
+    assert_eq!(not_recorded(&cells[4]).as_deref(), Some("The industry score was not recorded at this hour"), "a reason this version does not know is not invented");
+    assert_eq!(cells[5].value().and_then(widget_core::Value::measured), Some(Fixed::new(0, 5).unwrap()), "a zero score is a value, not missing");
+}
+
+fn scores_state() -> State {
+    use crate::game_scores::{PARTS, Part, cell};
+    let mut state = dataset::Fold::shown(&crate::game_scores::GameScores::new()).clone();
+    let known = |text: &str| Cell::Text(TextValue::from_option(Some(text), Reason::new("not recorded").unwrap()));
+    let rows: [(&str, &str, [Part; 6]); 3] = [
+        ("KAA#3", "Kandor", [Ok(30_000_000), Ok(10_000_000), Ok(5_000_000), Ok(15_000_000), Ok(7_000_000), Ok(1_000_000)]),
+        ("KBB#5", "Brell", [Ok(50_000_000), Ok(20_000_000), Err(CountryGameScoreRow::NO_LINK), Ok(30_000_000), Ok(9_000_000), Ok(2_000_000)]),
+        ("KCC#9", "Covet", [Ok(10_000_000), Ok(5_000_000), Ok(5_000_000), Ok(0), Ok(3_000_000), Ok(500_000)]),
+    ];
+    for (key, name, parts) in rows {
+        let tag = key.split_once('#').map_or(key, |(tag, _)| tag);
+        let mut cells = vec![known(name), Cell::Paint(Paint::Series(1)), Cell::Art(widget_core::Art::new(format!("flag-chain/1/{tag}"), tag)), known(tag)];
+        cells.extend(PARTS.iter().zip(parts).map(|(column, part)| cell(column, part)));
+        state.table.push(RowKey::from(key), cells).unwrap();
+    }
+    state
+}
+
+#[test]
+fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_with_its_reason() {
+    let view = &crate::game_score::TABLE;
+    let Program::Table(program) = view.program else { panic!("the game score table is a table program") };
+    let model = program(&view.options(Vec::new()).unwrap(), &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["country", "total", "army", "navy", "air", "industry", "land"], "who, then the total and its parts");
+    let total = model.column("total").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(total).unwrap(), widget_core::Direction::Descending)), "sorted by the total score, highest first");
+    let row = |key: &str| model.rows().position(&RowKey::from(key)).unwrap();
+    assert_eq!(model.rows().cell(row("KBB#5"), total).value().and_then(widget_core::Value::measured), Some(Fixed::new(50_000_000, 5).unwrap()), "the total in points");
+    let navy = model.rows().cell(row("KBB#5"), model.column("navy").unwrap()).value().cloned();
+    assert!(matches!(&navy, Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("no link resolves the country")), "a part not recorded keeps its reason, never zero: {navy:?}");
+    assert_eq!(model.len(), 3);
+    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KCC")]))]).unwrap();
+    let model = program(&only, &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    assert_eq!((model.len(), model.rows().key(0).as_str()), (1, "KCC#9"), "chosen countries replace the top rows");
 }
 
 struct Hours {
