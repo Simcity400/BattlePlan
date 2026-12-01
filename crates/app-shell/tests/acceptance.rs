@@ -1530,3 +1530,36 @@ fn glass_radius_and_chart_motion_restyle_the_app_in_those_values_and_nothing_els
     };
     assert_eq!(only, plain, "nothing else in the resolved style moves");
 }
+
+#[test]
+fn glass_the_theme_holds_back_is_shown_with_both_numbers_and_the_setting_kept() {
+    use app_state::settings::Settings;
+    let run = Run::new("glass-held");
+    let mut changed = serde_json::to_value(Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Dark");
+    changed["appearance"]["glass"] = json!(40.0);
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
+    let settings: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
+    assert_eq!(settings.appearance.glass, 40.0, "the saved setting is still 40");
+    let used = end["appearanceInUse"]["glass"].as_f64().unwrap();
+    assert!(used > 40.0, "the built-in dark theme holds glass 40 back: {used}");
+    let said: Vec<String> = end["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).filter(|t| t.starts_with(app_shell::settings_page::HELD_AT)).map(str::to_owned).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    assert_eq!(said.len(), 1, "one line, under the glass slider: {said:?}");
+    assert!(said[0].contains(&format!("{used:.0}")) && said[0].contains("40"), "with both numbers: {}", said[0]);
+}
+
+#[test]
+fn a_refused_custom_theme_falls_back_to_the_built_in_one_with_the_appearance_kept() {
+    use app_state::settings::Settings;
+    let run = Run::new("refused-keeps-appearance");
+    let mut changed = serde_json::to_value(Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Dark");
+    changed["appearance"]["radius"] = json!(12.0);
+    changed["appearance"]["glass"] = json!(92.0);
+    changed["appearance"]["dark_theme"] = json!("too-dim");
+    changed["themes"] = json!([{ "id": "too-dim", "name": "Too dim", "dark": { "canvas": "#101820" }, "light": {} }]);
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(3)]]), &[]);
+    assert!(notices(&end).iter().any(|text| text.contains("4.5")), "the theme was refused by name: {:?}", notices(&end));
+    assert_eq!(end["appearanceInUse"]["radius"], 12.0, "the radius set is kept: {:#}", end["appearanceInUse"]);
+    assert_eq!(end["appearanceInUse"]["glass"], 92.0, "and the glass: {:#}", end["appearanceInUse"]);
+}

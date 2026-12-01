@@ -325,7 +325,7 @@ impl Shell {
         let mut refused = None;
         let theme = crate::style::theme(settings, look.mode).unwrap_or_else(|why| {
             refused = Some(why);
-            Theme::built_in(look.mode).clone()
+            crate::style::built_in(settings, look.mode)
         });
         let styled = crate::style::styled(&theme, ppp)?;
         let reduced = crate::style::reduced(settings);
@@ -657,7 +657,7 @@ impl Shell {
             }
             Err(why) => {
                 self.post(About::Fact(THEME.into()), why, Dismissal::ByUser);
-                Theme::built_in(look.mode).clone()
+                crate::style::built_in(&settings, look.mode)
             }
         };
         let Ok(styled) = crate::style::styled(&theme, self.pixels_per_point) else { return };
