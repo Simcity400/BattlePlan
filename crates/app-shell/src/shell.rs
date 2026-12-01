@@ -1792,11 +1792,25 @@ impl Shell {
         self.dashboard.retry(index)
     }
 
-    fn bake_of(&self, role: Role) -> Option<&app_state::bake::Launch> {
+    fn chain_of(&self, role: Role) -> Option<app_state::bake::Chain> {
         match self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
-            Some(Campaign::Open { recording, branch, joins, .. }) => self.app.bakes().of(&app_state::bake::Chain { revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
+            Some(Campaign::Open { recording, branch, joins, .. }) => Some(app_state::bake::Chain { revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
             _ => None,
         }
+    }
+
+    fn bake_of(&self, role: Role) -> Option<&app_state::bake::Launch> {
+        self.chain_of(role).and_then(|chain| self.app.bakes().of(&chain))
+    }
+
+    fn wants(&self) -> app_state::bake::Wants {
+        let pages = self.app.pages();
+        let shown = pages.shown();
+        let elsewhere = pages.document().pages.iter().filter(|page| page.id != *shown).flat_map(|page| match pages.edit(&page.id) {
+            app_state::pages::Edit::Editing { draft, .. } => draft.as_slice(),
+            app_state::pages::Edit::Viewing => page.layout().placements.as_slice(),
+        });
+        crate::bake::wants(pages.placements(), elsewhere)
     }
 
     fn bake_fact(&mut self) {
@@ -2125,11 +2139,24 @@ impl Shell {
                 if generation == self.dashboard.generation() && self.progress_order.newer(generation, measured) {
                     let whole = crate::dashboard::aggregate(&progress);
                     let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
+                    let instances: Vec<Instance> = progress.iter().map(|(instance, _)| instance.clone()).collect();
                     self.dashboard.progressed(generation, progress);
                     self.progress = Some((recording, branch, whole));
-                    if incomplete {
+                    let wants = self.wants();
+                    let chain = self.chain_of(role);
+                    let covered = chain.as_ref().and_then(|chain| self.app.bakes().of(chain)).is_none_or(|launch| launch.order.wants.covers(&wants));
+                    if incomplete || !covered {
                         let from = self.app.sample().map(|sample| sample.hour());
-                        self.step(AppEvent::Missing { role, revision, branch, from }, &mut queue);
+                        self.step(AppEvent::Missing { role, revision, branch, from, wants }, &mut queue);
+                    }
+                    if let Some(chain) = chain {
+                        let bakes = self.app.bakes();
+                        let reasons = instances.into_iter().map(|instance| {
+                            let why = bakes.waits(&chain, crate::bake::planned(&instance)).map(Arc::from);
+                            (instance, why)
+                        });
+                        let reasons = reasons.collect();
+                        self.dashboard.unplanned(generation, reasons);
                     }
                 }
             }
@@ -2277,7 +2304,7 @@ impl Shell {
                     guard.check(&content)?;
                     crate::revision::follow(&order.path, &order.chain.revision)?;
                     let joins = crate::bake::joins(&order.chain.joins)?;
-                    crate::bake::start(token, &crate::bake::order(&baker, &order.path, order.chain.branch, order.from, &data, &content, &joins), exits)
+                    crate::bake::start(token, &crate::bake::order(&baker, &order.path, order.chain.branch, order.from, &data, &content, &joins, &order.wants), exits)
                 };
                 self.pool.run(move || Done::BakeStarted { token, child: start() }, move |why| Done::BakeStarted { token, child: Err(why) });
             }

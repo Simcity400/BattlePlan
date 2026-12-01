@@ -31,12 +31,25 @@ impl Chain {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wants {
+    pub first: Vec<String>,
+    pub also: BTreeSet<String>,
+}
+
+impl Wants {
+    pub fn covers(&self, wanted: &Wants) -> bool {
+        wanted.also.is_subset(&self.also)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     pub chain: Chain,
     pub recording: RecordingId,
     pub path: PathBuf,
     pub from: Option<i32>,
+    pub wants: Wants,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +373,14 @@ pub fn signalled_end(pid: u32) -> String {
     format!("The background bake (process {pid}) {SIGNALLED}.")
 }
 
+pub const UNASKED: &str = "Waiting for the background bake to start; it bakes this view’s data.";
+pub const QUEUED: &str = "Waiting for the background bake that is running to end: it started before this view asked for its data, and the next bake adds it.";
+pub const REBUILDING: &str = "Waiting for a damaged part of this campaign to be rebuilt; the background bake adds this view’s data after it.";
+
+pub fn not_cleaned(text: &str) -> String {
+    format!("Not baked while a damaged part of this campaign can’t be removed: {text}")
+}
+
 pub fn still_held(part: &Part, tries: u32, spent: f64, reason: &str) -> String {
     format!("Couldn’t rebuild a damaged part of {}: {STILL_HELD} after {tries} tries over {spent:.0} seconds ({reason}), so BattlePlan stopped asking.", part.label())
 }
@@ -425,6 +446,23 @@ impl Bakes {
 
     pub fn clean(&self, chain: &Chain) -> bool {
         !self.unclean.keys().any(|(unclean, _)| unclean == chain)
+    }
+
+    pub fn waits(&self, chain: &Chain, planned: impl Fn(&Wants) -> bool) -> Option<String> {
+        if !self.wants(chain) {
+            return None;
+        }
+        let launch = self.of(chain);
+        match launch.map(|launch| &launch.child) {
+            Some(Child::Refused { why }) => return Some(why.clone()),
+            _ if launch.is_some_and(|launch| planned(&launch.order.wants)) => return None,
+            Some(child) if child.holds_files() => return Some(QUEUED.to_owned()),
+            _ => {}
+        }
+        if let Some(text) = self.unclean.iter().find_map(|((unclean, _), why)| why.as_ref().filter(|_| unclean == chain)) {
+            return Some(not_cleaned(text));
+        }
+        Some(if self.rebuilds.iter().any(|rebuild| rebuild.chain == *chain) { REBUILDING } else { UNASKED }.to_owned())
     }
 
     fn advance(&mut self) -> Vec<BakeEffect> {
@@ -558,11 +596,18 @@ impl Bakes {
                 if !self.wants(&order.chain) {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
-                if self.launches.values().any(|launch| launch.order.chain == order.chain && launch.child.live()) {
-                    return Outcome::Ignored(Ignored::Unchanged);
-                }
+                let live = self.launches.iter().find(|(_, launch)| launch.order.chain == order.chain && launch.child.live()).map(|(token, launch)| (*token, launch));
+                let ended = match live {
+                    Some((_, launch)) if matches!(launch.child, Child::Refused { .. }) || launch.order.wants.covers(&order.wants) => return Outcome::Ignored(Ignored::Unchanged),
+                    Some((token, Launch { child: Child::Ended { .. }, .. })) => Some(token),
+                    Some(_) => return Outcome::Ignored(Ignored::NotNow),
+                    None => None,
+                };
                 if !self.free(&order.chain) || !self.clean(&order.chain) || self.rebuilds.iter().any(|rebuild| rebuild.chain == order.chain) {
                     return Outcome::Ignored(Ignored::NotNow);
+                }
+                if let Some(token) = ended {
+                    self.launches.remove(&token);
                 }
                 let token = self.mint.next();
                 self.launches.insert(token, Launch { order: order.clone(), child: Child::start(token) });
