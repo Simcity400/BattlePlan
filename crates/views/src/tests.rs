@@ -793,6 +793,9 @@ fn reopening_after_two_first_appearances_in_one_bucket_preserves_country_colours
     let fresh = crate::series::chart(&look, &reopened.slice(2_100), 2_100).unwrap();
     let legend = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
     assert_eq!(legend(&fresh), legend(&stepped), "a fresh read of the same hour gives each country the colour and place playback gave it");
+    let lines = |m: &widget_time_chart::TimeChartModel| m.series.lines().iter().map(|l| l.key.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(lines(&stepped), ["1", "10", "20"], "two new keys above the old maximum take key order in the lines that layout, the hour tooltip and the keyboard follow");
+    assert_eq!(lines(&fresh), lines(&stepped), "and a fresh read has the same order");
 }
 
 #[test]

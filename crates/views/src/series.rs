@@ -316,9 +316,7 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
                     looks.cells.push((row, paint_column, Cell::Paint(colour)));
                 }
             }
-            if behind {
-                s.order(all.iter().map(|&k| RowKey::new(line_key(k))).collect());
-            }
+            s.order(all.iter().map(|&k| RowKey::new(line_key(k))).collect());
         }
         let mut delta = s.finish().map_err(|e| e.to_string())?;
         delta.looks = looks;
