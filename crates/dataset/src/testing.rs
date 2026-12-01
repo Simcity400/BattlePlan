@@ -239,7 +239,15 @@ fn put<R: RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R], cover
     synthetic.table(table, input).unwrap();
 }
 
-fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Coverage; 7]) {
+fn spelling(run: &RunPlan, world: &World, token: u8) -> &'static str {
+    LITERALS[usize::from(world.spelled.get(&token).copied().unwrap_or(run.tokens[usize::from(token)])) % LITERALS.len()]
+}
+
+fn witnessed_token(ordinal: usize) -> u8 {
+    u8::try_from(ordinal % 2).unwrap_or(0)
+}
+
+fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Coverage; 7], ordinal: usize) {
     let name = |number: u8| TAGS[usize::from(run.tags[usize::from(number)]) % TAGS.len()].as_bytes().to_vec();
     let mut holders: Vec<TagHolderRow> = world.holders.iter().map(|&(slot, number)| TagHolderRow { number: u32::from(number), epoch: 0, slot: u32::from(slot), id: object(slot), tag: name(number) }).collect();
     holders.extend(world.holders.iter().filter(|(slot, _)| world.twins.contains(slot)).map(|&(slot, number)| TagHolderRow { number: u32::from(number), epoch: 0, slot: u32::from(slot), id: twin(slot), tag: name(number) }));
@@ -250,9 +258,9 @@ fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Cov
     put(synthetic, TableId::TagHolders, &holders, coverage[0]);
     let names: Vec<TagNameRow> = (0..3).map(|number| TagNameRow { number: u32::from(number), tag: name(number) }).collect();
     put(synthetic, TableId::TagNames, &names, Coverage::Complete);
-    let spelling = |token: u8| world.spelled.get(&token).copied().unwrap_or(run.tokens[usize::from(token)]);
-    let tokens: Vec<LexicalTokenRow> = (0..2u8).map(|token| LexicalTokenRow { token: u32::from(token), literal: LITERALS[usize::from(spelling(token)) % LITERALS.len()].as_bytes().to_vec() }).collect();
-    put(synthetic, TableId::LexicalTokens, &tokens, coverage[6]);
+    let tokens: Vec<LexicalTokenRow> = (0..2u8).map(|token| LexicalTokenRow { token: u32::from(token), literal: spelling(run, world, token).as_bytes().to_vec() }).collect();
+    let read = if coverage[6] == Coverage::Truncated { &tokens[usize::from(witnessed_token(ordinal))..][..1] } else { &tokens[..] };
+    put(synthetic, TableId::LexicalTokens, read, coverage[6]);
     let mut factories: Vec<CountryFactoriesRow> = world.factories.iter().map(|(&slot, &n)| CountryFactoriesRow { country: object(slot), military_total_raw: i64::from(n) * 100_000, ..Default::default() }).collect();
     factories.extend(world.twin_factories.iter().map(|(&slot, &n)| CountryFactoriesRow { country: twin(slot), military_total_raw: i64::from(n) * 100_000, civilian_total_raw: TWIN_CIVILIAN * 100_000, ..Default::default() }));
     put(synthetic, TableId::CountryFactories, &factories, coverage[1]);
@@ -281,7 +289,7 @@ pub struct Campaign {
     pub recording: Recording,
     pub stretches: Vec<(u32, i32, i32)>,
     pub span: Span,
-    pub unread: BTreeSet<i32>,
+    pub witnessed: BTreeMap<i32, BTreeSet<&'static str>>,
 }
 
 impl Campaign {
@@ -300,7 +308,7 @@ impl Plan {
         let mut worlds: Vec<Vec<(World, [Coverage; 7])>> = Vec::new();
         let mut firsts = Vec::new();
         let mut stretches: Vec<(u32, i32, i32)> = Vec::new();
-        let mut unread = BTreeSet::new();
+        let mut witnessed = BTreeMap::new();
         let mut hour = self.first_hour();
         for (index, run) in (0u32..).zip(&self.runs) {
             if index > 0 {
@@ -313,8 +321,16 @@ impl Plan {
                 for &op in &planned.ops {
                     world.apply(op, hour);
                 }
-                if planned.recorded && matches!(planned.coverage[6], Coverage::Unavailable | Coverage::NotRecorded) {
-                    unread.insert(hour);
+                if planned.recorded {
+                    match planned.coverage[6] {
+                        Coverage::Complete => {}
+                        Coverage::Truncated => {
+                            witnessed.insert(hour, BTreeSet::from([spelling(run, &world, witnessed_token(held.len()))]));
+                        }
+                        Coverage::Unavailable | Coverage::NotRecorded => {
+                            witnessed.insert(hour, BTreeSet::new());
+                        }
+                    }
                 }
                 held.push((world.clone(), planned.coverage));
                 if planned.recorded {
@@ -335,10 +351,10 @@ impl Plan {
             let hours = &worlds[run as usize];
             let (world, coverage) = &hours[(ordinal as usize).min(hours.len() - 1)];
             let coverage = if (ordinal as usize) < hours.len() { *coverage } else { [Coverage::Complete; 7] };
-            write(synthetic, plan, world, coverage);
+            write(synthetic, plan, world, coverage, ordinal as usize);
         });
         let span = Span::new(self.first_hour(), last.max(self.first_hour())).unwrap();
-        Campaign { facts: self.facts(span), recording: Recording::open(bytes).unwrap(), stretches, span, unread }
+        Campaign { facts: self.facts(span), recording: Recording::open(bytes).unwrap(), stretches, span, witnessed }
     }
 
     pub fn facts(&self, span: Span) -> crate::Facts {
