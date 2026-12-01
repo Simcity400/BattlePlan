@@ -373,6 +373,7 @@ dependencies = [
  "views",
  "wgpu",
  "widget-bars",
+ "widget-breakdown",
  "widget-core",
  "widget-table",
  "windows-sys 0.52.0",

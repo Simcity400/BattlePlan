@@ -24,18 +24,26 @@ of the same name as <name>_<theme>_<state>.compare.png (old on the left, native 
 
 #[derive(Deserialize)]
 struct Spec {
+    #[serde(default)]
+    kind: Option<String>,
     name: String,
     title: String,
     size: (u32, u32),
     hour: i32,
+    #[serde(default)]
     columns: (String, String, String),
+    #[serde(default)]
     rows: Vec<Row>,
     #[serde(default)]
     icon: Option<String>,
     #[serde(default)]
     views: Vec<String>,
     #[serde(default)]
+    view_current: Option<u16>,
+    #[serde(default)]
     old: Option<PathBuf>,
+    #[serde(default)]
+    breakdown: Option<breakdown_shot::Spec>,
     states: Vec<State>,
 }
 
@@ -63,6 +71,8 @@ struct State {
     name: String,
     #[serde(default)]
     hover: Option<usize>,
+    #[serde(default)]
+    hover_point: Option<(f32, f32)>,
     #[serde(default)]
     pin: Option<usize>,
     #[serde(default)]
@@ -138,10 +148,11 @@ fn model(spec: &Spec, missing: bool, empty: bool) -> Result<widget_core::model::
 }
 
 fn frame(spec: &Spec) -> FrameContent {
+    let current = spec.view_current.unwrap_or_else(|| 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX).saturating_sub(1)));
     FrameContent {
         title: spec.title.clone(),
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-        views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current: 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX) - 1) }),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }
@@ -287,6 +298,9 @@ fn beside(old: &Shot, new: &Shot, gap: u32, ground: [u8; 4]) -> Shot {
 }
 
 fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &State) -> Result<Shot, String> {
+    if spec.kind.as_deref() == Some("breakdown") {
+        return breakdown_shot::shoot(gpu, text, spec, mode, state);
+    }
     let scale = Scale::new(1.0).map_err(|e| format!("{e:?}"))?;
     let tokens = Tokens::resolve(Theme::built_in(mode), scale);
     let styles = FamilyStyles::at(scale);
@@ -341,6 +355,178 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
         over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
     }
     Ok(shot)
+}
+
+mod breakdown_shot {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use app_harness::{Gpu, Offscreen, Shot};
+    use scene_marks::{ArtId, Fades, Point, Rect};
+    use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+    use scene_text::TextSystem;
+    use serde::Deserialize;
+    use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Tint, Who};
+    use widget_core::body::Subject;
+    use widget_core::model::{Paint, Valid};
+    use widget_core::value::Bound;
+    use widget_core::{Body, Clock, Ctx, Fixed, Format, Nav, Panel, Text, TextValue, Value};
+
+    use super::{Atlas, ICON, Spec as RootSpec, State, egui_layer, frame, icon_pixels, over, reason};
+
+    #[derive(Deserialize)]
+    pub struct Spec {
+        form: String,
+        label: String,
+        whole: i64,
+        #[serde(default)]
+        unit: Option<String>,
+        #[serde(default)]
+        period: Option<String>,
+        #[serde(default)]
+        comparison: Option<ComparisonSpec>,
+        #[serde(default)]
+        parts: Vec<PartSpec>,
+        #[serde(default)]
+        missing_parts: Vec<PartSpec>,
+        #[serde(default)]
+        missing_unrecorded: Option<String>,
+        #[serde(default)]
+        missing_reason: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct ComparisonSpec {
+        label: String,
+        value: i64,
+        #[serde(default)]
+        note: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct PartSpec {
+        key: String,
+        name: String,
+        #[serde(default)]
+        ordinal: Option<u8>,
+        #[serde(default)]
+        value: Option<i64>,
+        #[serde(default)]
+        children: Vec<ChildSpec>,
+    }
+
+    #[derive(Deserialize)]
+    struct ChildSpec {
+        key: String,
+        name: String,
+        tint: u8,
+        value: i64,
+    }
+
+    fn text_value(s: &str) -> Result<TextValue, String> {
+        Ok(TextValue::Known(Text::new(s).map_err(|e| format!("{e:?}"))?))
+    }
+
+    fn build_model(hour: i32, bspec: &Spec, missing: bool) -> Result<Valid<BreakdownModel>, String> {
+        let form = match bspec.form.as_str() {
+            "ring" => Form::Ring,
+            "parts" => Form::Parts,
+            "mosaic" => Form::Mosaic,
+            other => return Err(format!("unknown breakdown form {other:?}")),
+        };
+        let mut b = BreakdownBuilder::new(hour, form, &bspec.label, Format::Integer);
+        let whole = if missing {
+            let why = bspec.missing_reason.as_deref().unwrap_or("Some parts were not recorded.");
+            Value::partial(Fixed::integer(i128::from(bspec.whole)), reason(why), Bound::AtLeast)
+        } else {
+            Value::known(Fixed::integer(i128::from(bspec.whole)))
+        };
+        b.whole(whole);
+        if let Some(u) = &bspec.unit {
+            b.unit(u);
+        }
+        if let Some(p) = &bspec.period {
+            b.period(text_value(p)?);
+        }
+        if missing && let Some(u) = &bspec.missing_unrecorded {
+            b.unrecorded(u);
+        }
+        if let Some(c) = &bspec.comparison {
+            b.comparison(&c.label, Value::known(Fixed::integer(i128::from(c.value))), c.note.as_deref());
+        }
+        let extra: &[PartSpec] = if missing { &bspec.missing_parts } else { &[] };
+        for p in bspec.parts.iter().chain(extra.iter()) {
+            let tv = text_value(&p.name)?;
+            let who = match p.ordinal {
+                Some(o) => Who::new(tv, Paint::Series(o)),
+                None => Who::unpainted(tv),
+            };
+            let val = match p.value {
+                Some(v) => Value::known(Fixed::integer(i128::from(v))),
+                None => Value::NotRecorded(reason("Not recorded.")),
+            };
+            b.part(&p.key, who, val);
+            for ch in &p.children {
+                b.child(&p.key, &ch.key, Who::unpainted(text_value(&ch.name)?), Tint::Of(ch.tint), Value::known(Fixed::integer(i128::from(ch.value))));
+            }
+        }
+        b.build().map_err(|e| format!("{e:?}"))
+    }
+
+    pub fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &RootSpec, mode: Mode, state: &State) -> Result<Shot, String> {
+        let bspec = spec.breakdown.as_ref().ok_or_else(|| "breakdown spec missing".to_owned())?;
+        let scale = Scale::new(1.0).map_err(|e| format!("{e:?}"))?;
+        let tokens = Tokens::resolve(Theme::built_in(mode), scale);
+        let styles = FamilyStyles::at(scale);
+        let cx = Ctx::new(&tokens, &styles, text.as_ref(), app_harness::ctx_revision(mode, 1.0)).with_art(&Atlas);
+        let size = (spec.size.0 as f32, spec.size.1 as f32);
+        let subject = Subject { subject: "this breakdown".into(), things: "spending".into(), loading_label: None, pinned: true };
+        let mut panel: Panel<Breakdown> = Panel::new(frame(spec), subject, size);
+        if state.empty {
+            panel.set_body(Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: Some("No spending at this date.".into()), partial: false } });
+        } else {
+            let built = build_model(spec.hour, bspec, state.missing)?;
+            panel.set_body(Body::Picture);
+            panel.set_model(built, None);
+        }
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        let pointer = state.hover_point.and_then(|(dx, dy)| {
+            let body = panel.body_rect()?;
+            Some(Point::new(body.x0 + dx, body.y0 + dy))
+        });
+        if let Some(at) = pointer {
+            panel.pointer_move(&cx, at);
+        }
+        if let Some(row) = state.pin {
+            panel.focus(&cx, true);
+            panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
+            for _ in 0..row {
+                panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
+            }
+            panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
+        }
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
+        let look = app_harness::family_page::look(&tokens);
+        off.renderer.set_backdrop(look.backdrop);
+        off.renderer.set_tier(GlassTier::Full);
+        off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        if let Some(icon) = &spec.icon {
+            let path = if mode == Mode::Dark { icon.replace("{theme}", "dark") } else { icon.replace("{theme}", "light") };
+            let (w, h, px) = icon_pixels(Path::new(&path))?;
+            off.renderer.set_art(&gpu.queue, ArtId(ICON), "icon", w, h, &px).map_err(|e| format!("{e:?}"))?;
+        }
+        let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page }).map_err(|e| format!("{e:?}"))?;
+        off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
+        let mut shot = off.shot(gpu);
+        if let Some(tip) = panel.tooltip() {
+            over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+        }
+        Ok(shot)
+    }
 }
 
 fn run(spec_path: &Path, out: &Path) -> Result<(), String> {

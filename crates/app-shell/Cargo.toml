@@ -52,6 +52,7 @@ catalogue.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true
+widget-breakdown.workspace = true
 widget-table.workspace = true
 widget-core.workspace = true
 winit = "=0.30.13"
