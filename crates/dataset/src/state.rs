@@ -1,5 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
-use std::hash::Hash;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Reader, Row, RowKey, Table, TableDelta, Writer};
@@ -370,49 +369,67 @@ pub struct Shown<K> {
 
 struct Day<K> {
     rows: BTreeMap<K, Image>,
-    cells: HashMap<(K, u32), Cell>,
+    cells: Vec<(K, u32, Cell)>,
+    marks: Vec<u64>,
+    wide: BTreeSet<(K, u32)>,
     missing: Option<Arc<str>>,
     population: Population,
     start: Option<State>,
 }
 
-impl<K: Ord + Hash + Copy> Day<K> {
+const MARKED: u32 = u64::BITS;
+
+impl<K: Ord + Copy> Day<K> {
     fn new() -> Self {
-        Self { rows: BTreeMap::new(), cells: HashMap::new(), missing: None, population: Population::default(), start: None }
+        Self { rows: BTreeMap::new(), cells: Vec::new(), marks: Vec::new(), wide: BTreeSet::new(), missing: None, population: Population::default(), start: None }
     }
 
-    fn began(&self, id: K, cells: &mut [Cell]) {
-        if self.cells.is_empty() {
-            return;
-        }
-        for (column, cell) in (0u32..).zip(cells.iter_mut()) {
-            if let Some(old) = self.cells.get(&(id, column)) {
-                cell.clone_from(old);
-            }
-        }
-    }
-
-    fn row(&mut self, id: K, was: Option<&Row>) {
+    fn row(&mut self, at: Option<usize>, id: K, was: Option<&Row>) {
         if self.rows.contains_key(&id) {
             return;
         }
+        let touched = at.is_some_and(|at| self.marks[at] != 0) || !self.wide.is_empty();
         let image = was.map(|row| {
             let mut cells = row.cells.clone();
-            self.began(id, &mut cells);
+            if touched {
+                for (_, column, old) in self.cells.iter().filter(|(other, ..)| *other == id) {
+                    cells[*column as usize].clone_from(old);
+                }
+            }
             (row.key.clone(), cells)
         });
         self.rows.insert(id, image);
     }
 
-    fn cell(&mut self, id: K, column: usize, old: &Cell) {
-        if !self.rows.contains_key(&id) {
-            self.cells.entry((id, u32::try_from(column).unwrap_or(u32::MAX))).or_insert_with(|| old.clone());
+    fn cell(&mut self, at: usize, id: K, column: usize, old: &Cell) {
+        if !self.rows.is_empty() && self.rows.contains_key(&id) {
+            return;
         }
+        let column = u32::try_from(column).unwrap_or(u32::MAX);
+        let first = if column < MARKED {
+            let bit = 1u64 << column;
+            let first = self.marks[at] & bit == 0;
+            self.marks[at] |= bit;
+            first
+        } else {
+            self.wide.insert((id, column))
+        };
+        if first {
+            self.cells.push((id, column, old.clone()));
+        }
+    }
+
+    fn began(&mut self, rows: usize) {
+        self.rows.clear();
+        self.cells.clear();
+        self.wide.clear();
+        self.marks.clear();
+        self.marks.resize(rows, 0);
     }
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record and the output together")]
-fn advance<K: Ord + Hash + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, w: &mut Writer) -> bool {
+fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, w: &mut Writer) -> bool {
     let rows = base.table.rows();
     let mut removed: Vec<usize> = Vec::new();
     let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
@@ -440,7 +457,7 @@ fn advance<K: Ord + Hash + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BT
         let old = &rows[at].cells[column as usize];
         if *old != cell {
             if let Some(day) = day.as_deref_mut() {
-                day.cell(id, column as usize, old);
+                day.cell(at, id, column as usize, old);
             }
             changed.push((at, column as usize, cell));
         }
@@ -451,19 +468,19 @@ fn advance<K: Ord + Hash + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BT
             (Err(_), None) => {}
             (Ok(at), None) => {
                 if let Some(day) = day.as_deref_mut() {
-                    day.row(id, Some(&rows[at]));
+                    day.row(Some(at), id, Some(&rows[at]));
                 }
                 removed.push(at);
             }
             (Err(_), Some((key, cells))) => {
                 if let Some(day) = day.as_deref_mut() {
-                    day.row(id, None);
+                    day.row(None, id, None);
                 }
                 inserted.push((id, key, cells));
             }
             (Ok(at), Some((key, cells))) if rows[at].key != key => {
                 if let Some(day) = day.as_deref_mut() {
-                    day.row(id, Some(&rows[at]));
+                    day.row(Some(at), id, Some(&rows[at]));
                 }
                 removed.push(at);
                 inserted.push((id, key, cells));
@@ -472,7 +489,7 @@ fn advance<K: Ord + Hash + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BT
                 for (column, (cell, old)) in cells.into_iter().zip(&rows[at].cells).enumerate() {
                     if *old != cell {
                         if let Some(day) = day.as_deref_mut() {
-                            day.cell(id, column, old);
+                            day.cell(at, id, column, old);
                         }
                         changed.push((at, column, cell));
                     }
@@ -523,25 +540,35 @@ fn advance<K: Ord + Hash + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BT
         moves: inserted.iter().zip(&placed).map(|((_, key, _), &at)| (key.clone(), u32::try_from(at).unwrap_or(u32::MAX))).collect(),
     };
     crate::fold::visit(ids.len());
+    let marks = day.as_deref().map(|day| day.marks.as_slice()).unwrap_or_default();
     let mut gone = removed.iter().peekable();
-    let mut kept = ids.iter().enumerate().filter_map(|(at, &id)| if gone.next_if(|&&r| r == at).is_some() { None } else { Some(id) }).peekable();
-    let mut added = inserted.iter().map(|(id, ..)| *id).peekable();
+    let mut kept = ids.iter().enumerate().filter_map(|(at, &id)| if gone.next_if(|&&r| r == at).is_some() { None } else { Some((id, marks.get(at).copied().unwrap_or(0))) }).peekable();
+    let mut added = inserted.iter().map(|(id, ..)| (*id, 0)).peekable();
     let mut next = Vec::with_capacity(ids.len() - removed.len() + inserted.len());
+    let mut next_marks = Vec::with_capacity(if marks.is_empty() { 0 } else { next.capacity() });
     loop {
-        match (kept.peek(), added.peek()) {
-            (Some(a), Some(b)) if a < b => next.extend(kept.next()),
-            (Some(_), Some(_)) | (None, Some(_)) => next.extend(added.next()),
-            (Some(_), None) => next.extend(kept.next()),
+        let (id, mark) = match (kept.peek(), added.peek()) {
+            (Some(a), Some(b)) if a.0 < b.0 => kept.next(),
+            (Some(_), Some(_)) | (None, Some(_)) => added.next(),
+            (Some(_), None) => kept.next(),
             (None, None) => break,
+        }
+        .unwrap_or_else(|| unreachable!("a peeked row is there to take"));
+        next.push(id);
+        if !marks.is_empty() || day.is_some() {
+            next_marks.push(mark);
         }
     }
     *ids = next;
+    if let Some(day) = day {
+        day.marks = next_marks;
+    }
     let applied = base.table.change(&table);
     debug_assert!(applied.is_ok(), "a fold's own delta applies to its shown state");
     true
 }
 
-impl<K: Ord + Hash + Copy> Shown<K> {
+impl<K: Ord + Copy> Shown<K> {
     pub fn new(columns: Vec<Column>) -> Self {
         Self { state: State::new(Table::new(columns)), ids: Vec::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new() }
     }
@@ -624,10 +651,12 @@ impl<K: Ord + Hash + Copy> Shown<K> {
                 put_full(&mut w, &self.state);
                 start != self.state
             }
-            None => self.day_delta(&mut w),
+            None => {
+                self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
+                self.day_delta(&mut w)
+            }
         };
-        self.day.rows.clear();
-        self.day.cells.clear();
+        self.day.began(self.ids.len());
         self.day.missing.clone_from(&self.state.missing);
         self.day.population.clone_from(&self.state.population);
         *out = w.bytes;
@@ -659,14 +688,16 @@ impl<K: Ord + Hash + Copy> Shown<K> {
                 (Some((_, before)), Ok(at)) => cells.extend(before.iter().zip(&rows[at].cells).enumerate().filter(|(_, (old, new))| old != new).map(|(column, (old, new))| (at, column, old, new))),
             }
         }
-        for (&(id, column), old) in self.day.cells.iter().filter(|((id, _), _)| !self.day.rows.contains_key(id)) {
-            let Ok(at) = self.ids.binary_search(&id) else {
+        let mut at = 0;
+        for (id, column, old) in self.day.cells.iter().filter(|(id, ..)| self.day.rows.is_empty() || !self.day.rows.contains_key(id)) {
+            at += self.ids[at..].iter().take_while(|other| *other < id).count();
+            if self.ids.get(at) != Some(id) {
                 debug_assert!(false, "a cell changed within the day belongs to a row shown all day");
                 continue;
-            };
-            let new = &rows[at].cells[column as usize];
+            }
+            let new = &rows[at].cells[*column as usize];
             if old != new {
-                cells.push((at, column as usize, old, new));
+                cells.push((at, *column as usize, old, new));
             }
         }
         cells.sort_by_key(|&(at, column, ..)| (at, column));
@@ -685,6 +716,7 @@ impl<K: Ord + Hash + Copy> Shown<K> {
         let mut table = Table::new(self.state.table.columns().to_vec());
         let rows = self.state.table.rows();
         let mut images = self.day.rows.iter().peekable();
+        let mut began = self.day.cells.iter().peekable();
         let mut push = |image: &Image| {
             if let Some((key, cells)) = image {
                 let pushed = table.push(key.clone(), cells.clone());
@@ -699,7 +731,11 @@ impl<K: Ord + Hash + Copy> Shown<K> {
                 Some((_, image)) => push(image),
                 None => {
                     let mut cells = rows[at].cells.clone();
-                    self.day.began(*id, &mut cells);
+                    while let Some((other, column, old)) = began.next_if(|(other, ..)| other <= id) {
+                        if other == id {
+                            cells[*column as usize].clone_from(old);
+                        }
+                    }
                     push(&Some((rows[at].key.clone(), cells)));
                 }
             }
@@ -710,10 +746,10 @@ impl<K: Ord + Hash + Copy> Shown<K> {
 
     fn take_reset(&mut self, columns: Vec<Column>, w: &mut Writer) -> bool {
         if self.day.start.is_none() {
+            self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
             self.day.start = Some(self.day_start());
         }
-        self.day.rows.clear();
-        self.day.cells.clear();
+        self.day.began(0);
         let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
         let mut table = Table::new(columns);
         self.ids.clear();
