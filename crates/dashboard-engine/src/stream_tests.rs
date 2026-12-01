@@ -440,29 +440,38 @@ fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_w
 fn a_stepped_chart_steps_in_place_with_at_most_one_clone_per_projection_and_reads_only_its_hours() {
     let branch = Span::new(40_000, 40_000 + 2 * YEAR).unwrap();
     let root = Root::new("stepped", branch);
-    root.write(&scores(), &series(branch, 10, &[(49_000, 49_050)]), branch.last(), true);
+    let gaps = [(48_950, 48_955), (49_000, 49_050), (49_080, 49_084), (49_110, 49_112)];
+    root.write(&scores(), &series(branch, 10, &gaps), branch.last(), true);
+    root.write(&pairs(), &history(branch, 9, &gaps), branch.last(), true);
     let mut store = root.store();
     let kit = Kit::new();
-    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0)), (&TIMELINE, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
     let mut clock = Clock { position: f64::from(48_900), speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 };
     drive(&mut page, &mut store, &kit, &clock);
     let first = store.cost();
     for _ in 0..240 {
         clock.position += 1.0;
         drive(&mut page, &mut store, &kit, &clock);
-        assert_eq!(page.hosted(0).body(), &Body::Picture);
-        assert_eq!(page.lookahead(0), None, "a stepped widget holds no second model");
+        for widget in 0..2 {
+            assert_eq!(page.hosted(widget).body(), &Body::Picture);
+            assert_eq!(page.lookahead(widget), None, "a stepped widget holds no second model");
+        }
     }
-    let work = page.hosted(0).work();
-    assert_eq!(work.projected, 1, "one projection, then steps: {work:?}");
-    assert!(work.stepped >= 239 && work.cloned <= work.projected, "each hour is a step of a held model, never a clone of it: {work:?}");
+    for widget in 0..2 {
+        let work = page.hosted(widget).work();
+        assert_eq!(work.projected, 1, "widget {widget}: one projection, then steps across four gaps: {work:?}");
+        assert!(work.stepped >= 239 && work.cloned <= work.projected, "widget {widget}: each hour is a step of a held model, never a clone of it: {work:?}");
+    }
     let spent = store.cost();
     assert_eq!((spent.level_entries, spent.window_records), (first.level_entries, first.window_records), "playing reads no level again");
-    assert!(spent.hour_entries - first.hour_entries <= 241 + 16, "only the hours played: {spent:?}");
+    assert!(spent.hour_entries - first.hour_entries <= 2 * (241 + 16), "only the hours played, for the chart and the timeline: {spent:?}");
     let (content, hour) = page.hosted(0).shows().unwrap();
     let model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
     assert_eq!(hour, 49_140);
-    assert_eq!(**model, *chart(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "the stepped model is its window projected at the hour, across a gap");
+    assert_eq!(**model, *chart(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "the stepped model is its window projected at the hour, across the gaps");
+    let (content, hour) = page.hosted(1).shows().unwrap();
+    let runs_model = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
+    assert_eq!(**runs_model, *runs(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "and so is the stepped timeline");
     clock = Clock { position: f64::from(40_000 + YEAR / 2), generation: 1, ..clock };
     drive(&mut page, &mut store, &kit, &clock);
     drive(&mut page, &mut store, &kit, &clock);
