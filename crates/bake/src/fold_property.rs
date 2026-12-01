@@ -684,3 +684,29 @@ fn switching_factory_readings_replaces_every_figure_in_the_slot() {
     assert_eq!(cell(&factories[1], "AAA#0", "civilian.built"), &known(dataset::testing::TWIN_CIVILIAN), "and its civilian count, not the first id's");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
+
+#[test]
+fn a_rewritten_mix_token_moves_its_battalions_at_the_recorded_hour() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Spell { token: 0, literal: 1 }]), HourPlan::recorded(Vec::new())];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let army = states_of(&plan, ARMY);
+    assert!(army[0].table.column("part:unknown:infantry").is_some(), "token 0 is infantry at first");
+    for at in [1, 2] {
+        assert!(army[at].table.column("part:unknown:infantry").is_none(), "hour {at}: token 0 is spelled armour now, so no row is counted as infantry");
+        assert_eq!(cell(&army[at], "AAA#0", "part:unknown:armour"), &Cell::Value(Value::known(widget_core::Fixed::from(3))), "hour {at}: slot 0's three battalions moved with the spelling");
+    }
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn an_unavailable_dictionary_preserves_the_battalion_total_and_withholds_its_group() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, Coverage::Unavailable), HourPlan::recorded(Vec::new())];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let army = states_of(&plan, ARMY);
+    let known = |n: i64| Cell::Value(Value::known(widget_core::Fixed::from(n)));
+    assert_eq!(cell(&army[1], "AAA#0", "battalions"), &known(10), "the total stays known");
+    assert!(army[1].table.column("part:unknown:infantry").is_none(), "no battalion is assigned to a group whose spelling is not witnessed");
+    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:Unresolved sub-unit token 0"), &known(3), "the raw token keeps its battalions, unresolved by name");
+    assert!(army[2].table.column("part:unknown:infantry").is_some(), "the group comes back with the dictionary");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}

@@ -137,6 +137,10 @@ impl<'a> In<'a> {
         self.reader.status() == Status::Complete
     }
 
+    pub fn readable(&self) -> bool {
+        matches!(self.reader.status(), Status::Complete | Status::Truncated { .. })
+    }
+
     pub fn refusal(&self, table: TableId) -> String {
         let title = {
             let words = table.words();
