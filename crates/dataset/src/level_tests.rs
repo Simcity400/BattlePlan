@@ -13,7 +13,8 @@ use crate::stream_out::SeriesOut;
 use crate::stream_replay::SeriesReplay;
 
 pub(crate) const ABSENT: &str = "Scores holds no row for this country at this hour";
-const WHY: [&str; 2] = ["the total was not recorded", "the inputs were not complete"];
+const WHY: [&str; 3] = ["the total was not recorded", "the inputs were not complete", GAP];
+const GAP: &str = "No session was recorded at this hour";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Op {
@@ -33,7 +34,7 @@ fn hour() -> impl Strategy<Value = Hour> {
     let op = prop_oneof![6 => (0..6u8, 0..5u8).prop_map(|(k, v)| Op::Set(k, v)), 1 => (0..6u8, 0..2u8).prop_map(|(k, w)| Op::Missing(k, w)), 1 => (0..6u8).prop_map(Op::Gone)];
     prop_oneof![
         30 => (proptest::bool::weighted(0.03), proptest::collection::vec(op, 0..3)).prop_map(|(fresh, ops)| Hour::Lit { fresh, ops }),
-        1 => (0..2u8).prop_map(Hour::Blind),
+        1 => (0..3u8).prop_map(Hour::Blind),
         1 => Just(Hour::Gap),
     ]
 }
@@ -50,7 +51,7 @@ pub(crate) fn write(first: i32, hours: &[Hour], seeds: &[i32]) -> Vec<(i32, Vec<
         let hour = first + i32::try_from(i).unwrap_or(0);
         out.begin(hour);
         match planned {
-            Hour::Gap => out.dark(Dark::Gap(Arc::from("No session was recorded at this hour"))),
+            Hour::Gap => out.dark(Dark::Gap(Arc::from(GAP))),
             Hour::Blind(w) => out.dark(Dark::Blind(Arc::from(WHY[usize::from(*w)]))),
             Hour::Lit { fresh, ops } => {
                 let listing = out.lit() || *fresh;
@@ -129,7 +130,7 @@ pub(crate) fn oracle(replay: &SeriesReplay) -> BTreeMap<u64, Held> {
 fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum>> {
     let mut decoder = Decoder::default();
     let mut replay = SeriesReplay::default();
-    let mut out: BTreeMap<(usize, i64), BTreeMap<u64, (Sum, Option<Arc<str>>)>> = BTreeMap::new();
+    let mut out: BTreeMap<(usize, i64), BTreeMap<u64, (Sum, Option<crate::testing::Explain>)>> = BTreeMap::new();
     let all: Vec<u64> = {
         let mut d = Decoder::default();
         let mut keys: Vec<u64> = stream.iter().flat_map(|(h, b)| d.hour(*h, b).unwrap()).filter_map(|r| match r {
@@ -150,7 +151,7 @@ fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum
             for &key in &all {
                 let held = state.get(&key).cloned().unwrap_or_default();
                 let (sum, first) = at.entry(key).or_insert((Sum::EMPTY, None));
-                *sum = crate::testing::summed(*sum, first, &held);
+                *sum = crate::testing::summed(*sum, first, &held, replay.dark().filter(|_| key == level::RECORDED));
             }
         }
     }
