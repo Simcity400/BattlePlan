@@ -163,7 +163,7 @@ fn a_drag_is_consumed_before_any_click_action() {
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
     let l = &d.layout;
-    let dragged = ChartState { drag: Some(crate::layout::Drag { x: l.plot.x0 + 10.0, window: (m.series.origin(), m.hour()), moved: true }), ..ChartState::default() };
+    let dragged = ChartState { drag: Some(crate::layout::Drag { x: l.plot.x0 + 10.0, window: (m.series.origin(), m.hour()), moved: true, pin: None }), ..ChartState::default() };
     let marker = l.markers.iter().find(|x| x.key == RowKey::from("m1")).unwrap().hit.centre();
     let release = |over: ChartTarget, at: Point| Input::Release { at, over: Some(widget_core::Hit { target: over, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, intents) = TimeChart::reduce(&m, l, &dragged, &release(ChartTarget::Marker(RowKey::from("m1")), marker), &kit.cx());
@@ -213,8 +213,11 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
             return Err(format!("the {what} hour {h} is outside {first}..={last}"));
         }
     }
-    if let Some(d) = s.drag.filter(|d| !inside(d.window.0) || !inside(d.window.1)) {
+    if let Some(d) = s.drag.as_ref().filter(|d| !inside(d.window.0) || !inside(d.window.1)) {
         return Err(format!("a drag holds a window {:?} outside {first}..={last}", d.window));
+    }
+    if let Some(p) = s.drag.as_ref().and_then(|d| d.pin.as_ref()).filter(|p| !inside(p.hour)) {
+        return Err(format!("a press holds the hour {} outside {first}..={last}", p.hour));
     }
     if let Some(crate::Zoom::Window(a, z)) = s.zoom
         && !(inside(a) && inside(z) && a < z)

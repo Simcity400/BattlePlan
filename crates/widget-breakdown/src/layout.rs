@@ -35,7 +35,7 @@ pub enum Mark {
     Band { key: Key, rect: Rect, colour: Color },
     Focus { key: Key, rect: Rect },
     Fill { key: Key, rect: Tween<Rect>, colour: Color, radius: f32, corners: Corners },
-    Outline { key: Key, rect: Rect, colour: Color, width: f32, radius: f32 },
+    Outline { key: Key, rect: Tween<Rect>, colour: Color, width: f32, radius: f32 },
     Hatch { key: Key, rect: Tween<Rect>, radius: f32 },
     Sector { key: Key, centre: Point, radii: (f32, f32), angles: Tween<(f32, f32)>, gap: f32, colour: Color },
     Text { key: Key, origin: Point, text: ShapedText, ink: Color },

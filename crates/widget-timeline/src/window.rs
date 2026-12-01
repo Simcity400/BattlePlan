@@ -42,11 +42,11 @@ pub fn shown(m: &TimelineModel, zoom: Option<&Zoom>) -> Span {
 pub fn settled(m: &TimelineModel, zoom: Option<&Zoom>) -> Option<Zoom> {
     let z = zoom?;
     let all = full(m);
-    if z.span >= all.hours() && z.end.is_none() {
+    let span = z.span.clamp(1, all.hours().max(1));
+    let end = z.end.map(|e| e.max(all.start.saturating_add(span))).filter(|&e| e < all.end);
+    if span >= all.hours() && end.is_none() {
         return None;
     }
-    let span = z.span.clamp(1, all.hours().max(1));
-    let end = z.end.filter(|&e| e < all.end).map(|e| e.max(all.start.saturating_add(span)));
     Some(Zoom { span, end })
 }
 
