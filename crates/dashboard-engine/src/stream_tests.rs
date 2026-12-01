@@ -1038,3 +1038,29 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     let found = ask(&mut store, &scores(), 5_000, scope);
     assert!(matches!(found, Found::Damaged(c) if c == late), "and so is a series record the open bucket reads: {found:?}");
 }
+
+#[test]
+fn discarding_zoom_scopes_releases_their_store_windows() {
+    let branch = Span::new(220_000, 220_000 + 2 * YEAR).unwrap();
+    let root = Root::new("zooms", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
+    let mut store = root.store();
+    let mut engine = crate::core::Engine::new();
+    engine.set_extent(branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let mut shown: Option<usize> = None;
+    for range in 0..100 {
+        let a = branch.first() + range * 97;
+        let source = engine.source(scores(), Some(Scope { trailing: None, px: 512, zoom: Some((a, a + 400)) }));
+        if let Some(old) = shown.replace(source).filter(|old| *old != source) {
+            engine.release(old);
+        }
+        for request in engine.frame(&clock).requests {
+            let delivery = store.read(engine.instance(request.source), &request);
+            engine.deliver(delivery);
+        }
+        engine.presented();
+        assert!(engine.decide(source, false).now.is_some(), "range {range} is read and shown");
+    }
+    assert_eq!(store.windows(), 1, "after a hundred ranges the store holds the one window still shown");
+}

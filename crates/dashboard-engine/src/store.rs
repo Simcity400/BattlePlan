@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use dataset::chart_read::{self, Edge};
 use dataset::level::{LEVELS, bucket_of, bucket_start, level_span};
@@ -113,7 +113,7 @@ impl chart_read::Source for Files<'_> {
 }
 
 struct Held {
-    window: Arc<Window>,
+    window: Weak<Window>,
     generation: u64,
     first: i32,
     shift: u32,
@@ -183,6 +183,11 @@ impl Store {
 
     pub fn cost(&self) -> chart_read::Cost {
         self.cost
+    }
+
+    #[cfg(test)]
+    pub(crate) fn windows(&self) -> usize {
+        self.windows.len()
     }
 
     pub fn repaired(&mut self, damage: &Damage) {
@@ -315,11 +320,12 @@ impl Store {
             return Found::Failed(format!("{instance} is not a registered dataset, so the files it is baked into are not known"));
         };
         let key = (instance.clone(), scope);
-        let reuse = self.windows.get(&key).is_some_and(|h| h.generation == request.generation && h.first == first && h.shift == shift && h.window.read <= hour);
-        if !reuse {
+        self.windows.retain(|_, held| held.window.strong_count() > 0);
+        let reuse = self.windows.get(&key).and_then(|h| h.window.upgrade().filter(|w| h.generation == request.generation && h.first == first && h.shift == shift && w.read <= hour));
+        if reuse.is_none() {
             self.windows.remove(&key);
         }
-        let from = self.windows.get(&key).map_or(first, |held| held.window.through() + 1);
+        let from = reuse.as_ref().map_or(first, |window| window.through() + 1);
         let shows = if from > hour {
             hour
         } else {
@@ -332,18 +338,18 @@ impl Store {
             }
         };
         let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
-        let result = if reuse {
-            let held = self.windows.get_mut(&key).expect("a held window");
-            Self::extend(&mut files, held, shows, series, &mut self.cost)
-        } else {
-            Self::open(&mut files, first, shows, shift, series, &mut self.cost).map(|held| {
-                held.map(|mut held| {
+        let result = match reuse {
+            Some(window) => {
+                let held = self.windows.get_mut(&key).expect("a held window");
+                Self::extend(&mut files, held, window, shows, series, &mut self.cost)
+            }
+            None => Self::open(&mut files, first, shows, shift, series, &mut self.cost).map(|opened| {
+                opened.map(|(mut held, window)| {
                     held.generation = request.generation;
-                    let window = Arc::clone(&held.window);
                     self.windows.insert(key.clone(), held);
                     window
                 })
-            })
+            }),
         };
         let failed = files.failed.take().or_else(|| files.reading.map(|chunk| (chunk, timeline::Error::Corrupt(MALFORMED))));
         match result {
@@ -363,7 +369,7 @@ impl Store {
         }
     }
 
-    fn open(files: &mut Files<'_>, first: i32, shows: i32, shift: u32, series: bool, cost: &mut chart_read::Cost) -> Result<Option<Held>, String> {
+    fn open(files: &mut Files<'_>, first: i32, shows: i32, shift: u32, series: bool, cost: &mut chart_read::Cost) -> Result<Option<(Held, Arc<Window>)>, String> {
         if shows < first {
             return Ok(None);
         }
@@ -373,13 +379,15 @@ impl Store {
             let gains = tagged(std::mem::take(&mut read.gains), shift);
             let edge = read.edge.clone();
             let through = edge.through;
-            return Ok(Some(Held { window: Window::new(Base::Series(read), first, through, gains), generation: 0, first, shift, edge: Some(edge), decoder: Decoder::default() }));
+            let window = Window::new(Base::Series(read), first, through, gains);
+            return Ok(Some((Held { window: Arc::downgrade(&window), generation: 0, first, shift, edge: Some(edge), decoder: Decoder::default() }, window)));
         }
         let chunks = files.chunks;
         let from = dataset::chunk_of(chunks, first).map_or(first, |c| chunks[c].first());
         let mut decoder = Decoder::default();
         let (gains, through) = Self::records(files, &mut decoder, from, shows, cost)?;
-        Ok(Some(Held { window: Window::new(Base::History { from }, first, through, gains), generation: 0, first, shift, edge: None, decoder }))
+        let window = Window::new(Base::History { from }, first, through, gains);
+        Ok(Some((Held { window: Arc::downgrade(&window), generation: 0, first, shift, edge: None, decoder }, window)))
     }
 
     fn records(files: &mut Files<'_>, decoder: &mut Decoder, from: i32, through: i32, cost: &mut chart_read::Cost) -> Result<(Vec<(i32, Gain)>, i32), String> {
@@ -413,10 +421,10 @@ impl Store {
         Ok((gains, shows))
     }
 
-    fn extend(files: &mut Files<'_>, held: &mut Held, hour: i32, series: bool, cost: &mut chart_read::Cost) -> Result<Option<Arc<Window>>, String> {
-        let through = held.window.through();
+    fn extend(files: &mut Files<'_>, held: &mut Held, window: Arc<Window>, hour: i32, series: bool, cost: &mut chart_read::Cost) -> Result<Option<Arc<Window>>, String> {
+        let through = window.through();
         if hour <= through {
-            return Ok(Some(Arc::clone(&held.window)));
+            return Ok(Some(window));
         }
         let (gains, shows) = match held.edge.as_mut() {
             Some(edge) if series => {
@@ -427,9 +435,9 @@ impl Store {
             _ => Self::records(files, &mut held.decoder, through + 1, hour, cost)?,
         };
         if shows > through {
-            held.window.extend(shows, gains);
+            window.extend(shows, gains);
         }
-        Ok(Some(Arc::clone(&held.window)))
+        Ok(Some(window))
     }
 }
 
