@@ -444,14 +444,9 @@ impl LevelBuilder {
 
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<(), CodecError> {
         let records = self.decoder.hour(hour, bytes)?;
-        if records.iter().any(|r| matches!(r, Record::Set { key: RECORDED, .. } | Record::Gone { key: RECORDED })) {
-            return Err(refused(format!("hour {hour} sets series key {RECORDED}, which the levels hold as the recording's coverage")));
-        }
-        if (hour == self.chunk.first() || crate::stream::segment_starts(hour)) && !records.iter().any(|r| matches!(r, Record::Seed { .. })) {
-            return Err(refused(format!("hour {hour} starts a chunk or a 256-hour segment but holds no seed, so a reader starting there would not see what is held")));
-        }
-        if records.iter().any(|r| matches!(r, Record::Seed { .. })) && !records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_))) {
-            return Err(refused(format!("the seed at hour {hour} is neither lit nor dark, so it says nothing about what was recorded")));
+        if let Err(refusal) = self.admits(hour, &records) {
+            self.decoder.rewind();
+            return Err(refusal);
         }
         let changes = self.population.hour(hour, &records);
         let at = i64::from(hour);
@@ -484,6 +479,21 @@ impl LevelBuilder {
         let keep = usize::from(!closed && !self.out[level].is_empty());
         let n = self.out[level].len() - keep;
         self.out[level].drain(..n).collect()
+    }
+}
+
+impl LevelBuilder {
+    fn admits(&self, hour: i32, records: &[Record]) -> Result<(), CodecError> {
+        if records.iter().any(|r| matches!(r, Record::Set { key: RECORDED, .. } | Record::Gone { key: RECORDED })) {
+            return Err(refused(format!("hour {hour} sets series key {RECORDED}, which the levels hold as the recording's coverage")));
+        }
+        if (hour == self.chunk.first() || crate::stream::segment_starts(hour)) && !records.iter().any(|r| matches!(r, Record::Seed { .. })) {
+            return Err(refused(format!("hour {hour} starts a chunk or a 256-hour segment but holds no seed, so a reader starting there would not see what is held")));
+        }
+        if !crate::stream::seeds_marked(records) {
+            return Err(refused(format!("a seed at hour {hour} is neither lit nor dark, so it says nothing about what was recorded")));
+        }
+        Ok(())
     }
 }
 

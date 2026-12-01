@@ -2,7 +2,7 @@ use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Nod
 use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::model::series::Summary;
+use widget_core::model::series::{Summary, flag};
 use widget_core::paint::{hatch, legend};
 use widget_core::model::series::History;
 use widget_core::{Drawn, Fade, Out, Projection, Shown, Stack, StackItem, Window};
@@ -413,7 +413,15 @@ fn piece_shown(sum: &Summary) -> Option<Shown> {
     }
 }
 
-fn line_pieces(h: &History, l: &ChartLayout, chunk: u64, o: f32, scratch: &mut Scratch) -> Option<(Option<Point>, bool)> {
+fn darkened(model: &TimeChartModel, lo: u64, hi: u64, sum: Summary) -> Summary {
+    match model.darkness_over(lo, hi) {
+        (false, _) => sum,
+        (true, true) => Summary { flags: flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY },
+        (true, false) => Summary { flags: sum.flags | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..sum },
+    }
+}
+
+fn line_pieces(model: &TimeChartModel, h: &History, l: &ChartLayout, chunk: u64, o: f32, scratch: &mut Scratch) -> Option<(Option<Point>, bool)> {
     let (s, c) = (l.shift, l.chunk);
     let head = l.covered.saturating_sub(1);
     let last = head >> s;
@@ -432,7 +440,7 @@ fn line_pieces(h: &History, l: &ChartLayout, chunk: u64, o: f32, scratch: &mut S
     let mut prev: Option<Point> = None;
     if lo > 0 {
         split(&mut raw, s, from, buf[0], headf, pieces);
-        prev = pieces.last().filter(|p| p.sum.has_value() && !p.sum.breaks_after()).map(|p| Point::new(p.x - o, p.sum.last));
+        prev = pieces.last().map(|p| (p, darkened(model, p.lo, p.hi, p.sum))).filter(|(_, sum)| sum.has_value() && !sum.breaks_after()).map(|(p, sum)| Point::new(p.x - o, sum.last));
         pieces.clear();
     }
     for b in lo..=hi {
@@ -440,9 +448,10 @@ fn line_pieces(h: &History, l: &ChartLayout, chunk: u64, o: f32, scratch: &mut S
     }
     for p in pieces.iter_mut() {
         p.x -= o;
+        p.sum = darkened(model, p.lo, p.hi, p.sum);
     }
     let onward = hi < last && {
-        let nb = buf[usize::try_from(ahead - from).unwrap_or_default()];
+        let nb = darkened(model, ahead << s, (ahead + 1) << s, buf[usize::try_from(ahead - from).unwrap_or_default()]);
         nb.has_value() && !nb.breaks_before()
     };
     Some((prev, onward))
@@ -451,7 +460,7 @@ fn line_pieces(h: &History, l: &ChartLayout, chunk: u64, o: f32, scratch: &mut S
 #[expect(clippy::too_many_arguments, reason = "a chunk line is drawn from the layout, its line, its chunk, the origin its records are relative to and the step's scratch buffers")]
 fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: u64, o: f32, scratch: &mut Scratch, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let Some(series) = model.series.line(&line.key) else { return };
-    let Some((mut prev, onward)) = line_pieces(&series.history, l, chunk, o, scratch) else { return };
+    let Some((mut prev, onward)) = line_pieces(model, &series.history, l, chunk, o, scratch) else { return };
     let step = l.step;
     let area = line.area.then(|| line.colour.with_alpha(cx.styles.time_chart.focus_area_top_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX)));
     let gk = line_key(line).child(("chunk", chunk));
@@ -542,7 +551,8 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], share: bo
     if sums.iter().all(Summary::is_empty) {
         return;
     }
-    if shift == 0 || !sums.iter().any(|s| uneven(s, share)) {
+    let floor = raws.iter().map(|r| r.floor(b, shift)).max().unwrap_or(0);
+    if shift == 0 || shift <= floor || !sums.iter().any(|s| uneven(s, share)) {
         out.push((b << shift, (b + 1) << shift));
         cols.extend_from_slice(sums);
         return;
@@ -556,7 +566,10 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], share: bo
     columns(raws, k, (b << 1) + 1, &right, share, out, cols);
 }
 
-fn column_shown(col: &[Summary], share: bool) -> Option<Shown> {
+fn column_shown(col: &[Summary], share: bool, known: bool) -> Option<Shown> {
+    if !known && col.iter().any(|v| !v.is_empty()) {
+        return Some(Shown::Missing);
+    }
     if col.iter().any(Summary::is_partial) {
         return Some(Shown::Partial);
     }
@@ -577,7 +590,13 @@ fn column_shown(col: &[Summary], share: bool) -> Option<Shown> {
 struct Columns {
     spans: Vec<(u64, u64)>,
     cols: Vec<Summary>,
+    known: Vec<bool>,
     own: std::ops::Range<usize>,
+}
+
+fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
+    let s = &model.series;
+    model.known(s.hour_of(a), s.hour_of(z.saturating_sub(1).max(a)).min(model.hour()))
 }
 
 fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours: bool) -> Option<Columns> {
@@ -615,7 +634,8 @@ fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours
         spans.push(span);
         cols.extend(col);
     }
-    Some(Columns { spans, cols, own })
+    let known = spans.iter().map(|&span| known_over(model, span)).collect();
+    Some(Columns { spans, cols, known, own })
 }
 
 fn edge(model: &TimeChartModel, l: &ChartLayout, b: u64, first: bool) -> Option<((u64, u64), Vec<Summary>)> {
@@ -647,14 +667,14 @@ pub fn seam(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut at: Vec<Option<Knot>> = Vec::new();
     if let Some((span, col)) = lo.checked_sub(1).and_then(|b| edge(model, l, b, false)) {
-        let exact = knots(&col, share, &mut at) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, span), &mut at) == Some(Shown::Exact);
         (span, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| (k.bottom.to_bits(), k.top.to_bits(), k.up)).hash(&mut h);
         }
     }
     if let Some((span, col)) = (hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
-        let exact = knots(&col, share, &mut at) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, span), &mut at) == Some(Shown::Exact);
         (span.0, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| k.up).hash(&mut h);
@@ -670,8 +690,8 @@ struct Knot {
     up: bool,
 }
 
-fn knots(col: &[Summary], share: bool, out: &mut Vec<Option<Knot>>) -> Option<Shown> {
-    let shown = column_shown(col, share);
+fn knots(col: &[Summary], share: bool, known: bool, out: &mut Vec<Option<Knot>>) -> Option<Shown> {
+    let shown = column_shown(col, share, known);
     let gap = shown != Some(Shown::Exact);
     let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
     let (mut up, mut down) = (0.0f64, 0.0f64);
@@ -696,7 +716,7 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o
     let st = &cx.styles.time_chart;
     let share = l.form == Form::Share;
     let linear = !l.step;
-    let Some(Columns { spans, cols, own }) = stack_columns(model, l, chunk, linear) else { return };
+    let Some(Columns { spans, cols, known, own }) = stack_columns(model, l, chunk, linear) else { return };
     let gk = Key::of(("tc", "stack")).child(("chunk", chunk));
     out.b.join(gk);
     let mut keys = 0u32;
@@ -707,7 +727,7 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o
     for (p, &(a, z)) in spans.iter().enumerate() {
         let x0 = a as f32 - o;
         let x1 = z.min(l.covered) as f32 - o;
-        let shown = knots(&cols[p * width..(p + 1) * width], share, &mut at);
+        let shown = knots(&cols[p * width..(p + 1) * width], share, known[p], &mut at);
         cells.push((x0, x1, shown == Some(Shown::Exact)));
         if own.contains(&p) && matches!(shown, Some(Shown::Partial | Shown::Missing | Shown::Withheld)) {
             match unknown.last_mut() {
@@ -796,7 +816,7 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
             Form::Lines => {
                 for line in &l.lines {
                     let Some(series) = model.series.line(&line.key) else { continue };
-                    if line_pieces(&series.history, l, c, 0.0, &mut scratch).is_some() {
+                    if line_pieces(model, &series.history, l, c, 0.0, &mut scratch).is_some() {
                         for shown in scratch.pieces.iter().filter_map(|p| piece_shown(&p.sum)) {
                             add(line.key.as_str(), "history", shown);
                         }
@@ -805,9 +825,9 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
             }
             Form::Stacked | Form::Share => {
                 let width = model.series.lines().len().max(1);
-                if let Some(Columns { cols, .. }) = stack_columns(model, l, c, false) {
-                    for col in cols.chunks(width) {
-                        if let Some(shown) = column_shown(col, l.form == Form::Share) {
+                if let Some(Columns { cols, known, .. }) = stack_columns(model, l, c, false) {
+                    for (col, known) in cols.chunks(width).zip(known) {
+                        if let Some(shown) = column_shown(col, l.form == Form::Share, known) {
                             add("stack", "column", shown);
                         }
                     }

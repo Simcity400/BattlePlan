@@ -1012,7 +1012,7 @@ fn pending_extent_stays_pending() {
     use widget_core::value::ValueKind as K;
     let cases = [
         (known(25), loading.clone(), K::Pending),
-        (loading.clone(), known(100), K::Pending),
+        (loading, known(100), K::Pending),
         (known(25), unread(), K::NotRecorded),
         (known(25), Value::NotApplicable(reason("No track")), K::NotApplicable),
         (known(25), partial(0), K::NotRecorded),

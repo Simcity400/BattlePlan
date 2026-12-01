@@ -150,6 +150,7 @@ pub struct GapFacts<'a> {
     pub first: i32,
     pub last: i32,
     pub open: bool,
+    pub kind: widget_core::model::Darkness,
     pub reason: &'a Reason,
 }
 
@@ -159,7 +160,7 @@ impl GapFacts<'_> {
     }
 
     pub fn speech(&self) -> String {
-        format!("{NOT_RECORDED_FROM} {}: {}", self.range(), self.reason.as_str())
+        format!("{NOT_RECORDED_FROM} {}: {}. {}", self.range(), self.kind.words(), self.reason.as_str())
     }
 
     pub fn tip(&self) -> TipRow {
@@ -168,7 +169,7 @@ impl GapFacts<'_> {
 }
 
 pub fn gap(g: &Gap, hour: i32) -> GapFacts<'_> {
-    GapFacts { first: g.first, last: g.last.unwrap_or(hour).min(hour), open: g.last.is_none(), reason: &g.reason }
+    GapFacts { first: g.first, last: g.last.unwrap_or(hour).min(hour), open: g.last.is_none(), kind: g.kind, reason: &g.reason }
 }
 
 pub fn gaps_over(spec: &TimelineSpec, hour: i32, from: i32, to: i32) -> impl Iterator<Item = GapFacts<'_>> {

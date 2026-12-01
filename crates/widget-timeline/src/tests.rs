@@ -132,7 +132,7 @@ fn refused_models() -> Vec<(&'static str, TimelineModel, Option<&'static str>, O
         ("an ongoing run with an unseen end", rebuilt(&base, |m| set_run(m, &s, R::Until, Cell::Int(1))), Some("summer\u{1f}s"), Some(col::UNTIL), "cannot be unseen"),
         ("a colour role as a run's paint", rebuilt(&base, |m| set_run(m, &s, R::Paint, Cell::Paint(Paint::Role(scene_style::ColourRole::Accent)))), Some("summer\u{1f}s"), Some(col::PAINT), "colour role"),
         ("a run on a lane the timeline does not hold", rebuilt(&base, |m| set_run(m, &s, R::Lane, Cell::Key(RowKey::from("autumn")))), Some("summer\u{1f}s"), Some(col::LANE), "does not hold"),
-        ("a recording gap after the displayed hour", rebuilt(&base, |m| m.spec.0.gaps.push(crate::Gap { first: FIRST + 450 * DAY, last: None, reason: reason("Not read") })), None, Some(col::GAPS), "after the displayed hour"),
+        ("a recording gap after the displayed hour", rebuilt(&base, |m| m.spec.0.gaps.push(crate::Gap { first: FIRST + 450 * DAY, last: None, kind: crate::Darkness::Gap, reason: reason("Not read") })), None, Some(col::GAPS), "after the displayed hour"),
         ("runs out of start order", rebuilt(&base, |m| set_run(m, &s, R::Start, Cell::Int(i64::from(FIRST + 10 * DAY)))), Some("summer\u{1f}s"), Some(col::START), "start order"),
         ("a run starting before the recording", rebuilt(&base, |m| set_run(m, &w, R::Start, Cell::Int(i64::from(FIRST - 1)))), Some("winter\u{1f}w"), Some(col::START), "before the recording"),
         ("a lane whose name is a picture", rebuilt(&base, |m| m.lanes.set(0, crate::L::Name.at(), Cell::Art(Art::new("x", "x")))), Some("winter"), Some(col::NAME), "wrong kind"),
@@ -213,7 +213,7 @@ fn a_finished_run_is_dimmed_and_an_ongoing_run_is_not() {
 
 fn gapped(hour: i32, since: Since, until: Until) -> TimelineModel {
     let mut b = TimelineBuilder::new(hour, FIRST);
-    b.gap(FIRST + 150 * DAY, Some(FIRST + 160 * DAY), reason("The ideas were not read during these days."));
+    b.gap(FIRST + 150 * DAY, Some(FIRST + 160 * DAY), crate::Darkness::Gap, reason("The ideas were not read during these days."));
     b.lane("slot", text("Economy law"));
     b.run("slot", "a", FIRST, Some(FIRST + 200 * DAY)).label(text("Civilian Economy")).since(since).until(until);
     b.run("slot", "b", FIRST + 250 * DAY, Some(FIRST + 260 * DAY)).label(text("War Economy"));
@@ -464,7 +464,7 @@ fn gap_hours_have_no_run_target() {
     let cx = kit.cx();
     let paused = "The collector was paused.";
     let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
-    b.gap(FIRST + 4, Some(FIRST + 5), reason(paused));
+    b.gap(FIRST + 4, Some(FIRST + 5), crate::Darkness::Gap, reason(paused));
     b.lane("l", text("Lane"));
     b.run("l", "r", FIRST, None);
     let mut p = panel((640.0, 300.0));
@@ -493,7 +493,7 @@ fn clicking_a_recording_gap_between_runs_never_seeks() {
     let cx = kit.cx();
     let paused = "The collector was paused.";
     let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
-    b.gap(FIRST + 4, Some(FIRST + 5), reason(paused));
+    b.gap(FIRST + 4, Some(FIRST + 5), crate::Darkness::Gap, reason(paused));
     b.lane("l", text("Lane"));
     b.run("l", "r", FIRST + 1, Some(FIRST + 2));
     let mut p = panel((640.0, 300.0));
@@ -823,9 +823,9 @@ fn every_state_the_reading_reports_draws_differently_from_the_exact_one() {
     let base = |name: TextValue, since: Since, until: Until, label: TextValue, gap: bool, sub: TextValue| {
         let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
         if gap {
-            b.gap(FIRST + 50 * DAY, Some(FIRST + 60 * DAY), reason("Not read"));
+            b.gap(FIRST + 50 * DAY, Some(FIRST + 60 * DAY), crate::Darkness::Gap, reason("Not read"));
         } else {
-            b.gap(FIRST + 300 * DAY, Some(FIRST + 310 * DAY), reason("Not read"));
+            b.gap(FIRST + 300 * DAY, Some(FIRST + 310 * DAY), crate::Darkness::Gap, reason("Not read"));
         }
         b.lane("l", name).flag(Art::new("flag:0", "ARV")).sub(sub);
         b.run("l", "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY)).label(label).since(since).until(until);
@@ -871,7 +871,7 @@ fn every_state_the_reading_reports_draws_differently_from_the_exact_one() {
     b.lane("l", text("Winter War"));
     let (l, _) = marks(&{
         let mut m = b.build().unwrap().into_model();
-        m.spec.0.gaps.push(crate::Gap { first: FIRST + 300 * DAY, last: Some(FIRST + 310 * DAY), reason: reason("Not read") });
+        m.spec.0.gaps.push(crate::Gap { first: FIRST + 300 * DAY, last: Some(FIRST + 310 * DAY), kind: crate::Darkness::Gap, reason: reason("Not read") });
         m
     }, &cx);
     assert_eq!(shown_as(&l, "gaps", &format!("gap {}", FIRST + 300 * DAY)), Some(Shown::Missing));
@@ -1012,7 +1012,7 @@ fn model_of(g: &Gen) -> TimelineModel {
             break;
         }
         let last = (first + len).min(g.hour);
-        b.gap(FIRST + first, Some(FIRST + last), reason("The recording was not read here."));
+        b.gap(FIRST + first, Some(FIRST + last), crate::Darkness::Gap, reason("The recording was not read here."));
         after = last + 1;
     }
     let mut group: Option<String> = None;
@@ -1460,4 +1460,26 @@ fn the_open_runs_are_indexed_so_a_close_finds_its_run_without_a_scan() {
     assert_eq!(open(&model), vec![run_key("a", "3"), run_key("a", "4")], "a closed run leaves the index and an appended open run joins it");
     let back = Valid::<crate::model::TimelineModel>::read(&model.to_bytes()).unwrap();
     assert_eq!(open(&back), open(&model), "a decoded model holds the same index");
+}
+
+#[test]
+fn a_gap_step_validates_only_the_changed_gap_without_cloning_the_model() {
+    let hour = FIRST + 2_000;
+    let mut b = TimelineBuilder::new(hour, FIRST);
+    for k in 0..100 {
+        b.gap(FIRST + 10 * k, Some(FIRST + 10 * k + 2), crate::Darkness::Gap, reason("Not read"));
+    }
+    b.lane("winter", text("Winter War"));
+    b.run("winter", "w", FIRST + 5, None).label(text("Winter War"));
+    let mut m = v(b.build().unwrap().into_model());
+    crate::model::CLONES.with(|c| c.set(0));
+    let mut spec = m.spec.0.clone();
+    spec.gaps.push(crate::Gap { first: hour + 1, last: None, kind: crate::Darkness::Blind, reason: reason("Not read") });
+    m.apply(&TimelineDelta { hour: Some(hour + 1), spec: Some(spec.clone()), ..TimelineDelta::default() }).unwrap();
+    spec.gaps.last_mut().unwrap().last = Some(hour + 1);
+    m.apply(&TimelineDelta { hour: Some(hour + 2), spec: Some(spec), ..TimelineDelta::default() }).unwrap();
+    assert_eq!(crate::model::CLONES.with(std::cell::Cell::get), 0, "opening and closing a gap clones no part of the model");
+    let mut spec = m.spec.0.clone();
+    spec.gaps[3].last = Some(FIRST + 4_000);
+    assert!(m.apply(&TimelineDelta { spec: Some(spec), ..TimelineDelta::default() }).is_err(), "an edit to an earlier gap is still checked");
 }

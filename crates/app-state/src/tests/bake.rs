@@ -442,7 +442,7 @@ fn a_held_unit_is_tried_again_after_one_two_four_eight_and_sixteen_seconds_then_
         })
     };
     let mut token = rebake(app.step(AppEvent::Damaged { role, revision: "a1".into(), branch: 1, part: part.clone() }).effects()).expect("a damaged part is rebuilt");
-    assert_eq!(app.step(AppEvent::Damaged { role, revision: "a1".into(), branch: 1, part: part.clone() }), Outcome::Ignored(Ignored::Unchanged), "a part already being rebuilt is not asked again");
+    assert_eq!(app.step(AppEvent::Damaged { role, revision: "a1".into(), branch: 1, part }), Outcome::Ignored(Ignored::Unchanged), "a part already being rebuilt is not asked again");
     for wait in [1.0, 2.0, 4.0, 8.0, 16.0] {
         app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Held("readers present".into()) }));
         assert_eq!(app.bakes().wake(), Some(wait), "the next try waits {wait} seconds");

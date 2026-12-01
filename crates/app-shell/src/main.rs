@@ -23,7 +23,7 @@ fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(), String> {
 fn folders(args: &Args) -> Result<Folders, String> {
     let chosen = args::folders(args);
     disjoint(args, &chosen)?;
-    app_shell::io::hold_instance(&chosen.cache().map_err(|error| error.to_string())?)?;
+    app_shell::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
     shader_pipeline::cache::persist_in(entered);
     let data = entered.cache().map_err(|error| error.to_string())?;

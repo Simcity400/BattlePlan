@@ -29,6 +29,7 @@ pub enum Step {
     RetryWidget(usize),
     HoldFiles,
     HoldPool,
+    Scratch(PathBuf),
     OsClick(String),
     Rename([PathBuf; 2]),
     ReplaceOnOpen(PathBuf),
@@ -83,6 +84,7 @@ pub enum Action {
     DeviceLost,
     HoldFiles(bool),
     HoldPool(bool),
+    Scratch(PathBuf),
     OsClick(String),
     Rename([PathBuf; 2]),
     ReplaceOnOpen(PathBuf),
@@ -95,8 +97,14 @@ pub enum Action {
     Snapshot(PathBuf),
 }
 
+pub const CONFINED: &str = "A script step only touches files under the data folder or the scratch folder its script names first";
+
 pub fn parse(text: &str) -> Result<Vec<Step>, String> {
-    serde_json::from_str(text).map_err(|error| format!("The script isn’t a list of steps this BattlePlan reads: {error}"))
+    let steps: Vec<Step> = serde_json::from_str(text).map_err(|error| format!("The script isn’t a list of steps this BattlePlan reads: {error}"))?;
+    if steps.iter().skip(1).any(|step| matches!(step, Step::Scratch(_))) {
+        return Err("A script names its scratch folder once, in its first step.".into());
+    }
+    Ok(steps)
 }
 
 pub fn click(at: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
@@ -133,6 +141,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::RetryWidget(index) => Action::RetryWidget(index),
         Step::HoldFiles => Action::HoldFiles(true),
         Step::HoldPool => Action::HoldPool(true),
+        Step::Scratch(folder) => Action::Scratch(folder),
         Step::OsClick(label) => Action::OsClick(label),
         Step::Rename(paths) => Action::Rename(paths),
         Step::ReplaceOnOpen(from) => Action::ReplaceOnOpen(from),

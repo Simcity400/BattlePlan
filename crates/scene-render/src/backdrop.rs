@@ -240,7 +240,7 @@ impl Blurred {
         let mut prev = (src.create_view(&Default::default()), (src.width(), src.height()));
         for target in levels.iter().chain([&out]) {
             let texel = [1.0 / prev.1.0 as f32, 1.0 / prev.1.1 as f32];
-            let last = std::ptr::eq(target, &out);
+            let last = std::ptr::eq(target, &raw const out);
             let uniform = Chain::pass_buffer(device, queue, count, texel, if last { saturation } else { 1.0 });
             let bind = chain.bind(device, count, &uniform, &prev.0);
             let view = target.create_view(&Default::default());

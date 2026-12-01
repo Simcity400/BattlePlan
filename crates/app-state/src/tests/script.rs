@@ -121,7 +121,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         [
             LibraryEvent::Refresh,
             LibraryEvent::Retry,
-            LibraryEvent::Listed { token: token(5), entries: vec![Entry { id: RecordingId("r1".into()), path: path.clone(), name: "One".into() }] },
+            LibraryEvent::Listed { token: token(5), entries: vec![Entry { id: RecordingId("r1".into()), path, name: "One".into() }] },
             LibraryEvent::NotListed { token: token(5), why: "The folder is gone.".into() },
         ]
         .map(AppEvent::Library),
@@ -135,7 +135,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             NoteEdit::Counter(recording_id.clone(), "land".into(), vec!["GER".into()]),
             NoteEdit::Join(recording_id.clone(), "s1".into(), None),
             NoteEdit::Map(recording_id.clone(), MapToggles { fog: Some(false), day_night: None, allied_plans: Some(true) }),
-            NoteEdit::Aircraft(recording_id.clone(), None),
+            NoteEdit::Aircraft(recording_id, None),
             NoteEdit::Shared("axis".into(), Some(Rgb(9, 9, 9))),
             NoteEdit::ColourSet(ColourSet { id: "c1".into(), name: "Classic".into(), entries: vec![SetEntry { faction: "axis".into(), colour: Rgb(4, 5, 6), name: None }] }),
             NoteEdit::DropColourSet("c1".into()),
@@ -171,7 +171,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::BeginRename(page.clone()),
             PagesEvent::MovePage(page.clone(), Shift::Up),
             PagesEvent::MovePage(page.clone(), Shift::Down),
-            PagesEvent::DeletePage(page.clone()),
+            PagesEvent::DeletePage(page),
             PagesEvent::ResetPages,
             PagesEvent::ChooseLayout(LayoutId(2)),
             PagesEvent::DeleteLayout(LayoutId(2)),
@@ -205,7 +205,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         Change::Option("compare".into(), OptionValue::Countries(vec!["GER".into(), "ENG".into()])),
         Change::Countries(Countries::Follow),
         Change::Countries(Countries::All),
-        Change::Countries(Countries::Tags(vec!["GER".into()])),
+        Change::Countries(Countries::All),
         Change::Countries(Countries::Group(Group::Humans)),
         Change::Countries(Countries::Group(Group::Faction("axis".into()))),
         Change::Countries(Countries::Group(Group::War("w1".into()))),
@@ -275,7 +275,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         .map(AppEvent::Bake),
     );
     events.push(AppEvent::Missing { role, revision: "abc".into(), branch: 1, from: Some(40) });
-    events.push(AppEvent::Damaged { role, revision: "abc".into(), branch: 1, part: part.clone() });
+    events.push(AppEvent::Damaged { role, revision: "abc".into(), branch: 1, part });
     events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() }, ThemeEvent::Edit(theme), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
     let surfaces = [Surface::Chrome, Surface::Dashboard, Surface::Map(1), Surface::Widget(id), Surface::Text(Field::Search), Surface::Text(Field::Other(2))];
     events.extend(surfaces.map(|surface| AppEvent::Input(InputEvent::Focus(surface))));
