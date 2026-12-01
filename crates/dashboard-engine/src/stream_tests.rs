@@ -1151,15 +1151,15 @@ fn seeking_repeatedly_with_a_stalled_reader_bounds_the_store_work_before_the_lat
     }
     let last = queued.last().unwrap().len();
     let wanted = page.wanted();
-    let mut reads = 0;
+    let mut read = Vec::new();
     for job in queued {
         for request in job.into_iter().filter(|request| wanted.wants(request)) {
-            reads += 1;
+            read.push(request.generation);
             let delivery = store.read(page.engine().instance(request.source), &request);
             page.deliver(delivery);
         }
     }
-    assert_eq!(reads, last, "twenty queued scrub positions read only what the latest seek asked");
+    assert_eq!(read, vec![19; last], "twenty queued scrub positions read only what the latest seek asked");
     page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(0).body(), &Body::Picture);
 }
