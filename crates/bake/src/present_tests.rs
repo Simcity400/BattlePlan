@@ -48,7 +48,7 @@ fn plan() -> Plan {
     let factories = &dataset::factories::DATASET;
     let world = native_world::DATASETS[0].descriptor();
     let mut registered = crate::chains();
-    registered.extend(native_world::DATASETS.iter().copied());
+    registered.push(native_world::DATASETS[0]);
     let instances = vec![
         army.descriptor.instance(army.descriptor.defaults()),
         army.descriptor.instance(army.descriptor.params([("count", "host")]).unwrap()),
@@ -677,7 +677,7 @@ fn duplicate_canonical_instances_produce_one_outcome() {
     let instances = vec![army.descriptor.instance(army.descriptor.defaults()), spelled, factories.descriptor.instance(factories.descriptor.defaults()), world.instance(world.defaults()), countries()];
     assert_eq!(instances[0], instances[1], "the two spellings are one instance");
     let mut registered = crate::chains();
-    registered.extend(native_world::DATASETS.iter().copied());
+    registered.push(native_world::DATASETS[0]);
     let plan = Plan { instances, from: None, through: None, workers: 1, registered };
     let done = run(&campaign, &plan);
     assert!(matches!(done.ended, Ended::Complete), "{:?}", done.ended);
