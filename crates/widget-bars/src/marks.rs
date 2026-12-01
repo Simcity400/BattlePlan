@@ -122,8 +122,8 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
         let a = l.axes[0];
         let ty = ticks.top;
         if let Some(unit) = &spec.unit {
-            let t = cx.shape(unit, TypeRole::Label, Some((a.origin - l.body.x0 - st.value_gap).max(0.0)));
-            out.b.text(Key::of(("bars", "unit")), Point::new(l.body.x0, baseline(ty, ticks.height, &t)), &t, muted);
+            let t = cx.shape(unit, TypeRole::Label, Some((a.origin - l.geo.left - st.value_gap).max(0.0)));
+            out.b.text(Key::of(("bars", "unit")), Point::new(l.geo.left, baseline(ty, ticks.height, &t)), &t, muted);
         }
         out.moving(Moving { key: Key::of(("bars", "ticks")), x: a.origin, y: 0.0, offset: 0.0, glide: false, axis: Some((axis_key(0), a.sign)), opacity: 1.0 });
         let n = ticks.ticks.len();
@@ -242,8 +242,8 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl 
                 out.b.set_clip(c);
             }
         }
-        Mark::Outline { axis, rect, colour, width, radius } if *axis == ai => {
-            out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).stroke(*width, *colour));
+        Mark::Outline { axis, rect, colour, width, radius, corners } if *axis == ai => {
+            out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).corners(*corners).stroke(*width, *colour));
         }
         Mark::Tick { axis, x, y0, y1, width, colour } if *axis == ai => {
             let ends = Tween::new((Point::new(x.from, *y0), Point::new(x.from, *y1)), (Point::new(x.to, *y0), Point::new(x.to, *y1)));
