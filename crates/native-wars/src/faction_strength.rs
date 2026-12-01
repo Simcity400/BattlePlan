@@ -1,0 +1,162 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
+use dataset::stream_out::SeriesOut;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
+use game_model::factories::{Group, Unknown, available};
+use replay_data::rows::TableId;
+
+use crate::factions::link;
+
+pub const ABSENT: &str = "The faction has no member at this hour";
+pub const NOT_WHOLE: &str = "A member's factory count does not fit a whole number the game shows";
+pub const OVERFLOW: &str = "The faction's total does not fit a number the chart can show";
+
+pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "The factories available to the faction's members, summed over its members at the hour: each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade")
+    .label("Available factories")
+    .unit("factories");
+
+pub static FACTION_STRENGTH: Descriptor = Descriptor {
+    name: "wars.faction-strength",
+    version: 1,
+    title: "Faction strength",
+    shape: Shape::Series,
+    key: "The faction's recorded id (the id of wars.factions' faction#id keys, which give its name)",
+    columns: &[FACTORIES],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "A faction one of whose members the recording cannot place (no country link or holder) or whose factories are not recorded is not recorded, naming the member; a faction without members is absent; the hour is dark while FactionMembers, CountryLinks or CountryFactories is not complete or who holds each tag is not known",
+};
+
+const FIELDS: [&str; 17] = [
+    "military_total_raw", "military_damaged_raw", "military_to_overlord", "military_to_others",
+    "naval_total_raw", "naval_damaged_raw", "naval_to_overlord", "naval_to_others",
+    "civilian_total_raw", "civilian_damaged_raw", "civilian_to_overlord", "civilian_to_others",
+    "consumer_goods", "contract_payments", "special_projects", "license_imports", "trade_imports",
+];
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &FACTION_STRENGTH,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::FactionMembers, columns: &["faction"], keyed: false },
+        Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
+        Input { table: TableId::CountryFactories, columns: &FIELDS, keyed: true },
+    ],
+    kind: Kind::Series,
+    seed: Seed::HourBefore,
+    open: |_, _| Box::new(FactionStrength::new()),
+};
+
+const MEMBERS_AT: usize = 2;
+const LINKS_AT: usize = 3;
+const FACTORIES_AT: usize = 4;
+
+pub fn member_available(figures: [Option<i64>; 17]) -> Result<i64, Unknown> {
+    let group = |at: usize| Group { total_raw: figures[at], damaged_raw: figures[at + 1], to_overlord: figures[at + 2], to_others: figures[at + 3] };
+    available([group(0), group(4), group(8)], [figures[12], figures[13], figures[14], figures[15], figures[16]])
+}
+
+pub struct FactionStrength {
+    out: SeriesOut,
+    holding: Holding,
+    faction: usize,
+    canonical: usize,
+    fields: [usize; 17],
+}
+
+impl Default for FactionStrength {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FactionStrength {
+    pub fn new() -> Self {
+        Self {
+            out: SeriesOut::new(ABSENT),
+            holding: Holding::default(),
+            faction: fold::column(TableId::FactionMembers, "faction"),
+            canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
+            fields: FIELDS.map(|field| fold::column(TableId::CountryFactories, field)),
+        }
+    }
+
+    fn member(&self, links: &In<'_>, factories: &In<'_>, raw: u32) -> Result<i64, String> {
+        let slot = link(links, self.canonical, raw).ok_or_else(|| format!("A member (country {raw}) is not linked to a recorded country at this hour"))?;
+        let tag = match self.holding.holder(slot) {
+            Some(fold::Holder::One { tag, .. }) => tag.to_owned(),
+            Some(fold::Holder::Many(tags)) => tags.join(" and "),
+            None => return Err(format!("A member (slot {slot}) is not present at this hour")),
+        };
+        let row = self.holding.ids_of_slot(slot).find_map(|id| factories.find(u128::from(id))).ok_or_else(|| format!("A member's value ({tag}) is not recorded at this hour"))?;
+        member_available(self.fields.map(|field| factories.number(field, row))).map_err(|unknown| match unknown {
+            Unknown::NotRecorded => format!("A member's value ({tag}) is not recorded at this hour"),
+            Unknown::NotWhole => NOT_WHOLE.to_owned(),
+        })
+    }
+
+    fn totals(&self, members: &In<'_>, links: &In<'_>, factories: &In<'_>) -> BTreeMap<u64, Result<i64, String>> {
+        let mut totals: BTreeMap<u64, Result<i64, String>> = BTreeMap::new();
+        for (row, raw) in members.rows() {
+            let Some(faction) = members.number(self.faction, row).map(|id| id as u64).filter(|&id| id != 0) else { continue };
+            let total = totals.entry(faction).or_insert(Ok(0));
+            let Ok(sum) = total else { continue };
+            *total = self.member(links, factories, raw as u32).and_then(|value| sum.checked_add(value).ok_or_else(|| OVERFLOW.to_owned()));
+        }
+        totals
+    }
+}
+
+impl Stream for FactionStrength {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        let holders = (at.input(0), at.input(1));
+        self.holding.update(&holders.0, &holders.1);
+        let (members, links, factories) = (at.input(MEMBERS_AT), at.input(LINKS_AT), at.input(FACTORIES_AT));
+        let inputs = [(&members, TableId::FactionMembers), (&links, TableId::CountryLinks), (&factories, TableId::CountryFactories)];
+        if let Some((table, id)) = inputs.iter().find(|(table, _)| !table.complete()) {
+            self.out.dark(Dark::Blind(Arc::from(table.refusal(*id))));
+            return;
+        }
+        if let Some(why) = self.holding.refused() {
+            self.out.dark(Dark::Blind(Arc::from(why)));
+            return;
+        }
+        let lit = self.out.lit();
+        let quiet = inputs.iter().all(|(table, _)| table.quiet() && !table.moved) && holders.0.quiet() && !holders.0.whole;
+        if quiet && !lit {
+            return;
+        }
+        let totals = self.totals(&members, &links, &factories);
+        let present: BTreeSet<u64> = totals.keys().copied().collect();
+        let gone: Vec<u64> = self.out.keys().filter(|key| !present.contains(key)).collect();
+        for key in gone {
+            self.out.gone(key);
+        }
+        for (faction, total) in totals {
+            self.out.set(faction, match total {
+                Ok(value) => Reading::Value(value),
+                Err(why) => Reading::Missing(Arc::from(why)),
+            });
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.holding = Holding::default();
+        self.out.begin(hour);
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}
