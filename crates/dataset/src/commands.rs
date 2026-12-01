@@ -1,0 +1,770 @@
+use std::collections::BTreeMap;
+use std::mem::size_of;
+
+const NO_COUNTRY_LINKS: &str = "Country links were not recorded at this hour";
+const ZERO_COUNTRY_REF: &str = "Actor has no country reference (country 0)";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub orders: u64,
+    pub paused_orders: u64,
+    pub unresolved: u64,
+    pub unclassified: u64,
+    pub paused_unresolved: u64,
+}
+
+impl Counts {
+    pub fn add(&mut self, other: Self) {
+        self.orders += other.orders;
+        self.paused_orders += other.paused_orders;
+        self.unresolved += other.unresolved;
+        self.unclassified += other.unclassified;
+        self.paused_unresolved += other.paused_unresolved;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticks {
+    pub ticks: u128,
+    pub frequency: u64,
+    pub complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockReading {
+    pub timeline: u32,
+    pub session: u64,
+    pub recorded_ticks: u128,
+    pub playing_ticks: Option<u128>,
+    pub frequency: u64,
+    pub complete: bool,
+    pub from_qpc: u64,
+    pub to_qpc: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorCountry<'a> {
+    Placed { slot: u32, tag: Option<&'a str> },
+    Observer,
+    Unplaced { raw: u32, tag: Option<&'a str>, reason: &'a str },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorHour<'a> {
+    pub timeline: u32,
+    pub session: u64,
+    pub actor: u64,
+    pub player_id: &'a str,
+    pub player_name: Result<&'a str, &'a str>,
+    pub country: ActorCountry<'a>,
+    pub counts: Counts,
+    pub counts_incomplete: bool,
+    pub unpaused: Option<Ticks>,
+    pub pause_unknown: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountryKey<'a> {
+    Placed { slot: u32, tag: Option<&'a str> },
+    Unplaced { raw: u32, tag: Option<&'a str>, reason: &'a str },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountryPlayer<'a> {
+    pub player_id: &'a str,
+    pub player_name: Result<&'a str, &'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryHour<'a> {
+    pub country: CountryKey<'a>,
+    pub counts: Counts,
+    pub counts_incomplete: bool,
+    pub unpaused: Vec<Ticks>,
+    pub pause_unknown: bool,
+    pub players: Vec<CountryPlayer<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub from_qpc: u64,
+    pub to_qpc: u64,
+    pub hour: i32,
+    pub paused: bool,
+    pub complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HourCounts {
+    pub hour: i32,
+    pub counts: Counts,
+    pub incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observation {
+    pub at_qpc: u64,
+    pub end_qpc: u64,
+    pub country: u32,
+    pub tag: Option<String>,
+    pub name: Result<String, String>,
+    pub counts: Vec<HourCounts>,
+}
+
+impl Observation {
+    fn counts_at(&self, hour: i32) -> (Counts, bool) {
+        match self.counts.binary_search_by_key(&hour, |entry| entry.hour) {
+            Ok(at) => (self.counts[at].counts, self.counts[at].incomplete),
+            Err(_) => (Counts::default(), false),
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.tag.as_ref().map_or(0, String::capacity)
+            + match &self.name {
+                Ok(text) | Err(text) => text.capacity(),
+            }
+            + self.counts.capacity() * size_of::<HourCounts>()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorTimeline {
+    pub actor: u64,
+    pub player_id: String,
+    pub observations: Vec<Observation>,
+}
+
+impl ActorTimeline {
+    fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.player_id.capacity()
+            + self.observations.capacity() * size_of::<Observation>()
+            + self.observations.iter().map(|obs| obs.memory_bytes() - size_of::<Observation>()).sum::<usize>()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimelineInput {
+    pub hours: (i32, i32),
+    pub session: u64,
+    pub capture: u64,
+    pub world: u64,
+    pub frequency: u64,
+    pub spans: Vec<Span>,
+    pub actors: Vec<ActorTimeline>,
+    pub unknown_hours: Vec<i32>,
+    pub paused_unknown_hours: Vec<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Placement {
+    Placed(u32),
+    Unplaced(String),
+}
+
+impl Placement {
+    fn memory_bytes(&self) -> usize {
+        match self {
+            Placement::Placed(_) => 0,
+            Placement::Unplaced(reason) => reason.capacity(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Timing {
+    ticks: Vec<u128>,
+    faults: Vec<u32>,
+    gaps: Vec<u32>,
+    missing_ticks: Vec<(u32, u128)>,
+}
+
+impl Timing {
+    fn new(spans: &[Span]) -> Self {
+        let len = spans.len().saturating_add(1);
+        let mut ticks = Vec::with_capacity(len);
+        let mut faults = Vec::with_capacity(len);
+        let mut gaps = Vec::with_capacity(len);
+        let mut missing_ticks = Vec::new();
+        ticks.push(0);
+        faults.push(0);
+        gaps.push(0);
+        for (index, span) in spans.iter().enumerate() {
+            let previous = index.checked_sub(1).map(|i| &spans[i]);
+            let unpaused = if span.paused { 0 } else { span.to_qpc.saturating_sub(span.from_qpc) };
+            ticks.push(ticks.last().copied().unwrap_or(0) + u128::from(unpaused));
+            faults.push(faults.last().copied().unwrap_or(0) + u32::from(!span.complete));
+            let gap = previous.is_some_and(|prev| prev.to_qpc < span.from_qpc || i64::from(prev.hour) + 1 < i64::from(span.hour));
+            if let Some(prev) = previous.filter(|p| p.to_qpc < span.from_qpc) {
+                let held = missing_ticks.last().map_or(0, |&(_, total)| total) + u128::from(span.from_qpc - prev.to_qpc);
+                if let Ok(at) = u32::try_from(index) {
+                    missing_ticks.push((at, held));
+                }
+            }
+            gaps.push(gaps.last().copied().unwrap_or(0) + u32::from(gap));
+        }
+        Self { ticks, faults, gaps, missing_ticks }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.ticks.capacity() * size_of::<u128>()
+            + self.faults.capacity() * size_of::<u32>()
+            + self.gaps.capacity() * size_of::<u32>()
+            + self.missing_ticks.capacity() * size_of::<(u32, u128)>()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Timeline {
+    hours: (i32, i32),
+    session: u64,
+    frequency: u64,
+    spans: Vec<Span>,
+    timing: Timing,
+    actors: Vec<ActorTimeline>,
+    unknown_hours: Vec<i32>,
+    paused_unknown_hours: Vec<i32>,
+}
+
+impl Timeline {
+    fn new(mut input: TimelineInput) -> Self {
+        input.unknown_hours.sort_unstable();
+        input.unknown_hours.dedup();
+        input.paused_unknown_hours.sort_unstable();
+        input.paused_unknown_hours.dedup();
+        for actor in &mut input.actors {
+            for obs in &mut actor.observations {
+                obs.counts.sort_unstable_by_key(|entry| entry.hour);
+            }
+        }
+        let timing = Timing::new(&input.spans);
+        Self {
+            hours: input.hours,
+            session: input.session,
+            frequency: input.frequency,
+            spans: input.spans,
+            timing,
+            actors: input.actors,
+            unknown_hours: input.unknown_hours,
+            paused_unknown_hours: input.paused_unknown_hours,
+        }
+    }
+
+    fn contains(&self, hour: i32) -> bool {
+        self.hours.0 <= hour && hour <= self.hours.1
+    }
+
+    fn clock(&self, timeline: u32, hour: i32) -> Option<ClockReading> {
+        if !self.contains(hour) || self.frequency == 0 {
+            return None;
+        }
+        let from = self.spans.partition_point(|span| span.hour < hour);
+        let to = self.spans.partition_point(|span| span.hour <= hour);
+        if from >= to {
+            return None;
+        }
+        let start = &self.spans[from];
+        let end = &self.spans[to - 1];
+        let missing = |at: usize| {
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            let pos = self.timing.missing_ticks.partition_point(|&(index, _)| index < at);
+            pos.checked_sub(1).map_or(0, |i| self.timing.missing_ticks[i].1)
+        };
+        let recorded_ticks = u128::from(end.to_qpc.saturating_sub(start.from_qpc)) - (missing(to) - missing(from + 1));
+        let playing = self.timing.ticks[to] - self.timing.ticks[from];
+        let classified = self.timing.faults[to] == self.timing.faults[from];
+        Some(ClockReading {
+            timeline,
+            session: self.session,
+            recorded_ticks,
+            playing_ticks: classified.then_some(playing),
+            frequency: self.frequency,
+            complete: classified && self.timing.gaps[to] == self.timing.gaps[from + 1],
+            from_qpc: start.from_qpc,
+            to_qpc: end.to_qpc,
+        })
+    }
+
+    fn measure(&self, hour: i32, from_qpc: u64, to_qpc: u64) -> Option<Ticks> {
+        if !self.contains(hour) || from_qpc >= to_qpc || self.frequency == 0 {
+            return None;
+        }
+        let from = self
+            .spans
+            .partition_point(|span| span.hour < hour)
+            .max(self.spans.partition_point(|span| span.to_qpc <= from_qpc));
+        let to = self
+            .spans
+            .partition_point(|span| span.hour <= hour)
+            .min(self.spans.partition_point(|span| span.from_qpc < to_qpc));
+        if from >= to {
+            return None;
+        }
+        let start = &self.spans[from];
+        let end = &self.spans[to - 1];
+        let mut ticks = self.timing.ticks[to] - self.timing.ticks[from];
+        if !start.paused {
+            ticks -= u128::from(from_qpc.saturating_sub(start.from_qpc));
+        }
+        if !end.paused {
+            ticks -= u128::from(end.to_qpc.saturating_sub(to_qpc));
+        }
+        let complete = self.timing.faults[to] == self.timing.faults[from]
+            && self.timing.gaps[to] == self.timing.gaps[from + 1]
+            && self.unknown_hours.binary_search(&hour).is_err();
+        Some(Ticks { ticks, frequency: self.frequency, complete })
+    }
+
+    fn paused_unknown(&self, hour: i32) -> bool {
+        self.paused_unknown_hours.binary_search(&hour).is_ok()
+    }
+
+    fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.spans.capacity() * size_of::<Span>()
+            + self.timing.memory_bytes()
+            + self.actors.capacity() * size_of::<ActorTimeline>()
+            + self.actors.iter().map(|a| a.memory_bytes() - size_of::<ActorTimeline>()).sum::<usize>()
+            + self.unknown_hours.capacity() * size_of::<i32>()
+            + self.paused_unknown_hours.capacity() * size_of::<i32>()
+    }
+}
+
+fn build_coverage(timelines: &[Timeline]) -> Vec<(i32, i32)> {
+    let mut hours = Vec::new();
+    let mut edges = Vec::new();
+    for timeline in timelines {
+        let (Some(start), Some(end)) = (timeline.spans.first(), timeline.spans.last()) else {
+            continue;
+        };
+        let (lo, hi) = timeline.hours;
+        let (start, end) = (start.hour.max(lo), end.hour.min(hi));
+        if start > end {
+            continue;
+        }
+        edges.extend([start, end]);
+        let from = timeline.spans.partition_point(|span| span.hour < lo);
+        let to = timeline.spans.partition_point(|span| span.hour <= hi);
+        hours.extend(timeline.spans[from.min(to)..to].iter().map(|span| span.hour));
+    }
+    edges.sort_unstable();
+    let mut seams = edges.get(1..edges.len().saturating_sub(1)).unwrap_or_default();
+    hours.sort_unstable();
+    let mut covered: Vec<(i32, i32)> = Vec::new();
+    for hour in hours {
+        while seams.first().is_some_and(|&seam| seam < hour) {
+            seams = &seams[1..];
+        }
+        if seams.first() == Some(&hour) {
+            continue;
+        }
+        match covered.last_mut() {
+            Some((_, end)) if i64::from(hour) <= i64::from(*end) + 1 => *end = (*end).max(hour),
+            _ => covered.push((hour, hour)),
+        }
+    }
+    covered
+}
+
+fn merge_intervals<T: Ord + Copy>(intervals: &mut Vec<(T, T)>) {
+    intervals.sort_unstable();
+    let mut count = 0;
+    for index in 0..intervals.len() {
+        let (from, to) = intervals[index];
+        if count != 0 && intervals[count - 1].1 >= from {
+            intervals[count - 1].1 = intervals[count - 1].1.max(to);
+        } else {
+            intervals[count] = (from, to);
+            count += 1;
+        }
+    }
+    intervals.truncate(count);
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commands {
+    unavailable: Option<String>,
+    recorded: bool,
+    covered: Vec<(i32, i32)>,
+    timelines: Vec<Timeline>,
+    placements: Vec<(u32, Vec<(i32, Placement)>)>,
+}
+
+impl Commands {
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self { unavailable: Some(reason.into()), ..Self::default() }
+    }
+
+    pub fn new(recorded: bool, timelines: Vec<TimelineInput>, mut placements: Vec<(u32, Vec<(i32, Placement)>)>) -> Self {
+        let timelines: Vec<Timeline> = timelines.into_iter().map(Timeline::new).collect();
+        let covered = build_coverage(&timelines);
+        placements.sort_unstable_by_key(|(raw, _)| *raw);
+        for (_, runs) in &mut placements {
+            runs.sort_unstable_by_key(|(hour, _)| *hour);
+        }
+        Self { unavailable: None, recorded, covered, timelines, placements }
+    }
+
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
+    pub fn recorded(&self) -> bool {
+        self.recorded
+    }
+
+    pub fn observed(&self, hour: i32) -> bool {
+        let at = self.covered.partition_point(|&(_, end)| end < hour);
+        self.covered.get(at).is_some_and(|&(start, end)| start <= hour && hour <= end)
+    }
+
+    pub fn placement(&self, raw: u32, hour: i32) -> Result<u32, &str> {
+        let Ok(entry) = self.placements.binary_search_by_key(&raw, |(id, _)| *id) else {
+            return Err(NO_COUNTRY_LINKS);
+        };
+        let runs = &self.placements[entry].1;
+        let at = runs.partition_point(|(first, _)| *first <= hour);
+        match at.checked_sub(1).and_then(|i| runs.get(i)) {
+            Some((_, Placement::Placed(slot))) => Ok(*slot),
+            Some((_, Placement::Unplaced(reason))) => Err(reason.as_str()),
+            None => Err(NO_COUNTRY_LINKS),
+        }
+    }
+
+    fn actor_country<'a>(&'a self, obs: &'a Observation, hour: i32) -> ActorCountry<'a> {
+        let tag = obs.tag.as_deref();
+        if obs.country == 0 {
+            return match tag {
+                Some(_) => ActorCountry::Unplaced { raw: 0, tag, reason: ZERO_COUNTRY_REF },
+                None => ActorCountry::Observer,
+            };
+        }
+        match self.placement(obs.country, hour) {
+            Ok(slot) => ActorCountry::Placed { slot, tag },
+            Err(reason) => ActorCountry::Unplaced { raw: obs.country, tag, reason },
+        }
+    }
+
+    pub fn clock(&self, hour: i32) -> Vec<ClockReading> {
+        let mut out = Vec::new();
+        for (index, timeline) in self.timelines.iter().enumerate() {
+            if let Some(reading) = timeline.clock(u32::try_from(index).unwrap_or(u32::MAX), hour) {
+                out.push(reading);
+            }
+        }
+        out
+    }
+
+    pub fn actors(&self, hour: i32) -> Vec<ActorHour<'_>> {
+        let mut out = Vec::new();
+        for (index, timeline) in self.timelines.iter().enumerate() {
+            if !timeline.contains(hour) {
+                continue;
+            }
+            let tl_id = u32::try_from(index).unwrap_or(u32::MAX);
+            let pause_unknown_hour = timeline.paused_unknown(hour);
+            for actor in &timeline.actors {
+                for obs in &actor.observations {
+                    let unpaused = timeline.measure(hour, obs.at_qpc, obs.end_qpc);
+                    let (counts, counts_incomplete) = obs.counts_at(hour);
+                    if unpaused.is_none() && counts.is_empty() && !counts_incomplete {
+                        continue;
+                    }
+                    let player_name = match &obs.name {
+                        Ok(name) => Ok(name.as_str()),
+                        Err(reason) => Err(reason.as_str()),
+                    };
+                    out.push(ActorHour {
+                        timeline: tl_id,
+                        session: timeline.session,
+                        actor: actor.actor,
+                        player_id: actor.player_id.as_str(),
+                        player_name,
+                        country: self.actor_country(obs, hour),
+                        counts,
+                        counts_incomplete,
+                        unpaused,
+                        pause_unknown: unpaused.is_some() && pause_unknown_hour,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    pub fn countries(&self, hour: i32) -> Vec<CountryHour<'_>> {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Key {
+            Placed(u32),
+            Unplaced(u32),
+        }
+        struct Acc<'a> {
+            key: CountryKey<'a>,
+            counts: Counts,
+            counts_incomplete: bool,
+            unpaused: Vec<Ticks>,
+            pause_unknown: bool,
+            players: BTreeMap<&'a str, Result<&'a str, &'a str>>,
+        }
+        let mut by_country: BTreeMap<Key, Acc<'_>> = BTreeMap::new();
+        for timeline in &self.timelines {
+            if !timeline.contains(hour) {
+                continue;
+            }
+            let pause_unknown_hour = timeline.paused_unknown(hour);
+            let mut intervals: BTreeMap<Key, Vec<(u64, u64)>> = BTreeMap::new();
+            for actor in &timeline.actors {
+                for obs in &actor.observations {
+                    let unpaused = timeline.measure(hour, obs.at_qpc, obs.end_qpc);
+                    let (counts, counts_incomplete) = obs.counts_at(hour);
+                    if unpaused.is_none() && counts.is_empty() && !counts_incomplete {
+                        continue;
+                    }
+                    let (group_key, country_key) = match self.actor_country(obs, hour) {
+                        ActorCountry::Observer => continue,
+                        ActorCountry::Placed { slot, tag } => (Key::Placed(slot), CountryKey::Placed { slot, tag }),
+                        ActorCountry::Unplaced { raw, tag, reason } => (Key::Unplaced(raw), CountryKey::Unplaced { raw, tag, reason }),
+                    };
+                    let player_name = match &obs.name {
+                        Ok(name) => Ok(name.as_str()),
+                        Err(reason) => Err(reason.as_str()),
+                    };
+                    let entry = by_country.entry(group_key).or_insert_with(|| Acc {
+                        key: country_key,
+                        counts: Counts::default(),
+                        counts_incomplete: false,
+                        unpaused: Vec::new(),
+                        pause_unknown: false,
+                        players: BTreeMap::new(),
+                    });
+                    if let (CountryKey::Placed { tag: held, .. }, CountryKey::Placed { tag: Some(tag), .. }) = (&mut entry.key, country_key) {
+                        if held.is_none() {
+                            *held = Some(tag);
+                        }
+                    }
+                    entry.counts.add(counts);
+                    entry.counts_incomplete |= counts_incomplete;
+                    entry.players.insert(actor.player_id.as_str(), player_name);
+                    if unpaused.is_some() {
+                        intervals.entry(group_key).or_default().push((obs.at_qpc, obs.end_qpc));
+                    }
+                }
+            }
+            for (group_key, mut ranges) in intervals {
+                merge_intervals(&mut ranges);
+                let mut total_ticks = 0u128;
+                let mut complete = true;
+                let mut measured_any = false;
+                for (from, to) in ranges {
+                    if let Some(measured) = timeline.measure(hour, from, to) {
+                        total_ticks += measured.ticks;
+                        complete &= measured.complete;
+                        measured_any = true;
+                    }
+                }
+                if measured_any && let Some(entry) = by_country.get_mut(&group_key) {
+                    entry.unpaused.push(Ticks { ticks: total_ticks, frequency: timeline.frequency, complete });
+                    entry.pause_unknown |= pause_unknown_hour;
+                }
+            }
+        }
+        by_country
+            .into_values()
+            .map(|acc| CountryHour {
+                country: acc.key,
+                counts: acc.counts,
+                counts_incomplete: acc.counts_incomplete,
+                unpaused: acc.unpaused,
+                pause_unknown: acc.pause_unknown,
+                players: acc
+                    .players
+                    .into_iter()
+                    .map(|(player_id, player_name)| CountryPlayer { player_id, player_name })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.unavailable.as_ref().map_or(0, String::capacity)
+            + self.covered.capacity() * size_of::<(i32, i32)>()
+            + self.timelines.capacity() * size_of::<Timeline>()
+            + self.timelines.iter().map(|t| t.memory_bytes() - size_of::<Timeline>()).sum::<usize>()
+            + self.placements.capacity() * size_of::<(u32, Vec<(i32, Placement)>)>()
+            + self
+                .placements
+                .iter()
+                .map(|(_, runs)| {
+                    runs.capacity() * size_of::<(i32, Placement)>()
+                        + runs.iter().map(|(_, p)| p.memory_bytes()).sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(from_qpc: u64, to_qpc: u64, hour: i32, paused: bool, complete: bool) -> Span {
+        Span { from_qpc, to_qpc, hour, paused, complete }
+    }
+
+    #[test]
+    fn commands_fact_covers_clock_seams_coop_merging_and_unplaced_actors() {
+        let unavail = Commands::unavailable("corrupt command packet");
+        assert_eq!(unavail.unavailable_reason(), Some("corrupt command packet"));
+        assert!(!unavail.recorded());
+        assert!(!unavail.observed(100));
+
+        let t0 = TimelineInput {
+            hours: (100, 102),
+            session: 7,
+            capture: 1,
+            world: 2,
+            frequency: 1,
+            spans: vec![
+                span(0, 60, 100, false, true),
+                span(60, 120, 100, true, true),
+                span(120, 180, 101, false, true),
+                span(200, 260, 102, false, false),
+            ],
+            actors: vec![
+                ActorTimeline {
+                    actor: 1,
+                    player_id: "user:766578".into(),
+                    observations: vec![Observation {
+                        at_qpc: 0,
+                        end_qpc: u64::MAX,
+                        country: 300,
+                        tag: Some("KRR".into()),
+                        name: Ok("Vexil".into()),
+                        counts: vec![HourCounts {
+                            hour: 100,
+                            counts: Counts { orders: 2, paused_orders: 1, ..Default::default() },
+                            incomplete: false,
+                        }],
+                    }],
+                },
+                ActorTimeline {
+                    actor: 2,
+                    player_id: "lifetime:7:1:2:2".into(),
+                    observations: vec![Observation {
+                        at_qpc: 0,
+                        end_qpc: u64::MAX,
+                        country: 301,
+                        tag: Some("KRR".into()),
+                        name: Err("Player name was not recorded.".into()),
+                        counts: vec![HourCounts {
+                            hour: 100,
+                            counts: Counts { orders: 3, unresolved: 1, ..Default::default() },
+                            incomplete: true,
+                        }],
+                    }],
+                },
+                ActorTimeline {
+                    actor: 3,
+                    player_id: "user:6d6972".into(),
+                    observations: vec![Observation {
+                        at_qpc: 0,
+                        end_qpc: u64::MAX,
+                        country: 400,
+                        tag: Some("MNN".into()),
+                        name: Ok("Miral".into()),
+                        counts: vec![],
+                    }],
+                },
+                ActorTimeline {
+                    actor: 4,
+                    player_id: "user:736162".into(),
+                    observations: vec![Observation {
+                        at_qpc: 0,
+                        end_qpc: u64::MAX,
+                        country: 0,
+                        tag: None,
+                        name: Ok("Sable".into()),
+                        counts: vec![],
+                    }],
+                },
+            ],
+            unknown_hours: vec![],
+            paused_unknown_hours: vec![101],
+        };
+        let t1 = TimelineInput {
+            hours: (102, 103),
+            session: 8,
+            capture: 2,
+            world: 3,
+            frequency: 10,
+            spans: vec![
+                span(0, 600, 102, false, true),
+                span(600, 1200, 103, false, true),
+            ],
+            actors: vec![],
+            unknown_hours: vec![],
+            paused_unknown_hours: vec![],
+        };
+        let placements = vec![
+            (300, vec![(100, Placement::Placed(5))]),
+            (301, vec![(100, Placement::Placed(5))]),
+            (400, vec![(100, Placement::Unplaced("Country 400 has no country link at this hour".into()))]),
+        ];
+        let commands = Commands::new(true, vec![t0, t1], placements);
+
+        assert_eq!(commands.unavailable_reason(), None);
+        assert!(commands.recorded());
+        assert!(commands.observed(100));
+        assert!(commands.observed(101));
+        assert!(!commands.observed(102), "seam hour between two timelines is excluded from coverage");
+        assert!(commands.observed(103));
+        assert!(!commands.observed(104));
+
+        assert_eq!(
+            commands.clock(100),
+            vec![ClockReading {
+                timeline: 0,
+                session: 7,
+                recorded_ticks: 120,
+                playing_ticks: Some(60),
+                frequency: 1,
+                complete: true,
+                from_qpc: 0,
+                to_qpc: 120,
+            }]
+        );
+        let h102 = commands.clock(102);
+        assert_eq!(h102.len(), 2);
+        assert_eq!(h102[0].playing_ticks, None);
+        assert!(!h102[0].complete);
+        assert_eq!(h102[1].session, 8);
+        assert_eq!(h102[1].recorded_ticks, 600);
+        assert_eq!(h102[1].frequency, 10);
+
+        let actors_100 = commands.actors(100);
+        assert_eq!(actors_100.len(), 4);
+        assert_eq!(actors_100[0].country, ActorCountry::Placed { slot: 5, tag: Some("KRR") });
+        assert_eq!(actors_100[1].player_name, Err("Player name was not recorded."));
+        assert!(matches!(actors_100[2].country, ActorCountry::Unplaced { raw: 400, tag: Some("MNN"), reason } if reason.contains("400")));
+        assert_eq!(actors_100[3].country, ActorCountry::Observer);
+
+        let countries_100 = commands.countries(100);
+        assert_eq!(countries_100.len(), 2, "observer omitted; two coop actors merge onto slot 5, unplaced 400 kept");
+        assert_eq!(countries_100[0].country, CountryKey::Placed { slot: 5, tag: Some("KRR") });
+        assert_eq!(countries_100[0].counts, Counts { orders: 5, paused_orders: 1, unresolved: 1, unclassified: 0, paused_unresolved: 0 });
+        assert!(countries_100[0].counts_incomplete);
+        assert_eq!(countries_100[0].unpaused, vec![Ticks { ticks: 60, frequency: 1, complete: true }], "coop duration counted once");
+        assert_eq!(countries_100[0].players.len(), 2);
+        assert!(matches!(countries_100[1].country, CountryKey::Unplaced { raw: 400, .. }));
+
+        let countries_101 = commands.countries(101);
+        assert!(countries_101[0].pause_unknown);
+        assert!(commands.memory_bytes() > 0);
+    }
+}
