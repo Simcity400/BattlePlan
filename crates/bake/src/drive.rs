@@ -244,15 +244,13 @@ pub(crate) struct Lane {
     pub(crate) commit: i32,
     pub(crate) days: bool,
     pub(crate) hours: bool,
-    wrote: bool,
-    pub trusted: bool,
     bytes: Vec<u8>,
     day_bytes: Vec<u8>,
 }
 
 impl Lane {
     pub(crate) fn new(key: CacheKey) -> Self {
-        Self { fold: None, key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, days: true, hours: true, wrote: false, trusted: false, bytes: Vec::new(), day_bytes: Vec::new() }
+        Self { fold: None, key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, days: true, hours: true, bytes: Vec::new(), day_bytes: Vec::new() }
     }
 
     #[cfg(test)]
@@ -274,12 +272,10 @@ impl Lane {
             let day_changed = fold.take_day(&mut self.day_bytes);
             if self.days && writer.next_day() == Some(day) {
                 writer.append_day_delta(day, day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
-                self.wrote = true;
             }
         }
         if self.hours && writer.next_hour() == Some(hour) {
             writer.append_hour_delta(hour, changed.then_some(self.bytes.as_slice()), || fold.state())?;
-            self.wrote = true;
         }
         self.since += 1;
         if self.since >= self.commit && (writer.pending_bytes() >= COMMIT_BYTES || self.since >= self.commit * 4) {
@@ -335,7 +331,6 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
                     Ok(mut writer) => {
                         if lane.days && chunk.day_end(0) == hour && writer.next_day() == Some(0) {
                             writer.append_day_delta(0, None, || fold.state())?;
-                            lane.wrote = true;
                         }
                         lane.writer = Some(writer);
                     }
@@ -406,7 +401,7 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
     };
     lane.cost.readings(&writer.stats());
     let corrupt = matches!(done, Ok(Done::Skipped(Skip::Corrupt)));
-    if !corrupt && (!matches!(done, Ok(Done::Baked)) || (!lane.wrote && lane.trusted)) {
+    if !corrupt && !matches!(done, Ok(Done::Baked)) {
         let (closed, spent) = timed(|| writer.close());
         lane.cost.store_ns += spent;
         return Finished::Done(closed.map_err(io).and(done));

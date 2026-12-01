@@ -96,7 +96,7 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
         let baked = crate::bake(opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
         assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
     };
-    let manifest = |opened: &crate::Opened| dataset::manifest_for(&cache, &opened.recording.identity, opened.branch, &opened.recording.segments).unwrap();
+    let manifest = |opened: &crate::Opened| dataset::manifest_for(&cache, &opened.recording).unwrap();
     let military = |recording: &dataset::Recording, hour: i32| {
         let chunk = dataset::chunks(through_second.span)[0];
         let mut cursor = cache.open(&dataset::cache_key(recording, &instance, chunk), chunk, dataset::StateCodec).unwrap().expect("the unit is stored");
@@ -112,5 +112,5 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     let served = manifest(&through_first).expect("the bake of this chain").recording;
     assert_eq!(served, through_first.recording);
     assert_eq!(military(&served, 106), military(&served, 102), "hour 106 is the first session's under this choice");
-    assert_eq!(manifest(&through_second), None, "and the other chain is no longer baked");
+    assert_eq!(manifest(&through_second).map(|m| m.recording), Some(through_second.recording.clone()), "and the other chain's bake is still served for its own choice");
 }
