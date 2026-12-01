@@ -159,7 +159,7 @@ impl Measure<'_, '_> {
     }
 
     fn gap(&self) -> f32 {
-        self.cx.space(SpaceRole::Xs)
+        self.cx.space(SpaceRole::Sm)
     }
 
     fn chip(&self, text: Option<&str>, flag: bool, chevron: bool, mark: Mark) -> f32 {
@@ -174,7 +174,7 @@ impl Measure<'_, '_> {
             Mark::None => {}
         }
         if let Some(t) = text.filter(|t| !t.is_empty()) {
-            parts.push(self.w(t, TypeRole::Label));
+            parts.push(self.w(t, TypeRole::Ui));
         }
         if chevron {
             parts.push(f.chevron_size);
@@ -184,7 +184,7 @@ impl Measure<'_, '_> {
     }
 
     fn segments(&self, v: &ViewSwitch) -> Vec<f32> {
-        v.choices.iter().map(|c| (self.pad() + self.w(c, TypeRole::Label) + self.pad()).ceil()).collect()
+        v.choices.iter().map(|c| (self.pad() + self.w(c, TypeRole::Ui) + self.pad()).ceil()).collect()
     }
 }
 
@@ -364,14 +364,14 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         FrameControl::ViewMenu => {
             let v = content.views.as_ref().expect("view switch");
             let current = v.choices.get(usize::from(v.current)).cloned().unwrap_or_default();
-            let text = cx.shape(&current, TypeRole::Label, None);
+            let text = cx.shape(&current, TypeRole::Ui, None);
             Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text: Some(text), flag: None, chevron: true, mark: None } }
         }
         FrameControl::Country => {
             let c = content.country.as_ref().expect("country chip");
             let compact = st.country == Form::Compact;
             let flag = c.art.as_ref().map(|_| Rect::from_size(rect.x0 + pad, (rect.centre().y - f32::midpoint(f.chip_flag_h, 0.0)).round(), f.chip_flag_w, f.chip_flag_h));
-            let text = (!compact || flag.is_none()).then(|| cx.shape(&c.label, TypeRole::Label, None));
+            let text = (!compact || flag.is_none()).then(|| cx.shape(&c.label, TypeRole::Ui, None));
             Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: !compact, mark: None } }
         }
         FrameControl::Time => {
@@ -387,7 +387,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
                 Mark::None => 0.0,
             };
             let mark = (size > 0.0).then(|| mark_rect(rect.x0 + pad, size));
-            let text = (!label.is_empty()).then(|| cx.shape(&label, TypeRole::Label, None));
+            let text = (!label.is_empty()).then(|| cx.shape(&label, TypeRole::Ui, None));
             Placed { control, rect, hit, name: format!("{title}: time, {}", t.label()), look: Look::Chip { text, flag: None, chevron: false, mark } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
@@ -467,11 +467,13 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     let k = Key::of(("frame", control));
                     let selected = index == v.current;
                     if selected {
-                        out.b.rect(k.child("wash"), *r, &RectStyle::fill(cx.ink(cx.styles.frame.chip_selected_band)).radius(chip_radius));
+                        let inset = cx.space(SpaceRole::Hair);
+                        let lifted = Rect::new(r.x0 + inset, r.y0 + inset, r.x1 - inset, r.y1 - inset);
+                        out.b.rect(k.child("wash"), lifted, &RectStyle::fill(cx.ink(cx.styles.frame.chip_selected_band)).radius((chip_radius - inset).max(0.0)));
                     } else if hover == Some(control) {
                         out.b.rect(k.child("wash"), *r, &RectStyle::fill(cx.ink(cx.styles.frame.chip_hover_band)).radius(chip_radius));
                     }
-                    let t = cx.shape(label, TypeRole::Label, None);
+                    let t = cx.shape(label, TypeRole::Ui, None);
                     let ink = if selected { cx.styles.frame.view_selected_ink } else { cx.styles.frame.view_ink };
                     out.b.text(k, Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), &t)), &t, cx.ink(ink));
                     out.hit_frame(control, hit_of(*r, f.hit_target, f.header_height));
@@ -484,10 +486,13 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             }
             Look::Chip { text, flag, chevron, mark } => {
                 let held = matches!((p.control, content.time), (FrameControl::Time, Some(TimeChip::Held { .. })));
-                let fill = if hovered || held { cx.styles.frame.chip_hover_band } else { cx.styles.frame.chip_band };
-                out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(chip_radius));
+                let plate = hovered || held || p.control != FrameControl::Time;
+                if plate {
+                    let fill = if hovered || held { cx.styles.frame.chip_hover_band } else { cx.styles.frame.chip_band };
+                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(chip_radius));
+                }
                 let pad = cx.space(SpaceRole::Md);
-                let gap = cx.space(SpaceRole::Xs);
+                let gap = cx.space(SpaceRole::Sm);
                 let mut x = p.rect.x0 + pad;
                 if let (Some(r), Some(c)) = (flag, &content.country)
                     && let Some(a) = &c.art
