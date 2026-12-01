@@ -12,7 +12,7 @@ static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... \
 [--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
 
-exit status: 0 done; 1 failed; 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, which wins over 3";
+exit status: 0 done; 1 failed, or a dataset failed and was withheld (the others baked); 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, which wins over 3";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -145,6 +145,7 @@ fn run() -> io::Result<i32> {
         fine: !args.iter().any(|a| a == "--daily-only"),
         registered: catalogue::datasets().collect(),
     };
+    let mut withheld = false;
     let report = if args.iter().any(|a| a == "--verify-only") {
         None
     } else {
@@ -169,6 +170,13 @@ fn run() -> io::Result<i32> {
         skips(&baked.report.total());
         match baked.ended {
             Ended::Complete | Ended::Skipped => Some(baked.report),
+            Ended::Withheld(failed) => {
+                for (dataset, why) in &failed {
+                    eprintln!("battleplan-bake: {dataset} failed and was withheld; the other datasets baked: {why}");
+                }
+                withheld = true;
+                Some(baked.report)
+            }
             Ended::Failed(error) => return Err(error),
             Ended::Interrupted => {
                 eprintln!("battleplan-bake: interrupted; what was baked is kept and the next run resumes from it");
@@ -236,7 +244,7 @@ fn run() -> io::Result<i32> {
         "corrupt": total.corrupt,
     });
     println!("{}", serde_json::to_string_pretty(&out).map_err(io::Error::other)?);
-    Ok(status(total.skips(), differed))
+    Ok(if withheld && !differed { 1 } else { status(total.skips(), differed) })
 }
 
 #[cfg(test)]

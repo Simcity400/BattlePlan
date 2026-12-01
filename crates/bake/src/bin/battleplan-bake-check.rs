@@ -149,6 +149,7 @@ fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) ->
         });
         match baked.ended {
             Ended::Complete | Ended::Skipped => break,
+            Ended::Withheld(failed) => return Err(std::io::Error::other(failed.iter().map(|(dataset, why)| format!("{dataset} failed and was withheld: {why}")).collect::<Vec<_>>().join("; "))),
             Ended::Interrupted => interruptions.push(after.as_millis()),
             Ended::Failed(error) => return Err(error),
         }

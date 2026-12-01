@@ -251,6 +251,7 @@ fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>], 
         }
     }
     for ((registration, instance), seen) in streamed().into_iter().zip(seen) {
+        let mut through = Vec::new();
         for &chunk in &chunks {
             let keys = stream_keys(&instance, chunk);
             let stored = crate::stream_tests::read_back(&cache, &keys, chunk);
@@ -266,7 +267,15 @@ fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>], 
                 prop_assert_eq!(view, &seen[index], "(c) the stream of {} read back at hour {} against continuous", instance, hour);
             }
             levels_against_the_hours(&instance, chunk, &stored[0], &stored)?;
+            through.extend(stored[0].iter().cloned());
         }
+        let (read, viewer) = viewed(registration, &through);
+        for (hour, view) in campaign.hours().zip(&read) {
+            let index = usize::try_from(hour - span.first()).unwrap();
+            prop_assert_eq!(view, &seen[index], "(h) the stored chunks of {} read straight through, at hour {}, against continuous", instance, hour);
+        }
+        let (_, continuous) = viewed(registration, &stream_hours(campaign, registration, &instance, campaign.span));
+        prop_assert_eq!(viewer.runs(), continuous.runs(), "(h) the stored chunks of {} read straight through keep every run, its end and whether it was seen to end", instance);
         if registration.streams() == Some(dataset::Kind::Series) {
             edges_against_the_hours(&cache, campaign, &instance, &chunks, &stream_hours(campaign, registration, &instance, campaign.span))?;
         }
@@ -384,17 +393,35 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
     }
     let mut seen = Vec::new();
     for (registration, instance) in streamed() {
-        let (hours, _) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+        let (hours, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
         for (hour, view) in campaign.hours().zip(&hours) {
             prop_assert_eq!(view, &stream_seeded(&campaign, registration, &instance, hour), "(a) the stream of {} continuous against a fresh seed at hour {}", instance, hour);
         }
-        let (again, _) = viewed(registration, &seeded_every_hour(&campaign, registration, &instance));
+        let (again, through_seeds) = viewed(registration, &seeded_every_hour(&campaign, registration, &instance));
         for ((hour, view), seed) in campaign.hours().zip(&hours).zip(&again) {
             prop_assert_eq!(seed, view, "(g) the stream of {} read through a seed at every hour against its deltas at hour {}", instance, hour);
         }
+        prop_assert_eq!(through_seeds.runs(), continuous.runs(), "(g) the stream of {} read through a seed at every hour keeps every run, its end and whether it was seen to end", instance);
         seen.push(hours);
     }
     chunked(&campaign, chunking, &all, &seen)
+}
+
+fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: bool) -> (Plan, Vec<u8>) {
+    let mut offset = 0i32;
+    for (index, run) in plan.runs.iter_mut().enumerate() {
+        if index > 0 {
+            offset += i32::from(run.after);
+            if boundary && let Ok(cut) = u8::try_from(offset) {
+                cuts.push(cut);
+            }
+            if renew && let Some(first) = run.hours.first_mut() {
+                first.ops.insert(0, Op::Subject { overlord: 0, subject: 1, on: true });
+            }
+        }
+        offset += i32::try_from(run.hours.len()).unwrap_or(0);
+    }
+    (plan, cuts)
 }
 
 fn cases() -> u32 {
@@ -404,7 +431,8 @@ fn cases() -> u32 {
 proptest! {
     #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12) {
+    fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12, boundary in any::<bool>(), renew in any::<bool>()) {
+        let (plan, cuts) = at_stretch_starts(plan, cuts, boundary, renew);
         check_with(&plan, &Chunking { cuts: &cuts, order: &order, kill, commit })?;
     }
 }
@@ -639,7 +667,7 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122421 bytes 79a461afe4798d73caa8a65a0ab8edd72bce34c8846b4d2daaf44a4eb80a0745", "91995 bytes 316e43b29c82df5e1c4ceb4213f51e2793dcab2a00b14bc6a1441ee636d2b15e"]);
+    assert_eq!(found, ["122421 bytes bb1ef2f118030cc80faed84a024895ce1f86c339b22d060df72fc9edc4de3921", "91995 bytes 316e43b29c82df5e1c4ceb4213f51e2793dcab2a00b14bc6a1441ee636d2b15e"]);
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
