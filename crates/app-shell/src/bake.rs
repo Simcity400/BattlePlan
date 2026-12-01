@@ -318,5 +318,8 @@ mod tests {
         assert_eq!((wants.first.clone(), wants.also.clone()), (vec!["world.factories".to_owned()], BTreeSet::from(["land.army?count=host".to_owned()])), "an instance placed on another page is baked too, after the shown page");
         let asked = order(&root.join("bake.exe"), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
         assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"]);
+
+        let admirals = self::wants(&[], &[placed("generals", "navy", 7, None), placed("generals", "land", 8, None)]);
+        assert_eq!(admirals.also, BTreeSet::from(["land.leaders?force=navy".to_owned()]), "a view that fixes a parameter is baked at the instance it reads, its sibling at the default needs nothing added");
     }
 }
