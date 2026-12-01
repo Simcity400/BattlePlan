@@ -474,7 +474,7 @@ fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act
             let mut position = sample.map_or(f64::from(first), |sample| sample.position);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let label = ui.label(kit.text(TIMELINE, kit.c.group_font, kit.c.group_ink));
-                ui.spacing_mut().slider_width = ui.available_width() - ui.spacing().item_spacing.x;
+                ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x).max(ui.spacing().interact_size.x);
                 let response = ui.add(egui::Slider::new(&mut position, f64::from(first)..=f64::from(last)).show_value(false)).labelled_by(label.id);
                 let enabled = sample.is_some();
                 response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
