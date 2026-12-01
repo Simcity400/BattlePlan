@@ -51,7 +51,6 @@ pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_
 fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
     match m {
         Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
-        Mark::Piece { rect, radius, ink, corners } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius).corners(*corners)),
         Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
         Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
         Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
