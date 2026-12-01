@@ -903,3 +903,41 @@ fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
     let bound = |n: i32| 4 * (n.ilog2() as usize + 2);
     assert!(small <= bound(10) && visits <= bound(1000), "checking the hole searches the runs and the gaps, it does not walk them: {small} at 10, {visits} at 1,000");
 }
+
+#[test]
+fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share_and_side() {
+    let kit = Kit::new();
+    let s = game_model::calendar::first_hour_of_month(1939, 1).unwrap();
+    let e = game_model::calendar::first_hour_of_month(1940, 1).unwrap();
+    let gap_a = game_model::calendar::first_hour_of_month(1939, 5).unwrap();
+    let gap_b = game_model::calendar::first_hour_of_month(1939, 6).unwrap();
+    let mut b = LanesBuilder::new(e, (s, e), Scale::sequential(Format::Integer));
+    b.category(Category::new("blue", "Side A", Some(Paint::Series(0))))
+        .category(Category::new("red", "Side B", Some(Paint::Series(1))));
+    b.gap(gap_a, gap_b, reason("Recording paused."));
+    let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
+    let parts = || Tile::Parts(Arc::from([(Arc::from("blue"), share(78)), (Arc::from("red"), share(22))]));
+    b.lane("n", LaneHead::named("Sector North")).lane("s", LaneHead::named("Sector South"));
+    b.run("n", s, None, parts()).run("s", s, None, parts());
+    let m = b.build().unwrap();
+    let rest = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1040.0, 280.0));
+    let ph = rest.layout.playhead_chip.as_ref().expect("playhead chip");
+    assert_eq!(ph.label, "1 Jan 1940");
+    assert!(ph.rect.x1 <= rest.layout.geo.plot.x1, "playhead chip stays within the plot column");
+    assert!(!rest.layout.gap_bridges.is_empty(), "shared recording gap bridges across visible lanes");
+    let clear = kit.styles.heat_lanes.date_chip_clear;
+    for &(tx, ref t) in &rest.layout.ticks {
+        assert!(tx + t.width <= ph.rect.x0 - clear || tx >= ph.rect.x1 + clear, "axis tick overlaps playhead chip");
+    }
+    let ro = rest.layout.placed(&RowKey::from("n")).unwrap().readout.as_ref().unwrap();
+    assert!(ro.text.is_some() && ro.secondary.is_some(), "parts readout splits primary share and secondary side label");
+    let mut hovered = LanesState::default();
+    hovered.list.hover = Some(LaneTarget::Run(RowKey::from("n"), s));
+    let on_hover = draw::<HeatLanes>(&kit, &m, None, &hovered, body(1040.0, 280.0));
+    let (_, hc) = on_hover.layout.hover_chip.as_ref().expect("hover chip");
+    assert_eq!(hc.label, "1 Jan 1939");
+    assert!(hc.rect.x0 >= on_hover.layout.geo.plot.x0 && hc.rect.x1 <= on_hover.layout.geo.plot.x1);
+    for &(tx, ref t) in &on_hover.layout.ticks {
+        assert!(tx + t.width <= hc.rect.x0 - clear || tx >= hc.rect.x1 + clear, "axis tick overlaps hover chip");
+    }
+}
