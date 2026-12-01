@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
-use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, OptionValue, Placement, PlacementId, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, Placement, PlacementId, TimeKind, TimeMode, ViewEntry, ViewRef};
 use app_state::pages::{Edit, PageTask, PagesEvent, Panel, SaveAs, Shift};
 use egui::{Id, Order, Ui, Vec2};
 
@@ -490,7 +490,8 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
             ui.set_width(c.popover_width);
             kit_ui::heading(ui, kit, &format!("{} · {}", spot.title, popover_name(popover)));
             kit_ui::tabs(ui, kit, |ui| {
-                for each in [Popover::Settings, Popover::View, Popover::Countries, Popover::Time] {
+                let has_countries = app.pages().catalogue().view(&placement.view).is_some_and(|entry| country_options(entry).next().is_some());
+                for each in [Popover::Settings, Popover::View, Popover::Countries, Popover::Time].into_iter().filter(|each| *each != Popover::Countries || has_countries) {
                     if kit_ui::tab(ui, kit, each == popover, popover_name(each)).clicked() && each != popover {
                         acts.push(frames(FramesEvent::Open(id, each)));
                     }
@@ -510,7 +511,7 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
                         }
                     }
                 }
-                Popover::Countries => countries(ui, kit, placement, acts, &set),
+                Popover::Countries => countries(ui, kit, placement, entry, acts, &set),
                 Popover::Time => time(ui, kit, app, placement, entry, acts, &set),
             }
             ui.separator();
@@ -653,22 +654,22 @@ fn countries_option(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Option<
     tags_field(ui, kit, option, given).map(OptionValue::Countries)
 }
 
-fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let current = &placement.countries;
-    let choices = [("Follow the map", Countries::Follow), ("All countries", Countries::All), ("Players", Countries::Group(Group::Humans))];
-    for (label, countries) in choices {
-        if kit_ui::row(ui, kit, *current == countries, label).clicked() && *current != countries {
-            acts.push(set(Change::Countries(countries)));
+pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
+
+fn country_options(entry: &ViewEntry) -> impl Iterator<Item = &OptionEntry> {
+    entry.options.iter().filter(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries))
+}
+
+fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let mut offered = false;
+    for option in country_options(entry) {
+        offered = true;
+        if let Some(value) = option_control(ui, kit, option, placement.options.get(&option.name)) {
+            acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
-    let given = match current {
-        Countries::Tags(tags) => tags.join(", "),
-        _ => String::new(),
-    };
-    let option = OptionEntry { name: "countries".into(), label: "Chosen countries (tags)".into(), kind: OptionKind::Countries, single_country: false };
-    kit_ui::group(ui, kit, &option.label);
-    if let Some(tags) = tags_field(ui, kit, &option, given) {
-        acts.push(set(Change::Countries(Countries::Tags(tags))));
+    if !offered {
+        ui.label(kit.text(NO_COUNTRY_CHOICE, scene_style::TypeRole::Body, kit.c.overlay_quiet_ink));
     }
 }
 
