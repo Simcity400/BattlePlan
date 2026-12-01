@@ -10,6 +10,7 @@ pub const UNIT_PREFIX: &str = "unit/1/";
 pub const SPRITE_PREFIX: &str = "sprite/1/";
 pub const PORTRAIT_PREFIX: &str = "portrait/1/";
 pub const RESOURCE_PREFIX: &str = "resource/1/";
+pub const TEXT_ICON_PREFIX: &str = "text-icon/1/";
 
 pub const EQUIPMENT_POOL_REASON: &str = "Equipment icon uses a graphics pool chosen from country, ideology, culture, faction and continent at the hour";
 pub const EQUIPMENT_FALLBACK_REASON: &str = "Equipment icon uses fallback rules over country, culture, technology and equipment family at the hour";
@@ -29,6 +30,7 @@ pub enum Handle<'a> {
     Sprite { name: &'a str, frame: u32 },
     Portrait { kind: u32, identity: &'a str },
     Resource { token: &'a str, ordinal: u32 },
+    TextIcon(&'a str),
 }
 
 pub fn flag<I, S>(candidates: I, short: impl Into<Arc<str>>) -> Art
@@ -95,6 +97,10 @@ pub fn resource(token: &str, ordinal: u32, short: impl Into<Arc<str>>) -> Art {
     Art::new(format!("{RESOURCE_PREFIX}{ordinal}/{token}"), short)
 }
 
+pub fn text_icon(name: &str, short: impl Into<Arc<str>>) -> Art {
+    Art::new(format!("{TEXT_ICON_PREFIX}{name}"), short)
+}
+
 fn non_empty<'a>(handle: &str, kind: &str, text: &'a str) -> Result<&'a str, String> {
     if text.is_empty() || text.contains('\0') {
         return Err(format!("{handle:?} names no valid {kind} art handle"));
@@ -136,6 +142,9 @@ pub fn parse(handle: &str) -> Result<Handle<'_>, String> {
         let (ordinal, token) = rest.split_once('/').ok_or_else(|| format!("{handle:?} names no valid resource art handle"))?;
         let ordinal = ordinal.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(|| format!("{handle:?} names no valid resource ordinal"))?;
         return Ok(Handle::Resource { token: non_empty(handle, "resource", token)?, ordinal });
+    }
+    if let Some(rest) = handle.strip_prefix(TEXT_ICON_PREFIX) {
+        return Ok(Handle::TextIcon(non_empty(handle, "text icon", rest)?));
     }
     Err(format!("{handle:?} names no known art handle"))
 }
@@ -182,6 +191,11 @@ mod tests {
         let built_resource = resource("zz_ore", 2, "ore");
         assert_eq!(&*built_resource.short, "ore");
         assert_eq!(parse(&built_resource.handle), Ok(Handle::Resource { token: "zz_ore", ordinal: 2 }));
+
+        let built_text_icon = text_icon("zz_quill_icon", "Quills");
+        assert_eq!(&*built_text_icon.short, "Quills");
+        assert_eq!(parse(&built_text_icon.handle), Ok(Handle::TextIcon("zz_quill_icon")));
+        assert_eq!(parse(&text_icon("zz_strip|2", "S").handle), Ok(Handle::TextIcon("zz_strip|2")));
     }
 
     #[test]
@@ -209,6 +223,8 @@ mod tests {
             "resource/1/0/zz_ore",
             "resource/1/1/",
             "resource/1/abc/zz_ore",
+            "text-icon/1/",
+            "text-icon/1/bad icon",
         ] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }
