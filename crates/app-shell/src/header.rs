@@ -32,7 +32,7 @@ pub struct Countries {
 }
 
 impl Countries {
-    pub fn read(opened: &bake::Opened) -> Result<Self, String> {
+    pub fn read(opened: bake::Opened) -> Result<Self, String> {
         off_frame();
         let query = dashboard_base::queries::query(&opened.source, opened.branch).map_err(|error| format!("Couldn’t read the recording’s countries: {error}"))?;
         let mut holders: BTreeMap<u32, Vec<(String, i32, i32)>> = BTreeMap::new();
@@ -43,7 +43,12 @@ impl Countries {
                 }
             }
         }
-        Ok(Self { holders, identities: Arc::clone(&opened.facts.identities) })
+        let identities = Arc::clone(&opened.facts.identities);
+        drop(query);
+        drop(opened);
+        let fresh = Arc::new(dataset::Identities::clone(&identities));
+        drop(identities);
+        Ok(Self { holders, identities: fresh })
     }
 
     pub fn holder(&self, slot: u32, hour: i32) -> Option<String> {

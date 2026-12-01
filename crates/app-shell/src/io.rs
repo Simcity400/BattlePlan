@@ -58,23 +58,11 @@ impl Reader {
         {
             return Ok(Arc::clone(countries));
         }
-        let opened = self.opened(branch, content_cache)?;
-        let countries = Arc::new(crate::header::Countries::read(&opened)?);
+        let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
+        let opened = bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))?;
+        let countries = Arc::new(crate::header::Countries::read(opened)?);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, Arc::clone(&countries)));
         Ok(countries)
-    }
-
-    fn opened(&self, branch: u64, content_cache: &Path) -> Result<Arc<bake::Opened>, String> {
-        let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
-        match held.as_ref().filter(|opened| opened.branch == branch) {
-            Some(opened) => Ok(Arc::clone(opened)),
-            None => {
-                let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-                let opened = Arc::new(bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))?);
-                *held = Some(Arc::clone(&opened));
-                Ok(opened)
-            }
-        }
     }
 
     pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
