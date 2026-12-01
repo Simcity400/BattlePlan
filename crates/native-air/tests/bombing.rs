@@ -1,0 +1,212 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bake::testing::{assert_pin, check_dataset, states};
+use dataset::parts;
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{Facts, Identities, Identity, Names, Registration, State};
+use native_air::bombing::{
+    self, BOMBING, BUILDING_UNSPELLED, DIRECTION, GAP_BEFORE, STATE_DEFS_WHY, UNATTRIBUTED_DEALT, UNSUPPORTED_CAUSE,
+};
+use native_air::bombing_view;
+use replay_data::rows::{BuildingBombingDamageCause, BuildingBombingDamageRow, CountryLinkRow, LexicalTokenRow, StateRow, TableId, TagNameRow};
+use timeline::Span;
+use views::{Beside, OptionValue, Program};
+use widget_core::model::{Cell, Paint, RowKey};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
+
+const KRR_ID: u32 = 100;
+const MNN_ID: u32 = 101;
+const PQQ_ID: u32 = 102;
+
+fn facts() -> Facts {
+    let mut identities = Identities::default();
+    identities.known(0, 1_000);
+    for (index, (tag, name)) in [(0, ("KRR", "Korrland")), (1, ("MNN", "Mennish")), (2, ("PQQ", "Peqqia")), (3, ("QRR", "Qorrland"))] {
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: None });
+    }
+    let mut names = Names::default();
+    names.insert("zq_airstrip", "Zeqq Airstrip");
+    Facts { identities: Arc::new(identities), names: Arc::new(names), ..Facts::default() }
+}
+
+fn event(id: u64, game_hour: i32, attacker: Option<u32>, victim: u32, state: u32, building_type: u32, cause: BuildingBombingDamageCause, amount_raw: i64) -> BuildingBombingDamageRow {
+    BuildingBombingDamageRow { id, game_hour, attacker, victim, state, province: None, building_type, native_cause: 0, cause, amount_raw, credited_raw: amount_raw }
+}
+
+fn synthetic_bombing_campaign() -> Campaign {
+    let recorded = recording(1, |synthetic, hour| {
+        if hour == 8 {
+            return;
+        }
+        snapshot(
+            synthetic,
+            TableId::TagNames,
+            &["KRR", "MNN", "PQQ", "QRR"]
+                .iter()
+                .zip(0..)
+                .map(|(tag, number)| TagNameRow { number, tag: tag.as_bytes().to_vec() })
+                .collect::<Vec<_>>(),
+        );
+        let krr_holder = if hour >= 5 { holder("QRR", 3, 0, KRR_ID) } else { holder("KRR", 0, 0, KRR_ID) };
+        snapshot(synthetic, TableId::TagHolders, &[krr_holder, holder("MNN", 1, 1, MNN_ID), holder("PQQ", 2, 2, PQQ_ID)]);
+        snapshot(
+            synthetic,
+            TableId::CountryLinks,
+            &[
+                CountryLinkRow { id: KRR_ID, canonical_slot: 0 },
+                CountryLinkRow { id: MNN_ID, canonical_slot: 1 },
+                CountryLinkRow { id: PQQ_ID, canonical_slot: 2 },
+            ],
+        );
+        snapshot(
+            synthetic,
+            TableId::LexicalTokens,
+            &[
+                LexicalTokenRow { token: 9, literal: b"zq_airstrip".to_vec() },
+                LexicalTokenRow { token: 10, literal: b"zq_roadway".to_vec() },
+            ],
+        );
+        snapshot(
+            synthetic,
+            TableId::States,
+            &[
+                StateRow { id: 42, custom_name: if hour >= 5 { b"Southvale".to_vec() } else { b"Northvale".to_vec() }, ..Default::default() },
+                StateRow { id: 43, ..Default::default() },
+            ],
+        );
+        if hour != 6 {
+            let mut rows = Vec::new();
+            if hour == 1 {
+                rows.push(event(1, 1, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 25_000_000));
+                rows.push(event(2, 1, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::LandCombat, 90_000_000));
+            }
+            if hour == 2 {
+                rows.push(event(3, 2, Some(MNN_ID), KRR_ID, 0, 10, BuildingBombingDamageCause::AirNaval, 1_000_000));
+                rows.push(event(4, 2, Some(MNN_ID), KRR_ID, 43, 11, BuildingBombingDamageCause::AirMission, 5_000_000));
+            }
+            if hour == 3 {
+                rows.push(event(5, 3, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::Unknown, 5_000_000));
+            }
+            if hour == 4 {
+                rows.push(event(6, 4, None, KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 10_000_000));
+            }
+            snapshot(synthetic, TableId::BuildingBombingDamage, &rows);
+        }
+    });
+    Campaign {
+        facts: facts(),
+        recording: recorded,
+        stretches: vec![(0, 0, 7), (0, 9, 10)],
+        span: Span::new(0, 10).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
+}
+
+fn cell<'s>(state: &'s State, key: &str, col: &str) -> &'s Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key} missing"));
+    let col = state.table.column(col).unwrap_or_else(|| panic!("column {col} missing"));
+    state.table.cell(row, col)
+}
+
+#[test]
+fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattributed_refusal_and_gap() {
+    let campaign = synthetic_bombing_campaign();
+    let reg = Registration::Chain(&bombing::DATASET);
+    let taken_inst = BOMBING.instance(BOMBING.defaults());
+    let dealt_inst = BOMBING.instance(BOMBING.params([(DIRECTION.name, "dealt")]).unwrap());
+
+    let taken = states(&campaign, reg, &taken_inst);
+    let dealt = states(&campaign, reg, &dealt_inst);
+
+    assert_eq!(cell(&taken[&0], "KRR#0", parts::VALUE), &Cell::Value(Value::Zero));
+    assert_eq!(cell(&taken[&1], "KRR#0", parts::VALUE), &Cell::Value(Value::known(Fixed::new(25_000_000, 7).unwrap())));
+    assert_eq!(cell(&taken[&1], "KRR#0/building:zq_airstrip", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Airstrip").unwrap())));
+    assert_eq!(cell(&taken[&1], "KRR#0/building:zq_airstrip/state:42", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Northvale").unwrap())));
+
+    let t2 = &taken[&2];
+    assert_eq!(cell(t2, "KRR#0", parts::VALUE), &Cell::Value(Value::known(Fixed::new(31_000_000, 7).unwrap())));
+    assert_eq!(cell(t2, "KRR#0/building:zq_roadway/state:0", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("State unknown").unwrap())));
+    assert!(matches!(
+        cell(t2, "KRR#0/building:11", parts::NAME.key),
+        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Building 11" && reason.as_str() == BUILDING_UNSPELLED
+    ));
+    assert!(matches!(
+        cell(t2, "KRR#0/building:11/state:43", parts::NAME.key),
+        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "State 43" && reason.as_str() == STATE_DEFS_WHY
+    ));
+    assert_eq!(cell(&dealt[&2], "MNN#1", parts::VALUE), &Cell::Value(Value::known(Fixed::new(31_000_000, 7).unwrap())));
+
+    let t3 = &taken[&3];
+    assert!(matches!(
+        cell(t3, "KRR#0", parts::VALUE),
+        Cell::Value(Value::Partial { reason, bound: Bound::Partial, .. }) if reason.as_str().contains(UNSUPPORTED_CAUSE)
+    ));
+    assert_eq!(cell(t3, "PQQ#2", parts::VALUE), &Cell::Value(Value::Zero));
+
+    let d4 = &dealt[&4];
+    assert!(matches!(
+        cell(d4, "PQQ#2", parts::VALUE),
+        Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(UNATTRIBUTED_DEALT)
+    ));
+    assert!(matches!(
+        cell(d4, "MNN#1", parts::VALUE),
+        Cell::Value(Value::Partial { reason, .. }) if reason.as_str().contains(UNATTRIBUTED_DEALT)
+    ));
+
+    let t5 = &taken[&5];
+    assert_eq!(cell(t5, "QRR#0/building:zq_airstrip/state:42", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Southvale").unwrap())));
+
+    assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Building bombing damage")));
+    assert!(matches!(
+        cell(&taken[&7], "QRR#0", parts::VALUE),
+        Cell::Value(Value::Partial { reason, .. }) if reason.as_str().contains(GAP_BEFORE)
+    ));
+
+    assert!(taken[&8].missing.is_some());
+    assert_eq!(cell(&taken[&9], "QRR#0", parts::VALUE), &Cell::Value(Value::Zero));
+}
+
+#[test]
+fn bombing_view_projects_suffered_and_inflicted_rings_through_shared_breakdown() {
+    let campaign = synthetic_bombing_campaign();
+    let reg = Registration::Chain(&bombing::DATASET);
+    let taken_inst = BOMBING.instance(BOMBING.defaults());
+    let dealt_inst = BOMBING.instance(BOMBING.params([(DIRECTION.name, "dealt")]).unwrap());
+    let taken = states(&campaign, reg, &taken_inst);
+    let dealt = states(&campaign, reg, &dealt_inst);
+
+    let Program::Breakdown(project) = bombing_view::DEFAULT.program else { panic!("expected breakdown program") };
+    let unbound = bombing_view::DEFAULT.options([]).unwrap();
+    assert!(project(&unbound, &taken[&2], &taken[&2].population, &Beside::NONE, 2).is_err());
+
+    let suffered_opts = bombing_view::DEFAULT
+        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))])
+        .unwrap();
+    let suffered = project(&suffered_opts, &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
+    assert_eq!(suffered.spec.0.label.as_ref(), "Suffered");
+    assert_eq!(suffered.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
+    assert_eq!(suffered.rows.len(), 6);
+
+    let inflicted_opts = bombing_view::DEFAULT
+        .options([
+            ("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN")))),
+            ("direction".to_owned(), OptionValue::Choice(Arc::from("dealt"))),
+        ])
+        .unwrap();
+    let inflicted = project(&inflicted_opts, &dealt[&2], &dealt[&2].population, &Beside::NONE, 2).unwrap();
+    assert_eq!(inflicted.spec.0.label.as_ref(), "Inflicted");
+    assert_eq!(inflicted.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
+}
+
+#[test]
+fn bombing_dataset_is_a_function_of_the_recording_and_pinned() {
+    let campaign = synthetic_bombing_campaign();
+    let reg = Registration::Chain(&bombing::DATASET);
+    let taken_inst = BOMBING.instance(BOMBING.defaults());
+    let dealt_inst = BOMBING.instance(BOMBING.params([(DIRECTION.name, "dealt")]).unwrap());
+    check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
+    check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
+    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 1, "11767 bytes ebd781f7a5f4ac178b1f6f69d271bfd8e5b8f786e7f426823d754be47555d6cc");
+    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 1, "11852 bytes a4a33eb9cfd0b21f368676e60116fcb6353dc38765d7021ec7c6e657debc1b5a");
+}
