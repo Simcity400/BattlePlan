@@ -282,7 +282,7 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
                     continue;
                 }
                 let line = line_key(*key);
-                if model.series.line(&RowKey::new(line.clone())).is_none() && probe(1, met.insert(*key)) {
+                if !model.has_line(&RowKey::new(line.clone())) && probe(1, met.insert(*key)) {
                     fresh.push(*key);
                 }
                 s.reading_at(&line, *at, &value(look, held));

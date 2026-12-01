@@ -838,7 +838,10 @@ fn shown_on(page: &Page, index: usize) -> Shown {
         (model.map(|m| m.hour), model.and_then(|m| m.rows.column(widget_bars::col::VALUE).filter(|_| m.rows.len() > 0).and_then(|c| m.rows.cell(0, c).value()).and_then(Value::measured)))
     } else if let Some(panel) = page.panel_of::<TimeChart>(index) {
         let model = panel.model();
-        (model.map(|m| m.hour()), model.and_then(|m| m.series.value_at(&RowKey::from("0"), m.hour())).and_then(|(_, v)| v.measured()))
+        (model.map(|m| m.hour()), model.and_then(|m| match m.answer(&RowKey::from("0"), m.hour()) {
+            Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+            _ => None,
+        }))
     } else {
         let model = page.panel_of::<TableFamily>(index).expect("a table widget").model();
         (model.map(|m| m.hour()), model.and_then(|m| m.column("value").filter(|_| !m.is_empty()).and_then(|c| m.rows().cell(0, c).value()).and_then(Value::measured)))
