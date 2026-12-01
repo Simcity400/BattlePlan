@@ -258,11 +258,11 @@ fn every_answer_of_a_projected_or_stepped_chart_is_sound_against_the_hourly_trut
         let from = first + i32::try_from(rng.below(u64::try_from(last - first + 1).unwrap())).unwrap();
         let to = (from + 1 + i32::try_from(rng.below(u64::try_from(last - from + 1).unwrap())).unwrap()).min(last);
         let mut played = Played::open(&mut source, first, from, shift);
-        let mut stepped = crate::series::chart(&look, &played.slice(from), from).unwrap();
+        let mut stepped = crate::series::chart(&look, &crate::series::Lines::default(), &played.slice(from), from).unwrap();
         let mut wrong = sound(&truth, &stepped, "projected at the playhead");
         let gains = if to > from { played.extend(&mut source, to) } else { Vec::new() };
-        crate::series::step(&look, &mut stepped, &gains, to).unwrap();
-        let projected = crate::series::chart(&look, &played.slice(to), to).unwrap();
+        crate::series::step(&look, &crate::series::Lines::default(), &played.slice(to), &mut stepped, &gains, to).unwrap();
+        let projected = crate::series::chart(&look, &crate::series::Lines::default(), &played.slice(to), to).unwrap();
         wrong.extend(sound(&truth, &stepped, "stepped"));
         wrong.extend(sound(&truth, &projected, "projected after the step"));
         if *stepped != *projected {

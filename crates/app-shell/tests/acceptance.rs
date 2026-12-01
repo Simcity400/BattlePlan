@@ -179,7 +179,8 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
         }
     }
     let labels = labels(&end);
-    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", app_shell::catalogue::OVERVIEW_LABEL] {
+    let first = app_shell::catalogue::build().pages.remove(0).label;
+    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", first.as_str()] {
         assert!(labels.iter().any(|label| label == wanted), "the accessibility tree names {wanted}: {labels:?}");
     }
     assert!(std::fs::metadata(&shot).unwrap().len() > 0);
@@ -250,7 +251,7 @@ fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_
 fn with_a_data_folder_given_nothing_is_written_outside_it() {
     let run = Run::new("folders");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![app(json!({ "Pages": { "Show": app_shell::catalogue::OVERVIEW } })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
+    let steps = script([opened(&recording), vec![app(json!({ "Pages": { "Show": app_shell::catalogue::build().pages.remove(0).id.0 } })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
     run.play(steps, &[]);
     assert_eq!(std::fs::read_dir(run.dir.join("elsewhere")).unwrap().count(), 0, "the user's own folders are untouched");
     let mut outside: Vec<String> = std::fs::read_dir(&run.dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -1783,8 +1784,8 @@ const PNG_1X1: &[u8] = &[
 
 fn theme_file(name: &str, dark_canvas: &str) -> Value {
     json!({ "name": name, "themeInputs": {
-        "dark": { "mode": "dark", "canvas": dark_canvas, "accent": "#5394ff", "glow": "#3a7bd5" },
-        "light": { "mode": "light", "canvas": "#eceef2", "accent": "#1f66e0", "glow": "#7aa7f0" },
+        "dark": { "mode": "dark", "canvas": dark_canvas, "accent": "#346bf1", "glow": "#346bf1" },
+        "light": { "mode": "light", "canvas": "#fcfcfc", "accent": "#1b4ed8", "glow": "#1b4ed8" },
     } })
 }
 
@@ -1796,7 +1797,7 @@ fn start(job: Value) -> Value {
 fn themes_import_export_and_images_store_with_every_failure_named() {
     let run = Run::new("themes");
     let good = run.dir.join("dusk.json");
-    std::fs::write(&good, serde_json::to_vec(&theme_file("Dusk", "#0b0d11")).unwrap()).unwrap();
+    std::fs::write(&good, serde_json::to_vec(&theme_file("Dusk", "#08090b")).unwrap()).unwrap();
     let wrong = run.dir.join("wrong.json");
     std::fs::write(&wrong, br#"{"colours": []}"#).unwrap();
     let image = run.dir.join("backdrop.png");
@@ -1824,7 +1825,7 @@ fn themes_import_export_and_images_store_with_every_failure_named() {
     let themes = end["documents"]["settings"]["themes"].as_array().unwrap().clone();
     let imported = run.snapshot("imported.json");
     let theme = themes.iter().find(|t| t["name"] == "Dusk").unwrap_or_else(|| panic!("the imported theme is the user's: editor {} files {} failure {} notices {:?} themes {themes:?}", imported["app"]["theme_editor"], imported["app"]["files"], imported["fileFailure"], notices(&end))).clone();
-    assert_eq!(theme["dark"]["canvas"], "#0b0d11");
+    assert_eq!(theme["dark"]["canvas"], "#08090b");
     let backdrop = end["documents"]["settings"]["appearance"]["backdrop"]["kind"]["Image"].as_str().expect("the stored image is the backdrop").to_owned();
     assert!(config(&run).join("images").join(&backdrop).exists() || run.data().join(platform::Layout::CURRENT.app_folder()).join("images").join(&backdrop).exists(), "stored under the app's images, named by content: {backdrop}");
     assert!(notices(&end).iter().any(|n| n.contains(&backdrop) || n == app_shell::shell::NO_IMAGE_BACKDROP), "the image backdrop is a named state, never a blank: {:?}", notices(&end));
@@ -1833,7 +1834,7 @@ fn themes_import_export_and_images_store_with_every_failure_named() {
     assert!(failed("refused.json").contains(app_shell::io::RECORDING_DESTINATION), "{}", failed("refused.json"));
     assert!(!refused.exists());
     let back: Value = serde_json::from_slice(&std::fs::read(&exported).unwrap()).unwrap();
-    assert_eq!(back["themeInputs"]["dark"]["canvas"], "#0b0d11", "the export is the design tool's themeInputs: {back:#}");
+    assert_eq!(back["themeInputs"]["dark"]["canvas"], "#08090b", "the export is the design tool's themeInputs: {back:#}");
 }
 
 #[test]
@@ -1853,7 +1854,7 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     assert_eq!(end["themeInUse"]["dark"], "battleplan", "and the chosen theme again after Cancel");
     let draft = run.snapshot("draft.json");
     let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.starts_with(app_shell::settings_page::DRAFT_REFUSED)).unwrap_or_else(|| panic!("the editor names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
-    assert!(refusal.contains("dark") && refusal.contains("4.43:1") && refusal.contains("4.5:1"), "with the pair, its ratio and the floor: {refusal}");
+    assert!(refusal.contains("dark") && refusal.contains("4.28:1") && refusal.contains("4.5:1"), "with the pair, its ratio and the floor: {refusal}");
 }
 
 #[test]
@@ -2941,7 +2942,7 @@ fn damaged_image_data_and_missing_restored_backdrops_are_reported() {
 fn reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome() {
     let run = Run::new("reimport");
     let dusk = run.dir.join("dusk.json");
-    std::fs::write(&dusk, serde_json::to_vec(&theme_file("Dusk", "#0b0d11")).unwrap()).unwrap();
+    std::fs::write(&dusk, serde_json::to_vec(&theme_file("Dusk", "#08090b")).unwrap()).unwrap();
     let import = || vec![frames(1), start(json!({ "ImportTheme": { "from": dusk.to_string_lossy() } })), frames(1), json!("settle"), frames(2)];
     let end = run.play(script([import(), vec![app(json!({ "Theme": "Save" })), frames(1), json!("settle"), frames(1)], import(), vec![json!({ "snapshot": run.path("again.json") })]]), &[]);
     let again = run.snapshot("again.json");

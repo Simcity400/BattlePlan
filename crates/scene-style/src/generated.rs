@@ -597,6 +597,7 @@ pub enum TypeRole {
     Body,
     BodyStrong,
     Figure,
+    FigureStrong,
     Data,
     Label,
     LabelStrong,
@@ -604,8 +605,8 @@ pub enum TypeRole {
 }
 
 impl TypeRole {
-    pub const COUNT: usize = 12;
-    pub const ALL: [Self; 12] = [Self::FigureHero, Self::FigureTotal, Self::FigureLarge, Self::Title, Self::Ui, Self::Body, Self::BodyStrong, Self::Figure, Self::Data, Self::Label, Self::LabelStrong, Self::Micro];
+    pub const COUNT: usize = 13;
+    pub const ALL: [Self; 13] = [Self::FigureHero, Self::FigureTotal, Self::FigureLarge, Self::Title, Self::Ui, Self::Body, Self::BodyStrong, Self::Figure, Self::FigureStrong, Self::Data, Self::Label, Self::LabelStrong, Self::Micro];
     pub const fn name(self) -> &'static str {
         match self {
             Self::FigureHero => "type-figure-hero",
@@ -616,6 +617,7 @@ impl TypeRole {
             Self::Body => "type-body",
             Self::BodyStrong => "type-body-strong",
             Self::Figure => "type-figure",
+            Self::FigureStrong => "type-figure-strong",
             Self::Data => "type-data",
             Self::Label => "type-label",
             Self::LabelStrong => "type-label-strong",
@@ -636,6 +638,7 @@ pub struct TypeScale {
     pub body: TypeStyle,
     pub body_strong: TypeStyle,
     pub figure: TypeStyle,
+    pub figure_strong: TypeStyle,
     pub data: TypeStyle,
     pub label: TypeStyle,
     pub label_strong: TypeStyle,
@@ -653,6 +656,7 @@ impl TypeScale {
             TypeRole::Body => self.body,
             TypeRole::BodyStrong => self.body_strong,
             TypeRole::Figure => self.figure,
+            TypeRole::FigureStrong => self.figure_strong,
             TypeRole::Data => self.data,
             TypeRole::Label => self.label,
             TypeRole::LabelStrong => self.label_strong,
@@ -670,6 +674,7 @@ impl TypeScale {
             body: TypeStyle::new(12.0, 16.0, 400, 0.0, false, scale),
             body_strong: TypeStyle::new(13.0, 18.0, 600, 0.0, false, scale),
             figure: TypeStyle::new(13.0, 18.0, 500, 0.0, true, scale),
+            figure_strong: TypeStyle::new(13.0, 18.0, 600, 0.0, true, scale),
             data: TypeStyle::new(12.0, 16.0, 500, 0.0, true, scale),
             label: TypeStyle::new(11.0, 14.0, 400, 0.0, true, scale),
             label_strong: TypeStyle::new(11.5, 15.0, 600, 0.0, false, scale),
