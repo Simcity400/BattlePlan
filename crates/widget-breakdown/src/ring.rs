@@ -290,7 +290,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 }
                 let subject = c.subject(*row);
                 shown_as(&mut picture, &subject, "slice", if *hatched { Shown::Partial } else { Shown::Exact });
-                slices.push(Slice { piece: arc.piece.clone(), outer: false, a0: arc.a0, a1: arc.a1, then: to });
+                slices.push(Slice { piece: arc.piece.clone(), radii: inner, a0: arc.a0, a1: arc.a1, then: to });
                 let it = c.item(*row);
                 if let Split::Withheld(_) = it.split {
                     shown_as(&mut picture, &subject, "split", Shown::Withheld);
@@ -353,7 +353,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                     stripes(key.child("hatch"), centre, outer, angles, None, cx, &mut picture);
                 }
                 shown_as(&mut picture, &c.subject(*row), "slice", if *hatched { Shown::Partial } else { Shown::Exact });
-                slices.push(Slice { piece: arc.piece.clone(), outer: true, a0: arc.a0, a1: arc.a1, then: to });
+                slices.push(Slice { piece: arc.piece.clone(), radii: outer, a0: arc.a0, a1: arc.a1, then: to });
                 if !show_legend {
                     let it = c.item(*row);
                     entries.push(Entry { piece: arc.piece.clone(), name: c.model.rows.cell(*row, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((arc_bounds(centre, outer.1, arc.a0, arc.a1), item_spoken(c, &it))) });
@@ -364,6 +364,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                     continue;
                 }
                 stripes(key, centre, outer, angles, Some(ground), cx, &mut picture);
+                slices.push(Slice { piece: arc.piece.clone(), radii: outer, a0: arc.a0, a1: arc.a1, then: to });
                 if let Piece::Row(k) = &arc.piece {
                     shown_as(&mut picture, &k.0, "split rest", Shown::Missing);
                 }
@@ -378,19 +379,19 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 if hatched_ring || qualified(c.look(&c.value(*row))) {
                     stripes(key.child("hatch"), centre, outer, angles, None, cx, &mut picture);
                 }
-                slices.push(Slice { piece: arc.piece.clone(), outer: true, a0: arc.a0, a1: arc.a1, then: to });
+                slices.push(Slice { piece: arc.piece.clone(), radii: outer, a0: arc.a0, a1: arc.a1, then: to });
             }
             Kind::Rest => {
                 stripes(key, centre, wide, angles, Some(ground), cx, &mut picture);
                 shown_as(&mut picture, &none, "unaccounted", Shown::Missing);
-                slices.push(Slice { piece: Piece::Rest, outer: false, a0: arc.a0, a1: arc.a1, then: to });
-                slices.push(Slice { piece: Piece::Rest, outer: true, a0: arc.a0, a1: arc.a1, then: to });
+                slices.push(Slice { piece: Piece::Rest, radii: wide, a0: arc.a0, a1: arc.a1, then: to });
                 if !show_legend && let Some(rest) = &c.whole.rest {
                     entries.push(Entry { piece: Piece::Rest, name: label(facts::REST), span: (0.0, 0.0), node: Some((arc_bounds(centre, outer.1, arc.a0, arc.a1), rest_spoken(c, rest))) });
                 }
             }
             Kind::Unsplit => {
                 stripes(key, centre, wide, angles, Some(ground), cx, &mut picture);
+                slices.push(Slice { piece: Piece::Whole, radii: wide, a0: arc.a0, a1: arc.a1, then: to });
             }
         }
     }
