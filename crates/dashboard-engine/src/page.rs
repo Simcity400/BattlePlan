@@ -101,7 +101,11 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
 }
 
 fn source_of(placement: &Placement) -> Result<(Instance, Option<Scope>), ViewError> {
-    let instance = placement.view.sources(&placement.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))?;
+    let mut sources = placement.view.sources(&placement.options)?;
+    if sources.len() > 1 {
+        return Err(ViewError::Reads { view: placement.view.id(), datasets: placement.view.reads.iter().map(|read| read.dataset.name).collect() });
+    }
+    let instance = sources.pop().ok_or(ViewError::Dataset("no dataset"))?;
     let scope = scope(placement.view, &placement.options, &instance, placement.rect);
     Ok((instance, scope))
 }
