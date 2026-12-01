@@ -595,6 +595,9 @@ impl Shell {
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
             self.refreshes += 1;
         }
+        if let Some(why) = self.watcher.as_ref().and_then(crate::watch::Watcher::failure) {
+            self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
+        }
         let reasons = [
             (self.refreshes > 0, "folder changed"),
             (input.redraw, "window asked"),
@@ -1081,7 +1084,9 @@ impl Shell {
         if folder == self.watching {
             return;
         }
-        self.watcher = None;
+        if let Some(old) = self.watcher.take() {
+            self.retire(old);
+        }
         self.watching = folder.clone();
         if let Some(folder) = folder {
             let wake = Arc::clone(&self.wake);
@@ -1485,6 +1490,13 @@ impl Shell {
         io::Guard(self.protection())
     }
 
+    fn retire(&mut self, watcher: crate::watch::Watcher) {
+        self.pool.run(move || {
+            drop(watcher);
+            Done::Held
+        }, |_| Done::Held);
+    }
+
     fn largest_image(&self) -> u32 {
         self.gpu.device().limits().max_texture_dimension_2d
     }
@@ -1886,7 +1898,7 @@ impl Shell {
             }
             Done::Watching { folder, result } => match result {
                 Ok(watcher) if self.watching.as_ref() == Some(&folder) => self.watcher = Some(watcher),
-                Ok(_) => {}
+                Ok(stale) => self.retire(stale),
                 Err(why) => self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser),
             },
             Done::BakeStarted { recording, branch, child } => {
