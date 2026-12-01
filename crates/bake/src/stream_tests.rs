@@ -435,3 +435,50 @@ fn extending_a_chunk_inside_its_last_bucket_rebuilds_that_bucket() {
         assert_eq!(stored[l + 1], levels[l], "the level of 2^{shift} hours summarises the hours of the chunk it belongs to, not a shorter bake's");
     }
 }
+
+struct Careless {
+    out: SeriesOut,
+    lights: bool,
+}
+
+impl Stream for Careless {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        if self.lights {
+            self.out.lit();
+            self.out.set(dataset::level::RECORDED, Reading::Value(9));
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}
+
+#[test]
+fn a_level_refusal_reaches_the_bake_outcome_by_its_own_text() {
+    let chunk = Span::new(0, 47).unwrap();
+    for (lights, named) in [(true, "coverage"), (false, "neither lit nor dark")] {
+        let root = crate::test_fold::temp_dir("stream-refused");
+        let cache = Cache::new(&root.0, u64::MAX).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut stream = [StreamLane::new(0, keys("careless", chunk), chunk)];
+        let mut folds = [Folding::Stream(Box::new(Careless { out: SeriesOut::new("no row"), lights }))];
+        drive::produce(&cache, chunk, &mut Vec::<Lane>::new(), &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
+        let outcome = match streams::finish(&cache, chunk, &mut stream[0]) {
+            streams::Finished::Done(done) => done,
+            streams::Finished::Rebuild => panic!("a refusal is not damage to rebuild"),
+        };
+        let why = outcome.expect_err("a refused unit does not bake").to_string();
+        assert!(why.contains(named), "the bake says why, in the level builder's own words: {why}");
+    }
+}
