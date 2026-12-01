@@ -152,6 +152,11 @@ pub const ABSENT: &str = "CountryFactories holds no row for this country at this
 
 const TOP_BAR: usize = 14;
 const FIGURES: usize = 4;
+const EVERY: u16 = (1 << 15) - 1;
+
+fn moved(old: &Counts, new: &Counts) -> u16 {
+    (0..15).filter(|&at| old[at] != new[at]).fold(0, |mask, at| mask | (1 << at))
+}
 
 fn series_reading(counts: &Counts) -> crate::stream::Reading {
     match counts[TOP_BAR] {
@@ -218,24 +223,25 @@ impl Factories {
         (u32::try_from(count).unwrap_or(u32::MAX), holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, whole: bool, holders: &Holders) {
-        let reading = holders.holding().ids_of_slot(slot).find_map(|id| self.readings.get(&id));
-        let (Some(reading), Some(country)) = (reading, holders.country(slot)) else {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u16>) {
+        let reading = holders.holding().ids_of_slot(slot).find_map(|id| Some((id, self.readings.get(&id)?)));
+        let (Some((id, reading)), Some(country)) = (reading, holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
-        let figures = reading.iter().map(|value| match value {
+        let cell = |value: &Result<i64, Missing>| match value {
             Ok(value) => count(Some(*value), None, None),
             Err(missing) => count(None, Some(missing.reason()), None),
-        });
+        };
         if whole || !self.shown.has(slot) {
             let mut cells: Vec<Cell> = Vec::with_capacity(FIGURES + reading.len());
             cells.extend(country.cells.iter().cloned());
-            cells.extend(figures);
+            cells.extend(reading.iter().map(cell));
             self.shown.set(slot, country.key.clone(), cells);
         } else {
-            for (column, cell) in (FIGURES..).zip(figures) {
-                self.shown.set_cell(slot, column, cell);
+            let mask = figures.get(&id).copied().unwrap_or(EVERY);
+            for (at, value) in reading.iter().enumerate().filter(|&(at, _)| mask & (1 << at) != 0) {
+                self.shown.set_cell(slot, FIGURES + at, cell(value));
             }
         }
     }
@@ -259,6 +265,7 @@ impl Fold for Factories {
         let (holders, table) = (at.input(0), at.input(2));
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
+        let mut figures: HashMap<u32, u16> = HashMap::new();
         let mut changed_ids: Vec<u32> = Vec::new();
         let mut gone_ids: Vec<u32> = Vec::new();
         let mut counted = holding.version() != self.seen;
@@ -277,11 +284,15 @@ impl Fold for Factories {
             for (slot, key) in table.touched() {
                 let id = key as u32;
                 let counts = self.read(&table, slot);
-                match self.readings.insert(id, counts) {
+                let mask = match self.readings.insert(id, counts) {
                     Some(old) if old == counts => continue,
-                    None => counted = true,
-                    Some(_) => {}
-                }
+                    Some(old) => moved(&old, &counts),
+                    None => {
+                        counted = true;
+                        EVERY
+                    }
+                };
+                figures.insert(id, mask);
                 changed_ids.push(id);
                 touched.extend(holding.slots_of_id(id));
             }
@@ -316,7 +327,7 @@ impl Fold for Factories {
         }
         touched.extend(rekeyed);
         for slot in touched {
-            self.row(slot, all || rekeyed.contains(&slot), held);
+            self.row(slot, all || rekeyed.contains(&slot), held, &figures);
         }
     }
 
