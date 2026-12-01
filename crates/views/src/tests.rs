@@ -1300,7 +1300,7 @@ fn a_countrys_parts_are_drawn_in_the_parts_form_named_by_a_labels_table_and_a_pa
     step(&score_look(), &stacked, &played.slice(20), &mut model, &gains, 20).unwrap();
     assert_eq!(*model, *chart(&score_look(), &stacked, &played.slice(20), 20).unwrap(), "a part entering during play steps in as a projection draws it");
     let unnamed = model.name(&RowKey::new(line_key(part_key(3, 7))));
-    assert!(matches!(unnamed, Some(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no name for this line")), "a part the labels do not hold is named missing with the reason: {unnamed:?}");
+    assert!(matches!(unnamed, Some(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country in this line's slot")), "a part the labels do not hold is named missing with the reason: {unnamed:?}");
     let share = Lines::parts(&options, &beside, &SHARE_WITH_CEILING);
     let model = chart(&score_look(), &share, &played.slice(20), 20).unwrap();
     let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
@@ -1406,4 +1406,37 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     let weather = runs_of(&weather);
     assert_eq!(lane(&weather, "11")[0], (0, Some(31), Tile::Category(Arc::from("storm"))), "a code is its category");
     assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("code 70")), "a code the lanes do not name is missing with the code, never another category");
+}
+
+fn pairs_state() -> State {
+    let mut t = Table::new(vec![Column::new("from", "From"), Column::new("to", "To"), Column::new("shipped", "Shipped"), Column::new("part:grain", "Grain"), Column::new("part:ore", "Ore")]);
+    let n = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+    let unread = Cell::Value(Value::NotRecorded(Reason::new("This route was not read at this hour").unwrap()));
+    t.push(RowKey::from("3"), vec![n(3), Cell::Empty, Cell::Value(Value::Zero), Cell::Empty, Cell::Empty]).unwrap();
+    t.push(RowKey::from("3>5"), vec![n(3), n(5), n(12), n(10), n(2)]).unwrap();
+    t.push(RowKey::from("3>9"), vec![n(3), n(9), unread.clone(), unread, n(1)]).unwrap();
+    t.push(RowKey::from("5>9"), vec![n(5), n(9), n(-4), n(0), n(0)]).unwrap();
+    State::new(t)
+}
+
+const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook { value: "shipped", parts: Some("part:"), names: &dataset::countries::COUNTRIES, label: "Shipped", headers: ("Exporter", "Importer"), unread: "The recording holds no figure for this route" };
+
+#[test]
+fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_never_draws_a_negative_or_missing_figure() {
+    use widget_flow::col;
+    let reads = [crate::series::LABELS];
+    let sides = [crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 1), ("BBB#5", Some("Beta"), 2)]))];
+    let model = crate::flow::flow(&ROUTES, &pairs_state(), &crate::Beside::new(&reads, &sides), 9).unwrap();
+    let nodes: Vec<(String, Option<String>)> = model.nodes.rows().iter().map(|r| (r.key.as_str().to_owned(), r.cells[model.nodes.column(col::NAME).unwrap()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect();
+    assert_eq!(nodes, [("l:3".to_owned(), Some("Alpha".to_owned())), ("l:5".to_owned(), Some("Beta".to_owned())), ("r:5".to_owned(), Some("Beta".to_owned())), ("r:9".to_owned(), None)], "each from end on the left and each to end on the right, named by the labels; an owner row draws nothing");
+    let edge = |from: &str, to: &str, column: &str| {
+        let e = &model.edges;
+        let at = e.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from} to {to}"));
+        e.cell(at, e.column(column).unwrap()).value().cloned().unwrap()
+    };
+    assert_eq!((edge("l:3", "r:5", col::AMOUNT), edge("l:3", "r:5", &col::part("part:grain"))), (Value::known(Fixed::from(12)), Value::known(Fixed::from(10))), "the pair's value and its parts");
+    assert!(matches!(edge("l:3", "r:9", col::AMOUNT), Value::NotRecorded(why) if why.as_str() == "This route was not read at this hour"), "a figure not recorded stays missing with its reason, never zero");
+    assert!(matches!(edge("l:5", "r:9", col::AMOUNT), Value::NotApplicable(why) if why.as_str().contains("below zero")), "a negative figure is withheld by name, never drawn as a flow");
+    let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
+    assert!(crate::flow::flow(&ROUTES, &refused, &crate::Beside::new(&reads, &sides), 9).is_err_and(|why| why.contains("Trade routes are not known")));
 }

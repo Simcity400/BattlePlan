@@ -87,6 +87,9 @@ impl Labels {
     }
 
     pub fn from(beside: &Beside<'_>, labels: &'static Descriptor) -> Labels {
+        if labels.name == dataset::countries::COUNTRIES.name {
+            return Labels::of(beside);
+        }
         let source = Some(labels.name);
         match beside.of(labels) {
             None => Labels { why: Some(Arc::from(format!("This chart reads no names from {}, so its lines are not named.", labels.name))), source, ..Labels::default() },
