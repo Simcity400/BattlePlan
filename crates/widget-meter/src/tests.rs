@@ -212,7 +212,7 @@ fn a_lower_bound_fills_its_recorded_part_and_marks_the_rest() {
     assert_eq!(r.printed, "30", "the node prints what the shared fact prints");
     assert!(r.spoken.contains("at least 30: 3 days unread"), "and speaks the bound as the shared fact does: {}", r.spoken);
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
-    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::AtLeast { exact, .. } if exact == "30")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::AtLeast { figure, .. } if figure == "30")), "{:?}", tip.rows);
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
     assert_eq!(shown_as(&m, &narrow.layout, "land|0", "note"), None, "and gives way when narrow");
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("land|0"))).unwrap();
     assert_eq!(tip.title, "Armored Spearhead");
-    assert!(tip.rows.iter().any(|r| r.label == "Blitz" && r.value == TipValue::Exact("100, reached".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Blitz" && r.value == TipValue::Figure("100, reached".into())), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "A day" && r.value == TipValue::Text("+1.5 a day".into())), "{:?}", tip.rows);
 }
 

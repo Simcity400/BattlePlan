@@ -306,7 +306,7 @@ fn a_change_compares_two_readings_and_is_never_a_figure_when_either_is_not_exact
     assert_eq!(flat.change.as_ref().unwrap().way(), Way::Flat);
     let rows = f.tip_rows();
     assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Divisions", "Earlier reading", "Change in 30 days"]);
-    assert_eq!(rows[2].value, TipValue::Exact("+12".into()));
+    assert_eq!(rows[2].value, TipValue::Figure("+12".into()));
 }
 
 #[test]
@@ -1237,7 +1237,7 @@ fn percentage_loss_prints_signed_change() {
     let m = up.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 300.0);
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Hero(Arc::from("stab"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::Exact("+25%".into())), "a rise is signed too: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("+25%".into())), "a rise is signed too: {:?}", tip.rows);
 }
 
 #[test]
@@ -1288,7 +1288,7 @@ fn list_tooltip_preserves_item_bound() {
     let said = &placed(&d.layout, "l").spoken.spoken;
     assert!(said.contains("Western front unread"), "{said}");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::AtLeast { exact, reason } if exact == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the bound and its reason: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::AtLeast { figure, reason } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the bound and its reason: {:?}", tip.rows);
 }
 
 fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (widget_meter::MeterModel, widget_meter::MeterLayout) {

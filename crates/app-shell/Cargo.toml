@@ -66,6 +66,7 @@ libc.workspace = true
 widget-card.workspace = true
 widget-meter.workspace = true
 widget-heat.workspace = true
+widget-breakdown.workspace = true
 widget-time-chart.workspace = true
 widget-flow.workspace = true
 widget-timeline.workspace = true

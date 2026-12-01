@@ -81,6 +81,10 @@ impl Family for Bars {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
+    fn pinned(state: &BarsState, target: &BarTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
         let spec = &model.spec.0;
     let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
@@ -150,5 +154,5 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
     let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
-    Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor })
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).note(note))
 }

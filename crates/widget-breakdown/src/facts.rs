@@ -235,7 +235,7 @@ impl Whole<'_> {
     }
 
     pub fn tip_rows(&self, note: Option<&str>) -> Vec<TipRow> {
-        let mut rows = vec![TipRow::new(self.value.label, TipValue::of(self.value.text()))];
+        let mut rows = vec![TipRow::of(self.value.label, self.value.text())];
         if let Some(r) = &self.withheld {
             rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.as_str().to_owned())));
         }
@@ -243,13 +243,13 @@ impl Whole<'_> {
             rows.push(TipRow::new(SHARE, TipValue::NotRecorded(r.as_str().to_owned())));
         }
         if let Some(rest) = &self.rest {
-            rows.push(TipRow::new(REST, TipValue::of(Fact::new("", Cow::Borrowed(rest), self.value.format()).text())));
+            rows.push(TipRow::of(REST, Fact::new("", Cow::Borrowed(rest), self.value.format()).text()));
         }
         if let Some(c) = &self.comparison {
-            let mut row = TipRow::new(c.label, TipValue::of(c.text()));
+            let mut row = TipRow::of(c.label, c.text());
             if let Some(n) = note {
                 row = TipRow { value: match row.value {
-                    TipValue::Exact(e) => TipValue::Exact(format!("{e} ({n})")),
+                    TipValue::Figure(e) => TipValue::Figure(format!("{e} ({n})")),
                     other => other,
                 }, ..row };
             }
@@ -287,22 +287,22 @@ impl Item<'_> {
     }
 
     pub fn tip_rows(&self, withheld: Option<&Reason>) -> Vec<TipRow> {
-        let mut rows = vec![TipRow::new(self.value.label, TipValue::of(self.value.text()))];
+        let mut rows = vec![TipRow::of(self.value.label, self.value.text())];
         if self.value.value().measured().is_some() {
             match (&self.share, withheld) {
-                (Some(s), _) => rows.push(TipRow::new(SHARE, TipValue::of(s.text()))),
+                (Some(s), _) => rows.push(TipRow::of(SHARE, s.text())),
                 (None, Some(r)) => rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.as_str().to_owned()))),
                 (None, None) => {}
             }
             if let Some((s, of)) = &self.within {
-                rows.push(TipRow::new(format!("{SHARE} of {}", name_of(of).drawn), TipValue::of(s.text())));
+                rows.push(TipRow::of(format!("{SHARE} of {}", name_of(of).drawn), s.text()));
             }
         }
         if let Some(c) = &self.count {
-            rows.push(TipRow::new(c.label, TipValue::of(c.text())));
+            rows.push(TipRow::of(c.label, c.text()));
         }
         if let n @ (TextValue::Partial { .. } | TextValue::NotRecorded(_) | TextValue::Pending(_) | TextValue::NotApplicable(_)) = self.name {
-            rows.push(TipRow::new(NAME, TipValue::of(&name_of(n))));
+            rows.push(TipRow::of(NAME, &name_of(n)));
         }
         if let Value::Partial { reason, .. } = &*self.value.value() {
             rows.push(TipRow::new(COVERAGE, TipValue::Text(reason.as_str().to_owned())));

@@ -115,6 +115,10 @@ impl Family for HeatMatrix {
         MatrixState { list: state.list.settled(&layout.rows(model)), scroll_x: state.scroll_x.clamp(0.0, (g.extent_x - g.grid.width()).max(0.0)) }
     }
 
+    fn pinned(state: &MatrixState, target: &MatrixTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(model: &MatrixModel, layout: &MatrixLayout) -> Vec<Drawn> {
         let _ = model;
         let mut out = Vec::new();
@@ -172,5 +176,5 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, target.row())?),
     };
     pending_name(model, i, &mut rows);
-    Some(Tooltip { title, hour: Some(model.hour), rows, note: None, anchor })
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor))
 }
