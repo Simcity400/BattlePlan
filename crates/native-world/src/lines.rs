@@ -32,3 +32,7 @@ macro_rules! lines {
 pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
 
 lines!(AIR_FORCE_LINES, AIR_FORCE, air_force, air_force_step, "air-force-size", "lines", "Air force size", "Air", "Lines", crate::air_force::AIR_FORCE);
+
+pub const NAVY: Look = Look { measure: "Ships", format: Format::Integer, decimals: 0, step: true, absent: crate::navy::ABSENT };
+
+lines!(NAVY_LINES, NAVY, navy, navy_step, "navy-size", "lines", "Navy size", "Naval", "Lines", crate::navy::NAVY);
