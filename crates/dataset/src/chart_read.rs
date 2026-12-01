@@ -138,7 +138,7 @@ impl Window {
                             if i > next {
                                 sum = sum.then(Sum::held(&Held::Absent));
                             }
-                            sum = sum.then(b.sum);
+                            sum = sum.then(b.sum).vary(crate::level::differs(reason.as_ref(), b.reason.as_ref()));
                             reason = reason.or(b.reason);
                             end = b.end;
                             next = i + 1;

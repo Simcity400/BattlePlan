@@ -412,6 +412,20 @@ pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<(i32, BTreeMap<u64, c
         .collect()
 }
 
+pub fn summed(sum: crate::level::Sum, first: &mut Option<std::sync::Arc<str>>, held: &crate::level::Held) -> crate::level::Sum {
+    let sum = sum.then(crate::level::Sum::held(held));
+    match held {
+        crate::level::Held::Missing(why) => match first {
+            Some(was) => sum.vary(was != why),
+            None => {
+                *first = Some(std::sync::Arc::clone(why));
+                sum
+            }
+        },
+        _ => sum,
+    }
+}
+
 pub fn bucketed(states: &[(i32, BTreeMap<u64, crate::level::Held>)], shift: u32) -> Buckets {
     use crate::level::{Bucket, Held, Sum, bucket_of};
     let keys: BTreeSet<u64> = states.iter().flat_map(|(_, s)| s.keys().copied()).collect();
@@ -421,10 +435,7 @@ pub fn bucketed(states: &[(i32, BTreeMap<u64, crate::level::Held>)], shift: u32)
         for &key in &keys {
             let held = state.get(&key).cloned().unwrap_or_default();
             let b = at.entry(key).or_insert(Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None });
-            b.sum = b.sum.then(Sum::held(&held));
-            if let (None, Held::Missing(why)) = (&b.reason, &held) {
-                b.reason = Some(std::sync::Arc::clone(why));
-            }
+            b.sum = summed(b.sum, &mut b.reason, &held);
             b.end = held;
         }
     }
