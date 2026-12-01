@@ -341,6 +341,10 @@ impl Page {
         self.engine.set_progress(instance, progress);
     }
 
+    pub fn set_waiting(&mut self, instance: &Instance, why: Option<std::sync::Arc<str>>) {
+        self.engine.set_waiting(instance, why);
+    }
+
     pub fn progress(&mut self, store: &mut dyn Read) {
         let mut instances: Vec<Instance> = Vec::new();
         for (_, instance) in self.sources() {
