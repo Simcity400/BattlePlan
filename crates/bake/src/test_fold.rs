@@ -465,3 +465,95 @@ impl dataset::Stream for Refusing {
         self.out.seed(out);
     }
 }
+
+pub(crate) struct RefusingSeries {
+    chain: Mistaken,
+    out: dataset::stream_out::SeriesOut,
+    at: i32,
+}
+
+impl RefusingSeries {
+    pub(crate) fn new(at: i32) -> Self {
+        Self { chain: Mistaken::new(i32::MAX, |_| {}), out: dataset::stream_out::SeriesOut::new("no row"), at }
+    }
+}
+
+impl Fold for RefusingSeries {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.out.lit();
+        self.out.set(1, dataset::stream::Reading::Value(i64::from(at.hour)));
+        if at.hour == self.at {
+            self.out.set(dataset::level::RECORDED, dataset::stream::Reading::Value(9));
+        }
+        self.chain.hour(at);
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.chain.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.chain.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.chain.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.chain.fault()
+    }
+
+    fn series(&mut self) -> Option<&mut dataset::stream_out::SeriesOut> {
+        Some(&mut self.out)
+    }
+
+    fn shown(&self) -> &State {
+        self.chain.shown()
+    }
+}
+
+pub(crate) const FLICKER: &str = "the fold saw a bad reading once";
+
+pub(crate) struct Flicker {
+    chain: Mistaken,
+    at: i32,
+    now: i32,
+    faulted: bool,
+}
+
+impl Flicker {
+    pub(crate) fn new(at: i32) -> Self {
+        Self { chain: Mistaken::new(i32::MAX, |_| {}), at, now: i32::MIN, faulted: false }
+    }
+}
+
+impl Fold for Flicker {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.now = at.hour;
+        self.faulted = false;
+        self.chain.hour(at);
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.chain.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.faulted |= self.now == self.at;
+        self.chain.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.chain.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.faulted.then_some(FLICKER)
+    }
+
+    fn shown(&self) -> &State {
+        self.chain.shown()
+    }
+}
