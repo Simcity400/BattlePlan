@@ -160,7 +160,8 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
         Darkness::Gap | Darkness::Varies => dataset::stream::Dark::Gap(Arc::from(g.reason.as_str())),
     });
     let mut r = HistoryReplay::resume(open, dark);
-    let mut gaps = model.spec.0.gaps.clone();
+    let open_gap = model.spec.0.gaps.last().filter(|g| g.last.is_none());
+    let mut gaps: Vec<Gap> = open_gap.cloned().into_iter().collect();
     let mut touched: Vec<usize> = Vec::new();
     replay(&mut r, gains, Some(base), hour, &mut gaps, |event| {
         if let HistoryEvent::Opened(i) | HistoryEvent::Closed(i) = event {
@@ -188,7 +189,9 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
         }
     }
     lanes.inserted = new_lanes.iter().map(|&lane| Row { key: RowKey::new(lane_key(lane)), cells: lane_cells(look, lane) }).collect();
-    let spec = (gaps != model.spec.0.gaps).then(|| widget_timeline::TimelineSpec { gaps, ..model.spec.0.clone() });
-    let delta = TimelineDelta { hour: (hour != base).then_some(hour), spec, lanes, runs };
+    let held = usize::from(open_gap.is_some());
+    let tail = open_gap.zip(gaps.first()).filter(|(was, now)| was != now).map(|(_, now)| now.clone());
+    let gaps = widget_timeline::GapStep { tail, appended: gaps.split_off(held) };
+    let delta = TimelineDelta { hour: (hour != base).then_some(hour), gaps, lanes, runs, ..TimelineDelta::default() };
     model.apply(&delta).map_err(|e| e.to_string())
 }
