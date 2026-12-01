@@ -1,0 +1,37 @@
+use dataset::State;
+use views::table::{Shown, TableLook, table};
+use views::{Beside, Family, Options, Population, Program, Read, View};
+use widget_core::Direction;
+use widget_core::model::Valid;
+use widget_table::TableModel;
+
+use crate::inventory::INVENTORY;
+
+const READS: &[Read] = &[Read { dataset: &INVENTORY, params: &[] }];
+
+const LOOK: TableLook = TableLook {
+    who: "Seller",
+    countries: false,
+    shown: &[Shown::Who { name: "equipment", art: "equipment-art" }, Shown::Figure("amount"), Shown::Text("level")],
+    sort: Some(("amount", Direction::Descending)),
+    ranked: false,
+    absent: "The recording holds no market listing for this item at this hour.",
+    missing: "The dataset holds no market inventory",
+};
+
+fn inventory_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    table(&LOOK, options, state, population, hour)
+}
+
+pub static INVENTORY_VIEW: View = View {
+    kind: "international-market",
+    view: "inventory",
+    title: "International market",
+    group: "Economy",
+    label: "Inventory",
+    family: Family::Table,
+    reads: READS,
+    options: &[],
+    choose: None,
+    program: Program::Table(inventory_table),
+};
