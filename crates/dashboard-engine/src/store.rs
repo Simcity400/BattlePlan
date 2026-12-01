@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dataset::chart_read::{self, Edge, level_for};
+use dataset::chart_read::{self, Edge};
 use dataset::level::{LEVELS, bucket_of, bucket_start, level_span};
 use dataset::stream::Decoder;
-use dataset::{Failure, Instance, Level, Recording, Shape, StateCodec};
-use timeline::{Cache, Cursor, Quality, Span, StreamCursor};
+use dataset::{Failure, Instance, Level, Recording, Registration, Shape, StateCodec};
+use timeline::{Cache, Cursor, Frontier, Quality, Span, StreamCursor};
 use views::{Base, Gain, Scope, Slice, Window};
 
 use crate::core::{Content, Damage, Delivery, Found, Progress, Request};
@@ -67,22 +67,6 @@ impl Files<'_> {
         Ok(self.streams.get_mut(&key))
     }
 
-    fn frontier(&mut self, chunk: usize, level: Option<u32>) -> Result<i32, timeline::Error> {
-        let below = level.map_or(self.chunks[chunk], |shift| level_span(self.chunks[chunk], shift)).first() - 1;
-        match self.cursor(chunk, level)? {
-            Some(cursor) => Ok(cursor.refresh()?.fine_through.max(below)),
-            None => Ok(below),
-        }
-    }
-
-    fn covered(&mut self, chunk: usize, level: Option<u32>) -> Result<i32, String> {
-        let at = self.frontier(chunk, level).map_err(|e| self.fail(chunk, e))?;
-        Ok(match level {
-            Some(shift) => i32::try_from(((i64::from(at) + 1) << shift) - 1).unwrap_or(i32::MAX).min(self.chunks[chunk].last()),
-            None => at,
-        })
-    }
-
     fn fail(&mut self, chunk: usize, error: timeline::Error) -> String {
         let said = error.to_string();
         self.failed.get_or_insert((chunk, error));
@@ -134,7 +118,8 @@ pub struct Store {
     recording: Recording,
     chunks: Vec<Span>,
     cursors: HashMap<(Instance, usize), Vec<Cursor<StateCodec>>>,
-    complete: HashMap<(Instance, usize), (u64, u64)>,
+    registered: fn(&str) -> Option<Registration>,
+    whole: HashSet<(Instance, usize)>,
     damaged: HashSet<(Instance, usize)>,
     streams: Streams,
     windows: HashMap<(Instance, Scope), Held>,
@@ -164,13 +149,14 @@ fn add(total: &mut chart_read::Cost, cost: chart_read::Cost) {
 }
 
 impl Store {
-    pub fn new(cache: Cache, recording: Recording, branch: Span) -> Self {
+    pub fn new(cache: Cache, recording: Recording, branch: Span, registered: fn(&str) -> Option<Registration>) -> Self {
         Self {
             cache,
             recording,
             chunks: dataset::chunks(branch),
             cursors: HashMap::new(),
-            complete: HashMap::new(),
+            registered,
+            whole: HashSet::new(),
             damaged: HashSet::new(),
             streams: HashMap::new(),
             windows: HashMap::new(),
@@ -255,7 +241,7 @@ impl Store {
 
     fn lose(&mut self, instance: &Instance, chunk: usize) {
         self.cursors.remove(&(instance.clone(), chunk));
-        self.complete.remove(&(instance.clone(), chunk));
+        self.whole.remove(&(instance.clone(), chunk));
         self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
         self.windows.retain(|(i, _), _| i != instance);
         self.damaged.insert((instance.clone(), chunk));
@@ -265,25 +251,28 @@ impl Store {
         Files { cache, recording, instance, chunks, streams, failed: None }
     }
 
-    fn shown(files: &mut Files<'_>, first: i32, hour: i32, shift: u32, levels: bool) -> Result<i32, String> {
-        let chunks = files.chunks;
-        let (Some(a), Some(z)) = (dataset::chunk_of(chunks, first), dataset::chunk_of(chunks, hour)) else { return Err("the window lies outside the branch".into()) };
-        let level = if levels { level_for(shift).map(|l| LEVELS[l]) } else { None };
+    fn supported(&mut self, instance: &Instance, registration: Registration, chunk: usize) -> Result<Frontier, timeline::Error> {
+        let span = self.chunks[chunk];
+        let key = (instance.clone(), chunk);
+        if self.whole.contains(&key) {
+            return Ok(Frontier { fine_through: span.last(), coarse_through: Some(span.last()) });
+        }
+        self.refreshes += 1;
+        let frontier = dataset::frontier(&self.cache, &self.recording, registration, instance, span)?;
+        if frontier.fine_through == span.last() && frontier.coarse_through == Some(span.last()) {
+            self.whole.insert(key);
+        }
+        Ok(frontier)
+    }
+
+    fn shown(&mut self, instance: &Instance, registration: Registration, from: i32, hour: i32) -> Result<i32, (usize, timeline::Error)> {
+        let (Some(a), Some(z)) = (dataset::chunk_of(&self.chunks, from), dataset::chunk_of(&self.chunks, hour)) else { return Ok(from - 1) };
         let mut shows = hour;
         for chunk in a..=z {
-            let span = chunks[chunk];
-            let hours = files.covered(chunk, None)?;
-            if hours < shows.min(span.last()) {
-                shows = hours;
-            }
-            if let Some(unit) = level {
-                let need = i64::from(span.last()).min(bucket_start(bucket_of(shows, shift), shift) - 1);
-                let covered = files.covered(chunk, Some(unit))?;
-                if i64::from(covered) < need {
-                    shows = shows.min(covered);
-                }
-            }
-            if shows < span.last() {
+            let last = self.chunks[chunk].last();
+            let through = self.supported(instance, registration, chunk).map_err(|error| (chunk, error))?.fine_through;
+            if through < last {
+                shows = shows.min(through.max(from - 1));
                 break;
             }
         }
@@ -314,17 +303,32 @@ impl Store {
         if let Some(chunk) = (a..=z).find(|c| self.damaged.contains(&(instance.clone(), *c))) {
             return Found::Damaged(self.chunks[chunk]);
         }
+        let Some(registration) = (self.registered)(instance.name()) else {
+            return Found::Failed(format!("{instance} is not a registered dataset, so the files it is baked into are not known"));
+        };
         let key = (instance.clone(), scope);
         let reuse = self.windows.get(&key).is_some_and(|h| h.generation == request.generation && h.first == first && h.shift == shift && h.window.read <= hour);
         if !reuse {
             self.windows.remove(&key);
         }
+        let from = self.windows.get(&key).map_or(first, |held| held.window.through() + 1);
+        let shows = if from > hour {
+            hour
+        } else {
+            match self.shown(instance, registration, from, hour) {
+                Ok(shows) => shows,
+                Err((chunk, error)) => {
+                    self.windows.remove(&key);
+                    return self.failure(instance, Some((chunk, error)), String::new());
+                }
+            }
+        };
         let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
         let result = if reuse {
             let held = self.windows.get_mut(&key).expect("a held window");
-            Self::extend(&mut files, held, hour, series, &mut self.cost)
+            Self::extend(&mut files, held, shows, series, &mut self.cost)
         } else {
-            Self::open(&mut files, first, hour, shift, series, &mut self.cost).map(|held| {
+            Self::open(&mut files, first, shows, shift, series, &mut self.cost).map(|held| {
                 held.map(|mut held| {
                     held.generation = request.generation;
                     let window = Arc::clone(&held.window);
@@ -351,8 +355,7 @@ impl Store {
         }
     }
 
-    fn open(files: &mut Files<'_>, first: i32, hour: i32, shift: u32, series: bool, cost: &mut chart_read::Cost) -> Result<Option<Held>, String> {
-        let shows = Self::shown(files, first, hour, shift, series)?;
+    fn open(files: &mut Files<'_>, first: i32, shows: i32, shift: u32, series: bool, cost: &mut chart_read::Cost) -> Result<Option<Held>, String> {
         if shows < first {
             return Ok(None);
         }
@@ -420,27 +423,6 @@ impl Store {
         }
         Ok(Some(Arc::clone(&held.window)))
     }
-
-    fn stream_progress(&mut self, instance: &Instance) -> Progress {
-        let (mut hourly, mut daily, mut hours, mut days) = (0u64, 0u64, 0u64, 0u64);
-        let series = instance.descriptor.shape != Shape::History;
-        let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
-        for (chunk, span) in self.chunks.iter().enumerate() {
-            hours += u64::try_from(dataset::hours(*span)).unwrap_or(0);
-            days += u64::from(span.day_count());
-            if self.damaged.contains(&(instance.clone(), chunk)) {
-                continue;
-            }
-            let Ok(fine) = files.covered(chunk, None) else { continue };
-            hourly += u64::try_from(fine - span.first() + 1).unwrap_or(0);
-            let levels = !series || LEVELS.iter().all(|&shift| files.covered(chunk, Some(shift)).is_ok_and(|c| c >= fine));
-            if levels && fine >= span.first() {
-                daily += u64::from(span.day_of(fine) + 1);
-            }
-        }
-        self.refreshes += 1;
-        Progress { hours_baked: hourly, hours, days_baked: daily, days }
-    }
 }
 
 impl Read for Store {
@@ -457,32 +439,16 @@ impl Read for Store {
     }
 
     fn progress(&mut self, instance: &Instance) -> Progress {
-        if instance.descriptor.shape != Shape::Table {
-            return self.stream_progress(instance);
-        }
+        let registration = (self.registered)(instance.name());
         let (mut hourly, mut daily, mut hours, mut days) = (0u64, 0u64, 0u64, 0u64);
         for chunk in 0..self.chunks.len() {
             let span = self.chunks[chunk];
-            hours += u64::try_from(span.last() - span.first() + 1).unwrap_or(0);
+            hours += u64::try_from(dataset::hours(span)).unwrap_or(0);
             days += u64::from(span.day_count());
-            if self.damaged.contains(&(instance.clone(), chunk)) {
-                continue;
-            }
-            if let Some(&(h, d)) = self.complete.get(&(instance.clone(), chunk)) {
-                hourly += h;
-                daily += d;
-                continue;
-            }
-            self.refreshes += 1;
-            let Ok(Some(cursor)) = self.cursor(instance, chunk, i32::MAX) else { continue };
-            let Ok(frontier) = cursor.refresh() else { continue };
-            let h = u64::try_from(frontier.fine_through - span.first() + 1).unwrap_or(0);
-            let d = frontier.coarse_through.map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
-            if frontier.fine_through == span.last() && frontier.coarse_through == Some(span.last()) {
-                self.complete.insert((instance.clone(), chunk), (h, d));
-            }
-            hourly += h;
-            daily += d;
+            let Some(registration) = registration.filter(|_| !self.damaged.contains(&(instance.clone(), chunk))) else { continue };
+            let Ok(frontier) = self.supported(instance, registration, chunk) else { continue };
+            hourly += u64::try_from(frontier.fine_through - span.first() + 1).unwrap_or(0);
+            daily += frontier.coarse_through.filter(|&coarse| coarse >= span.first()).map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
         }
         Progress { hours_baked: hourly, hours, days_baked: daily, days }
     }

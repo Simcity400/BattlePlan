@@ -5,7 +5,7 @@ use dataset::chart_read::{self, Source};
 use dataset::level::{self, LEVELS, level_span};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::{HistoryOut, SeriesOut};
-use dataset::{Cadence, Descriptor, Instance, Recording, Shape};
+use dataset::{Cadence, Descriptor, Instance, Kind, Recording, Registration, Seed, Shape, StreamDataset};
 use scene_marks::{Fades, Rect};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use timeline::{Cache, Quality, Span};
@@ -47,6 +47,17 @@ pub(crate) static PAIRS: Descriptor = Descriptor {
     params: &[],
     missing: "The synthetic recording holds no pair at this hour.",
 };
+
+static SCORES_SET: StreamDataset = StreamDataset { descriptor: &SCORES, inputs: &[], kind: Kind::Series, seed: Seed::HourBefore, open: |_, _| panic!("the synthetic scores are written by the tests, never folded") };
+static PAIRS_SET: StreamDataset = StreamDataset { descriptor: &PAIRS, inputs: &[], kind: Kind::History, seed: Seed::HourBefore, open: |_, _| panic!("the synthetic pairs are written by the tests, never folded") };
+
+pub(crate) fn registered(name: &str) -> Option<Registration> {
+    match name {
+        "test.scores" => Some(Registration::Stream(&SCORES_SET)),
+        "test.pairs" => Some(Registration::Stream(&PAIRS_SET)),
+        _ => ::catalogue::dataset(name),
+    }
+}
 
 pub(crate) const ABSENT: &str = "The synthetic recording holds no row for this country at this hour.";
 pub(crate) const GAP: &str = "No session was recorded at these hours.";
@@ -170,6 +181,20 @@ impl Root {
         }
     }
 
+    pub(crate) fn write_chain(&self, instance: &Instance) {
+        for chunk in dataset::chunks(self.branch) {
+            let key = dataset::cache_key(&self.recording, instance, chunk);
+            let mut writer = self.cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(dataset::State::default())).unwrap();
+            for day in 0..chunk.day_count() {
+                writer.append_day(day, None).unwrap();
+            }
+            for hour in chunk.first() + 1..=chunk.last() {
+                writer.append_hour(hour, None).unwrap();
+            }
+            writer.close().unwrap();
+        }
+    }
+
     pub(crate) fn discard(&self, instance: &Instance) {
         for chunk in dataset::chunks(self.branch) {
             for level in Level::all() {
@@ -179,7 +204,7 @@ impl Root {
     }
 
     pub(crate) fn store(&self) -> Store {
-        Store::new(self.cache.clone(), self.recording.clone(), self.branch)
+        Store::new(self.cache.clone(), self.recording.clone(), self.branch, registered)
     }
 }
 
@@ -348,8 +373,11 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     let scope = Scope { trailing: None, px: 256, zoom: None };
     let found = ask(&mut store, &scores(), 4_320 + 900, scope);
     let (slice, shows, quality) = window(&found);
-    assert_eq!((shows, quality), (frontier, Quality::Beyond), "the window shows the stored hours and says it is short of the hour asked");
-    assert_eq!(slice.through, frontier);
+    let partial = dataset::chunks(branch)[1];
+    let unit = dataset::frontier(&root.cache, &root.recording, registered("test.scores").unwrap(), &scores(), partial).unwrap().fine_through;
+    assert!(unit > partial.first() && unit <= frontier, "the unit is partly baked: {unit}");
+    assert_eq!((shows, quality), (unit, Quality::Beyond), "the window shows what all the unit's files hold and says it is short of the hour asked");
+    assert_eq!(slice.through, unit);
     let chunk = dataset::chunks(branch)[0];
     let key = stream_key(&root.recording, &scores(), chunk, Level::Shift(LEVELS[1]));
     let path = root.cache.stream_path(&key);
@@ -363,7 +391,7 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16, zoom: None });
     assert!(matches!(again, Found::Damaged(c) if c == chunk), "and is not opened again until it is repaired: {again:?}");
     let progress = root.store().progress(&scores());
-    assert_eq!(progress.hours_baked, u64::try_from(frontier + 1).unwrap());
+    assert_eq!(progress.hours_baked, u64::try_from(unit + 1).unwrap(), "progress is the same answer as the window's");
 }
 
 fn page(views: &[(&'static View, Rect)], branch: Span) -> Page {
@@ -381,7 +409,7 @@ fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_w
     let dark = [(20_300, 20_420)];
     let root = Root::new("hosted", branch);
     root.write(&scores(), &series(branch, 8, &dark), branch.last(), true);
-    root.write(&pairs(), &history(branch, 9, &dark), branch.last(), false);
+    root.write(&pairs(), &history(branch, 9, &dark), branch.last(), true);
     let mut store = root.store();
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
@@ -586,7 +614,7 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     let branch = Span::new(60_000, 60_000 + YEAR).unwrap();
     let root = Root::new("families", branch);
     root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
-    root.write(&pairs(), &history(branch, 7, &[]), branch.last(), false);
+    root.write(&pairs(), &history(branch, 7, &[]), branch.last(), true);
     let mut both = Both { store: root.store() };
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 520.0, 300.0);
@@ -682,7 +710,7 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     let instance = |view: &'static View| view.sources(&view.options(Vec::new()).unwrap()).unwrap().remove(0);
     let root = Root::new("real-views", branch);
     root.write(&instance(game), &scores_with_darkness(branch, 6, &[held, crossed], &[blind]), branch.last(), true);
-    root.write(&instance(subjects), &subjects_with_darkness(branch, &[held, crossed]), branch.last(), false);
+    root.write(&instance(subjects), &subjects_with_darkness(branch, &[held, crossed]), branch.last(), true);
     let mut store = root.store();
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
@@ -837,6 +865,7 @@ fn a_table_dataset_with_a_series_answers_its_chart_from_its_series_files_and_its
     let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
     let root = Root::new("table-series", branch);
     root.write(&army, &series(branch, 5, &[]), branch.last(), true);
+    root.write_chain(&army);
     let mut store = root.store();
     let options = ARMY_LINES.options(Vec::new()).unwrap();
     let scope = crate::page::scope(&ARMY_LINES, &options, &army, Rect::new(0.0, 0.0, 640.0, 300.0)).expect("a chart has a window rule");
@@ -846,7 +875,7 @@ fn a_table_dataset_with_a_series_answers_its_chart_from_its_series_files_and_its
     assert_eq!((shows, quality), (branch.last(), Quality::Exact));
     assert!(matches!(slice.window.base, views::Base::Series(_)), "read as a series");
     let table = store.read(&army, &Request { source: 0, hour: branch.last(), generation: 0, serial: 0, window: None }).found;
-    assert!(matches!(table, Found::Nothing), "the table is asked of its chain file, which this test did not write: {table:?}");
+    assert!(matches!(table, Found::Reading { content: Content::Table(_), .. }), "the table is asked of its chain file: {table:?}");
 }
 
 static BOTH: View = View {
@@ -903,4 +932,23 @@ fn paused_charts_of_different_widths_both_recover_when_the_bake_finishes() {
     for widget in 0..2 {
         assert_eq!(page.hosted(widget).body(), &Body::Picture, "widget {widget} wakes when its instance's bake finishes");
     }
+}
+
+#[test]
+fn a_complete_army_table_with_a_missing_series_is_incomplete_until_the_series_arrives() {
+    let branch = Span::new(200_000, 200_000 + 6_000).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let root = Root::new("army-unit", branch);
+    root.write_chain(&army);
+    let mut store = root.store();
+    let table = store.progress(&army);
+    assert!(table.hours_baked < table.hours && table.days_baked < table.days, "a complete table without its series files is not a baked unit: {table:?}");
+    root.write(&army, &series(branch, 5, &[]), branch.last(), true);
+    let whole = store.progress(&army);
+    assert_eq!((whole.hours_baked, whole.days_baked), (whole.hours, whole.days), "the unit is baked once its series files arrive, and the store sees it: {whole:?}");
+    root.write(&scores(), &series(branch, 5, &[]), branch.last(), false);
+    let hours_only = store.progress(&scores());
+    assert_eq!((hours_only.hours_baked, hours_only.days_baked), (0, 0), "an hour file without its levels is not a baked unit: {hours_only:?}");
+    let scope = Scope { trailing: None, px: 512, zoom: None };
+    assert!(matches!(ask(&mut store, &scores(), branch.last(), scope), Found::Nothing), "and a window shows nothing of it");
 }

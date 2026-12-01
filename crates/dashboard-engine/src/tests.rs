@@ -572,7 +572,7 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_re
     let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
-    let mut store = Store::new(cache.clone(), recording, branch);
+    let mut store = Store::new(cache.clone(), recording, branch, crate::stream_tests::registered);
     let request = Request { source: 0, hour: 12, generation: 0, serial: 0, window: None };
     let found = store.read(&instance, &request).found;
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
@@ -908,7 +908,7 @@ fn damaged_store(name: &str) -> (std::path::PathBuf, timeline::Cache, crate::sto
     let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
-    let store = crate::store::Store::new(cache.clone(), recording, branch);
+    let store = crate::store::Store::new(cache.clone(), recording, branch, crate::stream_tests::registered);
     (root, cache, store, key, instance, chunk)
 }
 
