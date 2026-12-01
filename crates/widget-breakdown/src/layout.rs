@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp, Tween};
@@ -42,6 +43,8 @@ pub enum Mark {
     Line { key: Key, from: Point, to: Point, width: f32, colour: Color },
     Art { key: Key, rect: Rect, art: Art },
     Shown { subject: Arc<str>, fact: &'static str, shown: Shown },
+    Own(Option<Piece>),
+    Area { piece: Piece, rect: Tween<Rect> },
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -67,7 +70,6 @@ pub struct ListRow {
     pub top: f32,
     pub height: f32,
     pub marks: Vec<Mark>,
-    pub hits: Vec<(Piece, Rect)>,
     pub spoken: Spoken,
     pub stamp: Stamp,
     pub group: Key,
@@ -76,7 +78,7 @@ pub struct ListRow {
 
 impl PartialEq for ListRow {
     fn eq(&self, o: &Self) -> bool {
-        (&self.piece, self.row, self.top, self.height, &self.marks, &self.hits, &self.spoken, self.group, self.slot) == (&o.piece, o.row, o.top, o.height, &o.marks, &o.hits, &o.spoken, o.group, o.slot)
+        (&self.piece, self.row, self.top, self.height, &self.marks, &self.spoken, self.group, self.slot) == (&o.piece, o.row, o.top, o.height, &o.marks, &o.spoken, o.group, o.slot)
     }
 }
 
@@ -115,7 +117,6 @@ pub struct BreakdownLayout {
     pub narrow: bool,
     pub cols: Cols,
     pub picture: Vec<Mark>,
-    pub picture_hits: Vec<(Piece, Tween<Rect>)>,
     pub picture_stamp: Stamp,
     pub whole_rect: Rect,
     pub list: Option<ListArea>,
@@ -125,6 +126,7 @@ pub struct BreakdownLayout {
     pub open: Vec<RowKey>,
     pub expandable: Vec<RowKey>,
     pub composition: Composition,
+    pub index: HashMap<Piece, (usize, bool)>,
 }
 
 pub type Composition = (Option<widget_core::value::Reason>, Option<widget_core::value::Reason>, Option<Value>);
@@ -135,7 +137,8 @@ impl BreakdownLayout {
     }
 
     pub fn entry(&self, piece: &Piece) -> Option<&Entry> {
-        self.entries.iter().find(|e| &e.piece == piece)
+        visit(piece);
+        self.index.get(piece).filter(|(_, listed)| *listed).map(|&(i, _)| &self.entries[i])
     }
 
     pub fn list_row(&self, piece: &Piece) -> Option<&ListRow> {
@@ -143,17 +146,14 @@ impl BreakdownLayout {
     }
 
     pub fn anchor(&self, piece: &Piece) -> Rect {
-        if let Some(l) = &self.list
-            && let Some(i) = l.pieces.iter().position(|p| p == piece)
-        {
-            let (top, h) = l.tops[i];
-            let y = l.rect.y0 + top - l.scroll;
-            return Rect::new(l.rect.x0, y, l.rect.x1, y + h);
-        }
-        match self.entry(piece).and_then(|e| e.node.as_ref()) {
-            Some((r, _)) => *r,
-            None if *piece == Piece::Whole => self.whole_rect,
-            None => self.body,
+        match (self.entry(piece), &self.list) {
+            (Some(Entry { node: Some((r, _)), .. }), _) => *r,
+            (Some(Entry { node: None, span: (top, h), .. }), Some(l)) => {
+                let y = l.rect.y0 + top - l.scroll;
+                Rect::new(l.rect.x0, y, l.rect.x1, y + h)
+            }
+            _ if *piece == Piece::Whole => self.whole_rect,
+            _ => self.body,
         }
     }
 }
@@ -172,7 +172,8 @@ impl Rows<Piece> for EntryRows<'_> {
     }
 
     fn position(&self, target: &Piece) -> Option<usize> {
-        self.layout.entries.iter().position(|e| &e.piece == target).or_else(|| self.layout.unlisted.iter().find(|(p, _)| p == target).map(|(_, i)| *i))
+        visit(target);
+        self.layout.index.get(target).map(|&(i, _)| i)
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
@@ -190,6 +191,11 @@ impl Rows<Piece> for EntryRows<'_> {
     fn extent(&self) -> f32 {
         self.layout.list.as_ref().map_or(0.0, |l| l.extent)
     }
+}
+
+fn visit<T>(_: &T) {
+    #[cfg(test)]
+    crate::work::add(&crate::work::VISITS, 1);
 }
 
 pub fn amount(v: &Value) -> Option<f64> {
@@ -386,11 +392,23 @@ fn layout_from(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &Br
         Form::Parts => crate::list::layout(&c, body, prior.as_mut()),
     };
     l.composition = c.composition();
+    l.index = index_of(&l.entries, &l.unlisted);
     l.picture_stamp = match &prior {
-        Some(p) if p.layout.picture == l.picture && p.layout.picture_hits == l.picture_hits && p.layout.ring == l.ring && p.layout.entries == l.entries => p.layout.picture_stamp,
+        Some(p) if p.layout.picture == l.picture && p.layout.ring == l.ring && p.layout.entries == l.entries => p.layout.picture_stamp,
         _ => Stamp::fresh(),
     };
     l
+}
+
+fn index_of(entries: &[Entry], unlisted: &[(Piece, usize)]) -> HashMap<Piece, (usize, bool)> {
+    let mut index = HashMap::with_capacity(entries.len() + unlisted.len());
+    for (i, e) in entries.iter().enumerate() {
+        index.entry(e.piece.clone()).or_insert((i, true));
+    }
+    for (piece, at) in unlisted {
+        index.entry(piece.clone()).or_insert((*at, false));
+    }
+    index
 }
 
 pub fn total_text(c: &Ctx2<'_, '_>) -> Formatted {
@@ -402,7 +420,7 @@ pub struct TotalLine {
     pub figure: Rect,
 }
 
-pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Mark>, hits: &mut Vec<(Piece, Tween<Rect>)>) -> TotalLine {
+pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Mark>) -> TotalLine {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let spec = &c.model.spec.0;
@@ -412,6 +430,7 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
     let (top, h) = (rect.y0, rect.height());
     let mut x = rect.x0;
     let subject: Arc<str> = Arc::from("");
+    marks.push(Mark::Own(Some(Piece::Whole)));
     if f.look.is_missing() {
         let slot = Rect::new(x, top, rect.x1, top + h);
         x = missing_stub(slot, &f, false, cx).extent.x1;
@@ -434,9 +453,9 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
             x += st.partial_gap + w;
         }
     }
+    marks.push(Mark::Own(None));
     shown(marks, &subject, "whole", f.look);
     let figure = Rect::new(rect.x0, top, x, top + h);
-    hits.push((Piece::Whole, Tween::from(figure)));
     let mut right = rect.x1;
     if !narrow && let Some(cmp) = &c.whole.comparison {
         let cf = cmp.text();

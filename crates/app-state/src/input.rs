@@ -71,6 +71,7 @@ pub struct Input {
 pub enum InputEvent {
     PointerDown { pointer: PointerId, button: Button, over: Surface },
     PointerUp { pointer: PointerId, button: Button },
+    PointerCancel { pointer: PointerId },
     PointerMove { pointer: PointerId, over: Option<Surface> },
     Wheel { pointer: PointerId, over: Surface },
     KeyDown { code: u32, key: Key, mods: Mods, repeat: bool },
@@ -98,7 +99,7 @@ pub enum Delivery {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputEffect {
     Deliver { to: Surface, input: Delivery },
-    Released { pointers: Vec<(Surface, PointerId)>, keys: Vec<(Surface, u32)> },
+    Released { pointers: Vec<(Surface, PointerId, Vec<Button>)>, keys: Vec<(Surface, u32)> },
     Shortcut(Shortcut),
 }
 
@@ -107,6 +108,7 @@ impl Kind for InputEvent {
         match self {
             InputEvent::PointerDown { .. } => "pointer-down",
             InputEvent::PointerUp { .. } => "pointer-up",
+            InputEvent::PointerCancel { .. } => "pointer-cancel",
             InputEvent::PointerMove { .. } => "pointer-move",
             InputEvent::Wheel { .. } => "wheel",
             InputEvent::KeyDown { repeat: false, .. } => "key-down",
@@ -192,6 +194,10 @@ impl Machine for Input {
                 }
                 Input::deliver(owner, Delivery::Up { pointer, button })
             }
+            InputEvent::PointerCancel { pointer } => match self.pointers.remove(&pointer) {
+                Some((owner, buttons)) => Outcome::one(InputEffect::Released { pointers: vec![(owner, pointer, buttons.into_iter().collect())], keys: Vec::new() }),
+                None => Outcome::Ignored(Ignored::NotNow),
+            },
             InputEvent::PointerMove { pointer, over } => match self.holder(pointer).or(over) {
                 Some(to) => Input::deliver(to, Delivery::Move { pointer }),
                 None => Outcome::Ignored(Ignored::NotNow),
@@ -235,7 +241,7 @@ impl Machine for Input {
                 if self.pointers.is_empty() && self.keys.is_empty() {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                let pointers = std::mem::take(&mut self.pointers).into_iter().map(|(pointer, (owner, _))| (owner, pointer)).collect();
+                let pointers = std::mem::take(&mut self.pointers).into_iter().map(|(pointer, (owner, buttons))| (owner, pointer, buttons.into_iter().collect())).collect();
                 let keys = std::mem::take(&mut self.keys)
                     .into_iter()
                     .filter_map(|(code, holder)| match holder {
@@ -280,6 +286,8 @@ const INPUT_TABLE: &[Transition] = table! {
     "holding", "pointer-move" => "holding" ["deliver"];
     "holding", "pointer-up" => "holding" ["deliver"];
     "holding", "pointer-up" => "idle" ["deliver"];
+    "holding", "pointer-cancel" => "holding" ["released"];
+    "holding", "pointer-cancel" => "idle" ["released"];
     "holding", "text" => "holding" ["deliver"];
     "holding", "wheel" => "holding" ["deliver"];
     "idle", "compose" => "idle" ["deliver"];
@@ -317,6 +325,8 @@ const INPUT_TABLE: &[Transition] = table! {
     "typing-holding", "pointer-move" => "typing-holding" ["deliver"];
     "typing-holding", "pointer-up" => "typing" ["deliver"];
     "typing-holding", "pointer-up" => "typing-holding" ["deliver"];
+    "typing-holding", "pointer-cancel" => "typing" ["released"];
+    "typing-holding", "pointer-cancel" => "typing-holding" ["released"];
     "typing-holding", "text" => "typing-holding" ["deliver"];
     "typing-holding", "wheel" => "typing-holding" ["deliver"];
 };

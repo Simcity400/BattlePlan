@@ -32,13 +32,19 @@ pub const PAUSE: &str = "Pause";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    App(AppEvent),
+    App(Box<AppEvent>),
     RetryMap,
     PickFolder(crate::settings_page::Folder),
     PickTheme,
     PickImage,
     PickExport(app_state::settings::Theme),
     CopySnapshot,
+}
+
+impl Act {
+    pub fn app(event: AppEvent) -> Act {
+        Act::App(Box::new(event))
+    }
 }
 
 pub struct Shown<'a> {
@@ -247,7 +253,7 @@ impl Chrome {
         });
         let typing = match self.ctx.memory(|memory| memory.focused()) {
             Some(id) if id == search_id() => Some(app_state::input::Field::Search),
-            Some(id) if self.ctx.egui_wants_keyboard_input() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
+            Some(id) if egui::text_edit::TextEditState::load(&self.ctx, id).is_some() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
             _ => None,
         };
         if let Some(update) = &output.platform_output.accesskit_update {
@@ -327,7 +333,7 @@ fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut
         kit_ui::field(ui, kit, &mut query, FIND_COUNTRY, id);
         crate::arrange::keep(ui, id, &query);
         if kit_ui::row(ui, kit, header.chosen.is_none(), FOLLOW_PLAYER).clicked() {
-            acts.push(Act::App(AppEvent::Header(header.role, HeaderEvent::Follow)));
+            acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Follow)));
             ui.close();
         }
         let needle = query.trim().to_lowercase();
@@ -335,7 +341,7 @@ fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut
             for country in header.list.iter().filter(|country| needle.is_empty() || country.label().to_lowercase().contains(&needle)) {
                 let on = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
                 if kit_ui::row(ui, kit, on, &country.label()).clicked() {
-                    acts.push(Act::App(AppEvent::Header(header.role, HeaderEvent::Pick { tag: country.tag.clone(), slot: country.slot })));
+                    acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Pick { tag: country.tag.clone(), slot: country.slot })));
                     ui.close();
                 }
             }
@@ -368,10 +374,10 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     let app = shown.app;
     ui.add_space(kit.space(SpaceRole::Sm));
     if kit_ui::row(ui, kit, app.location() == Location::Map, "Campaign map").clicked() {
-        acts.push(Act::App(AppEvent::Go(Location::Map)));
+        acts.push(Act::app(AppEvent::Go(Location::Map)));
     }
     if kit_ui::row(ui, kit, false, "Settings").clicked() {
-        acts.push(Act::App(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
+        acts.push(Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
     }
     ui.separator();
     kit_ui::group(ui, kit, "Analytics");
@@ -379,9 +385,9 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     for page in &document.pages {
         let on = app.location() == Location::Analytics && document.shown == page.id;
         if kit_ui::row(ui, kit, on, &page.label).clicked() {
-            acts.push(Act::App(AppEvent::Go(Location::Analytics)));
+            acts.push(Act::app(AppEvent::Go(Location::Analytics)));
             if document.shown != page.id {
-                acts.push(Act::App(AppEvent::Pages(PagesEvent::Show(PageId(page.id.0.clone())))));
+                acts.push(Act::app(AppEvent::Pages(PagesEvent::Show(PageId(page.id.0.clone())))));
             }
         }
     }
@@ -400,20 +406,20 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     if let Some(problem) = problem {
         ui.label(kit.text(problem, TypeRole::Body, kit.c.quiet_ink));
         match app.library().state() {
-            Listing::Failed { .. } if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() => acts.push(Act::App(AppEvent::Library(LibraryEvent::Retry))),
+            Listing::Failed { .. } if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() => acts.push(Act::app(AppEvent::Library(LibraryEvent::Retry))),
             Listing::NoFolder if kit_ui::button(ui, kit, Kind::Primary, Size::Small, CHOOSE_LIBRARY).clicked() => acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings)),
             _ => {}
         }
     }
     let matching: Vec<_> = entries.iter().filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query)).collect();
     if entered && let [only] = matching.as_slice() {
-        acts.push(Act::App(AppEvent::Load(only.path.clone())));
+        acts.push(Act::app(AppEvent::Load(only.path.clone())));
     }
     egui::ScrollArea::vertical().id_salt("library").show(ui, |ui| {
         for entry in matching {
             let held = app.campaigns().holding(&entry.path).is_some();
             if kit_ui::row(ui, kit, held, &entry.name).on_hover_text(entry.path.display().to_string()).clicked() {
-                acts.push(Act::App(AppEvent::Load(entry.path.clone())));
+                acts.push(Act::app(AppEvent::Load(entry.path.clone())));
             }
         }
     });
@@ -431,13 +437,13 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
                 Campaign::Empty => name.clone(),
             };
             if kit_ui::tab(ui, kit, shown == Some(role), &label).clicked() {
-                acts.push(Act::App(AppEvent::Show(role)));
+                acts.push(Act::app(AppEvent::Show(role)));
             }
             if matches!(slot.state(), Campaign::Failed { .. }) && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() {
-                acts.push(Act::App(AppEvent::Campaign(role, CampaignEvent::Retry)));
+                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
             }
             if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, "Close").on_hover_text(format!("Close {name}")).clicked() {
-                acts.push(Act::App(AppEvent::Campaign(role, CampaignEvent::Close)));
+                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close)));
             }
         });
         if let Campaign::Failed { why, .. } = slot.state() {
@@ -458,19 +464,19 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
         let playing = sample.is_some_and(|sample| sample.playing);
         ui.add_enabled_ui(sample.is_some(), |ui| {
             if kit_ui::mark(ui, kit, Mark::Back, PREVIOUS_HOUR, sample.is_some() && hour > first).clicked() {
-                acts.push(Act::App(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))));
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))));
             }
             let (mark, name) = if playing { (Mark::Pause, PAUSE) } else { (Mark::Play, PLAY) };
             if kit_ui::mark(ui, kit, mark, name, sample.is_some() && (playing || hour < last)).clicked() {
-                acts.push(Act::App(AppEvent::Playback(PlaybackEvent::Toggle)));
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Toggle)));
             }
             if kit_ui::mark(ui, kit, Mark::On, NEXT_HOUR, sample.is_some() && hour < last).clicked() {
-                acts.push(Act::App(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn))));
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn))));
             }
             egui::ComboBox::from_id_salt("speed").selected_text(current.label()).show_ui(ui, |ui| {
                 for speed in Speed::all() {
                     if kit_ui::row(ui, kit, speed == current, &speed.label()).clicked() && speed != current {
-                        acts.push(Act::App(AppEvent::Playback(PlaybackEvent::Speed(speed))));
+                        acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
                     }
                 }
             });
@@ -486,14 +492,14 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
                 let enabled = sample.is_some();
                 response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
                 if response.drag_started() {
-                    acts.push(Act::App(AppEvent::Playback(PlaybackEvent::ScrubBegin(position))));
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubBegin(position))));
                 } else if response.drag_stopped() {
-                    acts.push(Act::App(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
-                    acts.push(Act::App(AppEvent::Playback(PlaybackEvent::ScrubEnd)));
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubEnd)));
                 } else if response.dragged() && response.changed() {
-                    acts.push(Act::App(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
                 } else if response.changed() {
-                    acts.push(Act::App(AppEvent::Playback(PlaybackEvent::Seek(position.floor() as i32))));
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(position.floor() as i32))));
                 }
             });
         });
@@ -516,17 +522,17 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
         lines.extend(recording.notices.iter().map(|notice| (notice_text(notice), Severity::Warning, None)));
     }
     for notice in app.notices().shown() {
-        let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, Act::App(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())))));
+        let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, Act::app(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())))));
         lines.push((notice.text.clone(), Severity::Warning, dismiss));
     }
     if let Some(why) = failed_write(app.settings().state()) {
-        lines.push((format!("Couldn’t save your settings: {why}"), Severity::Error, Some((TRY_AGAIN, Act::App(AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry))))));
+        lines.push((format!("Couldn’t save your settings: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry))))));
     }
     if let Some(why) = failed_write(app.layouts().state()) {
-        lines.push((format!("Couldn’t save your pages and layouts: {why}"), Severity::Error, Some((TRY_AGAIN, Act::App(AppEvent::LayoutsWrite(app_state::document::SaveEvent::Retry))))));
+        lines.push((format!("Couldn’t save your pages and layouts: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::LayoutsWrite(app_state::document::SaveEvent::Retry))))));
     }
     if let app_state::document::Save::Failed { why, .. } = app.notes().state() {
-        lines.push((format!("Couldn’t save campaign notes: {why}"), Severity::Error, Some((TRY_AGAIN, Act::App(AppEvent::NotesWrite(app_state::document::SaveEvent::Retry))))));
+        lines.push((format!("Couldn’t save campaign notes: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::NotesWrite(app_state::document::SaveEvent::Retry))))));
     }
     lines.sort_by_key(|(_, tone, _)| *tone != Severity::Error);
     if lines.is_empty() {

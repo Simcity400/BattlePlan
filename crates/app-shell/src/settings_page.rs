@@ -67,19 +67,19 @@ pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Secti
 pub fn nav(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     ui.add_space(kit.space(scene_style::SpaceRole::Sm));
     if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, BACK).clicked() {
-        acts.push(Act::App(AppEvent::Go(Location::Map)));
+        acts.push(Act::app(AppEvent::Go(Location::Map)));
     }
     ui.separator();
     kit_ui::group(ui, kit, "Settings");
     for &(section, label) in SECTIONS {
         if kit_ui::row(ui, kit, app.location() == Location::Settings(section), label).clicked() {
-            acts.push(Act::App(AppEvent::Go(Location::Settings(section))));
+            acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
         }
     }
 }
 
 fn change(acts: &mut Vec<Act>, next: Settings) {
-    acts.push(Act::App(AppEvent::Settings(next)));
+    acts.push(Act::app(AppEvent::Settings(next)));
 }
 
 pub const NOT_BUILT: &str = "This section isn’t built in the native app yet.";
@@ -103,7 +103,7 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnost
             if let Save::Failed { why, .. } = app.settings().state()
                 && kit_ui::notice(ui, kit, Severity::Error, &format!("Couldn’t save your settings: {why}"), Some(crate::chrome::TRY_AGAIN))
             {
-                acts.push(Act::App(AppEvent::SettingsWrite(SaveEvent::Retry)));
+                acts.push(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)));
             }
             match section {
                 Section::Folders => folders(ui, kit, settings, app.session(), drafts, acts),
@@ -206,7 +206,7 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
             let edit = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EDIT_THEME);
             edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EDIT_THEME} “{}”", theme.name)));
             if edit.clicked() {
-                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() })));
+                acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() })));
             }
             let export = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EXPORT_THEME);
             export.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EXPORT_THEME} “{}”", theme.name)));
@@ -220,7 +220,7 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
             let taken = |id: &str| settings.themes.iter().any(|theme| theme.id == id);
             let id = (1..).map(|at: u32| format!("theme-{at}")).find(|id| !taken(id)).unwrap_or_default();
             let draft = app_state::settings::Theme { id, name: NEW_THEME.into(), dark: crate::theme_file::starting(scene_style::Mode::Dark), light: crate::theme_file::starting(scene_style::Mode::Light) };
-            acts.push(Act::App(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })));
+            acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })));
         }
         if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, IMPORT_THEME).clicked() {
             acts.push(Act::PickTheme);
@@ -235,13 +235,13 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
             ui.horizontal(|ui| {
                 ui.label(kit.text(WORKING, TypeRole::Body, kit.c.quiet_ink));
                 if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, CANCEL_FILE).clicked() {
-                    acts.push(Act::App(AppEvent::Files(app_state::files::FilesEvent::Cancel)));
+                    acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Cancel)));
                 }
             });
         }
         Files::Failed { why, .. } => {
             if kit_ui::notice(ui, kit, Severity::Error, why, Some(crate::chrome::DISMISS)) {
-                acts.push(Act::App(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
+                acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
             }
         }
     }
@@ -263,7 +263,7 @@ fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme
         };
         kit_ui::group(ui, kit, THEME_NAME);
         if let Some(name) = field(ui, "name", THEME_NAME, &draft.name) {
-            acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
+            acts.push(Act::app(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
         }
         for (mode, values, refused) in [("dark", &draft.dark, &draft_refused.dark), ("light", &draft.light, &draft_refused.light)] {
             if let Some(why) = refused {
@@ -277,16 +277,16 @@ fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme
                     let mut next = draft.clone();
                     let map = if mode == "dark" { &mut next.dark } else { &mut next.light };
                     map.insert(key.to_owned(), text);
-                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(next))));
+                    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Edit(next))));
                 }
             }
         }
         ui.horizontal(|ui| {
             if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_THEME).clicked() {
-                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Save)));
+                acts.push(Act::app(AppEvent::Theme(ThemeEvent::Save)));
             }
             if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL_THEME).clicked() {
-                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Cancel)));
+                acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
             }
         });
     });
@@ -371,13 +371,13 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
                 ui.label(kit.text(&prompt.detail, TypeRole::Body, kit.c.overlay_quiet_ink));
                 ui.horizontal_wrapped(|ui| {
                     if prompt.save && kit_ui::button(ui, kit, Kind::Primary, Size::Regular, "Save").clicked() {
-                        acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Save)));
+                        acts.push(Act::app(AppEvent::Leaving(app_state::leaving::LeavingEvent::Save)));
                     }
                     if kit_ui::button(ui, kit, Kind::Danger, Size::Regular, prompt.discard).clicked() {
-                        acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Discard)));
+                        acts.push(Act::app(AppEvent::Leaving(app_state::leaving::LeavingEvent::Discard)));
                     }
                     if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, prompt.keep).clicked() {
-                        acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)));
+                        acts.push(Act::app(AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)));
                     }
                 });
             });
@@ -388,7 +388,7 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
                 kit_ui::heading(ui, kit, prompt.title);
                 ui.label(kit.text(&prompt.detail, TypeRole::Body, kit.c.overlay_quiet_ink));
                 if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, prompt.keep).clicked() {
-                    acts.push(Act::App(AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)));
+                    acts.push(Act::app(AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)));
                 }
             });
         }
