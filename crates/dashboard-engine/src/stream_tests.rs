@@ -407,9 +407,9 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     std::fs::write(&path, &bytes).unwrap();
     let mut fresh = root.store();
     let damaged = ask(&mut fresh, &scores(), 4_000, Scope { trailing: None, px: 16, zoom: None });
-    assert!(matches!(damaged, Found::Damaged(c) if c == chunk), "a damaged level file names its unit: {damaged:?}");
+    assert!(matches!(damaged, Found::Damaged { chunk: c, .. } if c == chunk), "a damaged level file names its unit: {damaged:?}");
     let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16, zoom: None });
-    assert!(matches!(again, Found::Damaged(c) if c == chunk), "and is not opened again until it is repaired: {again:?}");
+    assert!(matches!(again, Found::Damaged { chunk: c, .. } if c == chunk), "and is not opened again until it is repaired: {again:?}");
     let progress = root.store().progress(&scores());
     assert_eq!(progress.hours_baked, u64::try_from(unit + 1).unwrap(), "progress is the same answer as the window's");
 }
@@ -1053,7 +1053,7 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     rewrite_hours(&root, &pairs(), early, &bad);
     let mut store = root.store();
     let found = ask(&mut store, &pairs(), 5_000, Scope { trailing: None, px: 0, zoom: None });
-    assert!(matches!(found, Found::Damaged(c) if c == early), "a stream that reads but holds a malformed record is damage of its unit: {found:?}");
+    assert!(matches!(found, Found::Damaged { chunk: c, .. } if c == early), "a stream that reads but holds a malformed record is damage of its unit: {found:?}");
     let lines = series(branch, 5, &[]);
     root.write(&scores(), &lines, branch.last(), true);
     let late = dataset::chunks(branch)[1];
@@ -1065,7 +1065,7 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     bad[at].1.push(0xff);
     rewrite_hours(&root, &scores(), late, &bad);
     let found = ask(&mut store, &scores(), 5_000, scope);
-    assert!(matches!(found, Found::Damaged(c) if c == late), "and so is a series record the open bucket reads: {found:?}");
+    assert!(matches!(found, Found::Damaged { chunk: c, .. } if c == late), "and so is a series record the open bucket reads: {found:?}");
 }
 
 #[test]
@@ -1301,4 +1301,224 @@ fn a_stream_opened_at_the_minimum_representable_hour_reads_that_hour_once() {
     let (slice, shows, quality) = window(&found);
     assert_eq!((shows, quality, slice.through, slice.window.first), (i32::MIN, Quality::Exact, i32::MIN, i32::MIN), "the first representable hour is read");
     assert_eq!(store.cost().hour_entries, 1, "and read once");
+}
+
+fn damaged_chunk(found: &Found) -> Option<Span> {
+    match found {
+        Found::Damaged { chunk, .. } => Some(*chunk),
+        _ => None,
+    }
+}
+
+#[test]
+fn evicting_an_unopened_level_invalidates_completion_and_wakes_the_paused_chart_after_rebake() {
+    let branch = Span::new(360_000, 360_000 + 4_000).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("evicted-level", branch);
+    root.write(&scores(), &hours, branch.last(), true);
+    let mut store = root.store();
+    let whole = store.progress(&scores());
+    assert_eq!((whole.hours_baked, whole.days_baked), (whole.hours, whole.days), "the unit is whole before any chart opens it");
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
+    let (_, shift) = window_at(branch, scope, branch.last());
+    let level = chart_read::level_for(shift).map(|l| Level::Shift(LEVELS[l])).expect("the chart reads a stored level");
+    let chunk = dataset::chunks(branch)[0];
+    assert!(root.cache.discard_stream(&stream_key(&root.recording, &scores(), chunk, level)).unwrap(), "eviction removes the level nothing has opened");
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    let after = store.progress(&scores());
+    assert!(after.hours_baked < after.hours || after.days_baked < after.days, "a read that finds the level gone revalidates the unit's completion: {after:?}");
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_ne!(page.hosted(0).body(), &Body::Picture, "nothing whole is shown while the level is missing");
+    drop(store);
+    root.levels(&scores(), &hours, branch.last());
+    let mut store = root.store();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the paused chart wakes when the unit is rebaked");
+}
+
+#[test]
+fn a_subjects_unit_without_its_initial_seed_cannot_be_shown_as_exact_empty_history() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("unseeded", branch);
+    let good = history(branch, 5, &[]);
+    root.write(&pairs(), &good, branch.last(), true);
+    let early = dataset::chunks(branch)[0];
+    let mut bad = good.clone();
+    assert!(!bad[0].1.is_empty(), "the first entry seeds the relations open at the chunk's start");
+    bad[0].1.clear();
+    rewrite_hours(&root, &pairs(), early, &bad);
+    let mut store = root.store();
+    let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None });
+    assert_eq!(damaged_chunk(&found), Some(early), "a chunk whose first entry holds no seed is damage of its unit, not an exact empty history: {found:?}");
+}
+
+#[test]
+fn a_bad_history_record_inside_a_short_read_still_names_its_unit() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("short-bad", branch);
+    let good = history(branch, 5, &[]);
+    root.write(&pairs(), &good, branch.last(), true);
+    let (mut damaged, mut clean) = (root.store(), root.store());
+    for store in [&mut damaged, &mut clean] {
+        let whole = store.progress(&pairs());
+        assert_eq!(whole.hours_baked, whole.hours, "the unit is whole when progress first sees it");
+    }
+    let early = dataset::chunks(branch)[0];
+    let partial: Vec<(i32, Vec<u8>)> = good.iter().filter(|(h, _)| *h <= 300).cloned().collect();
+    let mut bad = partial.clone();
+    bad[200].1.push(0xff);
+    rewrite_hours(&root, &pairs(), early, &bad);
+    let scope = Scope { trailing: None, px: 0, zoom: None };
+    let found = ask(&mut damaged, &pairs(), 500, scope);
+    assert_eq!(damaged_chunk(&found), Some(early), "a record that does not decode in the hours that arrived is damage of its unit, however short the read: {found:?}");
+    rewrite_hours(&root, &pairs(), early, &partial);
+    let found = ask(&mut clean, &pairs(), 500, scope);
+    assert!(matches!(found, Found::Reading { shows: 300, quality: Quality::Beyond, .. }), "a clean prefix followed by hours not there shows the prefix and waits for progress: {found:?}");
+}
+
+#[test]
+fn a_table_waiting_on_a_damaged_earlier_fallback_stops_reasking() {
+    let branch = Span::new(0, 3 * 4_320 - 1).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let root = Root::new("fallback", branch);
+    root.write_chain(&army);
+    let chunks = dataset::chunks(branch);
+    assert!(root.cache.discard(&dataset::cache_key(&root.recording, &army, chunks[1])).unwrap(), "the asked hour's unit is not baked");
+    let early = dataset::cache_key(&root.recording, &army, chunks[0]);
+    assert!(root.cache.discard(&early).unwrap());
+    let marked = {
+        use widget_core::model::{Cell, Column, RowKey, Table};
+        let mut table = Table::new(vec![Column::new("name", "name")]);
+        table.push(RowKey::from("AAA"), vec![Cell::Text(widget_core::TextValue::from_option(Some("marker 4319"), widget_core::Reason::new("no name").unwrap()))]).unwrap();
+        Arc::new(dataset::State::new(table))
+    };
+    let mut writer = root.cache.writer(&early, chunks[0], || dataset::StateCodec, || Arc::new(dataset::State::default())).unwrap();
+    for day in 0..chunks[0].day_count() {
+        writer.append_day(day, None).unwrap();
+    }
+    for hour in chunks[0].first() + 1..=chunks[0].last() {
+        writer.append_hour(hour, (hour == chunks[0].last()).then_some(&marked)).unwrap();
+    }
+    writer.close().unwrap();
+    let path = root.cache.path(&early);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(11).position(|w| w == b"marker 4319").expect("the stored last hour");
+    bytes[at] = b'M';
+    std::fs::write(&path, &bytes).unwrap();
+    let hour = 5_000;
+    let probe = root.store().read(&army, &Request { source: 0, hour, generation: 0, serial: 0, window: None }).found;
+    assert_eq!(damaged_chunk(&probe), Some(chunks[0]), "the table falls back to the damaged earlier unit: {probe:?}");
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&*METER, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(hour) + 0.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let named = dataset::Failure::Damaged { instance: army.clone(), chunk: chunks[0] }.to_string();
+    for frame in 0..4 {
+        let asked = page.frame(&clock);
+        assert!(frame == 0 || asked.requests.is_empty(), "frame {frame}: an hour whose answer depends on a damaged earlier unit is not asked again: {:?}", asked.requests);
+        for request in asked.requests {
+            let delivery = store.read(page.engine().instance(request.source), &request);
+            page.deliver(delivery);
+        }
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("frame {frame}: the widget shows {:?}", page.hosted(0).body()) };
+        assert_eq!(failure.reason.as_deref(), Some(named.as_str()), "frame {frame}: the failure names the earlier unit");
+    }
+    let later = chunks[2].first() + 100;
+    let asked = page.frame(&Clock { position: f64::from(later), ..clock }).requests;
+    assert_eq!(asked.iter().map(|r| r.hour).collect::<Vec<_>>(), [later], "a later hour is asked on its own");
+    let delivery = store.read(&army, &asked[0]);
+    assert!(matches!(delivery.found, Found::Reading { quality: Quality::Exact, .. }), "and its baked unit answers it: {:?}", delivery.found);
+    assert!(page.deliver(delivery));
+}
+
+#[test]
+fn a_paused_unit_rebuilt_into_identical_bad_bytes_stops_requesting_repairs() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("same-damage", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let hour = 5_000;
+    let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
+    let (_, shift) = window_at(branch, scope, hour);
+    let level = chart_read::level_for(shift).map_or(Level::Hour, |l| Level::Shift(LEVELS[l]));
+    let early = dataset::chunks(branch)[0];
+    let path = root.cache.stream_path(&stream_key(&root.recording, &scores(), early, level));
+    let mut bad = std::fs::read(&path).unwrap();
+    let at = bad.len() / 2;
+    bad[at] ^= 0x5a;
+    std::fs::write(&path, &bad).unwrap();
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(hour) + 0.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let mut reports = Vec::new();
+    let frames = |page: &mut Page, store: &mut Store, reports: &mut Vec<crate::core::Damage>| {
+        for _ in 0..4 {
+            let asked = page.frame(&clock);
+            reports.extend(asked.damaged);
+            for request in asked.requests {
+                let delivery = store.read(page.engine().instance(request.source), &request);
+                page.deliver(delivery);
+            }
+            page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        }
+    };
+    frames(&mut page, &mut store, &mut reports);
+    assert_eq!(reports.len(), 1, "the damage is reported once");
+    std::fs::write(&path, &bad).unwrap();
+    store.repaired(&reports[0]);
+    page.repaired(&reports[0]);
+    frames(&mut page, &mut store, &mut reports);
+    assert_eq!(reports.len(), 1, "a rebuild that reads the same damage again asks for no further repair");
+    let named = dataset::Failure::Damaged { instance: scores(), chunk: early }.to_string();
+    let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("the widget shows {:?}", page.hosted(0).body()) };
+    assert!(failure.detail.contains(&named), "the settled failure names the unit: {}", failure.detail);
+    assert!(page.retry(0), "the user's retry asks for the unit again");
+    frames(&mut page, &mut store, &mut reports);
+    assert_eq!(reports.len(), 2, "and reports it once more");
+}
+
+#[test]
+fn stalled_playback_skips_passed_and_released_serials_before_reading_the_store() {
+    use crate::core::AHEAD;
+    let branch = Span::new(380_000, 380_000 + 3 * YEAR).unwrap();
+    let root = Root::new("stalled-play", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let mut page = page(&[(&CHART, rect)], branch);
+    let mut clock = Clock { position: f64::from(branch.first() + 1_000), speed: 1_440.0, frame_rate: 30.0, playing: true, generation: 0 };
+    let mut queued: Vec<Request> = Vec::new();
+    for _ in 0..30 {
+        clock.position += 48.0;
+        queued.extend(page.frame(&clock).requests);
+        page.update(&kit.cx(), &clock, 1.0 / 30.0, Fades::NONE, |_, _| {});
+    }
+    let wanted = page.wanted();
+    let mut read = 0;
+    for request in &queued {
+        if wanted.wants(request) {
+            read += 1;
+            let delivery = store.read(page.engine().instance(request.source), request);
+            assert!(page.deliver(delivery), "a read the worker performs is one the engine still takes");
+        }
+    }
+    assert!(read > 0 && read <= AHEAD + 1, "of {} queued reads, {read} reach the store: only those still outstanding", queued.len());
+    clock.position += 48.0;
+    let released = page.frame(&clock).requests;
+    assert!(!released.is_empty());
+    page.arrange(Vec::new()).unwrap();
+    assert!(released.iter().all(|r| !wanted.wants(r)), "a released source's queued reads are skipped");
+    let mut other = self::page(&[(&CHART, rect)], branch);
+    let dropped = other.frame(&clock).requests;
+    let other_wanted = other.wanted();
+    assert!(!dropped.is_empty() && dropped.iter().all(|r| other_wanted.wants(r)));
+    drop(other);
+    assert!(dropped.iter().all(|r| !other_wanted.wants(r)), "a dropped page's queued reads are skipped");
 }
