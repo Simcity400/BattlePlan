@@ -1017,10 +1017,10 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::flags::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.flags.show(Some(set)) {
-            let (token, choices, cache, guard) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard());
+            let (token, choices, cache, guard, revision) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision());
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
-                let result = match (&set.game, &set.user, guard.check(&cache).err()) {
+                let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
                     (Some(game), Some(user), None) => crate::flags::read(&set.recording, &choices, game, user, &cache),
                     (_, _, None) => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
@@ -1097,6 +1097,7 @@ impl Shell {
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
         let (scope, reader) = self.country_scope()?;
+        self.flag_pass(&reader);
         let (role, branch, hour) = (scope.role, scope.branch, scope.hour);
         let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == scope) || self.countries_failed.get(&role) == Some(&scope);
         if !fresh && self.countries_asked.is_none() {
@@ -1275,9 +1276,11 @@ impl Shell {
                 (arranged.id, scene_marks::Rect::new((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round(), (area.x0 + (r.x + r.w) * ppp).round(), (area.y0 + (r.y + r.h) * ppp).round()))
             })
             .collect();
+        let catalogue = self.app.pages().catalogue();
         let content = Content {
             page: self.app.pages().shown().clone(),
             placements: self.app.pages().placements().to_vec(),
+            unavailable: self.app.pages().placements().iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect(),
             recording: recording.clone(),
             role,
             branch: branch.id,
@@ -1309,7 +1312,6 @@ impl Shell {
                 Done::Delivered { generation: asks.generation, deliveries }
             }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
         }
-        self.flag_pass(&reader);
         let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
         self.drain(damaged);
         let fresh = self.progressed_for != Some(self.dashboard.generation());
@@ -1851,7 +1853,7 @@ impl Shell {
 
     fn execute(&mut self, effect: AppEffect, queue: &mut VecDeque<AppEvent>) {
         match effect {
-            AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins }) => {
+            AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
                 let cache = self.folders.data.clone();
                 let replace = match self.replace_on_open.take() {
                     Some(from) => match self.confine(&path, true) {
@@ -1864,7 +1866,10 @@ impl Shell {
                     let result = replace.and_then(|replace| io::open_watched(&path, &cache, &joins, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
-                    }));
+                    })).and_then(|opened| match revision {
+                        Some(revision) if opened.0.revision != revision => Err(format!("{} {}", crate::revision::ANOTHER_REVISION, path.display())),
+                        _ => Ok(opened),
+                    });
                     Done::Opened { role, token, result: result.map(Box::new) }
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
@@ -1876,12 +1881,11 @@ impl Shell {
                     self.dashboard.clear(&mut self.renderer);
                 }
             }
-            AppEffect::Campaign(role, CampaignEffect::Check { token, revision, path }) => {
+            AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
                 self.pool.run(move || {
-                    let event = match io::revision(&path) {
-                        Ok(found) if found == revision => CampaignEvent::Repointed { token },
-                        Ok(_) => CampaignEvent::NotRepointed { token, why: format!("{} {}", io::MOVED_ELSEWHERE, path.display()) },
-                        Err(error) => CampaignEvent::NotRepointed { token, why: format!("Couldn’t follow the moved recording to {}: {error}", path.display()) },
+                    let event = match crate::revision::first(&paths, &revision, crate::revision::at) {
+                        Ok(to) => CampaignEvent::Repointed { token, to },
+                        Err(why) => CampaignEvent::NotRepointed { token, why },
                     };
                     Done::Moved { role, event }
                 }, move |why| Done::Moved { role, event: CampaignEvent::NotRepointed { token, why } });
@@ -1902,6 +1906,7 @@ impl Shell {
                 }
                 None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
             },
+            AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
             AppEffect::Map(surface, MapEffect::Create { token, camera, showing }) => {
                 let folders = self.map_folders();
                 let made = self.map.create(surface, token, camera, (&showing.recording, &showing.path), &self.gpu.map, self.gpu.format, &folders);
@@ -2226,6 +2231,7 @@ impl Shell {
                 let start = move || {
                     guard.check(&data)?;
                     guard.check(&content)?;
+                    crate::revision::follow(&order.path, &order.chain.revision)?;
                     let joins = crate::bake::joins(&order.chain.joins)?;
                     crate::bake::start(token, &crate::bake::order(&baker, &order.path, order.chain.branch, order.from, &data, &content, &joins), exits)
                 };
