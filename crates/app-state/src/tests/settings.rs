@@ -24,10 +24,10 @@ fn settings_round_trip_and_refuse_an_unknown_version() {
 }
 
 #[test]
-fn a_settings_document_holding_a_dropped_appearance_field_restores_without_it() {
+fn a_settings_document_holding_dropped_appearance_fields_restores_without_them() {
     let value = Settings::default();
     let text = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
-    let old = text.replacen("\"chart_motion\":", "\"country_colours\":\"Fixed\",\"chart_motion\":", 1);
+    let old = text.replacen("\"chart_motion\":", "\"header_flag\":\"Large\",\"country_colours\":\"Fixed\",\"chart_motion\":", 1);
     assert_ne!(old, text);
     let restored: crate::document::Stored<Settings> = serde_json::from_str(&old).unwrap();
     assert_eq!(restored.0, value);
