@@ -1586,3 +1586,39 @@ fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && said.contains(&format!("“{label}” is not on screen")), "the press fails by name, never presses nothing: {said}");
 }
+
+#[test]
+fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_family() {
+    let run = Run::new("every-family");
+    let recording = run.recording("campaign");
+    let baked = run.baked(&recording);
+    let tall = json!({ "resize": [1280, 1500] });
+    let probe = run.play(script([opened(&recording), vec![tall.clone(), frames(2), json!("settle"), frames(2)]]), &[]);
+    let widgets: Vec<(u64, String, f64, f64)> = probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
+        let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        (w["placement"].as_u64().unwrap(), w["name"].as_str().unwrap().to_owned(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+    }).collect();
+    assert!(widgets.len() >= 8, "every placed widget is shown in a tall window: {}", widgets.len());
+    let mut steps = vec![opened(&recording), vec![tall, frames(2), json!("settle"), frames(2)]];
+    for (placement, _, x, y) in &widgets {
+        steps.push(vec![
+            json!({ "move": { "x": x, "y": y } }), frames(2),
+            json!({ "click": { "x": x, "y": y } }), frames(1),
+            json!({ "key": { "name": "F10", "shift": true } }), frames(2), json!({ "snapshot": run.path(&format!("open{placement}.json")) }),
+            json!({ "key": { "name": "Escape" } }), frames(2),
+        ]);
+    }
+    let end = run.play(script(steps), &[]);
+    for (placement, name, ..) in &widgets {
+        let open = run.snapshot(&format!("open{placement}.json"));
+        assert_eq!(open["popover"].as_u64(), Some(*placement), "{name} opened its own popover");
+        assert!(find(&open, &format!("{name} · {}", app_shell::arrange::popover_name(app_state::frame::Popover::Settings))).is_some(), "and the popover names it: {name}");
+    }
+    let released: Vec<u64> = end["releases"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    assert!(widgets.iter().all(|(placement, ..)| released.contains(placement)), "each press reached its widget: {released:?}");
+    assert!(end["popover"].is_null(), "Escape closed the last popover");
+    if baked {
+        assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["body"] == "picture" || w["body"] == "choose"), "every widget drew its data: {:#}", end["dashboard"]["widgets"]);
+    }
+    assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].as_array().is_none_or(Vec::is_empty)), "no widget faulted: {:#}", end["dashboard"]["widgets"]);
+}
