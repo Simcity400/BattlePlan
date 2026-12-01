@@ -26,7 +26,8 @@ fn requests(effects: &[AppEffect]) -> Vec<(Request, Token)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
+            AppEffect::Campaign(role, CampaignEffect::Open { token, .. } | CampaignEffect::Check { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
+            AppEffect::CheckFolders { token, .. } => Some((Request::Folders, *token)),
             AppEffect::Bake(BakeEffect::Spawn { token, .. }) => Some((Request::Bake, *token)),
             AppEffect::Bake(BakeEffect::Rebake { token, .. }) => Some((Request::Rebuild, *token)),
             AppEffect::Header(role, HeaderEffect::Resolve { token, .. }) => Some((Request::HeaderCountry { role: *role }, *token)),
@@ -54,6 +55,7 @@ fn reply_of(event: &AppEvent) -> Option<(Request, Token)> {
         AppEvent::Library(event) => (Request::Library, event.reply()),
         AppEvent::LayoutsWrite(event) => (Request::Layouts, event.reply()),
         AppEvent::SettingsWrite(event) => (Request::Settings, event.reply()),
+        AppEvent::FoldersChecked { token, .. } => (Request::Folders, Some(*token)),
         AppEvent::NotesWrite(event) => (Request::Notes, event.reply()),
         AppEvent::Export(event) => (Request::Export, event.reply()),
         AppEvent::Update(event) => (Request::Update, event.reply()),
@@ -71,7 +73,9 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
     let why = "The audit answered with a failure.".to_owned();
     let snapshot = app.snapshot();
     match request {
+        Request::Campaign { role } if app.campaigns().slot(*role).is_some_and(|slot| slot.kind() == "moving") => AppEvent::Campaign(*role, CampaignEvent::NotRepointed { token, why }),
         Request::Campaign { role } => AppEvent::Campaign(*role, CampaignEvent::NotOpened { token, why }),
+        Request::Folders => AppEvent::FoldersChecked { token, refused: Some(why) },
         Request::Bake => match app.bakes().launches().find(|(_, launch)| launch.child.token() == Some(token)).map(|(_, launch)| &launch.child) {
             Some(Child::Starting { .. } | Child::Abandoned { .. }) => AppEvent::Bake(BakeEvent::NotStarted { token, why }),
             _ => AppEvent::Bake(BakeEvent::Exited { token, exit: Exit { code: None } }),

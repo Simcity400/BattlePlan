@@ -15,7 +15,7 @@ use crate::input::{Input, InputEffect, InputEvent, Shortcut};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Library, LibraryEffect, LibraryEvent};
-use crate::machine::{Ignored, Machine, Outcome, Refusal};
+use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
 use crate::map::{Map, MapEffect, MapEvent, MapSurface, Showing};
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
@@ -49,6 +49,7 @@ pub struct Start {
     pub content_ready: bool,
     pub launch: Option<PathBuf>,
     pub session: Folders,
+    pub set_aside: Folders,
     pub built_in_themes: Vec<String>,
     pub paths: PathSyntax,
     pub grid: GridMetrics,
@@ -82,6 +83,7 @@ pub enum AppEvent {
     Leave(Leave),
     Leaving(LeavingEvent),
     Settings(Settings),
+    FoldersChecked { token: Token, refused: Option<String> },
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
     Input(InputEvent),
@@ -101,6 +103,7 @@ pub enum AppEffect {
     Notes(SaveEffect<CampaignNotes>),
     Layouts(SaveEffect<PagesDocument>),
     Settings(SaveEffect<Settings>),
+    CheckFolders { token: Token, folders: Folders },
     Export(ExportEffect),
     Update(UpdateEffect),
     Input(InputEffect),
@@ -112,7 +115,7 @@ impl AppEvent {
         use crate::machine::Event;
         match self {
             AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) => true,
-            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } => true,
+            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } | AppEvent::FoldersChecked { .. } => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
@@ -144,7 +147,7 @@ impl AppEvent {
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
-            AppEvent::Settings(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) => "input",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
@@ -185,7 +188,13 @@ pub struct App {
     built_in_themes: Vec<String>,
     paths: PathSyntax,
     grid: GridMetrics,
+    set_aside: Folders,
+    asked: Option<(Token, Folders)>,
+    mint: Mint,
 }
+
+pub const FOLDER_REFUSED: &str = "folder setting";
+pub const SET_ASIDE: &str = "holds BattlePlan’s own data folder, so BattlePlan sets it aside for this session and uses nothing from it. Choose another folder in Settings:";
 
 type Shown = Option<(RecordingId, String, u64)>;
 
@@ -200,6 +209,11 @@ impl App {
         dropped.extend(refused);
         if !dropped.is_empty() {
             notices.push(Notice::refusal("settings", dropped.join(" ")));
+        }
+        for (what, path) in start.set_aside.named() {
+            if let Some(path) = path {
+                notices.push(Notice::refusal("settings", format!("The saved {what} {} {SET_ASIDE} it was not changed.", path.display())));
+            }
         }
         let notes = restore(start.notes, &mut notices).unwrap_or_default();
         let on = pages.place();
@@ -228,6 +242,9 @@ impl App {
             built_in_themes: start.built_in_themes,
             paths: start.paths,
             grid: start.grid,
+            set_aside: start.set_aside,
+            asked: None,
+            mint: Mint::default(),
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.folders().recordings {
@@ -300,7 +317,15 @@ impl App {
     }
 
     pub fn folders(&self) -> Folders {
-        self.session.over(&self.settings.value().folders)
+        self.session.over(&self.in_use())
+    }
+
+    pub fn in_use(&self) -> Folders {
+        self.settings.value().folders.without(&self.set_aside)
+    }
+
+    pub fn folders_asked(&self) -> Option<Token> {
+        self.asked.as_ref().map(|(token, _)| *token)
     }
 
     pub fn theme(&self) -> &ThemeEditor {
@@ -687,7 +712,43 @@ impl App {
                 if let Err(refusal) = self.not_built_in(&next) {
                     return Outcome::Refused(refusal);
                 }
-                self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
+                let mut next = next;
+                let saved = self.settings.value().folders.clone();
+                let asked = (next.folders != saved).then(|| next.folders.changed_from(&saved, self.asked.as_ref().map_or(&saved, |(_, asked)| asked)));
+                next.folders = saved;
+                let outcome = self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings);
+                match (asked, outcome) {
+                    (Some(folders), outcome @ (Outcome::Applied(_) | Outcome::Ignored(Ignored::Unchanged))) => {
+                        let mut effects = outcome.effects();
+                        let token = self.mint.next();
+                        self.asked = Some((token, folders.clone()));
+                        effects.push(AppEffect::CheckFolders { token, folders });
+                        Outcome::Applied(effects)
+                    }
+                    (_, outcome) => outcome,
+                }
+            }
+            AppEvent::FoldersChecked { token, refused } => {
+                let Some((_, folders)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
+                if let Some(why) = refused {
+                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(FOLDER_REFUSED.into()), text: why, dismissal: crate::notice::Dismissal::ByUser }));
+                    return Outcome::none();
+                }
+                let mut next = self.settings.value().clone();
+                let before = next.folders.clone();
+                let chosen = |aside: &mut Option<PathBuf>, was: &Option<PathBuf>, now: &Option<PathBuf>| {
+                    if was != now {
+                        *aside = None;
+                    }
+                };
+                chosen(&mut self.set_aside.game, &before.game, &folders.game);
+                chosen(&mut self.set_aside.user, &before.user, &folders.user);
+                chosen(&mut self.set_aside.recordings, &before.recordings, &folders.recordings);
+                next.folders = folders;
+                match self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings) {
+                    Outcome::Ignored(Ignored::Unchanged) => Outcome::none(),
+                    outcome => outcome,
+                }
             }
             AppEvent::Theme(ThemeEvent::Begin { .. }) if matches!(self.files.state(), crate::files::Files::Busy { job: Job::ImportTheme { .. }, .. }) => Outcome::refuse(WAIT_FOR_IMPORT),
             AppEvent::Theme(event) => match self.theme_step(event) {
@@ -1012,7 +1073,7 @@ impl App {
     fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {
         let now = self.settings.value().clone();
         let recordings = self.folders().recordings;
-        if recordings != self.session.over(&before.folders).recordings {
+        if recordings != self.session.over(&before.folders.without(&self.set_aside)).recordings {
             let event = recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
             effects.extend(self.library.step(event).effects().into_iter().map(AppEffect::Library));
         }

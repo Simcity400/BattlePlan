@@ -59,6 +59,7 @@ pub struct Folders {
     pub content_cache: PathBuf,
     pub documents: Documents,
     pub baker: PathBuf,
+    pub roots: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -67,6 +68,7 @@ pub struct Overrides {
     pub user: Option<PathBuf>,
     pub library: Option<PathBuf>,
     pub launch: Option<PathBuf>,
+    pub set_aside: app_state::settings::Folders,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +150,7 @@ pub enum Done {
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Moved { role: Role, event: CampaignEvent },
+    FoldersChecked { token: Token, refused: Option<String> },
     HeaderFlag { art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
@@ -356,6 +359,7 @@ impl Shell {
             pages: restored(&documents.layouts),
             settings: restored(&documents.settings),
             session: app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() },
+            set_aside: overrides.set_aside.clone(),
             notes: restored(&documents.notes),
             updates_off: Some(UPDATES_NOT_BUILT.into()),
             content_ready: true,
@@ -959,11 +963,10 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::flags::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.flags.show(Some(set)) {
-            let (token, choices, cache) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone());
-            let refused = self.guard().check(&cache).err();
+            let (token, choices, cache, guard) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard());
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
-                let result = match (&set.game, &set.user, refused) {
+                let result = match (&set.game, &set.user, guard.check(&cache).err()) {
                     (_, _, Some(why)) => Err(why),
                     (Some(game), Some(user), None) => crate::flags::read(&set.recording, &choices, game, user, &cache),
                     (_, _, None) => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
@@ -1564,7 +1567,7 @@ impl Shell {
     }
 
     fn protection(&self) -> crate::publish::Protection {
-        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.settings().value().folders, self.app.session())
+        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session())
     }
 
     fn protect(&mut self) {
@@ -1709,13 +1712,6 @@ impl Shell {
     }
 
     fn step(&mut self, event: AppEvent, queue: &mut VecDeque<AppEvent>) -> Option<Ignored> {
-        if let AppEvent::Settings(next) = &event
-            && next.folders != self.app.settings().value().folders
-            && let Err(why) = crate::publish::data_inside(&self.folders.data, &crate::publish::Protection::of(Vec::new(), &next.folders, self.app.session()))
-        {
-            queue.push_back(AppEvent::Notice(NoticeEvent::Post { about: About::Fact(REFUSED.into()), text: why, dismissal: Dismissal::ByUser }));
-            return None;
-        }
         match self.app.step(event) {
             Outcome::Applied(effects) => {
                 for effect in effects {
@@ -1861,6 +1857,10 @@ impl Shell {
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, document),
+            AppEffect::CheckFolders { token, folders } => {
+                let (roots, protection) = (self.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, self.app.session()));
+                self.pool.run(move || Done::FoldersChecked { token, refused: roots.iter().find_map(|root| crate::publish::data_inside(root, &protection).err()) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
+            }
             AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, document),
             AppEffect::Export(ExportEffect::RenderPreview { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: EXPORT_NOT_BUILT.into() })),
             AppEffect::Export(ExportEffect::Start { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: EXPORT_NOT_BUILT.into(), partial: None })),
@@ -2019,6 +2019,7 @@ impl Shell {
                 self.redraw = true;
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
+            Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
             Done::Panicked { job, why, then } => {
                 self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
                 self.reply(*then);

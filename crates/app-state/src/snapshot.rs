@@ -219,6 +219,7 @@ pub enum Request {
     Library,
     Layouts,
     Settings,
+    Folders,
     Notes,
     Export,
     Update,
@@ -386,6 +387,7 @@ impl App {
         awaiting.extend(self.bakes().awaiting().into_iter().map(|token| Awaited { request: Request::Bake, token }));
         awaiting.extend(self.bakes().rebuilding().into_iter().map(|token| Awaited { request: Request::Rebuild, token }));
         each(self.library(), Request::Library, &mut awaiting);
+        awaiting.extend(self.folders_asked().map(|token| Awaited { request: Request::Folders, token }));
         each(self.layouts(), Request::Layouts, &mut awaiting);
         each(self.settings(), Request::Settings, &mut awaiting);
         each(self.notes(), Request::Notes, &mut awaiting);
