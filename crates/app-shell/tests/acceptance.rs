@@ -1573,3 +1573,16 @@ fn a_refused_custom_theme_falls_back_to_the_built_in_one_with_the_appearance_kep
     assert_eq!(end["appearanceInUse"]["radius"], 12.0, "the radius set is kept: {:#}", end["appearanceInUse"]);
     assert_eq!(end["appearanceInUse"]["glass"], 92.0, "and the glass: {:#}", end["appearanceInUse"]);
 }
+
+#[test]
+fn a_press_on_a_control_outside_the_window_fails_by_name() {
+    let run = Run::new("press-outside");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    let below = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["shown"][1].as_f64().unwrap() > 800.0 - 20.0).expect("at the default size a widget starts below the window");
+    let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "press": app_shell::arrange::EDIT }), frames(3), json!({ "press": label })]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains(&format!("“{label}” is not on screen")), "the press fails by name, never presses nothing: {said}");
+}
