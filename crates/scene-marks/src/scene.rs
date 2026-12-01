@@ -161,6 +161,7 @@ pub struct Scene {
     fraction: f32,
     opacity: f32,
     generation: u64,
+    pick_epoch: u64,
     stats: ReconcileStats,
     faults: Vec<Fault>,
     resolved: std::cell::OnceCell<Resolved>,
@@ -254,6 +255,7 @@ impl Scene {
             fraction: 1.0,
             opacity: 1.0,
             generation: 0,
+            pick_epoch: 0,
             stats: ReconcileStats::default(),
             faults: Vec::new(),
             resolved: std::cell::OnceCell::new(),
@@ -319,6 +321,7 @@ impl Scene {
 
     fn apply(&mut self, build: &mut Build, fades: Fades) {
         self.generation += 1;
+        self.pick_epoch += 1;
         let generation = self.generation;
         let revived = self.reconcile_slots(build, fades);
         self.stats = ReconcileStats {
@@ -929,6 +932,7 @@ impl Scene {
 
     pub fn advance(&mut self, dt: f32) {
         let mut any_dead = false;
+        let mut crossed = false;
         let mut moving = std::mem::take(&mut self.moving);
         moving.retain(|&i| {
             #[cfg(test)]
@@ -938,7 +942,9 @@ impl Scene {
                 st.queued = false;
                 return false;
             }
+            let before = st.fade >= 0.5;
             st.fade = (st.fade + st.rate * dt).clamp(0.0, 1.0);
+            crossed |= before != (st.fade >= 0.5);
             if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
                 st.rate = 0.0;
                 st.queued = false;
@@ -948,6 +954,7 @@ impl Scene {
             st.rate != 0.0
         });
         self.moving = moving;
+        self.pick_epoch += u64::from(crossed);
         if any_dead {
             self.release_dead_slots();
             let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
@@ -972,8 +979,13 @@ impl Scene {
         if !same_transform(&st.base, &transform) {
             st.base = transform;
             self.dirty_slots.push(u32::from(idx));
+            self.pick_epoch += 1;
         }
         true
+    }
+
+    pub fn pick_epoch(&self) -> u64 {
+        self.pick_epoch
     }
 
     pub fn transform(&self, key: Key) -> Option<Transform> {
@@ -985,6 +997,7 @@ impl Scene {
         if self.fraction != fraction {
             self.fraction = fraction;
             self.widget_dirty = true;
+            self.pick_epoch += 1;
         }
     }
 
