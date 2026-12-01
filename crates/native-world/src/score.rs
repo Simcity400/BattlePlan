@@ -15,7 +15,7 @@ pub static SCORE: Descriptor = Descriptor {
     title: "Game score by country",
     shape: Shape::Series,
     key: "The recording's own country id, as CountryGameScores holds it; names and colours come from world.countries",
-    columns: &[ColumnSpec::new("total", CellKind::Value, "The country's total game score as the recording holds it").label("Total score")],
+    columns: &[ColumnSpec::new("total", CellKind::Value, "The country's total game score in points; the recording holds hundred-thousandths of a point").label("Total score").decimals(5)],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],

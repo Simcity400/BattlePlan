@@ -150,6 +150,13 @@ impl Held {
         }
     }
 
+    pub fn scaled(&self, decimals: u8) -> Option<widget_core::Fixed> {
+        match self {
+            Held::Value(v) => widget_core::Fixed::from_i64(*v, decimals).ok(),
+            Held::Missing(_) | Held::Absent => None,
+        }
+    }
+
     pub fn same_kind(&self, other: &Held) -> bool {
         match (self, other) {
             (Held::Missing(_), Held::Missing(_)) => true,
