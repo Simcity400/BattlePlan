@@ -37,11 +37,11 @@ EXTENDS Naturals, FiniteSets, TLC
 CONSTANTS Chains, Units, Procs, Files, MaxRuns, MaxKills, MaxDamage,
           ByBranchOnly, PublishBeforeVerify, SharedManifest, PresentWithoutManifest,
           RebakeIgnoresReaders, FreshPublicationPerJob, VerifyFirstFileOnly,
-          HourlyRuns, PresentByFinePass
+          SinglePassRuns, PresentByFinePass
 
 FileIds == 1..Files
 None == "none"
-States == {"absent", "fine", "whole", "damaged"}
+States == {"absent", "fine", "coarse", "whole", "damaged"}
 Checked == IF VerifyFirstFileOnly THEN {1} ELSE FileIds
 Symmetry == {x @@ y @@ z : x \in Permutations(Chains), y \in Permutations(Units), z \in Permutations(Procs)}
 
@@ -67,7 +67,7 @@ ghosts == <<verified, flaw, safe, relit, short, scar, recovered>>
 Idle == [pc |-> "off", kind |-> "bake", ch |-> None, cur |-> None, out |-> "none", todo |-> {},
          missed |-> FALSE, wrote |-> FALSE, known |-> FALSE, plan |-> {}, pres |-> {}, scn |-> {}, again |-> FALSE, written |-> FALSE,
          bad |-> FALSE, tookBack |-> FALSE, left |-> {}, refused |-> FALSE, why |-> "none", lv |-> 0,
-         days |-> TRUE, skp |-> {}]
+         hours |-> TRUE, days |-> TRUE]
 
 TypeOK ==
     /\ file \in [Chains -> [Units -> [FileIds -> States]]]
@@ -99,9 +99,9 @@ Set(p, r) == proc' = [proc EXCEPT ![p] = r]
 Then(r) == LET m == r.missed \/ r.out \notin {"none", "baked", "present"} IN
            IF r.kind = "rebake" \/ r.out = "ended" THEN {Idle}
            ELSE IF r.todo = {} THEN {[r EXCEPT !.pc = "finish", !.cur = None, !.out = "none", !.missed = m]}
-           ELSE {[r EXCEPT !.pc = IF u \in r.pres \cup r.scn \cup r.skp THEN "settle" ELSE "acquire", !.cur = u, !.todo = @ \ {u},
-                           !.out = IF u \in r.pres THEN "present" ELSE IF u \in r.scn THEN "baked" ELSE IF u \in r.skp THEN "busy" ELSE "none",
-                           !.pres = @ \ {u}, !.scn = @ \ {u}, !.skp = @ \ {u}, !.missed = m, !.again = FALSE] : u \in r.todo}
+           ELSE {[r EXCEPT !.pc = IF u \in r.pres \cup r.scn THEN "settle" ELSE "acquire", !.cur = u, !.todo = @ \ {u},
+                           !.out = IF u \in r.pres THEN "present" ELSE IF u \in r.scn THEN "baked" ELSE "none",
+                           !.pres = @ \ {u}, !.scn = @ \ {u}, !.missed = m, !.again = FALSE] : u \in r.todo}
 Go(p, r) == \E n \in Then(r) : Set(p, n)
 
 (* manifest_for opens the one file named for the chain. ByBranchOnly       *)
@@ -110,42 +110,42 @@ Handed(c) == IF ByBranchOnly THEN (IF published = {} THEN {None} ELSE published)
              ELSE IF c \in published THEN {c} ELSE {None}
 
 (* bake::bake: asks manifest_for once for its chain, then plans. With     *)
-(* HourlyRuns a run may ask for hours alone (--hourly-only): it writes a   *)
-(* chain file (file 1) whose hours are whole and whose days are not,       *)
-(* "fine". The writer offers no day once a chain's hours are complete.     *)
+(* SinglePassRuns a run may ask for one pass (--hourly-only, --daily-only),*)
+(* leaving a chain file (file 1) "fine" (hours whole, no days) or "coarse" *)
+(* (days whole, no hours). The writer offers no day once a chain's hours   *)
+(* are complete; hours can be added to a chain whose days are.             *)
 Start(p, c) ==
     /\ proc[p].pc = "off" /\ runs < MaxRuns
-    /\ \E days \in IF HourlyRuns THEN BOOLEAN ELSE {TRUE} :
-          Set(p, [Idle EXCEPT !.pc = "plan", !.ch = c, !.todo = Units, !.plan = Units, !.known = c \in published, !.days = days])
+    /\ \E passes \in IF SinglePassRuns THEN {<<TRUE, TRUE>>, <<TRUE, FALSE>>, <<FALSE, TRUE>>} ELSE {<<TRUE, TRUE>>} :
+          Set(p, [Idle EXCEPT !.pc = "plan", !.ch = c, !.todo = Units, !.plan = Units, !.known = c \in published,
+                              !.hours = passes[1], !.days = passes[2]])
     /\ runs' = runs + 1
     /\ UNCHANGED <<file, lock, published, reader, ghosts, kills, damages>>
 
 (* bake::plan, one unit at a time, before any job: a unit whose files all  *)
-(* open complete (header reads, which a damaged payload passes and a       *)
-(* damaged header fails) is present when the chain's manifest was found;  *)
-(* with none it is scanned, and counts as baked only if every file is      *)
-(* whole. PresentWithoutManifest skips that scan. A run asking for days   *)
-(* finds a fine chain short: it removes the chain file (refused while held *)
-(* or written: a skip) and folds the unit whole. PresentByFinePass is the  *)
-(* old check of the hourly frontier alone. Any other unit is folded.       *)
+(* open complete for every pass the run asks for (header reads, which a    *)
+(* damaged payload passes and a damaged header fails) is present when the  *)
+(* chain's manifest was found; with none it is scanned, and counts as      *)
+(* baked only if its files check. PresentWithoutManifest skips that scan;  *)
+(* PresentByFinePass is the old check of the hourly frontier alone. Any    *)
+(* other unit is folded.                                                   *)
+Missing(r, s) == (r.days /\ s = "fine") \/ (r.hours /\ s = "coarse")
+Checks(c, u) == \A f \in FileIds : file[c][u][f] \in {"whole", "fine", "coarse"}
 Plan(p) ==
     LET r == proc[p]  c == r.ch IN
     /\ r.pc = "plan"
     /\ IF r.plan = {}
-       THEN Go(p, [r EXCEPT !.known = FALSE]) /\ UNCHANGED <<file, verified, short>>
+       THEN Go(p, [r EXCEPT !.known = FALSE]) /\ UNCHANGED <<verified, short>>
        ELSE \E u \in r.plan, complete \in BOOLEAN :
-              LET fine == r.days /\ file[c][u][1] = "fine"
-                  shut == fine /\ ~PresentByFinePass
-                  refused == lock[c][u] /= None \/ HeldFile(c, u, 1) IN
-              /\ complete => (\A f \in FileIds : file[c][u][f] /= "absent") /\ ~shut
-              /\ ~complete => (\E f \in FileIds : file[c][u][f] /= "whole") \/ shut
-              /\ LET scanned == complete /\ ~r.known /\ (PresentWithoutManifest \/ Whole(c, u) \/ fine) IN
-                 /\ Set(p, [r EXCEPT !.plan = @ \ {u}, !.pres = IF complete /\ r.known THEN @ \cup {u} ELSE @,
-                                     !.scn = IF scanned THEN @ \cup {u} ELSE @, !.skp = IF shut /\ refused THEN @ \cup {u} ELSE @])
-                 /\ verified' = IF scanned /\ ~PresentWithoutManifest /\ ~fine THEN verified \cup {c} ELSE verified
-                 /\ file' = IF shut /\ ~refused THEN [file EXCEPT ![c][u][1] = "absent"] ELSE file
-                 /\ short' = (short \/ (complete /\ fine))
-    /\ UNCHANGED <<lock, published, reader, flaw, safe, relit, scar, recovered, budget>>
+              LET short1 == IF PresentByFinePass THEN r.hours /\ file[c][u][1] = "coarse" ELSE Missing(r, file[c][u][1])
+                  scanned == complete /\ ~r.known /\ (PresentWithoutManifest \/ Checks(c, u)) IN
+              /\ complete => (\A f \in FileIds : file[c][u][f] /= "absent") /\ ~short1
+              /\ ~complete => \E f \in FileIds : file[c][u][f] /= "whole"
+              /\ Set(p, [r EXCEPT !.plan = @ \ {u}, !.pres = IF complete /\ r.known THEN @ \cup {u} ELSE @,
+                                  !.scn = IF scanned THEN @ \cup {u} ELSE @])
+              /\ verified' = IF scanned /\ ~PresentWithoutManifest THEN verified \cup {c} ELSE verified
+              /\ short' = (short \/ (complete /\ Missing(r, file[c][u][1])))
+    /\ UNCHANGED <<file, lock, published, reader, flaw, safe, relit, scar, recovered, budget>>
 
 (* A read of a held file is refused by its checksums (Failure::Damaged)    *)
 (* and the app runs bake::rebake_unit of that unit under its own joins.    *)
@@ -213,13 +213,16 @@ Remove(p) ==
 
 (* Cache::writer and stream_writer: another writer is WriterBusy; a resume  *)
 (* may diagnose a damaged file, whose removal refuses while that file is   *)
-(* held.                                                                   *)
+(* held. A lane that writes days and acquires a fine chain removes it (a   *)
+(* skip, not damage, while a reader holds it) and writes both passes.      *)
 Acquire(p) ==
     LET c == proc[p].ch  u == proc[p].cur  r == [proc[p] EXCEPT !.pc = "write", !.wrote = FALSE]
         bad == {f \in FileIds : file[c][u][f] = "damaged"} IN
     /\ proc[p].pc = "acquire"
-    /\ IF lock[c][u] /= None
+    /\ IF lock[c][u] /= None \/ (proc[p].days /\ file[c][u][1] = "fine" /\ HeldFile(c, u, 1))
        THEN Set(p, [proc[p] EXCEPT !.pc = "settle", !.out = "busy"]) /\ UNCHANGED <<file, lock>>
+       ELSE IF proc[p].days /\ file[c][u][1] = "fine"
+       THEN Set(p, [r EXCEPT !.hours = TRUE]) /\ lock' = [lock EXCEPT ![c][u] = p] /\ file' = [file EXCEPT ![c][u][1] = "absent"]
        ELSE \/ Set(p, r) /\ lock' = [lock EXCEPT ![c][u] = p] /\ UNCHANGED file
             \/ /\ bad /= {}
                /\ IF \E f \in bad : HeldFile(c, u, f)
@@ -234,24 +237,28 @@ Write(p) ==
     LET c == proc[p].ch  u == proc[p].cur  r == proc[p] IN
     /\ r.pc = "write"
     /\ \E g \in [FileIds -> States] :
-          /\ \A f \in FileIds : g[f] = file[c][u][f] \/ (file[c][u][f] = "absent" /\ g[f] = IF f = 1 /\ ~r.days THEN "fine" ELSE "whole")
+          /\ \A f \in FileIds : \/ g[f] = file[c][u][f]
+                                \/ file[c][u][f] = "absent" /\ g[f] = (IF f = 1 /\ ~r.days THEN "fine" ELSE IF f = 1 /\ ~r.hours THEN "coarse" ELSE "whole")
+                                \/ f = 1 /\ r.hours /\ file[c][u][f] = "coarse" /\ g[f] = "whole"
           /\ file' = [file EXCEPT ![c][u] = g]
           /\ \/ /\ \A f \in Checked : g[f] /= "absent"
+                /\ ~Missing(r, g[1])
                 /\ Set(p, [r EXCEPT !.pc = "verify", !.wrote = (r.wrote \/ g /= file[c][u])]) /\ UNCHANGED lock
              \/ Set(p, [r EXCEPT !.pc = "settle", !.out = "ended"]) /\ Unlock(p)
     /\ UNCHANGED <<published, reader, ghosts, budget>>
 
 (* drive::finish and streams::finish: scan every file (VerifyFirstFileOnly: *)
 (* the first alone); a failure removes the unit's files. A fine chain      *)
-(* scans clean: its lane called it complete once its hours were.           *)
+(* or coarse chain scans clean; a run that asked for the missing pass and  *)
+(* reported it would be caught by PassesWhole.                             *)
 Verify(p) ==
     LET c == proc[p].ch  u == proc[p].cur  r == proc[p] IN
     /\ r.pc = "verify"
     /\ Unlock(p)
-    /\ IF \A f \in Checked : file[c][u][f] \in {"whole", "fine"}
+    /\ IF \A f \in Checked : file[c][u][f] \in {"whole", "fine", "coarse"}
        THEN /\ Set(p, [r EXCEPT !.pc = "settle", !.out = "baked"])
-            /\ verified' = verified \cup {c} /\ flaw' = (flaw \/ \E f \in FileIds : file[c][u][f] \notin {"whole", "fine"})
-            /\ short' = (short \/ (r.days /\ file[c][u][1] = "fine"))
+            /\ verified' = verified \cup {c} /\ flaw' = (flaw \/ ~Checks(c, u))
+            /\ short' = (short \/ Missing(r, file[c][u][1]))
        ELSE Set(p, [r EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "check"])
             /\ UNCHANGED <<verified, flaw, short>>
     /\ UNCHANGED <<file, published, reader, safe, relit, scar, recovered, budget>>
@@ -357,9 +364,9 @@ HeldNotRemoved == \A uf \in rHeld : file[rMan][uf[1]][uf[2]] /= "absent"
 (* 4. A run that took its chain back for held damage never publishes it   *)
 (* again (lib.rs settle; review_tests damage_found_after_publication_...). *)
 TakenBackStaysDown == ~relit
-(* A run that asks for days never reports a unit baked or present whose    *)
-(* daily frontier is short (lib.rs plan_units; present_tests a_default_    *)
-(* bake_after_hourly_only_fills_the_daily_frontier).                       *)
+(* A run never reports a unit baked or present whose frontier is short in  *)
+(* a pass it asked for (lib.rs plan_units, drive.rs produce; review_tests  *)
+(* a_lane_never_reports_days_it_did_not_write).                            *)
 PassesWhole == ~short
 
 (* 5. Witness: after a kill mid-check, mid-publication or mid-removal a    *)
