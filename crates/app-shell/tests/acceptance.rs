@@ -1828,6 +1828,46 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
 }
 
 #[test]
+fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
+    let run = Run::new("typed-folder");
+    let typed = run.dir.to_string_lossy().into_owned();
+    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    assert!(end["documents"]["settings"]["folders"]["recordings"].is_null(), "a typed folder that holds the data folder is not saved: {:#}", end["documents"]["settings"]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
+    let again = run.attempt(script([vec![frames(1)]]), &run.dir.join("again.json"), &[]);
+    assert!(again.status.success(), "the profile still opens: {}", String::from_utf8_lossy(&again.stderr));
+}
+
+#[test]
+fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
+    let run = Run::new("set-aside");
+    let mut settings = app_state::settings::Settings::default();
+    settings.folders.recordings = Some(run.dir.clone());
+    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    let end = run.play(script([vec![frames(2), json!("settle"), frames(1)]]), &[]);
+    let set_aside: Vec<String> = notices(&end).into_iter().filter(|text| text.contains(app_state::app::SET_ASIDE)).collect();
+    assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*run.dir.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
+    assert!(end["library"]["watching"].is_null(), "nothing is read from the set-aside folder: {:#}", end["library"]);
+    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert!(written.to_string().contains("recordings"), "the saved setting itself is left as it was: {written:#}");
+}
+
+#[test]
+fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
+    let run = Run::new("blocked-folder");
+    let mut chosen = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    chosen["folders"]["user"] = json!(run.dir.join("elsewhere").to_string_lossy());
+    let steps = script([vec![frames(1), json!("hold-pool"), app(json!({ "Settings": chosen })), frames(2), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    let held = run.snapshot("held.json");
+    assert_eq!(held["app"]["location"], json!({ "Settings": "Folders" }), "the press after the folder change was taken while its check was held");
+    assert!(held["app"]["awaiting"].as_array().unwrap().iter().any(|awaited| awaited["for"] == "Folders"), "the check waits on a worker: {:#}", held["app"]["awaiting"]);
+    assert!(held["app"]["settings"]["folders"]["user"].is_null(), "the folder is not taken before its check answers");
+    assert_eq!(end["app"]["settings"]["folders"]["user"], chosen["folders"]["user"], "and is taken once it does: {:?}", notices(&end));
+}
+
+#[test]
 fn output_aliases_preserve_the_open_recording_and_protected_folders() {
     let run = Run::new("aliases");
     let recording = run.recording("campaign");

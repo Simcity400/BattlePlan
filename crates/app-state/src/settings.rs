@@ -166,6 +166,16 @@ impl Folders {
         Folders { game: pick(&self.game, &saved.game), user: pick(&self.user, &saved.user), recordings: pick(&self.recordings, &saved.recordings) }
     }
 
+    pub fn without(&self, aside: &Folders) -> Folders {
+        let keep = |held: &Option<PathBuf>, aside: &Option<PathBuf>| held.clone().filter(|held| aside.as_ref() != Some(held));
+        Folders { game: keep(&self.game, &aside.game), user: keep(&self.user, &aside.user), recordings: keep(&self.recordings, &aside.recordings) }
+    }
+
+    pub fn changed_from(&self, base: &Folders, onto: &Folders) -> Folders {
+        let pick = |next: &Option<PathBuf>, base: &Option<PathBuf>, onto: &Option<PathBuf>| if next != base { next.clone() } else { onto.clone() };
+        Folders { game: pick(&self.game, &base.game, &onto.game), user: pick(&self.user, &base.user, &onto.user), recordings: pick(&self.recordings, &base.recordings, &onto.recordings) }
+    }
+
     pub fn kept(&self, syntax: PathSyntax) -> (Folders, Vec<String>) {
         let keep = |path: &Option<PathBuf>| path.clone().filter(|path| syntax.full(path));
         let dropped = self.named().into_iter().filter_map(|(what, path)| path.filter(|path| !syntax.full(path)).map(|path| not_full(what, path))).collect();
