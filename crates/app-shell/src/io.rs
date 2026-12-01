@@ -36,7 +36,7 @@ pub enum Rebuilt {
 
 pub struct Reader {
     pub id: RecordingId,
-    path: PathBuf,
+    path: std::sync::RwLock<PathBuf>,
     identity: Vec<u8>,
     cache: timeline::Cache,
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
@@ -44,11 +44,20 @@ pub struct Reader {
     pub choices: std::collections::BTreeMap<u64, u64>,
     segments: HashMap<u64, Segments>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
+    variants: Mutex<HashMap<u64, String>>,
 }
 
 impl Reader {
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> PathBuf {
+        self.path.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn variant(&self, branch: u64) -> Option<String> {
+        self.variants.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned()
+    }
+
+    pub fn repoint(&self, path: PathBuf) {
+        *self.path.write().unwrap_or_else(PoisonError::into_inner) = path;
     }
 
     pub fn countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
@@ -59,7 +68,7 @@ impl Reader {
             return countries.clone();
         }
         let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-        let countries = bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}")).and_then(crate::header::Countries::read).map(Arc::new);
+        let countries = bake::open_with(&self.path(), &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}")).and_then(crate::header::Countries::read).map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }
@@ -72,7 +81,7 @@ impl Reader {
                 Some(opened) => Arc::clone(opened),
                 None => {
                     let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-                    let opened = Arc::new(bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
+                    let opened = Arc::new(bake::open_with(&self.path(), &inputs).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
                     *held = Some(Arc::clone(&opened));
                     opened
                 }
@@ -97,6 +106,11 @@ impl Reader {
         let Some(manifest) = baked(&self.cache, &self.identity, branch, self.segments.get(&branch).map(Vec::as_slice))? else {
             return Ok(None);
         };
+        let variant = match &manifest.recording.content {
+            Some((key, label)) => format!("{label} ({}), the most recently written variant for this history", key.iter().take(6).map(|byte| format!("{byte:02x}")).collect::<String>()),
+            None => "the variant that reads no installed content".to_owned(),
+        };
+        self.variants.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, variant);
         let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span)));
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
@@ -189,12 +203,28 @@ pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance
     Ok(path)
 }
 
+pub const MOVED_ELSEWHERE: &str = "The recording seems to have moved, but the file there is a different recording, so BattlePlan did not follow it:";
+pub const CHANGED_WHILE_OPENING: &str = "The recording changed on disk while it was being opened, so it was not opened; open it again";
+
+fn revision_of(path: &Path) -> Option<(same_file::Handle, u64, Option<std::time::SystemTime>)> {
+    let handle = same_file::Handle::from_path(path).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((handle, meta.len(), meta.modified().ok()))
+}
+
 pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    open_watched(path, cache, joins, || {})
+}
+
+pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins, between: impl FnOnce()) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
+    let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+    between();
+    let read = (|| -> Result<(Recording, Reader), String> {
     let revision = dashboard_core::protocol::replay_revision(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision };
     let mut choices = std::collections::BTreeMap::new();
@@ -243,7 +273,12 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default() }))
+    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default(), variants: Mutex::default() }))
+    })();
+    if revision_of(path).as_ref() != Some(&before) {
+        return Err(CHANGED_WHILE_OPENING.to_owned());
+    }
+    read
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {

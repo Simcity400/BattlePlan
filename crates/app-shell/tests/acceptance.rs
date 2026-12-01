@@ -2063,3 +2063,57 @@ fn the_playback_frame_rate_offers_only_rates_the_app_applies() {
         assert!(find(&end, rate).is_some(), "{rate} is offered");
     }
 }
+
+#[test]
+fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag() {
+    let run = Run::new("header-scope");
+    let recording = run.recording("campaign");
+    let settle = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let end = run.play(script([opened(&recording), settle(), vec![app(json!({ "Campaign": [0, "Close"] })), frames(2)], opened(&recording), settle()]), &[]);
+    assert_eq!(end["countriesAsked"], 2, "a campaign opened again in the same role and hour asks for its own countries: {}", end["countriesAsked"]);
+}
+
+#[test]
+fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
+    let run = Run::new("repoint");
+    let recording = run.recording("campaign");
+    let own = own_copy(&run, &recording);
+    let moved = run.dir.join("moved.battleplan");
+    let steps = script([opened(own.to_str().unwrap()), vec![json!({ "rename": [own.to_string_lossy(), moved.to_string_lossy()] }), app(json!({ "Campaign": [0, { "Moved": moved.to_string_lossy() }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    let paths: Vec<String> = diagnostics_report(&end)["recordings"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().replace('\\', "/")).collect();
+    assert_eq!(paths, [moved.to_string_lossy().replace('\\', "/")], "later disk reads use the moved file: {paths:?} {:?}", notices(&end));
+}
+
+#[test]
+fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
+    let run = Run::new("replaced-on-open");
+    let recording = run.recording("campaign");
+    let own = own_copy(&run, &recording);
+    let other = run.dir.join("other.bin");
+    std::fs::write(&other, vec![7u8; 4096]).unwrap();
+    let end = run.play(script([vec![json!({ "replace-on-open": other.to_string_lossy() })], opened(own.to_str().unwrap())]), &[]);
+    assert!(end["app"]["campaigns"][0]["state"] != "open", "a file replaced while it opened is not opened: {:#}", end["app"]["campaigns"][0]);
+    assert!(end["app"]["campaigns"][0]["why"].as_str().unwrap_or("").contains(app_shell::io::CHANGED_WHILE_OPENING), "and says why: {:#}", end["app"]["campaigns"][0]);
+}
+
+#[test]
+fn touching_another_content_variant_does_not_change_the_dashboard_store() {
+    let run = Run::new("content-variant");
+    let recording = run.recording("campaign");
+    if !run.baked(&recording) {
+        return;
+    }
+    let look = |name: &str| vec![app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(2)];
+    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("first.json")]), &[]);
+    drop(first);
+    let named = diagnostics_report(&run.snapshot("first.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned);
+    assert!(named.is_some(), "the content variant shown is named: {:#}", diagnostics_report(&run.snapshot("first.json"))["recordings"]);
+    for manifest in walk(&config(&run)).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "manifest")) {
+        let bytes = std::fs::read(&manifest).unwrap();
+        std::fs::write(&manifest, bytes).unwrap();
+    }
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("second.json")]);
+    run.play(steps, &[]);
+    assert_eq!(diagnostics_report(&run.snapshot("second.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned), named, "touching manifests does not change which variant is shown");
+}

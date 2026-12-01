@@ -145,8 +145,9 @@ pub enum Done {
     Held,
     CacheSize { result: Result<(u64, Vec<String>), String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
-    Countries { role: Role, hour: i32, result: Result<Arc<[crate::header::Country]>, String> },
-    HeaderFlag { tag: String, result: Result<dashboard_base::flags::Image, String> },
+    Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
+    Repointed { role: Role, path: PathBuf, result: Result<(), String> },
+    HeaderFlag { art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -260,11 +261,12 @@ pub struct Shell {
     diagnostics_shown: bool,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
-    pub(crate) countries: BTreeMap<Role, (i32, Arc<[crate::header::Country]>)>,
-    countries_failed: BTreeMap<Role, i32>,
-    countries_asked: Option<(Role, i32)>,
+    pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
+    countries_failed: BTreeMap<Role, CountryScope>,
+    countries_asked: Option<CountryScope>,
+    replace_on_open: Option<PathBuf>,
     pub(crate) countries_requests: u64,
-    header_flags: BTreeMap<String, Result<egui::TextureHandle, String>>,
+    header_flags: BTreeMap<Arc<str>, Result<egui::TextureHandle, String>>,
     pub(crate) busy: crate::bake::Retries,
     pub(crate) releases: Vec<u32>,
     pub(crate) paged: Vec<String>,
@@ -287,6 +289,20 @@ pub fn zoom(settings: &app_state::settings::Settings) -> f32 {
 
 pub fn map_zoom(settings: &app_state::settings::Settings) -> f32 {
     f32::from(settings.map.map_scale) / 100.0
+}
+
+#[derive(Clone, Debug)]
+pub struct CountryScope {
+    pub role: Role,
+    reader: std::sync::Weak<io::Reader>,
+    pub branch: u64,
+    pub hour: i32,
+}
+
+impl PartialEq for CountryScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.role == other.role && self.reader.ptr_eq(&other.reader) && self.branch == other.branch && self.hour == other.hour
+    }
 }
 
 enum CacheMeasure {
@@ -429,6 +445,7 @@ impl Shell {
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
             countries_asked: None,
+            replace_on_open: None,
             countries_requests: 0,
             header_flags: BTreeMap::new(),
             busy: crate::bake::Retries::default(),
@@ -943,7 +960,7 @@ impl Shell {
                 Campaign::Open { branch, .. } => Some(*branch),
                 _ => None,
             });
-            serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch, "bake": bake })
+            serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch, "bake": bake, "contentShown": branch.and_then(|branch| reader.variant(branch)) })
         }).collect();
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
         let report = serde_json::json!({
@@ -966,19 +983,21 @@ impl Shell {
         let (_, branch) = self.app.campaigns().shown()?;
         let hour = self.app.sample()?.hour();
         let branch = branch.id;
-        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == hour) || self.countries_failed.get(&role) == Some(&hour);
-        if !fresh && self.countries_asked.is_none()
-            && let Some(reader) = self.readers.get(&role).map(Arc::clone)
-        {
-            self.countries_asked = Some((role, hour));
+        let reader = self.readers.get(&role).map(Arc::clone)?;
+        let scope = CountryScope { role, reader: Arc::downgrade(&reader), branch, hour };
+        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == scope) || self.countries_failed.get(&role) == Some(&scope);
+        if !fresh && self.countries_asked.is_none() {
+            self.countries_asked = Some(scope.clone());
             self.countries_requests += 1;
             let cache = self.folders.content_cache.clone();
+            let failed = scope.clone();
+            let asked = scope.clone();
             self.pool.run(
-                move || Done::Countries { role, hour, result: reader.countries(branch, &cache).map(|countries| countries.at(hour).into()) },
-                move |why| Done::Countries { role, hour, result: Err(why) },
+                move || Done::Countries { result: reader.countries(branch, &cache).map(|countries| countries.at(hour).into()), scope: asked },
+                move |why| Done::Countries { scope: failed, result: Err(why) },
             );
         }
-        let list = self.countries.get(&role).map(|(_, list)| Arc::clone(list)).unwrap_or_else(|| Arc::from([]));
+        let list = self.countries.get(&role).filter(|(at, _)| at.reader.ptr_eq(&scope.reader) && at.branch == branch).map(|(_, list)| Arc::clone(list)).unwrap_or_else(|| Arc::from([]));
         let chosen = match self.app.followed(role) {
             app_state::country::Followed::Player => None,
             app_state::country::Followed::Country { tag, slot } => Some((tag.to_owned(), slot)),
@@ -987,14 +1006,14 @@ impl Shell {
         .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, art: None }));
         let mut flag = None;
         if let Some(country) = &chosen {
-            match (self.header_flags.get(&country.tag), self.flags.flags(), &country.art) {
+            match (country.art.as_ref().and_then(|art| self.header_flags.get(art)), self.flags.flags(), &country.art) {
                 (Some(Ok(texture)), ..) => flag = Some(Ok(texture.id())),
                 (Some(Err(why)), ..) => flag = Some(Err(why.clone())),
                 (None, Some(flags), Some(art)) => {
-                    let (tag, art) = (country.tag.clone(), Arc::clone(art));
-                    self.header_flags.insert(tag.clone(), Err(crate::flags::NO_GAME_FOLDER.to_owned()));
-                    let failed = tag.clone();
-                    self.pool.run(move || Done::HeaderFlag { result: flags.load(&art, crate::flags::FLAG_EDGE).map_err(|unavailable| unavailable.reason), tag }, move |why| Done::HeaderFlag { tag: failed, result: Err(why) });
+                    let art = Arc::clone(art);
+                    self.header_flags.insert(Arc::clone(&art), Err(crate::flags::NO_GAME_FOLDER.to_owned()));
+                    let failed = Arc::clone(&art);
+                    self.pool.run(move || Done::HeaderFlag { result: flags.load(&art, crate::flags::FLAG_EDGE).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderFlag { art: failed, result: Err(why) });
                 }
                 (None, None, _) => flag = Some(Err(crate::flags::NO_GAME_FOLDER.to_owned())),
                 (None, Some(_), None) => flag = Some(Err(crate::header::NO_FLAG.to_owned())),
@@ -1522,6 +1541,10 @@ impl Shell {
         });
     }
 
+    pub fn replace_on_open(&mut self, from: PathBuf) {
+        self.replace_on_open = Some(from);
+    }
+
     pub fn fail_writes(&self, writes: u32) {
         self.published.fail_next(writes);
     }
@@ -1670,7 +1693,12 @@ impl Shell {
         match effect {
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins }) => {
                 let cache = self.folders.data.clone();
-                self.pool.run(move || Done::Opened { role, token, result: io::open(&path, &cache, &joins) }, move |why| Done::Opened { role, token, result: Err(why) });
+                let replace = self.replace_on_open.take();
+                self.pool.run(move || Done::Opened { role, token, result: io::open_watched(&path, &cache, &joins, || {
+                    if let Some(from) = replace {
+                        let _ = std::fs::copy(&from, &path);
+                    }
+                }) }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {
@@ -1683,7 +1711,17 @@ impl Shell {
                     self.bakes.stop(&recording);
                 }
             }
-            AppEffect::Campaign(_, CampaignEffect::Repoint { .. }) => {}
+            AppEffect::Campaign(role, CampaignEffect::Repoint { recording, path }) => {
+                let moved = path.clone();
+                self.pool.run(move || {
+                    let result = match io::recording_id(&path) {
+                        Ok(found) if found == recording => Ok(()),
+                        Ok(_) => Err(format!("{} {}", io::MOVED_ELSEWHERE, path.display())),
+                        Err(error) => Err(format!("Couldn’t follow the moved recording to {}: {error}", path.display())),
+                    };
+                    Done::Repointed { role, path, result }
+                }, move |why| Done::Repointed { role, path: moved, result: Err(why) });
+            }
             AppEffect::Header(role, HeaderEffect::Resolve { token, slot, branch, hour }) => match self.readers.get(&role).map(Arc::clone) {
                 Some(reader) => {
                     let cache = self.folders.content_cache.clone();
@@ -1849,25 +1887,37 @@ impl Shell {
                 self.redraw = true;
             }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
-            Done::Countries { role, hour, result } => {
-                self.countries_asked = None;
+            Done::Countries { scope, result } => {
+                if self.countries_asked.as_ref() == Some(&scope) {
+                    self.countries_asked = None;
+                }
+                let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)));
                 match result {
+                    _ if !current => {}
                     Ok(list) => {
-                        self.countries_failed.remove(&role);
-                        self.countries.insert(role, (hour, list));
+                        self.countries_failed.remove(&scope.role);
+                        self.countries.insert(scope.role, (scope, list));
                     }
                     Err(why) => {
-                        self.countries_failed.insert(role, hour);
+                        self.countries_failed.insert(scope.role, scope);
                         self.post(About::Fact(crate::header::HEADER.into()), why, Dismissal::ByUser);
                     }
                 }
                 self.redraw = true;
             }
-            Done::HeaderFlag { tag, result } => {
-                let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {tag}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
-                self.header_flags.insert(tag, shown);
+            Done::HeaderFlag { art, result } => {
+                let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {art}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
+                self.header_flags.insert(art, shown);
                 self.redraw = true;
             }
+            Done::Repointed { role, path, result } => match result {
+                Ok(()) => {
+                    if let Some(reader) = self.readers.get(&role) {
+                        reader.repoint(path);
+                    }
+                }
+                Err(why) => self.post(About::Fact(format!("moved {}", role.0)), why, Dismissal::ByUser),
+            },
             Done::Panicked { job, why, then } => {
                 self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
                 self.reply(*then);

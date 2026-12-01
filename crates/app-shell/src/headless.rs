@@ -137,6 +137,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::HoldFiles(held) => shell.hold_files(held),
             Action::HoldPool(held) => shell.hold_pool(held),
+            Action::Rename([from, to]) => std::fs::rename(&from, &to).map_err(|error| format!("{}: {error}", from.display()))?,
+            Action::ReplaceOnOpen(from) => shell.replace_on_open(from),
             Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
             Action::Say(text) => script::say(&text)?,
             Action::WaitInput => script::wait_input()?,
