@@ -258,6 +258,56 @@ fn a_dataset_parameter_named_chunk_keeps_every_chain_key_distinct() {
 }
 
 #[test]
+fn a_blind_checkpoint_with_the_same_reason_as_a_gap_changes_the_replayed_kind() {
+    const WHY: &str = "input unavailable";
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    for hour in 250..260 {
+        out.begin(hour, false);
+        match hour {
+            255 => out.dark(Dark::Gap(Arc::from(WHY))),
+            256.. => out.dark(Dark::Blind(Arc::from(WHY))),
+            _ => {
+                out.lit();
+            }
+        }
+        let mut bytes = Vec::new();
+        if hour == 250 {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    let blind = Some(Dark::Blind(Arc::from(WHY)));
+    assert_eq!(replayed(&hours).dark().cloned(), blind, "a replay reading through the gap sees the blindness the checkpoint records");
+    assert_eq!(replayed(&hours[6..]).dark().cloned(), blind, "and so does one starting at the checkpoint");
+    let mut out = SeriesOut::new(ABSENT);
+    let stream: Vec<(i32, Vec<u8>)> = (256..272)
+        .map(|hour| {
+            out.begin(hour);
+            if hour < 264 {
+                out.dark(Dark::Gap(Arc::from(WHY)));
+            } else {
+                out.dark(Dark::Blind(Arc::from(WHY)));
+            }
+            let mut bytes = Vec::new();
+            if hour == 256 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let levels = crate::level::build(timeline::Span::new(256, 271).unwrap(), &stream).unwrap();
+    let buckets = crate::testing::stored_buckets(&levels[0]).unwrap();
+    assert!(buckets[&16][&crate::level::RECORDED].sum.varied(), "a gap then a blindness with the same text are two explanations in one bucket: {:?}", buckets[&16]);
+}
+
+#[test]
 fn a_definition_before_a_failed_seed_cannot_shift_retry_reason_ids() {
     let mut out = SeriesOut::new(ABSENT);
     out.begin(0);

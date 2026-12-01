@@ -35,6 +35,7 @@ pub enum Op {
     Spell { token: u8, literal: u8 },
     Handover { slot: u8, military: u8 },
     SubjectEnds { overlord: u8, subject: u8, after: Option<u8> },
+    SubjectRenew { overlord: u8, subject: u8, back: u8 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -205,6 +206,9 @@ impl World {
             Op::Handover { slot, military } => {
                 self.factories.remove(&slot);
                 self.twin_factories.insert(slot, military);
+            }
+            Op::SubjectRenew { overlord, subject, back } => {
+                self.subjects.insert((overlord, subject), Relation { start: hour - i32::from(back), ..Relation::default() });
             }
             Op::SubjectEnds { overlord, subject, after } => {
                 if let Some(relation) = self.subjects.get_mut(&(overlord, subject)) {
@@ -385,6 +389,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0..2u8, 0..3u8).prop_map(|(token, literal)| Op::Spell { token, literal }),
         2 => (0..5u8, 0..20u8).prop_map(|(slot, military)| Op::Handover { slot, military }),
         2 => (0..3u8, 0..5u8, proptest::option::weighted(0.7, 0..6u8)).prop_map(|(overlord, subject, after)| Op::SubjectEnds { overlord, subject, after }),
+        2 => (0..3u8, 0..5u8, 0..40u8).prop_map(|(overlord, subject, back)| Op::SubjectRenew { overlord, subject, back }),
     ]
 }
 
@@ -444,7 +449,11 @@ pub fn stored_buckets(entries: &[(i32, Vec<u8>)]) -> Result<Buckets, String> {
     Ok(out)
 }
 
-pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<(i32, BTreeMap<u64, crate::level::Held>)>, String> {
+pub type Explain = (Option<bool>, std::sync::Arc<str>);
+
+pub type HourState = (i32, BTreeMap<u64, crate::level::Held>, Option<crate::stream::Dark>);
+
+pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<HourState>, String> {
     let mut decoder = crate::stream::Decoder::default();
     let mut population = crate::level::Population::default();
     hours
@@ -452,40 +461,37 @@ pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<(i32, BTreeMap<u64, c
         .map(|(hour, bytes)| {
             let records = decoder.hour(*hour, bytes).map_err(|e| format!("hour {hour} does not decode: {e}"))?;
             population.hour(*hour, &records);
-            Ok((*hour, population.state.iter().filter(|(_, h)| **h != crate::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect()))
+            Ok((*hour, population.state.iter().filter(|(_, h)| **h != crate::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect(), population.replay().dark().cloned()))
         })
         .collect()
 }
 
-pub fn summed(sum: crate::level::Sum, first: &mut Option<std::sync::Arc<str>>, held: &crate::level::Held) -> crate::level::Sum {
+pub fn summed(sum: crate::level::Sum, first: &mut Option<Explain>, held: &crate::level::Held, dark: Option<&crate::stream::Dark>) -> crate::level::Sum {
     let sum = sum.then(crate::level::Sum::held(held));
-    match held {
-        crate::level::Held::Missing(why) => match first {
-            Some(was) => sum.vary(was != why),
-            None => {
-                *first = Some(std::sync::Arc::clone(why));
-                sum
-            }
-        },
-        _ => sum,
+    let crate::level::Held::Missing(why) = held else { return sum };
+    let now: Explain = (dark.map(|d| matches!(d, crate::stream::Dark::Blind(_))), std::sync::Arc::clone(why));
+    match first {
+        Some(was) => sum.vary(*was != now),
+        None => {
+            *first = Some(now);
+            sum
+        }
     }
 }
 
-pub fn bucketed(states: &[(i32, BTreeMap<u64, crate::level::Held>)], shift: u32) -> Buckets {
+pub fn bucketed(states: &[HourState], shift: u32) -> Buckets {
     use crate::level::{Bucket, Held, Sum, bucket_of};
-    let keys: BTreeSet<u64> = states.iter().flat_map(|(_, s)| s.keys().copied()).collect();
-    let mut out = Buckets::new();
-    for (hour, state) in states {
+    let keys: BTreeSet<u64> = states.iter().flat_map(|(_, s, _)| s.keys().copied()).collect();
+    let mut out: BTreeMap<i64, BTreeMap<u64, (Bucket, Option<Explain>)>> = BTreeMap::new();
+    for (hour, state, dark) in states {
         let at = out.entry(bucket_of(*hour, shift)).or_default();
         for &key in &keys {
             let held = state.get(&key).cloned().unwrap_or_default();
-            let b = at.entry(key).or_insert(Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None });
-            b.sum = summed(b.sum, &mut b.reason, &held);
+            let (b, first) = at.entry(key).or_insert((Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None }, None));
+            b.sum = summed(b.sum, first, &held, dark.as_ref().filter(|_| key == crate::level::RECORDED));
+            b.reason = first.as_ref().map(|(_, why)| std::sync::Arc::clone(why));
             b.end = held;
         }
     }
-    for buckets in out.values_mut() {
-        buckets.retain(|_, b| content(&b.sum));
-    }
-    out
+    out.into_iter().map(|(at, buckets)| (at, buckets.into_iter().map(|(k, (b, _))| (k, b)).filter(|(_, b)| content(&b.sum)).collect())).collect()
 }
