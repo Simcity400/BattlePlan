@@ -76,9 +76,12 @@ pub struct Run<'a> {
 }
 
 pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
-    shell.guard().check(path)?;
     let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| out.write_all(text.as_bytes())).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+pub fn write_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
@@ -132,6 +135,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
+            Action::HoldPool(held) => shell.hold_pool(held),
+            Action::FailWrites(writes) => shell.fail_writes(writes),
             Action::FailJobs(jobs) => shell.fail_jobs(jobs),
             Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => failing.set(turns),
@@ -168,7 +173,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::Visible(on) => window.minimised = !on,
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
-            Action::Shot(path) => shell.guard().check(&path).and_then(|()| target.shot(shell.gpu()))?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+            Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
         }
         if shell.exiting() {
@@ -180,8 +185,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     }
     shell.finish()?;
     if let Some(path) = run.shot {
-        shell.guard().check(path)?;
-        target.shot(shell.gpu())?.write_png(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        write_shot(&shell, &target.shot(shell.gpu())?, path)?;
     }
     if let Some(path) = run.snapshot {
         write_snapshot(&shell, path)?;

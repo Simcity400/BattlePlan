@@ -106,34 +106,11 @@ impl Reader {
 pub const STOPPED: &str = "the rebuild was stopped";
 pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Guard {
-    pub open: Vec<PathBuf>,
-    pub recordings: Option<PathBuf>,
-    pub game: Option<PathBuf>,
-    pub user: Option<PathBuf>,
-}
-
-fn resolved(path: &Path) -> PathBuf {
-    if let Ok(found) = std::fs::canonicalize(path) {
-        return found;
-    }
-    match (path.parent().and_then(|parent| std::fs::canonicalize(parent).ok()), path.file_name()) {
-        (Some(parent), Some(name)) => parent.join(name),
-        _ => std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
-    }
-}
+pub struct Guard(pub crate::publish::Protection);
 
 impl Guard {
     pub fn check(&self, destination: &Path) -> Result<(), String> {
-        let at = resolved(destination);
-        let inside = |folder: &Option<PathBuf>| folder.as_deref().is_some_and(|folder| at.starts_with(resolved(folder)));
-        let recording = at.extension().is_some_and(|ext| ext == "battleplan");
-        let open = self.open.iter().any(|open| resolved(open) == at);
-        let existing = at.is_file() && replay_files::recording_files::is_recording(&at);
-        if open || existing || (recording && inside(&self.recordings)) || inside(&self.game) || inside(&self.user) {
-            return Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
-        }
-        Ok(())
+        crate::publish::judge(&self.0, destination)
     }
 }
 
@@ -289,18 +266,15 @@ fn hidden(_: &std::fs::DirEntry) -> bool {
     false
 }
 
-pub fn write<T: Document>(guard: &Guard, path: &Path, document: &Stored<T>) -> Result<(), String> {
+pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, document: &Stored<T>, stopped: &AtomicBool) -> Result<(), String> {
     off_frame();
-    let failed = |error: io::Error| format!("Couldn’t save the {}: {error}", T::NAME);
-    guard.check(path).map_err(|why| format!("Couldn’t save the {}: {why}", T::NAME))?;
+    let failed = |why: String| format!("Couldn’t save the {}: {why}", T::NAME);
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(failed)?;
+        crate::publish::judge(&published.now(), path).map_err(failed)?;
+        std::fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
     }
     let lock = path.with_extension("lock");
-    replay_settings::exit::EXIT
-        .under_lock(&lock, replay_settings::exit::What::Change, |receipt| receipt.replace(path, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)))
-        .map(drop)
-        .map_err(failed)
+    crate::publish::publish(published, path, Some(&lock), stopped, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)).map_err(failed)
 }
 
 pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {

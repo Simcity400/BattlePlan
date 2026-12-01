@@ -5,7 +5,7 @@ use app_state::settings::Theme;
 use scene_style::{Mode, Srgb8, ThemeInputs};
 use serde::{Deserialize, Serialize};
 
-use crate::io::Guard;
+use crate::publish::{Published, publish};
 use crate::pool::off_frame;
 
 pub const NOT_A_THEME: &str = "This file isn’t a BattlePlan theme: it needs themeInputs with dark and light, each with canvas, accent and glow as #rrggbb colours";
@@ -70,12 +70,11 @@ fn inputs(values: &BTreeMap<String, String>, mode: Mode) -> Inputs {
     Inputs { mode: if mode == Mode::Dark { "dark" } else { "light" }.into(), canvas: value("canvas", reference.canvas), accent: value("accent", reference.accent), glow: value("glow", reference.glow), contrast: None }
 }
 
-pub fn write(guard: &Guard, path: &Path, theme: &Theme) -> Result<(), String> {
+pub fn write(published: &Published, path: &Path, theme: &Theme, stopped: &std::sync::atomic::AtomicBool) -> Result<(), String> {
     off_frame();
-    guard.check(path)?;
     let file = File { name: Some(theme.name.clone()), inputs: Modes { dark: inputs(&theme.dark, Mode::Dark), light: inputs(&theme.light, Mode::Light) } };
     let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| format!("Couldn’t write {}: {error}", path.display()))
+    publish(published, path, None, stopped, |out| out.write_all(text.as_bytes())).map_err(|why| format!("Couldn’t write {}: {why}", path.display()))
 }
 
 pub fn starting(mode: Mode) -> BTreeMap<String, String> {
@@ -83,16 +82,15 @@ pub fn starting(mode: Mode) -> BTreeMap<String, String> {
     [("canvas", reference.canvas), ("accent", reference.accent), ("glow", reference.glow)].into_iter().map(|(key, colour)| (key.to_owned(), hex(colour))).collect()
 }
 
-pub fn store_image(guard: &Guard, data: &Path, from: &Path) -> Result<String, String> {
+pub fn store_image(published: &Published, data: &Path, from: &Path, stopped: &std::sync::atomic::AtomicBool) -> Result<String, String> {
     off_frame();
     let bytes = std::fs::read(from).map_err(|error| format!("Couldn’t read {}: {error}", from.display()))?;
     png::Decoder::new(std::io::Cursor::new(&bytes)).read_info().map_err(|error| format!("{NOT_A_PNG} ({error})"))?;
     let name = format!("{}.png", digest(&bytes));
     let folder = data.join(IMAGES);
     let destination = folder.join(&name);
-    guard.check(&destination)?;
     std::fs::create_dir_all(&folder).map_err(|error| format!("Couldn’t store the image: {error}"))?;
-    std::fs::write(&destination, &bytes).map_err(|error| format!("Couldn’t store the image: {error}"))?;
+    publish(published, &destination, None, stopped, |out| out.write_all(&bytes)).map_err(|why| format!("Couldn’t store the image: {why}"))?;
     Ok(name)
 }
 

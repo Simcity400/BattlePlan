@@ -64,6 +64,8 @@ impl Driver {
                     app.push(AppEvent::Tick(0.0));
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
+                Action::HoldPool(held) => shell.hold_pool(held),
+                Action::FailWrites(writes) => shell.fail_writes(writes),
                 Action::FailJobs(jobs) => shell.fail_jobs(jobs),
                 Action::Scramble(seed) => shell.scramble(seed),
                 Action::Timeout(_) => {}
@@ -313,8 +315,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         turned = now_turned;
         if let Some(texture) = texture {
             if let Some(path) = driver.shot.take() {
-                shell.guard().check(&path)?;
-                crate::headless::read(shell.gpu(), &texture.texture)?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                crate::headless::write_shot(&shell, &crate::headless::read(shell.gpu(), &texture.texture)?, &path)?;
             }
             window.pre_present_notify();
             shell.gpu().queue().present(texture);

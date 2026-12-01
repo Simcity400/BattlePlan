@@ -140,6 +140,7 @@ pub enum Done {
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
     Flags(crate::flags::Done),
+    Held,
     CacheSize { bytes: u64 },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { role: Role, hour: i32, result: Result<Arc<[crate::header::Country]>, String> },
@@ -243,6 +244,9 @@ pub struct Shell {
     pub(crate) lists: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
+    pub(crate) published: crate::publish::Shared,
+    dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
+    held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     baking: Option<String>,
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
@@ -385,6 +389,9 @@ impl Shell {
             lists: 0,
             wake: Arc::clone(&wake),
             lane: crate::lane::Lane::default(),
+            published: Arc::default(),
+            dispatched: Vec::new(),
+            held_pool: None,
             baking: None,
             rebakes: (0, 0),
             intents: Vec::new(),
@@ -1402,8 +1409,48 @@ impl Shell {
     }
 
     pub fn guard(&self) -> io::Guard {
-        let folders = self.app.folders();
-        io::Guard { open: self.readers.values().map(|reader| reader.path().to_owned()).collect(), recordings: folders.recordings.clone(), game: folders.game.clone(), user: folders.user.clone() }
+        io::Guard(self.protection())
+    }
+
+    fn protection(&self) -> crate::publish::Protection {
+        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path().to_owned()).collect(), &self.app.settings().value().folders, self.app.session())
+    }
+
+    fn protect(&mut self) {
+        self.published.set(self.protection());
+        let awaiting = self.app.snapshot().awaiting;
+        self.dispatched.retain(|(request, token, stopped)| {
+            let awaited = awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == *token);
+            if !awaited {
+                stopped.store(true, std::sync::atomic::Ordering::Release);
+            }
+            awaited
+        });
+    }
+
+    pub fn fail_writes(&self, writes: u32) {
+        self.published.fail_next(writes);
+    }
+
+    pub fn hold_pool(&mut self, held: bool) {
+        if let Some(gate) = self.held_pool.take() {
+            *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+            gate.1.notify_all();
+        }
+        if held {
+            let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+            for _ in 0..self.pool.threads() {
+                let gate = Arc::clone(&gate);
+                self.pool.run(move || {
+                    let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    while *waiting {
+                        waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    Done::Held
+                }, |_| Done::Held);
+            }
+            self.held_pool = Some(gate);
+        }
     }
 
     fn first_instance(&self) -> Result<Instance, String> {
@@ -1457,9 +1504,17 @@ impl Shell {
         while let Some(event) = queue.pop_front() {
             self.step(event, &mut queue);
         }
+        self.protect();
     }
 
     fn step(&mut self, event: AppEvent, queue: &mut VecDeque<AppEvent>) -> Option<Ignored> {
+        if let AppEvent::Settings(next) = &event
+            && next.folders != self.app.settings().value().folders
+            && let Err(why) = crate::publish::data_inside(&self.folders.data, &crate::publish::Protection::of(Vec::new(), &next.folders, self.app.session()))
+        {
+            queue.push_back(AppEvent::Notice(NoticeEvent::Post { about: About::Fact(REFUSED.into()), text: why, dismissal: Dismissal::ByUser }));
+            return None;
+        }
         match self.app.step(event) {
             Outcome::Applied(effects) => {
                 for effect in effects {
@@ -1480,23 +1535,28 @@ impl Shell {
         };
         let destination = path.clone();
         let label = format!("{} {token:?}", T::NAME);
-        let guard = self.guard();
+        let published = Arc::clone(&self.published);
         let failed = destination.clone();
-        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&guard, &path, &document) }), failed: Box::new(move |why| Done::Written { doc, token, destination: failed, result: Err(why) }) });
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::clone(&stopped);
+        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&published, &path, &document, &stop) }), failed: Box::new(move |why| Done::Written { doc, token, destination: failed, result: Err(why) }), stopped });
         self.pump();
     }
 
-    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce() -> FilesEvent + Send>) {
+    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> FilesEvent + Send>) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
         let failed = destination.clone();
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { destination: done, event: run() }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why } }) });
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stop, published) = (Arc::clone(&stopped), Arc::clone(&self.published));
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { destination: done, event: run(&published, &stop) }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why } }), stopped });
         self.pump();
     }
 
     fn pump(&mut self) {
         let awaiting = self.app.snapshot().awaiting;
         for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
+            self.dispatched.push((job.request, job.token, Arc::clone(&job.stopped)));
             self.pool.run(job.run, job.failed);
         }
     }
@@ -1553,21 +1613,21 @@ impl Shell {
             AppEffect::Map(_, MapEffect::Destroy { token }) => self.map.destroy(token),
             AppEffect::Files(FilesEffect::Import { token, from }) => {
                 let source = from.clone();
-                self.file_job(token, from, "import", Box::new(move || match crate::theme_file::read(&source) {
+                self.file_job(token, from, "import", Box::new(move |_, _| match crate::theme_file::read(&source) {
                     Ok(theme) => FilesEvent::Imported { token, theme },
                     Err(why) => FilesEvent::NotDone { token, why },
                 }));
             }
             AppEffect::Files(FilesEffect::Export { token, theme, to }) => {
-                let (guard, destination) = (self.guard(), to.clone());
-                self.file_job(token, to, "export", Box::new(move || match crate::theme_file::write(&guard, &destination, &theme) {
+                let destination = to.clone();
+                self.file_job(token, to, "export", Box::new(move |published, stopped| match crate::theme_file::write(published, &destination, &theme, stopped) {
                     Ok(()) => FilesEvent::Exported { token },
                     Err(why) => FilesEvent::NotDone { token, why },
                 }));
             }
             AppEffect::Files(FilesEffect::Store { token, from }) => {
-                let (guard, data, source) = (self.guard(), self.folders.data.clone(), from.clone());
-                self.file_job(token, from, "store", Box::new(move || match crate::theme_file::store_image(&guard, &data, &source) {
+                let (data, source) = (self.folders.data.clone(), from.clone());
+                self.file_job(token, from, "store", Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped) {
                     Ok(image) => FilesEvent::Stored { token, image },
                     Err(why) => FilesEvent::NotDone { token, why },
                 }));
@@ -1679,6 +1739,7 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Held => {}
             Done::CacheSize { bytes } => {
                 self.measuring = false;
                 self.cache_bytes = Some(bytes);

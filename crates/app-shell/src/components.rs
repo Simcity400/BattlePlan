@@ -198,11 +198,11 @@ pub fn notice(ui: &mut Ui, kit: &Kit, tone: Severity, text: &str, action: Option
     let frame = egui::Frame::new().fill(band).corner_radius(kit.radius(c.control_radius)).inner_margin(Kit::margin(c.notice_pad_x, c.notice_pad_y));
     overlay(ui, kit, frame, |ui| {
         ui.spacing_mut().item_spacing.x = c.notice_gap;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(kit.text(text, TypeRole::Body, ink));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(action) = action {
                 pressed = button(ui, kit, Kind::Secondary, Size::Small, action).clicked();
             }
+            ui.add(egui::Label::new(kit.text(text, TypeRole::Body, ink)).wrap());
         });
     });
     pressed

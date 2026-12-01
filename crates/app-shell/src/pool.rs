@@ -107,6 +107,10 @@ impl<D: Send + 'static> Pool<D> {
         out
     }
 
+    pub fn threads(&self) -> usize {
+        self.threads.len()
+    }
+
     pub fn in_flight(&self) -> u64 {
         self.sent - self.received
     }
