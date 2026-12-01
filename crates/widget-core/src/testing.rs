@@ -223,18 +223,22 @@ struct Held {
     drawn: Rect,
 }
 
+fn overlap(a: Rect, b: Rect) -> f32 {
+    let (w, h) = ((a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0), (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0));
+    let shared = w * h;
+    shared / (a.width() * a.height() + b.width() * b.height() - shared)
+}
+
 fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
-    let marks = p.scene().drawn_extents();
+    let scene = p.scene();
     let mut held = Vec::new();
-    for (region, (_, hit)) in p.scene().hit_regions().enumerate() {
-        let Some(hit) = hit else { continue };
-        for (mark, drawn) in marks.iter().enumerate() {
-            if let Some(drawn) = *drawn
-                && inside(drawn, hit)
-                && drawn.width() * drawn.height() >= f32::midpoint(0.0, hit.width() * hit.height())
-            {
-                held.push(Held { region, mark, hit, drawn });
-            }
+    for (mark, drawn) in scene.drawn_regions().into_iter().enumerate() {
+        let Some(drawn) = drawn else { continue };
+        let best = scene.regions_at(drawn.at).map(|(region, _, hit)| (overlap(drawn.extent, hit), region, hit)).fold(None, |best: Option<(f32, usize, Rect)>, c| if best.is_some_and(|b| b.0 >= c.0) { best } else { Some(c) });
+        if let Some((share, region, hit)) = best
+            && share >= f32::midpoint(0.0, 1.0)
+        {
+            held.push(Held { region, mark, hit, drawn: drawn.extent });
         }
     }
     held
@@ -242,14 +246,15 @@ fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
 
 fn followed<F: Family>(p: &Panel<F>, held: &[Held]) -> Result<(), String> {
     let regions: Vec<(scene_marks::Key, Option<Rect>)> = p.scene().hit_regions().collect();
-    let marks = p.scene().drawn_extents();
+    let marks = p.scene().drawn_regions();
     for h in held {
         let (Some(&(key, now)), Some(&Some(drawn))) = (regions.get(h.region), marks.get(h.mark)) else { continue };
+        let drawn = drawn.extent;
         if drawn == h.drawn || now.is_some_and(|now| inside(drawn, now)) {
             continue;
         }
         return Err(format!(
-            "the mark drawn at {:?} lay inside the hit for {:?} at {:?} at the start of the tween; it has moved to {drawn:?} and that hit is at {now:?}, so what is under the pointer is not what is on the screen",
+            "the mark drawn at {:?} was held by the hit for {:?} at {:?} at the start of the tween (the hit under the mark's own paint that fits it best); it has moved to {drawn:?} and that hit is at {now:?}, so what is under the pointer is not what is on the screen",
             h.drawn,
             p.picture().target(key),
             h.hit
