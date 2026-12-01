@@ -1456,7 +1456,7 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     assert_eq!(l.hover.as_ref().and_then(|h| h.nearest.clone()), Some(RowKey::from("B")), "the selected line is still B");
     let hovering = ChartState { pinned: None, ..state };
     let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap(), None).unwrap();
-    assert_eq!(tip.note.as_deref(), Some("Game not running"), "a hovered gap still names the same gap: {tip:?}");
+    assert_eq!(tip.note.as_deref(), Some("No session was recorded. Game not running"), "a hovered gap still names the same gap, kind then text: {tip:?}");
 }
 
 #[test]
@@ -1625,7 +1625,7 @@ pub(crate) fn refused_models() -> Vec<(&'static str, Option<&'static str>, TimeC
     for r in good.looks.rows() {
         looks.looks.push(r.key.clone(), vec![r.cells[1].clone(), r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()]).unwrap();
     }
-    let gap = |first: i32, last: i32| vec![widget_core::model::Cell::Int(i64::from(first)), widget_core::model::Cell::Int(i64::from(last)), widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()))];
+    let gap = |first: i32, last: i32| vec![widget_core::model::Cell::Int(i64::from(first)), widget_core::model::Cell::Int(i64::from(last)), crate::Darkness::Gap.cell(), widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()))];
     let mut inside = good.clone();
     inside.gaps.append(RowKey::from("g"), gap(H1936 + 60, H1936 + 61)).unwrap();
     let mut backwards = good;
@@ -1662,7 +1662,7 @@ pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str,
     let plain = b.build().unwrap().into_model();
     let mut over = TimeChartDelta::default();
     let reason = widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()));
-    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), reason]}];
+    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), crate::Darkness::Gap.cell(), reason]}];
 
     let mut share = TimeChartDelta::default();
     let mut spec = plain.spec().clone();
@@ -2355,4 +2355,85 @@ fn hovering_before_the_first_recorded_hour_finds_nothing() {
     let row = tip.rows.iter().find(|r| r.label == "Country 0").unwrap();
     assert_eq!(row.hour, Some(first), "the held bucket is labelled from the first recorded hour");
     assert!(tip.note.as_deref().is_some_and(|n| n.starts_with(&widget_core::date::format_date_range(first, H1936 + 15))), "{:?}", tip.note);
+}
+
+#[test]
+fn a_mixed_held_contributor_cannot_make_the_other_series_an_exact_full_share() {
+    use widget_core::model::series::{GapKind, Reading, Summary};
+    let kit = Kit::new();
+    let mixed = Summary::held(Some(&Reading::Value { units: 5, scale: 0, bound: None, reason: 0 })).then(Summary::held(Some(&Reading::Gap { kind: GapKind::NotRecorded, reason: 0 })));
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 15, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).window(4, H1936, vec![mixed], None, None);
+    b.line("B", who("B", 1)).reading(H1936, known(10));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let columns: Vec<_> = TimeChart::drawn(&m, &d.layout).into_iter().filter(|x| x.fact == "column").map(|x| x.shown).collect();
+    assert!(!columns.contains(&widget_core::Shown::Exact), "a column with a contributor not known in part is never an exact share: {columns:?}");
+    assert!(columns.contains(&widget_core::Shown::Missing), "it says what is not known: {columns:?}");
+}
+
+#[test]
+fn gap_steps_on_1500_lines_validate_only_changed_gaps_without_cloning_the_model() {
+    let start = H1936;
+    let mut b = TimeChartBuilder::lines(start, start + 1_000, "Score", Format::Integer);
+    for band in 0..100 {
+        b.gap(start + 10 + band * 9, Some(start + 12 + band * 9), crate::Darkness::Gap, "the recorder was not attached");
+    }
+    for i in 0..1_500u32 {
+        b.line(&format!("{i}"), who(&format!("Country {i}"), 0)).readings([(start, known(i64::from(i)))]);
+    }
+    let mut m = b.build().unwrap();
+    crate::model::VALIDATION.with(|v| v.set((0, 0)));
+    let absent = Value::NotApplicable(reason("no row for this country at this hour"));
+    let mut s = m.step(start + 1_001).unwrap();
+    s.gap_begins(start + 1_001, crate::Darkness::Gap, "the recorder was not attached");
+    for i in 0..1_500u32 {
+        s.reading(&format!("{i}"), &absent);
+    }
+    let opened = s.finish().unwrap();
+    m.apply(&opened).unwrap();
+    let mut s = m.step(start + 1_003).unwrap();
+    s.gap_ends(start + 1_002);
+    let closed = s.finish().unwrap();
+    m.apply(&closed).unwrap();
+    let (bands, clones) = crate::model::VALIDATION.with(std::cell::Cell::get);
+    assert_eq!(clones, 0, "opening and closing a gap clones no part of the model");
+    assert!(bands <= 4, "opening and closing one gap visits {bands} bands, with 100 earlier bands");
+}
+
+#[test]
+fn seeking_inside_a_zoom_keeps_its_requested_endpoints_across_the_next_input() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936 + 100, H1936 + 150, "Score", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936 + 100, known(5)), (H1936 + 140, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let zoom = Some(crate::Zoom::Window(H1936 + 100, H1936 + 200));
+    let state = ChartState { zoom, ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 600.0, 240.0);
+    let settled = crate::family::settle(&m, &d.layout, &state);
+    assert_eq!(settled.zoom, zoom, "a seek inside the zoom keeps the requested endpoints");
+    let mid = Point::new(f32::midpoint(d.layout.plot.x0, d.layout.plot.x1), f32::midpoint(d.layout.plot.y0, d.layout.plot.y1));
+    let (moved, _) = TimeChart::reduce(&m, &d.layout, &settled, &Input::Move { at: mid, over: None }, &kit.cx());
+    assert_eq!(moved.zoom, zoom, "and the next input keeps them");
+}
+
+#[test]
+fn a_line_breaks_across_a_dark_band_without_a_point_in_the_line() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.gap(H1936 + 20, Some(H1936 + 30), crate::Darkness::Gap, "Game not running");
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 50, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 640.0, 240.0);
+    let l = &d.layout;
+    let crossing: Vec<(f64, f64)> = presented(&d)
+        .into_iter()
+        .filter(|(r, slot)| r.kind == kind::CAPSULE && in_data(slot))
+        .map(|(r, slot)| {
+            let (a, z) = (local_hour(l, &slot, r.a[0]), local_hour(l, &slot, r.a[2]));
+            (a.min(z), a.max(z))
+        })
+        .filter(|&(a, z)| a < 30.0 && z > 20.0)
+        .collect();
+    assert!(crossing.is_empty(), "no segment of the line crosses the dark hours 20 to 30: {crossing:?}");
 }

@@ -84,7 +84,7 @@ pub fn idea_timeline(hour: i32, slots: &[Slot], gaps: &[(i32, i32)], compact: bo
     }
     let unread = |h: i32| gaps.iter().any(|&(f, l)| f <= h && h <= l);
     for &(f, l) in gaps.iter().filter(|g| g.0 <= hour) {
-        b.gap(f, Some(l.min(hour)), reason("The ideas were not read during these days."));
+        b.gap(f, Some(l.min(hour)), widget_core::model::Darkness::Blind, reason("The ideas were not read during these days."));
     }
     let unnamed = reason("The idea's name is not in this recording.");
     for s in slots {
