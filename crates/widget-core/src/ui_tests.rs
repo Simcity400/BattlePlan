@@ -1258,8 +1258,8 @@ fn a_resting_pointer_follows_the_part_that_moves_under_it() {
     p.pose(&cx, &Clock::still(0.5));
     assert_eq!((p.state().moves, p.scene().pick_epoch()), (moves, epoch), "a frame in which nothing moved leaves the scene's pick epoch alone, so the panel neither picks nor tells the family anything");
     p.pose(&cx, &Clock::still(0.75));
-    assert_eq!(p.state().moves, moves + 1, "a frame in which A moved again but stays under the pointer hands the family A's new extent");
-    assert_eq!(p.state().over.as_ref().map(|h| h.rect), Some(posed(0, 0.75)));
+    assert_eq!(p.state().moves, moves, "a frame in which A moved again but stays under the pointer tells the family nothing new");
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(posed(0, 0.75)), "the tooltip still anchors on A where it is drawn now");
     p.pointer_leave(&cx);
     p.pose(&cx, &Clock::still(0.0));
     assert_eq!(p.state().over, None, "a pointer that left follows nothing");

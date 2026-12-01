@@ -415,6 +415,9 @@ where
         same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
         same(&format!("{what}: bodies"), self.kept.body(), self.full.body())?;
         self.rebuild();
+        let (kcx, fcx) = (self.kcx(), self.fcx());
+        self.kept.pose(&kcx, &Clock::still(between));
+        self.full.pose(&fcx, &Clock::still(between));
         Ok(())
     }
 
