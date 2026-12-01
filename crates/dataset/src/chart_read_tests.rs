@@ -310,3 +310,52 @@ fn retrying_a_failed_cross_chunk_append_delivers_every_gain_once() {
     assert_eq!((hours_gained(&retried.gains), retried.failed), (vec![99], None), "and the retry gains it");
     assert_eq!(edge.population.state.get(&1), Some(&Held::Missing(std::sync::Arc::from("the total was not recorded"))), "with the reason the hour holds: the failed decode left the reason table as it was");
 }
+
+#[test]
+fn a_one_country_window_materializes_only_that_country_and_coverage() {
+    let mut out = crate::stream_out::SeriesOut::new(crate::level_tests::ABSENT);
+    let stream: Entries = (0..1_000)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            for key in 0..200u64 {
+                if hour == 0 || i64::from(hour) % 200 == key as i64 {
+                    out.set(key, crate::stream::Reading::Value(i64::from(hour) + key as i64));
+                }
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let chunk = Span::new(0, 999).unwrap();
+    let levels = level::build(chunk, &stream).unwrap();
+    let mut source = Memory { chunks: vec![chunk], hours: vec![stream], levels: vec![levels], shown: vec![[None; 1 + LEVELS.len()]], fail: None, garble: None };
+    let keys = BTreeSet::from([5u64]);
+    for (first, last, shift) in [(300, 700, 1), (0, 900, 4), (0, 990, 8)] {
+        let read = chart_read::read(&mut source, Some(&keys), first, last, shift).unwrap();
+        let per = level_for(shift).map_or(1u64 << shift, |l| 1u64 << (shift - LEVELS[l]));
+        let buckets = read.closed.len() as u64 + 1;
+        assert!(read.cost.window_records + read.cost.warm_records <= 2 * per * buckets + 2 * 16, "shift {shift}: {} window and {} warm-up records for one key and coverage over {buckets} buckets", read.cost.window_records, read.cost.warm_records);
+        assert!(read.edge.population.state.keys().all(|k| *k == 5 || *k == RECORDED), "shift {shift}: the edge holds only the requested line and coverage: {:?}", read.edge.population.state.keys().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_window_never_crosses_a_short_read_using_stale_or_future_state() {
+    let plan: Vec<Hour> = (0..64).map(|i| Hour::Lit { fresh: false, ops: if i == 16 { vec![Op::Set(1, 4)] } else if i == 0 { vec![Op::Set(1, 1)] } else { Vec::new() } }).collect();
+    let (mut source, _) = memory(0, &plan, &[]);
+    source.shown[0][1] = Some(0);
+    let behind = chart_read::read(&mut source, None, 0, 32, 4);
+    assert!(behind.as_ref().is_err_and(|e| e.contains("shows")), "the hour file is ahead of the level: the read says so rather than carry the value of hour 15 across bucket 1: {:?}", behind.map(|r| r.entered));
+    let (mut source, _) = memory(0, &plan, &[]);
+    source.shown[0][0] = Some(0);
+    let ahead = chart_read::read(&mut source, None, 0, 20, 4);
+    assert!(ahead.as_ref().is_err_and(|e| e.contains("shows")), "a level ahead of the hour file does not serve hours the hour file does not have: {:?}", ahead.map(|r| r.closed.len()));
+    assert!(chart_read::read(&mut source, None, 0, 5, 4).is_ok(), "a window inside what every file shows reads");
+}
