@@ -136,6 +136,7 @@ impl Stream for Subjects {
             read.push((key as u64, relation));
         }
         if listing {
+            read.sort_unstable_by_key(|&(key, _)| key);
             let present: BTreeSet<u64> = read.iter().map(|&(key, _)| key).collect();
             let gone: Vec<u64> = self.open.keys().copied().filter(|key| !present.contains(key)).collect();
             for key in gone {
