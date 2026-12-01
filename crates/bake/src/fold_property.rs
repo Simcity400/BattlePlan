@@ -381,6 +381,14 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
         for (hour, state) in daily(&campaign, dataset, &instance) {
             same("(b) daily against hourly", &instance, hour, &state, &states[usize::try_from(hour - campaign.span.first()).unwrap()])?;
         }
+        if dataset.descriptor.name == dataset::army::ARMY.name {
+            for &hour in &campaign.unread {
+                let state = &states[usize::try_from(hour - campaign.span.first()).unwrap()];
+                if let Some(named) = state.table.columns().iter().find(|c| c.key.starts_with(dataset::army::PART) && !c.key.starts_with("part:unknown:Unresolved sub-unit token")) {
+                    return Err(TestCaseError::fail(format!("(e) {instance} at hour {hour} assigns battalions to {} while the token dictionary is not readable", named.key)));
+                }
+            }
+        }
         all.push(states);
     }
     let mut seen = Vec::new();
@@ -571,7 +579,8 @@ fn countries(count: u32, hours: u32) -> Campaign {
     use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TagHolderRow, TagNameRow};
     let tags: Vec<String> = (0..count).map(|i| format!("T{i:03}")).collect();
     let recording = recording(hours.div_ceil(720), |synthetic, hour| {
-        let holders: Vec<TagHolderRow> = (0..count).filter(|&i| i != 3 || !(30..50).contains(&hour)).map(|i| holder(&tags[usize::try_from(if i == 5 && hour >= 60 { 6 } else { i }).unwrap()], i, i, 1000 + i)).collect();
+        let tag = |i: u32| if i == 5 && hour >= 60 { 6 } else { i };
+        let holders: Vec<TagHolderRow> = (0..count).filter(|&i| i != 3 || !(30..50).contains(&hour)).map(|i| holder(&tags[usize::try_from(tag(i)).unwrap()], tag(i), i, 1000 + i)).collect();
         snapshot(synthetic, TableId::TagHolders, &holders);
         let names: Vec<TagNameRow> = (0..count).map(|i| TagNameRow { number: i, tag: tags[usize::try_from(i).unwrap()].as_bytes().to_vec() }).collect();
         snapshot(synthetic, TableId::TagNames, &names);
@@ -586,7 +595,7 @@ fn countries(count: u32, hours: u32) -> Campaign {
         snapshot(synthetic, TableId::ArmyMix, &mix);
     });
     let last = i32::try_from(hours).unwrap() - 1;
-    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap() }
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), unread: std::collections::BTreeSet::new() }
 }
 
 struct Hashing(std::rc::Rc<std::cell::RefCell<(blake3::Hasher, u64)>>);
@@ -658,7 +667,7 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122421 bytes bb1ef2f118030cc80faed84a024895ce1f86c339b22d060df72fc9edc4de3921", "91598 bytes 72225c1cfbb0270bee35f091e87c3d24ae6af282ff12030ffc88773a25b20742"]);
+    assert_eq!(found, ["122421 bytes bb1ef2f118030cc80faed84a024895ce1f86c339b22d060df72fc9edc4de3921", "91995 bytes 316e43b29c82df5e1c4ceb4213f51e2793dcab2a00b14bc6a1441ee636d2b15e"]);
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
@@ -722,4 +731,121 @@ fn a_killed_job_resumes_over_a_committed_prefix() {
         cursor.seek(hour).unwrap();
         assert_eq!(**cursor.state().unwrap(), seeded(&campaign, dataset, &instance, hour), "{instance} hour {hour}");
     }
+}
+
+fn job_states(campaign: &Campaign, registered: &[&'static Dataset], hours: std::ops::RangeInclusive<i32>) -> Vec<State> {
+    let mut folds: Vec<Folding> = registered.iter().map(|d| Folding::open(Registration::Chain(d), &d.descriptor.instance(d.descriptor.defaults()), &campaign.facts)).collect();
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, registered, &campaign.facts);
+    let mut costs = vec![Cost::default(); folds.len()];
+    hours
+        .map(|hour| {
+            feed.hour(hour, &mut folds, &mut costs).unwrap();
+            for fold in &mut folds {
+                fold.chain().take(&mut Vec::new());
+            }
+            folds[0].chain().shown().clone()
+        })
+        .collect()
+}
+
+fn factories_campaign(hours: u32) -> Campaign {
+    use dataset::testing::{recording, snapshot};
+    use replay_data::rows::CountryFactoriesRow;
+    let recording = recording(1, |synthetic, hour| {
+        let rows = [CountryFactoriesRow { country: 100, military_total_raw: 100_000, naval_total_raw: i64::from(hour + 1) * 100_000, ..Default::default() }];
+        snapshot(synthetic, TableId::CountryFactories, &rows);
+    });
+    let last = i32::try_from(hours).unwrap() - 1;
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), unread: std::collections::BTreeSet::new() }
+}
+
+#[test]
+fn a_fold_sees_the_same_touched_rows_beside_a_fold_reading_other_columns() {
+    let campaign = factories_campaign(6);
+    let alone = job_states(&campaign, &[&crate::test_fold::MILITARY], campaign.hours());
+    let beside = job_states(&campaign, &[&crate::test_fold::MILITARY, &crate::test_fold::NAVAL], campaign.hours());
+    for (hour, (a, b)) in campaign.hours().zip(alone.iter().zip(&beside)) {
+        assert_eq!(cell(a, "T1#1", "touched"), cell(b, "T1#1", "touched"), "hour {hour}: a fold reading military sees the rows touched in its own column, beside a fold reading naval or alone");
+    }
+    assert_eq!(cell(&alone[3], "T1#1", "touched"), &Cell::Value(Value::Zero), "a naval-only write touches no military row");
+}
+
+fn refusal(job: impl FnOnce()) -> String {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).expect_err("an undeclared holder read is refused");
+    caught.downcast_ref::<String>().cloned().or_else(|| caught.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default()
+}
+
+#[test]
+fn an_undeclared_holder_read_is_refused_in_every_job_composition() {
+    let campaign = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); 2])]).write();
+    let alone = refusal(|| drop(job_states(&campaign, &[&crate::test_fold::PEEKS], campaign.hours())));
+    let beside = refusal(|| drop(job_states(&campaign, &[&crate::test_fold::PEEKS, &dataset::army::DATASET], campaign.hours())));
+    for (composition, why) in [("alone", &alone), ("beside army", &beside)] {
+        assert!(why.contains("declares"), "{composition}: refused by name: {why}");
+    }
+    assert_eq!(alone, beside, "the same refusal in every composition");
+}
+
+#[test]
+fn the_fixed_campaign_rekeys_slot_five_in_both_continuous_and_seeded_reads() {
+    let campaign = countries(40, 100);
+    for (dataset, instance) in instances() {
+        let states = hourly(&campaign, dataset, &instance);
+        let index = usize::try_from(61 - campaign.span.first()).unwrap();
+        same("continuous against seeded", &instance, 61, &states[index], &seeded(&campaign, dataset, &instance, 61)).unwrap();
+        assert!(states[index].table.position(&RowKey::from("T006#5")).is_some(), "{instance}: slot 5 holds T006 from hour 60: {:?}", states[index].table.rows().iter().map(|r| r.key.as_str()).take(8).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn switching_factory_readings_replaces_every_figure_in_the_slot() {
+    let hours = vec![
+        HourPlan::recorded(vec![Op::Twin { slot: 0, on: true }, Op::TwinFactories { slot: 0, military: Some(4) }]),
+        HourPlan::recorded(vec![Op::Factories { slot: 0, military: None }, Op::TwinFactories { slot: 0, military: Some(5) }]),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let factories = states_of(&plan, FACTORIES);
+    let known = |n: i64| Cell::Value(Value::known(widget_core::Fixed::from(n)));
+    assert_eq!(cell(&factories[1], "AAA#0", "military.built"), &known(5), "slot 0 now shows the second id's military count");
+    assert_eq!(cell(&factories[1], "AAA#0", "civilian.built"), &known(dataset::testing::TWIN_CIVILIAN), "and its civilian count, not the first id's");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn a_rewritten_mix_token_moves_its_battalions_at_the_recorded_hour() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Spell { token: 0, literal: 1 }]), HourPlan::recorded(Vec::new())];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let army = states_of(&plan, ARMY);
+    assert!(army[0].table.column("part:unknown:infantry").is_some(), "token 0 is infantry at first");
+    for at in [1, 2] {
+        assert!(army[at].table.column("part:unknown:infantry").is_none(), "hour {at}: token 0 is spelled armour now, so no row is counted as infantry");
+        assert_eq!(cell(&army[at], "AAA#0", "part:unknown:armour"), &Cell::Value(Value::known(widget_core::Fixed::from(3))), "hour {at}: slot 0's three battalions moved with the spelling");
+    }
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn an_unavailable_dictionary_preserves_the_battalion_total_and_withholds_its_group() {
+    let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, Coverage::Unavailable), HourPlan::recorded(Vec::new())];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let army = states_of(&plan, ARMY);
+    let known = |n: i64| Cell::Value(Value::known(widget_core::Fixed::from(n)));
+    assert_eq!(cell(&army[1], "AAA#0", "battalions"), &known(10), "the total stays known");
+    assert!(army[1].table.column("part:unknown:infantry").is_none(), "no battalion is assigned to a group whose spelling is not witnessed");
+    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:Unresolved sub-unit token 0"), &known(3), "the raw token keeps its battalions, unresolved by name");
+    assert!(army[2].table.column("part:unknown:infantry").is_some(), "the group comes back with the dictionary");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn army_part_columns_follow_the_recorded_content_order() {
+    let plan = Plan { content: Some(dataset::testing::Content { renamed: 200, unknown: None }), ..Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new())])]) };
+    let army = states_of(&plan, ARMY);
+    let parts: Vec<(&str, Option<widget_core::model::Paint>)> = army[0].table.columns().iter().filter(|c| c.key.starts_with(dataset::army::PART)).map(|c| (&*c.key, c.paint)).collect();
+    assert_eq!(
+        parts,
+        [("part:group:armour", Some(widget_core::model::Paint::Series(1))), ("part:group:infantry", Some(widget_core::model::Paint::Series(0)))],
+        "parts are stored in key order, as the product has always shown them, and each is painted at its recorded content ordinal"
+    );
 }

@@ -63,6 +63,8 @@ impl Folding {
                 if !chain {
                     scratch.clear();
                     fold.take(scratch);
+                    scratch.clear();
+                    fold.take_day(scratch);
                 }
                 if !stream && let Some(series) = fold.series() {
                     scratch.clear();
@@ -142,7 +144,10 @@ pub(crate) struct Readers<'a> {
     held: Option<Held>,
     identities: std::sync::Arc<Identities>,
     holder_tables: Option<[usize; 2]>,
+    holder_fields: Vec<Vec<usize>>,
     holders: Holders,
+    fields: Vec<Vec<Vec<usize>>>,
+    lends: Vec<bool>,
 }
 
 impl<'a> Readers<'a> {
@@ -164,10 +169,18 @@ impl<'a> Readers<'a> {
             columns.dedup();
         }
         let maps = datasets.iter().map(|d| d.inputs().iter().map(|input| tables.iter().position(|(table, ..)| *table == input.table).unwrap_or(0)).collect()).collect();
+        let declared = |input: &dataset::fold::Input| {
+            let mut fields: Vec<usize> = input.columns.iter().map(|name| dataset::fold::column(input.table, name)).collect();
+            fields.sort_unstable();
+            fields
+        };
+        let fields = datasets.iter().map(|d| d.inputs().iter().map(declared).collect()).collect();
+        let holder_fields = dataset::fold::HOLDER_TABLES.iter().map(declared).collect();
+        let lends = datasets.iter().map(|d| [TableId::TagHolders, TableId::TagNames].iter().all(|table| d.inputs().iter().any(|input| input.table == *table))).collect();
         let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
         let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]);
-        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holders: Holders::default() }
+        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields, lends }
     }
 
     #[cfg(test)]
@@ -191,13 +204,15 @@ impl<'a> Readers<'a> {
 
     fn fold(&mut self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
         if let Some(map) = self.holder_tables {
-            let at = Hour::new(held.hour, fresh, &held.readers, &map, &held.before);
+            let at = Hour::new(held.hour, fresh, &held.readers, &map, &held.before).projecting(&self.holder_fields);
             let ((), spent) = timed(|| self.holders.update(&at.input(0), &at.input(1), held.hour, &self.identities));
             let share = u64::try_from(folds.len().max(1)).unwrap_or(1);
             costs.iter_mut().for_each(|c| c.fold_ns += spent / share);
         }
-        for ((fold, map), cost) in folds.iter_mut().zip(&self.maps).zip(costs.iter_mut()) {
-            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before).lending(&self.holders)));
+        for ((((fold, map), fields), &lends), cost) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.lends).zip(costs.iter_mut()) {
+            let at = Hour::new(held.hour, fresh, &held.readers, map, &held.before).projecting(fields);
+            let at = if lends { at.lending(&self.holders) } else { at };
+            let ((), spent) = timed(|| fold.hour(&at));
             cost.fold_ns += spent;
             cost.hours += 1;
         }
@@ -300,17 +315,30 @@ impl Lane {
         self.writer.as_ref().is_some_and(|w| if self.hours { w.next_hour().is_none() } else { w.next_day().is_none() })
     }
 
+    fn misplaced(&mut self, hour: i32, fold: &dyn Fold) -> bool {
+        let Some(why) = fold.fault() else { return false };
+        self.done = Some(Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})"))));
+        true
+    }
+
     fn emit(&mut self, chunk: Span, hour: i32, fold: &mut dyn Fold) -> Result<(), Error> {
-        let Some(writer) = self.writer.as_mut() else { return Ok(()) };
+        if self.writer.is_none() {
+            return Ok(());
+        }
         let day = chunk.day_of(hour);
         self.bytes.clear();
         let changed = fold.take(&mut self.bytes);
-        if chunk.day_end(day) == hour {
+        let day_end = chunk.day_end(day) == hour;
+        let day_changed = day_end && {
             self.day_bytes.clear();
-            let day_changed = fold.take_day(&mut self.day_bytes);
-            if self.days && writer.next_day() == Some(day) {
-                writer.append_day_delta(day, day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
-            }
+            fold.take_day(&mut self.day_bytes)
+        };
+        if self.misplaced(hour, fold) {
+            return Ok(());
+        }
+        let Some(writer) = self.writer.as_mut() else { return Ok(()) };
+        if day_end && self.days && writer.next_day() == Some(day) {
+            writer.append_day_delta(day, day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
         }
         if self.hours && writer.next_hour() == Some(hour) {
             writer.append_hour_delta(hour, changed.then_some(self.bytes.as_slice()), || fold.state())?;
@@ -367,6 +395,9 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
                 }
                 fold.take(&mut lane.bytes);
                 fold.take_day(&mut lane.day_bytes);
+                if lane.misplaced(hour, fold) {
+                    return Ok(());
+                }
                 match acquire(cache, &lane.key, chunk, || fold.state())? {
                     Ok(mut writer) => {
                         if lane.days && chunk.day_end(0) == hour && writer.next_day() == Some(0) {
