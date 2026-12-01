@@ -1263,6 +1263,11 @@ fn a_ring_shows_the_chosen_countrys_parts_and_children_and_names_a_split_not_rec
     let beta = program(&with(Some("BBB")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)), "a whole not recorded stays missing, never zero");
     assert_eq!(beta.spec.0.unsplit.as_deref(), Some("Beta's spending is not split at this hour"), "a whole with no parts carries why");
+    for form in [widget_breakdown::Form::Mosaic, widget_breakdown::Form::Parts] {
+        let shaped = crate::breakdown::breakdown(&RING, form, &with(Some("AAA")), &state, 9).unwrap();
+        assert_eq!((shaped.spec.0.form, &shaped.rows, &shaped.spec.0.whole), (form, &model.rows, &model.spec.0.whole), "the {form:?} form draws the same parts and whole as the ring");
+    }
+    assert!(crate::breakdown::breakdown(&RING, widget_breakdown::Form::Mosaic, &with(Some("ZZZ")), &state, 9).unwrap_err().contains("no spending for ZZZ"), "every form refuses an unheld country by name");
 }
 
 static BY_SOURCE: crate::series::Parts = crate::series::Parts { names: crate::series::Names::Labels(&dataset::countries::COUNTRIES), form: widget_time_chart::Form::Stacked, area: true, drawn: &[] };

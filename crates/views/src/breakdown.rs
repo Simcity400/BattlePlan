@@ -1,6 +1,6 @@
 use dataset::State;
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
-use widget_breakdown::{BreakdownBuilder, BreakdownModel, Tint, Who};
+use widget_breakdown::{BreakdownBuilder, BreakdownModel, Form, Tint, Who};
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Format, TextValue, Value};
 
@@ -29,6 +29,10 @@ fn tag_of(owner: &str) -> &str {
 }
 
 pub fn ring(look: &RingLook, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    breakdown(look, Form::Ring, options, state, hour)
+}
+
+pub fn breakdown(look: &RingLook, form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or(look.choose)?;
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or(NOT_PARTS);
@@ -44,7 +48,11 @@ pub fn ring(look: &RingLook, options: &Options, state: &State, hour: i32) -> Res
         many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.join(" and "))),
     }
     let format = t.columns().get(value).map_or(Format::Integer, |c| c.format.clone());
-    let mut b = BreakdownBuilder::ring(hour, look.label, format);
+    let mut b = match form {
+        Form::Ring => BreakdownBuilder::ring(hour, look.label, format),
+        Form::Mosaic => BreakdownBuilder::mosaic(hour, look.label, format),
+        Form::Parts => BreakdownBuilder::parts(hour, look.label, format),
+    };
     let value_of = |i: usize| t.cell(i, value).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(look.none)));
     let why = |i: usize| text(t, i, composition).filter(|w| !w.is_empty());
     let who = |i: usize| {
