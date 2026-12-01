@@ -308,7 +308,7 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
         art(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx);
     }
     out.b.select_slot(lane_slot);
-    for m in &l.markers {
+    for m in l.markers.iter().filter(|m| m.icon.is_none()).chain(l.markers.iter().filter(|m| m.icon.is_some())) {
         let half = f32::midpoint(m.hit.width(), 0.0) / l.px_per_hour.max(f32::MIN_POSITIVE);
         let x = m.at - l.x_origin;
         out.hit(ChartTarget::Marker(m.key.clone()), Rect::new(x - half, m.hit.y0, x + half, m.hit.y1));
