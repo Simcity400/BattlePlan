@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{Key, Point, Rect, Transform, Tween};
+use crate::{BandHit, Key, Point, Rect, Transform, Tween};
 
 pub(crate) const BLANK: u32 = 0;
 const UNPLACED: u32 = u32::MAX;
@@ -1038,8 +1038,9 @@ impl Scene {
 
     pub fn extent(&self, key: Key) -> Option<Rect> {
         self.items.iter().rev().flat_map(|it| it.hits.iter().rev()).filter(|h| h.key == key).find_map(|h| {
-            let rect = clipped(h.shape.extent(&self.slot_transform(h.slot), self.fraction), self.clip_rect(h.clip));
-            (!rect.is_empty()).then_some(rect)
+            let (t, clip) = (self.slot_transform(h.slot), self.clip_rect(h.clip));
+            let rect = clipped(h.shape.extent(&t, self.fraction), clip);
+            (!rect.is_empty() && clip.is_none_or(|c| h.shape.meets(&t, self.fraction, c))).then_some(rect)
         })
     }
 
@@ -1235,6 +1236,122 @@ impl HitShape {
             }
         }
     }
+
+    fn meets(&self, t: &Transform, f: f32, clip: Rect) -> bool {
+        match *self {
+            HitShape::Rect(r) => !clipped(transform_rect(t, rect_at(r, f)), Some(clip)).is_empty(),
+            HitShape::Band(band) => band_meets(&band.posed(t, f), clip),
+            HitShape::Sector { centre, radii, angles } => {
+                let (a0, a1) = angles_at(angles, f);
+                sector_meets(t.apply(centre), radii, a0.min(a1), (a1 - a0).abs(), clip)
+            }
+        }
+    }
+}
+
+fn band_meets(band: &BandHit, clip: Rect) -> bool {
+    let (bx0, bx1) = (band.x.0.min(band.x.1), band.x.0.max(band.x.1));
+    let (ox0, ox1) = (bx0.max(clip.x0), bx1.min(clip.x1));
+    if !(ox0 < ox1) {
+        return false;
+    }
+    let ease = |x: f32| crate::builder::band_ease((x - band.x.0) / (band.x.1 - band.x.0), band.curvature).0;
+    let (ea, eb) = (ease(ox0), ease(ox1));
+    let e = band.edges.from;
+    let (upper, lower) = if e.a0 <= e.a1 && e.b0 <= e.b1 { ((e.a0, e.b0 - e.a0), (e.a1, e.b1 - e.a1)) } else { ((e.a1, e.b1 - e.a1), (e.a0, e.b0 - e.a0)) };
+    let above = (clip.y1 - upper.0, -upper.1);
+    let below = (lower.0 - clip.y0, lower.1);
+    let thick = (lower.0 - upper.0, lower.1 - upper.1);
+    affine_positive_somewhere((ea.min(eb), ea.max(eb)), &[above, below, thick])
+}
+
+fn affine_positive_somewhere(range: (f32, f32), terms: &[(f32, f32)]) -> bool {
+    let ((mut lo, mut lo_open), (mut hi, mut hi_open)) = ((range.0, false), (range.1, false));
+    for &(p, q) in terms {
+        if q == 0.0 {
+            if p <= 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let root = -p / q;
+        if q > 0.0 && root >= lo {
+            (lo, lo_open) = (root, true);
+        } else if q < 0.0 && root <= hi {
+            (hi, hi_open) = (root, true);
+        }
+    }
+    lo < hi || (lo == hi && !lo_open && !hi_open)
+}
+
+fn sector_meets(c: Point, radii: (f32, f32), lo: f32, span: f32, clip: Rect) -> bool {
+    use std::f32::consts::TAU;
+    let (r0, r1) = (radii.0.max(0.0), radii.1);
+    if !(r1 > r0 && span > 0.0 && clip.x0 < clip.x1 && clip.y0 < clip.y1) {
+        return false;
+    }
+    let near = Point::new((clip.x0 - c.x).max(0.0).max(c.x - clip.x1), (clip.y0 - c.y).max(0.0).max(c.y - clip.y1));
+    let far = Point::new((c.x - clip.x0).abs().max((clip.x1 - c.x).abs()), (c.y - clip.y0).abs().max((clip.y1 - c.y).abs()));
+    if near.x.hypot(near.y) > r1 || far.x.hypot(far.y) < r0 {
+        return false;
+    }
+    if span >= TAU {
+        return true;
+    }
+    let lo = lo.rem_euclid(TAU);
+    let hi = lo + span;
+    let within = |dx: f32, dy: f32| (dy.atan2(dx) - lo).rem_euclid(TAU) <= span;
+    let holds = |p: Point| p.x >= clip.x0 && p.x <= clip.x1 && p.y >= clip.y0 && p.y <= clip.y1;
+    let corners = [Point::new(clip.x0, clip.y0), Point::new(clip.x1, clip.y0), Point::new(clip.x1, clip.y1), Point::new(clip.x0, clip.y1)];
+    if corners.iter().any(|p| {
+        let (dx, dy) = (p.x - c.x, p.y - c.y);
+        let r = dx.hypot(dy);
+        r >= r0 && r <= r1 && within(dx, dy)
+    }) {
+        return true;
+    }
+    let at = |a: f32, r: f32| Point::new(c.x + r * a.cos(), c.y + r * a.sin());
+    for a in [lo, hi] {
+        let (p, q) = (at(a, r0), at(a, r1));
+        if holds(p) || holds(q) || segment_meets(p, q, clip) {
+            return true;
+        }
+    }
+    for r in [r0, r1].into_iter().filter(|r| *r > 0.0) {
+        for x in [clip.x0, clip.x1] {
+            let h = r * r - (x - c.x) * (x - c.x);
+            if h >= 0.0 && [h.sqrt(), -h.sqrt()].into_iter().any(|s| (clip.y0..=clip.y1).contains(&(c.y + s)) && within(x - c.x, s)) {
+                return true;
+            }
+        }
+        for y in [clip.y0, clip.y1] {
+            let h = r * r - (y - c.y) * (y - c.y);
+            if h >= 0.0 && [h.sqrt(), -h.sqrt()].into_iter().any(|s| (clip.x0..=clip.x1).contains(&(c.x + s)) && within(s, y - c.y)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segment_meets(p: Point, q: Point, clip: Rect) -> bool {
+    let (dx, dy) = (q.x - p.x, q.y - p.y);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (step, room) in [(-dx, p.x - clip.x0), (dx, clip.x1 - p.x), (-dy, p.y - clip.y0), (dy, clip.y1 - p.y)] {
+        if step == 0.0 {
+            if room < 0.0 {
+                return false;
+            }
+        } else {
+            let t = room / step;
+            if step < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    t0 <= t1
 }
 
 fn rect_at(r: Tween<Rect>, f: f32) -> Rect {
