@@ -484,6 +484,36 @@ fn gap_hours_have_no_run_target() {
 }
 
 #[test]
+fn clicking_a_recording_gap_between_runs_never_seeks() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let paused = "The collector was paused.";
+    let mut b = TimelineBuilder::new(FIRST + 9, FIRST);
+    b.gap(FIRST + 4, Some(FIRST + 5), reason(paused));
+    b.lane("l", text("Lane"));
+    b.run("l", "r", FIRST + 1, Some(FIRST + 2));
+    let mut p = panel((640.0, 300.0));
+    p.set_model(v(b.build().unwrap().into_model()), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let band = l.lane_rect(&l.lines[0]);
+    let x = f32::midpoint(l.x(FIRST + 5), l.x(FIRST + 6));
+    let label = Point::new(l.body.x0 + 2.0, band.centre().y);
+    for y in [band.centre().y, band.y0 + 1.0, band.y1 - 2.0] {
+        let at = Point::new(x, y);
+        let _ = p.pointer_move(&cx, at);
+        let mut intents = p.press(&cx, at, widget_core::Button::Primary);
+        intents.extend(p.release(&cx, at, widget_core::Button::Primary));
+        assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click on the hatched gap at {at:?} seeks to no run: {intents:?}");
+        assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
+        let tip = p.tooltip().unwrap();
+        assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap says its reason at {at:?}: {:?}", tip.rows);
+    }
+    let _ = p.pointer_move(&cx, label);
+    assert_eq!(p.state().list.hover, Some(TimelineTarget::Lane(RowKey::from("l"))), "the label column outside the hatch is still the lane");
+}
+
+#[test]
 fn a_wheel_over_the_axis_zooms_around_the_pointer_and_horizontal_wheel_pans() {
     let kit = Kit::new();
     let cx = kit.cx();
