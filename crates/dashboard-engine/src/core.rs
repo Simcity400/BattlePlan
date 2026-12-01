@@ -98,8 +98,13 @@ pub struct Damage {
 }
 
 impl Damage {
-    fn covers(&self, instance: &Instance, hour: i32) -> bool {
-        self.instance == *instance && (self.chunk.first()..=self.chunk.last()).contains(&hour)
+    fn blocks(&self, source: &Source, extent: Option<timeline::Span>, hour: i32) -> bool {
+        let (first, last) = match (source.scope, extent) {
+            (None, _) => (hour, hour),
+            (Some(scope), Some(branch)) => crate::store::reach(branch, scope, hour),
+            (Some(_), None) => (i32::MIN, hour),
+        };
+        self.instance == source.instance && self.chunk.first() <= last && self.chunk.last() >= first
     }
 
     fn named(&self) -> String {
@@ -318,10 +323,10 @@ fn lookahead(grid: i32, stride: i32, position: f64, per_frame: f64, late: u64, l
     out.into_iter().filter_map(|h| i32::try_from(h).ok()).collect()
 }
 
-fn settled(source: &mut Source, damaged: &[Damage], cadence: Option<Cadence>, generation: u64) -> Vec<Reading> {
+fn settled(source: &mut Source, damaged: &[Damage], extent: Option<timeline::Span>, cadence: Option<Cadence>, generation: u64) -> Vec<Reading> {
     let Some(c) = cadence else { return Vec::new() };
     let at = source.at(c.slot, c.hour);
-    let broken = damaged.iter().any(|d| d.covers(&source.instance, at));
+    let broken = damaged.iter().any(|d| d.blocks(source, extent, at));
     source.settle(at, c.hour, generation, broken)
 }
 
@@ -488,11 +493,10 @@ impl Engine {
         let kept = cadence.slot.min(last);
         let shown = self.shown;
         let mut out = Frame { damaged: std::mem::take(&mut self.reports), ..Frame::default() };
-        let damaged = &self.damaged;
+        let (damaged, extent) = (&self.damaged, self.extent);
         for (id, source) in self.sources.iter_mut().enumerate().filter(|(_, s)| s.live) {
-            let broken = |hour: i32| damaged.iter().any(|d| d.covers(&source.instance, hour));
             let at = source.at(cadence.slot, cadence.hour);
-            let failed = broken(at);
+            let failed = damaged.iter().any(|d| d.blocks(source, extent, at));
             out.due.extend(source.settle(at, cadence.hour, generation, failed).into_iter().map(|r| (id, r)));
             let unanswered = source.asked.iter().filter(|a| a.hour < kept).map(|a| shown - a.shown + 1).max();
             source.late = source.late.max(unanswered.unwrap_or(0));
@@ -510,7 +514,7 @@ impl Engine {
             source.read = slot;
             let mut asking = Vec::new();
             for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
-                if !damaged.iter().any(|d| d.covers(&source.instance, hour)) && source.needs(hour, wanted) {
+                if !damaged.iter().any(|d| d.blocks(source, extent, hour)) && source.needs(hour, wanted) {
                     self.serials += 1;
                     source.asked.push(Asked { hour, serial: self.serials, issued: source.revision, shown });
                     asking.push(Request { source: id, hour, generation, serial: self.serials, window: source.scope });
@@ -571,7 +575,7 @@ impl Engine {
                     self.damaged.push(damage.clone());
                     self.reports.push(damage);
                 }
-                return Delivered::Taken(settled(source, &self.damaged, cadence, generation));
+                return Delivered::Taken(settled(source, &self.damaged, self.extent, cadence, generation));
             }
         };
         if let Answer::Reading(r) = &answer
@@ -581,7 +585,7 @@ impl Engine {
         }
         source.answers.retain(|a| a.hour != request.hour);
         source.answers.push(Answered { hour: request.hour, answer, issued: asked.issued });
-        Delivered::Taken(settled(source, &self.damaged, cadence, generation))
+        Delivered::Taken(settled(source, &self.damaged, self.extent, cadence, generation))
     }
 
     pub fn decide(&self, source: SourceId, playing: bool) -> Decision {
@@ -601,7 +605,7 @@ impl Engine {
             progress: Some(source.progress),
             generation: None,
         };
-        if let Some(damage) = self.damaged.iter().find(|d| d.covers(&source.instance, hour)) {
+        if let Some(damage) = self.damaged.iter().filter(|d| d.blocks(source, self.extent, hour)).min_by_key(|d| d.chunk.first()) {
             return Decision { body: Body::Failed { failure: failed(damage.named()), retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
         }
         match source.verdict_for(hour, generation) {
