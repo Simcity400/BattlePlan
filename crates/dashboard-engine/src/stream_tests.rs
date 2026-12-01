@@ -112,15 +112,15 @@ pub(crate) fn history(branch: Span, pairs: u64, dark: &[(i32, i32)]) -> Vec<(i32
     let mut hours = Vec::new();
     let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
     for hour in branch.first()..=branch.last() {
-        out.begin(hour, hour == branch.first());
+        out.begin(hour);
         if dark.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
             out.dark(Dark::Gap(Arc::from(GAP)));
         } else {
-            out.lit();
+            let listing = out.lit() || hour == branch.first();
             for pair in 0..pairs {
                 let period = 200 + 37 * i32::try_from(pair).unwrap_or(0);
                 if hour.rem_euclid(period) < period / 2 {
-                    out.present(pair, pair % 3, 0);
+                    out.present(pair, pair % 3, 0, !listing);
                 } else {
                     out.absent(pair);
                 }
@@ -703,14 +703,14 @@ fn subjects_with_darkness(branch: Span, gaps: &[(i32, i32)]) -> Vec<(i32, Vec<u8
     let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
     let pair = |overlord: u64, subject: u64| (overlord << 32) | subject;
     for hour in branch.first()..=branch.last() {
-        out.begin(hour, hour == branch.first());
+        out.begin(hour);
         if gaps.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
             out.dark(Dark::Gap(Arc::from(GAP)));
         } else {
-            out.lit();
+            let listing = out.lit() || hour == branch.first();
             for (overlord, subject, from, to) in [(7u64, 21u64, 0, 9_000), (7, 22, 1_500, 4_000), (9, 23, 3_000, 9_000)] {
                 if (branch.first() + from..branch.first() + to).contains(&hour) {
-                    out.present(pair(overlord, subject), overlord, 0);
+                    out.present(pair(overlord, subject), overlord, 0, !listing);
                 } else {
                     out.absent(pair(overlord, subject));
                 }
@@ -1048,7 +1048,7 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     let good = history(branch, 5, &[]);
     root.write(&pairs(), &good, branch.last(), true);
     let early = dataset::chunks(branch)[0];
-    let mut bad = good.clone();
+    let mut bad = good;
     bad[300].1.push(0xff);
     rewrite_hours(&root, &pairs(), early, &bad);
     let mut store = root.store();
@@ -1060,7 +1060,7 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     let scope = Scope { trailing: None, px: 512, zoom: None };
     let (_, shift) = window_at(branch, scope, 5_000);
     let edge = i32::try_from(dataset::level::bucket_start(dataset::level::bucket_of(5_000, shift), shift)).unwrap();
-    let mut bad = lines.clone();
+    let mut bad = lines;
     let at = bad.iter().position(|(h, _)| *h == edge + 1).unwrap();
     bad[at].1.push(0xff);
     rewrite_hours(&root, &scores(), late, &bad);

@@ -4,8 +4,6 @@
 /build_slots_check/
 node_modules/
 /ui/dist/
-/crates/desktop/gen/
-/crates/desktop/stage/
 /crates/recorder-app/gen/
 *.pdb
 *.obj

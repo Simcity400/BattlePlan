@@ -359,11 +359,11 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     let Ok(Ok(writer)) = acquire(&cache, &key_a, span, || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
     publish_one(&cache, &a, &key_a, span, &crate::Publication::default(), crate::Done::Baked);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a.clone()]);
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), std::slice::from_ref(&a));
     let key_b = dataset::cache_key(&b.recording, &instance, span);
     let published = crate::Publication::default();
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a.clone()], "variant B has no readable timeline yet, so A stays discoverable");
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), std::slice::from_ref(&a), "variant B has no readable timeline yet, so A stays discoverable");
     let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("variant B gets a writer") };
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
     assert_eq!(dataset::published(&cache, &b).unwrap(), true, "once B's timeline is readable B is published");
@@ -600,7 +600,7 @@ fn published_a(cache: &Cache, a: &dataset::Manifest, span: Span) {
     let Ok(Ok(writer)) = acquire(cache, &key, span, || named("hour 0")) else { panic!("variant A gets a writer") };
     writer.close().unwrap();
     publish_one(cache, a, &key, span, &crate::Publication::default(), Done::Baked);
-    assert_eq!(dataset::read_manifests(cache, &[9; 8]).unwrap(), [a.clone()]);
+    assert_eq!(dataset::read_manifests(cache, &[9; 8]).unwrap(), std::slice::from_ref(a));
 }
 
 #[test]
@@ -625,7 +625,7 @@ fn damage_recovery_finds_holds_back_the_variant() {
     drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold(), fold()], &mut Hours { stop: None }, &stop);
     let outcomes: Vec<(CacheKey, bool, crate::Outcome)> = lanes
         .iter_mut()
-        .zip([(1, army_key.clone()), (0, factories_key.clone())])
+        .zip([(1, army_key), (0, factories_key)])
         .map(|(lane, (instance, key))| {
             let done = match drive::finish(&cache, span, lane) {
                 Finished::Done(done) => done,
@@ -776,7 +776,7 @@ fn an_unchanged_stretch_commits_rarely() {
     let span = Span::new(0, 2015).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("rare-commits"), 1);
     let still: crate::test_fold::Rows = |_| vec![(1, vec![crate::test_fold::text("still")])];
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key)];
     let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(Scripted::new(&["name"], still))];
     drive::produce_chains(&cache, span, &mut lanes, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
     let commits = lanes[0].writer.as_ref().expect("the lane holds its writer").stats().commits;
@@ -816,7 +816,7 @@ fn manifests(cache: &Cache) -> Vec<dataset::Manifest> {
 }
 
 fn a_untouched(cache: &Cache, a: &dataset::Manifest, what: &str) {
-    assert_eq!(manifests(cache), [a.clone()], "{what}");
+    assert_eq!(manifests(cache), std::slice::from_ref(a), "{what}");
     assert_eq!(dataset::published(cache, a).unwrap(), true, "{what}");
 }
 

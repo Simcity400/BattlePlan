@@ -115,7 +115,7 @@ pub struct Run {
     pub key: u64,
     pub lane: u64,
     pub start: i32,
-    pub id: Option<i64>,
+    pub id: i64,
     pub held_before: bool,
     pub end: Option<i32>,
     pub unseen: bool,
@@ -201,17 +201,14 @@ impl HistoryReplay {
                         seen.insert(*key);
                     }
                     match self.open.get(key).copied() {
-                        Some(at) if self.runs[at].id.is_some_and(|carried| carried != *id) => {
+                        Some(at) if self.runs[at].id != *id => {
                             self.close(*key, hour - 1, false);
                             f(HistoryEvent::Closed(at), &self.runs);
                         }
-                        Some(at) => {
-                            self.runs[at].id = Some(*id);
-                            continue;
-                        }
+                        Some(_) => continue,
                         None => {}
                     }
-                    self.runs.push(Run { key: *key, lane: *lane, start: hour, id: Some(*id), held_before: !known, end: None, unseen: false });
+                    self.runs.push(Run { key: *key, lane: *lane, start: hour, id: *id, held_before: !known, end: None, unseen: false });
                     self.open.insert(*key, self.runs.len() - 1);
                     f(HistoryEvent::Opened(self.runs.len() - 1), &self.runs);
                 }

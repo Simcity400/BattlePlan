@@ -59,7 +59,6 @@ pub enum Group {
 pub enum Countries {
     Follow,
     All,
-    Tags(Vec<String>),
     Group(Group),
 }
 
@@ -295,7 +294,6 @@ impl Catalogue {
         let Some(entry) = self.view(&placement.view) else { return false };
         match change {
             Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
-            Change::Countries(Countries::Tags(tags)) => tags.len() == 1 && entry.options.iter().any(|option| option.single_country),
             _ => false,
         }
     }
@@ -568,8 +566,8 @@ pub fn arranged(placements: &[Placement], width: u32, metrics: GridMetrics) -> A
         order
             .into_iter()
             .map(|placement| {
-                let cell = Cell { x: 0, y, w: columns, h: placement.cell.h };
-                y += placement.cell.h;
+                let cell = Cell { x: 0, y: placed_at(y, placement.cell.h), w: columns, h: placement.cell.h };
+                y = y.saturating_add(placement.cell.h);
                 (placement.id, cell)
             })
             .collect()
@@ -585,7 +583,7 @@ pub fn fresh_placement(placements: &[Placement]) -> PlacementId {
 }
 
 fn overlaps(a: Cell, b: Cell) -> bool {
-    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < bottom(b) && b.y < bottom(a)
 }
 
 fn columns_meet(a: Cell, b: Cell) -> bool {
@@ -593,14 +591,18 @@ fn columns_meet(a: Cell, b: Cell) -> bool {
 }
 
 fn bottom(cell: Cell) -> u16 {
-    cell.y + cell.h
+    cell.y.saturating_add(cell.h)
+}
+
+fn placed_at(y: u16, h: u16) -> u16 {
+    y.min(u16::MAX - h)
 }
 
 pub fn compact(mut placements: Vec<Placement>) -> Vec<Placement> {
     placements.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
     let mut placed: Vec<Placement> = Vec::with_capacity(placements.len());
     for mut placement in placements {
-        placement.cell.y = placed.iter().filter(|above| columns_meet(above.cell, placement.cell)).map(|above| bottom(above.cell)).max().unwrap_or(0);
+        placement.cell.y = placed_at(placed.iter().filter(|above| columns_meet(above.cell, placement.cell)).map(|above| bottom(above.cell)).max().unwrap_or(0), placement.cell.h);
         placed.push(placement);
     }
     placed
@@ -611,7 +613,11 @@ pub fn settle(placements: Vec<Placement>, moved: PlacementId) -> Vec<Placement> 
     others.sort_by_key(|placement| (placement.cell.y, placement.cell.x, placement.id));
     for mut placement in others {
         while let Some(below) = fixed.iter().filter(|placed| overlaps(placed.cell, placement.cell)).map(|placed| bottom(placed.cell)).max() {
-            placement.cell.y = below;
+            let next = placed_at(below, placement.cell.h);
+            if next == placement.cell.y {
+                break;
+            }
+            placement.cell.y = next;
         }
         fixed.push(placement);
     }
@@ -620,21 +626,21 @@ pub fn settle(placements: Vec<Placement>, moved: PlacementId) -> Vec<Placement> 
 
 pub fn add(mut placements: Vec<Placement>, mut placement: Placement) -> Vec<Placement> {
     placement.cell.x = 0;
-    placement.cell.y = placements.iter().map(|placed| bottom(placed.cell)).max().unwrap_or(0);
+    placement.cell.y = placed_at(placements.iter().map(|placed| bottom(placed.cell)).max().unwrap_or(0), placement.cell.h);
     placements.push(placement);
     compact(placements)
 }
 
 pub fn add_below(placements: Vec<Placement>, source: PlacementId, mut placement: Placement) -> Option<Vec<Placement>> {
     let above = placements.iter().find(|placed| placed.id == source)?.cell;
-    let y = bottom(above);
+    let y = placed_at(bottom(above), placement.cell.h);
     placement.cell = Cell { x: above.x, y, w: above.w, h: placement.cell.h };
     let (shift, id) = (placement.cell.h, placement.id);
     let mut placements: Vec<Placement> = placements
         .into_iter()
         .map(|mut placed| {
             if placed.cell.y >= y {
-                placed.cell.y += shift;
+                placed.cell.y = placed_at(placed.cell.y.saturating_add(shift), placed.cell.h);
             }
             placed
         })

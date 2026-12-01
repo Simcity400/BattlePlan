@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
-use widget_core::model::{Cell, LogDelta, Row, RowKey, TableDelta, Valid};
+use widget_core::model::{Cell, Darkness, LogDelta, Row, RowKey, TableDelta, Valid};
 use widget_core::value::Reason;
 use widget_core::TextValue;
 use widget_timeline::{Gap, L, LANES, R, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until, run_key, tag};
@@ -42,13 +42,17 @@ fn from_of(slice: &Slice) -> Result<i32, String> {
     }
 }
 
-fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, mut f: impl FnMut(HistoryEvent<'_>, &[Run])) {
+fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>, mut f: impl FnMut(HistoryEvent<'_>)) {
     for (hour, gain) in gains {
         if after.is_some_and(|after| *hour <= after) || *hour > through {
             continue;
         }
         if let Gain::History { hour, records } = gain {
-            replay.hour(*hour, records, &mut f);
+            replay.hour(*hour, records, |event, _| {
+                gap_events(gaps, &event);
+                f(event);
+            });
+            kind_now(gaps, replay);
         }
     }
 }
@@ -81,9 +85,22 @@ fn lane_cells(look: &Look, lane: u64) -> Vec<Cell> {
     cells
 }
 
+fn darkness(dark: &dataset::stream::Dark) -> Darkness {
+    match dark {
+        dataset::stream::Dark::Gap(_) => Darkness::Gap,
+        dataset::stream::Dark::Blind(_) => Darkness::Blind,
+    }
+}
+
+fn kind_now(gaps: &mut [Gap], replay: &HistoryReplay) {
+    if let (Some(g), Some(dark)) = (gaps.last_mut().filter(|g| g.last.is_none()), replay.dark()) {
+        g.kind = darkness(dark);
+    }
+}
+
 fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent<'_>) {
     match event {
-        HistoryEvent::GapBegins { hour, reason: why } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, reason: reason(why) }),
+        HistoryEvent::GapBegins { hour, reason: why } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, kind: Darkness::Gap, reason: reason(why) }),
         HistoryEvent::GapEnds { last } => {
             if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
                 g.last = Some((*last).max(g.first));
@@ -99,7 +116,7 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
     let hour = hour.min(slice.through).max(first);
     let mut r = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
-    slice.window.gains(None, hour, |g| replay(&mut r, g, None, hour, |event, _| gap_events(&mut gaps, &event)));
+    slice.window.gains(None, hour, |g| replay(&mut r, g, None, hour, &mut gaps, |_| {}));
     let runs: Vec<&Run> = r.runs.iter().filter(|run| run.end.is_none_or(|e| e >= first)).collect();
     let mut lanes: Vec<u64> = Vec::new();
     for run in &runs {
@@ -109,7 +126,7 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
     }
     let mut b = TimelineBuilder::new(hour, first);
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
-        b.gap(g.first.max(first), g.last, g.reason);
+        b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
     for lane in lanes {
         b.lane(&lane_key(lane), TextValue::from_option(Some((look.lane)(lane).as_str()), reason(NO_NAME)));
@@ -134,19 +151,20 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
             let id = widget_timeline::run_id(&row.key, lane)?;
             let (key, start) = key_of(id)?;
             let lane = lane.as_str().strip_prefix("lane")?.parse().ok()?;
-            Some(Run { key, lane, start, id: None, held_before: false, end: None, unseen: false })
+            Some(Run { key, lane, start, id: i64::from(start), held_before: false, end: None, unseen: false })
         })
         .collect();
-    let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| dataset::stream::Dark::Gap(Arc::from(g.reason.as_str())));
+    let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| match g.kind {
+        Darkness::Blind => dataset::stream::Dark::Blind(Arc::from(g.reason.as_str())),
+        Darkness::Gap | Darkness::Varies => dataset::stream::Dark::Gap(Arc::from(g.reason.as_str())),
+    });
     let mut r = HistoryReplay::resume(open, dark);
     let mut gaps = model.spec.0.gaps.clone();
     let mut touched: Vec<usize> = Vec::new();
-    replay(&mut r, gains, Some(base), hour, |event, _| {
-        match event {
-            HistoryEvent::Opened(i) | HistoryEvent::Closed(i) => touched.push(i),
-            _ => {}
+    replay(&mut r, gains, Some(base), hour, &mut gaps, |event| {
+        if let HistoryEvent::Opened(i) | HistoryEvent::Closed(i) = event {
+            touched.push(i);
         }
-        gap_events(&mut gaps, &event);
     });
     let mut lanes = TableDelta::default();
     let mut runs = LogDelta::default();

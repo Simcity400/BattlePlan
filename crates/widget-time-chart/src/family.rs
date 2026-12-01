@@ -150,6 +150,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
 fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
     match zoom {
         Zoom::Whole => Zoom::Whole,
+        Zoom::Window(a, z) if (first..=last).contains(&a) => Zoom::Window(a, z),
         Zoom::Window(a, z) => {
             let (first, last) = (i64::from(first), i64::from(last));
             let span = i64::from(z) - i64::from(a);
@@ -344,25 +345,21 @@ pub const NONE_RECORDED: &str = "Not recorded at any of these hours.";
 pub const NONE_HELD: &str = "Absent at all of these hours.";
 pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
 pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
+pub const PARTLY_ABSENT: &str = "Absent where recorded; not recorded at some of these hours.";
 
 fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, (i32, i32))> {
-    let s = &model.series;
-    let line = s.line(key)?;
-    let p = line.history.prefix()?;
-    let b = s.offset(hour)? >> p.shift;
-    let sum = p.sums.get(usize::try_from(b.checked_sub(p.first)?).ok()?)?;
+    let Some(crate::model::Answer::Held { first, last, sum, exact, partly }) = model.answer(key, hour) else { return None };
     if sum.flags == 0 {
         return None;
     }
-    let span = (s.hour_of(b << p.shift).max(model.first()), s.hour_of(((b + 1) << p.shift) - 1).min(model.hour()));
     let printed = |f: Fixed| formatted(&Value::known(f), model).exact;
     let tip = if sum.flags & flag::VALUE != 0 {
-        let (lo, hi, recorded) = match p.extent(usize::try_from(b - p.first).ok()?) {
+        let (lo, hi, recorded) = match exact {
             Some((lo, hi)) => (lo, hi, true),
             None => (Fixed::from_f64(f64::from(sum.drawn_min())).ok()?, Fixed::from_f64(f64::from(sum.drawn_max())).ok()?, false),
         };
         let range = if lo == hi { printed(lo) } else { format!("{} – {}", printed(lo), printed(hi)) };
-        let why = if sum.flags & flag::MISSING != 0 {
+        let why = if partly || sum.flags & flag::MISSING != 0 {
             Some(PART_UNRECORDED)
         } else if sum.flags & flag::ABSENT != 0 {
             Some(PART_ABSENT)
@@ -377,13 +374,15 @@ fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, 
             Some(reason) => TipValue::Partial { exact: range, reason: reason.to_owned() },
             None => TipValue::Exact(range),
         }
+    } else if partly {
+        TipValue::NotRecorded(PARTLY_ABSENT.to_owned())
     } else if sum.flags & flag::MISSING != 0 {
         TipValue::NotRecorded(NONE_RECORDED.to_owned())
     } else {
         TipValue::NotApplicable(NONE_HELD.to_owned())
     };
     let name = crate::facts::name_of(model.name(key)).drawn;
-    Some((TipRow::new(name, tip).at(span.0), span))
+    Some((TipRow::new(name, tip).at(first), (first, last)))
 }
 
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
