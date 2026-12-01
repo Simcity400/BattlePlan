@@ -96,7 +96,7 @@ impl Viewer {
 
 pub(crate) fn stream_hours(campaign: &Campaign, registration: Registration, instance: &Instance, chunk: Span) -> Vec<(i32, Vec<u8>)> {
     let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration]);
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration], &campaign.facts);
     let mut costs = [Cost::default()];
     let mut scratch = Vec::new();
     (chunk.first()..=chunk.last())
@@ -352,6 +352,88 @@ fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
     assert_eq!(seen[0], lit(&[(100, Held::Value(5)), (101, Held::Value(6)), (102, Held::Value(7)), (103, Held::Value(8))]), "the top-bar factory count per country id");
     assert_eq!(seen[1], lit(&[(100, Held::Value(5)), (101, Held::Value(9)), (102, Held::Value(7)), (103, Held::Value(8))]), "a changed count is set");
     assert_eq!(seen[2], dark("Country factories not recorded at this hour"), "a table not recorded is dark");
+}
+
+struct Counted {
+    shown: dataset::Shown<u32>,
+    out: SeriesOut,
+}
+
+impl dataset::Fold for Counted {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.out.lit();
+        self.out.set(0, Reading::Value(i64::from(at.hour)));
+        if self.shown.has(1) {
+            self.shown.set_cell(1, 0, crate::test_fold::number(i64::from(at.hour)));
+        } else {
+            self.shown.set(1, crate::test_fold::key(1), vec![crate::test_fold::number(i64::from(at.hour))]);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn series(&mut self) -> Option<&mut SeriesOut> {
+        Some(&mut self.out)
+    }
+
+    fn shown(&self) -> &dataset::State {
+        self.shown.shown()
+    }
+}
+
+fn counted() -> Counted {
+    Counted { shown: dataset::Shown::new(vec![widget_core::model::Column::new("count", "count")]), out: SeriesOut::new("no row") }
+}
+
+#[test]
+fn a_busy_stream_does_not_buffer_the_rest_of_another_lanes_pass() {
+    let root = crate::test_fold::temp_dir("busy-stream");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let chunk = Span::new(0, 499).unwrap();
+    let ramp = keys("ramp", chunk);
+    let mut first = Vec::new();
+    Ramp::new().seed(&mut first);
+    let held = cache.stream_writer(&ramp[0].1, chunk, &first).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::for_pass(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1), Pass::Fine)];
+    let mut stream = [StreamLane::new(1, ramp, chunk)];
+    let mut folds = [Folding::Chain(Box::new(Scripted::new(&["name"], rows))), Folding::Stream(Box::new(Ramp::new()))];
+    drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
+    assert!(matches!(stream[0].done, Some(Ok(Done::Skipped(crate::Skip::WriterBusy)))), "the stream's writer was busy: {:?}", stream[0].done);
+    assert!(lanes[0].done.as_ref().is_some_and(|done| done.is_ok()), "the chain lane ran its whole pass: {:?}", lanes[0].done);
+    let mut buffered = Vec::new();
+    folds[1].stream_take(&mut buffered);
+    assert!(buffered.is_empty(), "the busy stream's fold held {} bytes at the end of the other lane's pass", buffered.len());
+    drop(held);
+}
+
+#[test]
+fn a_busy_chain_beside_its_own_series_does_not_buffer_its_cells() {
+    let root = crate::test_fold::temp_dir("busy-chain");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let chunk = Span::new(0, 499).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1);
+    let held = drive::acquire(&cache, &key, chunk, || counted().shown.state()).unwrap().unwrap();
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::for_pass(key, Pass::Fine)];
+    let mut stream = [StreamLane::new(0, keys("counted", chunk), chunk)];
+    let mut folds = [Folding::Chain(Box::new(counted()))];
+    drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
+    assert!(matches!(lanes[0].done, Some(Ok(Done::Skipped(crate::Skip::WriterBusy)))), "the chain's writer was busy: {:?}", lanes[0].done);
+    assert!(stream[0].done.as_ref().is_some_and(|done| done.is_ok()), "the series lane ran its whole pass: {:?}", stream[0].done);
+    assert!(!folds[0].chain().take(&mut Vec::new()), "the busy chain's cells were taken as the pass went, not held to its end");
+    drop(held);
 }
 
 #[test]

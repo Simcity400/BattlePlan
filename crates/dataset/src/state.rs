@@ -354,42 +354,181 @@ impl timeline::Codec for StateCodec {
     }
 }
 
+type Image = Option<(RowKey, Vec<Cell>)>;
+
 pub struct Shown<K> {
     state: State,
     ids: Vec<K>,
-    pending: BTreeMap<K, Option<(RowKey, Vec<Cell>)>>,
+    rows: BTreeMap<K, Image>,
+    cells: Vec<(K, u32, Cell)>,
     missing: Option<Option<Arc<str>>>,
     population: Option<Population>,
     reset: Option<Vec<Column>>,
-    day: State,
-    day_ids: Vec<K>,
-    day_touched: BTreeSet<K>,
-    day_reset: bool,
+    day: Day<K>,
 }
 
-fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: impl IntoIterator<Item = (K, Option<(RowKey, Vec<Cell>)>)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, w: &mut Writer) -> bool {
+enum Was {
+    Zero,
+    Integer(i64),
+    Other(Box<Cell>),
+}
+
+impl Was {
+    fn of(cell: &Cell) -> Self {
+        match cell {
+            Cell::Value(Value::Zero) => Was::Zero,
+            Cell::Value(Value::Known(n)) if n.get().scale() == 0 => i64::try_from(n.get().units()).map_or_else(|_| Was::Other(Box::new(cell.clone())), Was::Integer),
+            other => Was::Other(Box::new(other.clone())),
+        }
+    }
+
+    fn cell(&self) -> Cell {
+        match self {
+            Was::Zero => Cell::Value(Value::Zero),
+            Was::Integer(n) => Cell::Value(Value::known(Fixed::integer(i128::from(*n)))),
+            Was::Other(cell) => (**cell).clone(),
+        }
+    }
+
+    fn same(&self, cell: &Cell) -> bool {
+        match self {
+            Was::Other(was) => **was == *cell,
+            _ => self.cell() == *cell,
+        }
+    }
+}
+
+struct Day<K> {
+    rows: BTreeMap<K, Image>,
+    cells: Vec<(K, u32, Was)>,
+    marks: Vec<u64>,
+    wide: BTreeSet<(K, u32)>,
+    missing: Option<Arc<str>>,
+    population: Population,
+    start: Option<State>,
+}
+
+const MARKED: u32 = u64::BITS;
+
+impl<K: Ord + Copy> Day<K> {
+    fn new() -> Self {
+        Self { rows: BTreeMap::new(), cells: Vec::new(), marks: Vec::new(), wide: BTreeSet::new(), missing: None, population: Population::default(), start: None }
+    }
+
+    fn row(&mut self, at: Option<usize>, id: K, was: Option<&Row>) {
+        if self.rows.contains_key(&id) {
+            return;
+        }
+        let touched = at.is_some_and(|at| self.marks[at] != 0) || !self.wide.is_empty();
+        let image = was.map(|row| {
+            let mut cells = row.cells.clone();
+            if touched {
+                for (_, column, was) in self.cells.iter().filter(|(other, ..)| *other == id) {
+                    cells[*column as usize] = was.cell();
+                }
+            }
+            (row.key.clone(), cells)
+        });
+        self.rows.insert(id, image);
+    }
+
+    fn cell(&mut self, at: usize, id: K, column: usize, old: &Cell) {
+        if !self.rows.is_empty() && self.rows.contains_key(&id) {
+            return;
+        }
+        let column = u32::try_from(column).unwrap_or(u32::MAX);
+        let first = if column < MARKED {
+            let bit = 1u64 << column;
+            let first = self.marks[at] & bit == 0;
+            self.marks[at] |= bit;
+            first
+        } else {
+            self.wide.insert((id, column))
+        };
+        if first {
+            self.cells.push((id, column, Was::of(old)));
+        }
+    }
+
+    fn began(&mut self, rows: usize) {
+        self.rows.clear();
+        self.cells.clear();
+        self.wide.clear();
+        self.marks.clear();
+        self.marks.resize(rows, 0);
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record and the output together")]
+fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, w: &mut Writer) -> bool {
     let rows = base.table.rows();
     let mut removed: Vec<usize> = Vec::new();
     let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
     let mut changed: Vec<(usize, usize, Cell)> = Vec::new();
+    singles.sort_by_key(|&(id, column, _)| (id, column));
+    #[cfg(test)]
+    crate::fold::visit(changes.len() + singles.chunk_by(|a, b| a.0 == b.0).count());
+    let mut found: Option<(K, Result<usize, usize>)> = None;
+    let mut set = singles.drain(..).peekable();
+    while let Some((id, column, mut cell)) = set.next() {
+        while let Some((.., later)) = set.next_if(|next| next.0 == id && next.1 == column) {
+            cell = later;
+        }
+        if !changes.is_empty() && changes.contains_key(&id) {
+            continue;
+        }
+        let at = match found {
+            Some((last, at)) if last == id => at,
+            _ => found.insert((id, ids.binary_search(&id))).1,
+        };
+        let Ok(at) = at else {
+            debug_assert!(false, "a cell is set only on a row that is shown");
+            continue;
+        };
+        let old = &rows[at].cells[column as usize];
+        if *old != cell {
+            if let Some(day) = day.as_deref_mut() {
+                day.cell(at, id, column as usize, old);
+            }
+            changed.push((at, column as usize, cell));
+        }
+    }
+    drop(set);
     for (id, want) in changes {
         match (ids.binary_search(&id), want) {
             (Err(_), None) => {}
-            (Ok(at), None) => removed.push(at),
-            (Err(_), Some((key, cells))) => inserted.push((id, key, cells)),
+            (Ok(at), None) => {
+                if let Some(day) = day.as_deref_mut() {
+                    day.row(Some(at), id, Some(&rows[at]));
+                }
+                removed.push(at);
+            }
+            (Err(_), Some((key, cells))) => {
+                if let Some(day) = day.as_deref_mut() {
+                    day.row(None, id, None);
+                }
+                inserted.push((id, key, cells));
+            }
             (Ok(at), Some((key, cells))) if rows[at].key != key => {
+                if let Some(day) = day.as_deref_mut() {
+                    day.row(Some(at), id, Some(&rows[at]));
+                }
                 removed.push(at);
                 inserted.push((id, key, cells));
             }
             (Ok(at), Some((_, cells))) => {
                 for (column, (cell, old)) in cells.into_iter().zip(&rows[at].cells).enumerate() {
                     if *old != cell {
+                        if let Some(day) = day.as_deref_mut() {
+                            day.cell(at, id, column, old);
+                        }
                         changed.push((at, column, cell));
                     }
                 }
             }
         }
     }
+    changed.sort_by_key(|&(at, column, _)| (at, column));
     let gone_before = |at: usize| removed.partition_point(|&r| r < at);
     let new_before = |id: &K| inserted.partition_point(|(other, ..)| other < id);
     let placed: Vec<usize> = inserted
@@ -412,13 +551,13 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: impl Into
         return false;
     }
     delta.encode(w);
+    if let Some(missing) = missing {
+        base.missing = missing;
+    }
+    if let Some(population) = population {
+        base.population = population;
+    }
     if removed.is_empty() && inserted.is_empty() {
-        if let Some(missing) = missing {
-            base.missing = missing;
-        }
-        if let Some(population) = population {
-            base.population = population;
-        }
         for (at, column, cell) in changed {
             base.table.set(at, column, cell);
         }
@@ -431,27 +570,29 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: impl Into
         cells: changed.iter().map(|(at, column, cell)| (rows[*at].key.clone(), u32::try_from(*column).unwrap_or(u32::MAX), cell.clone())).collect(),
         moves: inserted.iter().zip(&placed).map(|((_, key, _), &at)| (key.clone(), u32::try_from(at).unwrap_or(u32::MAX))).collect(),
     };
-    if !removed.is_empty() || !inserted.is_empty() {
-        crate::fold::visit(ids.len());
-        let mut gone = removed.iter().peekable();
-        let mut kept = ids.iter().enumerate().filter_map(|(at, &id)| if gone.next_if(|&&r| r == at).is_some() { None } else { Some(id) }).peekable();
-        let mut added = inserted.iter().map(|(id, ..)| *id).peekable();
-        let mut next = Vec::with_capacity(ids.len() - removed.len() + inserted.len());
-        loop {
-            match (kept.peek(), added.peek()) {
-                (Some(a), Some(b)) if a < b => next.extend(kept.next()),
-                (Some(_), Some(_)) | (None, Some(_)) => next.extend(added.next()),
-                (Some(_), None) => next.extend(kept.next()),
-                (None, None) => break,
-            }
+    crate::fold::visit(ids.len());
+    let marks = day.as_deref().map(|day| day.marks.as_slice()).unwrap_or_default();
+    let mut gone = removed.iter().peekable();
+    let mut kept = ids.iter().enumerate().filter_map(|(at, &id)| if gone.next_if(|&&r| r == at).is_some() { None } else { Some((id, marks.get(at).copied().unwrap_or(0))) }).peekable();
+    let mut added = inserted.iter().map(|(id, ..)| (*id, 0)).peekable();
+    let mut next = Vec::with_capacity(ids.len() - removed.len() + inserted.len());
+    let mut next_marks = Vec::with_capacity(if marks.is_empty() { 0 } else { next.capacity() });
+    loop {
+        let (id, mark) = match (kept.peek(), added.peek()) {
+            (Some(a), Some(b)) if a.0 < b.0 => kept.next(),
+            (Some(_), Some(_)) | (None, Some(_)) => added.next(),
+            (Some(_), None) => kept.next(),
+            (None, None) => break,
         }
-        *ids = next;
+        .unwrap_or_else(|| unreachable!("a peeked row is there to take"));
+        next.push(id);
+        if !marks.is_empty() || day.is_some() {
+            next_marks.push(mark);
+        }
     }
-    if let Some(missing) = missing {
-        base.missing = missing;
-    }
-    if let Some(population) = population {
-        base.population = population;
+    *ids = next;
+    if let Some(day) = day {
+        day.marks = next_marks;
     }
     let applied = base.table.change(&table);
     debug_assert!(applied.is_ok(), "a fold's own delta applies to its shown state");
@@ -460,8 +601,7 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: impl Into
 
 impl<K: Ord + Copy> Shown<K> {
     pub fn new(columns: Vec<Column>) -> Self {
-        let state = State::new(Table::new(columns));
-        Self { day: state.clone(), state, ids: Vec::new(), pending: BTreeMap::new(), missing: None, population: None, reset: None, day_ids: Vec::new(), day_touched: BTreeSet::new(), day_reset: false }
+        Self { state: State::new(Table::new(columns)), ids: Vec::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new() }
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -469,17 +609,33 @@ impl<K: Ord + Copy> Shown<K> {
     }
 
     pub fn set(&mut self, id: K, key: RowKey, cells: Vec<Cell>) {
-        self.pending.insert(id, Some((key, cells)));
+        self.rows.insert(id, Some((key, cells)));
+    }
+
+    pub fn set_cell(&mut self, id: K, column: usize, cell: Cell) {
+        match self.rows.get_mut(&id) {
+            Some(Some((_, cells))) => cells[column] = cell,
+            Some(None) => {}
+            None => self.cells.push((id, u32::try_from(column).unwrap_or(u32::MAX), cell)),
+        }
+    }
+
+    pub fn has(&self, id: K) -> bool {
+        match self.rows.get(&id) {
+            Some(row) => row.is_some(),
+            None => self.reset.is_none() && self.ids.binary_search(&id).is_ok(),
+        }
     }
 
     pub fn remove(&mut self, id: K) {
-        self.pending.insert(id, None);
+        self.rows.insert(id, None);
     }
 
     pub fn clear(&mut self) {
         crate::fold::visit(self.ids.len());
-        self.pending.clear();
-        self.pending.extend(self.ids.iter().map(|&id| (id, None)));
+        self.cells.clear();
+        self.rows.clear();
+        self.rows.extend(self.ids.iter().map(|&id| (id, None)));
     }
 
     pub fn ids(&self) -> impl Iterator<Item = K> + '_ {
@@ -519,76 +675,120 @@ impl<K: Ord + Copy> Shown<K> {
 
     pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         let mut w = Writer { bytes: std::mem::take(out) };
-        let changed = if std::mem::take(&mut self.day_reset) {
-            crate::fold::visit(self.ids.len());
-            let changed = self.day != self.state;
-            self.day = self.state.clone();
-            self.day_ids.clone_from(&self.ids);
-            self.day_touched.clear();
-            w.u8(RESET);
-            put_full(&mut w, &self.day);
-            changed
-        } else {
-            let touched = std::mem::take(&mut self.day_touched);
-            crate::fold::visit(touched.len());
-            match self.day_cells(&touched, &mut w) {
-                Some(changed) => changed,
-                None => {
-                    let rows = self.state.table.rows();
-                    let changes: Vec<(K, Option<(RowKey, Vec<Cell>)>)> = touched.into_iter().map(|id| (id, self.ids.binary_search(&id).ok().map(|at| (rows[at].key.clone(), rows[at].cells.clone())))).collect();
-                    let missing = (self.day.missing != self.state.missing).then(|| self.state.missing.clone());
-                    let population = (self.day.population != self.state.population).then(|| self.state.population.clone());
-                    advance(&mut self.day, &mut self.day_ids, changes, missing, population, &mut w)
-                }
+        let changed = match self.day.start.take() {
+            Some(start) => {
+                crate::fold::visit(self.ids.len());
+                w.u8(RESET);
+                put_full(&mut w, &self.state);
+                start != self.state
+            }
+            None => {
+                self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
+                self.day_delta(&mut w)
             }
         };
+        self.day.began(self.ids.len());
+        self.day.missing.clone_from(&self.state.missing);
+        self.day.population.clone_from(&self.state.population);
         *out = w.bytes;
         changed
     }
 
-    fn day_cells(&mut self, touched: &BTreeSet<K>, w: &mut Writer) -> Option<bool> {
-        let (rows, day_rows) = (self.state.table.rows(), self.day.table.rows());
+    fn day_delta(&self, w: &mut Writer) -> bool {
+        crate::fold::visit(self.day.rows.len() + self.day.cells.len());
+        let rows = self.state.table.rows();
+        let mut removed: Vec<usize> = Vec::new();
+        let mut inserted: Vec<(usize, &RowKey, &[Cell])> = Vec::new();
         let mut cells: Vec<(usize, usize, &Cell, &Cell)> = Vec::new();
-        for id in touched {
-            match (self.day_ids.binary_search(id), self.ids.binary_search(id)) {
-                (Err(_), Err(_)) => {}
-                (Ok(day), Ok(now)) if day_rows[day].key == rows[now].key => {
-                    for (column, (old, new)) in day_rows[day].cells.iter().zip(&rows[now].cells).enumerate() {
-                        if old != new {
-                            cells.push((day, column, old, new));
-                        }
-                    }
+        let (mut came, mut went) = (0usize, 0usize);
+        for (id, was) in &self.day.rows {
+            match (was, self.ids.binary_search(id)) {
+                (None, Err(_)) => {}
+                (Some(_), Err(at)) => {
+                    removed.push(at + went - came);
+                    went += 1;
                 }
-                _ => return None,
+                (None, Ok(at)) => {
+                    inserted.push((at, &rows[at].key, &rows[at].cells));
+                    came += 1;
+                }
+                (Some((key, _)), Ok(at)) if *key != rows[at].key => {
+                    removed.push(at + went - came);
+                    inserted.push((at, &rows[at].key, &rows[at].cells));
+                }
+                (Some((_, before)), Ok(at)) => cells.extend(before.iter().zip(&rows[at].cells).enumerate().filter(|(_, (old, new))| old != new).map(|(column, (old, new))| (at, column, old, new))),
             }
         }
+        let mut at = 0;
+        let mut olds: Vec<(usize, usize, Cell)> = Vec::new();
+        for (id, column, was) in self.day.cells.iter().filter(|(id, ..)| self.day.rows.is_empty() || !self.day.rows.contains_key(id)) {
+            at += self.ids[at..].iter().take_while(|other| *other < id).count();
+            if self.ids.get(at) != Some(id) {
+                debug_assert!(false, "a cell changed within the day belongs to a row shown all day");
+                continue;
+            }
+            if !was.same(&rows[at].cells[*column as usize]) {
+                olds.push((at, *column as usize, was.cell()));
+            }
+        }
+        cells.extend(olds.iter().map(|(at, column, old)| (*at, *column, old, &rows[*at].cells[*column])));
+        cells.sort_by_key(|&(at, column, ..)| (at, column));
         let missing = (self.day.missing != self.state.missing).then_some(self.state.missing.as_ref());
         let population = (self.day.population != self.state.population).then_some(&self.state.population);
-        let delta = Delta { missing, population, removed: Vec::new(), inserted: Vec::new(), cells };
+        let delta = Delta { missing, population, removed, inserted, cells };
         if delta.is_empty() {
-            return Some(false);
+            return false;
         }
         delta.encode(w);
-        let changed: Vec<(usize, usize, Cell)> = delta.cells.iter().map(|&(at, column, _, new)| (at, column, new.clone())).collect();
-        let (missing, population) = (delta.missing.map(|m| m.cloned()), delta.population.cloned());
-        if let Some(missing) = missing {
-            self.day.missing = missing;
+        true
+    }
+
+    fn day_start(&self) -> State {
+        crate::fold::visit(self.ids.len());
+        let mut table = Table::new(self.state.table.columns().to_vec());
+        let rows = self.state.table.rows();
+        let mut images = self.day.rows.iter().peekable();
+        let mut began = self.day.cells.iter().peekable();
+        let mut push = |image: &Image| {
+            if let Some((key, cells)) = image {
+                let pushed = table.push(key.clone(), cells.clone());
+                debug_assert!(pushed.is_ok(), "the day began with each row once");
+            }
+        };
+        for (at, id) in self.ids.iter().enumerate() {
+            while let Some((_, image)) = images.next_if(|(other, _)| *other < id) {
+                push(image);
+            }
+            match images.next_if(|(other, _)| *other == id) {
+                Some((_, image)) => push(image),
+                None => {
+                    let mut cells = rows[at].cells.clone();
+                    while let Some((other, column, was)) = began.next_if(|(other, ..)| other <= id) {
+                        if other == id {
+                            cells[*column as usize] = was.cell();
+                        }
+                    }
+                    push(&Some((rows[at].key.clone(), cells)));
+                }
+            }
         }
-        if let Some(population) = population {
-            self.day.population = population;
-        }
-        for (at, column, cell) in changed {
-            self.day.table.set(at, column, cell);
-        }
-        Some(true)
+        images.for_each(|(_, image)| push(image));
+        State { table, missing: self.day.missing.clone(), population: self.day.population.clone() }
     }
 
     fn take_reset(&mut self, columns: Vec<Column>, w: &mut Writer) -> bool {
+        if self.day.start.is_none() {
+            self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
+            self.day.start = Some(self.day_start());
+        }
+        self.day.began(0);
         let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
         let mut table = Table::new(columns);
         self.ids.clear();
-        crate::fold::visit(self.pending.len());
-        for (id, row) in std::mem::take(&mut self.pending) {
+        crate::fold::visit(self.rows.len());
+        debug_assert!(self.cells.iter().all(|(id, ..)| self.rows.contains_key(id)), "a column change rebuilds every row whole");
+        self.cells.clear();
+        for (id, row) in std::mem::take(&mut self.rows) {
             if let Some((key, cells)) = row
                 && table.push(key, cells).is_ok()
             {
@@ -599,19 +799,20 @@ impl<K: Ord + Copy> Shown<K> {
         let next = State { table, missing, population };
         let changed = next != self.state;
         self.state = next;
-        self.day_reset = true;
         w.u8(RESET);
         put_full(w, &self.state);
         changed
     }
 
     fn take_delta(&mut self, w: &mut Writer) -> bool {
-        let pending = std::mem::take(&mut self.pending);
-        crate::fold::visit(pending.len());
-        self.day_touched.extend(pending.keys().copied());
+        let changes = std::mem::take(&mut self.rows);
+        let mut singles = std::mem::take(&mut self.cells);
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
-        advance(&mut self.state, &mut self.ids, pending, missing, population, w)
+        let day = self.day.start.is_none().then_some(&mut self.day);
+        let changed = advance(&mut self.state, &mut self.ids, changes, &mut singles, missing, population, day, w);
+        self.cells = singles;
+        changed
     }
 
     pub fn state(&self) -> Arc<State> {
