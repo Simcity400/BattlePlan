@@ -224,7 +224,7 @@ mod tests {
             "resource/1/1/",
             "resource/1/abc/zz_ore",
             "text-icon/1/",
-            "text-icon/1/bad icon",
+            "text-icon/1/bad\0icon",
         ] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }

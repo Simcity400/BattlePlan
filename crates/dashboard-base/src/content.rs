@@ -377,7 +377,7 @@ mod tests {
             ],
         );
         let key = crate::SourceKey { source_id: "definitions-test".into(), revision: path.display().to_string() };
-        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path.clone(), &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
         let definitions = super::definitions(&source, Some(&options));
         let idea = definitions.idea("zz_quill_act").unwrap().unwrap();
         assert_eq!((idea.name_key.as_deref(), idea.law, idea.slot.as_str()), (Some("ZZ_QUILL_NAME"), false, "zz_seat"));
@@ -397,7 +397,7 @@ mod tests {
         };
         let recorded = super::RecordedDefinitions {
             source: std::sync::Arc::clone(&source),
-            options: options.clone(),
+            options,
             politics: Default::default(),
             decisions: Default::default(),
             focuses: Default::default(),
