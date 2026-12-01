@@ -543,7 +543,8 @@ fn a_resize_places_every_widget_again_and_keeps_its_reading() {
 fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
     let run = Run::new("input");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![json!({ "click": { "x": 500.0, "y": 300.0 } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
+    let (_, x, y) = widget_centres(&run, &recording)[0];
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "click": { "x": x, "y": y } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
     let end = run.play(steps, &[]);
     let hovered = end["hovered"].as_str().unwrap_or("");
     assert!(hovered.starts_with("Widget"), "the pointer is over a widget surface: {hovered}");
@@ -2116,4 +2117,87 @@ fn touching_another_content_variant_does_not_change_the_dashboard_store() {
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("second.json")]);
     run.play(steps, &[]);
     assert_eq!(diagnostics_report(&run.snapshot("second.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned), named, "touching manifests does not change which variant is shown");
+}
+
+fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
+    let probe = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false && w["shown"][3].as_f64().unwrap() < 780.0).map(|w| {
+        let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        (w["placement"].as_u64().unwrap(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+    }).collect()
+}
+
+#[test]
+fn losing_the_surface_or_leaving_the_window_finishes_pointer_capture() {
+    let run = Run::new("capture-lost");
+    let recording = run.recording("campaign");
+    let widgets = widget_centres(&run, &recording);
+    let (a, x, y) = widgets[0];
+    let down = json!({ "down": { "x": x, "y": y } });
+    let up = json!({ "up": { "x": x, "y": y } });
+    for (name, between) in [("hidden", vec![json!("hide"), frames(1), up.clone(), frames(2), json!("unhide"), frames(2)]), ("lost", vec![json!("device-lost"), up.clone(), frames(3)]), ("left", vec![json!("leave"), frames(2)])] {
+        let mut steps = vec![opened(&recording), vec![frames(2), json!("settle"), frames(2), down.clone(), frames(1)]];
+        steps.push(between);
+        let end = run.play(script(steps), &[]);
+        let released: Vec<u64> = end["releases"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+        assert!(released.contains(&a), "{name}: the captured widget got its release: {released:?}");
+        assert!(end["app"]["input"]["pointers"].as_array().is_none_or(Vec::is_empty) || end["app"]["input"]["pointers"].as_object().is_none_or(serde_json::Map::is_empty), "{name}: no pointer is left captured: {:#}", end["app"]["input"]);
+    }
+}
+
+#[test]
+fn all_buttons_in_a_captured_widget_gesture_keep_the_same_owner() {
+    let run = Run::new("capture-buttons");
+    let recording = run.recording("campaign");
+    let widgets = widget_centres(&run, &recording);
+    let ((a, ax, ay), (_, bx, by)) = (widgets[0], widgets[1]);
+    let end = run.play(script([opened(&recording), vec![
+        frames(2), json!("settle"), frames(2),
+        json!({ "down": { "x": ax, "y": ay } }), frames(1),
+        json!({ "move": { "x": bx, "y": by } }), frames(1),
+        json!({ "down": { "x": bx, "y": by, "button": "secondary" } }), frames(1),
+        json!({ "up": { "x": bx, "y": by, "button": "secondary" } }), frames(1),
+        json!({ "up": { "x": bx, "y": by } }), frames(2),
+    ]]), &[]);
+    let pressed: Vec<u64> = end["presses"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    let released: Vec<u64> = end["releases"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    assert_eq!(pressed, [a, a], "every press of the gesture went to its owner");
+    assert_eq!(released, [a, a], "and every release");
+}
+
+#[test]
+fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
+    let run = Run::new("slash-field");
+    let recording = run.recording("campaign");
+    let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
+    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    assert_eq!(focused(&end).as_deref(), Some("Recordings folder"), "the slash stays in the folder field: {:#}", end["app"]["input"]);
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
+    let end = run.play(script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "Settings"] } })), frames(2), json!({ "press": app_shell::arrange::TITLE }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    assert_eq!(focused(&end).as_deref(), Some(app_shell::arrange::TITLE), "and in a popover field: {:#}", end["app"]["input"]);
+}
+
+#[test]
+fn a_widget_drop_uses_the_position_of_the_release_event() {
+    use app_shell::arrange::*;
+    let run = Run::new("drop-position");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
+    let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
+    let body = probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()["bounds"].clone();
+    let b: Vec<f64> = body.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (x, y, across) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, b[2] - b[0]);
+    let drop = |together: bool| {
+        let mut steps = vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "move": { "x": x + 12.0, "y": y } }), frames(1)];
+        if together {
+            steps.push(json!({ "up": { "x": x + across, "y": y } }));
+        } else {
+            steps.extend([json!({ "move": { "x": x + across, "y": y } }), frames(1), json!({ "up": { "x": x + across, "y": y } })]);
+        }
+        steps.push(frames(2));
+        let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)], steps]), &[]);
+        end["app"]["page"]["widgets"][0]["cell"].clone()
+    };
+    assert_eq!(drop(true), drop(false), "a final motion delivered with the release drops where the release is");
 }

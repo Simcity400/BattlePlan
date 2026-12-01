@@ -100,5 +100,6 @@ pub fn snapshot(shell: &Shell) -> Value {
         "accessibility": shell.chrome.tree().iter().map(|node| json!({ "depth": node.depth, "role": node.role, "label": node.label, "value": node.value, "focused": node.focused, "bounds": node.bounds.map(|b| [b.min.x, b.min.y, b.max.x, b.max.y]) })).collect::<Vec<_>>(),
     });
     out["nextDue"] = json!(shell.next_due());
+    out["presses"] = json!(shell.presses);
     out
 }

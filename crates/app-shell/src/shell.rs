@@ -229,7 +229,7 @@ pub struct Shell {
     progressing: bool,
     progressed_for: Option<u64>,
     visible: bool,
-    search_focused: bool,
+    typing: Option<app_state::input::Field>,
     pub(crate) last_lost: Option<String>,
     pub(crate) frame_cpu_ns: u64,
     pub(crate) meter: BTreeMap<String, (u64, u64, u64)>,
@@ -269,6 +269,7 @@ pub struct Shell {
     header_flags: BTreeMap<Arc<str>, Result<egui::TextureHandle, String>>,
     pub(crate) busy: crate::bake::Retries,
     pub(crate) releases: Vec<u32>,
+    pub(crate) presses: Vec<u32>,
     pub(crate) paged: Vec<String>,
     pub(crate) due_why: &'static str,
     pub(crate) held_frames: Vec<u32>,
@@ -410,7 +411,7 @@ impl Shell {
             progressing: false,
             progressed_for: None,
             visible: true,
-            search_focused: false,
+            typing: None,
             last_lost: None,
             frame_cpu_ns: 0,
             meter: BTreeMap::new(),
@@ -450,6 +451,7 @@ impl Shell {
             header_flags: BTreeMap::new(),
             busy: crate::bake::Retries::default(),
             releases: Vec::new(),
+            presses: Vec::new(),
             paged: Vec::new(),
             due_why: "",
             held_frames: Vec::new(),
@@ -559,8 +561,7 @@ impl Shell {
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
         if let Some(why) = self.gpu.lost() {
-            self.lose_device(why);
-            return (Turn::DeviceLost, FrameOutput::default(), None);
+            return (Turn::DeviceLost, self.lost_turn(input, why), None);
         }
         if !window.visible() {
             self.hidden(input);
@@ -582,8 +583,7 @@ impl Shell {
 
     pub fn turn_offscreen(&mut self, input: FrameInput, window: &Window, texture: &wgpu::Texture) -> (Turn, FrameOutput) {
         if let Some(why) = self.gpu.lost() {
-            self.lose_device(why);
-            return (Turn::DeviceLost, FrameOutput::default());
+            return (Turn::DeviceLost, self.lost_turn(input, why));
         }
         if !window.visible() {
             self.hidden(input);
@@ -652,13 +652,48 @@ impl Shell {
         self.resting += input.dt;
         self.redraw = true;
         self.deadline = f64::INFINITY;
-        let mut queue: VecDeque<AppEvent> = input.app.into();
-        if self.visible {
+        let FrameInput { app, events, .. } = input;
+        let mut queue: VecDeque<AppEvent> = app.into();
+        let hiding = self.visible;
+        if hiding {
             self.visible = false;
             queue.push_back(AppEvent::Visible(false));
         }
         self.drain(queue);
+        self.absorb(events);
+        if hiding {
+            self.cancel_pointer();
+        }
         self.replies();
+    }
+
+    fn absorb(&mut self, events: Vec<egui::Event>) {
+        for event in events {
+            self.route(event);
+        }
+        self.routing.chrome.clear();
+    }
+
+    fn cancel_pointer(&mut self) {
+        use app_state::input::Button;
+        let at = self.routing.pointer.unwrap_or(egui::Pos2::ZERO);
+        for (button, native) in [(Button::Primary, egui::PointerButton::Primary), (Button::Secondary, egui::PointerButton::Secondary), (Button::Middle, egui::PointerButton::Middle)] {
+            if self.app.input().holder(crate::input::POINTER).is_none() {
+                break;
+            }
+            self.routing.event = Some(egui::Event::PointerButton { pos: at, button: native, pressed: false, modifiers: egui::Modifiers::NONE });
+            self.drain([AppEvent::Input(InputEvent::PointerUp { pointer: crate::input::POINTER, button })].into());
+            self.routing.event = None;
+        }
+    }
+
+    fn lost_turn(&mut self, input: FrameInput, why: String) -> FrameOutput {
+        let FrameInput { app, events, .. } = input;
+        self.drain(app.into());
+        self.absorb(events);
+        self.cancel_pointer();
+        self.lose_device(why);
+        FrameOutput { exit: self.exit, platform: None }
     }
 
     pub fn system_theme(&mut self, dark: bool) {
@@ -868,11 +903,14 @@ impl Shell {
             self.due_for("chrome repaint", delay);
         }
         let mut queue = VecDeque::new();
-        if out.search_focused != self.search_focused {
-            self.search_focused = out.search_focused;
-            let surface = if out.search_focused { Surface::Text(app_state::input::Field::Search) } else { Surface::Chrome };
-            queue.push_back(AppEvent::Input(InputEvent::Focus(surface)));
-            if out.search_focused {
+        if out.typing != self.typing {
+            self.typing = out.typing;
+            match out.typing {
+                Some(field) => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Text(field)))),
+                None if matches!(self.app.input().focus(), Surface::Text(_)) => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
+                None => {}
+            }
+            if out.typing == Some(app_state::input::Field::Search) {
                 queue.push_back(AppEvent::Library(LibraryEvent::Refresh));
             }
         }
@@ -1276,8 +1314,12 @@ impl Shell {
         match routed {
             Routed::Chrome => self.routing.chrome.push(event),
             Routed::Everyone => {
+                let gone = matches!(event, egui::Event::PointerGone);
                 self.routing.chrome.push(event.clone());
                 self.map.input(event);
+                if gone {
+                    self.cancel_pointer();
+                }
             }
             Routed::Router(input) => {
                 self.popover_focus(&input);
@@ -1387,12 +1429,17 @@ impl Shell {
                     egui::PointerButton::Secondary => widget_core::Button::Secondary,
                     _ => widget_core::Button::Primary,
                 };
-                let target = if *pressed { self.dashboard.widget_at(px(*pos)) } else { focused.or_else(|| self.dashboard.widget_at(px(*pos))) };
+                let target = match to {
+                    Surface::Widget(_) => focused,
+                    _ => self.dashboard.widget_at(px(*pos)),
+                };
                 if let Some(over) = target {
                     from = Some(over);
                     let point = self.dashboard.page_point(px(*pos));
                     let input = if *pressed { dashboard_engine::Input::Press(point, button) } else { dashboard_engine::Input::Release(point, button) };
-                    if !*pressed {
+                    if *pressed {
+                        self.presses.push(self.dashboard.widgets()[over].placement.0);
+                    } else {
                         self.releases.push(self.dashboard.widgets()[over].placement.0);
                     }
                     intents.extend(self.dashboard.input(over, &cx, input).intents);
@@ -1780,7 +1827,9 @@ impl Shell {
                 }
             }
             AppEffect::Input(InputEffect::Released { pointers, keys }) => {
+                let at = self.routing.pointer.unwrap_or(egui::Pos2::ZERO);
                 for (owner, _) in pointers {
+                    self.give(owner, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
                     self.give(owner, egui::Event::PointerGone);
                 }
                 for (owner, code) in keys {

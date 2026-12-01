@@ -42,8 +42,9 @@ pub enum Step {
     Until { label: String, frames: u32 },
     Damage(PathBuf),
     HoldWriter(PathBuf),
-    Down { x: f32, y: f32 },
-    Up { x: f32, y: f32 },
+    Down { x: f32, y: f32, button: Option<Press> },
+    Up { x: f32, y: f32, button: Option<Press> },
+    Leave,
     Timeout(u32),
     FailJobs(u32),
     Scramble(u64),
@@ -142,8 +143,9 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Until { label, frames } => Action::Until { label, frames },
         Step::Damage(recording) => Action::Damage(recording),
         Step::HoldWriter(recording) => Action::HoldWriter(recording),
-        Step::Down { x, y } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]),
-        Step::Up { x, y } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]),
+        Step::Down { x, y, button } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: pointer_button(button), pressed: true, modifiers: egui::Modifiers::NONE }]),
+        Step::Up { x, y, button } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: pointer_button(button), pressed: false, modifiers: egui::Modifiers::NONE }]),
+        Step::Leave => Action::Input(vec![egui::Event::PointerGone]),
         Step::Timeout(turns) => Action::Timeout(turns),
         Step::FailJobs(jobs) => Action::FailJobs(jobs),
         Step::Scramble(seed) => Action::Scramble(seed),
@@ -167,4 +169,11 @@ pub fn say(text: &str) -> Result<(), String> {
 pub fn wait_input() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map(drop).map_err(|error| error.to_string())
+}
+
+fn pointer_button(button: Option<Press>) -> egui::PointerButton {
+    match button {
+        Some(Press::Secondary) => egui::PointerButton::Secondary,
+        Some(Press::Primary) | None => egui::PointerButton::Primary,
+    }
 }
