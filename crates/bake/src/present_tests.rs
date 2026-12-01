@@ -288,7 +288,9 @@ fn a_default_bake_after_hourly_only_fills_the_daily_frontier() {
             assert_eq!(frontier.coarse_through, Some(last(&campaign)), "{name}: {instance}: the run asked for the daily pass and reported {:?}", again.outcomes);
         }
         assert!(again.outcomes.iter().all(|(_, done)| matches!(done, Done::Baked | Done::Present)), "{name}: {:?}", again.outcomes);
-        let third = run(&campaign, &plan());
-        assert!(third.outcomes.iter().all(|(_, done)| *done == Done::Present), "{name}: a unit whole in both passes is present: {:?}", third.outcomes);
+        assert!(matches!(run(&campaign, &plan()).ended, Ended::Complete), "{name}");
+        assert!(chain_frontiers(&campaign, &plan()).iter().all(|(_, f)| f.fine_through == last(&campaign) && f.coarse_through == Some(last(&campaign))), "{name}: a default run leaves both passes whole");
+        let settled = run(&campaign, &plan());
+        assert!(settled.outcomes.iter().all(|(_, done)| *done == Done::Present), "{name}: a unit whole in both passes is present: {:?}", settled.outcomes);
     }
 }
