@@ -2362,15 +2362,20 @@ fn held_and_hourly(values: &[Value], format: Format) -> (TimeChartModel, Kit) {
     (windowed(&full, 4, H1936 + 48), Kit::new())
 }
 
-fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
+fn tip_row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> widget_core::TipRow {
     let d = draw(kit, m, None, &ChartState::default(), 500.0, 300.0);
-    crate::family::tooltip(m, &d.layout, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().find(|r| r.label == "Country 0").unwrap().value
+    crate::family::tooltip(m, &d.layout, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().find(|r| r.label == "Country 0").unwrap()
 }
 
-fn exact_text(v: &TipValue) -> String {
-    match v {
-        TipValue::Figure(t) | TipValue::Partial { figure: t, .. } => t.clone(),
-        other => panic!("not a value: {other:?}"),
+fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
+    tip_row_at(kit, m, hour).value
+}
+
+fn exact_text(row: &widget_core::TipRow) -> String {
+    match (&row.exact, &row.value) {
+        (Some(exact), _) => exact.clone(),
+        (None, TipValue::Figure(t) | TipValue::Partial { figure: t, .. }) => t.clone(),
+        (None, other) => panic!("not a value: {other:?}"),
     }
 }
 
@@ -2378,7 +2383,7 @@ fn exact_text(v: &TipValue) -> String {
 fn a_held_score_of_one_tenth_prints_exactly_one_tenth() {
     let tenth = Value::known(Fixed::new(10_000, 5).unwrap());
     let (m, kit) = held_and_hourly(&[tenth], Format::Decimal1);
-    let hourly = exact_text(&row_at(&kit, &m, H1936 + 50));
+    let hourly = exact_text(&tip_row_at(&kit, &m, H1936 + 50));
     let held = row_at(&kit, &m, H1936 + 5);
     assert!(matches!(&held, TipValue::Figure(t) if *t == hourly), "a held 0.1 prints as the hour's own reading {hourly:?}: {held:?}");
 }
@@ -2387,10 +2392,10 @@ fn a_held_score_of_one_tenth_prints_exactly_one_tenth() {
 fn a_closed_score_tooltip_keeps_distinct_recorded_extrema_at_five_decimals() {
     let (lo, hi) = (Fixed::new(102_400_001, 5).unwrap(), Fixed::new(102_400_002, 5).unwrap());
     let (m, kit) = held_and_hourly(&[Value::known(lo), Value::known(hi)], Format::Decimal1);
-    let (a, z) = (exact_text(&row_at(&kit, &m, H1936 + 50)), exact_text(&row_at(&kit, &m, H1936 + 51)));
-    assert_ne!(a, z, "the hourly readings differ");
-    let held = row_at(&kit, &m, H1936 + 5);
-    assert!(matches!(&held, TipValue::Figure(t) if *t == format!("{a} – {z}")), "a held bucket says both recorded extremes exactly: {held:?}");
+    let (a, z) = (exact_text(&tip_row_at(&kit, &m, H1936 + 50)), exact_text(&tip_row_at(&kit, &m, H1936 + 51)));
+    assert_ne!(a, z, "the hourly readings differ in their exact rows");
+    let held = tip_row_at(&kit, &m, H1936 + 5);
+    assert_eq!(held.exact, Some(format!("{a} – {z}")), "a held bucket's exact row says both recorded extremes exactly: {held:?}");
 }
 
 #[test]

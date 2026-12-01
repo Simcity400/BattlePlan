@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use widget_core::model::Table;
-use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue};
+use widget_core::tooltip::{TipRow, TipValue, exact_of};
 use widget_core::value::Reason;
 use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, format_text};
@@ -41,7 +41,7 @@ fn spoken_as(f: &Fact<'_>) -> String {
 }
 
 fn tip_row(f: &Fact<'_>) -> TipRow {
-    TipRow::new(f.label, TipValue::of(f.text()))
+    TipRow::of(f.label, f.text())
 }
 
 pub fn text_of(t: &TextValue) -> Formatted {
@@ -220,20 +220,16 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
     let count = p.count.text();
     match &p.share {
         Some(s) if matches!(count.look, Look::Figure | Look::Zero) && matches!(s.text().look, Look::Figure | Look::Zero) => {
-            rows.push(dress(TipRow::new(p.count.label, TipValue::Figure(format!("{} ({})", widget_core::tooltip::figure(count), widget_core::tooltip::figure(s.text()))))));
+            let share = s.text();
+            let (whole, part) = (exact_of(count), exact_of(share));
+            let exact = (whole.is_some() || part.is_some()).then(|| format!("{} ({})", whole.unwrap_or(&count.drawn), part.unwrap_or(&share.drawn)));
+            rows.push(dress(TipRow { exact, ..TipRow::new(p.count.label, TipValue::Figure(format!("{} ({})", count.drawn, share.drawn))) }));
         }
         Some(s) => {
             rows.push(dress(tip_row(&p.count)));
-            rows.push(dress(TipRow::new(format!("{} share", p.count.label), TipValue::of(s.text()))));
+            rows.push(dress(TipRow::of(format!("{} share", p.count.label), s.text())));
         }
         None => rows.push(dress(tip_row(&p.count))),
-    }
-}
-
-fn exact_row(f: &Fact<'_>, rows: &mut Vec<(About, TipRow)>) {
-    let t = f.text();
-    if matches!(t.look, Look::Figure | Look::Zero) && t.exact != t.drawn {
-        rows.push((About::Row, TipRow::new(EXACT_VALUE, TipValue::Figure(t.exact.clone()))));
     }
 }
 
@@ -297,7 +293,6 @@ impl Facts<'_> {
         let mut rows = Vec::new();
         match &self.shape {
             Shape::Race { value, target, shortfall, parts } => {
-                exact_row(value, &mut rows);
                 rows.push(row_of(value));
                 rows.extend(target.iter().chain(shortfall).map(row_of));
                 for p in parts {
@@ -317,13 +312,11 @@ impl Facts<'_> {
                 (true, Some((_, f))) => rows.push(row_of(f)),
                 _ => {
                     if let Some(f) = ours {
-                        exact_row(f, &mut rows);
                         rows.push(row_of(f));
                     }
                 }
             },
             Shape::Net { value, inflow, outflow, caption } => {
-                exact_row(value, &mut rows);
                 rows.push(row_of(value));
                 if let Some(c) = caption {
                     let f = text_of(c);

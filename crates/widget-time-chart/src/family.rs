@@ -1,7 +1,7 @@
 use scene_marks::{Point as Point2, Rect};
 use widget_core::list::ListRules;
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
 
 use crate::facts::{said_at, said_last};
@@ -432,7 +432,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
-            let mut rows = vec![TipRow::new(said.label, said.tip()).swatch(model.paint(k)).at(said.at)];
+            let mut rows = vec![TipRow::of(said.label, &said.text).swatch(model.paint(k)).at(said.at)];
             rows.extend(l.labels.iter().find(|e| &e.key == k).and_then(|e| e.unshown.as_deref()).map(crate::facts::unshown_row));
             let note = said.span.and_then(|span| held_note(&[(span, said.name.drawn.clone())]));
             Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()).note(note))
@@ -443,7 +443,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let last = g.last.unwrap_or(model.hour()).min(model.hour());
             let reason = widget_core::value::Reason::new(g.reason.clone()).ok()?;
             let f = formatted(&widget_core::Value::NotRecorded(reason), model);
-            let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).at(g.first)];
+            let rows = vec![TipRow::of(model.spec().measure.to_string(), &f).at(g.first)];
             let anchor = l.gaps.iter().find(|p| &p.key == k).map_or(l.plot, |p| Rect::new(l.to_px(p.x0), l.plot.y0, l.to_px(p.x1), l.plot.y1));
             Some(Tooltip::new(widget_core::date::format_date_range(g.first, last), Some(g.first), rows, anchor).note(Some(format!("{}. {}", g.kind.words(), g.reason))))
         }

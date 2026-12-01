@@ -6,7 +6,7 @@ use widget_core::art::ART_UNSHOWN;
 use widget_core::date::format_date_time;
 use widget_core::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_text};
 use widget_core::model::Paint;
-use widget_core::tooltip::{EXACT_VALUE, TipRow, TipValue, Tone};
+use widget_core::tooltip::{TipRow, TipValue, Tone};
 use widget_core::value::Reason;
 use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
@@ -207,7 +207,11 @@ impl<'a> Item<'a> {
     }
 
     fn tip(&self, label: impl Into<String>) -> TipRow {
-        TipRow::new(label, TipValue::of(self.text()))
+        let t = self.text();
+        match (&self.of, self.count()) {
+            (Of::Figure(_) | Of::Rate(_), None) => TipRow::of(label, t),
+            _ => TipRow::of(label, &Formatted { drawn: t.exact.clone(), ..t.clone() }),
+        }
     }
 
     fn row(&self) -> TipRow {
@@ -426,11 +430,11 @@ fn tip_tone(t: TipTone) -> Tone {
 }
 
 pub fn tip_line(line: &TipLine) -> TipRow {
-    let value = match &line.figure {
-        TipFigure::Value(v, f) => TipValue::of(&widget_core::fact::printed(v, f)),
-        TipFigure::Text(t) => TipValue::of(&text_of(t)),
+    let printed = match &line.figure {
+        TipFigure::Value(v, f) => widget_core::fact::printed(v, f),
+        TipFigure::Text(t) => text_of(t),
     };
-    let mut row = TipRow::new(line.label.to_string(), value).tone(tip_tone(line.tone));
+    let mut row = TipRow::of(line.label.to_string(), &printed).tone(tip_tone(line.tone));
     row.indent = line.indent;
     row.divider = line.divider;
     row.strong = line.strong;
@@ -513,10 +517,6 @@ impl CellFacts<'_> {
         match &self.shape {
             Shape::Blank | Shape::Mark(_) | Shape::Action(_) => {}
             Shape::Figure(f) => {
-                let t = f.value.text();
-                if focus && exact(t) && t.exact != t.drawn {
-                    rows.push(TipRow::new(EXACT_VALUE, TipValue::Figure(t.exact.clone())));
-                }
                 rows.extend(f.prefix.as_ref().map(Item::row));
                 rows.push(tone(f.value.row()));
                 rows.extend(f.of.as_ref().map(Item::row));
@@ -538,11 +538,10 @@ impl CellFacts<'_> {
                 }
                 if l.items.is_empty() || !exact(l.list.text()) {
                     let t = l.list.text();
-                    let value = match t.look {
-                        Look::Partial => TipValue::Partial { figure: if l.items.is_empty() { NONE.to_owned() } else { format!("{} listed", l.items.len()) }, reason: t.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() },
-                        _ => TipValue::Figure(t.exact.clone()),
-                    };
-                    rows.push(TipRow::new(self.label, value));
+                    rows.push(match t.look {
+                        Look::Partial => TipRow::new(self.label, TipValue::Partial { figure: if l.items.is_empty() { NONE.to_owned() } else { format!("{} listed", l.items.len()) }, reason: t.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() }),
+                        _ => TipRow::new(self.label, TipValue::Figure(t.exact.clone())),
+                    });
                 }
             }
             Shape::Absent(i) | Shape::Date(i, _) => rows.push(tone(i.row())),

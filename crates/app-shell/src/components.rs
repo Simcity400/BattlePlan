@@ -360,9 +360,10 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
             });
             ui.add_space(c.tooltip_mark_gap);
             let heading = ui.min_rect().width();
-            let rows: Vec<Row> = tip.rows.iter().map(|row| tip_row(ui, kit, tip, row)).collect();
+            let lines = tip.lines();
+            let rows: Vec<Row> = lines.iter().map(|row| tip_row(ui, kit, tip, row)).collect();
             let width = rows.iter().map(|r| r.marks + r.label_width + c.tooltip_value_gap + r.value_width).fold(heading, f32::max);
-            for (row, shown_row) in tip.rows.iter().zip(rows) {
+            for (row, shown_row) in lines.iter().zip(rows) {
                 if row.divider {
                     ui.add_space(c.tooltip_mark_gap);
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, c.control_stroke), Sense::hover());

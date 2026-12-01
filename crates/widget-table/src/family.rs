@@ -345,7 +345,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
     if name.look.is_missing() || matches!(name.look, widget_core::Look::Partial | widget_core::Look::AtLeast) {
-        rows.push(TipRow::new("Name", TipValue::of(&name)));
+        rows.push(TipRow::of("Name", &name));
     }
     let placed = l.placed(key);
     if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total {
