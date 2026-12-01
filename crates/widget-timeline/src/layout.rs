@@ -60,6 +60,7 @@ pub struct Geometry {
     pub plot: (f32, f32),
     pub outcome: Option<(f32, f32)>,
     pub legend: Option<Rect>,
+    pub top: f32,
     pub axis: Rect,
     pub rows_top: f32,
     pub viewport: f32,
@@ -117,19 +118,27 @@ pub struct LiveBasis {
     pub bucket: i32,
     pub height: f32,
     pub ends: Vec<(i32, bool)>,
-    pub fits: Vec<bool>,
+    pub fits: Vec<Place>,
     pub inside: Vec<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Basis {
     pub bucket: i32,
+    pub step: i32,
     pub origin: i32,
     pub height: f32,
     pub kind: Kind,
-    pub fits: Vec<bool>,
+    pub fits: Vec<Place>,
     pub inside: Vec<bool>,
     pub gaps: Vec<(i32, i32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Hidden,
+    After,
+    Inside { room: f32, from: i32 },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -388,10 +397,10 @@ pub fn geometry(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[
         y += h;
         r
     });
-    let axis = Rect::new(body.x0, y, body.x1, y + st.top_axis_height);
-    let rows_top = axis.y1 + st.top_pad;
-    let viewport = (body.y1 - rows_top).max(0.0);
-    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, axis, rows_top, viewport }
+    let axis = Rect::new(body.x0, (body.y1 - st.axis_height).max(y), body.x1, body.y1);
+    let rows_top = y + st.top_pad;
+    let viewport = (axis.y0 - rows_top).max(0.0);
+    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, top: y, axis, rows_top, viewport }
 }
 
 pub const NOT_RECORDED_LEGEND: &str = "Not recorded";
@@ -502,7 +511,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k), chip_rect), a),
     };
     let gaps = Decor::keep(gap_marks(&ctx, extent - scroll, scroll, &placed), gaps_b);
-    let playhead = Decor::keep(playhead_marks(&ctx, extent - scroll, chip), playhead_b);
+    let playhead = Decor::keep(playhead_marks(&ctx, chip), playhead_b);
     let legend = geo.legend.map(|r| {
         match legend_b {
             Some((pr, pe, s)) if pr == r && pe == entries => (pr, pe, s),
@@ -576,7 +585,7 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         spoken: (String::new(), String::new(), String::new()),
         runs: Vec::new(),
         runs_stamp: Stamp::fresh(),
-        runs_basis: Basis { bucket: 0, origin: 0, height: 0.0, kind: lane.kind, fits: Vec::new(), inside: Vec::new(), gaps: Vec::new() },
+        runs_basis: Basis { bucket: 0, step: 0, origin: 0, height: 0.0, kind: lane.kind, fits: Vec::new(), inside: Vec::new(), gaps: Vec::new() },
         live: Vec::new(),
         live_stamp: Stamp::fresh(),
         edges: Vec::new(),
@@ -836,10 +845,12 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         before_end.push(reach);
         reach = reach.max(it.end);
     }
-    let fits: Vec<bool> = items.iter().enumerate().map(|(k, _)| fits(c, scale, &items, k, before_end[k], &caches)).collect();
+    let step = inside_step(c);
+    let fits: Vec<Place> = items.iter().enumerate().map(|(k, _)| place_of(c, scale, step, lane.kind, &items, k, before_end[k], &caches)).collect();
     let inside: Vec<bool> = items.iter().map(|it| inside(c, extent(c, scale, it))).collect();
     let basis = Basis {
         bucket: scale.bucket,
+        step,
         origin: c.origin,
         height: line.height,
         kind: lane.kind,
@@ -937,6 +948,50 @@ fn label_of<'a>(it: &Item<'_>, caches: &'a [RunCache]) -> Option<&'a (ShapedText
     it.caches.last().and_then(|&k| caches.get(k)).and_then(|rc| rc.label.as_ref())
 }
 
+fn tabs(c: &Context<'_, '_>, it: &Item<'_>) -> (f32, f32) {
+    let tab = c.cx.styles.table.partial_tab_w;
+    let lead = it.facts.first().is_some_and(|f| f.since != Since::Seen);
+    let trail = !it.open && it.facts.last().is_some_and(|f| f.until == Until::Unseen);
+    (if lead { tab } else { 0.0 }, if trail { tab } else { 0.0 })
+}
+
+fn inside_step(c: &Context<'_, '_>) -> i32 {
+    let per_px = 1.0 / crate::window::hours_px(c.window, c.geo.plot);
+    let step = (per_px.log2() * f64::from(c.cx.styles.timeline.inside_step_count)).floor();
+    if step.is_finite() { step as i32 } else { 0 }
+}
+
+#[expect(clippy::too_many_arguments, reason = "a label's place is decided from the lane's items, their scale and the labels already placed")]
+fn place_of(c: &Context<'_, '_>, scale: Scale, step: i32, kind: Kind, items: &[Item<'_>], k: usize, covered: i32, caches: &[RunCache]) -> Place {
+    let st = &c.cx.styles.timeline;
+    let it = &items[k];
+    let Some((text, _)) = label_of(it, caches) else { return Place::Hidden };
+    let end_now = if it.open { m_end(c) } else { it.end };
+    let start = it.start.max(c.window.start);
+    let hours = f64::from(end_now - start);
+    if kind != Kind::Group && it.shape == Shape::Bar && hours >= f64::from(st.min_run) * scale.grain {
+        let n = f64::from(st.inside_step_count);
+        let exact = 1.0 / crate::window::hours_px(c.window, c.geo.plot);
+        let (least, most) = if it.open { (exact, exact) } else { ((f64::from(step) / n).exp2(), (f64::from(step.saturating_add(1)) / n).exp2()) };
+        let px = (hours / most) as f32;
+        let (lead, trail) = tabs(c, it);
+        let lead = if start == it.start { lead } else { 0.0 };
+        let room = px - lead - trail - st.run_label_gap - st.run_label_gap;
+        if px >= st.inside_min && room > 0.0 {
+            let from = c.data(start) + (f64::from(lead + st.run_label_gap) * least) as f32;
+            let to = c.data(start) + (f64::from(lead + st.run_label_gap + text.width.min(room)) * most) as f32;
+            let clear = items.iter().enumerate().all(|(j, o)| {
+                let (a, b) = extent(c, scale, o);
+                j == k || b <= from || a >= to
+            });
+            if clear {
+                return Place::Inside { room, from: start };
+            }
+        }
+    }
+    if fits(c, scale, items, k, covered, caches) { Place::After } else { Place::Hidden }
+}
+
 fn fits(c: &Context<'_, '_>, scale: Scale, items: &[Item<'_>], k: usize, covered: i32, caches: &[RunCache]) -> bool {
     let st = &c.cx.styles.timeline;
     let it = &items[k];
@@ -982,7 +1037,7 @@ fn faded(c: Color, by: f32) -> Color {
 }
 
 #[expect(clippy::too_many_arguments, reason = "one item is placed from the lane's geometry, its scale and its cached labels together")]
-fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'_>, it: &Item<'_>, fits: bool, caches: &[RunCache], out: &mut Vec<Mark>) {
+fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'_>, it: &Item<'_>, place: Place, caches: &[RunCache], out: &mut Vec<Mark>) {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let (hx0, hx1) = extent(c, scale, it);
@@ -1045,7 +1100,33 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             (y0, y1)
         }
     };
-    if fits && let Some((text, look)) = label_of(it, caches) {
+    if let Place::Inside { room, from } = place
+        && let Some(said) = last.label_said()
+    {
+        let tab = &cx.styles.table;
+        let partial = matches!(said.look, Look::Partial | Look::AtLeast);
+        let room = if partial { room - tab.partial_tab_w - st.run_label_gap } else { room };
+        let lead = if from == it.start { tabs(c, it).0 } else { 0.0 };
+        let lx = c.data(from);
+        let text = cx.shape(&said.drawn, st.inside_font, Some(room.max(0.0)));
+        let ground = mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(ink.r(), ink.g(), ink.b(), u8::MAX), f32::from(ink.a()) / f32::from(u8::MAX));
+        let on = widget_core::ctx::readable_on(ground, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
+        let used = lead + st.run_label_gap + text.width;
+        let shown = shifted(text, lead + st.run_label_gap);
+        let y = baseline(0.0, h, &shown);
+        out.push(Mark::Text { origin: Tween::from(Point::new(lx, y)), text: shown, ink: on });
+        if partial {
+            let tx = lx + (f64::from(used + st.run_label_gap) * scale.coarse()) as f32;
+            let tw = (f64::from(tab.partial_tab_w) * scale.grain) as f32;
+            let ty = (mid - f32::midpoint(tab.partial_tab_h, 0.0)).round();
+            out.push(Mark::Hatch { rect: Tween::from(Rect::new(tx, ty, tx + tw, ty + tab.partial_tab_h)), radius: 0.0 });
+        }
+        let id = last.id;
+        out.push(Mark::Shown { subject: subject.clone(), fact: format!("label {id}"), shown: Shown::of(said.look) });
+    }
+    if place == Place::After
+        && let Some((text, look)) = label_of(it, caches)
+    {
         let ink = if look.is_missing() { cx.ink(st.sub_ink) } else { cx.ink(st.run_label_ink) };
         let shown = shifted(text.clone(), st.run_label_gap);
         let y = baseline(0.0, h, &shown);
@@ -1143,14 +1224,15 @@ fn axis_marks(c: &Context<'_, '_>, step: i32, chip: Option<Rect>) -> Vec<Mark> {
         return Vec::new();
     }
     let geo = c.geo;
-    let bottom = geo.rows_top + geo.viewport;
     let mut out = Vec::new();
     let all: Vec<Tick> = ticks(c.window, step, geo.plot, cx);
     let hair = cx.hairline();
+    let rule = (c.data(c.window.start), c.data(c.window.end));
+    out.push(Mark::Line { ends: Tween::from((Point::new(rule.0, geo.axis.y0), Point::new(rule.1, geo.axis.y0))), width: hair, ink: cx.ink(st.tick_grid) });
     for t in &all {
         let x = c.data(t.hour);
         if t.year || t.labelled {
-            out.push(Mark::Line { ends: Tween::from((Point::new(x, geo.axis.y1), Point::new(x, bottom))), width: hair, ink: cx.ink(st.tick_grid) });
+            out.push(Mark::Line { ends: Tween::from((Point::new(x, geo.top), Point::new(x, geo.axis.y0))), width: hair, ink: cx.ink(st.tick_grid) });
         }
         if t.labelled {
             let ink = cx.ink(if t.year { st.year_ink } else { st.tick_ink });
@@ -1174,8 +1256,8 @@ fn gap_marks(c: &Context<'_, '_>, shown_extent: f32, scroll: f32, placed: &[Plac
     for g in facts::gaps_over(&c.model.spec.0, c.model.hour, c.window.start, c.window.end) {
         let (x0, x1) = (c.data(g.first), c.data(g.last.saturating_add(1)));
         let seam = |y: f32| y.round().max(geo.rows_top.round()).min(bottom);
-        if geo.rows_top.round() > geo.axis.y1 {
-            out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, geo.axis.y1, x1, geo.rows_top.round())), radius: hatch_radius });
+        if geo.rows_top.round() > geo.top {
+            out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, geo.top, x1, geo.rows_top.round())), radius: hatch_radius });
         }
         for (k, p) in placed.iter().enumerate() {
             let y0 = seam(geo.rows_top + p.top - scroll);
@@ -1191,7 +1273,11 @@ fn gap_marks(c: &Context<'_, '_>, shown_extent: f32, scroll: f32, placed: &[Plac
                 out.push(Mark::Own(None));
             }
         }
-        let rect = Rect::new(x0, geo.axis.y1, x1, bottom.max(geo.axis.y1));
+        let lanes_end = if placed.is_empty() { geo.rows_top.round() } else { bottom };
+        if geo.axis.y0 > lanes_end {
+            out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, lanes_end, x1, geo.axis.y0)), radius: hatch_radius });
+        }
+        let rect = Rect::new(x0, geo.top, x1, geo.axis.y0.max(geo.top));
         gap_reading(&g, rect, &mut out);
     }
     out
@@ -1221,15 +1307,14 @@ fn date_chip(c: &Context<'_, '_>) -> Option<(ShapedText, Rect)> {
     Some((text, Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height)))
 }
 
-fn playhead_marks(c: &Context<'_, '_>, shown_extent: f32, chip: Option<(ShapedText, Rect)>) -> Vec<Mark> {
+fn playhead_marks(c: &Context<'_, '_>, chip: Option<(ShapedText, Rect)>) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let geo = c.geo;
-    let bottom = geo.rows_top + shown_extent.min(geo.viewport).max(0.0);
     let ink = cx.ink(st.playhead);
-    let top = chip.as_ref().map_or(geo.axis.y1, |(_, r)| r.y1);
+    let bottom = chip.as_ref().map_or(geo.axis.y0, |(_, r)| r.y0);
     let half = f32::midpoint(0.0, st.playhead_width);
-    let mut out = vec![Mark::Rect { rect: Tween::from(Rect::new(-half, top, half, bottom.max(top))), radius: 0.0, ink }];
+    let mut out = vec![Mark::Rect { rect: Tween::from(Rect::new(-half, geo.top, half, bottom.max(geo.top))), radius: 0.0, ink }];
     if let Some((text, r)) = chip {
         let px = playhead_x(c);
         let plate = r.translate(-px, 0.0);
