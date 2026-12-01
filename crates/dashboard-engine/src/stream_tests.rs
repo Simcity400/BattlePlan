@@ -772,3 +772,38 @@ fn the_shift_a_window_is_read_at_is_the_pixels_need_or_the_stored_level_one_step
     assert_eq!(shift_for(720, 1_024), 0);
     assert_eq!(shift_for(720, 0), 0, "a history has no shift");
 }
+
+#[test]
+fn a_chart_resized_across_a_width_class_reads_a_new_window_and_holds_its_picture_until_it_comes() {
+    let branch = Span::new(140_000, 140_000 + 3 * YEAR).unwrap();
+    let root = Root::new("resize", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let options = CHART.options(Vec::new()).unwrap();
+    let px = |w: f32| crate::page::scope(&CHART, &options, &scores(), Rect::new(0.0, 0.0, w, 300.0)).unwrap().px;
+    assert_eq!((px(500.0), px(640.0), px(720.0), px(760.0), px(1_200.0)), (512, 512, 512, 1_024, 1_024), "a width class is the nearest power of two");
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    let before = page.hosted(0).source();
+    let (wide, _) = page.hosted(0).shows().unwrap();
+    page.place(0, Rect::new(0.0, 0.0, 700.0, 300.0));
+    assert_eq!(page.hosted(0).source(), before, "a resize inside the class keeps the source and its window");
+    page.place(0, Rect::new(0.0, 0.0, 1_400.0, 300.0));
+    let after = page.hosted(0).source();
+    assert_eq!(page.engine().scope(after).map(|s| s.px), Some(1_024));
+    let frame = page.frame(&clock);
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!(matches!(page.hosted(0).body(), Body::Held { .. }), "until the new window answers, the old picture is held: {:?}", page.hosted(0).body());
+    for request in frame.requests {
+        let delivery = store.read(page.engine().instance(request.source), &request);
+        page.deliver(delivery);
+    }
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+    let (narrow, _) = page.hosted(0).shows().unwrap();
+    assert!(narrow.slice().unwrap().window.shift() < wide.slice().unwrap().window.shift(), "the wider chart reads a finer window");
+    assert_eq!(page.sources().count(), 1, "the old window's source is released");
+    assert!(!page.engine().is_live(before));
+}
