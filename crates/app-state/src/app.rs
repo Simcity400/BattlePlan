@@ -5,7 +5,7 @@ use playback_clock::Sample;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Holding, Order, Part};
+use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Holding, Order, Part, Wants};
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
@@ -62,7 +62,7 @@ pub enum AppEvent {
     Show(Role),
     Campaign(Role, CampaignEvent),
     Bake(BakeEvent),
-    Missing { role: Role, revision: String, branch: u64, from: Option<i32> },
+    Missing { role: Role, revision: String, branch: u64, from: Option<i32>, wants: Wants },
     Damaged { role: Role, revision: String, branch: u64, part: Part },
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
@@ -533,9 +533,9 @@ impl App {
                 let outcome = self.bakes.step(event);
                 self.baked(outcome)
             }
-            AppEvent::Missing { role, revision, branch, from } => match self.bake_key(role, revision, branch) {
+            AppEvent::Missing { role, revision, branch, from, wants } => match self.bake_key(role, revision, branch) {
                 Some((chain, recording, path)) => {
-                    let outcome = self.bakes.step(BakeEvent::Missing(Order { chain, recording, path, from }));
+                    let outcome = self.bakes.step(BakeEvent::Missing(Order { chain, recording, path, from, wants }));
                     self.baked(outcome)
                 }
                 None => Outcome::Ignored(Ignored::NotNow),

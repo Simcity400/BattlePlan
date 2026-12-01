@@ -356,6 +356,27 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
     assert_eq!(asks(&page.requests(&paused)), [(0, 2_000, 0)], "new coverage asks again, for that source only");
 }
 
+#[test]
+fn a_source_no_bake_plans_says_why_it_waits_until_its_reading_comes() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("factories", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(2_000.0, 0.0, false, 0);
+    let army = page.engine().instance(0).clone();
+    page.set_waiting(&army, Some(Arc::from("Waiting for the running bake to end.")));
+    for request in page.requests(&paused) {
+        page.deliver(Delivery { request, found: Found::Nothing });
+    }
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).body(), &Body::Waiting);
+    assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 0% hourly, 0% daily. Waiting for the running bake to end."), "a waiting source names why no bake prepares it");
+    assert_eq!(page.panel(1).frame().summary.as_deref(), Some("Baked 0% hourly, 0% daily"), "a source a bake plans shows only its progress");
+    assert!(page.requests(&paused).is_empty(), "the reason asks nothing again");
+    page.set_waiting(&army, None);
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 0% hourly, 0% daily"), "once a bake plans it, the reason goes");
+}
+
 fn hosted(rect: Rect) -> Placement {
     let view = ::catalogue::view("army-size", "race").unwrap();
     let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap();

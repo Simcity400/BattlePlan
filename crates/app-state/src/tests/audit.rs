@@ -674,8 +674,8 @@ fn baking(app: &App, pick: u32) -> AppEvent {
     match (pick % 10, child) {
         (0 | 1, Some((token, "starting" | "exited-early" | "abandoned" | "unanswered"))) => AppEvent::Bake(if pick / 10 % 3 == 0 { BakeEvent::NotStarted { token, why: "Not installed.".into() } } else { BakeEvent::Started { token, pid: 100 + pick % 50 } }),
         (0 | 1 | 2, Some((token, _))) => AppEvent::Bake(BakeEvent::Exited { token, exit }),
-        (0..=3, None) => AppEvent::Missing { role, revision, branch, from: None },
-        (3, Some(_)) => AppEvent::Missing { role, revision: [revision, "other".into()][pick as usize / 10 % 2].clone(), branch, from: None },
+        (0..=3, None) => AppEvent::Missing { role, revision, branch, from: None, wants: super::bake::wants_of(pick / 4) },
+        (3, Some(_)) => AppEvent::Missing { role, revision: [revision, "other".into()][pick as usize / 10 % 2].clone(), branch, from: None, wants: super::bake::wants_of(pick / 4) },
         (4, _) => [AppEvent::Campaign(role, CampaignEvent::Close), AppEvent::ChooseJoin { role, segment: "s1".into(), parent: [None, Some("p1".to_owned())][pick as usize / 10 % 2].clone() }, AppEvent::Campaign(role, CampaignEvent::ChooseBranch(u64::from(pick / 10 % 2)))][pick as usize / 20 % 3].clone(),
         (5, _) => AppEvent::Damaged { role, revision, branch, part },
         (6, _) => AppEvent::Bake(BakeEvent::Rebaked { token: token_for(app, |r| *r == Request::Rebuild, pick), outcome: [Rebaked::Done, Rebaked::Held("readers present".into()), Rebaked::Held("readers present".into()), Rebaked::Failed("Access is denied.".into())][pick as usize / 10 % 4].clone() }),
