@@ -155,6 +155,10 @@ impl Window {
     }
 }
 
+fn unseeded(hour: i32) -> String {
+    format!("the hour stream holds no seed at {hour}, where a read must start")
+}
+
 fn short(shows: i32, needs: i32) -> Result<(), String> {
     if shows < needs {
         return Err(format!("the hour stream shows through {shows}, and the window needs hour {needs}: it is not stored that far yet"));
@@ -184,7 +188,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
     let mut window = Window { first: unit_first, per, skip, pieces: vec![BTreeMap::new(); usize::try_from(b - a).unwrap_or(0)] };
     let mut decoder = Decoder::default();
     let mut failed: Result<(), String> = Ok(());
-    let (state, absent) = match level {
+    let population = match level {
         Some(level) => {
             let mut reader = LevelReader::only(keys);
             let stop = (bucket_start(b, shift) >> unit_shift) - 1;
@@ -210,17 +214,25 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
             let edge_chunk = crate::chunk_of(&chunks, edge_from).ok_or("the open bucket is outside the branch")?;
             let segment = i32::try_from((i64::from(edge_from) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(edge_from).max(chunks[edge_chunk].first());
             if segment < edge_from {
+                let mut population = Population::default().only(keys);
                 let shows = source.hours(edge_chunk, segment, edge_from - 1, &mut |hour, bytes| {
                     cost.hour_entries += 1;
                     cost.hour_bytes += bytes.len() as u64;
-                    if failed.is_ok() {
-                        failed = decoder.hour(hour, bytes).map(drop).map_err(|e| e.to_string());
+                    if failed.is_err() {
+                        return;
+                    }
+                    match decoder.hour(hour, bytes) {
+                        Ok(records) if hour == segment && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(unseeded(segment)),
+                        Ok(records) => drop(population.hour(hour, &records)),
+                        Err(e) => failed = Err(e.to_string()),
                     }
                 })?;
                 failed.clone()?;
                 short(shows, edge_from - 1)?;
+                population
+            } else {
+                Population::resume(reader.carried, reader.absent).only(keys)
             }
-            (reader.carried, reader.absent)
         }
         None => {
             let mut population = Population::default().only(keys);
@@ -241,7 +253,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                         return;
                     }
                     match decoder.hour(hour, bytes) {
-                        Ok(records) if hour == from && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(format!("the hour stream holds no seed at {from}, where a read must start")),
+                        Ok(records) if hour == from && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(unseeded(from)),
                         Ok(records) => {
                             population.hour(hour, &records);
                             let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h) })).collect();
@@ -253,13 +265,12 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 failed.clone()?;
                 short(shows, through)?;
             }
-            let absent = population.replay().absent().cloned();
-            (population.state, absent)
+            population
         }
     };
-    let entered: BTreeMap<u64, Held> = state.into_iter().filter(|(k, h)| wanted(keys, *k) && *h != Held::Absent).collect();
+    let entered: BTreeMap<u64, Held> = population.state.iter().filter(|(k, h)| wanted(keys, **k) && **h != Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
     let closed = window.finish();
-    let mut edge = Edge { from: edge_from, through: None, shift, decoder, population: Population::resume(entered.clone(), absent).only(keys), keys: keys.cloned() };
+    let mut edge = Edge { from: edge_from, through: None, shift, decoder, population, keys: keys.cloned() };
     let mut gains = Vec::new();
     edge.extend(source, last, &mut cost, &mut gains)?;
     Ok(Read { shift, first: a, closed, entered, edge, gains, cost })
