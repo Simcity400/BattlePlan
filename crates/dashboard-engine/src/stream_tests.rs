@@ -1064,3 +1064,28 @@ fn discarding_zoom_scopes_releases_their_store_windows() {
     }
     assert_eq!(store.windows(), 1, "after a hundred ranges the store holds the one window still shown");
 }
+
+#[test]
+fn a_resized_chart_holds_its_last_displayed_resolution_while_the_next_hour_loads() {
+    let branch = Span::new(240_000, 240_000 + 3 * YEAR).unwrap();
+    let root = Root::new("resize-hold", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let hour = branch.last() - 10;
+    let mut clock = Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    let (coarse, _) = page.hosted(0).shows().unwrap();
+    page.place(0, Rect::new(0.0, 0.0, 1_400.0, 300.0));
+    drive(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+    let (fine, _) = page.hosted(0).shows().unwrap();
+    assert!(fine.slice().unwrap().window.shift() < coarse.slice().unwrap().window.shift(), "the wider chart displays a finer window");
+    clock.position += 1.0;
+    let _late = page.frame(&clock);
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!(matches!(page.hosted(0).body(), Body::Held { .. }), "the next hour is not answered yet: {:?}", page.hosted(0).body());
+    let (held, at) = page.hosted(0).shows().unwrap();
+    assert_eq!((held.slice().unwrap().window.shift(), at), (fine.slice().unwrap().window.shift(), hour), "the picture held is the finer one last displayed, not the superseded coarse window");
+}
