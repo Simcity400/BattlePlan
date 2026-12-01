@@ -408,7 +408,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             (Some(a), Some(b)) => stepped(a, b).1,
             _ => false,
         };
-        Prior { model: p.model, extends: extends && p.model.spec == model.spec && p.model.looks == model.looks, still, heads: still && next_same, layout: p.layout }
+        Prior { model: p.model, extends: extends && p.model.spec == model.spec && p.model.looks == model.looks && model.coverage_extends(p.model), still, heads: still && next_same, layout: p.layout }
     });
     let mut prior = prior;
     let st: &TimeChartStyle = &cx.styles.time_chart;
