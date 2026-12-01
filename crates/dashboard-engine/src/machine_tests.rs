@@ -149,6 +149,7 @@ struct World {
     now: Frontiers,
     states: HashMap<(u64, i32, u8), Arc<State>>,
     damaged: Vec<Span>,
+    wounds: HashMap<i32, u64>,
     streams: HashMap<(u64, u8), Memory>,
     windows: HashMap<(u64, u8, Scope), (Arc<Window>, Edge, i32, u32)>,
 }
@@ -196,7 +197,7 @@ fn tagged(gains: Vec<chart_read::Gain>, shift: u32) -> Vec<(i32, Gain)> {
 
 impl World {
     fn new(now: Frontiers) -> Self {
-        World { now, states: HashMap::new(), damaged: Vec::new(), streams: HashMap::new(), windows: HashMap::new() }
+        World { now, states: HashMap::new(), damaged: Vec::new(), wounds: HashMap::new(), streams: HashMap::new(), windows: HashMap::new() }
     }
 
     fn window(&mut self, generation: u64, quality: Quality, hour: i32, through: i32, scope: Scope) -> Content {
@@ -249,7 +250,8 @@ impl World {
             return Found::Outside;
         }
         if let Some(unit) = damaged.iter().filter(|u| blocked(**u, request.window, hour)).min_by_key(|u| u.first()) {
-            return Found::Damaged(*unit);
+            let wound = self.wounds.get(&unit.first()).copied().unwrap_or(0);
+            return Found::Damaged { chunk: *unit, why: format!("synthetic damage {wound} of hours {} to {}", unit.first(), unit.last()) };
         }
         if let Some(scope) = request.window {
             if hour <= at.fine {
@@ -312,6 +314,7 @@ enum Op {
     Remove,
     Restore,
     Reopt,
+    Rearrange { pick: usize },
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -333,6 +336,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Remove),
         1 => Just(Op::Restore),
         1 => Just(Op::Reopt),
+        1 => any::<usize>().prop_map(|pick| Op::Rearrange { pick }),
     ]
 }
 
@@ -697,6 +701,7 @@ impl Run {
                 let hour = first + i32::try_from(pick % usize::try_from(last - first + 1).unwrap_or(1)).unwrap_or(0);
                 if recorded(request.hour) && recorded(hour) && !self.world.damaged.contains(&unit_of(hour)) {
                     self.world.damaged.push(unit_of(hour));
+                    *self.world.wounds.entry(unit_of(hour).first()).or_default() += 1;
                 }
                 self.world.answer(self.world.now, &request)
             }
@@ -712,7 +717,7 @@ impl Run {
                 {
                     self.delivered.push((source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
                 }
-                if let Found::Damaged(chunk) = &found {
+                if let Found::Damaged { chunk, .. } = &found {
                     let instance = self.page.engine().instance(source).clone();
                     let known = self.reports.iter().any(|d| d.instance == instance && d.chunk == *chunk) || self.owed.contains(&(instance.clone(), *chunk));
                     if !known {
@@ -760,7 +765,7 @@ impl Run {
             for source in sources {
                 self.live.retain(|_, (r, _)| r.source != source);
                 for ((s, hour, _), t) in &mut self.told {
-                    if *s == source && within(damage.chunk, *hour) && matches!(t.found, Found::Damaged(_)) {
+                    if *s == source && within(damage.chunk, *hour) && matches!(t.found, Found::Damaged { .. }) {
                         t.retried = true;
                     }
                 }
@@ -914,7 +919,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
         Body::Failed { failure, retry } => {
             let instance = run.page.engine().instance(source).clone();
             let why = match (run.known_damaged(source, hour), told.map(|t| &t.found)) {
-                (Some(chunk), _) | (None, Some(&Found::Damaged(chunk))) => Some(dataset::Failure::Damaged { instance, chunk }.to_string()),
+                (Some(chunk), _) | (None, Some(&Found::Damaged { chunk, .. })) => Some(dataset::Failure::Damaged { instance, chunk }.to_string()),
                 (None, Some(Found::Failed(why))) => Some(why.clone()),
                 _ => None,
             };
@@ -949,7 +954,7 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
         let instead = match t.map(|t| &t.found) {
             _ if damaged => Some(matches!(s.body, Body::Failed { .. })),
             Some(Found::Outside) => Some(matches!(s.body, Body::OutsideRecording { .. })),
-            Some(Found::Failed(_) | Found::Damaged(_)) => Some(matches!(s.body, Body::Failed { .. })),
+            Some(Found::Failed(_) | Found::Damaged { .. }) => Some(matches!(s.body, Body::Failed { .. })),
             _ if refused || t.is_some_and(|t| t.exact(hour).is_some()) && !outranked && !drawable(widget, hour) => Some(matches!(s.body, Body::NotRecorded { .. })),
             _ if t.is_some_and(|t| t.drawable_exact(widget, hour)) && !outranked && !matches!(s.body, Body::Picture) => return Err(format!("the exact reading for {hour} is presented as {:?}", s.body)),
             _ => None,
@@ -1262,6 +1267,18 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.check()?;
             }
             Op::Remove | Op::Restore => {}
+            Op::Rearrange { pick } if !run.pending.is_empty() && run.present[TABLE_WIDGET] => {
+                let at = pick % run.pending.len();
+                run.hand(at, How::Now)?;
+                run.present[TABLE_WIDGET] = false;
+                run.arrange()?;
+                run.present[TABLE_WIDGET] = true;
+                run.fresh_widget(TABLE_WIDGET);
+                run.hidden[TABLE_WIDGET] = false;
+                run.arrange()?;
+                run.check()?;
+            }
+            Op::Rearrange { .. } => {}
             Op::Reopt => {
                 let top = if run.views[0].1.count("top") == Some(5) { 10 } else { 5 };
                 run.views[0].1 = run.views[0].0.options([("top".to_owned(), OptionValue::Count(Some(top)))]).unwrap();
@@ -1400,7 +1417,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
         let frame = page.frame(&clock);
         reports.extend(frame.damaged);
         for request in frame.requests {
-            page.deliver(Delivery { request, found: Found::Damaged(chunk) });
+            page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned() } });
         }
         page.update(&cx, &clock, DT, Fades::NONE, |_, _| {});
         let Body::Failed { failure, retry } = page.hosted(0).body() else { panic!("at {at} the widget shows {:?}", page.hosted(0).body()) };
@@ -1422,7 +1439,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
     clock.generation += 1;
     let frame = page.frame(&clock);
     for request in frame.requests {
-        page.deliver(Delivery { request, found: Found::Damaged(chunk) });
+        page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned() } });
     }
     assert_eq!(page.frame(&clock).damaged.len(), 1, "damaged again after its repair, the unit is reported again");
 }

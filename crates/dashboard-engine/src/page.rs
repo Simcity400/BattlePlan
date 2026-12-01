@@ -160,11 +160,12 @@ impl Page {
     }
 
     fn settle(&mut self) {
-        for source in 0..self.engine.sources() {
-            if self.engine.is_live(source) && !self.widgets.iter().any(|w| w.source() == source) {
-                self.engine.release(source);
-            }
+        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source)).collect();
+        for source in unseen {
+            self.engine.release(source);
         }
+        let engine = &self.engine;
+        self.due.retain(|(source, _)| engine.is_live(*source));
         self.hush();
     }
 
@@ -210,11 +211,10 @@ impl Page {
     }
 
     fn hush(&mut self) {
-        for source in 0..self.engine.sources() {
+        let live: Vec<SourceId> = self.engine.live().collect();
+        for source in live {
             let heard = self.widgets.iter().any(|w| w.source() == source && !self.hidden.contains(&w.placement().key));
-            if self.engine.is_live(source) {
-                self.engine.quiet(source, !heard);
-            }
+            self.engine.quiet(source, !heard);
         }
     }
 
@@ -303,7 +303,7 @@ impl Page {
     }
 
     pub fn sources(&self) -> impl Iterator<Item = (SourceId, &dataset::Instance)> + '_ {
-        (0..self.engine.sources()).filter(|&source| self.engine.is_live(source)).map(|source| (source, self.engine.instance(source)))
+        self.engine.live().map(|source| (source, self.engine.instance(source)))
     }
 
     pub fn set_late(&mut self, frames: u64) {
