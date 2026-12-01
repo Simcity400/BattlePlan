@@ -2319,14 +2319,14 @@ fn a_bar_part_takes_the_pointer_over_the_full_height_of_its_row() {
     let below_y = f32::midpoint(drawn_a.y1, bot0);
     let hit_at = |x: f32, y: f32| p.pick(Point::new(x, y)).map(|h| h.target);
     assert_eq!(hit_at(drawn_a.centre().x, above_y), Some(Target::Body(part_a.clone())), "above part A takes part A");
-    assert_eq!(hit_at(drawn_a.centre().x, below_y), Some(Target::Body(part_a.clone())), "below part A takes part A");
+    assert_eq!(hit_at(drawn_a.centre().x, below_y), Some(Target::Body(part_a)), "below part A takes part A");
     assert_eq!(hit_at(drawn_b.centre().x, above_y), Some(Target::Body(part_b.clone())), "above part B takes part B");
-    assert_eq!(hit_at(drawn_b.centre().x, below_y), Some(Target::Body(part_b.clone())), "below part B takes part B");
+    assert_eq!(hit_at(drawn_b.centre().x, below_y), Some(Target::Body(part_b)), "below part B takes part B");
     let beside_left = f32::midpoint(l.geo.name_x, l.geo.plot_left);
     assert_eq!(hit_at(beside_left, above_y), Some(Target::Body(row0_target.clone())), "beside the part in the name column takes the row");
     if drawn_b.x0 - drawn_a.x1 > 0.5 {
         let gap_x = f32::midpoint(drawn_a.x1, drawn_b.x0);
-        assert_eq!(hit_at(gap_x, above_y), Some(Target::Body(row0_target.clone())), "in the gap between parts takes the row");
+        assert_eq!(hit_at(gap_x, above_y), Some(Target::Body(row0_target)), "in the gap between parts takes the row");
     }
     assert_eq!(hit_at(drawn_a.centre().x, f32::midpoint(top1, bot1)), Some(Target::Body(part_a2)), "row 2 is not stolen by row 1's reach");
     let anchor = p.pick(Point::new(drawn_a.centre().x, above_y)).unwrap().rect;
