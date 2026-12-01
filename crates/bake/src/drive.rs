@@ -1,7 +1,8 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dataset::{Fold, Hour, Registration, Seed, StateCodec, Stream};
+use dataset::fold::Holders;
+use dataset::{Facts, Fold, Hour, Identities, Registration, Seed, StateCodec, Stream};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
@@ -114,10 +115,13 @@ pub(crate) struct Readers<'a> {
     maps: Vec<Vec<usize>>,
     from_start: bool,
     held: Option<Held>,
+    identities: std::sync::Arc<Identities>,
+    holder_tables: Option<[usize; 2]>,
+    holders: Holders,
 }
 
 impl<'a> Readers<'a> {
-    pub(crate) fn new<R: Into<Registration> + Copy>(recording: &'a Recording, stretches: &'a [(u32, i32, i32)], registered: &[R]) -> Self {
+    pub(crate) fn new<R: Into<Registration> + Copy>(recording: &'a Recording, stretches: &'a [(u32, i32, i32)], registered: &[R], facts: &Facts) -> Self {
         let datasets: Vec<Registration> = registered.iter().map(|&r| r.into()).collect();
         let mut tables: Vec<(TableId, Vec<usize>, bool)> = Vec::new();
         for input in datasets.iter().flat_map(|d| d.inputs()) {
@@ -136,7 +140,9 @@ impl<'a> Readers<'a> {
         }
         let maps = datasets.iter().map(|d| d.inputs().iter().map(|input| tables.iter().position(|(table, ..)| *table == input.table).unwrap_or(0)).collect()).collect();
         let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
-        Self { recording, stretches, tables, maps, from_start, held: None }
+        let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
+        let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]);
+        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holders: Holders::default() }
     }
 
     #[cfg(test)]
@@ -158,9 +164,15 @@ impl<'a> Readers<'a> {
             .collect()
     }
 
-    fn fold(&self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
+    fn fold(&mut self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
+        if let Some(map) = self.holder_tables {
+            let at = Hour::new(held.hour, fresh, &held.readers, &map, &held.before);
+            let ((), spent) = timed(|| self.holders.update(&at.input(0), &at.input(1), held.hour, &self.identities));
+            let share = u64::try_from(folds.len().max(1)).unwrap_or(1);
+            costs.iter_mut().for_each(|c| c.fold_ns += spent / share);
+        }
         for ((fold, map), cost) in folds.iter_mut().zip(&self.maps).zip(costs.iter_mut()) {
-            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before)));
+            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before).lending(&self.holders)));
             cost.fold_ns += spent;
             cost.hours += 1;
         }
@@ -188,6 +200,7 @@ impl Feed for Readers<'_> {
         let at = self.stretches.partition_point(|&(_, _, last)| last < hour);
         let Some(&(run, first, _)) = self.stretches.get(at).filter(|&&(_, first, _)| first <= hour) else {
             self.held = None;
+            self.holders.gap();
             for fold in folds.iter_mut() {
                 fold.gap(hour, GAP);
             }

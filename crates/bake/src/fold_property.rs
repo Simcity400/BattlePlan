@@ -49,7 +49,7 @@ fn open(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> 
 
 pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
     let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset], &campaign.facts);
     let mut costs = [Cost::default()];
     let mut bytes = Vec::new();
     campaign
@@ -65,7 +65,7 @@ pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &
 
 pub(crate) fn seeded(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance, hour: i32) -> State {
     let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset], &campaign.facts);
     feed.hour(hour, &mut folds, &mut [Cost::default()]).unwrap();
     folds[0].chain().take(&mut Vec::new());
     folds[0].chain().shown().clone()
@@ -77,7 +77,7 @@ fn day_end(span: Span, hour: i32) -> bool {
 
 fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<(i32, State)> {
     let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset]);
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset], &campaign.facts);
     let mut costs = [Cost::default()];
     let mut out = Vec::new();
     let mut held: Option<std::sync::Arc<State>> = None;
@@ -191,7 +191,7 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commi
         })
         .collect();
     let stop = AtomicBool::new(false);
-    let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &registered), stop: kill.map(|at| (&stop, at)) };
+    let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &registered, &campaign.facts), stop: kill.map(|at| (&stop, at)) };
     drive::produce(cache, chunk, &mut lanes, &mut streams, &mut folds, &mut feed, &stop);
     if kill.is_some() {
         for lane in &mut lanes {
@@ -540,6 +540,48 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
     assert_eq!(found, ["122085 bytes 7b28cdc55036f6804b2a55037cd03a1e669c895ef63ba6be25c8c09418bf2d76", "91598 bytes 72225c1cfbb0270bee35f091e87c3d24ae6af282ff12030ffc88773a25b20742"]);
+}
+
+fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
+    use replay_recording::cells::TableReader;
+    let mut fold = open(campaign, dataset, instance);
+    let mut readers: Vec<TableReader> = dataset
+        .inputs
+        .iter()
+        .map(|input| {
+            let columns: Vec<usize> = input.columns.iter().map(|name| dataset::fold::column(input.table, name)).collect();
+            let mut reader = TableReader::new(&campaign.recording, 0, input.table, Some(&columns)).unwrap();
+            if input.keyed {
+                reader.index_keys();
+            }
+            reader.seek(&campaign.recording, 0).unwrap();
+            reader
+        })
+        .collect();
+    let map: Vec<usize> = (0..readers.len()).collect();
+    let mut before = vec![None; readers.len()];
+    campaign
+        .hours()
+        .map(|hour| {
+            if hour > campaign.span.first() {
+                readers.iter_mut().for_each(|reader| assert!(reader.step(&campaign.recording).unwrap()));
+            }
+            fold.hour(&dataset::Hour::new(hour, hour == campaign.span.first(), &readers, &map, &before));
+            fold.take(&mut Vec::new());
+            before.iter_mut().zip(&readers).for_each(|(b, r)| *b = Some(r.status()));
+            fold.shown().clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_fold_alone_shows_what_it_shows_in_a_job() {
+    let campaign = countries(12, 100);
+    for (dataset, instance) in instances() {
+        for ((hour, a), b) in campaign.hours().zip(alone(&campaign, dataset, &instance)).zip(hourly(&campaign, dataset, &instance)) {
+            same("a fold holding its own holders against one lent the job's", &instance, hour, &a, &b).unwrap();
+        }
+    }
 }
 
 #[test]

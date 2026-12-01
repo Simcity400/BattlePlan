@@ -291,7 +291,7 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, trusted: bool
     };
     let mut folds: Vec<drive::Folding> = job.units.iter().zip(&registered).map(|(u, r)| drive::Folding::open(*r, &plan.instances[u.instance], &opened.facts)).collect();
     let recording = opened.source.replay_ref().recording();
-    let mut feed = drive::Readers::new(recording, &opened.recording.segments, &registered);
+    let mut feed = drive::Readers::new(recording, &opened.recording.segments, &registered, &opened.facts);
     let mut units: Vec<UnitLanes> = job.units.iter().zip(&registered).enumerate().map(|(i, (u, r))| unit_lanes(&opened.recording, *r, &plan.instances[u.instance], job.chunk, i, Some(plan), trusted)).collect();
     let mut lanes: Vec<drive::Lane> = units.iter_mut().filter_map(|u| u.chain.take()).collect();
     let mut stream_lanes: Vec<streams::StreamLane> = units.iter_mut().filter_map(|u| u.stream.take()).collect();
@@ -335,7 +335,7 @@ pub(crate) fn fold_unit<'a>(cache: &Cache, recording: &Recording, registration: 
 
 fn rebuild_unit(opened: &Opened, cache: &Cache, registration: dataset::Registration, instance: &Instance, chunk: Span, stop: &AtomicBool) -> (Cost, io::Result<Done>) {
     let recording = opened.source.replay_ref().recording();
-    let mut feed = drive::Readers::new(recording, &opened.recording.segments, &[registration]);
+    let mut feed = drive::Readers::new(recording, &opened.recording.segments, &[registration], &opened.facts);
     fold_unit(cache, &opened.recording, registration, instance, chunk, stop, drive::Folding::open(registration, instance, &opened.facts), &mut feed)
 }
 

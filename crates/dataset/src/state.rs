@@ -411,6 +411,7 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<
     let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
     let mut changed: Vec<(usize, usize, Cell)> = Vec::new();
     singles.sort_by_key(|&(id, column, _)| (id, column));
+    crate::fold::visit(changes.len() + singles.chunk_by(|a, b| a.0 == b.0).count());
     let mut set = singles.drain(..).peekable();
     while let Some((id, column, mut cell)) = set.next() {
         while let Some((.., later)) = set.next_if(|next| next.0 == id && next.1 == column) {
@@ -727,7 +728,6 @@ impl<K: Ord + Copy> Shown<K> {
     fn take_delta(&mut self, w: &mut Writer) -> bool {
         let changes = std::mem::take(&mut self.rows);
         let mut singles = std::mem::take(&mut self.cells);
-        crate::fold::visit(changes.len() + singles.len());
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
         let day = self.day.start.is_none().then_some(&mut self.day);
