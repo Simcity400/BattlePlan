@@ -686,7 +686,7 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let mut versions: Vec<(&str, u32)> = instances().iter().map(|(d, _)| (d.descriptor.name, d.descriptor.version)).chain(streamed().iter().map(|(r, _)| (r.name(), r.descriptor().version))).collect();
     versions.sort_unstable();
     versions.dedup();
-    assert_eq!(versions, [("diplomacy.subjects", 3), ("land.army", 7), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
+    assert_eq!(versions, [("diplomacy.subjects", 3), ("land.army", 8), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
