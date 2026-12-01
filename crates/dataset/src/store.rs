@@ -156,19 +156,18 @@ pub fn stream_frontier(cache: &timeline::Cache, keys: &[(Level, CacheKey)], chun
     Ok((through >= chunk.first()).then_some(through))
 }
 
-pub fn frontier(cache: &timeline::Cache, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> Result<timeline::Frontier, timeline::Error> {
-    let none = timeline::Frontier { fine_through: chunk.first() - 1, coarse_through: None };
+pub fn frontier(cache: &timeline::Cache, recording: &Recording, registration: crate::Registration, instance: &Instance, chunk: Span) -> Result<Option<timeline::Frontier>, timeline::Error> {
     let mut out = timeline::Frontier { fine_through: chunk.last(), coarse_through: Some(chunk.last()) };
     if registration.chain() {
-        let Some(cursor) = cache.open(&cache_key(recording, instance, chunk), chunk, crate::StateCodec)? else { return Ok(none) };
+        let Some(cursor) = cache.open(&cache_key(recording, instance, chunk), chunk, crate::StateCodec)? else { return Ok(None) };
         out = cursor.frontier();
     }
     if registration.streams().is_some() {
-        let Some(through) = stream_frontier(cache, &stream_keys(recording, instance, chunk), chunk)? else { return Ok(none) };
+        let Some(through) = stream_frontier(cache, &stream_keys(recording, instance, chunk), chunk)? else { return Ok(None) };
         out.fine_through = out.fine_through.min(through);
         out.coarse_through = out.coarse_through.map(|coarse| coarse.min(through));
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -602,5 +602,5 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
 }
 
 pub fn frontier(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, pass: Pass) -> Option<i32> {
-    through(dataset::frontier(cache, recording, registration, instance, chunk).ok()?, chunk, pass)
+    through(dataset::frontier(cache, recording, registration, instance, chunk).ok().flatten()?, chunk, pass)
 }

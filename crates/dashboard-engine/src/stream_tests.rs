@@ -394,7 +394,7 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     let found = ask(&mut store, &scores(), 4_320 + 900, scope);
     let (slice, shows, quality) = window(&found);
     let partial = dataset::chunks(branch)[1];
-    let unit = dataset::frontier(&root.cache, &root.recording, registered("test.scores").unwrap(), &scores(), partial).unwrap().fine_through;
+    let unit = dataset::frontier(&root.cache, &root.recording, registered("test.scores").unwrap(), &scores(), partial).unwrap().unwrap().fine_through;
     assert!(unit > partial.first() && unit <= frontier, "the unit is partly baked: {unit}");
     assert_eq!((shows, quality), (unit, Quality::Beyond), "the window shows what all the unit's files hold and says it is short of the hour asked");
     assert_eq!(slice.through, unit);
@@ -1289,4 +1289,16 @@ fn a_table_series_level_becoming_available_wakes_its_chart() {
     let mut store = root.store();
     settle_paused(&mut page, &mut store, &kit, &clock);
     assert_eq!(page.hosted(0).body(), &Body::Picture, "the level's commit moves the unit's progress and wakes the chart");
+}
+
+#[test]
+fn a_stream_opened_at_the_minimum_representable_hour_reads_that_hour_once() {
+    let branch = Span::new(i32::MIN, i32::MIN + 2_000).unwrap();
+    let root = Root::new("minimum", branch);
+    root.write(&scores(), &series(branch, 3, &[]), branch.last(), true);
+    let mut store = root.store();
+    let found = ask(&mut store, &scores(), i32::MIN, Scope { trailing: None, px: 512, zoom: None });
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality, slice.through, slice.window.first), (i32::MIN, Quality::Exact, i32::MIN, i32::MIN), "the first representable hour is read");
+    assert_eq!(store.cost().hour_entries, 1, "and read once");
 }

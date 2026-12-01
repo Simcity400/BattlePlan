@@ -52,6 +52,10 @@ pub(crate) fn reach(branch: Span, scope: Scope, hour: i32) -> (i32, i32) {
 
 type Streams = HashMap<(Instance, usize, Option<u32>), StreamCursor>;
 
+fn before(from: i32) -> Result<i32, String> {
+    from.checked_sub(1).ok_or_else(|| "nothing is stored before the first representable hour".to_owned())
+}
+
 struct Files<'a> {
     cache: &'a Cache,
     recording: &'a Recording,
@@ -96,7 +100,7 @@ impl Files<'_> {
                 let span = cursor.span();
                 let (from, through) = (from.max(span.first()), through.min(span.last()));
                 if from > through {
-                    return Ok(from - 1);
+                    return before(from);
                 }
                 let read = cursor.each_hour(from, through, |hour, bytes| each(hour, bytes)).map(|p| p.shows);
                 self.short |= read.as_ref().is_ok_and(|&shows| shows < through);
@@ -104,7 +108,7 @@ impl Files<'_> {
             }
             Ok(None) => {
                 self.short = true;
-                return Ok(from - 1);
+                return before(from);
             }
             Err(error) => Err(error),
         };
@@ -278,32 +282,33 @@ impl Store {
         Files { cache, recording, instance, chunks, streams, failed: None, reading: None, short: false }
     }
 
-    fn supported(&mut self, instance: &Instance, registration: Registration, chunk: usize) -> Result<Frontier, timeline::Error> {
+    fn supported(&mut self, instance: &Instance, registration: Registration, chunk: usize) -> Result<Option<Frontier>, timeline::Error> {
         let span = self.chunks[chunk];
         let key = (instance.clone(), chunk);
         if self.whole.contains(&key) {
-            return Ok(Frontier { fine_through: span.last(), coarse_through: Some(span.last()) });
+            return Ok(Some(Frontier { fine_through: span.last(), coarse_through: Some(span.last()) }));
         }
         self.refreshes += 1;
         let frontier = dataset::frontier(&self.cache, &self.recording, registration, instance, span)?;
-        if frontier.fine_through == span.last() && frontier.coarse_through == Some(span.last()) {
+        if frontier.is_some_and(|f| f.fine_through == span.last() && f.coarse_through == Some(span.last())) {
             self.whole.insert(key);
         }
         Ok(frontier)
     }
 
-    fn shown(&mut self, instance: &Instance, registration: Registration, from: i32, hour: i32) -> Result<i32, (usize, timeline::Error)> {
-        let (Some(a), Some(z)) = (dataset::chunk_of(&self.chunks, from), dataset::chunk_of(&self.chunks, hour)) else { return Ok(from - 1) };
-        let mut shows = hour;
+    fn shown(&mut self, instance: &Instance, registration: Registration, from: i32, hour: i32) -> Result<Option<i32>, (usize, timeline::Error)> {
+        let (Some(a), Some(z)) = (dataset::chunk_of(&self.chunks, from), dataset::chunk_of(&self.chunks, hour)) else { return Ok(None) };
         for chunk in a..=z {
-            let last = self.chunks[chunk].last();
-            let through = self.supported(instance, registration, chunk).map_err(|error| (chunk, error))?.fine_through;
-            if through < last {
-                shows = shows.min(through.max(from - 1));
-                break;
+            let span = self.chunks[chunk];
+            let through = self.supported(instance, registration, chunk).map_err(|error| (chunk, error))?.map(|f| f.fine_through).filter(|&t| t >= span.first().max(from));
+            match through {
+                Some(t) if t >= span.last() => {}
+                Some(t) => return Ok(Some(t.min(hour))),
+                None if chunk == a => return Ok(None),
+                None => return Ok(Some((span.first() - 1).min(hour))),
             }
         }
-        Ok(shows)
+        Ok(Some(hour))
     }
 
     fn failure(&mut self, instance: &Instance, failed: Option<(usize, timeline::Error)>, why: String) -> Found {
@@ -341,7 +346,7 @@ impl Store {
         }
         let from = reuse.as_ref().map_or(first, |window| window.through() + 1);
         let shows = if from > hour {
-            hour
+            Some(hour)
         } else {
             match self.shown(instance, registration, from, hour) {
                 Ok(shows) => shows,
@@ -350,6 +355,10 @@ impl Store {
                     return self.failure(instance, Some((chunk, error)), String::new());
                 }
             }
+        };
+        let Some(shows) = shows.or_else(|| reuse.as_ref().map(|window| window.through())) else {
+            self.windows.remove(&key);
+            return Found::Nothing;
         };
         let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
         let result = match reuse {
@@ -407,8 +416,11 @@ impl Store {
     fn records(files: &mut Files<'_>, decoder: &mut Decoder, from: i32, through: i32, cost: &mut chart_read::Cost) -> Result<(Vec<(i32, Gain)>, i32), String> {
         let chunks = files.chunks;
         let mut gains = Vec::new();
+        if from > through {
+            return Ok((gains, through));
+        }
         let mut at = from;
-        let mut shows = from - 1;
+        let mut shows = through;
         while at <= through {
             let chunk = dataset::chunk_of(chunks, at).ok_or("an hour outside the branch")?;
             let last = through.min(chunks[chunk].last());
@@ -479,8 +491,8 @@ impl Read for Store {
             hours += u64::try_from(dataset::hours(span)).unwrap_or(0);
             days += u64::from(span.day_count());
             let Some(registration) = registration.filter(|_| !self.damaged.contains(&(instance.clone(), chunk))) else { continue };
-            let Ok(frontier) = self.supported(instance, registration, chunk) else { continue };
-            hourly += u64::try_from(frontier.fine_through - span.first() + 1).unwrap_or(0);
+            let Ok(Some(frontier)) = self.supported(instance, registration, chunk) else { continue };
+            hourly += u64::try_from(i64::from(frontier.fine_through) - i64::from(span.first()) + 1).unwrap_or(0);
             daily += frontier.coarse_through.filter(|&coarse| coarse >= span.first()).map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));
         }
         Progress { hours_baked: hourly, hours, days_baked: daily, days }
