@@ -273,6 +273,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let names = spec.names_in_ring && !narrow && !hatched_ring;
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     let mut slices = Vec::new();
+    let mut hidden = Vec::new();
     let mut entries = vec![Entry { piece: Piece::Whole, name: label(&spec.label), span: (0.0, 0.0), node: None }];
     let wide = (inner.0, outer.1);
     for (n, arc) in now.iter().enumerate() {
@@ -290,12 +291,13 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 }
                 let subject = c.subject(*row);
                 shown_as(&mut picture, &subject, "slice", if *hatched { Shown::Partial } else { Shown::Exact });
-                slices.push(Slice { piece: arc.piece.clone(), outer: false, a0: arc.a0, a1: arc.a1, then: to });
+                slices.push(Slice { piece: arc.piece.clone(), radii: inner, a0: arc.a0, a1: arc.a1, then: to });
                 let it = c.item(*row);
                 if let Split::Withheld(_) = it.split {
                     shown_as(&mut picture, &subject, "split", Shown::Withheld);
                 }
-                let thick = (arc.a1 - arc.a0) * f32::midpoint(inner.0, inner.1) >= cx.ty(st.sector_share_font).size;
+                let (o0, o1) = (arc.a0.max(to.0), arc.a1.min(to.1));
+                let thick = (o1 - o0) * f32::midpoint(inner.0, inner.1) >= cx.ty(st.sector_share_font).size;
                 if !hatched_ring && thick {
                     let share = it.share.as_ref().filter(|s| !s.text().look.is_missing());
                     let on = crate::layout::on_fill(shownc, cx);
@@ -307,14 +309,14 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                         if names {
                             let w = nt.width.max(stt.width + tab_w);
                             let h = nt.ascent + nt.descent + stt.ascent + stt.descent;
-                            place_box(w, h, centre, inner, arc.a0, arc.a1, cx).map(|p| (p, Some((nt.clone(), w, h)), Some((stt, tab_w))))
+                            place_box(w, h, centre, inner, o0, o1, cx).map(|p| (p, Some((nt.clone(), w, h)), Some((stt, tab_w))))
                         } else {
                             let w = stt.width + tab_w;
                             let h = stt.ascent + stt.descent;
-                            place_box(w, h, centre, inner, arc.a0, arc.a1, cx).map(|p| (p, None, Some((stt, tab_w))))
+                            place_box(w, h, centre, inner, o0, o1, cx).map(|p| (p, None, Some((stt, tab_w))))
                         }
                     });
-                    let placed = placed.or_else(|| names.then(|| place_box(nt.width, nt.ascent + nt.descent, centre, inner, arc.a0, arc.a1, cx).map(|p| (p, Some((nt.clone(), nt.width, nt.ascent + nt.descent)), None))).flatten());
+                    let placed = placed.or_else(|| names.then(|| place_box(nt.width, nt.ascent + nt.descent, centre, inner, o0, o1, cx).map(|p| (p, Some((nt.clone(), nt.width, nt.ascent + nt.descent)), None))).flatten());
                     if let Some((p, name_line, share_line)) = placed {
                         let total_h = name_line.as_ref().map_or(0.0, |(t, _, _)| t.ascent + t.descent) + share_line.as_ref().map_or(0.0, |(t, _)| t.ascent + t.descent);
                         let mut top = p.y - f32::midpoint(total_h, 0.0);
@@ -353,8 +355,12 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                     stripes(key.child("hatch"), centre, outer, angles, None, cx, &mut picture);
                 }
                 shown_as(&mut picture, &c.subject(*row), "slice", if *hatched { Shown::Partial } else { Shown::Exact });
-                slices.push(Slice { piece: arc.piece.clone(), outer: true, a0: arc.a0, a1: arc.a1, then: to });
-                if !show_legend {
+                slices.push(Slice { piece: arc.piece.clone(), radii: outer, a0: arc.a0, a1: arc.a1, then: to });
+                if show_legend {
+                    if let Some(p) = c.tree.parent[*row] {
+                        hidden.push((arc.piece.clone(), p));
+                    }
+                } else {
                     let it = c.item(*row);
                     entries.push(Entry { piece: arc.piece.clone(), name: c.model.rows.cell(*row, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((arc_bounds(centre, outer.1, arc.a0, arc.a1), item_spoken(c, &it))) });
                 }
@@ -364,6 +370,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                     continue;
                 }
                 stripes(key, centre, outer, angles, Some(ground), cx, &mut picture);
+                slices.push(Slice { piece: arc.piece.clone(), radii: outer, a0: arc.a0, a1: arc.a1, then: to });
                 if let Piece::Row(k) = &arc.piece {
                     shown_as(&mut picture, &k.0, "split rest", Shown::Missing);
                 }
@@ -378,19 +385,19 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 if hatched_ring || qualified(c.look(&c.value(*row))) {
                     stripes(key.child("hatch"), centre, outer, angles, None, cx, &mut picture);
                 }
-                slices.push(Slice { piece: arc.piece.clone(), outer: true, a0: arc.a0, a1: arc.a1, then: to });
+                slices.push(Slice { piece: arc.piece.clone(), radii: outer, a0: arc.a0, a1: arc.a1, then: to });
             }
             Kind::Rest => {
                 stripes(key, centre, wide, angles, Some(ground), cx, &mut picture);
                 shown_as(&mut picture, &none, "unaccounted", Shown::Missing);
-                slices.push(Slice { piece: Piece::Rest, outer: false, a0: arc.a0, a1: arc.a1, then: to });
-                slices.push(Slice { piece: Piece::Rest, outer: true, a0: arc.a0, a1: arc.a1, then: to });
+                slices.push(Slice { piece: Piece::Rest, radii: wide, a0: arc.a0, a1: arc.a1, then: to });
                 if !show_legend && let Some(rest) = &c.whole.rest {
                     entries.push(Entry { piece: Piece::Rest, name: label(facts::REST), span: (0.0, 0.0), node: Some((arc_bounds(centre, outer.1, arc.a0, arc.a1), rest_spoken(c, rest))) });
                 }
             }
             Kind::Unsplit => {
                 stripes(key, centre, wide, angles, Some(ground), cx, &mut picture);
+                slices.push(Slice { piece: Piece::Whole, radii: wide, a0: arc.a0, a1: arc.a1, then: to });
             }
         }
     }
@@ -403,7 +410,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
 
     let hole = Rect::new(centre.x - inner.0, centre.y - inner.0, centre.x + inner.0, centre.y + inner.0);
     let whole_rect = centre_marks(c, hole, bounds.width(), narrow, now.is_empty(), &mut picture);
-    hits.push((Piece::Whole, whole_rect));
+    hits.push((Piece::Whole, Tween::from(whole_rect)));
     entries[0].node = Some((whole_rect, whole_spoken(c)));
 
     if footnote {
@@ -454,9 +461,19 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         entries.extend(more);
         area
     });
+    let listed: std::collections::HashMap<&Piece, usize> = entries.iter().enumerate().map(|(i, e)| (&e.piece, i)).collect();
+    let unlisted = hidden
+        .into_iter()
+        .filter(|(piece, _)| !listed.contains_key(piece))
+        .map(|(piece, p)| {
+            let parent = Piece::Row(c.model.rows.rows()[p].key.clone());
+            let at = listed.get(&parent).copied().unwrap_or(0);
+            (piece, at)
+        })
+        .collect();
     composition_shown(c, &mut picture);
     let ring = Some(RingGeo { centre, inner, outer: if w2 < st.outer_min { (0.0, 0.0) } else { outer }, slices, bounds });
-    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, ring, open, expandable, composition: Default::default() }
+    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, unlisted, ring, open, expandable, composition: Default::default() }
 }
 
 fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {

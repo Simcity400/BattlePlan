@@ -1047,3 +1047,36 @@ fn zero_width_track_has_no_reading() {
         }
     }
 }
+
+#[test]
+fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |first: bool| {
+        let mut b = MeterBuilder::new(1, "Mastery", Format::Integer);
+        if first {
+            b.meter("new", Who::named("Newcomer"), known(10), known(200));
+        }
+        b.meter("armour", Who::named("Armour"), known(124), known(200));
+        b.meter("air", Who::named("Air"), known(60), known(200));
+        b.build().unwrap()
+    };
+    let mut p = panel((600.0, 400.0));
+    p.set_model(model(false), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(model(true), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock { dt: 0.02, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false });
+    let armour = MeterTarget::Row(RowKey::from("armour"));
+    let l = p.layout().unwrap();
+    let settled = crate::family::tooltip(p.model().unwrap(), l, &armour).unwrap().anchor;
+    let x = l.body.centre().x;
+    let (at, hit) = (0..400)
+        .map(|y| Point::new(x, y as f32 + 0.5))
+        .find_map(|at| p.pick(at).filter(|h| h.target == Target::Body(armour.clone())).map(|h| (at, h.rect)))
+        .expect("Armour is drawn somewhere");
+    assert_ne!(hit, settled, "mid-glide, Armour is not yet at its settled row");
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(hit), "the tooltip points at Armour's row as drawn mid-glide");
+}
