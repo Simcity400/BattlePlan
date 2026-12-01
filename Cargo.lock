@@ -1076,7 +1076,17 @@ dependencies = [
  "either",
  "engine-executable",
  "engine-native-land",
+ "native-air",
  "native-diplomacy",
+ "native-economy",
+ "native-intelligence",
+ "native-land",
+ "native-naval",
+ "native-players",
+ "native-politics",
+ "native-production",
+ "native-research",
+ "native-wars",
  "native-world",
  "recorder-derive-framework",
  "replay-derive",
@@ -9373,6 +9383,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-air"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
 name = "native-diplomacy"
 version = "0.1.0"
 dependencies = [
@@ -9384,6 +9416,8 @@ dependencies = [
  "either",
  "engine-executable",
  "engine-native-land",
+ "game-model",
+ "proptest",
  "recorder-derive-framework",
  "replay-data",
  "replay-derive",
@@ -9392,8 +9426,193 @@ dependencies = [
  "replay-recording",
  "smallvec",
  "test-unify",
+ "timeline",
  "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
  "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-economy"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-intelligence"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-land"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-naval"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-players"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-politics"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-production"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-research"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
  "widget-timeline",
 ]
 
@@ -9415,6 +9634,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-wars"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "game-model",
+ "proptest",
+ "replay-data",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
 name = "native-world"
 version = "0.1.0"
 dependencies = [
@@ -9426,6 +9667,8 @@ dependencies = [
  "either",
  "engine-executable",
  "engine-native-land",
+ "game-model",
+ "proptest",
  "recorder-derive-framework",
  "replay-data",
  "replay-derive",
@@ -9434,9 +9677,18 @@ dependencies = [
  "replay-recording",
  "smallvec",
  "test-unify",
+ "timeline",
  "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
  "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
  "widget-time-chart",
+ "widget-timeline",
 ]
 
 [[package]]
