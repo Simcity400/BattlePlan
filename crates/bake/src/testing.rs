@@ -915,22 +915,49 @@ pub fn campaign_clock_oracle(
     first_hour: i32,
     last_hour: i32,
 ) -> CampaignClockReply {
+    use replay_data::identity::IdentityCodec;
     let max_hour = stretches.iter().map(|s| s.1).max().unwrap_or(0).max(last_hour).max(0);
     let units = u32::try_from(max_hour + 1).unwrap().div_ceil(720).max(1);
-    let rec = recording(units, |synthetic, ordinal| {
+    let default_session = command_session(1, 1);
+    let identity = sessions.first().map_or(&default_session.identity, |s| &s.identity);
+    let mut content = Vec::new();
+    identity.encode(&mut content).unwrap();
+    let bytes = dataset::testing::recording_bytes(units, content, |synthetic, ordinal| {
         let hour = i32::try_from(ordinal).unwrap();
         if stretches.iter().any(|&(a, b)| a <= hour && hour <= b) {
             snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"fold tests".to_vec() }]);
         }
     });
-    let mut bytes = Vec::new();
-    rec.extents().read_at(0, usize::try_from(rec.revision().length).unwrap(), &mut bytes).unwrap();
-    let mut replay = replay::campaign::Replay::open(bytes).unwrap();
-    for block in &mut replay.index {
-        block.branch = branch;
-    }
-    replay.sessions = sessions.to_vec();
+    let root = dir();
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("oracle.battleplan");
+    std::fs::write(&path, &bytes).unwrap();
+    let rec = replay_recording::columnar_frames::Recording::open_path(&path).unwrap();
+    let kept_sessions = if sessions.is_empty() { vec![default_session] } else { sessions.to_vec() };
+    let records = replay_recording::records::Records {
+        sessions: kept_sessions,
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        &rec,
+        &replay::campaign::writer::Addition { records: Some(&records), facts: None },
+        true,
+        1,
+    )
+    .unwrap();
+    drop(rec);
+    let mut replay = replay::campaign::Replay::open_path(&path).unwrap();
     replay.controls = controls.to_vec();
+    replay.index = (0..units)
+        .map(|page| replay::campaign::BlockIndex {
+            branch,
+            first_hour: i32::try_from(page * 720).unwrap(),
+            last_hour: i32::try_from((page + 1) * 720 - 1).unwrap(),
+            run: 0,
+            page,
+        })
+        .collect();
     let cancelled = AtomicBool::new(false);
     let source = dashboard_base::Source::from_replay(
         dashboard_base::SourceKey { source_id: "oracle".into(), revision: "1".into() },

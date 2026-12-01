@@ -441,6 +441,25 @@ pub fn recording(hours: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Reco
     Recording::open(bytes).unwrap()
 }
 
+pub fn recording_bytes(units: u32, identity_content: Vec<u8>, mut write: impl FnMut(&mut Synthetic, u32)) -> Vec<u8> {
+    use replay_columnar::envelope::{self, Identity};
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let identity = Identity {
+        schema: envelope::schema_digest(&replay_recording::schema::schema().unwrap()),
+        campaign: b"fold tests".to_vec(),
+        content: identity_content,
+        capture_mode: 0,
+    };
+    let mut file = replay_journal::fixtures::writer(writers, identity, |_| {});
+    file.start_run(1, envelope::epoch::START, 0).unwrap();
+    let mut synthetic = Synthetic::new(1, 0).unwrap();
+    for ordinal in 0..units * envelope::UNIT_ORDINALS {
+        write(&mut synthetic, ordinal);
+        synthetic.end_encoded(|manifest, sections| file.hour(manifest, sections)).unwrap().unwrap();
+    }
+    file.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner()
+}
+
 pub type Buckets = BTreeMap<i64, BTreeMap<u64, crate::level::Bucket>>;
 
 fn content(sum: &crate::level::Sum) -> bool {

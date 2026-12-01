@@ -262,3 +262,132 @@ fn open_fills_commands_fact_and_measures_cost() {
     assert!(links_stored > 0);
     assert!(commands.memory_bytes() > 0);
 }
+
+#[test]
+fn a_baked_unit_is_stale_when_control_records_change() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
+    use replay_recording::records::Records;
+    use widget_core::model::{Cell, RowKey};
+    use widget_core::{Fixed, TextValue, Value};
+
+    use crate::testing::{command_packet, command_span};
+
+    dashboard_base::test_fixtures::game::enter();
+    let root = dir("commands-staleness");
+    let zza = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+    let frames = (100..=105).map(|hour| named_frame(hour, &[zza])).collect();
+    let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
+
+    let seed = crate::open(&path, None, None).unwrap();
+    let session = seed.source.replay_ref().sessions[0].clone();
+    let freq = session.qpc_frequency;
+    let first_spans: Vec<_> = (100..=102)
+        .map(|hour| {
+            let base = u64::try_from(hour - 100).unwrap() * 60 * freq;
+            command_span(base, base + 60 * freq, hour, false)
+        })
+        .collect();
+    let first_records = Records {
+        controls: vec![command_packet(seed.branch, session.id, 1, 1, 0, first_spans, |_| {})],
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        seed.source.replay_ref().recording(),
+        &replay::campaign::writer::Addition { records: Some(&first_records), facts: None },
+        true,
+        3,
+    )
+    .unwrap();
+    drop(seed);
+
+    let registration = catalogue::dataset("players.clock").expect("players.clock is catalogued");
+    let descriptor = registration.descriptor();
+    let instance = descriptor.instance(descriptor.defaults());
+    let plan = crate::Plan {
+        instances: vec![instance.clone()],
+        from: None,
+        through: None,
+        workers: 1,
+        registered: vec![registration],
+    };
+    let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
+
+    let bake_once = |opened: &crate::Opened| -> Vec<crate::Done> {
+        let seen = Mutex::new(Vec::new());
+        let baked = crate::bake(
+            opened,
+            &cache,
+            &plan,
+            &|p| seen.lock().unwrap().push(p.done),
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
+        seen.into_inner().unwrap()
+    };
+
+    let read_hour = |opened: &crate::Opened, hour: i32| {
+        let chunk = dataset::chunks(opened.span)[0];
+        let mut cursor = cache
+            .open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec)
+            .unwrap()
+            .expect("players.clock unit is stored");
+        cursor.seek(hour).unwrap();
+        let state = cursor.state().unwrap();
+        let row = state.table.position(&RowKey::from("100")).unwrap_or_else(|| {
+            panic!(
+                "hour {hour}: row 100 missing; state.missing={:?}, rows={:?}",
+                state.missing,
+                state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()
+            )
+        });
+        let rec = state.table.cell(row, state.table.column("recorded").unwrap()).value().and_then(Value::measured).map(Fixed::trunc);
+        let cov = match state.table.cell(row, state.table.column("coverage").unwrap()) {
+            Cell::Text(TextValue::Known(t)) => (t.as_str().to_owned(), true),
+            Cell::Text(TextValue::Partial { text, .. }) => (text.as_str().to_owned(), false),
+            other => panic!("unexpected coverage cell: {other:?}"),
+        };
+        (rec, cov)
+    };
+
+    let before = crate::open(&path, None, None).unwrap();
+    assert_eq!(bake_once(&before), vec![crate::Done::Baked]);
+    assert_eq!(read_hour(&before, 105), (Some(180), ("Incomplete".to_owned(), false)));
+    assert_eq!(bake_once(&before), vec![crate::Done::Present], "unchanged recording serves cached bake");
+
+    let second_spans: Vec<_> = (103..=105)
+        .map(|hour| {
+            let base = u64::try_from(hour - 100).unwrap() * 60 * freq;
+            command_span(base, base + 60 * freq, hour, false)
+        })
+        .collect();
+    let second_records = Records {
+        controls: vec![command_packet(before.branch, session.id, 1, 1, 1, second_spans, |batch| batch.kinds.clear())],
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        before.source.replay_ref().recording(),
+        &replay::campaign::writer::Addition { records: Some(&second_records), facts: None },
+        true,
+        3,
+    )
+    .unwrap();
+
+    let after = crate::open(&path, None, None).unwrap();
+    let chunk = dataset::chunks(before.span)[0];
+    assert_eq!(after.branch, before.branch);
+    assert_eq!(after.recording.segments, before.recording.segments);
+    assert_ne!(after.recording.identity, before.recording.identity, "new control records change committed identity");
+    assert_ne!(
+        dataset::cache_key(&after.recording, &instance, chunk),
+        dataset::cache_key(&before.recording, &instance, chunk),
+        "new control records invalidate the bake cache key"
+    );
+
+    assert_eq!(bake_once(&after), vec![crate::Done::Baked], "unit baked before command arrived is baked again after");
+    assert_eq!(read_hour(&after, 105), (Some(360), ("Complete".to_owned(), true)));
+}
