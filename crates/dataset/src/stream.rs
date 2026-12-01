@@ -40,7 +40,8 @@ impl Reading {
         let scaled = i128::from(part) * 10i128.pow(u32::from(crate::level::SHARE_DECIMALS));
         let whole = i128::from(whole);
         let (quotient, rest) = (scaled / whole, scaled % whole);
-        let rounded = if 2 * rest.abs() >= whole.abs() { quotient + scaled.signum() * whole.signum() } else { quotient };
+        let nearest = if 2 * rest.abs() >= whole.abs() { quotient + scaled.signum() * whole.signum() } else { quotient };
+        let rounded = if nearest == 0 { scaled.signum() * whole.signum() } else { nearest };
         i64::try_from(rounded).map_or_else(|_| Reading::Missing(Arc::from(crate::level::SHARE_OVERFLOW)), Reading::Value)
     }
 }

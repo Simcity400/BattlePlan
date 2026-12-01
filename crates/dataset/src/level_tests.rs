@@ -341,3 +341,24 @@ fn a_stream_with_an_empty_initial_seed_cannot_verify_as_recorded() {
     let refused = level::build(Span::new(0, 15).unwrap(), &stream).expect_err("a first hour that is neither lit nor dark is refused");
     assert!(refused.to_string().contains("neither"), "the refusal names why: {refused}");
 }
+
+#[test]
+fn a_positive_share_below_one_millionth_is_distinguishable_from_zero() {
+    const ZERO: &str = "the world total was zero at this hour";
+    assert_eq!(Reading::share(1, 2_000_001, ZERO), Reading::Value(1), "a positive part is never a recorded zero: it is the smallest unit");
+    assert_eq!(Reading::share(-1, 2_000_001, ZERO), Reading::Value(-1));
+    assert_eq!(Reading::share(0, 2_000_001, ZERO), Reading::Value(0), "only a zero part is a zero share");
+    let stream = emitted(0..16, |hour, out| {
+        out.lit();
+        out.set(1, Reading::share(i64::from(hour % 2), 2_000_001, ZERO));
+    });
+    let got = read(std::slice::from_ref(&level::build(Span::new(0, 15).unwrap(), &stream).unwrap())).unwrap();
+    let bucket = &got[&(0, 0)][&1];
+    assert_eq!((bucket.sum.min, bucket.sum.max), (0, 1), "the level tells the hours with a part from the hours without one");
+    let n = 1_500i64;
+    let sum: i64 = (0..n).map(|_| match Reading::share(1, n, ZERO) {
+        Reading::Value(v) => v,
+        Reading::Missing(_) => 0,
+    }).sum();
+    assert!((sum - 1_000_000).abs() <= n / 2, "each share is rounded on its own, so a whole partition is within half a unit per key of one: {sum}");
+}
