@@ -212,6 +212,9 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                     break;
                 }
                 let from = if chunk == start { checkpoint.max(span.first()) } else { span.first() };
+                if from > through {
+                    break;
+                }
                 source.hours(chunk, from, through, &mut |hour, bytes| {
                     cost.hour_entries += 1;
                     cost.hour_bytes += bytes.len() as u64;

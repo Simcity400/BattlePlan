@@ -6,26 +6,33 @@ use timeline::Span;
 use widget_core::model::series::flag;
 
 use crate::chart_read::{self, Gain, Source, level_for};
-use crate::level::{self, Held, LEVELS, RECORDED, Sum, bucket_of, bucket_start};
-use crate::level_tests::{Hour, oracle, plan, write};
+use crate::level::{self, Held, LEVELS, RECORDED, Sum, bucket_of, bucket_start, level_span};
+use crate::level_tests::{Hour, Op, oracle, plan, write};
 use crate::stream::Decoder;
 use crate::stream_replay::SeriesReplay;
 
 type Entries = Vec<(i32, Vec<u8>)>;
 
-struct Memory {
-    chunks: Vec<Span>,
+pub(crate) struct Memory {
+    pub(crate) chunks: Vec<Span>,
     hours: Vec<Entries>,
     levels: Vec<[Entries; LEVELS.len()]>,
+    pub(crate) shown: Vec<[Option<i32>; 1 + LEVELS.len()]>,
+    pub(crate) fail: Option<usize>,
 }
 
-fn serve(entries: &Entries, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> i32 {
-    let mut shows = from - 1;
-    for (at, bytes) in entries.iter().filter(|(at, _)| (from..=through).contains(at)) {
-        each(*at, bytes);
-        shows = *at;
+fn serve(entries: &Entries, span: Span, frontier: Option<i32>, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+    if let Some(hour) = [from, through].into_iter().find(|&hour| !span.contains(hour)) {
+        return Err(format!("hour {hour} is outside the stored span {}..{}", span.first(), span.last()));
     }
-    shows
+    if from > through {
+        return Err(format!("the stored hours are asked for {from}..{through}, a reversed range"));
+    }
+    let shows = through.min(frontier.unwrap_or(span.last()));
+    for (at, bytes) in entries.iter().filter(|(at, _)| (from..=shows).contains(at)) {
+        each(*at, bytes);
+    }
+    Ok(shows)
 }
 
 impl Source for Memory {
@@ -34,15 +41,19 @@ impl Source for Memory {
     }
 
     fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        Ok(serve(&self.hours[chunk], from, through, each))
+        if self.fail == Some(chunk) {
+            self.fail = None;
+            return Err(format!("chunk {chunk} could not be opened"));
+        }
+        serve(&self.hours[chunk], self.chunks[chunk], self.shown[chunk][0], from, through, each)
     }
 
     fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        Ok(serve(&self.levels[chunk][level], from, through, each))
+        serve(&self.levels[chunk][level], level_span(self.chunks[chunk], LEVELS[level]), self.shown[chunk][level + 1], from, through, each)
     }
 }
 
-fn memory(first: i32, plan: &[Hour], cuts: &[u16]) -> (Memory, Entries) {
+pub(crate) fn memory(first: i32, plan: &[Hour], cuts: &[u16]) -> (Memory, Entries) {
     let last = first + i32::try_from(plan.len()).unwrap_or(1) - 1;
     let mut starts: Vec<i32> = cuts.iter().map(|c| first + i32::from(*c)).filter(|h| *h > first && *h <= last).collect();
     starts.sort_unstable();
@@ -53,7 +64,8 @@ fn memory(first: i32, plan: &[Hour], cuts: &[u16]) -> (Memory, Entries) {
     let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &f)| Span::new(f, firsts.get(i + 1).map_or(last, |n| n - 1)).unwrap()).collect();
     let hours: Vec<Entries> = chunks.iter().map(|c| parts.iter().filter(|(h, _)| c.contains(*h)).cloned().collect()).collect();
     let levels = chunks.iter().zip(&hours).map(|(c, h)| level::build(*c, h).unwrap()).collect();
-    (Memory { chunks, hours, levels }, write(first, plan, &[]))
+    let shown = vec![[None; 1 + LEVELS.len()]; chunks.len()];
+    (Memory { chunks, hours, levels, shown, fail: None }, write(first, plan, &[]))
 }
 
 fn direct(stream: &Entries, window: i32, last: i32, shift: u32) -> (BTreeMap<i64, BTreeMap<u64, Sum>>, BTreeMap<u64, Held>) {
@@ -162,4 +174,82 @@ proptest! {
         }
         prop_assert_eq!(&hourly, &want, "window {}..{}", from, to);
     }
+}
+
+fn steady(hours: usize) -> Vec<Hour> {
+    (0..hours).map(|i| Hour::Lit { fresh: false, ops: vec![Op::Set((i % 6) as u8, (i % 5) as u8)] }).collect()
+}
+
+struct Stored {
+    _dir: Dir,
+    chunks: Vec<Span>,
+    files: Vec<Vec<timeline::StreamCursor>>,
+}
+
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stored(memory: &Memory) -> Stored {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = Dir(std::env::temp_dir().join(format!("dataset-chart-read-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let mut files = Vec::new();
+    for (c, chunk) in memory.chunks.iter().enumerate() {
+        let mut each = Vec::new();
+        for f in 0..=LEVELS.len() {
+            let (span, entries) = if f == 0 { (*chunk, &memory.hours[c]) } else { (level_span(*chunk, LEVELS[f - 1]), &memory.levels[c][f - 1]) };
+            let path = dir.0.join(format!("{c}-{f}.bptl"));
+            let key = timeline::CacheKey::new(b"chart read".to_vec(), 1, timeline::ViewKey::new(format!("{c}-{f}")), 1);
+            let (first, rest) = entries.split_first().unwrap();
+            let mut writer = timeline::StreamWriter::create(&path, &key, span, &first.1).unwrap();
+            for (at, bytes) in rest {
+                writer.append_hour(*at, bytes).unwrap();
+            }
+            writer.close().unwrap();
+            each.push(timeline::StreamCursor::open(&path, &key, span).unwrap());
+        }
+        files.push(each);
+    }
+    Stored { _dir: dir, chunks: memory.chunks.clone(), files }
+}
+
+impl Source for Stored {
+    fn chunks(&self) -> &[Span] {
+        &self.chunks
+    }
+
+    fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        self.files[chunk][0].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
+    }
+
+    fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        self.files[chunk][level + 1].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
+    }
+}
+
+fn hours_gained(gains: &[Gain]) -> Vec<i32> {
+    gains
+        .iter()
+        .filter_map(|g| match g {
+            Gain::Hour { hour, .. } => Some(*hour),
+            Gain::Closed { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_single_hour_at_a_segment_checkpoint_reads_from_the_store() {
+    let (memory, _) = memory(0, &steady(1_000), &[]);
+    let mut store = stored(&memory);
+    for shift in [0, 4, 8] {
+        let read = chart_read::read(&mut store, None, 256, 256, shift).unwrap_or_else(|e| panic!("shift {shift}: {e}"));
+        assert_eq!(hours_gained(&read.gains), [256], "shift {shift}: the read gains the one hour it was asked for");
+    }
+    let (mut memory, _) = self::memory(0, &steady(1_000), &[]);
+    assert_eq!(hours_gained(&chart_read::read(&mut memory, None, 256, 256, 0).unwrap().gains), [256], "the in-memory source refuses what the store refuses, so the two agree");
 }
