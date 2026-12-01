@@ -231,8 +231,9 @@ fn a_run_across_a_recording_gap_is_partial_and_the_gap_is_hatched_across_all_lan
     let mut pieces: Vec<Rect> = d.layout.gaps.marks.iter().filter_map(|mk| if let Mark::Hatch { rect, .. } = mk { Some(rect.from) } else { None }).collect();
     pieces.sort_by(|a, b| a.y0.total_cmp(&b.y0));
     let lanes_end = d.layout.geo.rows_top + d.layout.extent;
-    assert_eq!(pieces.first().map(|r| r.y0), Some(d.layout.geo.axis.y1), "the band starts under the axis: {pieces:?}");
-    assert_eq!(pieces.last().map(|r| r.y1), Some(lanes_end), "and crosses every lane: {pieces:?}");
+    assert_eq!(pieces.first().map(|r| r.y0), Some(d.layout.geo.top), "the band starts at the top of the plot: {pieces:?}");
+    assert!(pieces.iter().any(|r| r.y1 == lanes_end), "and crosses every lane: {pieces:?}");
+    assert_eq!(pieces.last().map(|r| r.y1), Some(d.layout.geo.axis.y0), "down to the axis below the lanes: {pieces:?}");
     assert!(pieces.windows(2).all(|w| w[0].y1 == w[1].y0 && w[0].x0 == w[1].x0 && w[0].x1 == w[1].x1), "in pieces that meet exactly: {pieces:?}");
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
     assert!(p.cache[0].speech.contains("The ideas were not read during these days."), "{}", p.cache[0].speech);
@@ -723,6 +724,61 @@ fn clicking_the_centre_of_an_event_seeks_its_hour_with_a_nearby_later_event() {
 }
 
 #[test]
+fn a_name_inside_a_span_takes_the_ink_that_reads_on_its_fill_in_both_themes() {
+    let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
+    for mode in [Mode::Dark, Mode::Light] {
+        let kit = Kit { tokens: Tokens::resolve(Theme::built_in(mode), Scale::ONE), ..Kit::new() };
+        let cx = kit.cx();
+        let mut b = TimelineBuilder::new(FIRST + YEAR, FIRST);
+        for (i, slot) in [0u8, 3, 4].into_iter().enumerate() {
+            let lane = format!("l{i}");
+            b.lane(&lane, text("Lane"));
+            b.run(&lane, "done", FIRST, Some(FIRST + 150 * DAY)).label(text("Ended")).paint(Paint::Series(slot));
+            b.run(&lane, "open", FIRST + 150 * DAY, None).label(text("Open")).paint(Paint::Series(slot));
+        }
+        let m = b.build().unwrap().into_model();
+        let l = Timeline::layout(&m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 240.0), &cx);
+        let (light, dark) = (cx.ink(kit.styles.timeline.fill_ink_light), cx.ink(kit.styles.timeline.fill_ink_dark));
+        let mut checked = 0;
+        for p in &l.placed {
+            for marks in [&p.runs, &p.live] {
+                let mut fill = None;
+                for mk in marks.iter() {
+                    match mk {
+                        Mark::Rect { ink, .. } => fill = Some(*ink),
+                        Mark::Text { ink, .. } => {
+                            let f = fill.expect("a name inside a span follows the span");
+                            let ground = widget_core::ctx::mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(f.r(), f.g(), f.b(), u8::MAX), f32::from(f.a()) / f32::from(u8::MAX));
+                            let other = if *ink == light { dark } else { light };
+                            assert!(*ink == light || *ink == dark, "{mode:?}: a name inside a span is drawn in a fill ink");
+                            assert!(scene_style::contrast_ratio(srgb(*ink), srgb(ground)) >= scene_style::contrast_ratio(srgb(other), srgb(ground)), "{mode:?}: lane {} picks the ink that reads less on {ground:?}", p.key.as_str());
+                            checked += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 6, "{mode:?}: every span carries its name inside");
+    }
+}
+
+#[test]
+fn a_name_inside_a_span_that_began_before_the_window_starts_where_the_span_is_seen() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.trailing(u32::try_from(YEAR / 2).unwrap());
+    b.lane("l", text("Lane"));
+    b.run("l", "long", FIRST, Some(FIRST + 2 * YEAR - 30 * DAY)).label(text("Eastern War")).paint(Paint::Series(0));
+    let d = draw(&kit, &b.build().unwrap().into_model(), 640.0, 200.0);
+    assert_eq!(shown_as(&d.layout, "l", "label long"), Some(Shown::Exact));
+    let p = d.layout.placed(&RowKey::from("l")).unwrap();
+    let (origin, text) = p.runs.iter().find_map(|mk| match mk { Mark::Text { origin, text, .. } => Some((origin.from, text.clone())), _ => None }).unwrap();
+    let at = d.layout.to_panel(p, Rect::new(origin.x, 0.0, origin.x, 0.0), true).x0 + text.glyphs.first().map_or(0, |g| g.x) as f32;
+    assert!(at >= d.layout.geo.plot.0, "the name starts inside the plot, at {at}, not at the span's unseen start (plot from {})", d.layout.geo.plot.0);
+}
+
+#[test]
 fn clicking_a_timeline_run_label_seeks_to_that_run() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -731,22 +787,35 @@ fn clicking_a_timeline_run_label_seeks_to_that_run() {
     let mut b = TimelineBuilder::new(FIRST + hours - 1, FIRST);
     b.lane("l", text("Lane"));
     b.run("l", "early", FIRST + 10, Some(FIRST + 12)).label(text("Ten"));
-    b.run("l", "late", FIRST + 80, Some(FIRST + 82));
+    b.run("l", "wide", FIRST + 100, Some(FIRST + 250)).label(text("Wide"));
+    b.run("l", "late", FIRST + 300, Some(FIRST + 302));
     let mut p = panel(size);
     p.set_model(v(b.build().unwrap().into_model()), None);
     p.rebuild(&cx, Fades::NONE);
     let l = p.layout().unwrap();
-    assert_eq!(shown_as(l, "l", "label early"), Some(Shown::Exact), "the label is printed in full");
+    assert_eq!(shown_as(l, "l", "label early"), Some(Shown::Exact), "the short run's label is printed in full after it");
+    assert_eq!(shown_as(l, "l", "label wide"), Some(Shown::Exact), "the long run's label is printed inside it");
     let placed = l.placed(&RowKey::from("l")).unwrap();
-    let (origin, text) = placed.runs.iter().find_map(|mk| match mk {
+    let mut texts: Vec<(Point, scene_marks::ShapedText)> = placed.runs.iter().filter_map(|mk| match mk {
         Mark::Text { origin, text, .. } => Some((origin.from, text.clone())),
         _ => None,
+    }).collect();
+    texts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let bar = |run: &str| placed.runs.iter().zip(placed.runs.iter().skip(1)).find_map(|(own, mk)| match (own, mk) {
+        (Mark::Own(Some(TimelineTarget::Run(_, k))), Mark::Rect { rect, .. }) if k == &run_key("l", run) => Some(l.to_panel(placed, rect.from, true)),
+        _ => None,
     }).unwrap();
-    let at = l.to_panel(placed, Rect::new(origin.x, origin.y, origin.x, origin.y), true);
-    let glyph = text.glyphs[0].x as f32;
-    let point = Point::new(at.x0 + glyph + 2.0, at.y0 - f32::midpoint(0.0, text.ascent));
-    let intents = click(&mut p, &cx, point);
-    assert_eq!(intents, vec![Intent::Seek { hour: FIRST + 10 }], "the printed label belongs to the run at hour 10");
+    let point_on = |(origin, text): &(Point, scene_marks::ShapedText)| {
+        let at = l.to_panel(placed, Rect::new(origin.x, origin.y, origin.x, origin.y), true);
+        Point::new(at.x0 + text.glyphs[0].x as f32 + 2.0, at.y0 - f32::midpoint(0.0, text.ascent))
+    };
+    let (early, wide) = (point_on(&texts[0]), point_on(&texts[1]));
+    assert!(early.x > bar("early").x1, "the short run's label lies after it");
+    assert!(wide.x > bar("wide").x0 && wide.x < bar("wide").x1, "the long run's label lies inside it");
+    let intents = click(&mut p, &cx, early);
+    assert_eq!(intents, vec![Intent::Seek { hour: FIRST + 10 }], "the label after a run belongs to the run at hour 10");
+    let intents = click(&mut p, &cx, wide);
+    assert_eq!(intents, vec![Intent::Seek { hour: FIRST + 100 }], "the label inside a run belongs to the run at hour 100");
 }
 
 #[test]
@@ -1170,7 +1239,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
         .map(|k| {
             let (s, revision, size, gives, pokes) = &plan[k];
             let next = if with_next { plan.get(k + 1).map(|p| model_of(&p.0)) } else { None };
-            let axis_y = 2.0 + 36.0 + 11.0;
+            let axis_y = size.1 - 10.0 - 13.0;
             let pokes = pokes
                 .iter()
                 .map(|p| match p {
@@ -1435,8 +1504,25 @@ fn a_label_is_drawn_only_where_no_other_run_or_label_lies() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 200.0);
     let labels = |lane: &str| reading(&d.layout, lane).into_iter().filter(|(f, _)| f.starts_with("label ")).map(|(f, _)| f).collect::<Vec<_>>();
-    assert_eq!(labels("s"), vec!["label released".to_owned()], "the run's label would sit on the event, so only the event's is drawn");
-    assert!(labels("t").is_empty(), "a label over a run that is still going is not drawn: {:?}", labels("t"));
+    assert_eq!(labels("s"), vec!["label bond".to_owned(), "label released".to_owned()], "the run's name sits inside it, clear of the event at its end, and the event's after the event");
+    assert!(labels("t").is_empty(), "a name inside the long run would lie over the inner run, and the inner run's after it would lie on the long run: {:?}", labels("t"));
+    for p in &d.layout.placed {
+        let marks: Vec<&Mark> = p.runs.iter().chain(&p.live).collect();
+        let spans: Vec<(usize, f32, f32)> = marks.iter().enumerate().filter_map(|(i, mk)| match mk {
+            Mark::Rect { rect, .. } => Some((i, rect.from.x0, rect.from.x1)),
+            Mark::Line { ends, width, .. } => Some((i, ends.from.0.x.min(ends.from.1.x) - width / 2.0, ends.from.0.x.max(ends.from.1.x) + width / 2.0)),
+            _ => None,
+        }).map(|(i, a, b)| { let r = d.layout.to_panel(p, Rect::new(a, 0.0, b, 0.0), true); (i, r.x0, r.x1) }).collect();
+        for (i, mk) in marks.iter().enumerate() {
+            let Mark::Text { origin, text, .. } = mk else { continue };
+            let at = d.layout.to_panel(p, Rect::new(origin.from.x, 0.0, origin.from.x, 0.0), true).x0;
+            let (x0, x1) = (at + text.glyphs.first().map_or(0, |g| g.x) as f32, at + text.glyphs.first().map_or(0, |g| g.x) as f32 + text.width);
+            let own = spans.iter().rfind(|(j, ..)| *j < i).map(|(j, ..)| *j);
+            for &(j, a, b) in &spans {
+                assert!(Some(j) == own || b <= x0 || a >= x1, "a label in lane {} lies over another run: label {x0}..{x1}, run {a}..{b}", p.key.as_str());
+            }
+        }
+    }
 }
 
 #[test]
