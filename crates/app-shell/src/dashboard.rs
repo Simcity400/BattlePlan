@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use app_state::layout::{PageId, Placement, PlacementId};
 use app_state::session::RecordingId;
-use dashboard_engine::{Clock, Damage, Delivery, FrameStats, Input, Page, Progress, Request, SourceId};
+use dashboard_engine::{Clock, Damage, Delivery, FrameStats, Input, Page, Progress, Request, SourceId, Wanted};
 use dataset::Instance;
 use playback_clock::{Extent, Sample};
 use scene_marks::{Fades, Patch, Rect};
@@ -46,6 +46,7 @@ pub struct Widget {
 pub struct Asks {
     pub generation: u64,
     pub asks: Vec<(Instance, Request)>,
+    pub wanted: Wanted,
 }
 
 #[derive(Default)]
@@ -231,10 +232,9 @@ impl Dashboard {
         let mut out: Vec<std::sync::Arc<str>> = Vec::new();
         for widget in self.widgets.iter().filter(|widget| !widget.hidden) {
             let Drawn::Engine(index) = widget.drawn else { continue };
-            let wants = page.panel_of::<Bars>(index).map(|panel| panel.picture().wants.art.clone()).or_else(|| page.panel_of::<widget_table::TableFamily>(index).map(|panel| panel.picture().wants.art.clone())).unwrap_or_default();
-            for handle in wants {
-                if !out.contains(&handle) {
-                    out.push(handle);
+            for handle in page.hosted(index).wants() {
+                if !out.contains(handle) {
+                    out.push(std::sync::Arc::clone(handle));
                 }
             }
         }
@@ -272,7 +272,7 @@ impl Dashboard {
             return None;
         }
         let asks = frame.requests.into_iter().map(|request| (page.engine().instance(request.source).clone(), request)).collect();
-        Some(Asks { generation: self.generation, asks })
+        Some(Asks { generation: self.generation, asks, wanted: page.wanted() })
     }
 
     pub fn take_damaged(&mut self) -> Vec<Damage> {
@@ -313,10 +313,8 @@ impl Dashboard {
 
     pub fn progressed(&mut self, generation: u64, progress: Vec<(Instance, Progress)>) {
         let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return };
-        let live: Vec<(SourceId, Instance)> = page.sources().map(|(source, instance)| (source, instance.clone())).collect();
         for (instance, progress) in progress {
-            let Some((source, _)) = live.iter().find(|(_, held)| *held == instance) else { continue };
-            page.set_progress(*source, progress);
+            page.set_progress(&instance, progress);
         }
     }
 
@@ -326,13 +324,14 @@ impl Dashboard {
         }
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, renderer: &mut Renderer) -> Result<(), String> {
         let mut failed = None;
         let ids: Vec<(usize, WidgetId)> = self.widgets.iter().filter_map(|widget| match widget.drawn {
             Drawn::Engine(at) => Some((at, widget.id)),
             Drawn::Alone(_) => None,
         }).collect();
         if let Some(page) = self.page.as_mut() {
+            page.set_reduced(reduced);
             let mut patched = Vec::new();
             let mut apply = |at: usize, patch: Patch| {
                 if patch.bytes() > 0 {

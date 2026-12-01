@@ -102,7 +102,11 @@ impl Subjects {
             return;
         }
         if !self.open.contains_key(&key) {
-            self.out.present(key, overlord(key));
+            if relation.start == i64::from(hour) {
+                self.out.began(key, overlord(key));
+            } else {
+                self.out.present(key, overlord(key));
+            }
         }
         if let Some(end) = relation.ends() {
             self.ending.insert((end, key));
