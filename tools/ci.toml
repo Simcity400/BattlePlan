@@ -35,7 +35,7 @@ setup = ["rust", "apt"]
 
 [platform.linux]
 roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-model", "product-codec", "weather-period", "content-witness", "platform"]
-exclude = ["replay-desktop", "app-update"]
+exclude = ["app-update"]
 
 [[job]]
 name = "machine-paths"

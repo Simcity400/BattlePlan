@@ -110,7 +110,7 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     assert!(!manifest(&through_first), "a bake under other joins is nothing baked for this chain");
     bake(&through_first);
     assert!(manifest(&through_first), "the bake of this chain");
-    let served = through_first.recording.clone();
+    let served = through_first.recording;
     assert_eq!(military(&served, 106), military(&served, 102), "hour 106 is the first session's under this choice");
     assert!(manifest(&through_second), "and the other chain's bake is still served for its own choice");
 }

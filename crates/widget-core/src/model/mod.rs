@@ -1,5 +1,6 @@
 pub mod cell;
 pub mod codec;
+pub mod darkness;
 pub mod log;
 pub mod series;
 pub mod table;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 
 pub use cell::{Cell, Paint, RowKey};
 pub use codec::{Codec, CodecError, Reader, Writer};
+pub use darkness::Darkness;
 pub use log::{AppendError, Log, LogDelta};
 pub use series::{Line, Reading, Series, SeriesDelta, SeriesError, SeriesStep, Summary};
 pub use table::{Column, Row, Table, TableDelta, TableError};
