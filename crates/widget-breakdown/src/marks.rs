@@ -38,11 +38,11 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
             emit(m, cx, out);
         }
         for (piece, rect) in &l.picture_hits {
-            out.hit(piece.clone(), *rect);
+            out.legacy_hit(piece.clone(), *rect);
         }
         if let Some(ring) = &l.ring {
             for s in &ring.slices {
-                out.hit_sector(s.piece.clone(), ring.centre, s.radii, Tween::new((s.a0, s.a1), s.then));
+                out.legacy_hit_sector(s.piece.clone(), ring.centre, s.radii, Tween::new((s.a0, s.a1), s.then));
             }
         }
         for e in &l.entries {
@@ -63,7 +63,7 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
                 emit(m, cx, out);
             }
             for (piece, rect) in &row.hits {
-                out.hit(piece.clone(), *rect);
+                out.legacy_hit(piece.clone(), *rect);
             }
             let bounds = Rect::new(list.rect.x0, 0.0, list.rect.x1, row.height);
             out.b.node_in(Node::new(node_key(&row.piece), Role::ListItem, bounds).name(row.spoken.name.clone()).value(row.spoken.printed.clone(), row.spoken.spoken.clone()), list_key());

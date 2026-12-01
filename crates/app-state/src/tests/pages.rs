@@ -405,7 +405,7 @@ fn narrowing_a_layout_with_three_valid_tall_widgets_keeps_every_bottom_represent
         let arranged = layout::arranged(&grid, width, GridMetrics { row: 26.0, gap: 6.0 });
         assert!(arranged.widgets.iter().all(|widget| widget.cell.y.checked_add(widget.cell.h).is_some()), "{width}: {:?}", arranged.widgets.iter().map(|w| w.cell).collect::<Vec<_>>());
     }
-    let below = layout::add_below(grid.clone(), PlacementId(1), place(4, 0)).unwrap();
+    let below = layout::add_below(grid, PlacementId(1), place(4, 0)).unwrap();
     assert!(below.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{below:?}");
 }
 

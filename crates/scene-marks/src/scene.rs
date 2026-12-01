@@ -1,5 +1,5 @@
 use crate::fault::{Fault, FaultKind, Faults};
-use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
+use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape, ItemRanges, Owner, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
@@ -102,6 +102,8 @@ struct MarkState {
     shown: u32,
     floor: u32,
     shrunk: bool,
+    owner: Option<Owner>,
+    laid: Option<Rect>,
 }
 
 impl MarkState {
@@ -139,6 +141,21 @@ struct Fading {
     hit: BuiltHit,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Region {
+    target: Key,
+    reach: crate::Reach,
+    laid: Option<Rect>,
+    start: u32,
+    len: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Owned {
+    regions: Vec<Region>,
+    pool: Vec<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Scene {
     pool: Vec<Record>,
@@ -165,6 +182,7 @@ pub struct Scene {
     stats: ReconcileStats,
     faults: Vec<Fault>,
     resolved: std::cell::OnceCell<Resolved>,
+    owned: std::cell::OnceCell<Owned>,
     dirty_records: Vec<u32>,
     dirty_order: Vec<u32>,
     dirty_slots: Vec<u32>,
@@ -259,6 +277,7 @@ impl Scene {
             stats: ReconcileStats::default(),
             faults: Vec::new(),
             resolved: std::cell::OnceCell::new(),
+            owned: std::cell::OnceCell::new(),
             dirty_records: vec![BLANK],
             dirty_order: Vec::new(),
             dirty_slots: vec![0],
@@ -322,6 +341,7 @@ impl Scene {
     fn apply(&mut self, build: &mut Build, fades: Fades) {
         self.generation += 1;
         self.pick_epoch += 1;
+        self.owned = std::cell::OnceCell::new();
         let generation = self.generation;
         let revived = self.reconcile_slots(build, fades);
         self.stats = ReconcileStats {
@@ -344,7 +364,7 @@ impl Scene {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
             let text = m.text;
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false, owner: None, laid: None });
             let kept_len = st.pool.len().min(recs.len()) as u32;
             let placed = st.at != UNPLACED;
             let before = if placed { st.need() as usize } else { 0 };
@@ -374,6 +394,8 @@ impl Scene {
             st.group = group;
             st.slot = slot;
             st.text = m.text;
+            st.owner = m.owner;
+            st.laid = m.laid;
             st.exiting = false;
             st.seen = generation;
             if st.shrunk && st.len() > st.cap {
@@ -881,6 +903,7 @@ impl Scene {
         if !released {
             return;
         }
+        self.owned = std::cell::OnceCell::new();
         let slots = &self.slots;
         self.fading.retain(|f| slots[usize::from(f.hit.slot)].is_some());
         let marks = &mut self.marks;
@@ -919,6 +942,7 @@ impl Scene {
     }
 
     fn retire(&mut self, keys: &KeyMap<()>) {
+        self.owned = std::cell::OnceCell::new();
         self.seq.retain(|k| !keys.contains_key(k));
         let mut slots = Vec::new();
         for key in keys.keys() {
@@ -1110,7 +1134,66 @@ impl Scene {
         self.pick(point).map(|h| h.key)
     }
 
+    fn owned_index(&self) -> &Owned {
+        self.owned.get_or_init(|| {
+            let mut owned = Owned::default();
+            for key in &self.seq {
+                let st = &self.marks[key];
+                let Some(o) = st.owner else { continue };
+                let start = owned.pool.len() as u32;
+                owned.pool.extend_from_slice(&st.pool);
+                owned.regions.push(Region { target: o.key, reach: o.reach, laid: st.laid, start, len: st.pool.len() as u32 });
+            }
+            owned
+        })
+    }
+
+    fn records<'a>(&'a self, owned: &'a Owned, region: &Region) -> impl Iterator<Item = &'a Record> + 'a {
+        owned.pool[region.start as usize..(region.start + region.len) as usize].iter().map(|&i| &self.pool[i as usize])
+    }
+
+    fn holding(&self, owned: &Owned, region: &Region, point: Point) -> Option<Transform> {
+        #[cfg(test)]
+        crate::work::add(&crate::work::HIT_TESTS, 1);
+        self.records(owned, region).find_map(|r| {
+            let t = self.slot_transform(r.slot);
+            let held = self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && crate::pick::holds(r, &t, self.fraction, region.laid, region.reach, point);
+            held.then_some(t)
+        })
+    }
+
+    fn region_extent(&self, owned: &Owned, region: &Region) -> Option<Rect> {
+        self.records(owned, region)
+            .filter(|r| self.takes_input(r.slot))
+            .filter_map(|r| {
+                let t = self.slot_transform(r.slot);
+                let b = crate::pick::extent(r, &t, self.fraction, region.laid)?;
+                let grow = |lo: f32, hi: f32| {
+                    let need = (region.reach.at_least - (hi - lo)).max(0.0) * 0.5 + region.reach.pad;
+                    (lo - need, hi + need)
+                };
+                let ((x0, x1), (y0, y1)) = (grow(b.x0, b.x1), grow(b.y0, b.y1));
+                let clip = self.clip_rect(r.clip);
+                let shown = clipped(Rect::new(x0, y0, x1, y1), clip);
+                (!shown.is_empty() && clip.is_none_or(|c| meets(r, &t, self.fraction, c))).then_some(shown)
+            })
+            .reduce(|a, b| a.union(&b))
+    }
+
+    fn owned_extent(&self, key: Key) -> Option<Rect> {
+        let owned = self.owned_index();
+        owned.regions.iter().filter(|r| r.target == key).filter_map(|r| self.region_extent(owned, r)).reduce(|a, b| a.union(&b))
+    }
+
     pub fn pick(&self, point: Point) -> Option<Hit> {
+        let owned = self.owned_index();
+        for region in owned.regions.iter().rev() {
+            if let Some(t) = self.holding(owned, region, point) {
+                let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
+                let rect = self.owned_extent(region.target).unwrap_or(Rect::new(point.x, point.y, point.x, point.y));
+                return Some(Hit { key: region.target, rect, local });
+            }
+        }
         self.regions().find_map(|(h, clip)| self.posed(h, clip, point))
     }
 
@@ -1128,50 +1211,16 @@ impl Scene {
     }
 
     pub fn extent(&self, key: Key) -> Option<Rect> {
-        self.regions().filter(|(h, _)| h.key == key).find_map(|(h, clip)| self.region_extent(h, clip))
+        self.owned_extent(key).or_else(|| self.regions().filter(|(h, _)| h.key == key).find_map(|(h, clip)| self.free_extent(h, clip)))
     }
 
-    pub fn hit_regions(&self) -> impl Iterator<Item = (Key, Option<Rect>)> + '_ {
-        self.regions().map(|(h, clip)| (h.key, self.region_extent(h, clip)))
-    }
-
-    fn region_extent(&self, h: &BuiltHit, clip: Option<Rect>) -> Option<Rect> {
+    fn free_extent(&self, h: &BuiltHit, clip: Option<Rect>) -> Option<Rect> {
         if !self.takes_input(h.slot) {
             return None;
         }
         let t = self.slot_transform(h.slot);
         let rect = clipped(h.shape.extent(&t, self.fraction), clip);
         (!rect.is_empty() && clip.is_none_or(|c| h.shape.meets(&t, self.fraction, c))).then_some(rect)
-    }
-
-    pub fn regions_at(&self, point: Point) -> impl Iterator<Item = (usize, Key, Rect)> + '_ {
-        self.regions().enumerate().filter_map(move |(i, (h, clip))| self.posed(h, clip, point).map(|hit| (i, hit.key, hit.rect)))
-    }
-
-    pub fn drawn_regions(&self, at: &[(f32, f32)]) -> Vec<Option<DrawnRegion>> {
-        self.order
-            .iter()
-            .filter(|&&i| i != BLANK)
-            .map(|&i| {
-                let r = &self.pool[i as usize];
-                let s = self.slot_record(usize::from(r.slot));
-                let clip = self.clip_rect(r.clip);
-                let (extent, mut points) = record_shape(r, &s, self.fraction, clip, at)?;
-                for p in &mut points {
-                    *p = p.filter(|&p| record_paints(r, &s, self.fraction, p));
-                }
-                let extent = clipped(extent, clip);
-                (s.opacity > 0.0 && !extent.is_empty()).then_some(DrawnRegion { extent, points })
-            })
-            .collect()
-    }
-
-    pub fn painted_over(&self, drawn: usize, point: Point) -> bool {
-        self.order.iter().filter(|&&i| i != BLANK).skip(drawn + 1).any(|&i| {
-            let r = &self.pool[i as usize];
-            let s = self.slot_record(usize::from(r.slot));
-            s.opacity > 0.0 && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && record_paints(r, &s, self.fraction, point)
-        })
     }
 
     fn posed(&self, h: &BuiltHit, clip: Option<Rect>, point: Point) -> Option<Hit> {
@@ -1191,8 +1240,34 @@ impl Scene {
         Some(Hit { key: h.key, rect: clipped(h.shape.extent(&t, self.fraction), clip), local })
     }
 
+    pub fn owned_points(&self) -> Vec<(Point, Key)> {
+        let mut owners: std::collections::HashMap<u32, (Owner, Option<Rect>)> = std::collections::HashMap::new();
+        for st in self.marks.values() {
+            if let Some(o) = st.owner {
+                owners.extend(st.pool.iter().map(|&i| (i, (o, st.laid))));
+            }
+        }
+        let drawn: Vec<(Record, Owner, Option<Rect>)> = self.order.iter().filter_map(|i| owners.get(i).map(|&(o, laid)| (self.pool[*i as usize], o, laid))).collect();
+        let takes = |r: &Record, p: Point| self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(p));
+        let mut out = Vec::new();
+        for (i, (r, o, laid)) in drawn.iter().enumerate() {
+            let t = self.slot_transform(r.slot);
+            for p in crate::pick::samples(r, &t, self.fraction, *laid) {
+                if !takes(r, p) || !crate::pick::holds(r, &t, self.fraction, *laid, crate::Reach::EXACT, p) {
+                    continue;
+                }
+                let covered = drawn[i + 1..].iter().any(|(q, k, ql)| k.key != o.key && takes(q, p) && crate::pick::holds(q, &self.slot_transform(q.slot), self.fraction, *ql, k.reach, p));
+                if !covered {
+                    out.push((p, o.key));
+                }
+            }
+        }
+        out
+    }
+
     pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
-        self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key)).chain(self.fading.iter().map(|f| f.hit.key))
+        let owned = self.owned_index().regions.iter().map(|r| r.target);
+        owned.chain(self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key))).chain(self.fading.iter().map(|f| f.hit.key))
     }
 
     pub fn semantics(&self) -> Vec<Node> {
@@ -1421,7 +1496,7 @@ fn sector_meets(c: Point, radii: (f32, f32), lo: f32, span: f32, clip: Rect) -> 
     }
     let near = Point::new((clip.x0 - c.x).max(0.0).max(c.x - clip.x1), (clip.y0 - c.y).max(0.0).max(c.y - clip.y1));
     let far = Point::new((c.x - clip.x0).abs().max((clip.x1 - c.x).abs()), (c.y - clip.y0).abs().max((clip.y1 - c.y).abs()));
-    if near.x.hypot(near.y) > r1 || far.x.hypot(far.y) < r0 {
+    if near.x.hypot(near.y) > r1 || far.x.hypot(far.y) <= r0 {
         return false;
     }
     if span >= TAU {
@@ -1483,75 +1558,16 @@ fn segment_meets(p: Point, q: Point, clip: Rect) -> bool {
     t0 <= t1
 }
 
-#[derive(Clone, PartialEq, Debug)]
-pub struct DrawnRegion {
-    pub extent: Rect,
-    pub points: Vec<Option<Point>>,
-}
-
-fn record_shape(r: &Record, s: &SlotRecord, fraction: f32, clip: Option<Rect>, at: &[(f32, f32)]) -> Option<(Rect, Vec<Option<Point>>)> {
+fn meets(r: &Record, t: &Transform, fraction: f32, clip: Rect) -> bool {
     use crate::record::{flag, kind};
     let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
-    let xf = |x: f32, y: f32| Point::new(x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
-    let span = |p: Point, q: Point| Rect::new(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y));
-    let lo = a.iter().copied().fold(f32::INFINITY, f32::min);
-    let hi = a.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let (extent, place): (Rect, &dyn Fn(f32, f32) -> Point) = match r.kind {
-        kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
-            let shown = clipped(span(xf(a[0], a[1]), xf(a[2], a[3])), clip);
-            return Some((shown, at.iter().map(|&(u, v)| (!shown.is_empty()).then(|| Point::new(lerp(shown.x0, shown.x1, u), lerp(shown.y0, shown.y1, v)))).collect()));
-        }
-        kind::CAPSULE => (span(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]), &|u, _| xf(lerp(a[0], a[2], u), lerp(a[1], a[3], u))),
-        kind::TRAPEZOID => (span(xf(a[0], a[2].min(a[3]).min(r.b[0])), xf(a[1], a[2].max(a[3]).max(r.b[0]))), &|u, v| xf(lerp(a[0], a[1], u), lerp(lerp(a[2], a[3], u), r.b[0], v))),
-        kind::BAND => (span(xf(r.b[0], lo), xf(r.b[1], hi)), &|u, v| {
-            let e = crate::builder::band_ease(u, r.b[2]).0;
-            xf(lerp(r.b[0], r.b[1], u), lerp(lerp(a[0], a[2], e), lerp(a[1], a[3], e), v))
-        }),
-        kind::SECTOR => (arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3])), &|u, v| {
-            let c = xf(r.b[0], r.b[1]);
-            let (angle, radius) = (lerp(a[2].min(a[3]), a[2].max(a[3]), u), lerp(a[0], a[1], v));
-            Point::new(c.x + radius * angle.cos(), c.y + radius * angle.sin())
-        }),
-        _ => return None,
-    };
-    Some((extent, at.iter().map(|&(u, v)| Some(place(u, v)).filter(|p| clip.is_none_or(|c| c.contains(*p)))).collect()))
-}
-
-fn record_paints(r: &Record, s: &SlotRecord, fraction: f32, p: Point) -> bool {
-    use crate::record::{flag, kind};
-    let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
-    let xf = |x: f32, y: f32| Point::new(x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
-    let between = |v: f32, e0: f32, e1: f32| v >= e0.min(e1) && v < e0.max(e1);
-    let local = Point::new((p.x - s.translate[0]) / s.scale[0], (p.y - s.translate[1]) / s.scale[1]);
     match r.kind {
-        kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
-            let (q0, q1) = (xf(a[0], a[1]), xf(a[2], a[3]));
-            between(p.x, q0.x, q1.x) && between(p.y, q0.y, q1.y)
-        }
-        kind::CAPSULE => {
-            let (q0, q1) = (xf(a[0], a[1]), xf(a[2], a[3]));
-            let (dx, dy) = (q1.x - q0.x, q1.y - q0.y);
-            let len = dx * dx + dy * dy;
-            let t = if len > 0.0 { (((p.x - q0.x) * dx + (p.y - q0.y) * dy) / len).clamp(0.0, 1.0) } else { 0.0 };
-            (p.x - q0.x - t * dx).hypot(p.y - q0.y - t * dy) <= r.b[0]
-        }
-        kind::TRAPEZOID => {
-            let u = (local.x - a[0]) / (a[1] - a[0]);
-            between(local.x, a[0], a[1]) && between(local.y, lerp(a[2], a[3], u), r.b[0])
-        }
+        kind::SECTOR => sector_meets(t.apply(Point::new(r.b[0], r.b[1])), (a[0], a[1]), a[2].min(a[3]), (a[3] - a[2]).abs(), clip),
         kind::BAND => {
-            let u = (local.x - r.b[0]) / (r.b[1] - r.b[0]);
-            let e = crate::builder::band_ease(u, r.b[2]).0;
-            between(local.x, r.b[0], r.b[1]) && between(local.y, lerp(a[0], a[2], e), lerp(a[1], a[3], e))
+            let edges = crate::BandEdges { a0: a[0], a1: a[1], b0: a[2], b1: a[3] };
+            band_meets(&BandHit { x: (r.b[0], r.b[1]), edges: Tween::from(edges), curvature: r.b[2] }.posed(t, 0.0), clip)
         }
-        kind::SECTOR => {
-            let c = xf(r.b[0], r.b[1]);
-            let (dx, dy) = (p.x - c.x, p.y - c.y);
-            let (lo, span) = (a[2].min(a[3]), (a[3] - a[2]).abs());
-            let radius = dx.hypot(dy);
-            span > 0.0 && radius >= a[0] && radius < a[1] && (span >= std::f32::consts::TAU || (dy.atan2(dx) - lo.rem_euclid(std::f32::consts::TAU)).rem_euclid(std::f32::consts::TAU) < span)
-        }
-        _ => false,
+        _ => true,
     }
 }
 
@@ -1559,7 +1575,7 @@ fn rect_at(r: Tween<Rect>, f: f32) -> Rect {
     Rect::new(lerp(r.from.x0, r.to.x0, f), lerp(r.from.y0, r.to.y0, f), lerp(r.from.x1, r.to.x1, f), lerp(r.from.y1, r.to.y1, f))
 }
 
-fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
+pub(crate) fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
     use std::f32::consts::{FRAC_PI_2, TAU};
     let (r0, r1) = radii;
     if !(r1 > r0 && hi > lo) {

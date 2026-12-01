@@ -217,7 +217,8 @@ impl Store {
 
     fn reread_report(&mut self) {
         let manifest = Manifest { recording: self.recording.clone(), span: self.span };
-        self.withheld = match dataset::read_report(&self.cache, &manifest) {
+        let registered = self.registered;
+        self.withheld = match dataset::read_report(&self.cache, &manifest, |name| registered(name).map(|registration| registration.descriptor().version)) {
             Ok(Some(lines)) => lines.into_iter().filter_map(|(instance, reported)| if let Reported::Withheld(why) = reported { Some((instance, why)) } else { None }).collect(),
             Ok(None) | Err(_) => HashMap::new(),
         };

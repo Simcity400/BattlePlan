@@ -134,7 +134,7 @@ impl<'a> In<'a> {
 
     pub fn witnessed(&self, slot: u32) -> bool {
         match self.reader.status() {
-            Status::Complete => true,
+            Status::Complete => self.reader.view().key(slot).is_some(),
             Status::Truncated { .. } => self.reader.read_rows().is_some_and(|rows| rows.binary_search(&slot).is_ok()),
             Status::NotRecorded | Status::Unavailable { .. } => false,
         }
