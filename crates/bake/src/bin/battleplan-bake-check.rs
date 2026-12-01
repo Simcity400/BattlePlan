@@ -148,7 +148,7 @@ fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) ->
             baked
         });
         match baked.ended {
-            Ended::Complete => break,
+            Ended::Complete | Ended::Skipped => break,
             Ended::Interrupted => interruptions.push(after.as_millis()),
             Ended::Failed(error) => return Err(error),
         }
