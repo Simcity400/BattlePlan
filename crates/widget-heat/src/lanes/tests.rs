@@ -63,7 +63,7 @@ fn lanes_draw_each_run_in_its_state_and_hatch_what_was_not_recorded() {
     let gap = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("10"), s + 48)).unwrap();
     assert_eq!(gap.rows[0].value, TipValue::NotRecorded("The collector was paused.".into()));
     let ro = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("10"))).unwrap();
-    assert!(matches!(&ro.rows[0].value, TipValue::Partial { exact, .. } if exact == "40"), "{:?}", ro.rows);
+    assert!(matches!(&ro.rows[0].value, TipValue::Partial { figure, .. } if figure == "40"), "{:?}", ro.rows);
     assert_eq!(shown_in(&m, &d.layout, "10", "readout"), Some(Shown::Partial));
     let other = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Readout(RowKey::from("11"))).unwrap();
     assert_eq!(other.rows[0].value, TipValue::NotRecorded(crate::lanes::facts::UNCOVERED.into()), "an hour no run covers is not the current readout");
@@ -702,7 +702,7 @@ fn independent_lane_facts_hold_on_kept_and_rebuilt_panels() {
     let readout_partial = |p: &Panel<HeatLanes>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
         match &tip.rows[0].value {
-            TipValue::Partial { exact, .. } if exact == "40" => Ok(()),
+            TipValue::Partial { figure, .. } if figure == "40" => Ok(()),
             other => Err(format!("{other:?}")),
         }
     };

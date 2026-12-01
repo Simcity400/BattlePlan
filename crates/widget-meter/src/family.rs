@@ -76,6 +76,10 @@ impl Family for Meters {
         MeterState { list: state.list.settled(&layout.rows(model)) }
     }
 
+    fn pinned(state: &MeterState, target: &MeterTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(_model: &MeterModel, layout: &MeterLayout) -> Vec<Drawn> {
         layout.visible.iter().flat_map(|p| p.row.drawn(&p.key.0)).collect()
     }
@@ -106,5 +110,5 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let note = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor: l.row_rect(i) })
+    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).note(note))
 }

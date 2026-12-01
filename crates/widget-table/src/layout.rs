@@ -152,7 +152,6 @@ pub struct RowCx {
     pub pinned: bool,
     pub focused: bool,
     pub cell_focus: Option<usize>,
-    pub pointed: Option<usize>,
     pub show_date: bool,
     pub rule: bool,
     pub paint: Option<Paint>,
@@ -657,8 +656,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         (Some(b), Some(o)) if carry => Some(Was { model: b.model, next: b.next, scales: o.scales, next_scales: o.next_scales, next_shown: o.next_shown, pool: Pool::new(o.placed) }),
         _ => None,
     };
-    let l = &state.list;
-    let pointed = l.pinned.clone().or_else(|| l.hover.clone()).or_else(|| if l.keyboard { l.focus.clone() } else { None });
     let g = Step {
         model,
         next,
@@ -666,7 +663,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         order: &order,
         fit: &fit,
         state,
-        pointed: pointed.as_ref(),
         sorted,
         scroll_x,
         scales: &scales,
@@ -795,7 +791,6 @@ struct Step<'a, 'b> {
     order: &'a Ordered,
     fit: &'a Fit,
     state: &'a TableState,
-    pointed: Option<&'a TableTarget>,
     sorted: Option<usize>,
     scroll_x: f32,
     scales: &'a [Option<Scale>],
@@ -1009,10 +1004,6 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     };
     let shown = |k: &Arc<str>| g.fit.cols.iter().find(|c| model.columns()[c.column].key == *k).map(|c| c.column);
     let cell_focus = if focused { g.state.cell.as_ref().and_then(shown) } else { None };
-    let pointed = match g.pointed {
-        Some(TableTarget::Cell(k, col)) if hovered && k == key => model.column(col),
-        _ => None,
-    };
     RowCx {
         x: pane.x,
         width: pane.width,
@@ -1029,7 +1020,6 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         pinned: list.pinned.as_ref().and_then(TableTarget::row) == Some(key),
         focused,
         cell_focus,
-        pointed,
         show_date,
         rule,
         paint: cells::row_paint(model, row),
@@ -1100,9 +1090,6 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         let target = if c.pinned { &mut p.marks } else { &mut p.scrolled };
         if r.cell_focus == Some(c.column) {
             target.push((CELL, Mark::Focus { rect: cell_rect }));
-        } else if r.pointed == Some(c.column) {
-            let ring = cx.ink(st.pointed_mark).with_alpha(cx.styles.frame.held_opacity);
-            target.push((CELL, Mark::Ring { rect: cell_rect, colour: ring, width: cx.hairline() + f32::midpoint(cx.hairline(), 0.0), radius: cx.radius(scene_style::RadiusRole::Control) }));
         }
     }
 }

@@ -92,6 +92,10 @@ impl Family for Breakdown {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
+    fn pinned(state: &BreakdownState, target: &Piece) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
         let rows = layout.list.iter().flat_map(|l| l.rows.iter().flat_map(|r| r.marks.iter()));
         layout
@@ -113,11 +117,18 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
     let tree = Tree::of(t, &cols);
     let whole = facts::whole(t, &cols, &tree, spec);
     let anchor = layout.anchor(target);
+    let unit = spec.unit.as_deref();
     let (title, rows, note) = match target {
-        Piece::Whole => (spec.label.to_string(), whole.tip_rows(spec.comparison.as_ref().and_then(|c| c.note.as_deref())), spec.period.as_ref().map(|p| facts::name_of(p).drawn)),
+        Piece::Whole => {
+            let mut rows = whole.tip_rows(spec.comparison.as_ref().and_then(|c| c.note.as_deref()));
+            if let Some(first) = rows.first_mut() {
+                first.value = first.value.clone().unit(unit);
+            }
+            (spec.label.to_string(), rows, spec.period.as_ref().map(|p| facts::name_of(p).drawn))
+        }
         Piece::Rest => {
             let rest = whole.rest.as_ref()?;
-            (facts::REST.to_owned(), vec![TipRow::new(&*spec.label, TipValue::of(&printed(rest, &spec.format)))], Some(facts::REST_REASON.to_owned()))
+            (facts::REST.to_owned(), vec![TipRow::new(&*spec.label, TipValue::of(&printed(rest, &spec.format)).unit(unit))], Some(facts::REST_REASON.to_owned()))
         }
         Piece::Row(k) => {
             let i = t.position(k)?;
@@ -125,11 +136,16 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             let unshown = layout.picture.iter().chain(layout.list.iter().flat_map(|l| l.rows.iter().flat_map(|r| r.marks.iter()))).any(|m| matches!(m, Mark::Shown { subject, fact: "art", shown: widget_core::Shown::Missing } if **subject == *k.0));
             it.art = facts::art_of(t, &cols, i).filter(|_| unshown).map(|a| Arc::clone(&a.short));
             let mut rows = it.tip_rows(whole.withheld.as_ref());
+            if let Some(first) = rows.first_mut() {
+                first.value = first.value.clone().unit(unit);
+                first.strong = true;
+                first.swatch = t.cell(i, cols.paint).paint().filter(|_| tree.parent[i].is_none());
+            }
             let kids = facts::shown_children(t, &cols, &tree, i);
             for (n, &kid) in kids.iter().enumerate() {
                 let name = t.cell(kid, cols.name).text().map(|x| facts::name_of(x).drawn).unwrap_or_default();
                 let v = facts::cell_value(t, kid, cols.value);
-                let mut row = TipRow::new(name, TipValue::of(&printed(&v, &spec.format)));
+                let mut row = TipRow::new(name, TipValue::of(&printed(&v, &spec.format)).unit(unit));
                 row.indent = true;
                 row.divider = n == 0;
                 rows.push(row);
@@ -141,5 +157,5 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             (facts::name_of(it.name).drawn, rows, note)
         }
     };
-    Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor })
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).note(note))
 }

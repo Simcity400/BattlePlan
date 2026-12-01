@@ -362,11 +362,6 @@
    "role": "text-secondary",
    "on": ["panel", "hoverBand", "selectedBand"]
   },
-  "pointedMark": {
-   "role": "text-primary",
-   "on": ["panel", "hoverBand", "selectedBand"],
-   "opacity": "frame.heldOpacity"
-  },
   "controlBand": "fill-control",
   "controlHoverBand": "fill-control-hover",
   "actionInk": {
@@ -1424,7 +1419,15 @@
   "tooltipMaxWidth": 320,
   "tooltipOffset": 14,
   "tooltipSwatchSize": 8,
+  "tooltipSwatchRadius": 2,
   "tooltipRowGap": 2,
+  "tooltipFlagWidth": 40,
+  "tooltipFlagHeight": 26,
+  "tooltipRowFlagWidth": 18,
+  "tooltipRowFlagHeight": 12,
+  "tooltipHeadGap": 8,
+  "tooltipValueGap": 16,
+  "tooltipMarkGap": 4,
   "scrollBarWidth": 4,
   "transportMarkSize": 10,
   "transportHeight": 44,
@@ -1445,6 +1448,7 @@
   "chipRadius": "radius-chip",
   "overlayRadius": "radius-overlay",
   "roundRadius": "radius-round",
+  "tooltipRadius": "radius-panel",
   "buttonFont": "type-ui",
   "fieldFont": "type-body",
   "tabFont": "type-ui",
@@ -1452,6 +1456,7 @@
   "groupFont": "type-label",
   "tooltipFont": "type-body",
   "tooltipTitleFont": "type-body-strong",
+  "tooltipValueFont": "type-data-strong",
   "dateFont": "type-figure-large",
   "buttonBand": "fill-control",
   "buttonHoverBand": "fill-control-hover",

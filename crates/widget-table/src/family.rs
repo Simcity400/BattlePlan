@@ -76,6 +76,10 @@ impl Family for TableFamily {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
     }
 
+    fn pinned(state: &TableState, target: &TableTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(model: &TableModel, layout: &TableLayout) -> Vec<Drawn> {
         drawn(model, layout)
     }
@@ -306,7 +310,7 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
     if let Some(r) = &look.missing {
         rows.push(TipRow::new(label.clone(), TipValue::NotRecorded(r.to_string())));
     } else if let Some(r) = &look.partial {
-        rows.push(TipRow::new(label.clone(), TipValue::Partial { exact: label.clone(), reason: r.to_string() }));
+        rows.push(TipRow::new(label.clone(), TipValue::Partial { figure: label.clone(), reason: r.to_string() }));
     }
     if let Some(HeadGroup::Parts(parts)) = &look.head {
         rows.extend(parts.iter().filter_map(|p| p.missing.as_ref().map(|r| TipRow::new(p.label.to_string(), TipValue::NotRecorded(r.to_string())))));
@@ -316,7 +320,7 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
         Some(u) => format!("{label} {u}"),
         None => label,
     };
-    Some(Tooltip { title, hour: None, rows, note: look.hint.as_ref().map(ToString::to_string), anchor })
+    Some(Tooltip::new(title, None, rows, anchor).note(look.hint.as_ref().map(ToString::to_string)))
 }
 
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
@@ -331,7 +335,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let order::LineKind::Gap(g) = gl.kind else { return None };
         let gap = model.spec().gaps.get(usize::from(g))?;
         let span = format_hour_span(gap.first, gap.last.min(model.hour));
-        return Some(Tooltip { title: "Not recorded".to_owned(), hour: None, rows: vec![TipRow::new("Span", TipValue::Text(span))], note: Some(gap.reason.to_string()), anchor });
+        return Some(Tooltip::new("Not recorded", None, vec![TipRow::new("Span", TipValue::Text(span))], anchor).note(Some(gap.reason.to_string())));
     }
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
@@ -365,7 +369,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     rows.extend(info.tips.iter().map(facts::tip_line));
     let note: Vec<&str> = [info.tip_note.as_deref(), info.tip_action.as_deref()].into_iter().flatten().collect();
-    Some(Tooltip { title, hour: Some(info.hour.unwrap_or(model.hour)), rows, note: (!note.is_empty()).then(|| note.join(" \u{b7} ")), anchor })
+    let art = match model.rows().cell(row, crate::model::INFO + 1) {
+        crate::model::TableCell::Who(w) => w.art.clone(),
+        _ => None,
+    };
+    Some(Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note((!note.is_empty()).then(|| note.join(" \u{b7} "))))
 }
 
 pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {

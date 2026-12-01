@@ -38,7 +38,7 @@ fn zoom_inside_a_constant_held_bucket_does_not_mark_the_plot_unrecorded() {
     let state = ChartState { zoom: Some(Zoom::Window(H1936 + 96, H1936 + 159)), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 120)).unwrap();
-    assert!(matches!(&tip.rows[0].value, widget_core::tooltip::TipValue::Exact(t) if t == "7"), "the tooltip has the held 7: {:?}", tip.rows[0].value);
+    assert!(matches!(&tip.rows[0].value, widget_core::tooltip::TipValue::Figure(t) if t == "7"), "the tooltip has the held 7: {:?}", tip.rows[0].value);
     assert!(d.layout.unread.is_none(), "and the plot is not hatched as holding no reading");
 }
 

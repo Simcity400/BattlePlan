@@ -96,9 +96,9 @@ struct State {
     empty: bool,
 }
 
-struct Atlas;
+pub(crate) struct Atlas;
 
-const ICON: u32 = 9000;
+pub(crate) const ICON: u32 = 9000;
 const FLAG_BASE: u32 = 9100;
 
 impl ArtAtlas for Atlas {
@@ -189,7 +189,7 @@ fn frame(spec: &Spec, state: &State) -> FrameContent {
     }
 }
 
-fn read_png(path: &Path) -> Result<Shot, String> {
+pub(crate) fn read_png(path: &Path) -> Result<Shot, String> {
     let d = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?));
     let mut r = d.read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
@@ -203,12 +203,12 @@ fn read_png(path: &Path) -> Result<Shot, String> {
     Ok(Shot { width: info.width, height: info.height, rgba })
 }
 
-fn icon_pixels(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
+pub(crate) fn icon_pixels(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
     let s = read_png(path)?;
     Ok((s.width, s.height, s.rgba))
 }
 
-fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyles, tip: &widget_core::Tooltip, pointer: Option<Point>) -> Shot {
+pub(crate) fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyles, tip: &widget_core::Tooltip, pointer: Option<Point>, flags: &[(String, u32, u32, Vec<u8>)]) -> Shot {
     let ctx = egui::Context::default();
     ctx.set_fonts(app_shell::style::fonts());
     let style = app_shell::style::egui_style(tokens, styles, false);
@@ -217,6 +217,7 @@ fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyle
     }
     ctx.set_theme(if tokens.mode == Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
     let kit = Kit::new(tokens, styles, false);
+    let shown: std::collections::HashMap<&str, egui::TextureHandle> = flags.iter().map(|(handle, w, h, px)| (handle.as_str(), ctx.load_texture(handle, egui::ColorImage::from_rgba_unmultiplied([*w as usize, *h as usize], px), egui::TextureOptions::LINEAR))).collect();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32));
     let anchor = egui::Rect::from_min_max(egui::pos2(tip.anchor.x0, tip.anchor.y0), egui::pos2(tip.anchor.x1, tip.anchor.y1));
     let mut textures = egui::TexturesDelta::default();
@@ -227,7 +228,7 @@ fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyle
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
         let out = ctx.run_ui(raw, |ui| {
             let c = ui.ctx().clone();
-            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor);
+            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|art| shown.get(&*art.handle).map(egui::TextureHandle::id));
         });
         textures.append(out.textures_delta);
         last = Some((ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point));
@@ -298,7 +299,7 @@ fn readback(gpu: &Gpu, texture: &wgpu::Texture) -> Shot {
     Shot { width: w, height: h, rgba }
 }
 
-fn over(base: &mut Shot, layer: &Shot) {
+pub(crate) fn over(base: &mut Shot, layer: &Shot) {
     for (b, l) in base.rgba.chunks_exact_mut(4).zip(layer.rgba.chunks_exact(4)) {
         let a = f32::from(l[3]) / 255.0;
         for i in 0..3 {
@@ -307,7 +308,7 @@ fn over(base: &mut Shot, layer: &Shot) {
     }
 }
 
-fn beside(old: &Shot, new: &Shot, gap: u32, ground: [u8; 4]) -> Shot {
+pub(crate) fn beside(old: &Shot, new: &Shot, gap: u32, ground: [u8; 4]) -> Shot {
     let (w, h) = (old.width + gap + new.width, old.height.max(new.height));
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -373,10 +374,13 @@ fn shoot_table(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     off.renderer.set_backdrop(look.backdrop);
     off.renderer.set_tier(GlassTier::Full);
     off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    let mut flags = Vec::new();
     let (fw, fh) = ((styles.table.flag_w * 2.0).round() as u32, (styles.table.flag_h * 2.0).round() as u32);
     for (i, r) in spec.rows.iter().enumerate() {
         let id = ArtId(FLAG_BASE + u32::try_from(i).map_err(|e| e.to_string())?);
-        off.renderer.set_art(&gpu.queue, id, &r.key, fw, fh, &flag_pixels(&r.flag, fw, fh)?).map_err(|e| format!("{e:?}"))?;
+        let px = flag_pixels(&r.flag, fw, fh)?;
+        off.renderer.set_art(&gpu.queue, id, &r.key, fw, fh, &px).map_err(|e| format!("{e:?}"))?;
+        flags.push((format!("look:{i}"), fw, fh, px));
     }
     if let Some(icon) = &spec.icon {
         let path = if mode == Mode::Dark { icon.replace("{theme}", "dark") } else { icon.replace("{theme}", "light") };
@@ -387,7 +391,7 @@ fn shoot_table(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
     let mut shot = off.shot(gpu);
     if let Some(tip) = panel.tooltip() {
-        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer, &flags));
     }
     Ok(shot)
 }
@@ -649,11 +653,14 @@ fn shoot_bars(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     off.renderer.set_backdrop(look.backdrop);
     off.renderer.set_tier(GlassTier::Full);
     off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    let mut flags = Vec::new();
     let (fw, fh) = ((styles.bars.flag_w * 2.0).round() as u32, (styles.bars.flag_h * 2.0).round() as u32);
     for (i, r) in cfg.rows.iter().enumerate() {
         if let Some(flag) = &r.flag {
             let id = ArtId(FLAG_BASE + u32::try_from(i).map_err(|e| e.to_string())?);
-            off.renderer.set_art(&gpu.queue, id, &r.key, fw, fh, &flag_pixels(flag, fw, fh)?).map_err(|e| format!("{e:?}"))?;
+            let px = flag_pixels(flag, fw, fh)?;
+            off.renderer.set_art(&gpu.queue, id, &r.key, fw, fh, &px).map_err(|e| format!("{e:?}"))?;
+            flags.push((format!("look:{i}"), fw, fh, px));
         }
     }
     if let Some(icon) = &spec.icon {
@@ -665,7 +672,7 @@ fn shoot_bars(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
     let mut shot = off.shot(gpu);
     if let Some(tip) = panel.tooltip() {
-        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer, &flags));
     }
     Ok(shot)
 }
@@ -892,11 +899,14 @@ mod time_chart {
         off.renderer.set_backdrop(look.backdrop);
         off.renderer.set_tier(GlassTier::Full);
         off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        let mut flags = Vec::new();
         let (fw, fh) = ((styles.bars.flag_w * 2.0).round() as u32, (styles.bars.flag_h * 2.0).round() as u32);
         for (i, s) in spec.series.iter().enumerate() {
             let Some(flag) = &s.flag else { continue };
             let id = ArtId(FLAG_BASE + u32::try_from(i).map_err(|e| e.to_string())?);
-            off.renderer.set_art(&gpu.queue, id, &s.key, fw, fh, &flag_pixels(flag, fw, fh)?).map_err(|e| format!("{e:?}"))?;
+            let px = flag_pixels(flag, fw, fh)?;
+            off.renderer.set_art(&gpu.queue, id, &s.key, fw, fh, &px).map_err(|e| format!("{e:?}"))?;
+            flags.push((format!("look:{i}"), fw, fh, px));
         }
         if let Some(icon) = &spec.icon {
             let path = if mode == Mode::Dark { icon.replace("{theme}", "dark") } else { icon.replace("{theme}", "light") };
@@ -907,7 +917,7 @@ mod time_chart {
         off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
         let mut shot = off.shot(gpu);
         if let Some(tip) = panel.tooltip() {
-            over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+            over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer, &flags));
         }
         Ok(shot)
     }

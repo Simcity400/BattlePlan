@@ -55,6 +55,7 @@ pub struct Shown<'a> {
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
+    pub tooltip_art: &'a BTreeMap<Arc<str>, egui::TextureId>,
     pub columns: &'a [(f32, f32)],
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
@@ -245,7 +246,7 @@ impl Chrome {
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor);
+                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art| shown.tooltip_art.get(&art.handle).copied());
                     }
                 }
             }

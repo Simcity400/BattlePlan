@@ -1,6 +1,6 @@
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
-use widget_core::{TipValue, Tone, Tooltip};
+use widget_core::{Art, TipValue, Tone, Tooltip};
 
 #[derive(Clone, Debug)]
 pub struct Kit {
@@ -66,6 +66,10 @@ impl Kit {
 
     pub fn font(&self, role: TypeRole) -> FontId {
         FontId::new(self.tokens.type_scale.get(role).size, FontFamily::Proportional)
+    }
+
+    pub fn weighted(&self, text: impl Into<String>, font: TypeRole, ink: Color32) -> RichText {
+        RichText::new(text).font(self.font(font)).color(ink).variation(b"wght", f32::from(self.tokens.type_scale.get(font).weight))
     }
 
     pub fn text(&self, text: impl Into<String>, font: TypeRole, ink: ColourRole) -> RichText {
@@ -251,27 +255,71 @@ pub fn mark(ui: &mut Ui, kit: &Kit, mark: Mark, name: &str, enabled: bool) -> Re
     response.on_hover_text(name)
 }
 
-fn tip_value(kit: &Kit, value: &TipValue, tone: Tone) -> (String, Color32, Option<String>) {
+fn tip_value(kit: &Kit, value: &TipValue, tone: Tone) -> (RichText, Option<String>) {
     let c = &kit.c;
     let toned = match tone {
-        Tone::Default => kit.ink(c.overlay_ink),
-        Tone::Positive => kit.ink(c.positive_ink),
-        Tone::Negative => kit.ink(c.negative_ink),
-        Tone::Muted => kit.ink(c.overlay_quiet_ink),
+        Tone::Default => c.overlay_ink,
+        Tone::Positive => c.positive_ink,
+        Tone::Negative => c.negative_ink,
+        Tone::Muted => c.overlay_quiet_ink,
     };
-    let quiet = kit.ink(c.overlay_quiet_ink);
+    let figure = |text: String| kit.weighted(text, if tone == Tone::Muted { c.tooltip_font } else { c.tooltip_value_font }, kit.ink(toned));
+    let quiet = |text: &str| kit.weighted(text, c.tooltip_font, kit.ink(c.overlay_quiet_ink));
     let why = |reason: &str| (!reason.is_empty()).then(|| reason.to_owned());
     match value {
-        TipValue::Exact(text) | TipValue::Text(text) => (text.clone(), toned, None),
-        TipValue::Partial { exact, reason } => (format!("{exact} ({})", widget_core::format::PARTIAL_LABEL), toned, why(reason)),
-        TipValue::AtLeast { exact, reason } => (format!("≥ {exact}"), toned, why(reason)),
-        TipValue::NotRecorded(reason) => (widget_core::format::NOT_RECORDED_LABEL.to_owned(), quiet, why(reason)),
-        TipValue::NotApplicable(reason) => (widget_core::format::NOT_APPLICABLE_LABEL.to_owned(), quiet, why(reason)),
-        TipValue::Pending(reason) => (widget_core::format::LOADING_LABEL.to_owned(), quiet, why(reason)),
+        TipValue::Figure(text) | TipValue::Text(text) => (figure(text.clone()), None),
+        TipValue::Partial { figure: f, reason } => (figure(format!("{f} ({})", widget_core::format::PARTIAL_LABEL)), why(reason)),
+        TipValue::AtLeast { figure: f, reason } => (figure(format!("≥ {f}")), why(reason)),
+        TipValue::NotRecorded(reason) => (quiet(widget_core::format::NOT_RECORDED_LABEL), why(reason)),
+        TipValue::NotApplicable(reason) => (quiet(widget_core::format::NOT_APPLICABLE_LABEL), why(reason)),
+        TipValue::Pending(reason) => (quiet(widget_core::format::LOADING_LABEL), why(reason)),
     }
 }
 
-pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect) {
+fn picture(ui: &mut Ui, kit: &Kit, art: &Art, size: Vec2, shown: &dyn Fn(&Art) -> Option<egui::TextureId>) {
+    let c = &kit.c;
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let radius = CornerRadius::same(1);
+    let quiet = kit.ink(c.overlay_quiet_ink);
+    match shown(art) {
+        Some(texture) => {
+            ui.painter().add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
+        }
+        None => {
+            let galley = ui.painter().layout_no_wrap(art.short.to_string(), kit.font(TypeRole::Micro), quiet);
+            if galley.size().x <= rect.width() {
+                ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, quiet);
+            }
+        }
+    }
+    ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.overlay_line)), egui::StrokeKind::Inside);
+}
+
+struct Row {
+    label: RichText,
+    label_width: f32,
+    marks: f32,
+    line: f32,
+    value: Vec<RichText>,
+    value_width: f32,
+}
+
+fn tip_row(ui: &Ui, kit: &Kit, tip: &Tooltip, row: &widget_core::TipRow) -> Row {
+    let c = &kit.c;
+    let quiet = kit.ink(c.overlay_quiet_ink);
+    let size = |text: &RichText| egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default).size();
+    let label = if row.strong { kit.weighted(&row.label, c.tooltip_value_font, kit.ink(c.overlay_ink)) } else { kit.weighted(&row.label, c.tooltip_font, quiet) };
+    let (figure, why) = tip_value(kit, &row.value, row.tone);
+    let mut value = vec![figure];
+    value.extend(tip.row_hour(row).map(|hour| kit.weighted(widget_core::date::format_date_time(hour), TypeRole::Label, quiet)));
+    value.extend(why.map(|why| kit.weighted(why, TypeRole::Label, quiet)));
+    let step = c.tooltip_mark_gap;
+    let marks = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), row.art.as_ref().map(|_| c.tooltip_row_flag_width)].into_iter().flatten().map(|w| w + step).sum();
+    let measured = size(&label);
+    Row { value_width: value.iter().map(|v| size(v).x).fold(0.0, f32::max), label_width: measured.x, line: measured.y, marks, label, value }
+}
+
+pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, shown: &dyn Fn(&Art) -> Option<egui::TextureId>) {
     let c = &kit.c;
     let at = match ctx.pointer_hover_pos().filter(|p| anchor.contains(*p)) {
         Some(p) => p + Vec2::splat(c.tooltip_offset),
@@ -284,57 +332,74 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let frame = egui::Frame::new()
         .fill(kit.ink(c.overlay_plate))
         .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_line)))
-        .corner_radius(kit.radius(c.chip_radius))
+        .corner_radius(kit.radius(c.tooltip_radius))
         .shadow(shadow)
         .inner_margin(Kit::margin(c.tooltip_pad_x, c.tooltip_pad_y));
+    let quiet = kit.ink(c.overlay_quiet_ink);
     egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(at).constrain(true).interactable(false).show(ctx, |ui| {
         overlay(ui, kit, frame, |ui| {
             ui.set_max_width(c.tooltip_max_width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.spacing_mut().item_spacing.y = c.tooltip_row_gap;
             ui.spacing_mut().interact_size.y = 0.0;
-            let font = kit.font(c.tooltip_font);
-            let small = kit.font(TypeRole::Label);
-            ui.label(RichText::new(&tip.title).font(kit.font(c.tooltip_title_font)).color(kit.ink(c.overlay_ink)));
-            if let Some(hour) = tip.hour {
-                ui.label(RichText::new(widget_core::date::format_date_time(hour)).font(small.clone()).color(kit.ink(c.overlay_quiet_ink)));
-            }
-            ui.add_space(kit.space(scene_style::SpaceRole::Xs));
-            egui::Grid::new(id.with("rows")).spacing(Vec2::new(kit.space(scene_style::SpaceRole::Xl), c.tooltip_row_gap)).show(ui, |ui| {
-                for row in &tip.rows {
-                    if row.divider {
-                        ui.separator();
-                        ui.separator();
-                        ui.end_row();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = c.tooltip_head_gap;
+                if let Some(art) = &tip.art {
+                    picture(ui, kit, art, Vec2::new(c.tooltip_flag_width, c.tooltip_flag_height), shown);
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(kit.weighted(&tip.title, c.tooltip_title_font, kit.ink(c.overlay_ink)));
+                    if let Some(hour) = tip.hour {
+                        ui.label(kit.weighted(widget_core::date::format_date_time(hour), TypeRole::Label, quiet));
                     }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    if tip.pinned {
+                        ui.label(kit.weighted(widget_core::tooltip::PINNED, TypeRole::Label, quiet));
+                    }
+                });
+            });
+            ui.add_space(c.tooltip_mark_gap);
+            let heading = ui.min_rect().width();
+            let rows: Vec<Row> = tip.rows.iter().map(|row| tip_row(ui, kit, tip, row)).collect();
+            let width = rows.iter().map(|r| r.marks + r.label_width + c.tooltip_value_gap + r.value_width).fold(heading, f32::max);
+            for (row, shown_row) in tip.rows.iter().zip(rows) {
+                if row.divider {
+                    ui.add_space(c.tooltip_mark_gap);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, c.control_stroke), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, kit.ink(c.overlay_line));
+                    ui.add_space(c.tooltip_mark_gap);
+                }
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    ui.horizontal(|ui| {
+                        ui.set_min_width(width);
+                        ui.set_min_height(shown_row.line);
+                        ui.spacing_mut().item_spacing.x = c.tooltip_mark_gap;
                         if row.indent {
-                            ui.add_space(c.tooltip_swatch_size + c.tooltip_row_gap);
+                            ui.add_space(c.tooltip_swatch_size + c.tooltip_mark_gap);
                         }
                         if let Some(paint) = row.swatch {
                             let [r, g, b, a] = paint.resolve(&kit.tokens).0.to_le_bytes();
                             let (rect, _) = ui.allocate_exact_size(Vec2::splat(c.tooltip_swatch_size), Sense::hover());
-                            ui.painter().rect_filled(rect, kit.radius(RadiusRole::Mark), Color32::from_rgba_unmultiplied(r, g, b, a));
+                            ui.painter().rect_filled(rect, CornerRadius::same(whole(c.tooltip_swatch_radius)), Color32::from_rgba_unmultiplied(r, g, b, a));
                         }
-                        let label = RichText::new(&row.label).font(font.clone()).color(kit.ink(c.overlay_quiet_ink));
-                        ui.label(if row.strong { label.strong() } else { label });
+                        if let Some(art) = &row.art {
+                            picture(ui, kit, art, Vec2::new(c.tooltip_row_flag_width, c.tooltip_row_flag_height), shown);
+                        }
+                        ui.label(shown_row.label);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for line in shown_row.value {
+                                    ui.label(line);
+                                }
+                            });
+                        });
                     });
-                    let (text, ink, why) = tip_value(kit, &row.value, row.tone);
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                        let value = RichText::new(text).font(font.clone()).color(ink);
-                        ui.label(if row.strong { value.strong() } else { value });
-                        if let Some(hour) = row.hour {
-                            ui.label(RichText::new(widget_core::date::format_date_time(hour)).font(small.clone()).color(kit.ink(c.overlay_quiet_ink)));
-                        }
-                        if let Some(why) = why {
-                            ui.label(RichText::new(why).font(small.clone()).color(kit.ink(c.overlay_quiet_ink)));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
+                });
+            }
             if let Some(note) = &tip.note {
-                ui.label(RichText::new(note).font(font).color(kit.ink(c.overlay_quiet_ink)));
+                ui.label(kit.weighted(note, TypeRole::Label, quiet));
             }
         });
     });

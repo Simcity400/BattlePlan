@@ -154,8 +154,8 @@ fn both_sides_of_a_two_sided_tooltip_keep_exact_partial_values_and_reasons() {
     assert_eq!(
         got,
         vec![
-            TipValue::Partial { exact: "17.2468".into(), reason: "Left coverage missing".into() },
-            TipValue::Partial { exact: "31.8642".into(), reason: "Right coverage missing".into() },
+            TipValue::Partial { figure: "17.2468".into(), reason: "Left coverage missing".into() },
+            TipValue::Partial { figure: "31.8642".into(), reason: "Right coverage missing".into() },
         ]
     );
 }
@@ -390,7 +390,7 @@ fn tooltips_call_only_exact_figures_exact() {
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
     let alpha = tip.rows.iter().find(|r| r.label == "Alpha share").expect("share row");
-    assert!(!matches!(alpha.value, TipValue::Exact(_)), "a share of a partial whole is not exact: {:?}", alpha.value);
+    assert!(!matches!(alpha.value, TipValue::Figure(_)), "a share of a partial whole is not exact: {:?}", alpha.value);
 }
 
 #[test]
@@ -1116,7 +1116,7 @@ fn a_share_tooltip_prints_the_exact_share() {
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
     let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("part row");
-    assert!(matches!(&alpha.value, TipValue::Exact(e) if e.contains("12.5")), "{:?}", alpha.value);
+    assert!(matches!(&alpha.value, TipValue::Figure(e) if e.contains("12.5")), "{:?}", alpha.value);
 }
 
 #[test]
@@ -1506,10 +1506,10 @@ fn share_tooltips_give_each_count_and_each_share_its_own_state() {
     let m = shares_of(Value::NotRecorded(reason("whole unread")), known(40), known(60));
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
     let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("Alpha");
-    assert_eq!(alpha.value, TipValue::Exact("40".into()), "a known count beside an unread whole stays exact");
+    assert_eq!(alpha.value, TipValue::Figure("40".into()), "a known count beside an unread whole stays exact");
     let m = shares_of(known(100), partial(40), known(60));
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { exact, .. } if exact.contains("40%"))), "a partial count keeps its qualified share: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, .. } if figure.contains("40%"))), "a partial count keeps its qualified share: {:?}", tip.rows);
     let m = shares_of(Value::partial(Fixed::ZERO, reason("3 days unread"), Bound::Partial), Value::Zero, Value::Zero);
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
     let said: String = tip.rows.iter().map(|r| format!("{:?}", r.value)).collect();
@@ -1532,7 +1532,7 @@ fn parts_that_exceed_their_whole_withhold_the_composition_and_keep_the_counts() 
         assert!(p.spoken.spoken.contains(&format!("Alpha {a}")), "{}", p.spoken.spoken);
         assert!(p.spoken.spoken.contains("more than the whole"), "{}", p.spoken.spoken);
         let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
-        assert!(tip.rows.iter().any(|r| r.label == "Alpha" && r.value == TipValue::Exact(a.to_string())), "{:?}", tip.rows);
+        assert!(tip.rows.iter().any(|r| r.label == "Alpha" && r.value == TipValue::Figure(a.to_string())), "{:?}", tip.rows);
         assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(x) if x.contains("more than the whole"))), "{:?}", tip.rows);
     }
 }
@@ -1732,7 +1732,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let count_exact = |p: &Panel<Bars>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
         match tip.rows.iter().find(|r| r.label == "Alpha") {
-            Some(r) if r.value == TipValue::Exact("40".into()) => Ok(()),
+            Some(r) if r.value == TipValue::Figure("40".into()) => Ok(()),
             other => Err(format!("{other:?}")),
         }
     };
@@ -1824,7 +1824,7 @@ fn a_negative_whole_with_withheld_parts_is_a_signed_fact_at_every_width() {
         assert_eq!(shown_as(&m, &l, "r", "whole"), Some(Shown::Exact), "at {w}: the signed figure is drawn");
         assert_eq!(shown_as(&m, &l, "r", "composition"), Some(Shown::Withheld), "at {w}");
         let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
-        assert!(tip.rows.iter().any(|r| r.label == "Total" && r.value == TipValue::Exact("\u{2212}12".into())), "at {w}: {:?}", tip.rows);
+        assert!(tip.rows.iter().any(|r| r.label == "Total" && r.value == TipValue::Figure("\u{2212}12".into())), "at {w}: {:?}", tip.rows);
     }
     let mut ok = shares_of(known(100), known(40), known(60));
     let mut broken = negative(known(-12)).unwrap().into_model();

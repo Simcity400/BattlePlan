@@ -485,7 +485,7 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
     let p = d.layout.placed(&RowKey::from("e1")).unwrap();
     let printed = p.cells().find(|c| c.column == 1).unwrap().spoken.clone();
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("e1"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::Exact(printed.clone())), "{printed} in {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure(printed.clone())), "{printed} in {:?}", tip.rows);
     assert_eq!(tip.hour, Some(base + 3), "a log row's tooltip names its own hour");
 }
 
@@ -1027,7 +1027,7 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     assert_eq!(cell_of(p, navy.index()).spoken, "7, partial: Fleets in port unread");
     assert_eq!(exact_text(&m, 0, navy.index()), "7, partial: Fleets in port unread");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Partial), "a partial column's figures are shown as partial");
-    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { exact: "7".into(), reason: "Fleets in port unread".into() }));
+    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }));
     assert!(reading.iter().any(|x| x.fact == "head navy" && x.shown == widget_core::Shown::Partial), "the partial column's header shows its qualification");
 }
 
@@ -1362,9 +1362,11 @@ fn a_stored_sort_and_pointer_name_their_column_by_key_across_a_reorder() {
         assert_eq!(sorted_names(&m, &state), ["z", "y", "x"], "the sort follows column a wherever it sits");
         let d = draw(&kit, &m, None, &state, body(700.0, 300.0));
         let x = d.layout.placed(&RowKey::from("x")).unwrap();
-        let ring = x.all_marks().find_map(|(_, mk)| if let Mark::Ring { rect, .. } = mk { Some(*rect) } else { None }).expect("the pointed cell's ring");
-        let col = d.layout.fit.cols.iter().find(|c| m.columns()[c.column].key.as_ref() == "a").unwrap();
-        assert_eq!(ring.x0, d.layout.panes[0].x + col.x, "the ring sits on column a");
+        assert!(x.all_marks().all(|(_, mk)| !matches!(mk, Mark::Ring { .. } | Mark::Focus { .. })), "the pointed cell is not ringed: the row's hover band marks it");
+        let target = TableFamily::pointed(&m, &state, &d.layout).expect("the pointer names a cell");
+        let tip = TableFamily::tooltip(&m, &d.layout, &target, None).expect("the pointed cell's tooltip");
+        let named: Vec<&str> = tip.rows.iter().filter(|r| r.tone == widget_core::Tone::Positive).map(|r| r.label.as_str()).collect();
+        assert_eq!(named, ["a"], "the pointer names column a");
     }
 }
 
@@ -2393,7 +2395,7 @@ fn pinning_the_focused_table_cell_keeps_its_column() {
     let focused = p.tooltip().unwrap();
     assert!(focused.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's figure is emphasised: {:?}", focused.rows);
     press(&mut p, &cx, Nav::Pin, 1);
-    assert_eq!(p.tooltip(), Some(focused.clone()), "pinning keeps the cell the user selected");
+    assert_eq!(p.tooltip(), Some(widget_core::Tooltip { pinned: true, ..focused.clone() }), "pinning keeps the cell the user selected, and says it is pinned");
     press(&mut p, &cx, Nav::Left, 1);
     assert_eq!(p.tooltip().map(|t| t.rows), Some(focused.rows), "the pin keeps its column while focus moves on");
 }
