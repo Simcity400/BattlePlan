@@ -133,7 +133,9 @@ fn a_butterfly_prints_both_headers_and_zero_and_rounds_only_the_outer_ends() {
     let t = texts(&d.layout, "ETH");
     assert!(t.contains(&"0".to_owned()), "zero prints as 0");
     let left = d.layout.visible[0].marks.iter().find_map(|m| if let Mark::Bar { axis: 0, corners, .. } = m { Some(*corners) } else { None });
+    let left_outline = d.layout.visible[0].marks.iter().find_map(|m| if let Mark::Outline { axis: 0, corners, .. } = m { Some(*corners) } else { None });
     assert_eq!(left, Some(Corners::ROUND_LEFT));
+    assert_eq!(left_outline, Some(Corners::ROUND_LEFT));
     assert!(d.layout.caption.is_some());
 }
 
@@ -223,7 +225,8 @@ fn stacked_parts_carry_inline_labels() {
     b.share_row("supply", who("Supply", 0), known(100), [(Arc::from("full"), known(72)), (Arc::from("low"), known(20))]);
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 480.0, 120.0));
-    assert!(texts(&d.layout, "supply").iter().any(|t| t.contains("Supplied 72%")));
+    let dark = kit.cx().ink(ColourRole::SurfaceCanvas);
+    assert!(d.layout.visible[0].marks.iter().any(|m| matches!(m, Mark::Text { text, ink, .. } if glyph_string(text).contains("Supplied 72%") && *ink == dark)));
 }
 
 #[test]

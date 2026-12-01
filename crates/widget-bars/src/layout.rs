@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
 use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp, Tween};
-use scene_style::{BarsStyle, ColourRole, Density, TypeRole};
+use scene_style::{BarsStyle, ColourRole, Density, Mode, SpaceRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline, mix, readable_on};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, RowKey, Table};
@@ -168,7 +168,7 @@ pub enum Mark {
     Band { rect: Rect, role: ColourRole },
     Focus { rect: Rect },
     Bar { axis: usize, rect: Tween<Rect>, colour: Color, corners: Corners, radius: f32, sign: Sign },
-    Outline { axis: usize, rect: Tween<Rect>, colour: Color, width: f32, radius: f32 },
+    Outline { axis: usize, rect: Tween<Rect>, colour: Color, width: f32, radius: f32, corners: Corners },
     Hatch { axis: Option<usize>, rect: Tween<Rect> },
     Tick { axis: usize, x: Tween<f32>, y0: f32, y1: f32, width: f32, colour: Color },
     Text { axis: Option<usize>, origin: Tween<Point>, text: ShapedText, ink: Color },
@@ -765,8 +765,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             AxisTicks { top: rows_bottom, height: axis_h, ticks: list }
         })
     });
-    let caption = has_caption.then(|| Rect::new(body.x0, caption_top, body.x1, rows_top));
-    let legend = (legend_h > 0.0).then(|| (Rect::new(body.x0, rows_bottom + axis_h, body.x1, rows_bottom + axis_h + legend_h), legend_entries));
+    let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, rows_top));
+    let legend = (legend_h > 0.0).then(|| (Rect::new(geo.left, rows_bottom + axis_h, geo.right, rows_bottom + axis_h + legend_h), legend_entries));
     let chrome = prior
         .as_ref()
         .filter(|p| {
@@ -799,8 +799,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         let taken = reuse.as_mut().map_or(Taken::Nothing, |r| r.take(t, &cols, next, i, tops[i]));
         visible.push(match taken {
             Taken::Whole(p) => p,
-            Taken::Head(p) => place(model, &cols, &next_rows, i, tops[i], &geo, &axes, bar_h, state, cx, Some(p)),
-            Taken::Nothing => place(model, &cols, &next_rows, i, tops[i], &geo, &axes, bar_h, state, cx, None),
+            Taken::Head(p) => place(model, &cols, &next_rows, i, tops[i], body, &geo, &axes, bar_h, state, cx, Some(p)),
+            Taken::Nothing => place(model, &cols, &next_rows, i, tops[i], body, &geo, &axes, bar_h, state, cx, None),
         });
         i += 1;
     }
@@ -855,8 +855,9 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let st: &BarsStyle = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
-    let left = body.x0;
-    let right = body.x1;
+    let inset = if body.width() >= st.min_plot + cx.space(SpaceRole::Md) { cx.space(SpaceRole::Xs) } else { 0.0 };
+    let left = body.x0 + inset;
+    let right = body.x1 - inset;
     let rank_w = if spec.ranks { st.rank_width + st.flag_gap } else { 0.0 };
     let media_w = if media { st.flag_w } else { 0.0 };
     let media_gap = if media { st.flag_gap } else { 0.0 };
@@ -1059,7 +1060,7 @@ impl Row<'_, '_> {
         let ink = |f: &Formatted, own: Color| if f.look.is_missing() { cx.ink(st.missing_ink) } else { own };
         let qualified = |f: &Formatted| matches!(f.look, Look::Partial | Look::AtLeast);
         if let Some(s) = said.shortfall.map(text_of) {
-            let shaped = cx.shape(&s.drawn, TypeRole::BodyStrong, None);
+            let shaped = cx.shape(&s.drawn, TypeRole::Data, None);
             x -= shaped.width;
             self.plain(x, shaped, ink(&s, cx.ink(st.negative_ink)));
             if qualified(&s) {
@@ -1135,6 +1136,7 @@ fn place(
     next_rows: &Option<(&Table, Cols, &BarsSpec)>,
     i: usize,
     (top, height): (f32, f32),
+    body: Rect,
     g: &Geo,
     axes: &[AxisPlace],
     bar_h: f32,
@@ -1148,7 +1150,7 @@ fn place(
     let key = t.rows()[i].key.clone();
     let mid = f32::midpoint(height, 0.0);
     let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new() };
-    let band = Rect::new(g.left, 0.0, g.right, height);
+    let band = Rect::new(body.x0, 0.0, body.x1, height);
 
     if is_section(t, cols, i) {
         let label = cell(t, i, cols.section).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
@@ -1160,6 +1162,7 @@ fn place(
     }
 
     let ink = cx.ink(st.primary_ink);
+    let dark_ink = if cx.tokens.mode == Mode::Dark { cx.ink(ColourRole::SurfaceCanvas) } else { ink };
     let muted = cx.ink(st.secondary_ink);
     let colour = cell(t, i, cols.paint).paint().map_or_else(|| cx.ink(st.missing_mark), |p| p.resolve(cx.tokens));
     let (head_stamp, name_missing, spoken_name, art_unshown) = match earlier {
@@ -1295,12 +1298,17 @@ fn place(
                     }
                 }
                 let mut end = Tween::new(len(now) as f32, len(then) as f32);
+                let mut in_shortage = false;
                 if let Some((need, n)) = target.as_ref().and_then(|t| t.amount().filter(|n| *n > 0.0).map(|n| (t, n))) {
                     let n_then = next.and_then(|x| x.1.as_ref()).and_then(|n| n.amount()).unwrap_or(n);
                     let (l0, l1) = (len(now), len(then));
+                    let x = Tween::new(n as f32, n_then as f32);
                     if n > l0 || n_then > l1 {
+                        in_shortage = n > l0;
                         let opening = Tween::new(Rect::new(l0 as f32, by, n.max(l0) as f32, by + bar_h), Rect::new(l1 as f32, by, n_then.max(l1) as f32, by + bar_h));
                         r.marks.push(Mark::Bar { axis: 0, rect: opening, colour: cx.ink(st.need_mark).with_alpha(st.need_fill_opacity), corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
+                        r.marks.push(Mark::Outline { axis: 0, rect: opening, colour: cx.ink(st.negative_mark), width: st.paired_outline, radius, corners: Corners::ROUND_RIGHT });
+                        r.marks.push(Mark::Tick { axis: 0, x, y0: by + radius, y1: by + bar_h - radius, width: st.target_tick, colour: cx.ink(st.negative_mark) });
                         if let Some(s) = shortfall {
                             let look = s.text().look;
                             if matches!(look, Look::Partial | Look::AtLeast) {
@@ -1308,9 +1316,9 @@ fn place(
                             }
                             r.shows(Field::Shortfall, look);
                         }
+                    } else if n < l0 || n_then < l1 {
+                        r.marks.push(Mark::Tick { axis: 0, x, y0: by - st.target_overhang, y1: by + bar_h + st.target_overhang, width: st.target_tick, colour: ink });
                     }
-                    let x = Tween::new(n as f32, n_then as f32);
-                    r.marks.push(Mark::Tick { axis: 0, x, y0: by - st.target_overhang, y1: by + bar_h + st.target_overhang, width: st.target_tick, colour: ink });
                     let look = need.text().look;
                     if matches!(look, Look::Partial | Look::AtLeast) {
                         let past = a.data(st.target_tick + st.partial_tab_gap);
@@ -1346,7 +1354,7 @@ fn place(
                             r.tab_on(0, &a, end.map(|e| e + past));
                         }
                     } else {
-                        let on = readable_on(bar_colour, cx.ink(ColourRole::TextOnAccent), ink);
+                        let on = if in_shortage { ink } else { readable_on(bar_colour, cx.ink(ColourRole::TextOnAccent), dark_ink) };
                         let shifted = widget_core::ctx::shifted(text, -(label_w + st.value_inside_pad));
                         let x1 = end_px - st.value_inside_pad;
                         r.text(Some(0), end, shifted, on, (x1 - label_w, x1));
@@ -1373,11 +1381,13 @@ fn place(
                     _ => wf.clone(),
                 };
                 r.marks.push(Mark::Hatch { axis: None, rect: Tween::from(plot) });
-                let shaped = cx.shape(&words.drawn, TypeRole::Label, Some(plot.width()));
-                let (x, w) = (plot.centre().x - f32::midpoint(shaped.width, 0.0), shaped.width);
-                r.plain(x, shaped, if signed { ink } else { cx.ink(st.missing_ink) });
-                if signed && matches!(wf.look, Look::Partial | Look::AtLeast) {
-                    r.tab_px(x + w + st.partial_tab_gap);
+                if signed || !g.show_readout || facts.readout.primary.is_none() {
+                    let shaped = cx.shape(&words.drawn, TypeRole::Label, Some(plot.width()));
+                    let (x, w) = (plot.centre().x - f32::midpoint(shaped.width, 0.0), shaped.width);
+                    r.plain(x, shaped, if signed { ink } else { cx.ink(st.missing_ink) });
+                    if signed && matches!(wf.look, Look::Partial | Look::AtLeast) {
+                        r.tab_px(x + w + st.partial_tab_gap);
+                    }
                 }
                 if facts.withheld.is_some() {
                     r.shows_as(Field::Composition, Shown::Withheld);
@@ -1437,17 +1447,16 @@ fn place(
                             r.partial_on(&a, rect);
                         }
                         if px >= st.segment_label_min {
-                            let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), ink);
+                            let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), dark_ink);
                             let full = format!("{} {}", p.count.label, st_.drawn);
                             for candidate in [&full, &st_.drawn] {
                                 let shaped = cx.shape(candidate, TypeRole::Label, None);
                                 if shaped.width <= px - st.segment_label_pad - st.segment_label_pad {
                                     let w = shaped.width;
-                                    let centre = Tween::new(f32::midpoint(s.from.0 as f32, s.from.1 as f32), f32::midpoint(s.to.0 as f32, s.to.1 as f32));
-                                    let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
-                                    let cpx = a.px(centre.from);
-                                    let half = f32::midpoint(w, 0.0);
-                                    r.text(Some(0), centre, shifted, label_ink, (cpx - half, cpx + half));
+                                    let start = Tween::new(s.from.0 as f32, s.to.0 as f32);
+                                    let shifted = widget_core::ctx::shifted(shaped, st.segment_label_pad);
+                                    let x0 = a.px(start.from) + st.segment_label_pad;
+                                    r.text(Some(0), start, shifted, label_ink, (x0, x0 + w));
                                     break;
                                 }
                             }
@@ -1465,7 +1474,7 @@ fn place(
                 r.shows(Field::Whole, wf.look);
             }
             if g.show_readout {
-                r.side_readout(&facts.readout, g, TypeRole::Label, muted);
+                r.side_readout(&facts.readout, g, TypeRole::Data, muted);
             }
         }
         Shape::Sides { left, right } => {
@@ -1496,7 +1505,7 @@ fn place(
                             let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
                             r.marks.push(Mark::Bar { axis, rect, colour: fill, corners: if right_side { Corners::ROUND_RIGHT } else { Corners::ROUND_LEFT }, radius, sign: Sign::Any });
                             if !right_side {
-                                r.marks.push(Mark::Outline { axis, rect, colour: bar_colour, width: st.paired_outline, radius });
+                                r.marks.push(Mark::Outline { axis, rect, colour: bar_colour, width: st.paired_outline, radius, corners: Corners::ROUND_LEFT });
                             }
                         }
                         let text = cx.shape(&f.drawn, value_style, None);
@@ -1518,8 +1527,8 @@ fn place(
                         r.shows(field, f.look);
                     }
                 }
-                r.areas.push((BarTarget::Side(key.clone(), Side::Left), Rect::new(g.left, 0.0, g.centre, height)));
-                r.areas.push((BarTarget::Side(key.clone(), Side::Right), Rect::new(g.centre, 0.0, g.right, height)));
+                r.areas.push((BarTarget::Side(key.clone(), Side::Left), Rect::new(body.x0, 0.0, g.centre, height)));
+                r.areas.push((BarTarget::Side(key.clone(), Side::Right), Rect::new(g.centre, 0.0, body.x1, height)));
             } else {
                 let a = axes[0];
                 let gap = st.stacked_pair_gap;
@@ -1543,7 +1552,7 @@ fn place(
                             if solid {
                                 r.marks.push(Mark::Bar { axis: 0, rect, colour: bar_colour, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
                             } else {
-                                r.marks.push(Mark::Outline { axis: 0, rect, colour: bar_colour, width: st.stacked_pair_outline, radius });
+                                r.marks.push(Mark::Outline { axis: 0, rect, colour: bar_colour, width: st.stacked_pair_outline, radius, corners: Corners::ROUND_RIGHT });
                             }
                         }
                         if matches!(f.look, Look::Partial | Look::AtLeast) {
@@ -1586,7 +1595,7 @@ fn place(
                     }
                     r.shows(Field::Ours, lf.look);
                 }
-                r.areas.push((BarTarget::Row(key.clone()), Rect::new(g.left, 0.0, g.centre, height)));
+                r.areas.push((BarTarget::Row(key.clone()), Rect::new(body.x0, 0.0, g.centre, height)));
             }
             if let Some((oname, v)) = theirs {
                 let of = v.text();
@@ -1620,7 +1629,7 @@ fn place(
                         r.shows_as(Field::OpponentArt, Shown::Missing);
                     }
                 }
-                r.areas.push((BarTarget::Opponent(key.clone(), opponent.cloned()), Rect::new(g.centre, 0.0, g.right, height)));
+                r.areas.push((BarTarget::Opponent(key.clone(), opponent.cloned()), Rect::new(g.centre, 0.0, body.x1, height)));
             }
         }
         Shape::Net { value, inflow, outflow, caption } => {
@@ -1657,7 +1666,7 @@ fn place(
                     Some(n) if n == 0.0 => muted,
                     _ => ink,
                 };
-                let text = cx.shape(&f.drawn, TypeRole::BodyStrong, Some(g.readout_w));
+                let text = cx.shape(&f.drawn, TypeRole::Data, Some(g.readout_w));
                 let lift = if g.show_pair { -st.net_line_offset } else { 0.0 };
                 let w = text.width;
                 let x = (right_edge - w).round();
