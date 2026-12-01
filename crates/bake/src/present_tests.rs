@@ -586,3 +586,113 @@ fn background_bake_preserves_the_withheld_instance_and_reason() {
     let Some(dataset::Reported::Withheld(why)) = outcome(3) else { panic!("a dataset with no registration is reported withheld: {report:?}") };
     assert!(why.contains("no fold is registered"), "with its reason: {why}");
 }
+
+#[test]
+fn discard_preserves_the_input_at_a_sibling_level_destination() {
+    let campaign = campaign("discard-input");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let several = files(&campaign, &plan, 2);
+    let input = std::fs::read(&campaign.opened.path).unwrap();
+    std::fs::write(&several[3], &input).unwrap();
+    let instance = &plan.instances[2];
+    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let refused = dataset::discard_unit(&campaign.cache, &campaign.opened.recording, registration, instance, chunk(&campaign));
+    assert!(refused.is_err(), "a discard over a unit one of whose paths holds the recording went ahead: {refused:?}");
+    assert_eq!(std::fs::read(&several[3]).unwrap(), input, "the recording at a level's path was removed");
+    assert!(several.iter().all(|path| path.exists()), "a sibling was removed before the recording was found among the unit's paths");
+}
+
+#[test]
+fn score_only_republication_does_not_certify_held_factories_damage() {
+    let campaign = campaign("score-only-republication");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let span = chunk(&campaign);
+    let factories = files(&campaign, &plan, 2);
+    damage_a_record(&factories[0]);
+    std::fs::remove_file(factories.last().unwrap()).unwrap();
+    let reader = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], span), span, dataset::StateCodec).unwrap().expect("a reader holds the damaged chain");
+    run(&campaign, &plan);
+    assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "the run that met held damage withdrew the manifest");
+    run(&campaign, &Plan { instances: vec![plan.instances[3].clone()], ..plan.clone() });
+    assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "a score-only run republished a manifest withdrawn for factories' damage");
+    let again = run(&campaign, &plan);
+    assert!(!again.outcomes.iter().any(|(at, done)| *at == 2 && matches!(done, Done::Baked | Done::Present)), "the held damaged factories unit was reported whole: {:?}", again.outcomes);
+    let report = dataset::read_report(&campaign.cache, &manifest(&campaign)).unwrap().unwrap_or_default();
+    assert!(!report.iter().any(|(name, outcome)| *name == plan.instances[2].to_string() && *outcome == dataset::Reported::Whole), "{report:?}");
+    drop(reader);
+}
+
+#[test]
+fn a_limited_bake_checks_its_requested_chunks_and_reports_its_actual_coverage() {
+    let campaign = campaign_over("limited", 4_300..4_340);
+    let plan = Plan { instances: armies(), from: None, through: Some(4_319), workers: 1, registered: crate::chains() };
+    let done = run(&campaign, &plan);
+    assert!(matches!(done.ended, Ended::Complete), "{:?}", done.ended);
+    assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "a run limited to the first chunk published a manifest that spans both");
+    assert_eq!(dataset::read_report(&campaign.cache, &manifest(&campaign)).unwrap(), None, "a run limited to the first chunk wrote a report for the whole span");
+}
+
+#[test]
+fn a_score_only_run_preserves_an_unresolved_army_refusal() {
+    let campaign = campaign_over("refusal-kept", 4_300..4_340);
+    let world = native_world::DATASETS[0].descriptor();
+    let army = &dataset::army::DATASET;
+    let faulty_army: &'static dataset::Dataset = Box::leak(Box::new(dataset::Dataset { open: |_, _| Box::new(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1)))), ..*army }));
+    let instances = vec![army.descriptor.instance(army.descriptor.defaults()), world.instance(world.defaults())];
+    let registered = vec![dataset::Registration::Chain(faulty_army), native_world::DATASETS[0]];
+    let plan = Plan { instances, from: None, through: None, workers: 1, registered };
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Withheld(_)));
+    let withheld = |report: &[(String, dataset::Reported)]| report.iter().any(|(name, outcome)| *name == plan.instances[0].to_string() && matches!(outcome, dataset::Reported::Withheld(_)));
+    assert!(withheld(&dataset::read_report(&campaign.cache, &manifest(&campaign)).unwrap().expect("a report")));
+    run(&campaign, &Plan { instances: vec![plan.instances[1].clone()], ..plan.clone() });
+    let report = dataset::read_report(&campaign.cache, &manifest(&campaign)).unwrap().expect("a report");
+    assert!(withheld(&report), "a score-only run erased army's refusal: {report:?}");
+}
+
+#[test]
+fn duplicate_canonical_instances_produce_one_outcome() {
+    let campaign = campaign("duplicates");
+    let army = &dataset::army::DATASET;
+    let factories = &dataset::factories::DATASET;
+    let world = native_world::DATASETS[0].descriptor();
+    let spelled = army.descriptor.instance(army.descriptor.params([("count", "owner")]).unwrap());
+    let instances = vec![army.descriptor.instance(army.descriptor.defaults()), spelled, factories.descriptor.instance(factories.descriptor.defaults()), world.instance(world.defaults())];
+    assert_eq!(instances[0], instances[1], "the two spellings are one instance");
+    let mut registered = crate::chains();
+    registered.extend(native_world::DATASETS.iter().copied());
+    let plan = Plan { instances, from: None, through: None, workers: 1, registered };
+    let done = run(&campaign, &plan);
+    assert!(matches!(done.ended, Ended::Complete), "{:?}", done.ended);
+    assert!(done.outcomes.iter().all(|(at, _)| *at != 1), "the second spelling was planned as an instance of its own: {:?}", done.outcomes);
+    let report = dataset::read_report(&campaign.cache, &manifest(&campaign)).unwrap().expect("a report");
+    let rows = report.iter().filter(|(name, _)| *name == plan.instances[0].to_string()).count();
+    assert_eq!(rows, 1, "{report:?}");
+}
+
+#[test]
+fn a_fault_observed_in_warmup_withholds_the_chunk_at_its_original_hour() {
+    let campaign = campaign_over("warmup-fault", 4_300..4_340);
+    let chunks = dataset::chunks(campaign.opened.span);
+    let flickers: &'static dataset::Dataset = faulty(false, |_, _| Box::new(crate::test_fold::Flicker::new(4_319)));
+    let registration = dataset::Registration::Chain(flickers);
+    let instance = flickers.descriptor.instance(flickers.descriptor.defaults());
+    let opened = &campaign.opened;
+    let chunk = chunks[1];
+    let key = dataset::cache_key(&opened.recording, &instance, chunk);
+    let mut lanes = [crate::drive::Lane::new(key.clone())];
+    lanes[0].fold = Some(0);
+    let mut folds = [crate::drive::Folding::open(registration, &instance, &opened.facts)];
+    opened.source.in_scope(|| {
+        let mut feed = crate::drive::Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
+        crate::drive::produce(&campaign.cache, chunk, &mut lanes, &mut [], &mut folds, &mut feed, &AtomicBool::new(false));
+    });
+    let why = match crate::drive::finish(&campaign.cache, chunk, &mut lanes[0]) {
+        crate::drive::Finished::Done(done) => done.expect_err("a chunk whose warm-up saw a fault is never baked").to_string(),
+        crate::drive::Finished::Rebuild => panic!("a fault is not damage to rebuild"),
+    };
+    assert!(why.contains(crate::test_fold::FLICKER) && why.contains("hour 4319"), "the fault is named with the warm-up hour it was seen at: {why}");
+    let through = campaign.cache.open(&key, chunk, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
+    assert!(through.is_none_or(|through| through < chunk.first() + 1), "the chunk stored hours past its first: {through:?}");
+}
