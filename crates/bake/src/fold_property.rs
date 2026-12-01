@@ -688,11 +688,11 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["133556 bytes 137dfd785871114319feccdfffad8a5f44e315f8ee402c6f8acdac806e0e57d2", "91995 bytes e1d762d53d46e5b08f61c86f2fb3edc1ab6550efa83faba26ce39dfe8edf1f38"], "the stored bytes changed: raise the dataset's version when the change is that dataset's own, or dataset::BAKE_EPOCH when it comes from code every dataset shares (the record language, the level builder, the state codec, the driver's seed rule), then update these digests");
+    assert_eq!(found, ["135591 bytes f16f163017915b7de68cbf2d851485041cb4fa6b33c5e1831679f47b3de6a8e4", "91294 bytes 645a1eed816b3de258caff61b3f3a925d98acf03a59459b9567c200239d50feb"], "the stored bytes changed: raise the dataset's version when the change is that dataset's own, or dataset::BAKE_EPOCH when it comes from code every dataset shares (the record language, the level builder, the state codec, the driver's seed rule), then update these digests");
     let mut versions: Vec<(&str, u32)> = instances().iter().map(|(d, _)| (d.descriptor.name, d.descriptor.version)).chain(streamed().iter().map(|(r, _)| (r.name(), r.descriptor().version))).collect();
     versions.sort_unstable();
     versions.dedup();
-    assert_eq!(versions, [("diplomacy.subjects", 6), ("land.army", 8), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
+    assert_eq!(versions, [("diplomacy.subjects", 6), ("land.army", 8), ("world.factories", 8), ("world.score", 3)], "stored bytes that change come with a raised version: the digest above and these versions move together");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
