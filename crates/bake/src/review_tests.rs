@@ -1057,3 +1057,90 @@ fn a_cell_the_fold_could_not_place_fails_its_unit_by_name() {
         assert!(through.is_none_or(|through| through < at), "{named}: nothing from hour {at} on is stored, through {through:?}");
     }
 }
+
+#[test]
+fn a_fold_fault_stops_its_series_before_the_bad_hour_even_if_the_chain_is_busy() {
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    for (name, busy) in [("the chain writing", false), ("the chain busy", true)] {
+        let root = dir("fault-series");
+        let cache = Cache::new(&root.0, u64::MAX).unwrap();
+        let key = dataset::cache_key(&recording, &instance, span);
+        let keys = dataset::stream_keys(&recording, &instance, span);
+        let held = busy.then(|| acquire(&cache, &key, span, || Arc::new(State::default())).unwrap().unwrap());
+        let mut lanes = [Lane::new(key.clone())];
+        let mut streams = [crate::streams::StreamLane::new(0, keys.clone(), span)];
+        let mut folds = [drive::Folding::Chain(Box::new(crate::test_fold::MistakenSeries::new(40)))];
+        drive::produce(&cache, span, &mut lanes, &mut streams, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
+        let done = match crate::streams::finish(&cache, span, &mut streams[0]) {
+            crate::streams::Finished::Done(done) => done,
+            crate::streams::Finished::Rebuild => panic!("{name}: a fold's fault is not damage to rebuild"),
+        };
+        let why = done.expect_err("the series of a fold that faulted is never baked").to_string();
+        assert!(why.contains(dataset::MISPLACED) && why.contains("hour 40"), "{name}: the series ends with its fold's own fault: {why}");
+        let through = cache.open_stream(&keys[0].1, span).unwrap().map(|cursor| cursor.frontier().fine_through);
+        assert!(through.is_none_or(|through| through < 40), "{name}: the series stored hours from the bad hour on, through {through:?}");
+        drop(held);
+    }
+}
+
+#[test]
+fn a_full_disk_wins_over_a_sibling_fold_fault() {
+    let fault = || Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} (noticed at hour 40)", dataset::MISPLACED)));
+    let disk = || Err(std::io::Error::other("no space left on the device"));
+    for (name, done) in [("fault then disk", crate::combine(fault(), disk())), ("disk then fault", crate::combine(disk(), fault()))] {
+        let error = done.expect_err(name);
+        assert_ne!(error.kind(), std::io::ErrorKind::InvalidData, "{name}: a storage failure was hidden behind a fold's fault: {error}");
+    }
+    let (_, ended) = crate::run_units(&[unit(Pass::Fine)], 1, &AtomicBool::new(false), &|_| {}, &crate::Withheld::default(), |u: &Unit, _: &mut ()| vec![(u.clone(), crate::Cost::default(), crate::combine(fault(), disk()))], |_| None);
+    assert!(matches!(ended, Ended::Failed(_)), "a unit whose series could not be stored ends the run: {ended:?}");
+}
+
+#[test]
+fn failure_to_withdraw_a_held_damaged_variant_fails_the_run() {
+    let root = dir("withdraw-held");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let (_, b) = chains(Span::new(0, 47).unwrap());
+    publish_chain(&cache, &b, &crate::Publication::default());
+    let path = dataset::manifest_path(&cache, &b.recording);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
+    let held = options.open(&path).unwrap();
+    #[cfg(unix)]
+    let restore = {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = path.parent().unwrap().to_path_buf();
+        let before = std::fs::metadata(&folder).unwrap().permissions();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        (folder, before)
+    };
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let unit = Unit { instance: 1, chunk: b.span, pass: Pass::Fine, label: "test".into() };
+    let damaged = crate::Cost { damaged: 1, ..crate::Cost::default() };
+    let settled = crate::publish_job(&cache, &b, vec![(dataset::cache_key(&b.recording, &army, b.span), false, (unit, damaged, Ok(Done::Skipped(Skip::ReadersPresent))))], &crate::Publication::default());
+    #[cfg(unix)]
+    std::fs::set_permissions(&restore.0, restore.1).unwrap();
+    drop(held);
+    assert!(path.exists(), "the hold kept the manifest");
+    assert!(settled[0].2.is_err(), "a withdrawal that failed was reported as {:?}", settled[0].2);
+}
+
+#[test]
+fn verification_and_comparison_fail_when_a_requested_unit_is_missing_or_short() {
+    let root = dir("short-checks");
+    let (mine, theirs) = (root.0.join("mine"), root.0.join("theirs"));
+    let (cache, other) = (Cache::new(&mine, u64::MAX).unwrap(), Cache::new(&theirs, u64::MAX).unwrap());
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let never = AtomicBool::new(false);
+    stored_unit(&cache, &recording, &instance, span);
+    stored_unit(&other, &recording, &instance, span);
+    let verified = crate::verify::verify_with(&recording, span, &cache, &instance, &never, |_, _, _| Ok(false)).unwrap();
+    assert!(verified.not_exact > 0, "a chain stored through its first hour alone verified as whole: {verified:?}");
+    let compared = crate::verify::compare_in(&recording, span, &cache, &crate::verify::other_cache_root(&theirs), &instance, &never).unwrap();
+    assert!(compared.equal <= 1, "two chains stored through their first hour alone counted their fallback positions as equal: {compared:?}");
+}
