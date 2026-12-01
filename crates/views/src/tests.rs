@@ -534,8 +534,8 @@ fn gaps_ending_before_a_trailing_timeline_do_not_reappear_at_its_start() {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 100, 120, gains);
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let model = crate::history::timeline(&look, &crate::window::Slice { window, through: 120 }, 120).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 120 }, 120).unwrap();
     let gaps: Vec<(i32, Option<i32>)> = model.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
     assert_eq!(gaps, [(100, Some(104))], "only the gap reaching into the window is drawn, from the window's first hour");
 }
@@ -598,8 +598,8 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
     out.seed(&mut bytes);
     let records = dataset::stream::Decoder::default().hour(first, &bytes).unwrap();
     let window = crate::window::Window::new(crate::window::Base::History { from: first }, first, first, vec![(first, crate::window::Gain::History { hour: first, records })]);
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let model = crate::history::timeline(&look, &crate::window::Slice { window, through: first }, first).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: first }, first).unwrap();
     assert_eq!(model.runs.len(), 1, "the subject seen at the first representable hour is drawn");
 }
 
@@ -829,10 +829,10 @@ fn a_history_resumed_inside_a_blindness_draws_one_band_of_its_kind() {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, 300, gains.clone());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let mut model = crate::history::timeline(&look, &crate::window::Slice { window: std::sync::Arc::clone(&window), through: 250 }, 250).unwrap();
-    crate::history::step(&look, &mut model, &gains, 290).unwrap();
-    let projected = crate::history::timeline(&look, &crate::window::Slice { window, through: 290 }, 290).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let mut model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window: std::sync::Arc::clone(&window), through: 250 }, 250).unwrap();
+    crate::history::step(&look, &crate::Beside::NONE, &mut model, &gains, 290).unwrap();
+    let projected = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 290 }, 290).unwrap();
     for (how, m) in [("stepped", &model), ("projected", &projected)] {
         let gaps: Vec<(i32, Option<i32>)> = m.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
         assert_eq!(gaps, [(240, Some(270))], "{how}: a blindness crossing the seed at 256 is one band");
@@ -907,10 +907,10 @@ fn a_run_held_before_the_window_stepped_across_a_seed_is_one_run() {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 100, 300, gains.clone());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let mut stepped = crate::history::timeline(&look, &crate::window::Slice { window: Arc::clone(&window), through: 250 }, 250).unwrap();
-    crate::history::step(&look, &mut stepped, &gains, 290).unwrap();
-    let projected = crate::history::timeline(&look, &crate::window::Slice { window, through: 290 }, 290).unwrap();
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let mut stepped = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window: Arc::clone(&window), through: 250 }, 250).unwrap();
+    crate::history::step(&look, &crate::Beside::NONE, &mut stepped, &gains, 290).unwrap();
+    let projected = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 290 }, 290).unwrap();
     for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
         assert_eq!(m.runs.len(), 1, "{how}: the run held before the window is one run across the seed at 256");
     }
@@ -1039,10 +1039,10 @@ fn timeline_step_costs(bands: i32) -> (u64, u64) {
         })
         .collect();
     let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, open + 4, gains.clone());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
-    let mut model = crate::history::timeline(&look, &crate::window::Slice { window, through: open }, open).unwrap();
-    let closes = allocated_by(|| crate::history::step(&look, &mut model, &gains, open + 1).unwrap());
-    let plain = allocated_by(|| crate::history::step(&look, &mut model, &gains, open + 2).unwrap());
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
+    let mut model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: open }, open).unwrap();
+    let closes = allocated_by(|| crate::history::step(&look, &crate::Beside::NONE, &mut model, &gains, open + 1).unwrap());
+    let plain = allocated_by(|| crate::history::step(&look, &crate::Beside::NONE, &mut model, &gains, open + 2).unwrap());
     assert_eq!(model.spec.0.gaps.len(), usize::try_from(bands).unwrap() + 1, "the timeline holds every band");
     assert_eq!(model.lanes.len(), 2, "the closing step introduced a lane");
     (closes, plain)
@@ -1088,17 +1088,17 @@ fn a_timeline_from_a_seed_draws_the_lanes_and_runs_of_one_read_from_earlier() {
         .collect();
     let mut cold = vec![(256, crate::window::Gain::History { hour: 256, records: dataset::stream::Decoder::default().hour(256, &seed).unwrap() })];
     cold.extend(gains[3..].iter().cloned());
-    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
+    let look = crate::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
     let drawn = |gains: Vec<(i32, crate::window::Gain)>| {
         let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains);
-        let model = crate::history::timeline(&look, &crate::window::Slice { window, through: 257 }, 257).unwrap();
+        let model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 257 }, 257).unwrap();
         let lanes: Vec<String> = model.lanes.rows().iter().map(|row| row.key.as_str().to_owned()).collect();
         let runs: Vec<widget_core::model::Row> = model.runs.rows().cloned().collect();
         (lanes, runs)
     };
     let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains.clone());
-    let mut stepped = crate::history::timeline(&look, &crate::window::Slice { window, through: 256 }, 256).unwrap();
-    crate::history::step(&look, &mut stepped, &gains, 257).unwrap();
+    let mut stepped = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 256 }, 256).unwrap();
+    crate::history::step(&look, &crate::Beside::NONE, &mut stepped, &gains, 257).unwrap();
     let (lanes, runs) = drawn(gains);
     assert_eq!(lanes, ["lane0", "lane1", "lane2"], "lanes in key order");
     assert_eq!(drawn(cold), (lanes.clone(), runs.clone()), "a timeline from 256 read from the seed at 256 draws what one read from 254 draws");
@@ -1439,4 +1439,268 @@ fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_neve
     assert!(matches!(edge("l:5", "r:9", col::AMOUNT), Value::NotApplicable(why) if why.as_str().contains("below zero")), "a negative figure is withheld by name, never drawn as a flow");
     let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
     assert!(crate::flow::flow(&ROUTES, &refused, &crate::Beside::new(&reads, &sides), 9).is_err_and(|why| why.contains("Trade routes are not known")));
+}
+
+static COMPOSITE_SERIES: dataset::Descriptor = dataset::Descriptor {
+    name: "test.stockpile",
+    version: 1,
+    title: "Invented stockpile",
+    shape: dataset::Shape::Series,
+    key: "slot|part",
+    columns: &[
+        dataset::ColumnSpec::new("grain", dataset::CellKind::Value, "Grain").label("Grain"),
+        dataset::ColumnSpec::new("ore", dataset::CellKind::Value, "Ore").label("Ore"),
+    ],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "none",
+};
+
+static SINGLE_COL_COMPOSITE: dataset::Descriptor = dataset::Descriptor {
+    name: "test.by-region",
+    version: 1,
+    title: "Invented by region",
+    shape: dataset::Shape::Series,
+    key: "slot|region",
+    columns: &[dataset::ColumnSpec::new("units", dataset::CellKind::Value, "Units").label("Units")],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "none",
+};
+
+#[test]
+fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_and_composite_keys() {
+    use std::collections::BTreeMap;
+    use dataset::level::{Held, RECORDED};
+    use dataset::stream::Dark;
+    use crate::series::{KEY, LABELS, MixForm, MixLook, Names, OPTIONS, PART, SLOT, label_state, mix, part_key, state};
+
+    let mut held: BTreeMap<u64, Held> = BTreeMap::new();
+    held.insert(RECORDED, Held::Value(1));
+    held.insert(3, Held::Value(12));
+    held.insert(5, Held::Missing(Arc::from("The arsenal was not read for this country")));
+    held.insert(7, Held::Value(4));
+    held.insert(9, Held::Absent);
+
+    static PLAIN_DESC: dataset::Descriptor = dataset::Descriptor {
+        name: "test.nukes",
+        version: 1,
+        title: "Nukes",
+        shape: dataset::Shape::Series,
+        key: "slot",
+        columns: &[dataset::ColumnSpec::new("nukes", dataset::CellKind::Value, "Nukes").label("Nukes")],
+        cadence: dataset::Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "none",
+    };
+
+    let raw = state(&PLAIN_DESC, &held);
+    assert_eq!(raw.missing, None);
+    assert_eq!(raw.table.len(), 3, "absent slot 9 is omitted");
+    assert!(raw.table.column("nukes").is_some() && raw.table.column(SLOT).is_some() && raw.table.column(PART).is_some() && raw.table.column(KEY).is_some());
+
+    let mut countries_table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let known = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
+    countries_table.push(RowKey::from("KAA#3"), vec![known("Kandor"), Cell::Paint(Paint::Series(4)), Cell::Art(widget_core::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
+    let role_paint = dataset::Identity::unknown("KBB", "no identity").paint;
+    countries_table.push(RowKey::from("KBB#5"), vec![known("Brell"), Cell::Paint(role_paint), Cell::Empty, known("KBB")]).unwrap();
+    let countries = Arc::new(State::new(countries_table));
+    let reads = [LABELS];
+    let sides = [crate::Side::Read(Arc::clone(&countries))];
+    let beside = crate::Beside::new(&reads, &sides);
+
+    let labeled = label_state(&raw, &beside);
+    let r3 = labeled.table.position(&RowKey::from("KAA#3")).expect("slot 3 takes its labels row key");
+    let r5 = labeled.table.position(&RowKey::from("KBB#5")).expect("slot 5 takes its labels row key");
+    let r7 = labeled.table.position(&RowKey::from("#7")).expect("unheld slot 7 keeps #slot key");
+    let name_col = labeled.table.column(dataset::NAME.key).unwrap();
+    let paint_col = labeled.table.column(dataset::PAINT.key).unwrap();
+    let art_col = labeled.table.column(dataset::ART.key).unwrap();
+    let val_col = labeled.table.column("nukes").unwrap();
+    assert_eq!(labeled.table.cell(r3, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Kandor"));
+    assert_eq!(labeled.table.cell(r3, paint_col), &Cell::Paint(Paint::Series(4)));
+    assert_eq!(labeled.table.cell(r3, art_col).art().map(|a| a.handle.as_ref()), Some("flag-chain/1/KAA"));
+    assert_eq!(labeled.table.cell(r3, val_col).value(), Some(&Value::known(Fixed::integer(12))));
+    assert_eq!(labeled.table.cell(r5, paint_col), &Cell::Empty, "Paint::Role from labels is never forwarded to bars or timelines");
+    assert!(matches!(labeled.table.cell(r5, val_col).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("not read")));
+    assert!(matches!(labeled.table.cell(r7, name_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "unheld slot is named missing with reason, never an id");
+
+    let mut dark_held = BTreeMap::new();
+    dark_held.insert(RECORDED, Held::Dark(Dark::Blind(Arc::from("Nuke table was not read"))));
+    let dark = state(&PLAIN_DESC, &dark_held);
+    assert_eq!(dark.missing.as_deref(), Some("Nuke table was not read"));
+    assert!(dark.table.is_empty());
+    assert_eq!(label_state(&dark, &beside).missing.as_deref(), Some("Nuke table was not read"));
+
+    let mut comp = BTreeMap::new();
+    comp.insert(RECORDED, Held::Value(1));
+    comp.insert(part_key(3, 0), Held::Value(30));
+    comp.insert(part_key(3, 1), Held::Value(10));
+    comp.insert(part_key(5, 0), Held::Value(20));
+    comp.insert(part_key(5, 1), Held::Missing(Arc::from("Ore count was not recorded")));
+    let comp_state = state(&COMPOSITE_SERIES, &comp);
+    let comp_labeled = label_state(&comp_state, &beside);
+    assert!(comp_labeled.table.position(&RowKey::from("KAA#3:0")).is_some());
+    assert!(comp_labeled.table.position(&RowKey::from("KAA#3:1")).is_some());
+
+    let mix_look = MixLook {
+        measure: "Stockpile",
+        format: widget_core::Format::Integer,
+        form: MixForm::Shares,
+        names: Names::Columns(&COMPOSITE_SERIES),
+        absent: "No stock of this good at this hour.",
+        parts: &[],
+    };
+    let opts = crate::Options::of(OPTIONS, Vec::new()).unwrap();
+    let model = mix(&mix_look, &opts, &comp_labeled, &beside, 10).unwrap();
+    let whole_col = model.rows.column(widget_bars::col::WHOLE).unwrap();
+    let p0_col = model.rows.column(&format!("{}0", widget_bars::col::PART)).unwrap();
+    let p1_col = model.rows.column(&format!("{}1", widget_bars::col::PART)).unwrap();
+    let kaa = model.rows.position(&RowKey::from("KAA#3")).unwrap();
+    let kbb = model.rows.position(&RowKey::from("KBB#5")).unwrap();
+    assert_eq!(model.rows.cell(kaa, whole_col).value(), Some(&Value::known(Fixed::integer(40))));
+    assert_eq!(model.rows.cell(kaa, p0_col).value(), Some(&Value::known(Fixed::integer(30))));
+    assert_eq!(model.rows.cell(kaa, p1_col).value(), Some(&Value::known(Fixed::integer(10))));
+    assert!(matches!(model.rows.cell(kbb, whole_col).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("Ore count")), "a missing part makes the whole not recorded with its reason");
+
+    let mut slot0_comp = BTreeMap::new();
+    slot0_comp.insert(RECORDED, Held::Value(1));
+    slot0_comp.insert(part_key(0, 11), Held::Value(7));
+    let slot0_state = state(&SINGLE_COL_COMPOSITE, &slot0_comp);
+    let regions_side = crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 2)]));
+    let slot0_countries = labels(&[("KZZ#0", Some("Zedland"), 1)]);
+    let two_reads = [LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
+    let two_sides = [crate::Side::Read(slot0_countries), regions_side];
+    let two_beside = crate::Beside::new(&two_reads, &two_sides);
+    let stacked_look = MixLook {
+        measure: "Units",
+        format: widget_core::Format::Integer,
+        form: MixForm::Stacked,
+        names: Names::Labels(&REGIONS),
+        absent: "No units in this region.",
+        parts: &[],
+    };
+    let stacked = mix(&stacked_look, &opts, &slot0_state, &two_beside, 10).unwrap();
+    assert_eq!(stacked.spec.0.form, widget_bars::Form::Stacked);
+    assert_eq!(stacked.rows.len(), 1);
+    assert!(stacked.rows.position(&RowKey::from("KZZ#0")).is_some(), "slot 0 in a 1-column composite series is still recovered via KEY");
+    assert_eq!(&*stacked.rows.columns()[stacked.rows.column(&format!("{}11", widget_bars::col::PART)).unwrap()].label, "Northern Reach");
+
+    static READS_ONE: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS];
+    static READS_TWO: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
+    static READS_TABLE: &[crate::Read] = &[crate::Read { dataset: &dataset::catalogue::ARMY, params: &[] }, LABELS];
+    let bars_series_ok = View {
+        kind: "test",
+        view: "race-ok",
+        title: "Race",
+        group: "Test",
+        label: "Race",
+        family: crate::Family::Bars,
+        reads: READS_ONE,
+        options: OPTIONS,
+        program: Program::Bars(|_| widget_bars::Bind::race("grain")),
+        choose: None,
+    };
+    let bars_series_two_beside = View { reads: READS_TWO, ..bars_series_ok };
+    let bars_table_one_beside = View { reads: READS_TABLE, ..bars_series_ok };
+    assert_eq!(bars_series_ok.hosted(), Ok(()));
+    assert!(matches!(bars_series_two_beside.hosted(), Err(ViewError::Beside { dataset: "test.regions", .. })));
+    assert!(matches!(bars_table_one_beside.hosted(), Err(ViewError::Beside { dataset: "world.countries", .. })));
+}
+
+#[test]
+fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hour_events_and_adds_a_figure() {
+    use widget_timeline::{L, R, Shape, lane_of, pick, run_key};
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let gains: Vec<(i32, crate::window::Gain)> = (0..=15)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            if (2..=6).contains(&hour) {
+                out.present(100, 11, 1, hour == 2);
+            } else {
+                out.absent(100);
+            }
+            if hour == 5 {
+                out.present(101, 12, 2, true);
+            } else {
+                out.absent(101);
+            }
+            if hour >= 8 {
+                out.present(102, 13, 3, hour == 8);
+            } else {
+                out.absent(102);
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, crate::window::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, 15, gains.clone());
+
+    let mut lane_table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let known = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
+    let role_paint = dataset::Identity::unknown("KBB", "no identity").paint;
+    lane_table.push(RowKey::from("KAA#10"), vec![known("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Art(widget_core::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
+    lane_table.push(RowKey::from("KBB#11"), vec![known("Brell"), Cell::Paint(role_paint), Cell::Art(widget_core::Art::new("flag-chain/1/KBB", "KBB")), known("KBB")]).unwrap();
+    lane_table.push(RowKey::from("KCC#12"), vec![known("Covet"), Cell::Paint(Paint::Series(3)), Cell::Empty, known("KCC")]).unwrap();
+
+    let run_labels = labels(&[("#100", Some("Vassal Pact"), 4), ("#101", Some("Border Flash"), 5)]);
+    let reads = [crate::series::LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
+    let sides = [crate::Side::Read(Arc::new(State::new(lane_table))), crate::Side::Read(run_labels)];
+    let beside = crate::Beside::new(&reads, &sides);
+
+    let look = crate::history::Look {
+        kind: Some(|run| if run.key == 100 { Some(Paint::Series(7)) } else { None }),
+        parent: Some(|lane| match lane {
+            11 | 12 => Some(10),
+            _ => None,
+        }),
+        figure: Some(|run, _| (run.key == 100).then(|| "64%".to_owned())),
+        ..crate::history::Look::of(&dataset::countries::COUNTRIES, &REGIONS, |run| run.key)
+    };
+
+    let model = crate::history::timeline(&look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 10 }, 10).unwrap();
+    let lane_keys: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(lane_keys, ["lane10", "lane11", "lane12", "lane13"], "parent lane 10 is added above its children 11 and 12, followed by unparented lane 13");
+    let l10 = model.lanes.position(&RowKey::from("lane10")).unwrap();
+    let l11 = model.lanes.position(&RowKey::from("lane11")).unwrap();
+    let l13 = model.lanes.position(&RowKey::from("lane13")).unwrap();
+    assert_eq!(model.lanes.cell(l10, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Kandor"));
+    assert_eq!(model.lanes.cell(l10, L::Swatch.at()), &Cell::Paint(Paint::Series(1)));
+    assert_eq!(model.lanes.cell(l10, L::Flag.at()).art().map(|a| a.handle.as_ref()), Some("flag-chain/1/KAA"));
+    assert!(widget_timeline::opens_of(&model.lanes.rows()[l10]).is_some(), "parent lane opens");
+    assert_eq!(model.lanes.cell(l11, L::Parent.at()), &Cell::Key(RowKey::from("lane10")));
+    assert_eq!(model.lanes.cell(l11, L::Swatch.at()), &Cell::Empty, "Paint::Role is never passed as lane swatch");
+    assert!(matches!(model.lanes.cell(l13, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "missing lane label is NotRecorded with reason, never an id");
+
+    let r100 = model.runs.row(&run_key("lane11", "100@2#1")).expect("bar run 100");
+    let r101 = model.runs.row(&run_key("lane12", "101@5#2")).expect("event run 101");
+    let r102 = model.runs.row(&run_key("lane13", "102@8#3")).expect("unlabeled run 102");
+    assert_eq!(lane_of(r100), Some(&RowKey::from("lane11")));
+    assert_eq!(pick(widget_timeline::SHAPES, &r100.cells[R::Shape.at()]), Some(Shape::Bar));
+    assert_eq!(r100.cells[R::Paint.at()], Cell::Paint(Paint::Series(7)), "run kind sets paint");
+    assert_eq!(r100.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Vassal Pact (64%)"), "figure appears in the run's label");
+    assert_eq!(pick(widget_timeline::SHAPES, &r101.cells[R::Shape.at()]), Some(Shape::Event), "a one-hour run is drawn as an event");
+    assert_eq!(r101.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Border Flash"));
+    assert!(matches!(&r102.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("test.regions holds no name")), "missing run label is NotRecorded with reason, never an id");
+
+    let flat_look = crate::history::Look::of(&dataset::countries::COUNTRIES, &REGIONS, |run| run.key);
+    let mut stepped = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 5 }, 5).unwrap();
+    let r101_open = stepped.runs.row(&run_key("lane12", "101@5#2")).unwrap();
+    assert_eq!(pick(widget_timeline::SHAPES, &r101_open.cells[R::Shape.at()]), Some(Shape::Bar), "while open at hour 5, it is still a bar");
+    crate::history::step(&flat_look, &beside, &mut stepped, &gains, 6).unwrap();
+    let r101_closed = stepped.runs.row(&run_key("lane12", "101@5#2")).unwrap();
+    assert_eq!(pick(widget_timeline::SHAPES, &r101_closed.cells[R::Shape.at()]), Some(Shape::Event), "when it closes after one hour at step 6, it becomes an event");
+    let projected6 = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window, through: 6 }, 6).unwrap();
+    assert_eq!(*stepped, *projected6, "stepped timeline with labels and 1-hour event equals freshly projected timeline");
 }

@@ -2,15 +2,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use dataset::chart_read::{self, Edge};
-use dataset::level::{LEVELS, bucket_of, bucket_start, level_span};
-use dataset::stream::{Decoder, Record, segment_starts};
-use dataset::{Failure, Instance, Level, Manifest, Recording, Registration, Reported, Shape, StateCodec};
+use dataset::level::{Held as SeriesHeld, LEVELS, Population, bucket_of, bucket_start, level_span};
+use dataset::stream::{Decoder, Record, SEGMENT_SHIFT, segment_starts};
+use dataset::{Failure, Instance, Level, Manifest, Recording, Registration, Reported, Shape, State, StateCodec};
 use timeline::{Cache, Cursor, Frontier, Quality, Span, StreamCursor};
 use views::{Base, Gain, Scope, Slice, Window};
 
 use crate::core::{Content, Damage, Delivery, Found, Progress, Request};
 
 const CURSORS: usize = 2;
+pub const SERIES_STEPPERS: usize = 16;
 const MALFORMED: &str = "a stored stream record does not decode";
 
 pub trait Read {
@@ -155,6 +156,18 @@ struct Held {
     decoder: Decoder,
 }
 
+struct SeriesStepper {
+    chunk: usize,
+    hour: i32,
+    decoder: Decoder,
+    population: Population,
+    state: Option<Arc<State>>,
+}
+
+fn segment_start(hour: i32, chunk_first: i32) -> i32 {
+    i32::try_from((i64::from(hour) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(chunk_first).max(chunk_first)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ReportFile {
     Absent,
@@ -206,10 +219,13 @@ pub struct Store {
     damaged: HashMap<(Instance, usize), String>,
     streams: Streams,
     windows: HashMap<(Instance, Scope), Held>,
+    series_steppers: Vec<(Instance, SeriesStepper)>,
     refreshes: u64,
     bakes: u64,
     observed: HashMap<String, (Observed, u64)>,
     cost: chart_read::Cost,
+    series_rows_built: u64,
+    series_seeks: u64,
 }
 
 fn tagged(gains: Vec<chart_read::Gain>, shift: u32) -> Vec<(i32, Gain)> {
@@ -249,10 +265,13 @@ impl Store {
             damaged: HashMap::new(),
             streams: HashMap::new(),
             windows: HashMap::new(),
+            series_steppers: Vec::new(),
             refreshes: 0,
             bakes: 0,
             observed: HashMap::new(),
             cost: chart_read::Cost::default(),
+            series_rows_built: 0,
+            series_seeks: 0,
         };
         store.reread_report();
         store
@@ -261,6 +280,7 @@ impl Store {
     pub fn bake_ended(&mut self) {
         self.bakes += 1;
         self.damaged.clear();
+        self.series_steppers.clear();
         self.report_stamp = None;
         self.reread_report();
     }
@@ -347,14 +367,28 @@ impl Store {
         self.cost
     }
 
+    pub fn series_rows_built(&self) -> u64 {
+        self.series_rows_built
+    }
+
+    pub fn series_seeks(&self) -> u64 {
+        self.series_seeks
+    }
+
     #[cfg(test)]
     pub(crate) fn windows(&self) -> usize {
         self.windows.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn series_steppers(&self) -> usize {
+        self.series_steppers.len()
+    }
+
     pub fn repaired(&mut self, damage: &Damage) {
         if let Some(at) = self.chunks.iter().position(|c| *c == damage.chunk) {
             self.damaged.remove(&(damage.instance.clone(), at));
+            self.series_steppers.retain(|(i, s)| !(i == &damage.instance && s.chunk == at));
         }
     }
 
@@ -426,6 +460,7 @@ impl Store {
         if stale {
             self.cursors.remove(&key);
             self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
+            self.series_steppers.retain(|(i, s)| !(i == instance && s.chunk == chunk));
             if let Some((last, _)) = self.observed.get_mut(&instance.to_string())
                 && let Some(slot) = last.chunks.get_mut(chunk)
             {
@@ -440,7 +475,151 @@ impl Store {
         self.whole.remove(&(instance.clone(), chunk));
         self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
         self.windows.retain(|(i, _), _| i != instance);
+        self.series_steppers.retain(|(i, _)| i != instance);
         self.damaged.insert((instance.clone(), chunk), why);
+    }
+
+    fn take_stepper(&mut self, instance: &Instance) -> Option<SeriesStepper> {
+        let at = self.series_steppers.iter().position(|(i, _)| i == instance)?;
+        Some(self.series_steppers.remove(at).1)
+    }
+
+    fn put_stepper(&mut self, instance: Instance, stepper: SeriesStepper) {
+        if self.series_steppers.len() >= SERIES_STEPPERS {
+            self.series_steppers.remove(0);
+        }
+        self.series_steppers.push((instance, stepper));
+    }
+
+    fn hour_cursor(&mut self, instance: &Instance, chunk: usize) -> Result<Option<&mut StreamCursor>, timeline::Error> {
+        let key = (instance.clone(), chunk, None);
+        if !self.streams.contains_key(&key) {
+            let span = self.chunks[chunk];
+            let Some(cursor) = self.cache.open_stream(&dataset::stream_key(&self.recording, instance, span, Level::Hour), span)? else {
+                return Ok(None);
+            };
+            self.streams.insert(key.clone(), cursor);
+        }
+        Ok(self.streams.get_mut(&key))
+    }
+
+    fn series_at(&mut self, instance: &Instance, request: &Request, chunk: usize, again: bool) -> Found {
+        for at in (0..=chunk).rev() {
+            if let Some(why) = self.damaged.get(&(instance.clone(), at)) {
+                return Found::Damaged { chunk: self.chunks[at], why: why.clone(), bake: self.bakes };
+            }
+            let span = self.chunks[at];
+            let want = if at == chunk { request.hour } else { span.last() };
+            let fine = {
+                self.refreshes += 1;
+                match self.hour_cursor(instance, at).and_then(|c| c.map(StreamCursor::refresh).transpose()) {
+                    Ok(Some(frontier)) => frontier.fine_through,
+                    Ok(None) => {
+                        let stale = self.forget(instance, at);
+                        if stale && again {
+                            return self.series_at(instance, request, chunk, false);
+                        }
+                        continue;
+                    }
+                    Err(error) => return self.failure(instance, Some((at, error)), String::new()),
+                }
+            };
+            if fine < span.first() {
+                let stale = self.forget(instance, at);
+                if stale && again {
+                    return self.series_at(instance, request, chunk, false);
+                }
+                continue;
+            }
+            let target = want.min(fine);
+            if target < want {
+                self.forget(instance, at);
+            }
+            let segment = segment_start(target, span.first());
+            let existing = self.take_stepper(instance);
+            let (mut stepper, from, seeked) = match existing {
+                Some(s) if s.chunk == at && s.hour <= target && i64::from(segment) <= i64::from(s.hour) + 1 => {
+                    let next = s.hour.saturating_add(1);
+                    (s, next, false)
+                }
+                _ => (
+                    SeriesStepper {
+                        chunk: at,
+                        hour: segment,
+                        decoder: Decoder::default(),
+                        population: Population::default(),
+                        state: None,
+                    },
+                    segment,
+                    true,
+                ),
+            };
+            let state = if !seeked && stepper.hour == target && let Some(cached) = stepper.state.as_ref() {
+                Arc::clone(cached)
+            } else {
+                if seeked {
+                    self.series_seeks += 1;
+                }
+                let mut failed: Result<(), String> = Ok(());
+                let mut changed = seeked;
+                let mut last_read: Option<i32> = None;
+                let first = span.first();
+                let cursor = self.streams.get_mut(&(instance.clone(), at, None)).expect("hour stream cursor opened");
+                let read = cursor.each_hour(from, target, |hour, bytes| {
+                    self.cost.hour_entries += 1;
+                    self.cost.hour_bytes += bytes.len() as u64;
+                    if failed.is_err() {
+                        return;
+                    }
+                    let need_seed = (seeked && hour == from) || hour == first || segment_starts(hour);
+                    match stepper.decoder.hour(hour, bytes) {
+                        Ok(records) if need_seed && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => {
+                            failed = Err(format!("the hour stream holds no seed at {hour}, where a read must start"));
+                        }
+                        Ok(records) => {
+                            let delta = stepper.population.hour(hour, &records);
+                            if !delta.is_empty() {
+                                changed = true;
+                                stepper.population.state.retain(|_, h| *h != SeriesHeld::Absent);
+                            }
+                            last_read = Some(hour);
+                        }
+                        Err(error) => failed = Err(format!("the stream does not decode at hour {hour}: {error}")),
+                    }
+                });
+                match read {
+                    Err(error) => return self.failure(instance, Some((at, error)), String::new()),
+                    Ok(_) if let Err(why) = failed => {
+                        return self.failure(instance, Some((at, timeline::Error::Corrupt(MALFORMED))), why);
+                    }
+                    Ok(position) if position.shows < target || last_read != Some(target) => {
+                        let stale = self.forget(instance, at);
+                        if stale && again {
+                            return self.series_at(instance, request, chunk, false);
+                        }
+                        return self.failure(
+                            instance,
+                            Some((at, timeline::Error::Corrupt(MALFORMED))),
+                            format!("the hour stream ended at {} before the requested hour {target}", position.shows),
+                        );
+                    }
+                    Ok(_) => {}
+                }
+                stepper.hour = target;
+                if !changed && let Some(cached) = stepper.state.as_ref() {
+                    Arc::clone(cached)
+                } else {
+                    let built = views::series::state(instance.descriptor, &stepper.population.state);
+                    self.series_rows_built += built.table.len() as u64;
+                    stepper.state = Some(Arc::clone(&built));
+                    built
+                }
+            };
+            self.put_stepper(instance.clone(), stepper);
+            let quality = if at == chunk && target == request.hour { Quality::Exact } else { Quality::Beyond };
+            return Found::Reading { shows: target, quality, content: Content::Table(state) };
+        }
+        Found::Nothing
     }
 
     fn observe_chunk(&mut self, instance: &Instance, registration: Option<Registration>, chunk: usize) -> (Option<Frontier>, ChunkObserved) {
@@ -739,7 +918,8 @@ impl Read for Store {
             _ if let Some(withheld) = self.withheld(instance) => withheld,
             (Some(scope), _) => self.window(instance, request, scope, true),
             (None, Shape::Table) => self.table(instance, request, chunk),
-            (None, Shape::Series | Shape::History) => Found::Failed(format!("{instance} is read as a window, and the view asked for one hour of it")),
+            (None, Shape::Series) => self.series_at(instance, request, chunk, true),
+            (None, Shape::History) => Found::Failed(format!("{instance} is read as a window, and the view asked for one hour of it")),
         };
         Delivery { request: *request, found }
     }
