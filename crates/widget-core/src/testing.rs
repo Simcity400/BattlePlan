@@ -375,6 +375,11 @@ where
     }
 
     fn compare(&mut self, what: &str) -> Result<(), String> {
+        for (name, panel) in [("kept", &self.kept), ("rebuilt", &self.full)] {
+            if let Some((settled, again)) = panel.unsettled() {
+                return Err(format!("{what}: settling the {name} panel again changes its state, so what it shows depends on how often it rebuilt: settled {settled:?}, settled again {again:?}"));
+            }
+        }
         let (kcx, fcx) = (self.kcx(), self.fcx());
         let silent = self.kept.model().is_some() && matches!(self.kept.body(), Body::Picture) && self.kept.drawn().is_empty();
         let drawn = self.kept.layout().map(self.kit.targets).unwrap_or_default().into_iter().find(|r| r.width() > 0.0 && r.height() > 0.0);
@@ -639,6 +644,7 @@ mod tests {
         type State = Vec<String>;
         type Layout = ();
         type Target = u8;
+        type Hover = ();
 
         const SKELETON: Skeleton = Skeleton::Rows;
 

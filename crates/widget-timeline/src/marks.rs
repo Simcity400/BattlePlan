@@ -32,7 +32,7 @@ pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_
             Mark::Art { rect, art: a, radius } => art(out, at, *rect, a, *radius, cx),
             Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
             Mark::Hit { target, rect } => {
-                out.hit(target.clone(), *rect);
+                out.legacy_hit(target.clone(), *rect);
             }
             Mark::Node { key, role, rect, name, value, parent } => {
                 let mut node = Node::new(*key, *role, *rect).name(name.clone());
