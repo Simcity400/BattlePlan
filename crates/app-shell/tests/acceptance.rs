@@ -2051,3 +2051,15 @@ fn a_widget_with_selected_country_tags_excludes_other_countries() {
         }
     }
 }
+
+#[test]
+fn the_playback_frame_rate_offers_only_rates_the_app_applies() {
+    let run = Run::new("frame-rates");
+    let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    saved["appearance"]["frame_rate"] = json!("Uncapped");
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": saved })), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
+    assert!(find(&end, "Uncapped").is_none(), "a rate the app does not pace by is not offered");
+    for rate in ["30", "60", "120"] {
+        assert!(find(&end, rate).is_some(), "{rate} is offered");
+    }
+}

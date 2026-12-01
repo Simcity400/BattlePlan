@@ -300,7 +300,8 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
     choice(ui, kit, "Colour scheme", look.scheme, &[(Scheme::System, "System"), (Scheme::Light, "Light"), (Scheme::Dark, "Dark")], |scheme| out.push(with(&|s| s.appearance.scheme = scheme)));
     choice(ui, kit, "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion)));
     choice(ui, kit, "Chart motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
-    choice(ui, kit, "Playback frame rate", look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, "Uncapped")], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
+    let rate_shown = if look.frame_rate == FrameRate::Uncapped { FrameRate::Sixty } else { look.frame_rate };
+    choice(ui, kit, "Playback frame rate", rate_shown, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120")], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
     let used = &kit.tokens.appearance;
     for (label, value, range, set, held) in [
         ("Contrast", look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32), None),
