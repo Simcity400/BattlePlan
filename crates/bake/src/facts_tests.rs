@@ -49,7 +49,7 @@ fn a_named_country_baked_with_no_folders_shows_its_recorded_name() {
     let opened = crate::open_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: crate::chains() };
+    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)] };
     let baked = crate::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
     assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
     let chunk = dataset::chunks(opened.span)[0];
@@ -91,7 +91,7 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     assert_eq!(through_first.recording.segments, [(0, 100, 107), (2, 108, 112)], "and changes what the branch holds");
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: crate::chains() };
+    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)] };
     let bake = |opened: &crate::Opened| {
         let baked = crate::bake(opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
         assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);

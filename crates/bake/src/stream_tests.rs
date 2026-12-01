@@ -228,9 +228,11 @@ fn a_stream_unit_publishes_and_its_damage_takes_the_manifest_back() {
     let keys = keys("ramp", chunk);
     let publication = crate::Publication::default();
     publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Baked), damaged: false, stream: true }]).unwrap();
+    publication.finish(&cache, &manifest).unwrap();
     assert!(dataset::read_manifests(&cache, &[7; 8]).unwrap().is_empty(), "nothing is published before the stream unit exists");
     job(&cache, chunk, None).unwrap();
     publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Baked), damaged: false, stream: true }]).unwrap();
+    publication.finish(&cache, &manifest).unwrap();
     assert_eq!(dataset::read_manifests(&cache, &[7; 8]).unwrap(), [manifest.clone()], "a baked stream unit publishes the manifest");
     publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Skipped(crate::Skip::ReadersPresent)), damaged: true, stream: true }]).unwrap();
     assert!(dataset::read_manifests(&cache, &[7; 8]).unwrap().iter().all(|m| *m != manifest), "a damaged stream unit takes its manifest back");

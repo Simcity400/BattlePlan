@@ -78,7 +78,7 @@ pub(crate) fn describe(baked: &State, fresh: &State) -> String {
 enum Stored {
     Absent,
     Damaged(String),
-    Held(Cursor<StateCodec>),
+    Held(Box<Cursor<StateCodec>>),
 }
 
 fn stored(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<Stored> {
@@ -87,7 +87,7 @@ fn stored(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<St
 
 fn stored_at(path: &std::path::Path, key: &timeline::CacheKey, chunk: Span) -> io::Result<Stored> {
     match Cursor::open(path, key, chunk, StateCodec) {
-        Ok(cursor) => Ok(Stored::Held(cursor)),
+        Ok(cursor) => Ok(Stored::Held(Box::new(cursor))),
         Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(Stored::Absent),
         Err(timeline::Error::InUse) => Ok(Stored::Absent),
         Err(timeline::Error::Corrupt(why) | timeline::Error::Mismatch(why)) => Ok(Stored::Damaged(why.to_owned())),
@@ -103,7 +103,7 @@ fn other_path(other: &ReadOnly, key: &timeline::CacheKey) -> std::path::PathBuf 
 
 fn held(cache: &Cache, key: &timeline::CacheKey, chunk: Span, out: &mut Verified) -> io::Result<Option<Cursor<StateCodec>>> {
     Ok(match stored(cache, key, chunk)? {
-        Stored::Held(cursor) => Some(cursor),
+        Stored::Held(cursor) => Some(*cursor),
         Stored::Absent => {
             out.not_exact += 1;
             None
@@ -152,6 +152,9 @@ fn replay(opened: &Opened, registration: Registration, instance: &Instance, chun
             return Ok(true);
         }
         feed.hour(hour, &mut folds, &mut costs)?;
+        if let Some((_, why)) = feed.faults().into_iter().next() {
+            return Err(crate::fault(why));
+        }
         let took = folds[0].take_hour(chunk, hour, &mut outputs)?;
         each(hour, took, &outputs, &mut folds[0])?;
     }
@@ -162,14 +165,14 @@ fn registration(instance: &Instance) -> io::Result<Registration> {
     catalogue::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("{instance} cannot be verified or compared: it is not a catalogued dataset")))
 }
 
-pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
+pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, span: Span, stop: &AtomicBool) -> io::Result<Verified> {
     let registration = registration(instance)?;
     let mut out = match registration {
-        Registration::Chain(dataset) => opened.source.in_scope(|| verify_with(&opened.recording, opened.span, cache, instance, stop, |chunk, cursor, out| against_fresh(opened, dataset, instance, chunk, cursor, stop, out)))?,
+        Registration::Chain(dataset) => opened.source.in_scope(|| verify_with(&opened.recording, span, cache, instance, stop, |chunk, cursor, out| against_fresh(opened, dataset, instance, chunk, cursor, stop, out)))?,
         Registration::Stream(_) => Verified::default(),
     };
     if registration.streams().is_some() && !out.stopped {
-        opened.source.in_scope(|| verify_streams(opened, cache, registration, instance, stop, &mut out))?;
+        opened.source.in_scope(|| verify_streams(opened, cache, registration, instance, span, stop, &mut out))?;
     }
     Ok(out)
 }
@@ -237,8 +240,8 @@ fn held_stream(read: Stream, at: impl Fn() -> String, side: &str, hour: i32, out
     }
 }
 
-fn verify_streams(opened: &Opened, cache: &Cache, registration: Registration, instance: &Instance, stop: &AtomicBool, out: &mut Verified) -> io::Result<()> {
-    for chunk in dataset::chunks(opened.span) {
+fn verify_streams(opened: &Opened, cache: &Cache, registration: Registration, instance: &Instance, span: Span, stop: &AtomicBool, out: &mut Verified) -> io::Result<()> {
+    for chunk in dataset::chunks(span) {
         let keys = crate::streams::stream_keys(&opened.recording, instance, chunk);
         let Some((hours, whole)) = held_stream(read_stream(&cache.stream_path(&keys[0].1), &keys[0].1, chunk)?, || whereabouts(instance, chunk, Level::Hour), "", chunk.first(), out) else { continue };
         if let Some(&(last, _)) = hours.last() {
@@ -383,8 +386,8 @@ pub fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Inst
     Ok(out)
 }
 
-pub fn compare(opened: &Opened, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
-    compare_in(&opened.recording, opened.span, cache, other, instance, stop)
+pub fn compare(opened: &Opened, cache: &Cache, other: &ReadOnly, instance: &Instance, span: Span, stop: &AtomicBool) -> io::Result<Verified> {
+    compare_in(&opened.recording, span, cache, other, instance, stop)
 }
 
 pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
@@ -429,7 +432,7 @@ pub(crate) fn compare_chains(recording: &Recording, span: Span, cache: &Cache, o
         }
         let a = held(cache, &key, chunk, &mut out)?;
         let b = match stored_at(&other_path(other, &key), &key, chunk)? {
-            Stored::Held(cursor) => Some(cursor),
+            Stored::Held(cursor) => Some(*cursor),
             Stored::Absent => {
                 out.not_exact += 1;
                 None
@@ -445,6 +448,7 @@ pub(crate) fn compare_chains(recording: &Recording, span: Span, cache: &Cache, o
             if let Err(why) = cursor.verify_chain() {
                 out.first_difference.get_or_insert((chunk.first(), format!("the chain in {side} does not check: {why}")));
             }
+            out.not_exact += u32::from(!crate::whole(cursor.frontier(), chunk));
         }
         for hour in chunk.first()..=chunk.last() {
             if stop.load(Ordering::Relaxed) {
@@ -477,7 +481,7 @@ pub fn other_cache_root(path: &std::path::Path) -> ReadOnly {
 
 pub fn read_only(other: &ReadOnly, key: &timeline::CacheKey, span: timeline::Span) -> io::Result<Option<timeline::Cursor<StateCodec>>> {
     Ok(match stored_at(&other_path(other, key), key, span)? {
-        Stored::Held(cursor) => Some(cursor),
+        Stored::Held(cursor) => Some(*cursor),
         Stored::Absent | Stored::Damaged(_) => None,
     })
 }
