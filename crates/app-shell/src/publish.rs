@@ -70,8 +70,13 @@ pub fn is_recording_name(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("battleplan"))
 }
 
+pub const COORDINATION: &str = "BattlePlan never writes over its own lock files";
+
 pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> {
     let refused = || Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
+    if destination.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lock")) {
+        return Err(format!("{COORDINATION}: {} was not written.", destination.display()));
+    }
     if is_recording_name(destination) {
         return refused();
     }
