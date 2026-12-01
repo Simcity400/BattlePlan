@@ -14,6 +14,9 @@ use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
 pub const FRAME_STACK: usize = 64 << 20;
 pub const LONGEST_WAIT: f64 = 1.0;
+pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
+pub const CLICK_LOST: &str = "A native click did not come back to the window";
+const DELIVERY_FRAMES: u64 = 120;
 
 pub type Build = Box<dyn FnOnce(Gpu, [u32; 2], f32, Arc<dyn Fn() + Send + Sync>) -> Result<Shell, String> + Send>;
 
@@ -25,6 +28,7 @@ struct Driver {
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     clicking: Option<(String, Option<egui::Pos2>, u64, u32)>,
+    delivering: Option<(String, egui::Pos2, u64)>,
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
@@ -32,8 +36,28 @@ struct Driver {
 }
 
 impl Driver {
+    fn delivering(&mut self, shell: &Shell, app: &mut Vec<AppEvent>, events: &[egui::Event]) -> Result<bool, String> {
+        let Some((label, sent, since)) = &self.delivering else { return Ok(false) };
+        let back = events.iter().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+            _ => None,
+        });
+        if let Some(back) = back {
+            crate::script::say(&format!("os-click “{label}”: the release came back at {back:?} points"))?;
+            self.delivering = None;
+        } else if shell.frames_drawn() > since + DELIVERY_FRAMES {
+            return Err(format!("{CLICK_LOST}: os-click “{label}” was posted at {sent:?} physical pixels and no release came back within {DELIVERY_FRAMES} drawn frames."));
+        }
+        self.wait = f64::MIN_POSITIVE;
+        app.push(AppEvent::Tick(0.0));
+        Ok(true)
+    }
+
     fn before(&mut self, shell: &mut Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
         use crate::script::Action;
+        if self.delivering(shell, app, events)? {
+            return Ok(());
+        }
         while self.wait <= 0.0 {
             let Some(action) = self.actions.pop_front() else { return Ok(()) };
             crate::script::allow(&action, shell.explicit_data())?;
@@ -74,12 +98,20 @@ impl Driver {
                     let settled = shell.drawn_zoom() == shell.interface_zoom();
                     let tries = match self.clicking.take() {
                         Some((clicked, at, seen, tries)) if clicked == label && drawn > seen => {
-                            if settled && now.is_some() && now == at || tries >= crate::headless::PRESS_FRAMES {
+                            if settled && (now.is_some() && now == at || tries >= crate::headless::PRESS_FRAMES) {
                                 let window = self.window.as_ref().ok_or("os-click needs the window")?;
-                                let at = shell.pressable(&label, now)? * (window.scale_factor() as f32 * shell.drawn_zoom());
+                                let (point, factor, zoom) = (shell.pressable(&label, now)?, window.scale_factor() as f32, shell.drawn_zoom());
+                                let sent = point * (factor * zoom);
+                                crate::script::say(&format!("os-click “{label}”: drawn zoom {zoom}, scale factor {factor}, {point:?} points sent as {sent:?} physical pixels"))?;
                                 let proxy = self.proxy.as_ref().ok_or("os-click needs the event loop")?;
-                                proxy.send_event(Back::Click(at)).map_err(|error| error.to_string())?;
-                                continue;
+                                proxy.send_event(Back::Click(sent)).map_err(|error| error.to_string())?;
+                                self.delivering = Some((label, sent, drawn));
+                                self.wait = f64::MIN_POSITIVE;
+                                app.push(AppEvent::Tick(0.0));
+                                return Ok(());
+                            }
+                            if !settled && tries >= crate::headless::PRESS_FRAMES {
+                                return Err(format!("{ZOOM_NOT_DRAWN}: os-click “{label}” waited {tries} drawn frames with the drawn zoom at {} and the setting at {}.", shell.drawn_zoom(), shell.interface_zoom()));
                             }
                             tries + 1
                         }
