@@ -284,6 +284,7 @@ fn a_default_bake_after_hourly_only_fills_the_daily_frontier() {
         assert!(chain_frontiers(&campaign, &plan()).iter().all(|(_, f)| f.fine_through == last(&campaign) && f.coarse_through.is_none()), "an hourly-only bake writes no day");
         let again = run(&campaign, &second);
         assert!(matches!(again.ended, Ended::Complete), "{name}: {:?}", again.ended);
+        assert!(chain_frontiers(&campaign, &plan()).iter().all(|(_, f)| f.fine_through == last(&campaign)), "{name}: the hours an earlier run baked were thrown away");
         for (instance, frontier) in chain_frontiers(&campaign, &plan()) {
             assert_eq!(frontier.coarse_through, Some(last(&campaign)), "{name}: {instance}: the run asked for the daily pass and reported {:?}", again.outcomes);
         }
