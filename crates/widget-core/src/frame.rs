@@ -491,7 +491,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 let plate = hovered || held || p.control != FrameControl::Time;
                 if plate {
                     let fill = if hovered || held { cx.styles.frame.chip_hover_band } else { cx.styles.frame.chip_band };
-                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(chip_radius));
+                    let radius = if p.control == FrameControl::ViewMenu { cx.radius(f.view_menu_radius).min(f32::midpoint(p.rect.height(), 0.0)) } else { chip_radius };
+                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(radius));
                 }
                 let pad = cx.space(SpaceRole::Md);
                 let gap = cx.space(SpaceRole::Sm);
@@ -519,7 +520,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     x = r.x1 + gap;
                 }
                 if let Some(t) = text {
-                    let ink = if held { cx.styles.frame.chip_held_ink } else { cx.styles.frame.chip_ink };
+                    let ink = match p.control {
+                        FrameControl::ViewMenu => cx.styles.frame.view_menu_ink,
+                        _ if held => cx.styles.frame.chip_held_ink,
+                        _ => cx.styles.frame.chip_ink,
+                    };
                     out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
                     x += t.width + gap;
                 }
