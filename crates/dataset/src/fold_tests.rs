@@ -540,3 +540,20 @@ fn a_cell_shown_cannot_place_is_named_not_dropped() {
     shown.take_day(&mut Vec::new());
     assert_eq!(shown.fault(), None, "a fold that places every cell has no fault");
 }
+
+#[test]
+fn a_rejected_cell_delta_preserves_its_missing_reason_and_population() {
+    let mut base = table(&[(1, 10), (2, 20)]);
+    base.missing = Some(Arc::from("not recorded at this hour"));
+    let mut next = table(&[(1, 11), (2, 20)]);
+    next.population = crate::rows::Population { unplaced: 2, ..crate::rows::Population::default() };
+    let (base, next) = (Arc::new(base), Arc::new(next));
+    let mut bytes = Vec::new();
+    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut bytes);
+    let mut held = Arc::clone(&base);
+    timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+    assert_eq!(held, next, "the whole delta applies");
+    let mut held = Arc::clone(&base);
+    assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a delta cut in its last cell is refused");
+    assert_eq!(held, base, "and leaves the reason, the population and the cells as they were");
+}

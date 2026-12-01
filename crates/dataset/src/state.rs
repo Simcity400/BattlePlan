@@ -239,15 +239,15 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     let mut r = Reader::new(bytes);
     let flags = r.u8()?;
     if flags & RESET != 0 {
-        *state = take_full(&mut r)?;
-        return if r.is_done() { Ok(()) } else { Err(CodecError::BadNumber) };
+        let full = take_full(&mut r)?;
+        if !r.is_done() {
+            return Err(CodecError::BadNumber);
+        }
+        *state = full;
+        return Ok(());
     }
-    if flags & MISSING != 0 {
-        state.missing = r.opt(Reader::str)?;
-    }
-    if flags & POPULATION != 0 {
-        state.population = take_population(&mut r)?;
-    }
+    let missing = if flags & MISSING != 0 { Some(r.opt(Reader::str)?) } else { None };
+    let population = if flags & POPULATION != 0 { Some(take_population(&mut r)?) } else { None };
     let width = state.table.columns().len();
     let mut removed = Vec::new();
     let mut at = 0usize;
@@ -285,6 +285,7 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
         for (row, column, cell) in cells {
             state.table.set(row, column, cell);
         }
+        settle(state, missing, population);
         return Ok(());
     }
     let order: Option<Vec<RowKey>> = (!removed.is_empty() || !inserted.is_empty()).then(|| {
@@ -313,7 +314,18 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     }
     let moves = inserted.iter().map(|(at, row)| (row.key.clone(), u32::try_from(*at).unwrap_or(u32::MAX))).collect();
     let inserted = inserted.into_iter().map(|(_, row)| row).collect();
-    state.table.change(&TableDelta { reset: None, removed, inserted, cells, moves }).map_err(|_| CodecError::BadNumber)
+    state.table.change(&TableDelta { reset: None, removed, inserted, cells, moves }).map_err(|_| CodecError::BadNumber)?;
+    settle(state, missing, population);
+    Ok(())
+}
+
+fn settle(state: &mut State, missing: Option<Option<Arc<str>>>, population: Option<Population>) {
+    if let Some(missing) = missing {
+        state.missing = missing;
+    }
+    if let Some(population) = population {
+        state.population = population;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
