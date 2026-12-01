@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -335,6 +335,19 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn hit(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
+        self.hit_any(Target::Body(target), rect)
+    }
+
+    pub fn owned(&mut self, target: T, reach: Reach, draw: impl FnOnce(&mut Self)) -> Key {
+        let target = Target::Body(target);
+        let key = hit_key(&target);
+        let before = self.b.own(Some((key, reach)));
+        draw(self);
+        self.b.own(before);
+        self.claim(key, target)
+    }
+
+    pub fn area(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
         self.hit_any(Target::Body(target), rect)
     }
 

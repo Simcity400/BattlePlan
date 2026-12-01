@@ -1,5 +1,5 @@
 use crate::fault::{Fault, FaultKind, Faults};
-use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape, ItemRanges, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
+use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape, ItemRanges, Owner, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
@@ -102,6 +102,8 @@ struct MarkState {
     shown: u32,
     floor: u32,
     shrunk: bool,
+    owner: Option<Owner>,
+    laid: Option<Rect>,
 }
 
 impl MarkState {
@@ -344,7 +346,7 @@ impl Scene {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
             let text = m.text;
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false });
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false, owner: None, laid: None });
             let kept_len = st.pool.len().min(recs.len()) as u32;
             let placed = st.at != UNPLACED;
             let before = if placed { st.need() as usize } else { 0 };
@@ -374,6 +376,8 @@ impl Scene {
             st.group = group;
             st.slot = slot;
             st.text = m.text;
+            st.owner = m.owner;
+            st.laid = m.laid;
             st.exiting = false;
             st.seen = generation;
             if st.shrunk && st.len() > st.cap {
@@ -1191,6 +1195,31 @@ impl Scene {
         Some(Hit { key: h.key, rect: clipped(h.shape.extent(&t, self.fraction), clip), local })
     }
 
+    pub fn owned_points(&self) -> Vec<(Point, Key)> {
+        let mut owners: std::collections::HashMap<u32, (Owner, Option<Rect>)> = std::collections::HashMap::new();
+        for st in self.marks.values() {
+            if let Some(o) = st.owner {
+                owners.extend(st.pool.iter().map(|&i| (i, (o, st.laid))));
+            }
+        }
+        let drawn: Vec<(Record, Owner, Option<Rect>)> = self.order.iter().filter_map(|i| owners.get(i).map(|&(o, laid)| (self.pool[*i as usize], o, laid))).collect();
+        let takes = |r: &Record, p: Point| self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(p));
+        let mut out = Vec::new();
+        for (i, (r, o, laid)) in drawn.iter().enumerate() {
+            let t = self.slot_transform(r.slot);
+            for p in crate::pick::samples(r, &t, self.fraction, *laid) {
+                if !takes(r, p) || !crate::pick::holds(r, &t, self.fraction, *laid, crate::Reach::EXACT, p) {
+                    continue;
+                }
+                let covered = drawn[i + 1..].iter().any(|(q, k, ql)| k.key != o.key && takes(q, p) && crate::pick::holds(q, &self.slot_transform(q.slot), self.fraction, *ql, k.reach, p));
+                if !covered {
+                    out.push((p, o.key));
+                }
+            }
+        }
+        out
+    }
+
     pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
         self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key)).chain(self.fading.iter().map(|f| f.hit.key))
     }
@@ -1339,6 +1368,7 @@ impl HitShape {
         match *self {
             HitShape::Rect(r) => transform_rect(t, rect_at(r, f)).contains(p),
             HitShape::Band(band) => band.posed(t, f).contains(p, f),
+            HitShape::Mark { record, laid, reach } => crate::pick::holds(&record, t, f, laid, reach, p),
             HitShape::Sector { centre, radii, angles } => {
                 let (a0, a1) = angles_at(angles, f);
                 let span = (a1 - a0).abs();
@@ -1363,6 +1393,7 @@ impl HitShape {
                 let (a0, a1) = angles_at(angles, f);
                 arc_extent(t.apply(centre), radii, a0.min(a1), a0.max(a1))
             }
+            HitShape::Mark { record, laid, .. } => crate::pick::extent(&record, t, f, laid).unwrap_or_default(),
         }
     }
 
@@ -1374,6 +1405,7 @@ impl HitShape {
                 let (a0, a1) = angles_at(angles, f);
                 sector_meets(t.apply(centre), radii, a0.min(a1), (a1 - a0).abs(), clip)
             }
+            HitShape::Mark { .. } => !clipped(self.extent(t, f), Some(clip)).is_empty(),
         }
     }
 }
@@ -1559,7 +1591,7 @@ fn rect_at(r: Tween<Rect>, f: f32) -> Rect {
     Rect::new(lerp(r.from.x0, r.to.x0, f), lerp(r.from.y0, r.to.y0, f), lerp(r.from.x1, r.to.x1, f), lerp(r.from.y1, r.to.y1, f))
 }
 
-fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
+pub(crate) fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
     use std::f32::consts::{FRAC_PI_2, TAU};
     let (r0, r1) = radii;
     if !(r1 > r0 && hi > lo) {
