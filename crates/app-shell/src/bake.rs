@@ -89,6 +89,8 @@ pub struct Children {
     sender: Exits,
 }
 
+pub const BAKE_WAIT: Duration = Duration::from_secs(120);
+
 impl Children {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (sender, exits) = mpsc::channel();
@@ -132,9 +134,9 @@ impl Children {
         out
     }
 
-    fn wait_for(&mut self, done: impl Fn(&Self) -> bool) -> Vec<(Token, Exit)> {
+    fn wait_for(&mut self, bound: Duration, done: impl Fn(&Self) -> bool) -> Vec<(Token, Exit)> {
         off_frame();
-        let until = Instant::now() + Duration::from_secs_f64(STOP_SECONDS);
+        let until = Instant::now() + bound;
         let mut out = self.exited();
         while !done(self) {
             match self.exits.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -149,7 +151,11 @@ impl Children {
     }
 
     pub fn settle(&mut self) -> Vec<(Token, Exit)> {
-        self.wait_for(|children| children.stopped.is_empty())
+        self.wait_for(Duration::from_secs_f64(STOP_SECONDS), |children| children.stopped.is_empty())
+    }
+
+    pub fn finished(&mut self) -> Vec<(Token, Exit)> {
+        self.wait_for(BAKE_WAIT, |children| children.held.is_empty())
     }
 
     pub fn close(&mut self) {
@@ -157,7 +163,7 @@ impl Children {
         for token in tokens {
             self.stop(token);
         }
-        self.wait_for(|children| children.held.is_empty());
+        self.wait_for(Duration::from_secs_f64(STOP_SECONDS), |children| children.held.is_empty());
         self.held.clear();
         self.stopped.clear();
     }
@@ -215,7 +221,7 @@ mod tests {
         let token = token(8);
         let tied = start(token, &lingering(), children.exits()).expect("the stand-in bake starts");
         tied.stop();
-        let exits = children.wait_for(|children| children.ended.contains(&token));
+        let exits = children.wait_for(Duration::from_secs_f64(STOP_SECONDS), |children| children.ended.contains(&token));
         assert_eq!(exits.len(), 1, "the exit came first");
         children.adopt(token, tied);
         assert_eq!(children.held(), 0, "a child already gone is not held when its spawn reply comes");

@@ -687,20 +687,36 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     assert!(!tip["rows"].as_array().unwrap().is_empty(), "with its rows: {tip:#}");
 }
 
+fn real_baker() -> Option<String> {
+    std::env::var_os("BATTLEPLAN_SHELL_BAKE").map(|baker| baker.to_string_lossy().into_owned())
+}
+
 #[test]
-fn a_damaged_unit_is_named_rebaked_on_the_pool_and_read_again() {
+fn a_bake_child_exit_refreshes_the_store_then_the_page() {
     let run = Run::new("damage");
     let recording = run.recording("campaign");
-    if !run.baked(&recording) {
-        return;
-    }
-    let settle: Vec<Value> = (0..4).flat_map(|_| [frames(10), json!("settle")]).chain([frames(10)]).collect();
-    let steps = script([vec![json!({ "damage": recording })], opened(&recording), settle, vec![json!({ "shot": run.path("repaired.png") })]]);
-    let end = run.play(steps, &[]);
+    let Some(baker) = real_baker().filter(|_| run.baked(&recording)) else { return };
+    let steps = script([vec![json!({ "damage": recording })], opened(&recording), vec![json!("settle"), frames(1), json!("settle"), frames(1), json!("wait-bakes"), frames(2), json!("settle"), frames(2), json!({ "shot": run.path("repaired.png") })]]);
+    let end = run.play(steps, &["--baker", &baker]);
     assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
-    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#} {:?}", end["rebakes"], notices(&end));
+    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "the damaged unit was discarded: {:#} {:?}", end["rebakes"], notices(&end));
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the ordinary bake child wrote it again and its end was delivered: {:#}", end["rebakes"]);
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
-    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget reads again: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
+    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget comes back with no user action once the child has baked: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
+}
+
+#[test]
+fn a_paused_dashboard_reads_the_data_when_its_bake_exits() {
+    let run = Run::new("paused-bake");
+    let recording = run.recording("campaign");
+    let Some(baker) = real_baker() else { return };
+    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("waiting.json") }), json!("wait-bakes"), frames(2), json!("settle"), frames(1)]]);
+    let end = run.play(steps, &["--baker", &baker]);
+    let waiting = run.snapshot("waiting.json");
+    assert!(waiting["bakes"].as_array().unwrap().iter().any(|bake| bake["bake"]["state"] == "running" || bake["bake"]["state"] == "starting"), "the bake was running while the dashboard waited: {:#}", waiting["bakes"]);
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "{:#}", end["rebakes"]);
+    let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
+    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "a paused dashboard reads what its bake prepared within frames of its exit: {bodies:?} {:?}", notices(&end));
 }
 
 #[test]
