@@ -1,6 +1,7 @@
 mod drive;
 mod meter;
 mod open;
+pub mod oracles;
 mod pictures;
 mod plan;
 mod streams;
@@ -20,9 +21,12 @@ use timeline::{Cache, Span};
 pub use meter::{Cost, Report};
 pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
 pub use pictures::{Pictures, verify_pictures};
-pub use plan::{Plan, Unit, chains, requested, units, units_of};
+pub use plan::{Plan, Unit, chains, instances_of, requested, units, units_of};
 pub use dataset::{stream_frontier, stream_keys};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 pub(crate) const COMMIT_HOURS: i32 = dataset::CHUNK_HOURS / 4;
 

@@ -16,6 +16,23 @@ pub fn chains() -> Vec<dataset::Registration> {
     dataset::datasets().map(dataset::Registration::Chain).collect()
 }
 
+pub fn instances_of(descriptor: &'static dataset::Descriptor) -> Vec<Instance> {
+    let mut sets: Vec<Vec<(&'static str, &'static str)>> = vec![Vec::new()];
+    for spec in descriptor.params {
+        let choices = if spec.choices.is_empty() { std::slice::from_ref(&spec.default) } else { spec.choices };
+        let mut next = Vec::with_capacity(sets.len() * choices.len());
+        for chosen in &sets {
+            for &choice in choices {
+                let mut pair = chosen.clone();
+                pair.push((spec.name, choice));
+                next.push(pair);
+            }
+        }
+        sets = next;
+    }
+    sets.into_iter().map(|pairs| descriptor.instance(descriptor.params(pairs).expect("declared parameter choices are valid"))).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub instance: usize,

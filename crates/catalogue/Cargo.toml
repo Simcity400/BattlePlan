@@ -11,7 +11,17 @@ doctest = false
 
 [dependencies]
 dataset.workspace = true
+native-air.workspace = true
 native-diplomacy.workspace = true
+native-economy.workspace = true
+native-intelligence.workspace = true
+native-land.workspace = true
+native-naval.workspace = true
+native-players.workspace = true
+native-politics.workspace = true
+native-production.workspace = true
+native-research.workspace = true
+native-wars.workspace = true
 native-world.workspace = true
 views.workspace = true
 
@@ -35,7 +45,6 @@ replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
@@ -52,5 +61,4 @@ replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }

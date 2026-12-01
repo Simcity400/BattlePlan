@@ -1,22 +1,21 @@
 use std::io;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use dataset::level::{Held, LEVELS, Population, RECORDED};
-use dataset::stream::Decoder;
-use dataset::stream_replay::{HistoryReplay, Run};
+use dataset::level::{Held, LEVELS, RECORDED};
+use dataset::stream_replay::Run;
 use dataset::testing::{Campaign, Coverage, HourPlan, Op, Plan, RunPlan};
-use dataset::{Instance, Kind, Registration};
 use replay_data::rows::TableId;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{Hour, Level, Stream};
+use dataset::{Hour, Level, Registration, Stream};
 use timeline::{Cache, CacheKey, Span, ViewKey};
 
 use crate::drive::{self, Feed, Folding, Lane, Readers};
 use crate::streams::{self, StreamLane};
 use crate::test_fold::{Hours, Scripted, text};
+use crate::testing::{Seen, Viewer, read_back, stream_hours, viewed};
 use crate::{Cost, Done};
 
 pub(crate) struct Ramp {
@@ -54,93 +53,8 @@ impl Stream for Ramp {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Seen {
-    Series(BTreeMap<u64, Held>),
-    History(Option<Dark>, BTreeSet<(u64, u64, bool)>),
-}
-
-pub(crate) enum Viewer {
-    Series(Population),
-    History(HistoryReplay),
-}
-
-impl Viewer {
-    pub(crate) fn new(registration: Registration) -> Self {
-        match registration.streams() {
-            Some(Kind::History) => Viewer::History(HistoryReplay::default()),
-            _ => Viewer::Series(Population::default()),
-        }
-    }
-
-    pub(crate) fn hour(&mut self, decoder: &mut Decoder, hour: i32, bytes: &[u8]) -> Seen {
-        let records = decoder.hour(hour, bytes).unwrap();
-        match self {
-            Viewer::Series(population) => {
-                population.hour(hour, &records);
-                Seen::Series(population.state.iter().filter(|(_, held)| **held != Held::Absent).map(|(&key, held)| (key, held.clone())).collect())
-            }
-            Viewer::History(replay) => {
-                replay.hour(hour, &records);
-                Seen::History(replay.dark().cloned(), replay.shown(i32::MIN).open.iter().map(|run| (run.key, run.lane, !run.held_before && run.start == hour)).collect())
-            }
-        }
-    }
-
-    pub(crate) fn runs(&self) -> Vec<Run> {
-        match self {
-            Viewer::History(replay) => replay.shown(i32::MIN).runs,
-            Viewer::Series(_) => Vec::new(),
-        }
-    }
-}
-
-pub(crate) fn stream_hours(campaign: &Campaign, registration: Registration, instance: &Instance, chunk: Span) -> Vec<(i32, Vec<u8>)> {
-    let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration], &campaign.facts);
-    let mut costs = [Cost::default()];
-    let mut scratch = Vec::new();
-    (chunk.first()..=chunk.last())
-        .map(|hour| {
-            feed.hour(hour, &mut folds, &mut costs).unwrap();
-            if registration.chain() {
-                folds[0].chain().take(&mut Vec::new());
-            }
-            let mut bytes = Vec::new();
-            if hour == chunk.first() {
-                scratch.clear();
-                folds[0].stream_take(&mut scratch);
-                folds[0].stream_seed(&mut bytes);
-            } else {
-                folds[0].stream_take(&mut bytes);
-            }
-            (hour, bytes)
-        })
-        .collect()
-}
-
-pub(crate) fn viewed(registration: Registration, hours: &[(i32, Vec<u8>)]) -> (Vec<Seen>, Viewer) {
-    let mut viewer = Viewer::new(registration);
-    let mut decoder = Decoder::default();
-    let seen = hours.iter().map(|(hour, bytes)| viewer.hour(&mut decoder, *hour, bytes)).collect();
-    (seen, viewer)
-}
-
 fn keys(name: &str, chunk: Span) -> Vec<(Level, CacheKey)> {
     Level::all().map(|level| (level, CacheKey::new(b"recording".to_vec(), 1, ViewKey::new(name).param("chunk", chunk.first().to_string()).param("level", format!("{level:?}")), 1))).collect()
-}
-
-pub(crate) fn read_back(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Vec<Vec<(i32, Vec<u8>)>> {
-    keys.iter()
-        .map(|(level, key)| {
-            let span = level.span(chunk);
-            let mut cursor = cache.open_stream(key, span).unwrap().expect("a stored stream");
-            assert_eq!(cursor.verify().unwrap(), None, "{level:?} verifies");
-            let mut out = Vec::new();
-            cursor.each_hour(span.first(), span.last(), |h, b| out.push((h, b.to_vec()))).unwrap();
-            out
-        })
-        .collect()
 }
 
 fn rows(hour: i32) -> Vec<(u32, Vec<widget_core::model::Cell>)> {
