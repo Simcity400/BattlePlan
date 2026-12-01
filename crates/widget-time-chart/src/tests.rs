@@ -1333,7 +1333,7 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, playhead: one };
     for e in &mut l.labels {
         e.stamp = one;
         e.who = one;
@@ -1430,6 +1430,33 @@ fn an_unchanged_panel_step_keeps_every_group_and_a_step_keeps_sealed_history() {
     assert!(stamps(&panel).iter().all(|s| !after.contains(s)), "a replaced history keeps no history chunk");
 }
 
+
+#[test]
+fn a_step_that_takes_the_axis_below_zero_redraws_its_unchanged_ticks() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "F", Format::Integer);
+    b.end_labels(false);
+    b.line("A", who("A", 0)).readings([(H1936, known(100)), (H1936 + 50, known(5))]);
+    let above = b.build().unwrap();
+    let mut below = above.clone();
+    let mut st = above.step(H1936 + 101).unwrap();
+    st.reading_at("A", H1936 + 101, &known(-1));
+    below.apply(&st.finish().unwrap()).unwrap();
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "F".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (700.0, 300.0));
+    panel.set_body(widget_core::Body::Picture);
+    panel.set_model(above, None);
+    panel.rebuild(&cx, Fades::NONE);
+    let _ = panel.patch();
+    let (ticks, stamp) = (y_ticks(panel.layout().unwrap()), panel.layout().unwrap().stamps.ticks);
+    panel.set_model(below, None);
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap();
+    assert!(y_ticks(l) == ticks && l.axis.lo < 0.0, "the step keeps every tick and takes the axis below zero: {:?} from {}", y_ticks(l), l.axis.lo);
+    assert_ne!(l.stamps.ticks, stamp, "the zero rule is drawn as the axis once the axis crosses zero, so the ticks are drawn again");
+}
 
 #[test]
 fn a_kept_chunk_redraws_when_the_column_it_joins_across_its_seam_changes() {
