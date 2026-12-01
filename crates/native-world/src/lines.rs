@@ -40,3 +40,7 @@ lines!(NAVY_LINES, NAVY, navy, navy_step, "navy-size", "lines", "Navy size", "Na
 pub const NUCLEAR: Look = Look { measure: "Nuclear weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
 
 lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear arsenal", "World", "Lines", crate::nuclear::NUCLEAR);
+
+pub const TERRITORY: Look = Look { measure: "States controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
+
+lines!(TERRITORY_LINES, TERRITORY, territory, territory_step, "territory", "lines", "Territory", "World", "Lines", crate::territory::TERRITORY);
