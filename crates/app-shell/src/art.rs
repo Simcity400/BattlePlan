@@ -1,0 +1,469 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
+
+use dashboard_base::catalogue::Catalogue;
+use dashboard_base::flags::{Flags, Image, Unavailable};
+use dashboard_base::products::artwork::{ArtResolution, resolve_equipment_icon, resolve_portrait_entry, resolve_sprite, sprites::unit_icon_key, url_bytes};
+use dashboard_base::products::equipment_icon::Icon;
+use dashboard_base::products::resources::ResourceIcons;
+use dataset::art::EquipmentIcon;
+use scene_marks::ArtId;
+use widget_core::ArtAtlas;
+
+pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags; until then each flag is a named placeholder.";
+pub const FLAG_EDGE: u32 = 64;
+pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Set {
+    pub recording: PathBuf,
+    pub game: Option<PathBuf>,
+    pub user: Option<PathBuf>,
+}
+
+pub trait Loader: Send + Sync {
+    fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable>;
+
+    fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable>;
+
+    fn unit(&self, unit: &str, edge: u32) -> Result<Image, Unavailable>;
+
+    fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable>;
+
+    fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable>;
+
+    fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable>;
+}
+
+pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable> {
+    match dataset::art::parse(handle).map_err(unavailable)? {
+        dataset::art::Handle::Flag(_) => loader.flag(handle, FLAG_EDGE),
+        dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
+        dataset::art::Handle::Unit(unit) => loader.unit(unit, ICON_EDGE),
+        dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
+        dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
+        dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
+    }
+}
+
+pub struct Installed {
+    source: Arc<dashboard_base::Source>,
+    flags: Result<Flags, String>,
+    catalogue: Result<Arc<Catalogue>, String>,
+    resources: OnceLock<Result<ResourceIcons, String>>,
+}
+
+fn unavailable(reason: impl Into<String>) -> Unavailable {
+    Unavailable { reason: reason.into() }
+}
+
+fn decode_png(name: String, bytes: &[u8]) -> Result<Image, Unavailable> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().map_err(|error| unavailable(format!("Couldn’t decode rendered artwork {name}: {error}")))?;
+    let Some(size) = reader.output_buffer_size() else {
+        return Err(unavailable(format!("Rendered artwork {name} has an unreadable size")));
+    };
+    let mut rgba = vec![0; size];
+    let info = reader.next_frame(&mut rgba).map_err(|error| unavailable(format!("Couldn’t read rendered artwork {name}: {error}")))?;
+    rgba.truncate(info.buffer_size());
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err(unavailable(format!("Rendered artwork {name} decoded as {:?} {:?}, not 8-bit RGBA", info.color_type, info.bit_depth)));
+    }
+    Ok(Image { name, width: info.width, height: info.height, rgba })
+}
+
+fn decode_resolution(resolution: ArtResolution) -> Result<Image, Unavailable> {
+    match resolution {
+        ArtResolution::Ready { url, file, .. } => {
+            let bytes = url_bytes(&url).ok_or_else(|| unavailable(format!("Rendered artwork {url} is no longer available in memory")))?;
+            decode_png(file, &bytes)
+        }
+        ArtResolution::NoArtExpected => Err(unavailable("No artwork is expected for this item")),
+        ArtResolution::Pending => Err(unavailable("Artwork resolution is pending")),
+        ArtResolution::ConfirmedMissing { reason, .. }
+        | ArtResolution::Unavailable { reason }
+        | ArtResolution::Refused { reason, .. }
+        | ArtResolution::Failed { reason, .. } => Err(unavailable(reason)),
+    }
+}
+
+impl Installed {
+    fn catalogue(&self) -> Result<&Arc<Catalogue>, Unavailable> {
+        self.catalogue.as_ref().map_err(|why| unavailable(why.clone()))
+    }
+}
+
+impl Loader for Installed {
+    fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable> {
+        self.flags.as_ref().map_err(|why| unavailable(why.clone()))?.load(handle, edge)
+    }
+
+    fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        let icon = match icon {
+            EquipmentIcon::Sprite(name) => Icon::Sprite(name.to_owned()),
+            EquipmentIcon::Path(path) => Icon::Path(path.to_owned()),
+        };
+        decode_resolution(self.source.in_scope(|| resolve_equipment_icon(catalogue, &icon, edge)))
+    }
+
+    fn unit(&self, unit: &str, edge: u32) -> Result<Image, Unavailable> {
+        self.sprite(&unit_icon_key(unit), 0, edge)
+    }
+
+    fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        decode_resolution(self.source.in_scope(|| resolve_sprite(catalogue, name, frame, edge)))
+    }
+
+    fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        decode_resolution(self.source.in_scope(|| resolve_portrait_entry(catalogue, kind, identity, edge)))
+    }
+
+    fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        let icons = self.resources.get_or_init(|| self.source.in_scope(|| ResourceIcons::load(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        let resolution = self.source.in_scope(|| icons.resolve(catalogue, token, ordinal, edge)).map_err(unavailable)?;
+        decode_resolution(resolution)
+    }
+}
+
+pub enum Done {
+    Read { token: u64, result: Result<Arc<dyn Loader>, String>, cpu_ns: u64 },
+    Loaded { token: u64, handle: Arc<str>, result: Result<Image, Unavailable>, cpu_ns: u64 },
+}
+
+#[derive(Default)]
+pub struct Art {
+    token: u64,
+    set: Option<Set>,
+    loader: Option<Arc<dyn Loader>>,
+    reading: bool,
+    sprites: HashMap<Arc<str>, (ArtId, bool)>,
+    asked: Vec<Arc<str>>,
+    next: u32,
+    revision: u64,
+    pub loaded: u64,
+    pub placeholders: u64,
+    pub cpu_ns: u64,
+    pub reasons: BTreeMap<String, u64>,
+    unregistered: Vec<(ArtId, String)>,
+}
+
+impl ArtAtlas for Art {
+    fn sprite(&self, handle: &str) -> Option<ArtId> {
+        self.sprites.get(handle).map(|(id, _)| *id)
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn placeholder(&self, sprite: ArtId) -> bool {
+        self.sprites.values().any(|(id, placeholder)| *id == sprite && *placeholder)
+    }
+}
+
+pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
+    let key = dashboard_base::SourceKey { source_id: "battleplan-art".into(), revision: path.display().to_string() };
+    let source = Arc::new(dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
+    let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
+    let content = dashboard_base::products::ContentOptions { options: options.clone(), allow_unverified: true, presentation: Default::default() };
+    let (flags, catalogue) = source.in_scope(|| {
+        let flags = Flags::for_source(&source, &options).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
+        let catalogue = dashboard_base::catalogue::recorded_catalogue(&source, &content).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
+        (flags, catalogue)
+    });
+    if let (Err(flags_why), Err(art_why)) = (&flags, &catalogue) {
+        return Err(format!("{flags_why}; {art_why}"));
+    }
+    Ok(Arc::new(Installed { source, flags, catalogue, resources: OnceLock::new() }))
+}
+
+impl Art {
+    pub fn token(&self) -> u64 {
+        self.token
+    }
+
+    pub fn loader(&self) -> Option<Arc<dyn Loader>> {
+        self.loader.clone()
+    }
+
+    pub fn show(&mut self, set: Option<Set>) -> Option<Set> {
+        if self.set == set {
+            return None;
+        }
+        self.token += 1;
+        self.set = set.clone();
+        self.loader = None;
+        self.sprites.clear();
+        self.asked.clear();
+        self.revision += 1;
+        self.reading = set.as_ref().is_some_and(|set| set.game.is_some() && set.user.is_some());
+        set.filter(|_| self.reading)
+    }
+
+    pub fn wanted(&mut self, handles: Vec<Arc<str>>) -> Vec<Arc<str>> {
+        let fresh: Vec<Arc<str>> = handles.into_iter().filter(|handle| !self.sprites.contains_key(handle) && !self.asked.contains(handle)).collect();
+        if fresh.is_empty() {
+            return fresh;
+        }
+        if self.set.as_ref().is_some_and(|set| set.game.is_none() || set.user.is_none()) {
+            for handle in fresh {
+                self.placeholder(handle, NO_GAME_FOLDER.to_owned());
+            }
+            return Vec::new();
+        }
+        if self.loader.is_none() {
+            return Vec::new();
+        }
+        self.asked.extend(fresh.iter().cloned());
+        fresh
+    }
+
+    fn id(&mut self) -> ArtId {
+        let id = ArtId(self.next);
+        self.next += 1;
+        id
+    }
+
+    fn placeholder(&mut self, handle: Arc<str>, reason: String) {
+        let id = self.id();
+        self.sprites.insert(handle, (id, true));
+        self.unregistered.push((id, reason.clone()));
+        self.placeholders += 1;
+        *self.reasons.entry(reason).or_default() += 1;
+        self.revision += 1;
+    }
+
+    pub fn register(&mut self, renderer: &mut scene_render::Renderer, queue: &wgpu::Queue) {
+        for (id, reason) in self.unregistered.drain(..) {
+            let _ = renderer.set_art(queue, id, &reason, 0, 0, &[]);
+        }
+    }
+
+    pub fn reply(&mut self, done: Done, renderer: &mut scene_render::Renderer, queue: &wgpu::Queue) -> Option<String> {
+        let named = match done {
+            Done::Read { token, result, cpu_ns } if token == self.token => {
+                self.cpu_ns += cpu_ns;
+                self.reading = false;
+                match result {
+                    Ok(loader) => {
+                        self.loader = Some(loader);
+                        self.revision += 1;
+                        None
+                    }
+                    Err(why) => Some(why),
+                }
+            }
+            Done::Loaded { token, handle, result, cpu_ns } if token == self.token => {
+                self.cpu_ns += cpu_ns;
+                self.asked.retain(|asked| *asked != handle);
+                match result {
+                    Ok(image) => {
+                        let id = self.id();
+                        match renderer.set_art(queue, id, &image.name, image.width, image.height, &image.rgba) {
+                            Ok(()) => {
+                                self.sprites.insert(handle, (id, false));
+                                self.loaded += 1;
+                                self.revision += 1;
+                            }
+                            Err(error) => self.placeholder(handle, error.to_string()),
+                        }
+                    }
+                    Err(unavailable) => self.placeholder(handle, unavailable.reason),
+                }
+                None
+            }
+            Done::Read { .. } | Done::Loaded { .. } => None,
+        };
+        self.register(renderer, queue);
+        named
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Stub;
+
+    fn ok(name: String, pixel: [u8; 4]) -> Result<Image, Unavailable> {
+        Ok(Image { name, width: 1, height: 1, rgba: pixel.to_vec() })
+    }
+
+    impl Loader for Stub {
+        fn flag(&self, handle: &str, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("flag:{handle}:{edge}"), [1, 0, 0, 255])
+        }
+
+        fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable> {
+            match icon {
+                EquipmentIcon::Sprite(name) => ok(format!("eq-sprite:{name}:{edge}"), [2, 0, 0, 255]),
+                EquipmentIcon::Path(path) => ok(format!("eq-path:{path}:{edge}"), [3, 0, 0, 255]),
+            }
+        }
+
+        fn unit(&self, unit: &str, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("unit:{unit}:{edge}"), [4, 0, 0, 255])
+        }
+
+        fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("sprite:{name}:{frame}:{edge}"), [5, 0, 0, 255])
+        }
+
+        fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("portrait:{kind}:{identity}:{edge}"), [6, 0, 0, 255])
+        }
+
+        fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("resource:{token}:{ordinal}:{edge}"), [7, 0, 0, 255])
+        }
+    }
+
+    #[test]
+    fn art_dispatch_routes_every_kind_and_refuses_bad_handles() {
+        let flag = dataset::art::flag(["ZZA_zeal", "ZZA"], "ZZA");
+        assert_eq!(dispatch(&Stub, &flag.handle).unwrap().name, format!("flag:flag-chain/1/ZZA_zeal;ZZA:{FLAG_EDGE}"));
+
+        let eq_sprite = dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_carbine"), "carbine");
+        assert_eq!(dispatch(&Stub, &eq_sprite.handle).unwrap().name, format!("eq-sprite:GFX_zz_carbine:{ICON_EDGE}"));
+
+        let eq_path = dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.png"), "carbine");
+        assert_eq!(dispatch(&Stub, &eq_path.handle).unwrap().name, format!("eq-path:gfx/interface/zz_carbine.png:{ICON_EDGE}"));
+
+        let unit = dataset::art::unit("zz_troopers", "TR");
+        assert_eq!(dispatch(&Stub, &unit.handle).unwrap().name, format!("unit:zz_troopers:{ICON_EDGE}"));
+
+        let sprite = dataset::art::sprite_frame("GFX_zz_medal", 2, "medal");
+        assert_eq!(dispatch(&Stub, &sprite.handle).unwrap().name, format!("sprite:GFX_zz_medal:2:{ICON_EDGE}"));
+
+        let portrait = dataset::art::portrait(1, "gfx/leaders/ZZA/zz_leader.png", "LD");
+        assert_eq!(dispatch(&Stub, &portrait.handle).unwrap().name, format!("portrait:1:gfx/leaders/ZZA/zz_leader.png:{ICON_EDGE}"));
+
+        let resource = dataset::art::resource("zz_ore", 1, "ore");
+        assert_eq!(dispatch(&Stub, &resource.handle).unwrap().name, format!("resource:zz_ore:1:{ICON_EDGE}"));
+
+        let bad = dispatch(&Stub, "bogus/1/nope").expect_err("unknown handle must become a named placeholder");
+        assert!(bad.reason.contains("bogus/1/nope"), "{}", bad.reason);
+    }
+
+    fn png_1x1(rgba: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgba).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn installed_art_loader_reads_sprite_equipment_unit_portrait_and_resource_from_synthetic_recording() {
+        dashboard_base::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-art-dispatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        dashboard_base::catalogue::texture_tests::write_sprite_program(&root);
+        let gfx = concat!(
+            "spriteTypes = {\n",
+            "  spriteType = { name = \"GFX_zz_sprite\" texturefile = \"gfx/interface/zz_sprite.png\" }\n",
+            "  spriteType = { name = \"GFX_zz_equip\" texturefile = \"gfx/interface/zz_equip.png\" }\n",
+            "  spriteType = { name = \"GFX_unit_zz_troopers_icon_medium\" texturefile = \"gfx/interface/zz_unit.png\" }\n",
+            "  spriteType = { name = \"GFX_zz_portrait\" texturefile = \"gfx/leaders/zz_portrait.png\" }\n",
+            "  spriteType = { name = \"GFX_zz_resources\" texturefile = \"gfx/interface/zz_resources.png\" noOfFrames = 2 }\n",
+            "}\n",
+        );
+        let gui = concat!(
+            "guiTypes = {\n",
+            "  containerWindowType = {\n",
+            "    name = \"resources_info_entry\"\n",
+            "    buttonType = { name = \"resources_icon\" spriteType = \"GFX_zz_resources\" }\n",
+            "  }\n",
+            "}\n",
+        );
+        let resources = "resources = {\n  zz_ore = { icon_frame = 2 }\n}\n";
+        let defines = concat!(
+            "NDefines = { NGraphics = {\n",
+            "  COUNTRY_FLAG_TEX_WIDTH = 1, COUNTRY_FLAG_TEX_HEIGHT = 1, COUNTRY_FLAG_TEX_MAX_SIZE = 1,\n",
+            "  COUNTRY_FLAG_MEDIUM_TEX_WIDTH = 1, COUNTRY_FLAG_MEDIUM_TEX_HEIGHT = 1, COUNTRY_FLAG_MEDIUM_TEX_MAX_SIZE = 1,\n",
+            "  COUNTRY_FLAG_SMALL_TEX_WIDTH = 1, COUNTRY_FLAG_SMALL_TEX_HEIGHT = 1, COUNTRY_FLAG_SMALL_TEX_MAX_SIZE = 1,\n",
+            "} }\n",
+        );
+        let (path, options) = dashboard_base::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                ("interface/zz_art.gfx", gfx),
+                ("interface/zz_resources.gui", gui),
+                ("common/resources/zz_resources.txt", resources),
+                ("common/defines/00_graphics.lua", defines),
+            ],
+        );
+        let mut strip = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut strip, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[10, 20, 30, 255, 200, 150, 50, 255]).unwrap();
+            writer.finish().unwrap();
+        }
+        let flag_tga: [u8; 22] = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28, 30, 20, 10, 255];
+        std::fs::create_dir_all(root.join("gfx/flags")).unwrap();
+        std::fs::create_dir_all(root.join("gfx/interface")).unwrap();
+        std::fs::create_dir_all(root.join("gfx/leaders")).unwrap();
+        std::fs::write(root.join("gfx/flags/ZZA.tga"), flag_tga).unwrap();
+        std::fs::write(root.join("gfx/interface/zz_sprite.png"), png_1x1([11, 22, 33, 255])).unwrap();
+        std::fs::write(root.join("gfx/interface/zz_equip.png"), png_1x1([44, 55, 66, 255])).unwrap();
+        std::fs::write(root.join("gfx/interface/zz_unit.png"), png_1x1([77, 88, 99, 255])).unwrap();
+        std::fs::write(root.join("gfx/leaders/zz_portrait.png"), png_1x1([111, 122, 133, 255])).unwrap();
+        std::fs::write(root.join("gfx/interface/zz_resources.png"), strip).unwrap();
+
+        let loader = read(&path, &BTreeMap::new(), &options.options.game_dir, &options.options.user_dir, &root.join("art-cache")).unwrap();
+
+        let flag = dispatch(&*loader, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
+        assert_eq!((flag.width, flag.height, flag.rgba.as_slice()), (1, 1, &[10, 20, 30, 255][..]));
+
+        let eq_path = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle).unwrap();
+        assert_eq!((eq_path.width, eq_path.height, eq_path.rgba.as_slice()), (1, 1, &[44, 55, 66, 255][..]));
+
+        let portrait_path = dispatch(&*loader, &dataset::art::portrait(1, "gfx/leaders/zz_portrait.png", "p").handle).unwrap();
+        assert_eq!((portrait_path.width, portrait_path.height, portrait_path.rgba.as_slice()), (1, 1, &[111, 122, 133, 255][..]));
+
+        let has_dxc = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(if cfg!(windows) { "dxcompiler.dll" } else { "libdxcompiler.so" }).is_file()))
+            .unwrap_or(false);
+        let check_shader_sprite = |handle: &str, expected_pixel: [u8; 4], expected_sprite: &str| {
+            let result = dispatch(&*loader, handle);
+            if has_dxc {
+                let image = result.unwrap();
+                assert_eq!((image.width, image.height, image.rgba.as_slice()), (1, 1, expected_pixel.as_slice()));
+            } else {
+                let why = result.expect_err("without staged DXC, shader sprite reports missing compiler").reason;
+                assert!(why.contains(expected_sprite) && why.contains("DXC not found"), "{why}");
+            }
+        };
+        check_shader_sprite(&dataset::art::sprite("GFX_zz_sprite", "spr").handle, [11, 22, 33, 255], "GFX_zz_sprite");
+        check_shader_sprite(&dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_equip"), "eq").handle, [44, 55, 66, 255], "GFX_zz_equip");
+        check_shader_sprite(&dataset::art::unit("zz_troopers", "tr").handle, [77, 88, 99, 255], "GFX_unit_zz_troopers_icon_medium");
+        check_shader_sprite(&dataset::art::portrait(0, "GFX_zz_portrait", "p").handle, [111, 122, 133, 255], "GFX_zz_portrait");
+        check_shader_sprite(&dataset::art::resource("zz_ore", 1, "ore").handle, [200, 150, 50, 255], "GFX_zz_resources");
+
+        let missing_sprite = dispatch(&*loader, &dataset::art::sprite("GFX_zz_absent", "abs").handle).expect_err("undeclared sprite becomes a placeholder");
+        assert!(missing_sprite.reason.contains("GFX_zz_absent"), "{}", missing_sprite.reason);
+
+        let missing_unit = dispatch(&*loader, &dataset::art::unit("zz_absent", "abs").handle).expect_err("undeclared unit becomes a placeholder");
+        assert!(missing_unit.reason.contains("GFX_unit_zz_absent_icon_medium"), "{}", missing_unit.reason);
+
+        let missing_resource = dispatch(&*loader, &dataset::art::resource("zz_absent", 1, "abs").handle).expect_err("undeclared resource becomes a placeholder");
+        assert!(missing_resource.reason.contains("zz_absent"), "{}", missing_resource.reason);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
