@@ -49,7 +49,7 @@ impl Family for TimeChart {
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
-            (ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            (ChartTarget::Hour(_) | ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
     }
