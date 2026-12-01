@@ -308,7 +308,7 @@ impl Store {
         let Some(branch) = Span::new(head.first(), tail.last()) else { return Found::Outside };
         let asked = request.hour;
         let hour = last_at(scope, asked).max(branch.first());
-        let series = instance.descriptor.shape == Shape::Series;
+        let series = instance.descriptor.shape != Shape::History;
         let (first, shift) = window_at(branch, scope, hour);
         let (Some(a), Some(z)) = (dataset::chunk_of(&self.chunks, first), dataset::chunk_of(&self.chunks, hour)) else { return Found::Outside };
         if let Some(chunk) = (a..=z).find(|c| self.damaged.contains(&(instance.clone(), *c))) {
@@ -423,7 +423,7 @@ impl Store {
 
     fn stream_progress(&mut self, instance: &Instance) -> Progress {
         let (mut hourly, mut daily, mut hours, mut days) = (0u64, 0u64, 0u64, 0u64);
-        let series = instance.descriptor.shape == Shape::Series;
+        let series = instance.descriptor.shape != Shape::History;
         let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
         for (chunk, span) in self.chunks.iter().enumerate() {
             hours += u64::try_from(dataset::hours(*span)).unwrap_or(0);
@@ -448,10 +448,10 @@ impl Read for Store {
         let Some(chunk) = dataset::chunk_of(&self.chunks, request.hour) else {
             return Delivery { request: *request, found: Found::Outside };
         };
-        let found = match (instance.descriptor.shape, request.window) {
-            (Shape::Table, _) => self.table(instance, request, chunk),
-            (Shape::Series | Shape::History, Some(scope)) => self.window(instance, request, scope),
-            (Shape::Series | Shape::History, None) => Found::Failed(format!("{instance} is read as a window, and the view asked for one hour of it")),
+        let found = match (request.window, instance.descriptor.shape) {
+            (Some(scope), _) => self.window(instance, request, scope),
+            (None, Shape::Table) => self.table(instance, request, chunk),
+            (None, Shape::Series | Shape::History) => Found::Failed(format!("{instance} is read as a window, and the view asked for one hour of it")),
         };
         Delivery { request: *request, found }
     }

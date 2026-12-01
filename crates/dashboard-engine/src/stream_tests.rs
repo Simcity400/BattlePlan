@@ -807,3 +807,34 @@ fn a_chart_resized_across_a_width_class_reads_a_new_window_and_holds_its_picture
     assert_eq!(page.sources().count(), 1, "the old window's source is released");
     assert!(!page.engine().is_live(before));
 }
+
+static ARMY_LINES: View = View {
+    kind: "test",
+    view: "army-lines",
+    title: "Synthetic army",
+    group: "Test",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }],
+    options: &[],
+    program: Program::TimeChart(Stepping { project: chart, step: chart_step, trailing: |_| None }),
+    choose: None,
+};
+
+#[test]
+fn a_table_dataset_with_a_series_answers_its_chart_from_its_series_files_and_its_table_from_its_chain() {
+    let branch = Span::new(160_000, 160_000 + 3_000).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let root = Root::new("table-series", branch);
+    root.write(&army, &series(branch, 5, &[]), branch.last(), true);
+    let mut store = root.store();
+    let options = ARMY_LINES.options(Vec::new()).unwrap();
+    let scope = crate::page::scope(&ARMY_LINES, &options, &army, Rect::new(0.0, 0.0, 640.0, 300.0)).expect("a chart has a window rule");
+    assert_eq!(scope.px, 512, "a chart over a table dataset's series has a pixel class");
+    let found = ask(&mut store, &army, branch.last(), scope);
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality), (branch.last(), Quality::Exact));
+    assert!(matches!(slice.window.base, views::Base::Series(_)), "read as a series");
+    let table = store.read(&army, &Request { source: 0, hour: branch.last(), generation: 0, serial: 0, window: None }).found;
+    assert!(matches!(table, Found::Nothing), "the table is asked of its chain file, which this test did not write: {table:?}");
+}
