@@ -325,12 +325,23 @@ class Design(unittest.TestCase):
             for field in ("rank_follower.interval_count", "axis_follower.grow_ratio", "axis_follower.shrink_ratio"):
                 self.assertIn(f": self.{field}", scaled)
 
+    def test_follower_field_named_ms_scales_at_every_chart_motion_choice(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.edit(root, "schema.json", lambda c: c["followers"]["rank-follower"].append("ms"))
+            self.edit(root, "tokens.json", lambda t: next(f for f in t["followers"] if f["role"] == "rank-follower").update(ms=2))
+            self.assertEqual(run(root, "generate")[0], 0)
+            self.assertIn("ms: ms(self.rank_follower.ms)", (root / design.OUTPUT).read_text(encoding="utf-8"))
+            self.refused(root, "tokens.json", lambda t: t["appearance"]["chartMotion"].update(smoothMs=1000), "appearance.chartMotion.snappyMs", "followers.rank-follower.ms from 2 ms to 0 ms")
+
     def test_accepted_radius_ranges_produce_finite_radii_at_scale_one(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             radius = lambda change: lambda t: t["appearance"]["radius"].update(change)
             self.refused(root, "tokens.json", radius({"reference": 1e-45, "min": 0}), "appearance.radius", "finite")
             self.refused(root, "tokens.json", radius({"max": 3e38}), "appearance.radius", "finite")
+            between = lambda t: (t["appearance"]["radius"].update(reference=1, min=0, max=11), next(r for r in t["radius"] if r["role"] == "radius-overlay").update(value=30934759015802732751651180588902121472))
+            self.refused(root, "tokens.json", between, "appearance.radius", "finite")
             self.edit(root, "tokens.json", radius({"reference": 0.5, "min": 0}))
             self.assertEqual(run(root, "generate")[0], 0)
 
@@ -544,8 +555,13 @@ class Property(unittest.TestCase):
             entry.update(dark="rgba(0,0,0,0)", light="rgba(0,0,0,0)", derive={"keep": "fixed"})
         return f"unseen-{cls}-{role}", f"refuse {cls}", None, change
 
+    def test_handed_flat_tint_and_regenerated_build_hold_the_same_chrome_glass(self):
+        self.handed([("base", "hold", lambda t, s: None), ("chrome-flat-tint-is-the-highlight", "hold", lambda t, s: t["glass"]["surfaces"]["chrome"].update(flatTint="glass-highlight"))])
+
     def test_handed_chrome_tint_edit_refuses_secondary_ink_on_itself(self):
-        cases = [("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))]
+        self.handed([("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))])
+
+    def handed(self, cases):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             out = temp / "designs"

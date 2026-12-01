@@ -319,6 +319,21 @@ fn draws_what_the_gate_passed(label: &str, theme: &Theme, gate: &GateDesign, inp
     }
 }
 
+fn solid_at_its_end(label: &str, theme: &Theme, gate: &GateDesign) {
+    let a = theme.appearance();
+    for (value, max, surfaces) in [(a.glass, *Appearance::GLASS.end(), GLASS_SETTING.surfaces), (a.chrome_glass, *Appearance::CHROME_GLASS.end(), CHROME_GLASS_SETTING.surfaces)] {
+        if value < max {
+            continue;
+        }
+        for &surface in surfaces {
+            let (tint, flat) = gate.glass[surface as usize];
+            for role in [tint, flat] {
+                assert_eq!(theme.colour().get(role).alpha, 1.0, "{label} {a:?}: {} glass is solid at its end, so {} is opaque", surface.name(), role.name());
+            }
+        }
+    }
+}
+
 fn named(gate: &GateDesign, series: usize, refused: &ThemeError) -> bool {
     let pairing = |name: &str| gate.pairings.iter().any(|p| p.name == name);
     match *refused {
@@ -363,6 +378,11 @@ fn holds(label: &str, views: &[ModeDesign; 2], expect: Expect, base: Option<&Der
             }
             (_, Ok(theme)) => {
                 draws_what_the_gate_passed(label, theme, view.gate, inputs);
+                for (glass, chrome_glass) in [(40.0, 40.0), (100.0, 100.0), (40.0, 100.0), (100.0, 40.0)] {
+                    let glazed = theme.with_appearance_in(view, &Appearance { glass, chrome_glass, ..Appearance::REFERENCE });
+                    draws_what_the_gate_passed(label, &glazed, view.gate, inputs);
+                    solid_at_its_end(label, &glazed, view.gate);
+                }
                 if expect == Expect::Equal {
                     let was = base.expect("a base design")[k].1.as_ref().expect("the base design derives");
                     if theme != was {
