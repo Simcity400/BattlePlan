@@ -241,7 +241,7 @@ fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
     for (mark, drawn) in scene.drawn_regions(&probe_points()).into_iter().enumerate() {
         let Some(drawn) = drawn else { continue };
         let under: Vec<Vec<(usize, scene_marks::Key, Rect)>> = drawn.points.iter().map(|at| at.map_or_else(Vec::new, |at| scene.regions_at(at).collect())).collect();
-        let fit = |hit: Rect| overlap(drawn.extent, hit);
+        let fit = |hit: Rect| if inside(drawn.extent, hit) { overlap(drawn.extent, hit) } else { 0.0 };
         let best = under.iter().filter_map(|regions| regions.first()).map(|&(_, _, hit)| fit(hit)).fold(0.0, f32::max);
         if best <= f32::midpoint(0.0, 1.0) {
             continue;
