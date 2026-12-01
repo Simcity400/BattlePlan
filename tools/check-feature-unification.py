@@ -27,7 +27,7 @@ table a manifest writes by hand, and a platform's tests never build another plat
   distinct feature set.
 
 This tool owns all three: `--fix` removes and regenerates them, so do not edit them by hand.
-CI runs the check when a manifest changes; when it fails, run `--fix`, which takes a few minutes.
+CI runs the check when a manifest changes; when it fails, run `--fix`, which takes about half an hour.
 """
 
 import argparse
