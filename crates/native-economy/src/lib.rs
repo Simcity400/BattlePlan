@@ -27,4 +27,5 @@ pub static VIEWS: &[&views::View] = &[
     &contracts_view::CONTRACTS_VIEW,
     &lend_lease_view::LEND_LEASE_VIEW,
     &trade_view::FLOW_VIEW,
+    &trade_view::TABLE_VIEW,
 ];
