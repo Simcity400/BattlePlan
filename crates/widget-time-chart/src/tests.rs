@@ -17,6 +17,49 @@ use crate::{ChartLayout, ChartState, ChartTarget, TimeChart, TimeChartBuilder, T
 
 const H1936: i32 = 60_759_360;
 
+struct Counting;
+
+thread_local! {
+    static ALLOCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn counted() {
+    let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
+}
+
+fn allocations() -> u64 {
+    ALLOCATIONS.with(std::cell::Cell::get)
+}
+
+// SAFETY: every call is passed to the system allocator with the caller's own arguments, so its contract is the system allocator's.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        counted();
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract, which is passed on unchanged.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        counted();
+        // SAFETY: the caller upholds `GlobalAlloc::alloc_zeroed`'s contract, which is passed on unchanged.
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        counted();
+        // SAFETY: `ptr` came from this allocator, which is the system allocator, and the caller upholds `realloc`'s contract.
+        unsafe { std::alloc::System.realloc(ptr, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: `ptr` came from this allocator, which is the system allocator, with this layout.
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
 struct Kit {
     tokens: Tokens,
     styles: FamilyStyles,
@@ -1521,7 +1564,7 @@ fn a_resting_pointer_s_tooltip_names_the_hour_drawn_under_it_as_the_chart_glides
     panel.pose(&cx, &Clock::still(0.0));
     let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
     panel.rebuild(&cx, Fades::NONE);
-    for f in [0.0, 0.5, 1.0] {
+    for f in [0.0, 0.3, 0.5, 1.0] {
         panel.pose(&cx, &Clock::still(f));
         let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
         let under = w0 + (x - l.plot.x0) * (w1 - w0) / l.plot.width();
