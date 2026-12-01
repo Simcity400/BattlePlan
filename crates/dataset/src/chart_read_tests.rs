@@ -418,3 +418,21 @@ fn retrying_a_failed_hour_containing_a_seed_restores_the_previous_reason_ids() {
     assert_eq!((hours_gained(&retried.gains), retried.failed), (vec![99], None), "and the retry gains it");
     assert_eq!(edge.population.state.get(&2), Some(&Held::Missing(std::sync::Arc::from("the total was not recorded"))), "with the reason an earlier hour defined: the failed seed left the reason table as it was");
 }
+
+#[test]
+fn an_interior_seed_without_visibility_cannot_certify_coverage() {
+    let mut plan = vec![Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3)] }];
+    plan.extend((1..300).map(|_| Hour::Blind(0)));
+    let (mut source, stream) = memory(0, &plan, &[]);
+    let at = stream.iter().position(|(h, _)| *h == 256).unwrap();
+    let mut header = widget_core::model::Writer::default();
+    header.u8(0);
+    header.str(crate::level_tests::ABSENT);
+    source.hours[0][at].1 = header.bytes.clone();
+    let mut tampered = stream.clone();
+    tampered[at].1 = header.bytes;
+    let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a seed that says nothing about what is lit cannot be baked");
+    assert!(refused.to_string().contains("neither lit nor dark"), "the builder names it: {refused}");
+    let read = chart_read::read(&mut source, None, 256, 256, 0);
+    assert!(read.as_ref().is_err_and(|e| e.contains("neither lit nor dark")), "a read starting there says so rather than report recorded coverage: {:?}", read.map(|r| r.edge.population.state));
+}
