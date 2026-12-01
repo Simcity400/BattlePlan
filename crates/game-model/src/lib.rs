@@ -13,6 +13,7 @@ pub mod modifier_breakdown;
 pub mod modifiers;
 pub mod movement;
 pub mod naval_modifier_trees;
+pub mod occupation;
 pub mod occupation_effect;
 pub mod occupation_map;
 pub mod production;
