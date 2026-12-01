@@ -60,17 +60,18 @@ fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::
     }
     let (missing, absent) = (sum.is_missing(), sum.is_absent());
     if sum.has_value() {
-        let printed = |f: widget_core::Fixed| formatted(&Value::known(f), model).exact;
         let (lo, hi, recorded) = match exact {
             Some((lo, hi)) => (lo, hi, true),
             None => (widget_core::Fixed::from_f64(f64::from(sum.drawn_min())).ok()?, widget_core::Fixed::from_f64(f64::from(sum.drawn_max())).ok()?, false),
         };
-        let range = if lo == hi { printed(lo) } else { format!("{} – {}", printed(lo), printed(hi)) };
+        let (lo, hi) = (formatted(&Value::known(lo), model), formatted(&Value::known(hi), model));
+        let span = |a: &str, z: &str| if a == z { a.to_owned() } else { format!("{a} – {z}") };
+        let (range, drawn) = (span(&lo.exact, &hi.exact), span(&lo.drawn, &hi.drawn));
         let qualified: Vec<&str> = [(partly || missing, PART_UNRECORDED), (!partly && absent, PART_ABSENT), (sum.is_partial(), PART_PARTIAL), (!recorded, PLOTTED)].into_iter().filter_map(|(on, t)| on.then_some(t)).collect();
         let why = (!qualified.is_empty()).then(|| qualified.join(" "));
         let spoken = why.as_ref().map_or_else(|| range.clone(), |w| format!("{range}, {w}"));
         let look = if why.is_some() { Look::Partial } else { Look::Figure };
-        return Some(Formatted { look, drawn: range.clone(), exact: range, spoken, reason: why.as_deref().and_then(|w| Reason::new(w).ok()) });
+        return Some(Formatted { look, drawn, exact: range, spoken, reason: why.as_deref().and_then(|w| Reason::new(w).ok()) });
     }
     let (look, text) = match (partly, missing, absent) {
         (true, true, _) => (Look::NotRecorded, PARTLY_MISSING),
@@ -108,12 +109,8 @@ impl Said<'_> {
         Shown::of(self.text.look)
     }
 
-    pub fn tip(&self) -> TipValue {
-        TipValue::of(&self.text)
-    }
-
     pub fn row(&self) -> TipRow {
-        TipRow::new(self.name.drawn.clone(), self.tip()).at(self.at)
+        TipRow::of(self.name.drawn.clone(), &self.text).at(self.at)
     }
 
     pub fn spoken(&self) -> String {

@@ -72,6 +72,10 @@ impl Family for HeatLanes {
         LanesState { list: state.list.settled(&layout.rows(model)) }
     }
 
+    fn pinned(state: &LanesState, target: &LaneTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(model: &LanesModel, layout: &LanesLayout) -> Vec<Drawn> {
         let _ = model;
         let mut out = Vec::new();
@@ -136,5 +140,5 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
     }
     let anchor = layout.lane_rect(model, target.lane()).unwrap_or(layout.geo.body);
-    Some(Tooltip { title: name.drawn, hour: Some(model.hour), rows, note: None, anchor })
+    Some(Tooltip::new(name.drawn, Some(model.hour), rows, anchor))
 }

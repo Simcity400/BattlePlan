@@ -325,7 +325,7 @@ fn parts_that_exceed_their_amount_withhold_the_split_and_keep_the_counts() {
     let d = draw(&kit, &m, 640.0, 300.0);
     assert_eq!(shown_as(&d.layout, "HOL>USA", "split"), Some(Shown::Withheld));
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("HOL", "USA"), None).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Exact("8".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Figure("8".into())), "{:?}", tip.rows);
 }
 
 #[test]
@@ -1048,7 +1048,7 @@ fn split_preserves_unattributed_amount() {
     assert!((rest.a0 - oil.a1).abs() < 1e-3 && (rest.a1 - whole.a1).abs() < 1e-3, "the hatch fills the rest of the ribbon: {rest:?} after {oil:?} in {whole:?}");
     assert_eq!(shown_as(&d.layout, "A>B", "split"), Some(Shown::Partial));
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("A", "B"), None).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Exact("20".into())), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Oil" && r.value == TipValue::Figure("20".into())), "{:?}", tip.rows);
     assert!(d.layout.fixed.legend.as_ref().is_some_and(|l| l.1.iter().any(|e| &*e.label == "Partly recorded")), "the hatch is explained");
 }
 
