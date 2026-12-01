@@ -921,7 +921,7 @@ fn snapshot_output_preserves_the_input_recording() {
     ];
     for (steps, end) in cases {
         let out = run.attempt(steps, &end, &[]);
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let said = said(&out);
         assert!(!out.status.success(), "writing over the open recording is refused");
         assert!(said.contains(app_shell::io::RECORDING_DESTINATION), "and the refusal is named: {said}");
         assert_eq!(std::fs::read(&recording).unwrap(), before, "the recording is untouched");
@@ -1339,7 +1339,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         steps.push(json!({ "snapshot": run.path("settled.json") }));
         steps.push(frames(30));
         let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap()]);
-        let said = String::from_utf8_lossy(&out.stderr);
+        let said = said(&out);
         assert!(out.status.success() || said.trim_start_matches("battleplan: ").starts_with(app_shell::shell::NOT_SAVED), "seed {seed}: the run fails only by naming a last save that failed: {said}");
         let end = run.snapshot("end.json");
         assert!(run.dir.join("settled.json").exists(), "seed {seed}: the script ran to its end: exit {} leaving {:#} notices {:?}", end["exit"], end["app"]["leaving"], notices(&end));
@@ -1769,7 +1769,7 @@ fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "press": app_shell::arrange::EDIT }), frames(3), json!({ "press": label })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(&format!("“{label}” is not on screen")), "the press fails by name, never presses nothing: {said}");
 }
 
@@ -1853,7 +1853,7 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
     std::fs::write(game.join("hoi4.exe"), b"").unwrap();
     let before = listing(&game);
     let out = run.attempt_in(&game.join("data"), script([opened(&recording)]), &run.dir.join("end.json"), &["--game", game.to_str().unwrap(), "--user", user.to_str().unwrap()]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::publish::DATA_INSIDE), "the start is refused by name: {said}");
     assert_eq!(listing(&game), before, "nothing was created or removed in the game install");
 
@@ -1873,7 +1873,7 @@ fn output_aliases_preserve_the_open_recording_and_protected_folders() {
     let alias = run.dir.join("alias.json");
     std::fs::hard_link(&own, &alias).unwrap();
     let out = run.attempt(script([opened(own.to_str().unwrap()), vec![json!({ "snapshot": alias.to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::io::RECORDING_DESTINATION), "a hard link to the open recording is the recording: {said}");
     assert_eq!(std::fs::read(&own).unwrap(), original, "the open recording is intact");
 
@@ -1976,7 +1976,7 @@ fn a_second_instance_on_a_data_folder_in_use_is_refused_by_name() {
     first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
     let done = first.wait_with_output().unwrap();
     assert!(done.status.success(), "the first instance ends normally: {}", String::from_utf8_lossy(&done.stderr));
-    let refused = String::from_utf8_lossy(&second.stderr);
+    let refused = crate::said(&second);
     assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "the second is refused by name: {refused}");
     assert!(run.attempt(script([vec![frames(1)]]), &run.dir.join("third.json"), &[]).status.success(), "once the first has ended, the folder is free again");
 }
@@ -1992,7 +1992,7 @@ fn a_narrow_window_draws_the_transport_without_a_panic() {
 fn close_finishes_with_a_named_error_when_a_worker_never_replies() {
     let run = Run::new("stuck-worker");
     let out = run.attempt(script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), frames(1)]]), &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success(), "ending with a worker that never replies is a failure: {said}");
     assert!(said.contains(app_shell::shell::NOT_SETTLED) && said.contains(app_shell::shell::HELD_BY_SCRIPT), "named, with what the worker was doing: {said}");
 }
@@ -2059,7 +2059,7 @@ fn script_exit_reports_the_final_save_failure_and_drains_after_output_errors() {
     let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     changed["appearance"]["scheme"] = json!("Light");
     let out = run.attempt(script([vec![frames(1), app(json!({ "Settings": changed.clone() })), frames(1)]]), &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED) && said.contains("settings"), "the failed last save is named: {said}");
 
     let run = Run::new("after-output-error");
@@ -2081,7 +2081,7 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
         command.env(name, &elsewhere);
     }
     let out = command.output().unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
 }
 
@@ -2096,7 +2096,7 @@ fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
     }
-    let said = String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned();
+    let said = said(&command.output().unwrap());
     let drawn: u64 = said.split("waited through ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("the failure says how many frames were drawn: {said}"));
     assert!(drawn >= 20, "every frame of the budget was a drawn frame: {said}");
 }
@@ -2861,7 +2861,7 @@ fn a_widget_drop_uses_the_position_of_the_release_event() {
 
 fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
     let out = run.attempt(steps, &run.dir.join("end.json"), extra);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED), "the run ends by naming the save that failed: {said}");
     run.snapshot("end.json")
 }
@@ -2937,7 +2937,7 @@ fn shipping_script_steps_preserve_recordings_and_protected_sources_and_destinati
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let refused = |steps: Vec<Value>, what: &str| {
         let out = run.attempt(script([steps]), &run.dir.join("end.json"), &[]);
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let said = said(&out);
         assert!(!out.status.success() && (said.contains(CONFINED) || said.contains(app_shell::io::RECORDING_DESTINATION)), "{what} is refused by name: {said}");
     };
     refused(vec![json!({ "rename": [path(&far), path(&run.dir.join("moved.txt"))] })], "a source outside the run");
@@ -2977,7 +2977,7 @@ fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
     let second = launch(&second_local, script([vec![frames(1)]]), false).output().unwrap();
     first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
     assert!(first.wait_with_output().unwrap().status.success());
-    let refused = String::from_utf8_lossy(&second.stderr);
+    let refused = crate::said(&second);
     assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "a second instance on the same documents is refused: {refused}");
 }
 
@@ -2987,7 +2987,7 @@ fn publishing_output_cannot_replace_the_active_instance_lock() {
     let folder = config(&run);
     for name in ["instance.lock", "settings.lock"] {
         let out = run.attempt(script([vec![frames(1), json!({ "snapshot": folder.join(name).to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(app_shell::publish::COORDINATION), "{name} is not a destination: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success() && said(&out).contains(app_shell::publish::COORDINATION), "{name} is not a destination: {}", said(&out));
     }
 }
 
