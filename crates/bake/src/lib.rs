@@ -20,7 +20,7 @@ use timeline::{Cache, Span};
 pub use meter::{Cost, Report};
 pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
 pub use pictures::{Pictures, verify_pictures};
-pub use plan::{Plan, Unit, chains, units, units_of};
+pub use plan::{Plan, Unit, chains, requested, units, units_of};
 pub use dataset::{stream_frontier, stream_keys};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
 
@@ -53,6 +53,7 @@ pub enum Skip {
     InUse,
     ReadersPresent,
     Corrupt,
+    Unsettled(Option<dataset::Level>),
 }
 
 impl Skip {
@@ -62,6 +63,16 @@ impl Skip {
             Skip::InUse => "the timeline stayed in use or under eviction by another process and never settled",
             Skip::ReadersPresent => "the timeline must be rebuilt but a reader holds it open",
             Skip::Corrupt => "the timeline was found corrupt again after it was rebuilt in this run, and was removed",
+            Skip::Unsettled(_) => "a file of the unit was removed or cut short by another process before the unit could be read whole",
+        }
+    }
+
+    pub fn described(self) -> String {
+        match self {
+            Skip::Unsettled(None) => format!("{}: its chain", self.reason()),
+            Skip::Unsettled(Some(dataset::Level::Hour)) => format!("{}: its hour stream", self.reason()),
+            Skip::Unsettled(Some(dataset::Level::Shift(shift))) => format!("{}: its level of {} hours", self.reason(), 1u64 << shift),
+            _ => self.reason().to_owned(),
         }
     }
 }
@@ -134,7 +145,7 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
             }
         };
         let (recording, chunk) = (&opened.recording, unit.chunk);
-        if frontier(cache, recording, registration, instance, chunk) != Some(chunk.last()) {
+        if unsettled(cache, &dataset::unit_keys(recording, registration, instance, chunk), chunk).is_some() {
             folded.push(unit);
         } else if published {
             decided.push(Planned::Decided(unit, Ok(Done::Present)));
@@ -149,6 +160,18 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
         }
     }
     (decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect(), scans)
+}
+
+pub(crate) fn unsettled(cache: &Cache, keys: &dataset::UnitKeys, chunk: Span) -> Option<Option<dataset::Level>> {
+    if let Some(key) = &keys.chain
+        && !cache.open(key, chunk, StateCodec).ok().flatten().is_some_and(|cursor| whole(cursor.frontier(), chunk))
+    {
+        return Some(None);
+    }
+    keys.streams
+        .iter()
+        .find(|(level, key)| cache.open_stream(key, level.span(chunk)).ok().flatten().is_none_or(|cursor| cursor.frontier().fine_through != level.span(chunk).last()))
+        .map(|(level, _)| Some(*level))
 }
 
 fn scanned(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span) -> bool {
@@ -223,7 +246,7 @@ impl Withheld {
         self.lock().iter().any(|(held, ..)| *held == instance)
     }
 
-    fn add(&self, unit: &Unit, why: &str) {
+    pub(crate) fn add(&self, unit: &Unit, why: &str) {
         hold(&mut self.lock(), unit, why);
     }
 
@@ -275,7 +298,12 @@ pub(crate) fn run_units<T: Sync, W: Default>(
                 skipped.store(true, Ordering::Relaxed);
             }
             drop(kept);
+            let decided = matches!(done, Done::Baked | Done::Present).then(|| withheld.lock());
+            if decided.as_ref().is_some_and(|held| held.iter().any(|(at, ..)| *at == unit.instance)) {
+                continue;
+            }
             progress(Progress { instance: unit.instance, chunk: unit.chunk, through: through(&unit), done });
+            drop(decided);
             finished &= done != Done::Stopped;
         }
         failed.map_or(Ok(finished), Err)
@@ -351,7 +379,16 @@ pub(crate) fn finish_unit(cache: &Cache, chunk: Span, lanes: &mut UnitLanes) -> 
         }
         drive::add(&mut cost, &lane.cost);
     }
-    if rebuild && done.as_ref().is_ok_and(|d| *d == Done::Baked) { Settles::Rebuild(cost) } else { Settles::Done(cost, done) }
+    if rebuild && done.as_ref().is_ok_and(|d| *d == Done::Baked) {
+        return Settles::Rebuild(cost);
+    }
+    let keys = dataset::UnitKeys { chain: lanes.chain.as_ref().map(|lane| lane.key.clone()), streams: lanes.stream.as_ref().map(|lane| lane.keys.clone()).unwrap_or_default() };
+    if matches!(done, Ok(Done::Baked))
+        && let Some(file) = unsettled(cache, &keys, chunk)
+    {
+        done = Ok(Done::Skipped(Skip::Unsettled(file)));
+    }
+    Settles::Done(cost, done)
 }
 
 fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &AtomicBool, withheld: &Withheld) -> Vec<Outcome> {
@@ -378,7 +415,7 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &Atomic
             match finish_unit(cache, job.chunk, &mut held) {
                 Settles::Done(cost, done) => (unit.clone(), cost, done),
                 Settles::Rebuild(spent) => {
-                    let (mut cost, done) = rebuild_unit(opened, cache, *registration, &plan.instances[unit.instance], job.chunk, stop);
+                    let (mut cost, done) = rebuild_unit(opened, cache, (unit, *registration, &plan.instances[unit.instance]), job.chunk, stop, withheld);
                     drive::add(&mut cost, &spent);
                     (unit.clone(), cost, done)
                 }
@@ -387,13 +424,13 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &Atomic
         .collect()
 }
 
-fn rebuild_unit(opened: &Opened, cache: &Cache, registration: dataset::Registration, instance: &Instance, chunk: Span, stop: &AtomicBool) -> (Cost, io::Result<Done>) {
+fn rebuild_unit(opened: &Opened, cache: &Cache, (unit, registration, instance): (&Unit, dataset::Registration, &Instance), chunk: Span, stop: &AtomicBool, withheld: &Withheld) -> (Cost, io::Result<Done>) {
     let mut feed = drive::Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
     let mut lanes = unit_lanes(&opened.recording, registration, instance, chunk, 0);
     let mut folds = [drive::Folding::open(registration, instance, &opened.facts)];
     let mut chain: Vec<drive::Lane> = lanes.chain.take().into_iter().collect();
     let mut stream: Vec<streams::StreamLane> = lanes.stream.take().into_iter().collect();
-    drive::run_lanes(cache, chunk, &mut chain, &mut stream, &mut folds, &mut feed, stop, &|_, _| {});
+    drive::run_lanes(cache, chunk, &mut chain, &mut stream, &mut folds, &mut feed, stop, &|_, why| withheld.add(unit, why));
     let mut held = UnitLanes { chain: chain.pop(), stream: stream.pop() };
     match finish_unit(cache, chunk, &mut held) {
         Settles::Done(mut cost, done) => {
@@ -419,7 +456,7 @@ pub(crate) struct Publication {
 
 #[derive(Default)]
 struct Variant {
-    written: bool,
+    verified: bool,
     bad: bool,
 }
 
@@ -428,22 +465,33 @@ impl Publication {
         let mut variant = self.variant.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if units.iter().any(|unit| unit.damaged && unit.done != Some(Done::Baked)) {
             variant.bad = true;
-            variant.written = false;
             dataset::take_back_manifest(cache, manifest)?;
         }
-        if variant.bad || variant.written {
+        if variant.bad || variant.verified {
             return Ok(());
         }
-        for unit in units.iter().filter(|unit| unit.done == Some(Done::Baked)) {
+        for unit in units.iter().filter(|unit| matches!(unit.done, Some(Done::Baked | Done::Present))) {
             let held = if unit.stream { cache.open_stream(unit.key, unit.chunk).map_err(io)?.is_some() } else { cache.open(unit.key, unit.chunk, StateCodec).map_err(io)?.is_some() };
             if held {
-                dataset::write_manifest(cache, manifest)?;
-                variant.written = true;
+                variant.verified = true;
                 break;
             }
         }
         Ok(())
     }
+
+    pub(crate) fn finish(&self, cache: &Cache, manifest: &dataset::Manifest) -> io::Result<()> {
+        let variant = self.variant.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if variant.verified && !variant.bad { dataset::write_manifest(cache, manifest) } else { Ok(()) }
+    }
+}
+
+fn full(plan: &Plan) -> bool {
+    plan.through.is_none()
+        && plan.registered.iter().all(|registration| {
+            let descriptor = registration.descriptor();
+            plan.instances.contains(&descriptor.instance(descriptor.defaults()))
+        })
 }
 
 pub(crate) fn settled(outcomes: &[(timeline::CacheKey, bool, Outcome)]) -> Vec<Settled<'_>> {
@@ -527,6 +575,10 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
         let instance = &plan.instances[unit.instance];
         registration_of(&plan.registered, instance).ok().and_then(|r| frontier(cache, &opened.recording, r, instance, unit.chunk))
     };
+    let gone = |unit: &Unit| {
+        let instance = &plan.instances[unit.instance];
+        registration_of(&plan.registered, instance).is_ok_and(|r| unsettled(cache, &dataset::unit_keys(&opened.recording, r, instance, unit.chunk), unit.chunk).is_some())
+    };
     let fold = |job: &Job| {
         let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect(), ..job.clone() };
         if job.units.is_empty() { Vec::new() } else { opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop, &withheld)) }
@@ -534,7 +586,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
             Planned::Fold(job) => fold(job),
-            Planned::Decided(unit, Ok(Done::Present)) if through(unit) != Some(unit.chunk.last()) => fold(&Job { chunk: unit.chunk, units: vec![unit.clone()] }),
+            Planned::Decided(unit, Ok(Done::Present | Done::Baked)) if gone(unit) => fold(&Job { chunk: unit.chunk, units: vec![unit.clone()] }),
             Planned::Decided(unit, done) => vec![(unit.clone(), Cost::default(), done.clone().map_err(fault))],
         };
         let keyed = outcomes
@@ -547,32 +599,43 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
         publish_job(cache, &manifest, keyed, &publication, &withheld)
     };
     let whole_units = Mutex::new(vec![0usize; plan.instances.len()]);
+    let why_not = Mutex::new(vec![None::<String>; plan.instances.len()]);
     let counted = |p: Progress| {
-        if matches!(p.done, Done::Baked | Done::Present) {
-            whole_units.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[p.instance] += 1;
+        match p.done {
+            Done::Baked | Done::Present => whole_units.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[p.instance] += 1,
+            Done::Skipped(skip) => {
+                why_not.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[p.instance].get_or_insert_with(|| skip.described());
+            }
+            Done::Stopped => {}
         }
         progress(p);
     };
     let (ran, ended) = run_units(&planned, plan.workers, stop, &counted, &withheld, run, through);
     report.absorb(ran);
-    let whole_units = whole_units.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let expected = units_of(opened.span, plan);
-    let reported: Vec<(String, dataset::Reported)> = plan
-        .instances
-        .iter()
-        .enumerate()
-        .map(|(at, instance)| {
-            let outcome = match withheld.why(at) {
-                Some(why) => dataset::Reported::Withheld(why),
-                None if whole_units[at] == expected.iter().filter(|u| u.instance == at).count() => dataset::Reported::Whole,
-                None => dataset::Reported::Incomplete,
-            };
-            (instance.to_string(), outcome)
-        })
-        .collect();
-    let ended = match (dataset::write_report(cache, &manifest, &reported), ended) {
-        (Err(error), Ended::Complete | Ended::Skipped | Ended::Withheld(_)) => Ended::Failed(error),
-        (_, ended) => ended,
+    let ended = if full(plan) && matches!(ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_)) {
+        let whole_units = whole_units.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let why_not = why_not.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let expected = units_of(opened.span, plan);
+        let reported: Vec<(String, u32, dataset::Reported)> = plan
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(at, instance)| !plan.instances[..*at].contains(instance))
+            .map(|(at, instance)| {
+                let outcome = match withheld.why(at) {
+                    Some(why) => dataset::Reported::Withheld(why),
+                    None if whole_units[at] == expected.iter().filter(|u| u.instance == at).count() => dataset::Reported::Whole,
+                    None => dataset::Reported::Incomplete(why_not[at].clone().unwrap_or_else(|| "not every unit of it was baked in this run".to_owned())),
+                };
+                (instance.to_string(), instance.descriptor.version, outcome)
+            })
+            .collect();
+        match publication.finish(cache, &manifest).and_then(|()| dataset::write_report(cache, &manifest, &reported)) {
+            Ok(()) => ended,
+            Err(error) => Ended::Failed(error),
+        }
+    } else {
+        ended
     };
     report.finish(cache, opened, plan);
     Baked { report, ended }

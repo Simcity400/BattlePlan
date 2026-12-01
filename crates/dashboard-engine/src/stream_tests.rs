@@ -1531,7 +1531,8 @@ fn a_withheld_instance_answers_its_widgets_with_the_bakes_reason_and_recovers_wh
     root.write(&scores(), &hours, branch.first() + 3_000, true);
     let manifest = dataset::Manifest { recording: root.recording.clone(), span: branch };
     let reason = "the fold refused hour 403001 of the scores";
-    dataset::write_report(&root.cache, &manifest, &[(scores().to_string(), dataset::Reported::Withheld(reason.to_owned())), (pairs().to_string(), dataset::Reported::Whole)]).unwrap();
+    let version = |instance: &Instance| registered(instance.name()).map_or(0, |registration| registration.descriptor().version);
+    dataset::write_report(&root.cache, &manifest, &[(scores().to_string(), version(&scores()), dataset::Reported::Withheld(reason.to_owned())), (pairs().to_string(), version(&pairs()), dataset::Reported::Whole)]).unwrap();
     let mut store = root.store();
     let kit = Kit::new();
     let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
@@ -1541,7 +1542,7 @@ fn a_withheld_instance_answers_its_widgets_with_the_bakes_reason_and_recovers_wh
     assert!(failure.detail.contains(reason) && failure.detail.contains(&scores().to_string()), "the failure names the dataset and the bake's reason: {}", failure.detail);
     root.discard(&scores());
     root.write(&scores(), &hours, branch.last(), true);
-    dataset::write_report(&root.cache, &manifest, &[(scores().to_string(), dataset::Reported::Whole), (pairs().to_string(), dataset::Reported::Whole)]).unwrap();
+    dataset::write_report(&root.cache, &manifest, &[(scores().to_string(), version(&scores()), dataset::Reported::Whole), (pairs().to_string(), version(&pairs()), dataset::Reported::Whole)]).unwrap();
     settle_paused(&mut page, &mut store, &kit, &clock);
     assert_eq!(page.hosted(0).body(), &Body::Picture, "a later report without the line clears it and the bake's files are read");
 }
