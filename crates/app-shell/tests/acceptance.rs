@@ -2180,8 +2180,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "title", CHROME, &[]),
     ("chrome.rs", "sidebar", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
-    ("chrome.rs", "transport", CHROME, &[]),
-    ("chrome.rs", "transport", CHROME_MENU, &["row_ink"]),
+    ("chrome.rs", "playback", CHROME, &[]),
+    ("chrome.rs", "playback", CHROME_MENU, &["row_ink"]),
     ("chrome.rs", "notices", CHROME, &[]),
     ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
     ("chrome.rs", "page", PAGE, &[]),
@@ -2214,7 +2214,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
 
 fn functions(source: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for line in source.lines() {
+    for line in source.lines().take_while(|line| line.trim() != "#[cfg(test)]") {
         let indent = line.len() - line.trim_start().len();
         let item = line.trim_start();
         let item = item.strip_prefix("pub(crate) ").or_else(|| item.strip_prefix("pub ")).unwrap_or(item);
