@@ -6,7 +6,7 @@ use widget_core::model::{Cell, Column};
 use widget_core::{Format, Reason};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
-use crate::fold::{self, Countries, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
+use crate::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
 
@@ -59,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| Box::new(Factories::new(facts.clone())),
+    open: |_, facts| fold::lent(Factories::new(), facts, DATASET.inputs),
 };
 
 const NOT_WHOLE: &str = "A factory count does not fit a whole number the game shows";
@@ -139,15 +139,11 @@ pub fn columns(descriptor: &Descriptor) -> Vec<Column> {
 }
 
 pub struct Factories {
-    facts: Facts,
-    holding: Holding,
     shown: Shown<u32>,
     readings: HashMap<u32, Counts>,
-    countries: Countries,
     fields: [usize; 17],
     refused: bool,
     unplaced: Option<(u32, Option<Reason>)>,
-    last: Option<i32>,
     seen: u64,
     series: crate::stream_out::SeriesOut,
 }
@@ -155,6 +151,12 @@ pub struct Factories {
 pub const ABSENT: &str = "CountryFactories holds no row for this country at this hour";
 
 const TOP_BAR: usize = 14;
+const FIGURES: usize = 4;
+const EVERY: u16 = (1 << 15) - 1;
+
+fn moved(old: &Counts, new: &Counts) -> u16 {
+    (0..15).filter(|&at| old[at] != new[at]).fold(0, |mask, at| mask | (1 << at))
+}
 
 fn series_reading(counts: &Counts) -> crate::stream::Reading {
     match counts[TOP_BAR] {
@@ -164,17 +166,13 @@ fn series_reading(counts: &Counts) -> crate::stream::Reading {
 }
 
 impl Factories {
-    pub fn new(facts: Facts) -> Self {
+    pub fn new() -> Self {
         Self {
-            facts,
-            holding: Holding::default(),
             shown: Shown::new(columns(&FACTORIES)),
             readings: HashMap::new(),
-            countries: Countries::default(),
             fields: FIELDS.map(|f| fold::column(TableId::CountryFactories, f)),
             refused: false,
             unplaced: None,
-            last: None,
             seen: u64::MAX,
             series: crate::stream_out::SeriesOut::new(ABSENT),
         }
@@ -207,36 +205,45 @@ impl Factories {
         }
     }
 
-    fn unplaced(&self) -> (u32, Option<Reason>) {
+    fn unplaced(&self, holders: &Holders) -> (u32, Option<Reason>) {
+        let holding = holders.holding();
         fold::visit(self.readings.len());
         let mut count = 0i64;
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         for &id in self.readings.keys() {
-            let mut slots = self.holding.slots_of_id(id).filter(|&s| self.holding.held(s)).peekable();
+            let mut slots = holding.slots_of_id(id).filter(|&s| holding.held(s)).peekable();
             if slots.peek().is_none() {
                 count += 1;
             }
             seen.extend(slots);
         }
         for slot in seen {
-            count += i64::try_from(self.holding.ids_of_slot(slot).filter(|id| self.readings.contains_key(id)).count().saturating_sub(1)).unwrap_or(0);
+            count += i64::try_from(holding.ids_of_slot(slot).filter(|id| self.readings.contains_key(id)).count().saturating_sub(1)).unwrap_or(0);
         }
-        (u32::try_from(count).unwrap_or(u32::MAX), self.holding.unresolved().map(|_| reason(UNPLACED_WHY)))
+        (u32::try_from(count).unwrap_or(u32::MAX), holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, hour: i32) {
-        let reading = self.holding.ids_of_slot(slot).find_map(|id| self.readings.get(&id));
-        let (Some(reading), Some(country)) = (reading, self.countries.get(&self.holding, &self.facts.identities, slot, hour)) else {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u16>) {
+        let reading = holders.holding().ids_of_slot(slot).find_map(|id| Some((id, self.readings.get(&id)?)));
+        let (Some((id, reading)), Some(country)) = (reading, holders.country(slot)) else {
             self.shown.remove(slot);
             return;
         };
-        let mut cells: Vec<Cell> = Vec::with_capacity(20);
-        cells.extend(country.cells.iter().cloned());
-        cells.extend(reading.iter().map(|value| match value {
+        let cell = |value: &Result<i64, Missing>| match value {
             Ok(value) => count(Some(*value), None, None),
             Err(missing) => count(None, Some(missing.reason()), None),
-        }));
-        self.shown.set(slot, country.key.clone(), cells);
+        };
+        if whole || !self.shown.has(slot) {
+            let mut cells: Vec<Cell> = Vec::with_capacity(FIGURES + reading.len());
+            cells.extend(country.cells.iter().cloned());
+            cells.extend(reading.iter().map(cell));
+            self.shown.set(slot, country.key.clone(), cells);
+        } else {
+            let mask = figures.get(&id).copied().unwrap_or(EVERY);
+            for (at, value) in reading.iter().enumerate().filter(|&(at, _)| mask & (1 << at) != 0) {
+                self.shown.set_cell(slot, FIGURES + at, cell(value));
+            }
+        }
     }
 
     fn read(&self, at: &fold::In<'_>, slot: u32) -> Counts {
@@ -244,19 +251,26 @@ impl Factories {
     }
 }
 
+impl Default for Factories {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Fold for Factories {
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
-        let (holders, names, table) = (at.input(0), at.input(1), at.input(2));
-        let mut touched = self.holding.update(&holders, &names);
+        let held = at.holders();
+        let holding = held.holding();
+        let (holders, table) = (at.input(0), at.input(2));
+        let rekeyed = held.changed();
+        let mut touched: BTreeSet<u32> = BTreeSet::new();
+        let mut figures: HashMap<u32, u16> = HashMap::new();
         let mut changed_ids: Vec<u32> = Vec::new();
         let mut gone_ids: Vec<u32> = Vec::new();
-        let mut counted = self.holding.version() != self.seen;
-        self.seen = self.holding.version();
-        let renamed = self.last.is_none_or(|last| self.facts.identities.changes_in(last, at.hour));
-        self.countries.forget(&touched, renamed || holders.whole);
-        let mut all = table.whole || table.moved || renamed;
-        self.last = Some(at.hour);
+        let mut counted = holding.version() != self.seen;
+        self.seen = holding.version();
+        let mut all = table.whole || table.moved || held.renamed();
         if table.whole {
             self.readings = table.rows().into_iter().map(|(slot, key)| (key as u32, self.read(&table, slot))).collect();
             counted = true;
@@ -265,22 +279,26 @@ impl Fold for Factories {
                 let id = key as u32;
                 counted |= self.readings.remove(&id).is_some();
                 gone_ids.push(id);
-                touched.extend(self.holding.slots_of_id(id));
+                touched.extend(holding.slots_of_id(id));
             }
             for (slot, key) in table.touched() {
                 let id = key as u32;
                 let counts = self.read(&table, slot);
-                match self.readings.insert(id, counts) {
+                let mask = match self.readings.insert(id, counts) {
                     Some(old) if old == counts => continue,
-                    None => counted = true,
-                    Some(_) => {}
-                }
+                    Some(old) => moved(&old, &counts),
+                    None => {
+                        counted = true;
+                        EVERY
+                    }
+                };
+                figures.insert(id, mask);
                 changed_ids.push(id);
-                touched.extend(self.holding.slots_of_id(id));
+                touched.extend(holding.slots_of_id(id));
             }
         }
         self.series_hour(&table, &changed_ids, &gone_ids);
-        let why = self.holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories))));
+        let why = holding.refused().map(str::to_owned).or_else(|| (!table.complete()).then(|| format!("Factories are not known at this hour: {}", table.refusal(TableId::CountryFactories))));
         if let Some(why) = why {
             if !self.refused || table.moved || holders.moved {
                 self.shown.clear();
@@ -298,17 +316,18 @@ impl Fold for Factories {
             counted = true;
         }
         if counted || self.unplaced.is_none() {
-            let (unplaced, refused) = self.unplaced();
+            let (unplaced, refused) = self.unplaced(held);
             self.shown.populate(Population { refused: refused.clone(), unplaced, breakdown: None });
             self.unplaced = Some((unplaced, refused));
         }
         if all {
             fold::visit(self.readings.len());
             touched.extend(self.shown.ids());
-            touched.extend(self.readings.keys().flat_map(|&id| self.holding.slots_of_id(id)));
+            touched.extend(self.readings.keys().flat_map(|&id| holding.slots_of_id(id)));
         }
+        touched.extend(rekeyed);
         for slot in touched {
-            self.row(slot, at.hour);
+            self.row(slot, all || rekeyed.contains(&slot), held, &figures);
         }
     }
 
@@ -326,7 +345,7 @@ impl Fold for Factories {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = Factories::new(self.facts.clone());
+        *self = Factories::new();
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));

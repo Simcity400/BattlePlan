@@ -1,7 +1,8 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dataset::{Fold, Hour, Registration, Seed, StateCodec, Stream};
+use dataset::fold::Holders;
+use dataset::{Facts, Fold, Hour, Identities, Registration, Seed, StateCodec, Stream};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
@@ -17,6 +18,7 @@ pub(crate) const GAP: &str = "No session of this branch was recorded at this hou
 pub(crate) enum Folding {
     Chain(Box<dyn Fold>),
     Stream(Box<dyn Stream>),
+    Idle,
 }
 
 impl From<Box<dyn Fold>> for Folding {
@@ -43,6 +45,7 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.hour(at),
             Folding::Stream(stream) => stream.hour(at),
+            Folding::Idle => {}
         }
     }
 
@@ -50,6 +53,25 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.gap_at(hour, why),
             Folding::Stream(stream) => stream.gap(hour, why),
+            Folding::Idle => {}
+        }
+    }
+
+    fn settle(&mut self, chain: bool, stream: bool, scratch: &mut Vec<u8>) {
+        match self {
+            Folding::Chain(fold) if chain || stream => {
+                if !chain {
+                    scratch.clear();
+                    fold.take(scratch);
+                }
+                if !stream && let Some(series) = fold.series() {
+                    scratch.clear();
+                    series.take(scratch);
+                }
+            }
+            Folding::Stream(_) if stream => {}
+            Folding::Idle => {}
+            _ => *self = Folding::Idle,
         }
     }
 
@@ -67,6 +89,7 @@ impl Folding {
                 stream.take(scratch);
                 scratch.clear();
             }
+            Folding::Idle => {}
         }
     }
 
@@ -74,6 +97,7 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.as_mut(),
             Folding::Stream(_) => panic!("a stream has no chain output"),
+            Folding::Idle => panic!("a fold no lane wants has no output"),
         }
     }
 
@@ -81,6 +105,7 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.series().is_some_and(|s| s.take(out)),
             Folding::Stream(stream) => stream.take(out),
+            Folding::Idle => false,
         }
     }
 
@@ -92,6 +117,7 @@ impl Folding {
                 }
             }
             Folding::Stream(stream) => stream.seed(out),
+            Folding::Idle => {}
         }
     }
 }
@@ -114,10 +140,13 @@ pub(crate) struct Readers<'a> {
     maps: Vec<Vec<usize>>,
     from_start: bool,
     held: Option<Held>,
+    identities: std::sync::Arc<Identities>,
+    holder_tables: Option<[usize; 2]>,
+    holders: Holders,
 }
 
 impl<'a> Readers<'a> {
-    pub(crate) fn new<R: Into<Registration> + Copy>(recording: &'a Recording, stretches: &'a [(u32, i32, i32)], registered: &[R]) -> Self {
+    pub(crate) fn new<R: Into<Registration> + Copy>(recording: &'a Recording, stretches: &'a [(u32, i32, i32)], registered: &[R], facts: &Facts) -> Self {
         let datasets: Vec<Registration> = registered.iter().map(|&r| r.into()).collect();
         let mut tables: Vec<(TableId, Vec<usize>, bool)> = Vec::new();
         for input in datasets.iter().flat_map(|d| d.inputs()) {
@@ -136,7 +165,9 @@ impl<'a> Readers<'a> {
         }
         let maps = datasets.iter().map(|d| d.inputs().iter().map(|input| tables.iter().position(|(table, ..)| *table == input.table).unwrap_or(0)).collect()).collect();
         let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
-        Self { recording, stretches, tables, maps, from_start, held: None }
+        let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
+        let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]);
+        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holders: Holders::default() }
     }
 
     #[cfg(test)]
@@ -158,9 +189,15 @@ impl<'a> Readers<'a> {
             .collect()
     }
 
-    fn fold(&self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
+    fn fold(&mut self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
+        if let Some(map) = self.holder_tables {
+            let at = Hour::new(held.hour, fresh, &held.readers, &map, &held.before);
+            let ((), spent) = timed(|| self.holders.update(&at.input(0), &at.input(1), held.hour, &self.identities));
+            let share = u64::try_from(folds.len().max(1)).unwrap_or(1);
+            costs.iter_mut().for_each(|c| c.fold_ns += spent / share);
+        }
         for ((fold, map), cost) in folds.iter_mut().zip(&self.maps).zip(costs.iter_mut()) {
-            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before)));
+            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before).lending(&self.holders)));
             cost.fold_ns += spent;
             cost.hours += 1;
         }
@@ -188,6 +225,7 @@ impl Feed for Readers<'_> {
         let at = self.stretches.partition_point(|&(_, _, last)| last < hour);
         let Some(&(run, first, _)) = self.stretches.get(at).filter(|&&(_, first, _)| first <= hour) else {
             self.held = None;
+            self.holders.gap();
             for fold in folds.iter_mut() {
                 fold.gap(hour, GAP);
             }
@@ -302,6 +340,8 @@ pub(crate) fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl 
 
 pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool) {
     let mut costs = vec![Cost::default(); folds.len()];
+    let mut wanted = vec![(false, false); folds.len()];
+    let mut scratch = Vec::new();
     for hour in chunk.first()..=chunk.last() {
         let settled = lanes.iter().all(|lane| lane.done.is_some() || lane.complete()) && streams.iter().all(|lane| lane.done.is_some() || lane.complete());
         if stop.load(Ordering::Relaxed) || settled && hour > chunk.first() {
@@ -359,6 +399,16 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
                 Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => lane.done = Some(Ok(Done::Skipped(Skip::Corrupt))),
                 Err(error) => lane.done = Some(Err(io(error))),
             }
+        }
+        wanted.fill((false, false));
+        for (at, lane) in lanes.iter().enumerate().filter(|(_, lane)| lane.done.is_none()) {
+            wanted[lane.fold.unwrap_or(at)].0 = true;
+        }
+        for lane in streams.iter().filter(|lane| lane.done.is_none()) {
+            wanted[lane.fold].1 = true;
+        }
+        for (fold, &(chain, stream)) in folds.iter_mut().zip(&wanted) {
+            fold.settle(chain, stream, &mut scratch);
         }
     }
     let stopped = stop.load(Ordering::Relaxed);
@@ -433,9 +483,9 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
 pub(crate) fn produce_chains(cache: &Cache, chunk: Span, lanes: &mut [Lane], folds: &mut Vec<Box<dyn Fold>>, feed: &mut dyn Feed, stop: &AtomicBool) {
     let mut wrapped: Vec<Folding> = folds.drain(..).map(Folding::Chain).collect();
     produce(cache, chunk, lanes, &mut [], &mut wrapped, feed, stop);
-    folds.extend(wrapped.into_iter().map(|f| match f {
-        Folding::Chain(fold) => fold,
-        Folding::Stream(_) => unreachable!("only chains were wrapped"),
+    folds.extend(wrapped.into_iter().filter_map(|f| match f {
+        Folding::Chain(fold) => Some(fold),
+        Folding::Stream(_) | Folding::Idle => None,
     }));
 }
 
