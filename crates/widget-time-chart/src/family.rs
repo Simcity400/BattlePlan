@@ -426,7 +426,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let f = formatted(&widget_core::Value::NotRecorded(reason), model);
             let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).at(g.first)];
             let anchor = l.gaps.iter().find(|p| &p.key == k).map_or(l.plot, |p| Rect::new(l.to_px(p.x0), l.plot.y0, l.to_px(p.x1), l.plot.y1));
-            Some(Tooltip { title: widget_core::date::format_date_range(g.first, last), hour: Some(g.first), rows, note: Some(g.reason), anchor })
+            Some(Tooltip { title: widget_core::date::format_date_range(g.first, last), hour: Some(g.first), rows, note: Some(format!("{}. {}", g.kind.words(), g.reason)), anchor })
         }
         ChartTarget::Marker(k) => {
             let t = &model.markers;
