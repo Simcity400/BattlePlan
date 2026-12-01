@@ -364,6 +364,19 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_glazing_preserves_a_colour_alias_without_an_alpha_override(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            def alias(value):
+                def change(t):
+                    entry = next(e for e in t["colour"] if e["role"] == "fill-control")
+                    entry.update(dark=value, light=value)
+                    entry.pop("derive", None)
+                return change
+            self.refused(root, "tokens.json", alias("=glass-chrome-flat"), "colour.fill-control.dark", "glass-chrome-flat", "may not alias a glass tint")
+            self.edit(root, "tokens.json", alias("=glass-chrome-flat/0.5"))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_glass_at_max_keeps_its_opaque_tint_when_chrome_names_the_same_role(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
