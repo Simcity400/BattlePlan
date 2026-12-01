@@ -419,7 +419,7 @@ fn compare_streams(recording: &Recording, span: Span, cache: &Cache, other: &Rea
     Ok(())
 }
 
-fn compare_chains(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
+pub(crate) fn compare_chains(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
     let mut out = Verified::default();
     for chunk in dataset::chunks(span) {
         let key = dataset::cache_key(recording, instance, chunk);

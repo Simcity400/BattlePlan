@@ -267,6 +267,12 @@ mod tests {
     }
 
     #[test]
+    fn exact_rejects_a_short_sampled_unit_even_when_the_sample_is_exact() {
+        let out = serde_json::json!({ "datasets": [{ "dataset": "world.factories", "hours": 4, "storeCompared": 4, "storeEqual": 4, "exceptions": [], "shortChunks": ["4300..4339"] }] });
+        assert!(super::failures(&out).iter().any(|f| f.contains("4300..4339")), "a sampled unit whose store is short passed the check: {:?}", super::failures(&out));
+    }
+
+    #[test]
     fn interrupt_check_finishes_when_refolding_the_prefix_exceeds_every_injected_budget() {
         let mut asked = Vec::new();
         let interrupted = super::attempts(0x5eed, |budget| {
