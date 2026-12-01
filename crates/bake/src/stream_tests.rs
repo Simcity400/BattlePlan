@@ -353,3 +353,30 @@ fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
     assert_eq!(seen[1], lit(&[(100, Held::Value(5)), (101, Held::Value(9)), (102, Held::Value(7)), (103, Held::Value(8))]), "a changed count is set");
     assert_eq!(seen[2], dark("Country factories not recorded at this hour"), "a table not recorded is dark");
 }
+
+#[test]
+fn a_subject_run_ends_at_its_recorded_expiry_even_when_the_row_stays() {
+    let hours = vec![
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::SubjectEnds { overlord: 0, subject: 1, after: Some(3) }, Op::Subject { overlord: 1, subject: 2, on: true }]),
+        HourPlan::recorded(vec![Op::Subject { overlord: 2, subject: 3, on: true }]),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::SubjectEnds { overlord: 1, subject: 2, after: None }]),
+        HourPlan::recorded(vec![Op::Subject { overlord: 2, subject: 3, on: true }]),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let registration = native_diplomacy::DATASETS[0];
+    let (_, runs) = seen_of(&Plan::new(vec![RunPlan::new(hours)]), registration, &defaults(registration));
+    let pair = |overlord: u64, subject: u64| (overlord << 32) | subject;
+    let first = dataset::testing::FIRST_DAY * 24;
+    assert_eq!(
+        runs,
+        vec![
+            Run { key: pair(100, 101), lane: 100, start: first, held_before: true, end: Some(first + 3), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, held_before: false, end: Some(first + 3), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 2, held_before: false, end: Some(first + 4), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 5, held_before: false, end: None, unseen: false },
+        ],
+        "a relation is open through the hour before its recorded end, closes when cancelled though its row stays, and a renewed relation is a run of its own"
+    );
+}
