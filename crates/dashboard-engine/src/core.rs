@@ -458,6 +458,11 @@ impl Engine {
         self.get(source).picture.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn damaged_units(&self) -> usize {
+        self.broken.len()
+    }
+
     pub fn is_live(&self, source: SourceId) -> bool {
         self.index(source).is_some()
     }
@@ -597,14 +602,18 @@ impl Engine {
     pub fn retry(&mut self, source: SourceId) -> bool {
         let at = self.index(source).unwrap_or_else(|| panic!("source {source} is not live"));
         let instance = self.sources[at].instance.clone();
-        let settled = self.broken.len();
-        self.broken.retain(|b| !(b.settled && b.damage.instance == instance));
-        let unsettled = self.broken.len() != settled;
+        let settled: Vec<Damage> = self.broken.iter().filter(|b| b.settled && b.damage.instance == instance).map(|b| b.damage.clone()).collect();
+        self.broken.retain(|b| !settled.contains(&b.damage));
+        let unsettled = !settled.is_empty();
         let source = &mut self.sources[at];
         let mut cleared = false;
-        for a in source.answers.iter_mut().filter(|a| matches!(a.answer, Answer::Failed(_))) {
+        for a in source.answers.iter_mut() {
+            match &a.answer {
+                Answer::Failed(_) => cleared = true,
+                Answer::Damaged(damage) if settled.contains(damage) => {}
+                _ => continue,
+            }
             a.answer = Answer::Retried;
-            cleared = true;
         }
         if cleared || unsettled {
             source.asked.clear();
@@ -658,7 +667,8 @@ impl Engine {
         source.late = source.late.max(self.shown - asked.shown);
         let answer = match found {
             Found::Reading { shows, quality, content } => {
-                self.broken.retain(|b| !(b.asking && b.damage.blocks(source, extent, request.hour) && shows >= b.damage.chunk.first()));
+                let shown = |b: &Broken| shows >= b.damage.chunk.last() && if source.scope.is_some() { b.damage.blocks(source, extent, request.hour) } else { b.damage.chunk.contains(shows) };
+                self.broken.retain(|b| !(b.asking && shown(b)));
                 Answer::Reading(Reading { hour: request.hour, shows, quality, content, generation })
             }
             Found::Nothing => Answer::Nothing,
