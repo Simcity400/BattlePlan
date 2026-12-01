@@ -366,6 +366,34 @@ fn overlapping_rows_respect_visible_paint_order_during_entry_and_exit() {
 }
 
 #[test]
+fn the_pick_epoch_moves_only_when_a_pick_at_a_resting_point_can_change() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
+    let mut scene = Scene::new();
+    scene.reconcile(layers(&["b", "a"], false), Fades::NONE);
+    let mut last = scene.pick_epoch();
+    let mut moved = |scene: &Scene, what: &str, want: bool| {
+        assert_eq!(scene.pick_epoch() != last, want, "{what}");
+        last = scene.pick_epoch();
+    };
+    scene.set_fraction(1.0);
+    scene.set_transform(Key::of(("layer", "a")), Transform::IDENTITY);
+    scene.advance(0.25);
+    moved(&scene, "the same fraction, the same transform and no fade", false);
+    scene.set_fraction(0.5);
+    moved(&scene, "a new fraction", true);
+    scene.set_transform(Key::of(("layer", "a")), Transform::translate(1.0, 0.0));
+    moved(&scene, "a slot that moved", true);
+    scene.reconcile(layers(&["b"], false), fades);
+    moved(&scene, "a reconcile", true);
+    scene.advance(0.0625);
+    moved(&scene, "a fade that stays above half", false);
+    scene.advance(0.125);
+    moved(&scene, "a fade that crosses half", true);
+    scene.advance(1.0);
+    moved(&scene, "a fade that ends below half", false);
+}
+
+#[test]
 fn a_fading_row_takes_input_while_it_is_at_least_half_painted() {
     let fades = Fades { enter: 0.25, exit: 0.25 };
     let at = Point::new(20.0, 10.0);

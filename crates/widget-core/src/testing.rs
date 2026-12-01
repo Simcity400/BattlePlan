@@ -413,7 +413,9 @@ where
         same(&format!("{what}: state"), self.kept.state(), self.full.state())?;
         same(&format!("{what}: tooltips"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
-        same(&format!("{what}: bodies"), self.kept.body(), self.full.body())
+        same(&format!("{what}: bodies"), self.kept.body(), self.full.body())?;
+        self.rebuild();
+        Ok(())
     }
 
     fn hits_agree(&self) -> Result<(), String> {

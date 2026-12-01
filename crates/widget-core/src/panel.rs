@@ -53,6 +53,8 @@ pub struct Panel<F: Family> {
     hover: Option<FrameControl>,
     pressed: Option<Target<F::Target>>,
     pointer: Option<Point>,
+    under: Option<Hit<Target<F::Target>>>,
+    picked: u64,
     dirty: bool,
 }
 
@@ -78,6 +80,8 @@ impl<F: Family> Panel<F> {
             hover: None,
             pressed: None,
             pointer: None,
+            under: None,
+            picked: 0,
             dirty: true,
         }
     }
@@ -269,9 +273,20 @@ impl<F: Family> Panel<F> {
         true
     }
 
-    pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) {
+    pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> Vec<Intent> {
         self.scene.advance(clock.dt);
         self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
+        let epoch = self.scene.pick_epoch();
+        if epoch == self.picked {
+            return Vec::new();
+        }
+        self.picked = epoch;
+        let Some(at) = self.pointer else { return Vec::new() };
+        let over = self.pick(at);
+        if over == self.under {
+            return Vec::new();
+        }
+        self.moved(cx, at, over)
     }
 
     pub fn patch(&mut self) -> Patch {
@@ -346,6 +361,12 @@ impl<F: Family> Panel<F> {
     pub fn pointer_move(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
         let over = self.pick(at);
         self.pointer = Some(at);
+        self.picked = self.scene.pick_epoch();
+        self.moved(cx, at, over)
+    }
+
+    fn moved(&mut self, cx: &Ctx<'_>, at: Point, over: Option<Hit<Target<F::Target>>>) -> Vec<Intent> {
+        self.under.clone_from(&over);
         self.set_hover(match over.as_ref().map(|h| &h.target) {
             Some(Target::Frame(c)) => Some(*c),
             _ => None,
@@ -357,6 +378,7 @@ impl<F: Family> Panel<F> {
         self.set_hover(None);
         self.pressed = None;
         self.pointer = None;
+        self.under = None;
         self.body_input(cx, Input::Leave)
     }
 

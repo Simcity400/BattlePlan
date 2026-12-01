@@ -1161,6 +1161,7 @@ impl Family for Glide {
         match input {
             Input::Move { over, .. } => (over.clone(), Vec::new()),
             Input::Leave => (None, Vec::new()),
+            Input::Key { nav: Nav::Pin, .. } => (Some(Hit { target: 0, rect: Rect::default(), local: Point::new(0.0, 0.0) }), Vec::new()),
             _ => (s.clone(), Vec::new()),
         }
     }
@@ -1176,6 +1177,92 @@ impl Family for Glide {
     fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
         one_reading("glide")
     }
+}
+
+struct Stacked;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct StackedState {
+    over: Option<Hit<u8>>,
+    moves: u32,
+}
+
+impl Stacked {
+    fn parts(body: &Rect) -> [(u8, Tween<Rect>); 2] {
+        let at = |x0: f32, x1: f32| Rect::new(body.x0 + x0, body.y0, body.x0 + x1, body.y0 + 50.0);
+        [(0, Tween::new(at(0.0, 100.0), at(0.0, 400.0))), (1, Tween::new(at(100.0, 500.0), at(400.0, 500.0)))]
+    }
+}
+
+impl Family for Stacked {
+    type Model = ();
+    type State = StackedState;
+    type Layout = Rect;
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &StackedState, body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &StackedState, _: &Ctx<'_>, out: &mut Out<u8>) {
+        for (part, rect) in Self::parts(body) {
+            out.b.rect(scene_marks::Key::of(("stacked", part)), rect, &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0)));
+            out.hit(part, rect);
+        }
+    }
+
+    fn reduce(_: &(), _: &Rect, s: &StackedState, input: &Input<u8>, _: &Ctx<'_>) -> (StackedState, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (StackedState { over: over.clone(), moves: s.moves + 1 }, Vec::new()),
+            Input::Leave => (StackedState { over: None, ..s.clone() }, Vec::new()),
+            _ => (s.clone(), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &StackedState, _: &Rect) -> Option<u8> {
+        s.over.as_ref().map(|h| h.target)
+    }
+
+    fn tooltip(_: &(), body: &Rect, target: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip { title: format!("part {target}"), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("stacked")
+    }
+}
+
+#[test]
+fn a_resting_pointer_follows_the_part_that_moves_under_it() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Stacked> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let body = p.body_rect().expect("a body");
+    let posed = |part: usize, f: f32| {
+        let r = Stacked::parts(&body)[part].1;
+        Rect::new(r.from.x0 + (r.to.x0 - r.from.x0) * f, r.from.y0, r.from.x1 + (r.to.x1 - r.from.x1) * f, r.from.y1)
+    };
+    let at = Point::new(body.x0 + 200.0, body.y0 + 25.0);
+    p.pose(&cx, &Clock::still(0.0));
+    p.pointer_move(&cx, at);
+    assert_eq!(p.state().over.as_ref().map(|h| h.target), Some(1), "at the start the pointer is over B");
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!(p.state().over, Some(Hit { target: 0, rect: posed(0, 0.5), local: at }), "halfway, A has grown under the resting pointer and the family is told so");
+    assert_eq!(p.tooltip().map(|t| (t.title, t.anchor)), Some(("part 0".to_owned(), posed(0, 0.5))), "the tooltip names and anchors on A");
+    let (moves, epoch) = (p.state().moves, p.scene().pick_epoch());
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!((p.state().moves, p.scene().pick_epoch()), (moves, epoch), "a frame in which nothing moved leaves the scene's pick epoch alone, so the panel neither picks nor tells the family anything");
+    p.pose(&cx, &Clock::still(0.75));
+    assert_eq!(p.state().moves, moves + 1, "a frame in which A moved again but stays under the pointer hands the family A's new extent");
+    assert_eq!(p.state().over.as_ref().map(|h| h.rect), Some(posed(0, 0.75)));
+    p.pointer_leave(&cx);
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!(p.state().over, None, "a pointer that left follows nothing");
 }
 
 #[test]
@@ -1199,7 +1286,9 @@ fn a_family_is_handed_its_target_as_it_is_drawn_mid_tween() {
     assert_eq!(p.state(), &Some(Hit { target: 0, rect: at(100.0), local: pointer }), "reduce is handed the posed target, its posed rectangle and the pointer in its slot");
     assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(100.0)), "the tooltip is anchored where the target is drawn");
     p.pose(&cx, &Clock::still(1.0));
-    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(200.0)), "the anchor follows the target while the pointer rests off it");
+    assert_eq!((p.state(), p.tooltip()), (&None, None), "the target slid out from under the resting pointer, so it is no longer hovered");
+    p.key(&cx, Nav::Pin, Mods::default(), 0);
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(200.0)), "a pointed target the pointer is not over is anchored where it is drawn");
     assert_eq!(nodes(&p), settled, "the accessibility node describes the settled picture at every fraction");
     p.pointer_leave(&cx);
     assert_eq!(p.tooltip(), None);
