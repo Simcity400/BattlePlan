@@ -4,7 +4,7 @@ use crate::body::{Body, Subject};
 use crate::ctx::Ctx;
 use std::collections::VecDeque;
 
-use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous};
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest};
 use crate::model::Valid;
 use crate::frame::{self, FrameContent, FrameControl, FrameLayout};
 use crate::out::{Out, Picture, Target, hit_key};
@@ -23,6 +23,27 @@ struct Laid<F: Family> {
     state: F::State,
     body: Rect,
     inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>,
+}
+
+struct Press<T> {
+    target: Option<Target<T>>,
+    lost: bool,
+}
+
+struct Presses<T> {
+    primary: Option<Press<T>>,
+    secondary: Option<Press<T>>,
+}
+
+impl<T> Presses<T> {
+    const NONE: Presses<T> = Presses { primary: None, secondary: None };
+
+    fn of(&mut self, b: Button) -> &mut Option<Press<T>> {
+        match b {
+            Button::Primary => &mut self.primary,
+            Button::Secondary => &mut self.secondary,
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -51,7 +72,7 @@ pub struct Panel<F: Family> {
     laid: Option<Laid<F>>,
     retired: VecDeque<Valid<F::Model>>,
     hover: Option<FrameControl>,
-    pressed: Option<Target<F::Target>>,
+    pressed: Presses<F::Target>,
     pointer: Option<Point>,
     under: Option<Target<F::Target>>,
     picked: u64,
@@ -78,7 +99,7 @@ impl<F: Family> Panel<F> {
             laid: None,
             retired: VecDeque::new(),
             hover: None,
-            pressed: None,
+            pressed: Presses::NONE,
             pointer: None,
             under: None,
             picked: 0,
@@ -129,7 +150,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn clear_model(&mut self) -> Option<Valid<F::Model>> {
-        self.pressed = None;
+        self.pressed = Presses::NONE;
         if self.model.is_none() && self.next.is_none() {
             return None;
         }
@@ -265,6 +286,12 @@ impl<F: Family> Panel<F> {
             }
         }
         self.scene.reconcile_from(&mut self.out.b, fades);
+        for press in [&mut self.pressed.primary, &mut self.pressed.secondary].into_iter().flatten().filter(|p| !p.lost) {
+            if let Some(t) = &press.target {
+                let key = hit_key(t);
+                press.lost = !self.scene.hit_keys().any(|k| k == key);
+            }
+        }
         let (targets, live) = (self.out.target_count(), self.scene.hit_keys().count());
         if targets > live + live {
             let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
@@ -273,20 +300,28 @@ impl<F: Family> Panel<F> {
         true
     }
 
-    pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> Vec<Intent> {
+    pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) {
         self.scene.advance(clock.dt);
         self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
         let epoch = self.scene.pick_epoch();
         if epoch == self.picked {
-            return Vec::new();
+            return;
         }
         self.picked = epoch;
-        let Some(at) = self.pointer else { return Vec::new() };
+        let Some(at) = self.pointer else { return };
         let over = self.pick(at);
-        if over.as_ref().map(|h| &h.target) == self.under.as_ref() {
-            return Vec::new();
+        self.under = over.as_ref().map(|h| h.target.clone());
+        self.set_hover(match over.as_ref().map(|h| &h.target) {
+            Some(Target::Frame(c)) => Some(*c),
+            _ => None,
+        });
+        let Some((model, layout)) = self.shown() else { return };
+        let before = F::hover(&self.state);
+        let hover = F::rest(model, layout, &before, &Rest { at, over: over.and_then(body) });
+        if hover != before {
+            self.state = F::hovered(&self.state, hover);
+            self.dirty = true;
         }
-        self.moved(cx, at, over)
     }
 
     pub fn patch(&mut self) -> Patch {
@@ -327,6 +362,12 @@ impl<F: Family> Panel<F> {
             None => self.model.as_ref()?,
         };
         Some((&**model, &laid.layout))
+    }
+
+    pub(crate) fn unsettled(&self) -> Option<(F::State, F::State)> {
+        let (model, layout) = self.shown()?;
+        let again = F::settle(model, layout, &self.state);
+        (again != self.state).then(|| (self.state.clone(), again))
     }
 
     pub fn drawn(&self) -> Vec<crate::fact::Drawn> {
@@ -376,7 +417,7 @@ impl<F: Family> Panel<F> {
 
     pub fn pointer_leave(&mut self, cx: &Ctx<'_>) -> Vec<Intent> {
         self.set_hover(None);
-        self.pressed = None;
+        self.pressed = Presses::NONE;
         self.pointer = None;
         self.under = None;
         self.body_input(cx, Input::Leave)
@@ -384,7 +425,7 @@ impl<F: Family> Panel<F> {
 
     pub fn press(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
         let over = self.pick(at);
-        self.pressed = over.as_ref().map(|h| h.target.clone()).filter(|_| button == Button::Primary);
+        *self.pressed.of(button) = Some(Press { target: over.as_ref().map(|h| h.target.clone()), lost: false });
         match over {
             Some(Hit { target: Target::Body(_), .. }) | None => self.body_input(cx, Input::Press { at, over: over.and_then(body), button }),
             Some(_) => Vec::new(),
@@ -393,13 +434,14 @@ impl<F: Family> Panel<F> {
 
     pub fn release(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
         let over = self.pick(at);
-        let pressed = self.pressed.take().filter(|_| button == Button::Primary);
+        let pressed = self.pressed.of(button).take().filter(|p| !p.lost).and_then(|p| p.target);
+        let primary = button == Button::Primary;
         match over.as_ref().map(|h| &h.target) {
-            Some(Target::Frame(c)) if pressed == Some(Target::Frame(*c)) => vec![match *c {
+            Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![match *c {
                 FrameControl::View(i) => Intent::SetView(i),
                 other => Intent::Control(other),
             }],
-            Some(Target::Action(a)) if pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
+            Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
             Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
         }
@@ -415,7 +457,7 @@ impl<F: Family> Panel<F> {
 
     pub fn focus(&mut self, cx: &Ctx<'_>, on: bool) -> Vec<Intent> {
         if !on {
-            self.pressed = None;
+            self.pressed = Presses::NONE;
         }
         self.body_input(cx, Input::Focus { on })
     }

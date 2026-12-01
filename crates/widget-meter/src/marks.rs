@@ -29,7 +29,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
             let node = if p.heading {
                 Node::new(p.ids.node, Role::Label, band).name(p.row.spoken.spoken.clone())
             } else {
-                out.hit(MeterTarget::Row(p.key.clone()), band);
+                out.legacy_hit(MeterTarget::Row(p.key.clone()), band);
                 Node::new(p.ids.node, Role::ListItem, band).name(p.row.spoken.name.clone()).value(p.row.spoken.printed.clone(), p.row.spoken.spoken.clone())
             };
             out.b.node_in(node, list_key());

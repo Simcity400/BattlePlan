@@ -188,7 +188,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     };
     for (target, axis, rect) in &p.hits {
         if axis.is_none() {
-            out.hit(target.clone(), *rect);
+            out.legacy_hit(target.clone(), *rect);
         }
     }
     let rect = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
@@ -239,7 +239,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
         }
         for (target, axis, rect) in &p.hits {
             if *axis == Some(ai) {
-                out.hit(target.clone(), *rect);
+                out.legacy_hit(target.clone(), *rect);
             }
         }
     }
