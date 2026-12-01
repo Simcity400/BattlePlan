@@ -2128,12 +2128,21 @@ fn a_per_hour_program_reads_a_series_through_a_stepping_window_with_labels_and_d
         use std::os::windows::fs::OpenOptionsExt;
         std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap()
     };
+    #[cfg(unix)]
+    let restore = {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::metadata(&path).unwrap().permissions();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        perms
+    };
     let mut retry_store = root.store();
     let mut retry_page = page(&[(nukes_view, rect)], branch);
     settle_paused(&mut retry_page, &mut retry_store, &kit, &clock);
-    assert!(matches!(retry_page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains("report cannot be read")));
+    assert!(matches!(retry_page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains("report cannot be read")), "{:?}", retry_page.hosted(0).body());
     #[cfg(windows)]
     drop(hold);
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, restore).unwrap();
     assert!(retry_page.retry(0));
     for _ in 0..3 {
         drive(&mut retry_page, &mut retry_store, &kit, &clock);
