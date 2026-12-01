@@ -31,11 +31,16 @@ pub struct ColumnSpec {
     pub unit: Option<&'static str>,
     pub meaning: &'static str,
     pub family: bool,
+    pub decimals: u8,
 }
 
 impl ColumnSpec {
     pub const fn new(key: &'static str, kind: CellKind, meaning: &'static str) -> Self {
-        Self { key, label: key, kind, unit: None, meaning, family: false }
+        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0 }
+    }
+
+    pub const fn decimals(self, decimals: u8) -> Self {
+        Self { decimals, ..self }
     }
 
     pub const fn label(self, label: &'static str) -> Self {

@@ -26,7 +26,7 @@ pub struct Cost {
 #[derive(Clone, Debug)]
 pub struct Edge {
     pub from: i32,
-    pub through: i32,
+    pub through: Option<i32>,
     pub shift: u32,
     decoder: Decoder,
     pub population: Population,
@@ -42,6 +42,13 @@ pub struct Read {
     pub edge: Edge,
     pub gains: Vec<Gain>,
     pub cost: Cost,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Appended {
+    pub gains: Vec<Gain>,
+    pub cost: Cost,
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +155,17 @@ impl Window {
     }
 }
 
+fn unseeded(hour: i32) -> String {
+    format!("the hour stream holds no seed at {hour}, where a read must start")
+}
+
+fn short(shows: i32, needs: i32) -> Result<(), String> {
+    if shows < needs {
+        return Err(format!("the hour stream shows through {shows}, and the window needs hour {needs}: it is not stored that far yet"));
+    }
+    Ok(())
+}
+
 pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, last: i32, shift: u32) -> Result<Read, String> {
     let chunks = source.chunks().to_vec();
     let branch = match (chunks.first(), chunks.last()) {
@@ -170,9 +188,9 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
     let mut window = Window { first: unit_first, per, skip, pieces: vec![BTreeMap::new(); usize::try_from(b - a).unwrap_or(0)] };
     let mut decoder = Decoder::default();
     let mut failed: Result<(), String> = Ok(());
-    let (state, absent) = match level {
+    let population = match level {
         Some(level) => {
-            let mut reader = LevelReader::default();
+            let mut reader = LevelReader::only(keys);
             let stop = (bucket_start(b, shift) >> unit_shift) - 1;
             for (chunk, span) in chunks.iter().enumerate().skip(start) {
                 let span = level_span(*span, unit_shift);
@@ -180,46 +198,62 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 if through < i64::from(span.first()) {
                     break;
                 }
-                source.level(level, chunk, span.first(), i32::try_from(through).unwrap_or(span.last()), &mut |at, bytes| {
+                let through = i32::try_from(through).unwrap_or(span.last());
+                let shows = source.level(level, chunk, span.first(), through, &mut |at, bytes| {
                     cost.level_entries += 1;
                     if failed.is_ok() {
                         failed = reader.entry(i64::from(at), bytes, |unit, parts| window.put(unit, parts, keys, &mut cost)).map_err(|e| e.to_string());
                     }
                 })?;
                 failed.clone()?;
+                if shows < through {
+                    return Err(format!("the level of 2^{unit_shift} hours shows through bucket {shows}, and the window needs bucket {through}: it is not stored that far yet"));
+                }
             }
             reader.finish(|unit, parts| window.put(unit, parts, keys, &mut cost));
             let edge_chunk = crate::chunk_of(&chunks, edge_from).ok_or("the open bucket is outside the branch")?;
             let segment = i32::try_from((i64::from(edge_from) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(edge_from).max(chunks[edge_chunk].first());
             if segment < edge_from {
-                source.hours(edge_chunk, segment, edge_from - 1, &mut |hour, bytes| {
-                    cost.hour_entries += 1;
-                    cost.hour_bytes += bytes.len() as u64;
-                    if failed.is_ok() {
-                        failed = decoder.hour(hour, bytes).map(drop).map_err(|e| e.to_string());
-                    }
-                })?;
-                failed.clone()?;
-            }
-            (reader.carried, reader.absent)
-        }
-        None => {
-            let mut population = Population::default();
-            let checkpoint = i32::try_from((i64::from(window_hour) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(window_hour);
-            for (chunk, span) in chunks.iter().enumerate().skip(start) {
-                let through = span.last().min(edge_from - 1);
-                if through < span.first() {
-                    break;
-                }
-                let from = if chunk == start { checkpoint.max(span.first()) } else { span.first() };
-                source.hours(chunk, from, through, &mut |hour, bytes| {
+                let mut population = Population::default().only(keys);
+                let shows = source.hours(edge_chunk, segment, edge_from - 1, &mut |hour, bytes| {
                     cost.hour_entries += 1;
                     cost.hour_bytes += bytes.len() as u64;
                     if failed.is_err() {
                         return;
                     }
                     match decoder.hour(hour, bytes) {
-                        Ok(records) if hour == from && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(format!("the hour stream holds no seed at {from}, where a read must start")),
+                        Ok(records) if hour == segment && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(unseeded(segment)),
+                        Ok(records) => drop(population.hour(hour, &records)),
+                        Err(e) => failed = Err(e.to_string()),
+                    }
+                })?;
+                failed.clone()?;
+                short(shows, edge_from - 1)?;
+                population
+            } else {
+                Population::resume(reader.carried, reader.absent).only(keys)
+            }
+        }
+        None => {
+            let mut population = Population::default().only(keys);
+            let checkpoint = i32::try_from((i64::from(window_hour) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(window_hour);
+            for (chunk, span) in chunks.iter().enumerate().skip(start) {
+                let Ok(through) = i32::try_from(i64::from(span.last()).min(i64::from(edge_from) - 1)) else { break };
+                if through < span.first() {
+                    break;
+                }
+                let from = if chunk == start { checkpoint.max(span.first()) } else { span.first() };
+                if from > through {
+                    break;
+                }
+                let shows = source.hours(chunk, from, through, &mut |hour, bytes| {
+                    cost.hour_entries += 1;
+                    cost.hour_bytes += bytes.len() as u64;
+                    if failed.is_err() {
+                        return;
+                    }
+                    match decoder.hour(hour, bytes) {
+                        Ok(records) if hour == from && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(unseeded(from)),
                         Ok(records) => {
                             population.hour(hour, &records);
                             let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h) })).collect();
@@ -229,14 +263,14 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                     }
                 })?;
                 failed.clone()?;
+                short(shows, through)?;
             }
-            let absent = population.replay().absent().cloned();
-            (population.state, absent)
+            population
         }
     };
-    let entered: BTreeMap<u64, Held> = state.into_iter().filter(|(k, h)| wanted(keys, *k) && *h != Held::Absent).collect();
+    let entered: BTreeMap<u64, Held> = population.state.iter().filter(|(k, h)| wanted(keys, **k) && **h != Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
     let closed = window.finish();
-    let mut edge = Edge { from: edge_from, through: edge_from - 1, shift, decoder, population: Population::resume(entered.clone(), absent), keys: keys.cloned() };
+    let mut edge = Edge { from: edge_from, through: None, shift, decoder, population, keys: keys.cloned() };
     let mut gains = Vec::new();
     edge.extend(source, last, &mut cost, &mut gains)?;
     Ok(Read { shift, first: a, closed, entered, edge, gains, cost })
@@ -245,8 +279,8 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
 impl Edge {
     fn extend(&mut self, source: &mut dyn Source, through: i32, cost: &mut Cost, gains: &mut Vec<Gain>) -> Result<(), String> {
         let chunks = source.chunks().to_vec();
-        while self.through < through {
-            let next = self.through + 1;
+        while self.through.is_none_or(|at| at < through) {
+            let next = self.through.map_or(self.from, |at| at + 1);
             let chunk = crate::chunk_of(&chunks, next).ok_or("an hour outside the branch")?;
             let last = through.min(chunks[chunk].last());
             let mut failed: Result<(), String> = Ok(());
@@ -265,12 +299,15 @@ impl Edge {
                         let keys = self.keys.as_ref();
                         let changes = self.population.hour(hour, &records).into_iter().filter(|(k, _)| wanted(keys, *k)).collect();
                         gains.push(Gain::Hour { hour, changes });
-                        self.through = hour;
+                        self.through = Some(hour);
                     }
                     Err(e) => failed = Err(e.to_string()),
                 }
             })?;
             failed?;
+            if i64::from(shows) < i64::from(next) - 1 {
+                return Err(format!("the hour stream shows through {shows}, and the edge needs hour {} first: it is not stored that far yet", i64::from(next) - 1));
+            }
             if shows < last {
                 break;
             }
@@ -278,10 +315,9 @@ impl Edge {
         Ok(())
     }
 
-    pub fn append(&mut self, source: &mut dyn Source, hour: i32) -> Result<(Vec<Gain>, Cost), String> {
-        let mut cost = Cost::default();
-        let mut gains = Vec::new();
-        self.extend(source, hour, &mut cost, &mut gains)?;
-        Ok((gains, cost))
+    pub fn append(&mut self, source: &mut dyn Source, hour: i32) -> Appended {
+        let mut appended = Appended::default();
+        appended.failed = self.extend(source, hour, &mut appended.cost, &mut appended.gains).err();
+        appended
     }
 }
