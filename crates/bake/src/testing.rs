@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use dataset::level::{Held, LEVELS, Population};
-use dataset::stream::{Dark, Decoder};
+use dataset::level::{LEVELS, Population, RECORDED};
+use dataset::stream::Decoder;
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, holder, recording, snapshot};
 use dataset::{Dataset, Fold, Instance, Kind, Level, Registration, State, StateCodec};
@@ -20,6 +20,8 @@ use crate::verify::describe;
 use crate::{Cost, Done};
 
 pub use crate::plan::instances_of;
+pub use dataset::level::Held;
+pub use dataset::stream::Dark;
 
 pub struct Chunking<'a> {
     pub cuts: &'a [i32],
@@ -597,6 +599,104 @@ pub fn assert_pin(campaign: &Campaign, registration: Registration, instance: &In
     );
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeriesHour {
+    pub dark: Option<Dark>,
+    pub keys: BTreeMap<u64, Held>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeriesHours {
+    hours: BTreeMap<i32, SeriesHour>,
+}
+
+impl SeriesHours {
+    pub fn at(&self, hour: i32, key: u64) -> Held {
+        let entry = self.hours.get(&hour).unwrap_or_else(|| panic!("hour {hour} is outside the baked span"));
+        match &entry.dark {
+            Some(dark) => Held::Dark(dark.clone()),
+            None => entry.keys.get(&key).cloned().unwrap_or(Held::Absent),
+        }
+    }
+
+    pub fn dark(&self, hour: i32) -> Option<&Dark> {
+        self.hours.get(&hour).unwrap_or_else(|| panic!("hour {hour} is outside the baked span")).dark.as_ref()
+    }
+
+    pub fn keys(&self, hour: i32) -> &BTreeMap<u64, Held> {
+        &self.hours.get(&hour).unwrap_or_else(|| panic!("hour {hour} is outside the baked span")).keys
+    }
+
+    pub fn hour(&self, hour: i32) -> Option<&SeriesHour> {
+        self.hours.get(&hour)
+    }
+}
+
+pub fn states(campaign: &Campaign, registration: Registration, instance: &Instance) -> BTreeMap<i32, State> {
+    assert!(registration.chain(), "{instance}: states reads a stored table chain, but this dataset has none");
+    let chunks = dataset::chunks(campaign.span);
+    let root = dir();
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let unit = [(registration, instance.clone())];
+    for &chunk in &chunks {
+        job_units(&cache, campaign, &unit, chunk, None, 5).unwrap();
+    }
+    let mut out = BTreeMap::new();
+    for &chunk in &chunks {
+        let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec).unwrap().expect("a stored chain");
+        cursor.verify_chain().unwrap();
+        for hour in chunk.first()..=chunk.last() {
+            let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.unwrap();
+            assert_eq!(position.quality, Quality::Exact, "{instance} hour {hour}: expected Exact quality");
+            out.insert(hour, (**cursor.state().unwrap()).clone());
+        }
+    }
+    out
+}
+
+pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance) -> SeriesHours {
+    assert_eq!(
+        registration.streams(),
+        Some(Kind::Series),
+        "{instance}: series reads a stored series stream, but this dataset has {:?}",
+        registration.streams()
+    );
+    let chunks = dataset::chunks(campaign.span);
+    let root = dir();
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let unit = [(registration, instance.clone())];
+    for &chunk in &chunks {
+        job_units(&cache, campaign, &unit, chunk, None, 5).unwrap();
+    }
+    let mut source = Stored::open(&cache, instance, &chunks).unwrap();
+    let read = dataset::chart_read::read(&mut source, None, campaign.span.first(), campaign.span.last(), 0).unwrap();
+    let mut hours = BTreeMap::new();
+    for (offset, buckets) in read.closed.into_iter().enumerate() {
+        let hour = i32::try_from(read.first + offset as i64).unwrap();
+        let dark = match buckets.get(&RECORDED).map(|b| &b.end) {
+            Some(Held::Dark(dark)) => Some(dark.clone()),
+            _ => None,
+        };
+        let keys = buckets
+            .into_iter()
+            .filter(|(k, b)| *k != RECORDED && b.end != Held::Absent)
+            .map(|(k, b)| (k, b.end))
+            .collect();
+        hours.insert(hour, SeriesHour { dark, keys });
+    }
+    let last = campaign.span.last();
+    let dark = read.edge.population.replay().dark().cloned();
+    let keys = read
+        .edge
+        .population
+        .state
+        .into_iter()
+        .filter(|(k, h)| *k != RECORDED && *h != Held::Absent)
+        .collect();
+    hours.insert(last, SeriesHour { dark, keys });
+    SeriesHours { hours }
+}
+
 struct Lcg(u64);
 
 impl Lcg {
@@ -665,4 +765,94 @@ pub fn countries_campaign(count: u32, hours: u32) -> Campaign {
     });
     let last = i32::try_from(hours).unwrap() - 1;
     Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[cfg(test)]
+mod driver_tests {
+    use std::collections::BTreeMap;
+
+    use dataset::Registration;
+    use dataset::testing::{Campaign, recording, snapshot};
+    use replay_data::rows::{AirForceTotalRow, Recorded, TableId};
+    use timeline::Span;
+
+    use super::{Dark, Held, fixed_campaign, hourly, series, states};
+
+    #[test]
+    fn states_driver_decodes_every_baked_hour_of_a_chain_dataset() {
+        let campaign = fixed_campaign();
+        let registration = Registration::Chain(&dataset::factories::DATASET);
+        let descriptor = registration.descriptor();
+        let instance = descriptor.instance(descriptor.defaults());
+        let decoded = states(&campaign, registration, &instance);
+        let direct = hourly(&campaign, &dataset::factories::DATASET, &instance);
+        assert_eq!(decoded.len(), direct.len());
+        for (hour, expected) in campaign.hours().zip(&direct) {
+            assert_eq!(&decoded[&hour], expected, "hour {hour} decoded from cache matches direct fold");
+        }
+        assert!(decoded.values().any(|state| state.missing.is_none() && !state.table.is_empty()), "campaign has lit hours");
+        assert!(decoded.values().any(|state| state.missing.is_some()), "campaign has refused or gap hours");
+    }
+
+    #[test]
+    fn series_driver_reports_value_missing_absent_blind_and_gap_per_hour() {
+        let recorded = recording(1, |synthetic, hour| {
+            if hour == 2 {
+                return;
+            }
+            let mut rows = vec![AirForceTotalRow {
+                slot: 3,
+                roster_planes: if hour == 1 { Recorded::NotRecorded } else { Recorded::Value(17 + i64::from(hour)) },
+                ..Default::default()
+            }];
+            if hour == 0 {
+                rows.push(AirForceTotalRow { slot: 7, roster_planes: Recorded::Value(5), ..Default::default() });
+            }
+            snapshot(synthetic, TableId::AirForceTotals, &rows);
+        });
+        let campaign = Campaign {
+            facts: dataset::Facts::default(),
+            recording: recorded,
+            stretches: vec![(0, 0, 2), (0, 4, 4)],
+            span: Span::new(0, 4).unwrap(),
+            witnessed: BTreeMap::new(),
+        };
+        let registration = catalogue::dataset("air.force-size").expect("air.force-size is catalogued");
+        let descriptor = registration.descriptor();
+        let instance = descriptor.instance(descriptor.defaults());
+        let read = series(&campaign, registration, &instance);
+
+        assert_eq!(read.dark(0), None);
+        assert_eq!(read.at(0, 3), Held::Value(17));
+        assert_eq!(read.at(0, 7), Held::Value(5));
+        assert_eq!(read.at(0, 9), Held::Absent);
+        assert!(read.keys(0).contains_key(&3) && read.keys(0).contains_key(&7) && !read.keys(0).contains_key(&9));
+
+        assert_eq!(read.dark(1), None);
+        assert!(matches!(read.at(1, 3), Held::Missing(why) if why.contains("not recorded")), "hour 1 slot 3: {:?}", read.at(1, 3));
+        assert_eq!(read.at(1, 7), Held::Absent);
+
+        assert!(matches!(read.dark(2), Some(Dark::Blind(why)) if why.contains("not recorded")), "hour 2 dark: {:?}", read.dark(2));
+        assert!(matches!(read.at(2, 3), Held::Dark(Dark::Blind(why)) if why.contains("not recorded")), "hour 2 slot 3: {:?}", read.at(2, 3));
+        assert!(read.keys(2).is_empty(), "a dark hour holds no live keys");
+
+        assert!(matches!(read.dark(3), Some(Dark::Gap(_))), "hour 3 dark: {:?}", read.dark(3));
+        assert!(matches!(read.at(3, 3), Held::Dark(Dark::Gap(_))), "hour 3 slot 3: {:?}", read.at(3, 3));
+
+        assert_eq!(read.dark(4), None);
+        assert_eq!(read.at(4, 3), Held::Value(21));
+
+        let single = Campaign {
+            facts: dataset::Facts::default(),
+            recording: recording(1, |synthetic, _| {
+                snapshot(synthetic, TableId::AirForceTotals, &[AirForceTotalRow { slot: 2, roster_planes: Recorded::Value(9), ..Default::default() }]);
+            }),
+            stretches: vec![(0, 0, 0)],
+            span: Span::new(0, 0).unwrap(),
+            witnessed: BTreeMap::new(),
+        };
+        let one = series(&single, registration, &instance);
+        assert_eq!(one.at(0, 2), Held::Value(9));
+        assert_eq!(one.at(0, 4), Held::Absent);
+    }
 }

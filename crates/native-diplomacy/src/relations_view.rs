@@ -1,16 +1,12 @@
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
-
 use dataset::State;
-use dataset::rows::reason;
-use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{LABELS, Labels, OPTIONS};
-use views::{Beside, Family, Options, Population, Program, Read, Side, View};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
-use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
+use views::matrix::{MatrixLook, Rank, matrix};
+use views::series::{LABELS, OPTIONS};
+use views::{Beside, Family, Options, Population, Program, Read, View};
+use widget_core::model::Valid;
+use widget_core::{Fixed, Format, NumberFormat};
+use widget_heat::{MatrixModel, Scale};
 
-use crate::relations::{COL_FROM, COL_OPINION, COL_TO, NOT_READ, RELATIONS};
+use crate::relations::{COL_OPINION, NOT_READ, RELATIONS};
 
 pub const UNHELD: &str = "No country holds this tag at this hour.";
 const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) to rank top countries.";
@@ -21,203 +17,23 @@ pub static READS: &[Read] = &[
     Read { dataset: &dataset::factories::FACTORIES, params: &[] },
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AxisKind {
-    Held(u32),
-    Unheld(Arc<str>),
+fn opinion() -> Scale {
+    Scale::diverging(Format::Number(NumberFormat::new(0).signed())).around(Fixed::ZERO)
 }
 
-struct AxisEntry {
-    key: String,
-    kind: AxisKind,
-    head: Head,
-    sort_name: String,
-}
-
-fn slot_from_key(key: &RowKey) -> Option<u32> {
-    key.as_str().rsplit_once('#').and_then(|(_, s)| s.parse().ok())
-}
-
-fn slot_from_cell(cell: &Cell) -> Option<u32> {
-    let v = cell.value()?.measured()?;
-    (v.scale() == 0).then(|| u32::try_from(v.trunc()).ok()).flatten()
-}
-
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn country_meta(beside: &Beside<'_>) -> HashMap<u32, (String, Option<String>)> {
-    let Some(Side::Read(state)) = beside.of(&dataset::countries::COUNTRIES) else {
-        return HashMap::new();
-    };
-    if state.missing.is_some() {
-        return HashMap::new();
-    }
-    let tag_col = state.table.column(dataset::TAG.key);
-    let mut out = HashMap::with_capacity(state.table.len());
-    for (row_idx, row) in state.table.rows().iter().enumerate() {
-        let Some(slot) = slot_from_key(&row.key) else { continue };
-        let short = tag_col.and_then(|c| state.table.cell(row_idx, c).text()).and_then(TextValue::text).map(|t| t.as_str().to_owned());
-        out.insert(slot, (row.key.as_str().to_owned(), short));
-    }
-    out
-}
-
-fn factory_totals(beside: &Beside<'_>) -> Result<HashMap<u32, i64>, String> {
-    let state = match beside.of(&dataset::factories::FACTORIES) {
-        Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(NO_FACTORIES.to_owned()),
-    };
-    if let Some(why) = &state.missing {
-        return Err(format!("Top countries cannot be ranked at this hour: {why}"));
-    }
-    let Some(built_col) = state.table.column("all.built") else {
-        return Ok(HashMap::new());
-    };
-    let mut out = HashMap::with_capacity(state.table.len());
-    for (row_idx, row) in state.table.rows().iter().enumerate() {
-        let Some(slot) = slot_from_key(&row.key) else { continue };
-        if let Some(v) = state.table.cell(row_idx, built_col).value().and_then(Value::measured) {
-            let total = i64::try_from(v.trunc()).unwrap_or(i64::MAX);
-            let entry = out.entry(slot).or_insert(0);
-            *entry = (*entry).max(total);
-        }
-    }
-    Ok(out)
-}
-
-fn held_entry(slot: u32, labels: &Labels, meta: &HashMap<u32, (String, Option<String>)>) -> AxisEntry {
-    let (name, paint, art) = labels.who(u64::from(slot));
-    let (key, short) = meta.get(&slot).cloned().unwrap_or_else(|| (format!("#{slot}"), None));
-    let sort_name = name.text().map(|t| t.as_str().to_owned()).or_else(|| short.clone()).unwrap_or_else(|| key.clone());
-    let mut head = Head::new(name);
-    if let Some(art) = art {
-        head = head.art(art);
-    }
-    if let Some(paint) = data_paint(paint) {
-        head = head.paint(paint);
-    }
-    if let Some(short) = short.as_deref() {
-        head = head.short(short);
-    }
-    AxisEntry { key, kind: AxisKind::Held(slot), head, sort_name }
-}
-
-fn unheld_entry(tag: &str) -> AxisEntry {
-    let name = TextValue::from_option(Some(tag), reason(UNHELD));
-    let head = Head::new(name).short(tag);
-    AxisEntry { key: format!("unheld:{tag}"), kind: AxisKind::Unheld(Arc::from(tag)), head, sort_name: tag.to_owned() }
-}
+pub const LOOK: MatrixLook = MatrixLook {
+    value: COL_OPINION,
+    names: &dataset::countries::COUNTRIES,
+    corner: "Opinion",
+    own: "Self",
+    scale: opinion,
+    unread: NOT_READ,
+    unheld: UNHELD,
+    rank: Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES }),
+};
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    if let Some(why) = &state.missing {
-        return Err(why.to_string());
-    }
-    let from_col = state.table.column(COL_FROM).ok_or_else(|| format!("diplomacy.relations is missing column {COL_FROM}"))?;
-    let to_col = state.table.column(COL_TO).ok_or_else(|| format!("diplomacy.relations is missing column {COL_TO}"))?;
-    let opinion_col = state.table.column(COL_OPINION).ok_or_else(|| format!("diplomacy.relations is missing column {COL_OPINION}"))?;
-
-    let mut owner_default: HashMap<u32, Value> = HashMap::new();
-    let mut pairs: HashMap<(u32, u32), Value> = HashMap::new();
-    for row_idx in 0..state.table.len() {
-        let Some(from_slot) = slot_from_cell(state.table.cell(row_idx, from_col)) else { continue };
-        let opinion = state.table.cell(row_idx, opinion_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_READ)));
-        match state.table.cell(row_idx, to_col) {
-            Cell::Empty => {
-                owner_default.insert(from_slot, opinion);
-            }
-            other => {
-                if let Some(to_slot) = slot_from_cell(other) {
-                    pairs.insert((from_slot, to_slot), opinion);
-                }
-            }
-        }
-    }
-
-    let labels = Labels::of(beside);
-    let meta = country_meta(beside);
-    let chosen = options.countries(COUNTRIES.name);
-    let follow = options.country(FOLLOW.name);
-    let top = options.count(TOP.name);
-
-    let mut held_slots: BTreeSet<u32> = BTreeSet::new();
-    let mut unheld_tags: BTreeSet<Arc<str>> = BTreeSet::new();
-    let add_tag = |tag: &str, held: &mut BTreeSet<u32>, unheld: &mut BTreeSet<Arc<str>>| {
-        let slots = labels.slots(tag);
-        if slots.is_empty() {
-            unheld.insert(Arc::from(tag));
-        } else {
-            for slot in slots {
-                if let Ok(slot) = u32::try_from(slot) {
-                    held.insert(slot);
-                }
-            }
-        }
-    };
-
-    if !chosen.is_empty() {
-        for tag in chosen {
-            add_tag(tag, &mut held_slots, &mut unheld_tags);
-        }
-        if let Some(tag) = follow {
-            add_tag(tag, &mut held_slots, &mut unheld_tags);
-        }
-    } else {
-        let mut candidates: Vec<u32> = owner_default.keys().copied().collect();
-        if let Some(limit) = top {
-            let totals = factory_totals(beside)?;
-            candidates.sort_by(|a, b| {
-                let fa = totals.get(a).copied().unwrap_or(0);
-                let fb = totals.get(b).copied().unwrap_or(0);
-                fb.cmp(&fa).then_with(|| a.cmp(b))
-            });
-            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
-        held_slots.extend(candidates);
-        if let Some(tag) = follow {
-            add_tag(tag, &mut held_slots, &mut unheld_tags);
-        }
-    }
-
-    let mut entries: Vec<AxisEntry> = held_slots.into_iter().map(|slot| held_entry(slot, &labels, &meta)).chain(unheld_tags.iter().map(|tag| unheld_entry(tag))).collect();
-    entries.sort_by(|a, b| a.sort_name.cmp(&b.sort_name).then_with(|| a.key.cmp(&b.key)));
-
-    let scale = Scale::diverging(Format::Number(NumberFormat::new(0).signed())).around(Fixed::ZERO);
-    let mut b = MatrixBuilder::new(hour, scale);
-    b.corner("Opinion").own("Self");
-    for entry in &entries {
-        b.column(&entry.key, entry.head.clone());
-    }
-    for row_entry in &entries {
-        let mut row = b.row(&row_entry.key, row_entry.head.clone());
-        let absent = match &row_entry.kind {
-            AxisKind::Held(slot) => owner_default.get(slot).cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_READ))),
-            AxisKind::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
-        };
-        row = row.absent(Entry::value(absent));
-        for col_entry in &entries {
-            if col_entry.key == row_entry.key {
-                continue;
-            }
-            match (&row_entry.kind, &col_entry.kind) {
-                (AxisKind::Held(_), AxisKind::Unheld(_)) => {
-                    row = row.cell(&col_entry.key, Entry::value(Value::NotRecorded(reason(UNHELD))));
-                }
-                (AxisKind::Held(from), AxisKind::Held(to)) => {
-                    if let Some(val) = pairs.get(&(*from, *to)) {
-                        row = row.cell(&col_entry.key, Entry::value(val.clone()));
-                    }
-                }
-                (AxisKind::Unheld(_), _) => {}
-            }
-        }
-    }
-    b.build().map_err(|e| e.to_string())
+    matrix(&LOOK, options, state, beside, hour)
 }
 
 pub static DEFAULT: View = View {
