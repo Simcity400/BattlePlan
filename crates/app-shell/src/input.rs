@@ -11,6 +11,17 @@ pub fn button(button: egui::PointerButton) -> Button {
     }
 }
 
+pub fn native(button: Button) -> Option<egui::PointerButton> {
+    Some(match button {
+        Button::Primary => egui::PointerButton::Primary,
+        Button::Secondary => egui::PointerButton::Secondary,
+        Button::Middle => egui::PointerButton::Middle,
+        Button::Other(3) => egui::PointerButton::Extra1,
+        Button::Other(4) => egui::PointerButton::Extra2,
+        Button::Other(_) => return None,
+    })
+}
+
 pub fn mods(modifiers: egui::Modifiers) -> Mods {
     Mods { ctrl: modifiers.ctrl, shift: modifiers.shift, alt: modifiers.alt, logo: modifiers.mac_cmd }
 }

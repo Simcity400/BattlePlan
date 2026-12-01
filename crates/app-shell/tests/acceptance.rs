@@ -124,6 +124,10 @@ fn notices(snapshot: &Value) -> Vec<String> {
     snapshot["app"]["notices"].as_array().unwrap().iter().map(|notice| notice["text"].as_str().unwrap().to_owned()).collect()
 }
 
+fn said(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).lines().filter(|line| line.starts_with("battleplan: ")).collect::<Vec<_>>().join("\n")
+}
+
 fn config(run: &Run) -> PathBuf {
     let config = run.data().join(platform::Layout::CURRENT.app_folder());
     std::fs::create_dir_all(&config).unwrap();
@@ -917,7 +921,7 @@ fn snapshot_output_preserves_the_input_recording() {
     ];
     for (steps, end) in cases {
         let out = run.attempt(steps, &end, &[]);
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let said = said(&out);
         assert!(!out.status.success(), "writing over the open recording is refused");
         assert!(said.contains(app_shell::io::RECORDING_DESTINATION), "and the refusal is named: {said}");
         assert_eq!(std::fs::read(&recording).unwrap(), before, "the recording is untouched");
@@ -1171,6 +1175,39 @@ fn surface_timeout_preserves_scrub_release() {
 }
 
 #[test]
+fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
+    let run = Run::new("scrub-hidden-release");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let slider = probe["accessibility"].as_array().unwrap().iter().find(|n| n["role"] == "Slider" && n["label"] == app_shell::chrome::TIMELINE).expect("the timeline slider")["bounds"].clone();
+    let b: Vec<f64> = slider.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (from, to, y) = (b[0] + (b[2] - b[0]) * 0.2, b[0] + (b[2] - b[0]) * 0.6, (b[1] + b[3]) / 2.0);
+    for (name, losing) in [("hidden", vec![json!("hide"), json!({ "up": { "x": to, "y": y } }), frames(1), json!("unhide")]), ("lost", vec![json!("device-lost"), json!({ "up": { "x": to, "y": y } }), frames(1)])] {
+        let steps = script([opened(&recording), vec![json!({ "down": { "x": from, "y": y } }), frames(1), json!({ "move": { "x": to, "y": y } }), frames(1), json!({ "snapshot": run.path("scrubbing.json") })], losing, vec![frames(3)]]);
+        let end = run.play(steps, &[]);
+        assert_eq!(run.snapshot("scrubbing.json")["app"]["playback"]["state"], "scrubbing", "{name}: the drag scrubs");
+        assert_ne!(end["app"]["playback"]["state"], "scrubbing", "{name}: the release on that turn ends the scrub: {:#}", end["app"]["playback"]);
+        assert_eq!(end["app"]["input"]["state"], "idle", "{name}: nothing holds the pointer: {:#}", end["app"]["input"]);
+    }
+}
+
+#[test]
+fn a_gutter_press_cannot_release_onto_a_widget() {
+    let run = Run::new("gutter-press");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
+    let rect = |w: &Value| -> Vec<f64> { w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let (a, b) = (rect(&widgets[0]), rect(&widgets[1]));
+    let (gap, y) = (a[2] + 1.0, (a[1] + a[3]) / 2.0);
+    let (bx, by) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let steps = script([opened(&recording), vec![json!({ "down": { "x": gap, "y": y } }), frames(1), json!({ "move": { "x": bx, "y": by } }), frames(1), json!({ "up": { "x": bx, "y": by } }), frames(1)]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(end["presses"], json!([]), "the gutter press reached no widget: {:#}", end["presses"]);
+    assert_eq!(end["releases"], json!([]), "and neither did its release over another widget: {:#}", end["releases"]);
+}
+
+#[test]
 fn reopening_an_incomplete_campaign_restarts_its_bake() {
     let run = Run::new("rebake-reopen");
     let recording = run.recording("campaign");
@@ -1302,7 +1339,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         steps.push(json!({ "snapshot": run.path("settled.json") }));
         steps.push(frames(30));
         let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap()]);
-        let said = String::from_utf8_lossy(&out.stderr);
+        let said = said(&out);
         assert!(out.status.success() || said.trim_start_matches("battleplan: ").starts_with(app_shell::shell::NOT_SAVED), "seed {seed}: the run fails only by naming a last save that failed: {said}");
         let end = run.snapshot("end.json");
         assert!(run.dir.join("settled.json").exists(), "seed {seed}: the script ran to its end: exit {} leaving {:#} notices {:?}", end["exit"], end["app"]["leaving"], notices(&end));
@@ -1732,7 +1769,7 @@ fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "press": app_shell::arrange::EDIT }), frames(3), json!({ "press": label })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(&format!("“{label}” is not on screen")), "the press fails by name, never presses nothing: {said}");
 }
 
@@ -1816,7 +1853,7 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
     std::fs::write(game.join("hoi4.exe"), b"").unwrap();
     let before = listing(&game);
     let out = run.attempt_in(&game.join("data"), script([opened(&recording)]), &run.dir.join("end.json"), &["--game", game.to_str().unwrap(), "--user", user.to_str().unwrap()]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::publish::DATA_INSIDE), "the start is refused by name: {said}");
     assert_eq!(listing(&game), before, "nothing was created or removed in the game install");
 
@@ -1836,7 +1873,7 @@ fn output_aliases_preserve_the_open_recording_and_protected_folders() {
     let alias = run.dir.join("alias.json");
     std::fs::hard_link(&own, &alias).unwrap();
     let out = run.attempt(script([opened(own.to_str().unwrap()), vec![json!({ "snapshot": alias.to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::io::RECORDING_DESTINATION), "a hard link to the open recording is the recording: {said}");
     assert_eq!(std::fs::read(&own).unwrap(), original, "the open recording is intact");
 
@@ -1939,7 +1976,7 @@ fn a_second_instance_on_a_data_folder_in_use_is_refused_by_name() {
     first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
     let done = first.wait_with_output().unwrap();
     assert!(done.status.success(), "the first instance ends normally: {}", String::from_utf8_lossy(&done.stderr));
-    let refused = String::from_utf8_lossy(&second.stderr);
+    let refused = crate::said(&second);
     assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "the second is refused by name: {refused}");
     assert!(run.attempt(script([vec![frames(1)]]), &run.dir.join("third.json"), &[]).status.success(), "once the first has ended, the folder is free again");
 }
@@ -1955,9 +1992,64 @@ fn a_narrow_window_draws_the_transport_without_a_panic() {
 fn close_finishes_with_a_named_error_when_a_worker_never_replies() {
     let run = Run::new("stuck-worker");
     let out = run.attempt(script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), frames(1)]]), &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success(), "ending with a worker that never replies is a failure: {said}");
     assert!(said.contains(app_shell::shell::NOT_SETTLED) && said.contains(app_shell::shell::HELD_BY_SCRIPT), "named, with what the worker was doing: {said}");
+}
+
+#[test]
+fn native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn() {
+    let run = Run::new("closing-deadline");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let hidden_seconds = 11;
+    let steps = script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), app(json!({ "Settings": changed })), frames(1), app(json!({ "Leave": "Close" })), frames(1), json!("hide"), json!({ "frames": { "count": hidden_seconds * 60, "dt": 1.0 / 60.0 } })]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    let said = said(&out);
+    let end = run.snapshot("end.json");
+    assert_eq!(end["app"]["leaving"]["state"], "going", "the closing deadline ran while the window was hidden: {:#}", end["app"]["leaving"]);
+    assert!(!out.status.success() && said.contains(app_shell::shell::UNFINISHED) && said.contains("the save of the settings"), "the save still outstanding at the deadline is named: {said}");
+}
+
+#[test]
+fn driver_failure_preserves_the_latest_edit_in_both_modes() {
+    let mut first = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    first["appearance"]["scheme"] = json!("Light");
+    let mut latest = first.clone();
+    latest["sidebar"]["shown"] = json!(false);
+    let edits = || vec![frames(1), json!("hold-files"), app(json!({ "Settings": first.clone() })), frames(1), app(json!({ "Settings": latest.clone() }))];
+    let saved = |run: &Run| -> Value { serde_json::from_slice::<Value>(&std::fs::read(config(run).join("settings.json")).unwrap_or_else(|error| panic!("the settings were not saved: {error}"))).unwrap()["document"].clone() };
+
+    let run = Run::new("driver-failure-headless");
+    let out = run.attempt(script([edits(), vec![json!({ "snapshot": run.dir.join("elsewhere").to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
+    assert!(!out.status.success(), "the failing step is reported");
+    assert_eq!(saved(&run)["sidebar"]["shown"], json!(false), "headless: the edit queued just before the failing step was applied and saved");
+
+    let run = Run::new("driver-failure-windowed");
+    let script_path = run.dir.join("failing.json");
+    std::fs::write(&script_path, serde_json::to_vec(&script([vec![json!({ "scratch": run.dir.to_string_lossy() })], edits(), vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 3 } })]])).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let out = command.output().unwrap();
+    assert!(!out.status.success() && said(&out).contains("did not appear within 3 frames"), "the windowed failure is reported: {}", said(&out));
+    assert_eq!(saved(&run)["sidebar"]["shown"], json!(false), "windowed: the second edit, waiting behind the first save, was still saved");
+}
+
+#[test]
+fn an_unconfirmed_document_save_is_reported() {
+    let run = Run::new("unconfirmed-save");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let steps = script([vec![frames(1), json!({ "unconfirm-writes": 1 }), app(json!({ "Settings": changed })), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    let notices = notices(&run.snapshot("saved.json"));
+    assert!(notices.iter().any(|text| text.contains(app_shell::shell::UNCONFIRMED) && text.contains("settings") && text.contains(app_shell::shell::UNCONFIRMED_BY_SCRIPT)), "the app says the save was made but not confirmed: {notices:?}");
+    let said = said(&out);
+    assert!(!out.status.success() && said.contains(app_shell::shell::UNCONFIRMED) && said.contains("settings"), "and the run's end names it: {said}");
 }
 
 #[test]
@@ -1967,7 +2059,7 @@ fn script_exit_reports_the_final_save_failure_and_drains_after_output_errors() {
     let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     changed["appearance"]["scheme"] = json!("Light");
     let out = run.attempt(script([vec![frames(1), app(json!({ "Settings": changed.clone() })), frames(1)]]), &run.dir.join("end.json"), &[]);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED) && said.contains("settings"), "the failed last save is named: {said}");
 
     let run = Run::new("after-output-error");
@@ -1989,7 +2081,7 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
         command.env(name, &elsewhere);
     }
     let out = command.output().unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
 }
 
@@ -2004,7 +2096,7 @@ fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
     }
-    let said = String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned();
+    let said = said(&command.output().unwrap());
     let drawn: u64 = said.split("waited through ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("the failure says how many frames were drawn: {said}"));
     assert!(drawn >= 20, "every frame of the budget was a drawn frame: {said}");
 }
@@ -2709,6 +2801,41 @@ fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
 }
 
 #[test]
+fn shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus() {
+    let run = Run::new("caret-click");
+    let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
+    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    assert_eq!(focused(&end).as_deref(), Some("Recordings folder"), "a caret click inside the focused field keeps the slash in it: {:#}", end["app"]["input"]);
+    let end = run.play(script([vec![frames(1), json!({ "key": { "name": "Tab" } }), frames(2), json!({ "snapshot": run.path("button.json") }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    let button = run.snapshot("button.json");
+    let on = button["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["role"].as_str().unwrap_or("").to_owned());
+    assert_eq!(on.as_deref(), Some("Button"), "the keyboard focus is on a button: {:#}", button["accessibility"]);
+    assert_eq!(end["app"]["input"]["focus"], json!({ "Text": "Search" }), "a focused button does not hold back the find shortcut: {:#}", end["app"]["input"]);
+}
+
+#[test]
+fn motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget() {
+    use app_shell::arrange::*;
+    let run = Run::new("drop-then-move");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
+    let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
+    let body = probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()["bounds"].clone();
+    let b: Vec<f64> = body.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (x, y, across) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, b[2] - b[0]);
+    let drop = |after: bool| {
+        let mut steps = vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "move": { "x": x + 12.0, "y": y } }), frames(1), json!({ "up": { "x": x + across, "y": y } })];
+        if after {
+            steps.push(json!({ "move": { "x": x + 2.0 * across, "y": y } }));
+        }
+        steps.push(frames(2));
+        let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)], steps]), &[]);
+        end["app"]["page"]["widgets"][0]["cell"].clone()
+    };
+    assert_eq!(drop(true), drop(false), "motion after the release in the same batch does not move the drop");
+}
+
+#[test]
 fn a_widget_drop_uses_the_position_of_the_release_event() {
     use app_shell::arrange::*;
     let run = Run::new("drop-position");
@@ -2734,7 +2861,7 @@ fn a_widget_drop_uses_the_position_of_the_release_event() {
 
 fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
     let out = run.attempt(steps, &run.dir.join("end.json"), extra);
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = said(&out);
     assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED), "the run ends by naming the save that failed: {said}");
     run.snapshot("end.json")
 }
@@ -2810,7 +2937,7 @@ fn shipping_script_steps_preserve_recordings_and_protected_sources_and_destinati
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let refused = |steps: Vec<Value>, what: &str| {
         let out = run.attempt(script([steps]), &run.dir.join("end.json"), &[]);
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let said = said(&out);
         assert!(!out.status.success() && (said.contains(CONFINED) || said.contains(app_shell::io::RECORDING_DESTINATION)), "{what} is refused by name: {said}");
     };
     refused(vec![json!({ "rename": [path(&far), path(&run.dir.join("moved.txt"))] })], "a source outside the run");
@@ -2850,7 +2977,7 @@ fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
     let second = launch(&second_local, script([vec![frames(1)]]), false).output().unwrap();
     first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
     assert!(first.wait_with_output().unwrap().status.success());
-    let refused = String::from_utf8_lossy(&second.stderr);
+    let refused = crate::said(&second);
     assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "a second instance on the same documents is refused: {refused}");
 }
 
@@ -2860,7 +2987,7 @@ fn publishing_output_cannot_replace_the_active_instance_lock() {
     let folder = config(&run);
     for name in ["instance.lock", "settings.lock"] {
         let out = run.attempt(script([vec![frames(1), json!({ "snapshot": folder.join(name).to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(app_shell::publish::COORDINATION), "{name} is not a destination: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success() && said(&out).contains(app_shell::publish::COORDINATION), "{name} is not a destination: {}", said(&out));
     }
 }
 
