@@ -242,3 +242,17 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
     let fresh = replayed(&hours[6..]);
     assert_eq!(fresh.open().cloned().collect::<Vec<_>>(), continuous.open().cloned().collect::<Vec<_>>(), "and a reader starting at the seed agrees on what is open");
 }
+
+#[test]
+fn a_dataset_parameter_named_chunk_keeps_every_chain_key_distinct() {
+    let recording = crate::Recording { identity: vec![7; 8], branch: 1, segments: vec![(1, 0, 8_639)], content: None };
+    let spans = [timeline::Span::new(0, 4_319).unwrap(), timeline::Span::new(4_320, 8_639).unwrap()];
+    let country = LEVELLED.instance(LEVELLED.defaults());
+    let state = LEVELLED.instance(LEVELLED.params([("level", "state"), ("chunk", "b")]).unwrap());
+    let mut files = std::collections::BTreeSet::new();
+    for instance in [&country, &state] {
+        for span in spans {
+            assert!(files.insert(crate::cache_key(&recording, instance, span).file_name()), "{instance} {}..{} has a chain file of its own", span.first(), span.last());
+        }
+    }
+}
