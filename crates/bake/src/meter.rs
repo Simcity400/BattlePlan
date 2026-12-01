@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use timeline::{Cache, WriterStats};
 
-use crate::{Opened, Pass, Plan, Skip, Unit};
+use crate::{Opened, Plan, Skip, Unit};
 
 pub(crate) fn timed<T>(work: impl FnOnce() -> T) -> (T, u64) {
     let start = platform::meter::precise_thread_ns();
@@ -24,6 +24,7 @@ pub struct Cost {
     pub in_use: u64,
     pub readers_present: u64,
     pub corrupt: u64,
+    pub day_unheld: u64,
     pub rebuilt: u64,
     pub damaged: u64,
 }
@@ -48,6 +49,7 @@ impl Cost {
         self.in_use += other.in_use;
         self.readers_present += other.readers_present;
         self.corrupt += other.corrupt;
+        self.day_unheld += other.day_unheld;
         self.rebuilt += other.rebuilt;
         self.damaged += other.damaged;
     }
@@ -58,17 +60,18 @@ impl Cost {
             Skip::InUse => &mut self.in_use,
             Skip::ReadersPresent => &mut self.readers_present,
             Skip::Corrupt => &mut self.corrupt,
+            Skip::DayUnheld => &mut self.day_unheld,
         } += 1;
     }
 
     pub fn skips(&self) -> u64 {
-        self.writer_busy + self.in_use + self.readers_present + self.corrupt
+        self.writer_busy + self.in_use + self.readers_present + self.corrupt + self.day_unheld
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Report {
-    pub costs: BTreeMap<(String, &'static str), Cost>,
+    pub costs: BTreeMap<String, Cost>,
     pub file_bytes: BTreeMap<String, u64>,
     pub process_cpu_ns: u64,
     pub peak_private: u64,
@@ -81,11 +84,13 @@ impl Report {
     }
 
     fn entry(&mut self, unit: &Unit) -> &mut Cost {
-        let pass = match unit.pass {
-            Pass::Coarse => "daily",
-            Pass::Fine => "hourly",
-        };
-        self.costs.entry((unit.label.clone(), pass)).or_default()
+        self.costs.entry(unit.label.clone()).or_default()
+    }
+
+    pub(crate) fn absorb(&mut self, other: Report) {
+        for (label, cost) in other.costs {
+            self.costs.entry(label).or_default().merge(&cost);
+        }
     }
 
     pub(crate) fn add(&mut self, unit: &Unit, cost: Cost) {
@@ -108,9 +113,11 @@ impl Report {
         self.process_cpu_ns = platform::meter::process_cpu_ns().saturating_sub(self.started);
         self.peak_private = platform::meter::memory().peak_private;
         for instance in &plan.instances {
+            let Ok(registration) = crate::registration_of(&plan.registered, instance) else { continue };
             let bytes = dataset::chunks(opened.span)
                 .into_iter()
-                .filter_map(|chunk| std::fs::metadata(cache.path(&dataset::cache_key(&opened.recording, instance, chunk))).ok())
+                .flat_map(|chunk| dataset::unit_keys(&opened.recording, registration, instance, chunk).paths(cache))
+                .filter_map(|path| std::fs::metadata(path).ok())
                 .map(|meta| meta.len())
                 .sum();
             self.file_bytes.insert(instance.to_string(), bytes);
