@@ -360,3 +360,21 @@ fn a_window_never_crosses_a_short_read_using_stale_or_future_state() {
     assert!(ahead.as_ref().is_err_and(|e| e.contains("shows")), "a level ahead of the hour file does not serve hours the hour file does not have: {:?}", ahead.map(|r| r.closed.len()));
     assert!(chart_read::read(&mut source, None, 0, 5, 4).is_ok(), "a window inside what every file shows reads");
 }
+
+#[test]
+fn a_quiet_blind_hour_stays_blind_when_resumed_from_a_level() {
+    let mut plan = vec![Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3)] }, Hour::Lit { fresh: false, ops: Vec::new() }];
+    plan.extend((2..21).map(|_| Hour::Blind(0)));
+    plan.extend((21..40).map(|_| Hour::Gap));
+    plan.extend((40..48).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    let (mut source, stream) = memory(0, &plan, &[]);
+    let mut decoder = Decoder::default();
+    let mut replay = SeriesReplay::default();
+    for (hour, bytes) in &stream {
+        replay.hour(*hour, &decoder.hour(*hour, bytes).unwrap(), |_| {});
+        for shift in [4, 8] {
+            let read = chart_read::read(&mut source, None, 0, *hour, shift).unwrap();
+            assert_eq!(read.edge.population.replay().dark(), replay.dark(), "hour {hour} at shift {shift}: the edge resumed at its bucket keeps the darkness and its kind");
+        }
+    }
+}
