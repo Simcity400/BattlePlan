@@ -49,7 +49,7 @@ fn a_named_country_baked_with_no_folders_shows_its_recorded_name() {
     let opened = crate::open_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, coarse: true, fine: true, registered: crate::chains() };
+    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: crate::chains() };
     let baked = crate::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
     assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
     let chunk = dataset::chunks(opened.span)[0];
@@ -91,12 +91,12 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     assert_eq!(through_first.recording.segments, [(0, 100, 107), (2, 108, 112)], "and changes what the branch holds");
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, coarse: true, fine: true, registered: crate::chains() };
+    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: crate::chains() };
     let bake = |opened: &crate::Opened| {
         let baked = crate::bake(opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
         assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
     };
-    let manifest = |opened: &crate::Opened| dataset::manifest_for(&cache, &opened.recording).unwrap();
+    let manifest = |opened: &crate::Opened| dataset::published(&cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span }).unwrap();
     let military = |recording: &dataset::Recording, hour: i32| {
         let chunk = dataset::chunks(through_second.span)[0];
         let mut cursor = cache.open(&dataset::cache_key(recording, &instance, chunk), chunk, dataset::StateCodec).unwrap().expect("the unit is stored");
@@ -107,10 +107,10 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     };
     bake(&through_second);
     assert_ne!(military(&through_second.recording, 106), military(&through_second.recording, 102), "the bake through the second session holds its figures at hour 106");
-    assert_eq!(manifest(&through_first), None, "a bake under other joins is nothing baked for this chain");
+    assert!(!manifest(&through_first), "a bake under other joins is nothing baked for this chain");
     bake(&through_first);
-    let served = manifest(&through_first).expect("the bake of this chain").recording;
-    assert_eq!(served, through_first.recording);
+    assert!(manifest(&through_first), "the bake of this chain");
+    let served = through_first.recording.clone();
     assert_eq!(military(&served, 106), military(&served, 102), "hour 106 is the first session's under this choice");
-    assert_eq!(manifest(&through_second).map(|m| m.recording), Some(through_second.recording.clone()), "and the other chain's bake is still served for its own choice");
+    assert!(manifest(&through_second), "and the other chain's bake is still served for its own choice");
 }
