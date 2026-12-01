@@ -40,6 +40,7 @@ pub struct Facts {
     pub groups: Arc<crate::army::Groups>,
     pub names: Arc<crate::Names>,
     pub definitions: Arc<crate::definitions::Definitions>,
+    pub commands: Arc<crate::commands::Commands>,
 }
 
 pub struct Dataset {
