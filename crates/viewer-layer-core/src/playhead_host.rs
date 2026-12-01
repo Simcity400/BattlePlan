@@ -2567,8 +2567,20 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn answers_waiting(&self) -> bool {
+        self.epoch != self.entry.playhead.epoch() || self.answers_beside_seek()
+    }
+
+    pub fn waits_only_for_seek(&self) -> bool {
+        self.epoch != self.entry.playhead.epoch() && self.entry.playhead.published().is_none() && !self.answers_beside_seek()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn landed_seen(&self) -> u64 {
+        self.landed
+    }
+
+    fn answers_beside_seek(&self) -> bool {
         self.views.demand() != self.demand
-            || self.epoch != self.entry.playhead.epoch()
             || viewer_runtime::landed::count() != self.landed
             || (self.failure.is_none() && self.entry.playhead.error().is_some())
             || self.overlay.as_deref().is_some_and(Overlaying::needs_reask)

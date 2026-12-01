@@ -1,15 +1,18 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use dataset::State;
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_core::model::series::{Exact, Summary, flag};
 use widget_core::model::{Cell, Paint, Row, RowKey, TableDelta, Valid};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_core::{Art, Fixed, Format, TextValue, Value};
 use dataset::stream::Dark;
 use widget_time_chart::{Darkness, TimeChartBuilder, TimeChartModel, Who};
 
+use crate::common::{COUNTRIES, FOLLOW, TOP};
 use crate::window::{Base, Gain, Slice};
+use crate::{Beside, Options, Side};
 
 #[derive(Clone, Debug)]
 pub struct Look {
@@ -18,7 +21,137 @@ pub struct Look {
     pub decimals: u8,
     pub step: bool,
     pub absent: &'static str,
-    pub name: fn(u64) -> String,
+}
+
+pub const LABELS: crate::Read = crate::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
+pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
+
+const UNNAMED: &str = "This chart reads no country names (world.countries), so its lines are not named.";
+const NOT_HELD: &str = "world.countries holds no country in this line's slot at this hour.";
+
+#[derive(Clone, Debug, Default)]
+pub struct Labels {
+    state: Option<Arc<State>>,
+    why: Option<Arc<str>>,
+    slots: HashMap<u64, usize>,
+}
+
+fn slot_of(key: &RowKey) -> Option<u64> {
+    key.as_str().rsplit_once('#').and_then(|(_, slot)| slot.parse().ok())
+}
+
+impl Labels {
+    pub fn of(beside: &Beside<'_>) -> Labels {
+        match beside.of(&dataset::countries::COUNTRIES) {
+            None => Labels { why: Some(Arc::from(UNNAMED)), ..Labels::default() },
+            Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), ..Labels::default() },
+            Some(Side::Read(state)) => Labels::read(state),
+        }
+    }
+
+    pub fn read(state: &Arc<State>) -> Labels {
+        if let Some(why) = &state.missing {
+            return Labels { why: Some(Arc::clone(why)), ..Labels::default() };
+        }
+        let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
+        Labels { state: Some(Arc::clone(state)), why: None, slots }
+    }
+
+    pub fn who(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>) {
+        let found = self.state.as_ref().and_then(|state| Some((state, *self.slots.get(&key)?)));
+        let Some((state, row)) = found else {
+            let why = self.why.as_deref().unwrap_or(if self.state.is_some() { NOT_HELD } else { UNNAMED });
+            return (TextValue::NotRecorded(reason(why)), None, None);
+        };
+        let t = &state.table;
+        let cell = |key: &str| t.column(key).map(|c| t.cell(row, c));
+        let name = match cell(dataset::NAME.key) {
+            Some(Cell::Text(text)) => text.clone(),
+            _ => TextValue::NotRecorded(reason(NO_NAME)),
+        };
+        let paint = match cell(dataset::PAINT.key) {
+            Some(Cell::Paint(paint)) => Some(*paint),
+            _ => None,
+        };
+        let art = match cell(dataset::ART.key) {
+            Some(Cell::Art(art)) => Some(art.clone()),
+            _ => None,
+        };
+        (name, paint, art)
+    }
+
+    pub fn slots(&self, tag: &str) -> Vec<u64> {
+        self.state.as_ref().map(|state| dataset::rows::holders(&state.table, tag).filter_map(slot_of).collect()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub requested: BTreeSet<u64>,
+    pub ranked: BTreeSet<u64>,
+}
+
+impl Shown {
+    pub fn contains(&self, key: u64) -> bool {
+        self.requested.contains(&key) || self.ranked.contains(&key)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Lines {
+    pub labels: Labels,
+    top: Option<u32>,
+    follow: Option<Arc<str>>,
+    chosen: Vec<Arc<str>>,
+}
+
+impl Lines {
+    pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
+        Lines { labels: Labels::of(beside), top: options.count(TOP.name), follow: options.country(FOLLOW.name).map(Arc::from), chosen: options.countries(COUNTRIES.name).to_vec() }
+    }
+
+    fn selects(&self) -> bool {
+        self.top.is_some() || !self.chosen.is_empty()
+    }
+
+    fn followed(&self) -> Vec<u64> {
+        self.follow.as_deref().map(|tag| self.labels.slots(tag)).unwrap_or_default()
+    }
+
+    fn ranks(&self) -> bool {
+        self.chosen.is_empty() && self.top.is_some()
+    }
+
+    pub fn shown(&self, values: Option<&BTreeMap<u64, i64>>) -> Option<Shown> {
+        if !self.selects() {
+            return None;
+        }
+        let mut requested: BTreeSet<u64> = self.followed().into_iter().collect();
+        if !self.chosen.is_empty() {
+            requested.extend(self.chosen.iter().flat_map(|tag| self.labels.slots(tag)));
+            return Some(Shown { requested, ranked: BTreeSet::new() });
+        }
+        let top = usize::try_from(self.top.unwrap_or(0)).unwrap_or(usize::MAX);
+        let mut ranked: Vec<(i64, u64)> = values.into_iter().flatten().filter(|(key, _)| **key != RECORDED).map(|(&key, &value)| (value, key)).collect();
+        ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        Some(Shown { requested, ranked: ranked.into_iter().take(top).map(|(_, key)| key).collect() })
+    }
+
+    fn follows(&self, keys: &[u64]) -> Option<u64> {
+        match self.followed().as_slice() {
+            [one] if keys.binary_search(one).is_ok() => Some(*one),
+            _ => None,
+        }
+    }
+
+    fn who(&self, key: u64, fallback: Paint) -> Who {
+        let (name, paint, art) = self.labels.who(key);
+        let who = Who::new(name, paint.unwrap_or(fallback));
+        match art {
+            Some(art) => who.art(art),
+            None => who,
+        }
+    }
 }
 
 const NOT_SERIES: &str = "This chart reads a series window, and its source answered another kind";
@@ -177,7 +310,7 @@ pub fn gaps(read: &Read, first: i32, gains: &[(i32, Gain)]) -> Vec<Band> {
     out
 }
 
-pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let read = read_of(slice)?;
     let shift = read.shift;
     let origin = origin(read);
@@ -198,8 +331,13 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
             }
         }
     }
-    let keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().collect::<BTreeSet<u64>>().into_iter().collect();
+    let mut keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().collect::<BTreeSet<u64>>().into_iter().collect();
+    let values = if lines.ranks() { slice.window.values_at(hour) } else { None };
+    if let Some(shown) = lines.shown(values.as_deref()) {
+        keys.retain(|&key| shown.contains(key));
+    }
     let colours = paints(&keys);
+    let followed = lines.follows(&keys);
     let hourly = if shift == 0 { read.hourly() } else { None };
     let mut b = TimeChartBuilder::lines(origin, hour.max(origin), look.measure, look.format.clone());
     if look.step {
@@ -207,6 +345,9 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     }
     if first > origin {
         b.first(first);
+    }
+    if let Some(key) = followed {
+        b.follow(&line_key(key));
     }
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
@@ -218,7 +359,7 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     }
     for (key, colour) in keys.into_iter().zip(colours) {
         let mut readings = changed.remove(&key).unwrap_or_default();
-        let who = Who::named(&(look.name)(key), colour);
+        let who = lines.who(key, colour);
         let line_key = line_key(key);
         if let Some(hourly) = hourly.as_ref().filter(|_| !read.closed.is_empty()) {
             let mut before: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value(look, held))).collect()).unwrap_or_default();
@@ -254,8 +395,22 @@ fn probe<T>(cost: u64, found: T) -> T {
     found
 }
 
-pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+const RESELECTED: &str = "The lines shown change at this hour, so the chart is projected again";
+
+pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let base = model.hour();
+    let values = match lines.ranks() {
+        true => Some(slice.window.values_after(base, gains, hour.min(slice.through)).ok_or(RESELECTED)?),
+        false => None,
+    };
+    let shown = lines.shown(values.as_deref());
+    if let Some(shown) = &shown {
+        let dropped = model.keys().filter_map(|k| k.as_str().parse::<u64>().ok()).any(|key| !shown.contains(key));
+        let entered = shown.ranked.iter().any(|&key| !model.has_line(&RowKey::new(line_key(key))));
+        if dropped || entered {
+            return Err(RESELECTED.to_owned());
+        }
+    }
     let mut fresh: Vec<u64> = Vec::new();
     let mut met: HashSet<u64> = HashSet::new();
     let delta = {
@@ -279,6 +434,9 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
                             s.gap_begins(first, kind, &why);
                         }
                     }
+                    continue;
+                }
+                if shown.as_ref().is_some_and(|shown| !shown.contains(*key)) {
                     continue;
                 }
                 let line = line_key(*key);
@@ -311,8 +469,9 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
             for (&key, colour) in all.iter().zip(paints(&all)) {
                 let row = RowKey::new(line_key(key));
                 if fresh.binary_search(&key).is_ok() {
-                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(TextValue::from_option(Some((look.name)(key).as_str()), reason(NO_NAME))), Cell::Paint(colour), Cell::Empty, Cell::Int(0)] });
-                } else if model.paint(&row) != colour {
+                    let (name, paint, art) = lines.labels.who(key);
+                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0)] });
+                } else if lines.labels.who(key).1.is_none() && model.paint(&row) != colour {
                     looks.cells.push((row, paint_column, Cell::Paint(colour)));
                 }
             }
