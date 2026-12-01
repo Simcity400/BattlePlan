@@ -40,6 +40,7 @@ pub enum Paint {
     Recorded(Color),
     Series(u8),
     Role(ColourRole),
+    UnknownRole(UnknownRole),
 }
 
 impl Paint {
@@ -51,8 +52,52 @@ impl Paint {
                 .slot(usize::from(slot) % tokens.series.len().max(1))
                 .map_or(Color::TRANSPARENT, Color::from),
             Paint::Role(role) => tokens.colour(role).into(),
+            Paint::UnknownRole(_) => tokens.colour(ColourRole::Missing).into(),
         }
     }
+
+    pub(crate) fn decode_with(r: &mut Reader<'_>, known: &[ColourRole]) -> Result<Self, CodecError> {
+        let tag = r.u8()?;
+        Ok(match pick(PAINTS, tag)? {
+            PaintTag::Recorded => Paint::Recorded(Color(u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?)),
+            PaintTag::Series => Paint::Series(r.u8()?),
+            PaintTag::Role => role_named(&r.str()?, known),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UnknownRole {
+    len: u8,
+    name: [u8; UnknownRole::LONGEST],
+}
+
+impl UnknownRole {
+    pub const LONGEST: usize = u32::BITS as usize - 1;
+
+    pub fn named(name: &str) -> Self {
+        let mut len = name.len().min(Self::LONGEST);
+        while !name.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut held = [0; Self::LONGEST];
+        held[..len].copy_from_slice(&name.as_bytes()[..len]);
+        Self { len: u8::try_from(len).unwrap_or(0), name: held }
+    }
+
+    pub fn name(&self) -> &str {
+        std::str::from_utf8(&self.name[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for UnknownRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "UnknownRole({:?})", self.name())
+    }
+}
+
+fn role_named(name: &str, known: &[ColourRole]) -> Paint {
+    known.iter().find(|role| role.name() == name).map_or_else(|| Paint::UnknownRole(UnknownRole::named(name)), |role| Paint::Role(*role))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -317,18 +362,17 @@ impl Codec for Paint {
             }
             Paint::Role(role) => {
                 w.u8(index_of(PAINTS, &PaintTag::Role));
-                w.u8(index_of(&ColourRole::ALL, role));
+                w.str(role.name());
+            }
+            Paint::UnknownRole(role) => {
+                w.u8(index_of(PAINTS, &PaintTag::Role));
+                w.str(role.name());
             }
         }
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        let tag = r.u8()?;
-        Ok(match pick(PAINTS, tag)? {
-            PaintTag::Recorded => Paint::Recorded(Color(u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?)),
-            PaintTag::Series => Paint::Series(r.u8()?),
-            PaintTag::Role => Paint::Role(pick(&ColourRole::ALL, r.u8()?)?),
-        })
+        Paint::decode_with(r, &ColourRole::ALL)
     }
 }
 
