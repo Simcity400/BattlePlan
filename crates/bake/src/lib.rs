@@ -1,3 +1,4 @@
+mod commands;
 mod drive;
 mod meter;
 mod open;

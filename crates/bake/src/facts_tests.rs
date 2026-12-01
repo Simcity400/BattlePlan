@@ -29,6 +29,7 @@ fn facts_with_no_folders_are_the_recordings_own() {
         identities: std::sync::Arc::new(dashboard_world::datasets::identities(source, &installed, without.branch)),
         groups: std::sync::Arc::new(dashboard_land::products::army::groups(source, &installed)),
         names: std::sync::Arc::new(dashboard_base::content::names(source, installed.content.as_ref())),
+        ..dataset::Facts::default()
     });
     let language = dashboard_base::content::recorded_language(source.replay_ref());
     assert!(without.recording.content.is_some(), "a bake with no game folder keys the recording's facts");
@@ -147,4 +148,117 @@ fn names_fact_comes_only_from_the_recording_and_changes_the_content_digest() {
     assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_scripted" && reason.as_str().contains("[Root.GetName]")), "{scripted:?}");
 
     assert_ne!(first.recording.content, second.recording.content, "changing a recorded name must change the bake content digest");
+}
+
+#[test]
+fn open_fills_commands_fact_and_measures_cost() {
+    use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
+    use dataset::commands::ActorCountry;
+    use replay_data::rows::TableId;
+    use replay_recording::cells::count_reads;
+    use replay_recording::command_packet::{Event, Origin};
+    use replay_recording::records::Records;
+
+    use crate::testing::{command_actor, command_packet, command_span};
+
+    dashboard_base::test_fixtures::game::enter();
+    let root = dir("commands-open");
+    let zza = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+    let zzc = NamedCountry { slot: 9, id: 901, tag: "ZZC", name_tag: "", colour: [0.1, 0.2, 0.3], group: "calm", military: 3 };
+    let frames = (100..=147).map(|hour| named_frame(hour, &[zza, zzc])).collect();
+    let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
+
+    let initial = crate::open(&path, None, None).unwrap();
+    let session = initial.source.replay_ref().sessions[0].clone();
+    let freq = session.qpc_frequency;
+    assert!(freq > 0);
+    let spans: Vec<_> = (100..=147)
+        .map(|hour| {
+            let base = u64::try_from(hour - 100).unwrap() * 60 * freq;
+            command_span(base, base + 60 * freq, hour, hour % 4 == 0)
+        })
+        .collect();
+    let events: Vec<_> = (100..=147)
+        .map(|hour| Event {
+            qpc: u64::try_from(hour - 100).unwrap() * 60 * freq + 15 * freq,
+            hour,
+            actor: 1,
+            player: 1,
+            kind: 1,
+            command_country: Some(701),
+            origin: Origin::PlayerOrder,
+            sequence: u32::try_from(hour - 99).unwrap(),
+            paused: hour % 4 == 0,
+        })
+        .collect();
+    let added = Records {
+        controls: vec![command_packet(initial.branch, session.id, 1, 1, 0, spans, |batch| {
+            batch.actors = vec![
+                command_actor(1, 701, "ZZA", "Vexil", b"vex", 0),
+                command_actor(2, 9999, "ZZX", "Miral", b"mir", 0),
+                command_actor(3, 0, "", "Sable", b"sab", 0),
+            ];
+            batch.events = events;
+        })],
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        initial.source.replay_ref().recording(),
+        &replay::campaign::writer::Addition { records: Some(&added), facts: None },
+        true,
+        3,
+    )
+    .unwrap();
+    drop(initial);
+
+    let opened = crate::open(&path, None, None).unwrap();
+    let commands = &opened.facts.commands;
+    assert_eq!(commands.unavailable_reason(), None);
+    assert!(commands.recorded());
+    assert!(commands.observed(100));
+    assert!(commands.observed(147));
+    assert_eq!(commands.clock(101).len(), 1);
+    assert_eq!(commands.clock(101)[0].recorded_ticks, u128::from(60 * freq));
+    assert_eq!(commands.clock(101)[0].playing_ticks, Some(u128::from(60 * freq)));
+    assert_eq!(commands.clock(100)[0].playing_ticks, Some(0));
+
+    let actors = commands.actors(101);
+    assert_eq!(actors.len(), 3);
+    assert_eq!(actors[0].country, ActorCountry::Placed { slot: 7, tag: Some("ZZA") });
+    assert_eq!(actors[0].counts.orders, 1);
+    assert!(matches!(actors[1].country, ActorCountry::Unplaced { raw: 9999, tag: Some("ZZX"), reason } if reason.contains("9999")));
+    assert_eq!(actors[2].country, ActorCountry::Observer);
+
+    let (reloaded, reads) = count_reads(|| crate::commands::load(&opened.source, opened.branch, &opened.recording.segments));
+    assert_eq!(&reloaded, commands.as_ref());
+    let link_reads = reads.get(&TableId::CountryLinks).copied().unwrap_or_default();
+    assert_eq!(link_reads.opened, 1);
+    assert_eq!(link_reads.columns, 1);
+    assert_eq!(reads.len(), 1, "only CountryLinks is opened while filling Commands");
+
+    let rec = opened.source.replay_ref().recording();
+    let (records_stored, records_raw) = rec
+        .records_extents()
+        .iter()
+        .fold((0u64, 0u64), |(s, r), ext| (s + ext.stored, r + ext.raw));
+    let links_entry = rec.table_entry(0, 0, TableId::CountryLinks.index()).unwrap();
+    let restore_stored: u64 = links_entry
+        .unit
+        .first
+        .iter()
+        .chain(links_entry.unit.restore.iter())
+        .flat_map(|part| part.streams.iter().flat_map(|(_, chunks)| chunks.iter().map(|c| u64::from(c.frame.stored))))
+        .sum();
+    let parts_stored: u64 = links_entry
+        .unit
+        .parts
+        .iter()
+        .flat_map(|part| part.frames.iter().map(|frame| u64::from(frame.stored)))
+        .sum();
+    let links_stored = restore_stored + parts_stored;
+    assert!(records_stored > 0);
+    assert!(records_raw >= records_stored);
+    assert!(links_stored > 0);
+    assert!(commands.memory_bytes() > 0);
 }
