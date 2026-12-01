@@ -80,14 +80,14 @@ fn replayed(hours: &[(i32, Vec<u8>)]) -> HistoryReplay {
 }
 
 #[test]
-fn a_new_session_cannot_vouch_for_when_a_run_began() {
+fn a_run_began_only_when_its_dataset_says_so() {
     let mut out = HistoryOut::new();
     let mut hours = Vec::new();
     for (hour, fresh, keys) in [(100, true, vec![1u64]), (101, false, vec![1, 2]), (102, true, vec![1, 2, 3])] {
-        out.begin(hour, fresh);
+        out.begin(hour);
         out.lit();
         for key in keys {
-            out.present(key, 9, 0);
+            out.present(key, 9, 0, !fresh);
         }
         let mut bytes = Vec::new();
         out.take(&mut bytes);
@@ -95,7 +95,7 @@ fn a_new_session_cannot_vouch_for_when_a_run_began() {
     }
     let runs = replayed(&hours).runs;
     let run = |key: u64| runs.iter().find(|r| r.key == key).cloned().unwrap();
-    assert_eq!(run(1), Run { key: 1, lane: 9, start: 100, id: Some(0), held_before: true, end: None, unseen: false }, "a run held at a session's first hour began then or earlier");
+    assert_eq!(run(1), Run { key: 1, lane: 9, start: 100, id: 0, held_before: true, end: None, unseen: false }, "a run held at a session's first hour began then or earlier");
     assert!(!run(2).held_before, "a run first seen inside a session began when seen");
     assert!(run(3).held_before, "a run first seen at a new session's first hour began then or earlier");
 }
@@ -215,14 +215,14 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
     let mut out = HistoryOut::new();
     let mut hours = Vec::new();
     for hour in 250..259 {
-        out.begin(hour, false);
+        out.begin(hour);
         out.lit();
         if hour == 250 {
-            out.present(7, 1, 0);
+            out.present(7, 1, 0, false);
         }
         if hour == 256 {
             out.absent(7);
-            out.present(7, 2, 0);
+            out.present(7, 2, 0, true);
         }
         let mut bytes = Vec::new();
         if hour == 250 {
@@ -236,7 +236,7 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
     let continuous = replayed(&hours);
     assert_eq!(
         continuous.runs,
-        vec![Run { key: 7, lane: 1, start: 250, id: Some(0), held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, id: Some(0), held_before: false, end: None, unseen: false }],
+        vec![Run { key: 7, lane: 1, start: 250, id: 0, held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, id: 0, held_before: false, end: None, unseen: false }],
         "a key closed and reopened at a checkpoint is two runs to a reader that reads through the seed"
     );
     let fresh = replayed(&hours[6..]);
@@ -263,7 +263,7 @@ fn a_blind_checkpoint_with_the_same_reason_as_a_gap_changes_the_replayed_kind() 
     let mut out = HistoryOut::new();
     let mut hours = Vec::new();
     for hour in 250..260 {
-        out.begin(hour, false);
+        out.begin(hour);
         match hour {
             255 => out.dark(Dark::Gap(Arc::from(WHY))),
             256.. => out.dark(Dark::Blind(Arc::from(WHY))),
@@ -346,11 +346,11 @@ fn history_hour(out: &mut HistoryOut, hour: i32, seed: bool) -> (i32, Vec<u8>) {
 #[test]
 fn resuming_before_a_cold_subject_seed_preserves_a_backdated_renewal() {
     let mut cold = HistoryOut::new();
-    cold.begin(4_320, true);
+    cold.begin(4_320);
     cold.lit();
-    cold.present(7, 1, 4_310);
+    cold.present(7, 1, 4_310, false);
     let (hour, seed) = history_hour(&mut cold, 4_320, true);
-    let carried = Run { key: 7, lane: 1, start: 4_000, id: None, held_before: true, end: None, unseen: false };
+    let carried = Run { key: 7, lane: 1, start: 4_000, id: 4_000, held_before: true, end: None, unseen: false };
     let mut replay = HistoryReplay::resume(vec![carried], None);
     replay.hour(hour, &Decoder::default().hour(hour, &seed).unwrap(), |_, _| {});
     assert_eq!(replay.runs.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>(), vec![(4_000, Some(4_319)), (4_320, None)], "a resumed run meeting a seed whose run is another closes at the hour before");
@@ -361,23 +361,23 @@ fn a_witnessed_same_id_reopen_survives_a_cold_chunk_start() {
     let mut warm = HistoryOut::new();
     let mut hours = Vec::new();
     for hour in 4_314..=4_320 {
-        warm.begin(hour, hour == 4_314);
+        warm.begin(hour);
         warm.lit();
         if hour == 4_314 {
-            warm.present(7, 1, 0);
+            warm.present(7, 1, 0, false);
         }
         if hour == 4_320 {
             warm.absent(7);
-            warm.present(7, 2, 0);
+            warm.present(7, 2, 0, true);
         }
         hours.push(history_hour(&mut warm, hour, hour == 4_314));
     }
     let continuous = replayed(&hours);
     let mut cold = HistoryOut::new();
-    cold.begin(4_320, false);
+    cold.begin(4_320);
     cold.lit();
     cold.absent(7);
-    cold.present(7, 2, 0);
+    cold.present(7, 2, 0, true);
     let mut through = hours[..6].to_vec();
     through.push(history_hour(&mut cold, 4_320, true));
     let read = replayed(&through);
