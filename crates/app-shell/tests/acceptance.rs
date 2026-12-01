@@ -1990,6 +1990,22 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
 }
 
 #[test]
+fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
+    let run = Run::new("windowed-until-drawn");
+    let script_path = run.dir.join("until.json");
+    std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 20 } })]])).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let said = String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned();
+    let drawn: u64 = said.split("waited through ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("the failure says how many frames were drawn: {said}"));
+    assert!(drawn >= 20, "every frame of the budget was a drawn frame: {said}");
+}
+
+#[test]
 fn a_refused_bake_and_a_hidden_expired_deadline_both_return_to_idle() {
     let run = Run::new("idle-refused");
     let recording = run.recording("campaign");
