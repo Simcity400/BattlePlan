@@ -509,7 +509,7 @@ fn gaps_ending_before_a_trailing_timeline_do_not_reappear_at_its_start() {
                 out.dark(Dark::Gap(Arc::from("the recorder was not attached")));
             } else {
                 out.lit();
-                out.present(1, 1);
+                out.present(1, 1, 0);
             }
             let mut bytes = Vec::new();
             if hour == 0 {
@@ -580,7 +580,7 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
     let mut out = dataset::stream_out::HistoryOut::new();
     out.begin(first, true);
     out.lit();
-    out.present(1, 1);
+    out.present(1, 1, 0);
     let mut bytes = Vec::new();
     out.take(&mut Vec::new());
     out.seed(&mut bytes);
