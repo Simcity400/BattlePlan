@@ -1264,3 +1264,44 @@ fn a_ring_shows_the_chosen_countrys_parts_and_children_and_names_a_split_not_rec
     assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)), "a whole not recorded stays missing, never zero");
     assert_eq!(beta.spec.0.unsplit.as_deref(), Some("Beta's spending is not split at this hour"), "a whole with no parts carries why");
 }
+
+static BY_SOURCE: crate::series::Parts = crate::series::Parts { names: crate::series::Names::Labels(&dataset::countries::COUNTRIES), form: widget_time_chart::Form::Stacked, area: true, drawn: &[] };
+static SHARE_WITH_CEILING: crate::series::Parts = crate::series::Parts { form: widget_time_chart::Form::Share, area: false, drawn: &[(5, widget_time_chart::Role::Primary), (9, widget_time_chart::Role::Ceiling)], ..BY_SOURCE };
+
+#[test]
+fn a_countrys_parts_are_drawn_in_the_parts_form_named_by_a_labels_table_and_a_part_with_a_role_projects_again() {
+    use crate::series::{Lines, chart, line_key, part_key, step};
+    use widget_time_chart::{Form, Role};
+    let mut source = series_hours(0, 20, |hour, out| {
+        out.lit();
+        out.set(part_key(3, 5), Stored::Value(10));
+        out.set(part_key(4, 5), Stored::Value(99));
+        if hour >= 15 {
+            out.set(part_key(3, 9), Stored::Value(30));
+            out.set(part_key(3, 7), Stored::Value(1));
+        }
+    });
+    let mut played = Played::open(&mut source, 0, 10, 0);
+    let side = crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 1), ("BBB#5", Some("Beta"), 2), ("CCC#9", Some("Gamma"), 3), ("DDD#4", Some("Delta"), 4)]));
+    let reads = [crate::series::LABELS];
+    let sides = [side];
+    let beside = crate::Beside::new(&reads, &sides);
+    let options = crate::Options::of(crate::series::PART_OPTIONS, [("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap();
+    let stacked = Lines::parts(&options, &beside, &BY_SOURCE);
+    let mut model = chart(&score_look(), &stacked, &played.slice(10), 10).unwrap();
+    assert_eq!((model.spec().form, model.spec().area), (Form::Stacked, true), "the parts' form and area reach the chart");
+    assert_eq!(names(&model), [(line_key(part_key(3, 5)), Some("Beta".to_owned()))], "only the chosen slot's parts, each named by the labels row of its part");
+    let gains = played.extend(&mut source, 20);
+    step(&score_look(), &stacked, &played.slice(20), &mut model, &gains, 20).unwrap();
+    assert_eq!(*model, *chart(&score_look(), &stacked, &played.slice(20), 20).unwrap(), "a part entering during play steps in as a projection draws it");
+    let unnamed = model.name(&RowKey::new(line_key(part_key(3, 7))));
+    assert!(matches!(unnamed, Some(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no name for this line")), "a part the labels do not hold is named missing with the reason: {unnamed:?}");
+    let share = Lines::parts(&options, &beside, &SHARE_WITH_CEILING);
+    let model = chart(&score_look(), &share, &played.slice(20), 20).unwrap();
+    let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
+    assert_eq!((model.spec().form, roles), (Form::Share, vec![(line_key(part_key(3, 5)), Role::Primary), (line_key(part_key(3, 9)), Role::Ceiling)]), "only the drawn parts, each in its role");
+    let mut played = Played::open(&mut source, 0, 10, 0);
+    let mut model = chart(&score_look(), &share, &played.slice(10), 10).unwrap();
+    let gains = played.extend(&mut source, 20);
+    assert!(step(&score_look(), &share, &played.slice(20), &mut model, &gains, 20).is_err_and(|why| why.contains("projected again")), "a part with its own role is never stepped in as a primary line");
+}
