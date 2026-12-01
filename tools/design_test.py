@@ -313,6 +313,18 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", chart({"snappyMs": 45}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_every_schema_declared_follower_duration_follows_chart_motion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.edit(root, "schema.json", lambda c: c["followers"]["rank-follower"].append("holdMs"))
+            self.edit(root, "tokens.json", lambda t: next(f for f in t["followers"] if f["role"] == "rank-follower").update(holdMs=2))
+            self.assertEqual(run(root, "generate")[0], 0)
+            scaled = (root / design.OUTPUT).read_text(encoding="utf-8").split("fn scaled(", 1)[1].split("\n    }\n", 1)[0]
+            for field in ("rank_follower.min_ms", "rank_follower.max_ms", "rank_follower.hold_ms", "axis_follower.shrink_delay_ms"):
+                self.assertIn(f"ms(self.{field})", scaled)
+            for field in ("rank_follower.interval_count", "axis_follower.grow_ratio", "axis_follower.shrink_ratio"):
+                self.assertIn(f": self.{field}", scaled)
+
     def test_accepted_radius_ranges_produce_finite_radii_at_scale_one(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
