@@ -138,7 +138,7 @@ fn passes(plan: &Plan) -> impl Iterator<Item = Pass> {
     [(plan.fine, Pass::Fine), (plan.coarse, Pass::Coarse)].into_iter().filter_map(|(wanted, pass)| wanted.then_some(pass))
 }
 
-pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> io::Result<Vec<Planned>> {
+pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> Vec<Planned> {
     let mut decided = Vec::new();
     let mut folded = Vec::new();
     for unit in units(opened, plan) {
@@ -158,18 +158,9 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
             }
             continue;
         }
-        let key = dataset::cache_key(recording, instance, chunk);
-        let days_shut = plan.coarse && registration.chain() && cache.open(&key, chunk, StateCodec).ok().flatten().is_some_and(|cursor| {
-            let frontier = cursor.frontier();
-            frontier.fine_through == chunk.last() && frontier.coarse_through != Some(chunk.last())
-        });
-        if days_shut && !cache.discard(&key)? {
-            decided.push(Planned::Decided(unit, Done::Skipped(Skip::ReadersPresent)));
-            continue;
-        }
         folded.push(unit);
     }
-    Ok(decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect())
+    decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect()
 }
 
 fn through(frontier: timeline::Frontier, chunk: Span, pass: Pass) -> Option<i32> {
@@ -573,10 +564,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let publication = Publication::default();
     let published = dataset::manifest_for(cache, &opened.recording).is_ok_and(|held| held.as_ref() == Some(&manifest));
-    let planned = match plan_units(cache, opened, plan, published) {
-        Ok(planned) => planned,
-        Err(error) => return Baked { report: Report::new(), ended: Ended::Failed(error) },
-    };
+    let planned = plan_units(cache, opened, plan, published);
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
             Planned::Fold(job) => opened.source.in_scope(|| run_job(opened, cache, plan, job, stop)),
