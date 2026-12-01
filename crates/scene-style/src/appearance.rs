@@ -157,13 +157,13 @@ fn blurred_by(role: BlurRole) -> Option<&'static Follows> {
     GlassSurface::ALL.into_iter().filter(|surface| surface.spec().blur == role).find_map(follows)
 }
 
-fn glazed(view: &ModeDesign, colours: &ColourRoles, appearance: &Appearance) -> ColourRoles {
+fn glazed(view: &ModeDesign, colours: &ColourRoles, tints: &[[f32; 2]; GlassSurface::COUNT], appearance: &Appearance) -> ColourRoles {
     let mut out = ColourRole::ALL.map(|role| colours.get(role));
     for surface in GlassSurface::ALL {
         let Some(follows) = follows(surface) else { continue };
         let (tint, flat) = view.gate.glass[surface as usize];
-        for role in [tint, flat] {
-            let alpha = follows.setting.alpha(view.reference_value(role).alpha, (follows.get)(appearance));
+        for (role, kept) in [tint, flat].into_iter().zip(tints[surface as usize]) {
+            let alpha = follows.setting.alpha(kept, (follows.get)(appearance));
             out[role as usize] = out[role as usize].with_alpha(alpha);
         }
     }
@@ -178,11 +178,11 @@ pub(crate) struct Glazed {
     pub report: GateReport,
 }
 
-pub(crate) fn glaze(view: &ModeDesign, colours: &ColourRoles, series: &Palette, wanted: &Appearance) -> Option<Glazed> {
+pub(crate) fn glaze(view: &ModeDesign, colours: &ColourRoles, tints: &[[f32; 2]; GlassSurface::COUNT], series: &Palette, wanted: &Appearance) -> Option<Glazed> {
     let wanted = wanted.within();
     let mode = view.reference.mode;
     let check = |appearance: &Appearance| {
-        let colour = glazed(view, colours, appearance);
+        let colour = glazed(view, colours, tints, appearance);
         gate::check(&Gate::of(view.gate, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
     };
     if let Some((colour, report)) = check(&wanted) {

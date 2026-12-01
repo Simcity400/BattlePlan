@@ -356,6 +356,10 @@ class Gen:
             return None
         return kind.partition(":")[2] or "decoration"
 
+    def glass_tints(self):
+        owned = [*self.t["appearance"]["glass"]["surfaces"], *self.t["appearance"]["chromeGlass"]["surfaces"]]
+        return {self.t["glass"]["surfaces"][name][key] for name in owned if name in self.t["glass"]["surfaces"] for key in ("tint", "flatTint")}
+
     def binding(self, where, value):
         if isinstance(value, str):
             return value, ["panel"], None
@@ -630,6 +634,8 @@ class Gen:
                         self.d("source", mode, role, "ramp", name, n - 1)
                         self.sources[mode][role] = ("ramp", 1.0)
                     elif name in deps and step is None:
+                        if alpha is None and name in self.glass_tints():
+                            fail(f"{where}: {value!r}: a colour may not alias a glass tint: appearance settings rewrite the tint and would not follow")
                         depend(role, [name])
                         src = f"Source::Role {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)} }}"
                         self.d("source", mode, role, "role", name, token)
@@ -786,6 +792,9 @@ class Gen:
         self.d("lights", *backdrop["lights"])
         for name, spec in glass["surfaces"].items():
             self.d("glass", name, spec["tint"], spec["flatTint"])
+        self.d("surfaces", *glass["surfaces"])
+        for key in ("glass", "chromeGlass"):
+            self.d("owner", key, *self.t["appearance"][key]["surfaces"])
         for m in MODES:
             self.d("band", m, *(real(v, "gate.lightnessBand", "f64") for v in g["lightnessBand"][m]))
         for n, _, at in self.pending:

@@ -364,6 +364,19 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_glazing_preserves_a_colour_alias_without_an_alpha_override(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            def alias(value):
+                def change(t):
+                    entry = next(e for e in t["colour"] if e["role"] == "fill-control")
+                    entry.update(dark=value, light=value)
+                    entry.pop("derive", None)
+                return change
+            self.refused(root, "tokens.json", alias("=glass-chrome-flat"), "colour.fill-control.dark", "glass-chrome-flat", "may not alias a glass tint")
+            self.edit(root, "tokens.json", alias("=glass-chrome-flat/0.5"))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_glass_at_max_keeps_its_opaque_tint_when_chrome_names_the_same_role(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
@@ -557,6 +570,20 @@ class Property(unittest.TestCase):
 
     def test_handed_flat_tint_and_regenerated_build_hold_the_same_chrome_glass(self):
         self.handed([("base", "hold", lambda t, s: None), ("chrome-flat-tint-is-the-highlight", "hold", lambda t, s: t["glass"]["surfaces"]["chrome"].update(flatTint="glass-highlight"))])
+
+    def test_handed_panel_reassigned_to_chrome_holds_the_same_request_as_the_regenerated_gate(self):
+        def change(t, s):
+            t["appearance"]["glass"]["surfaces"].remove("panel")
+            t["appearance"]["chromeGlass"]["surfaces"].append("panel")
+        self.handed([("base", "hold", lambda t, s: None), ("panel-follows-chrome-glass", "restructured", change)])
+
+    def test_handed_card_surface_copied_from_panel_preserves_title_contrast(self):
+        def change(t, s):
+            t["glass"]["surfaces"]["card"] = dict(t["glass"]["surfaces"]["panel"])
+            t["appearance"]["glass"]["surfaces"].append("card")
+            ink = s["frame"]["titleInk"]
+            s["frame"]["titleInk"] = {"role": ink if isinstance(ink, str) else ink["role"], "on": ["card"]}
+        self.handed([("base", "hold", lambda t, s: None), ("card-surface", "restructured", change)])
 
     def test_handed_chrome_tint_edit_refuses_secondary_ink_on_itself(self):
         self.handed([("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))])
