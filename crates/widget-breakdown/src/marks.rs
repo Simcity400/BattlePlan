@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Color, Key, Node, Rect, RectStyle, Role, Tween};
+use scene_marks::{ClipId, Color, Key, Node, Reach, Rect, RectStyle, Role};
 use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
@@ -23,7 +23,26 @@ fn emit(m: &Mark, cx: &Ctx<'_>, out: &mut Out<Piece>) {
         Mark::Text { key, origin, text, ink } => out.b.text(*key, *origin, text, *ink),
         Mark::Line { key, from, to, width, colour } => out.b.line(*key, (*from, *to), *width, *colour),
         Mark::Art { key, rect, art: a } => art(out, *key, *rect, a, cx.styles.breakdown.flag_radius, cx),
-        Mark::Shown { .. } => {}
+        Mark::Shown { .. } | Mark::Own(_) | Mark::Area { .. } => {}
+    }
+}
+
+fn draw(marks: &[Mark], cx: &Ctx<'_>, out: &mut Out<Piece>) {
+    let mut owner: Option<&Piece> = None;
+    for m in marks {
+        match m {
+            Mark::Own(piece) => owner = piece.as_ref(),
+            Mark::Area { piece, rect } => {
+                out.area(piece.clone(), *rect);
+            }
+            Mark::Focus { .. } | Mark::Outline { .. } | Mark::Shown { .. } => emit(m, cx, out),
+            drawn => match owner {
+                Some(piece) => {
+                    out.owned(piece.clone(), Reach::EXACT, |out| emit(drawn, cx, out));
+                }
+                None => emit(drawn, cx, out),
+            },
+        }
     }
 }
 
@@ -34,17 +53,7 @@ fn node_key(piece: &Piece) -> Key {
 pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
     out.node(Node::new(list_key(), Role::List, l.body).name(model.spec.0.label.to_string()).hour(model.hour));
     out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| {
-        for m in &l.picture {
-            emit(m, cx, out);
-        }
-        for (piece, rect) in &l.picture_hits {
-            out.hit(piece.clone(), *rect);
-        }
-        if let Some(ring) = &l.ring {
-            for s in &ring.slices {
-                out.hit_sector(s.piece.clone(), ring.centre, s.radii, Tween::new((s.a0, s.a1), s.then));
-            }
-        }
+        draw(&l.picture, cx, out);
         for e in &l.entries {
             if let Some((rect, spoken)) = &e.node {
                 let role = if e.piece == Piece::Whole { Role::Label } else { Role::ListItem };
@@ -59,12 +68,7 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
     for row in &list.rows {
         out.moving(Moving { key: row.slot, x: 0.0, y: row.top, offset, glide: false, axis: None, opacity: 1.0 });
         out.group(row.group, row.stamp, |out| {
-            for m in &row.marks {
-                emit(m, cx, out);
-            }
-            for (piece, rect) in &row.hits {
-                out.hit(piece.clone(), *rect);
-            }
+            draw(&row.marks, cx, out);
             let bounds = Rect::new(list.rect.x0, 0.0, list.rect.x1, row.height);
             out.b.node_in(Node::new(node_key(&row.piece), Role::ListItem, bounds).name(row.spoken.name.clone()).value(row.spoken.printed.clone(), row.spoken.spoken.clone()), list_key());
         });

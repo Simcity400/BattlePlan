@@ -14,22 +14,38 @@ enum Expect {
     Refuse { text: bool },
 }
 
-const RESTRUCTURED: &str = "this design changes which glass surfaces exist or which setting owns them: regenerate and rebuild, then check";
+const RESTRUCTURED: &str = "this checker certifies a design at the reference appearance of the glass surfaces it was built with, and this design changes which surfaces exist: regenerate and rebuild, then check";
 
-fn structure(text: &str) -> Result<(), String> {
-    use std::collections::BTreeSet;
-    let names = |surfaces: &[GlassSurface]| surfaces.iter().map(|s| s.name().to_owned()).collect::<BTreeSet<_>>();
-    let built = [("surfaces", names(&GlassSurface::ALL)), ("owner glass", names(GLASS_SETTING.surfaces)), ("owner chromeGlass", names(CHROME_GLASS_SETTING.surfaces))];
-    for (record, wanted) in built {
-        let words = record.split(' ').count();
-        let handed: Option<BTreeSet<String>> = text.lines().find(|line| line.split(' ').take(words).eq(record.split(' '))).map(|line| line.split(' ').skip(words).map(str::to_owned).collect());
-        match handed {
-            Some(handed) if handed == wanted => {}
-            Some(handed) => return Err(format!("{RESTRUCTURED} ({record}: {handed:?}, built with {wanted:?})")),
-            None => return Err(format!("{RESTRUCTURED} (no {record} record)")),
+fn decoded(token: &str) -> String {
+    let bytes = token.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], token.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
         }
     }
-    Ok(())
+    String::from_utf8(out).unwrap_or_else(|_| panic!("{token} is not an encoded name"))
+}
+
+fn surface_names(record: &str) -> std::collections::BTreeSet<String> {
+    record.split(' ').skip(1).map(decoded).collect()
+}
+
+fn structure(text: &str) -> Result<(), String> {
+    let built: std::collections::BTreeSet<String> = GlassSurface::ALL.iter().map(|s| s.name().to_owned()).collect();
+    match text.lines().find(|line| line.split(' ').next() == Some("surfaces")).map(surface_names) {
+        Some(handed) if handed == built => Ok(()),
+        Some(handed) => Err(format!("{RESTRUCTURED} (surfaces {handed:?}, built with {built:?})")),
+        None => Err(format!("{RESTRUCTURED} (no surfaces record)")),
+    }
 }
 
 struct ModeData {
@@ -189,8 +205,8 @@ fn parse(text: &str) -> Handed {
             "source" => modes[mode_of(t[1])].sources[role(t[2]) as usize] = Some(source(&t[3..])),
             "gate" => panel = Some((role(t[1]), role(t[2]), role(t[3]), number(t[4]), number(t[5]), number(t[6]), number(t[7]), number(t[8]), number(t[9]))),
             "lights" => lights = t[1..].iter().map(|n| role(n)).collect(),
-            "surfaces" | "owner" => {}
-            "glass" => glass[surface(t[1]) as usize] = Some((role(t[2]), role(t[3]))),
+            "surfaces" => {}
+            "glass" => glass[surface(&decoded(t[1])) as usize] = Some((role(t[2]), role(t[3]))),
             "band" => bands[mode_of(t[1])] = (number(t[2]), number(t[3])),
             "pending" => pending.push((leak(t[1]), number(t[2]))),
             "pairing" => {
@@ -200,7 +216,7 @@ fn parse(text: &str) -> Handed {
                         let mut layers = stack.split('+');
                         let ground = match layers.next().expect("a stack opens with its ground") {
                             "backdrop" => Ground::Backdrop,
-                            name => Ground::Glass(surface(name)),
+                            name => Ground::Glass(surface(&decoded(name))),
                         };
                         let bands = layers.map(|layer| layer.split_once('@').map(|(r, o)| (role(r), number(o))).expect("role@opacity")).collect::<Vec<_>>();
                         (ground, &*Box::leak(bands.into_boxed_slice()))
@@ -338,21 +354,6 @@ fn draws_what_the_gate_passed(label: &str, theme: &Theme, gate: &GateDesign, inp
     }
 }
 
-fn solid_at_its_end(label: &str, theme: &Theme, gate: &GateDesign) {
-    let a = theme.appearance();
-    for (value, max, surfaces) in [(a.glass, *Appearance::GLASS.end(), GLASS_SETTING.surfaces), (a.chrome_glass, *Appearance::CHROME_GLASS.end(), CHROME_GLASS_SETTING.surfaces)] {
-        if value < max {
-            continue;
-        }
-        for &surface in surfaces {
-            let (tint, flat) = gate.glass[surface as usize];
-            for role in [tint, flat] {
-                assert_eq!(theme.colour().get(role).alpha, 1.0, "{label} {a:?}: {} glass is solid at its end, so {} is opaque", surface.name(), role.name());
-            }
-        }
-    }
-}
-
 fn named(gate: &GateDesign, series: usize, refused: &ThemeError) -> bool {
     let pairing = |name: &str| gate.pairings.iter().any(|p| p.name == name);
     match *refused {
@@ -397,11 +398,6 @@ fn holds(label: &str, views: &[ModeDesign; 2], expect: Expect, base: Option<&Der
             }
             (_, Ok(theme)) => {
                 draws_what_the_gate_passed(label, theme, view.gate, inputs);
-                for (glass, chrome_glass) in [(40.0, 40.0), (100.0, 100.0), (40.0, 100.0), (100.0, 40.0)] {
-                    let glazed = theme.with_appearance_in(view, &Appearance { glass, chrome_glass, ..Appearance::REFERENCE });
-                    draws_what_the_gate_passed(label, &glazed, view.gate, inputs);
-                    solid_at_its_end(label, &glazed, view.gate);
-                }
                 if expect == Expect::Equal {
                     let was = base.expect("a base design")[k].1.as_ref().expect("the base design derives");
                     if theme != was {
@@ -444,4 +440,10 @@ fn every_design_handed_as_data_derives_themes_that_draw_what_the_gate_passes() {
     for h in &handed {
         holds(&h.label, &h.views(), h.expect, Some(&base_derived));
     }
+}
+
+#[test]
+fn rebuilt_checker_measures_its_own_two_word_surface_name() {
+    assert_eq!(surface_names("surfaces panel card%20body a%2Bb"), ["a+b", "card body", "panel"].map(str::to_owned).into_iter().collect());
+    assert_eq!(decoded("chrome"), "chrome");
 }

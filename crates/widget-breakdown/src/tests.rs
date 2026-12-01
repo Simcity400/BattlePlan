@@ -654,12 +654,16 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
         .collect()
 }
 
+fn areas(marks: &[Mark]) -> impl Iterator<Item = (&Piece, Rect)> {
+    marks.iter().filter_map(|m| if let Mark::Area { piece, rect } = m { Some((piece, rect.from)) } else { None })
+}
+
 fn target_rects(l: &BreakdownLayout) -> Vec<Rect> {
-    let mut out: Vec<Rect> = l.picture_hits.iter().map(|(_, r)| r.from).collect();
+    let mut out: Vec<Rect> = l.entries.iter().filter_map(|e| e.node.as_ref().map(|(r, _)| *r)).collect();
     if let Some(list) = &l.list {
         for row in &list.rows {
             let dy = list.rect.y0 + row.top - list.scroll;
-            out.extend(row.hits.iter().map(|(_, r)| r.translate(0.0, dy)));
+            out.extend(areas(&row.marks).map(|(_, r)| r.translate(0.0, dy)));
         }
     }
     out
@@ -670,7 +674,7 @@ fn acted(a: &BreakdownState, b: &BreakdownState) -> Option<String> {
 }
 
 fn summary(l: &BreakdownLayout) -> String {
-    let rows = l.list.as_ref().map(|x| (&x.pieces, x.scroll, x.rows.iter().map(|r| (&r.piece, r.row, r.top, r.height, &r.marks, &r.hits, &r.spoken)).collect::<Vec<_>>()));
+    let rows = l.list.as_ref().map(|x| (&x.pieces, x.scroll, x.rows.iter().map(|r| (&r.piece, r.row, r.top, r.height, &r.marks, &r.spoken)).collect::<Vec<_>>()));
     format!("{:?}\n{:?}\n{:?}\n{:?}", l.entries, l.picture, rows, (&l.open, &l.expandable))
 }
 
@@ -838,7 +842,7 @@ proptest! {
                 }
                 let x = list.rect.x0 + list.rect.width() * fx;
                 let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
-                let segment = row.hits.iter().skip(1).find(|(_, r)| r.contains(Point::new(x, row.height * 0.5))).map(|(p, _)| p.clone());
+                let segment = areas(&row.marks).skip(1).find(|(_, r)| r.contains(Point::new(x, row.height * 0.5))).map(|(p, _)| p.clone());
                 match got {
                     Some(Target::Body(p)) => prop_assert_eq!(p, segment.unwrap_or_else(|| row.piece.clone())),
                     other => prop_assert!(false, "nothing hit at {:?}: {:?}", row.piece, other),
@@ -1403,4 +1407,49 @@ fn the_not_known_tile_resolves_to_the_whole() {
     let _ = p.pointer_move(&cx, tile.from.centre());
     assert_eq!(p.state().list.hover, Some(Piece::Whole), "the hatched tile belongs to the whole it leaves unsplit");
     assert!(p.tooltip().is_some(), "and says so");
+}
+
+#[test]
+fn the_unsplit_mosaic_hatch_resolves_to_the_whole() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut m = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+    m.whole(known(40));
+    let mut p = mosaic_panel();
+    p.set_model(m.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let hatch = fill_of(p.layout().unwrap(), scene_marks::Key::of(("breakdown", "unsplit", "ground"))).expect("the unsplit whole is hatched");
+    let _ = p.pointer_move(&cx, hatch.from.centre());
+    assert_eq!(p.state().list.hover, Some(Piece::Whole), "the hatch over the unsplit whole is the whole's");
+    let tip = p.tooltip().expect("the whole's tooltip");
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotRecorded(why) if why == crate::UNSPLIT)), "and it says why the whole is not split: {:?}", tip.rows);
+}
+
+#[test]
+fn ring_picking_and_membership_do_not_scan_the_data() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let cost = |n: usize| {
+        let mut b = BreakdownBuilder::ring(1, "Lost", Format::Integer);
+        let big = 10_000;
+        b.whole(known(big + n as i64 - 1));
+        for i in 0..n - 1 {
+            b.part(&format!("p{i:04}"), who(&format!("Country {i}"), (i % 20) as u8), known(1));
+        }
+        b.part("last", who("Last", 3), known(big));
+        let mut p = ring_panel(&kit, b.build().unwrap());
+        let ring = p.layout().unwrap().ring.clone().expect("a ring");
+        let r = f32::midpoint(ring.inner.0, ring.inner.1);
+        let _ = p.pointer_move(&cx, on_ring(&ring, 0.5, r));
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        assert_eq!(p.state().list.hover, Some(Piece::Row(RowKey::from("last"))), "the last part's slice is hovered");
+        crate::work::take(&crate::work::VISITS);
+        let _ = p.pointer_move(&cx, on_ring(&ring, 0.6, r));
+        assert_eq!(p.state().list.hover, Some(Piece::Row(RowKey::from("last"))), "the second move stays on the same slice");
+        crate::work::take(&crate::work::VISITS)
+    };
+    let (small, large) = (cost(15), cost(1500));
+    assert_eq!(large, small, "a move on a ring of 1,500 parts examines no more entries than on a ring of 15");
 }

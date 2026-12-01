@@ -156,7 +156,7 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     if let Some((r, colour)) = &p.stripe {
         out.b.rect(k("stripe"), *r, &RectStyle::fill(*colour));
     }
-    out.hit(MatrixTarget::Row(p.key.clone()), p.head);
+    out.legacy_hit(MatrixTarget::Row(p.key.clone()), p.head);
     let row_node = Node::new(k("node"), Role::Row, p.head).name(p.spoken.0.clone()).value(p.spoken.1.clone(), p.spoken.2.clone());
     out.b.node_in(row_node, table_key());
     if let (Some(m), Some(clip)) = (&p.margin, c.margin) {
@@ -174,7 +174,7 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         if let Some(x) = m.tab {
             partial_tab(out, k("margin-tab"), x, f32::midpoint(p.y, p.y + g.ch), cx);
         }
-        out.hit(MatrixTarget::Margin(p.key.clone()), m.rect);
+        out.legacy_hit(MatrixTarget::Margin(p.key.clone()), m.rect);
     }
     enter(out, "cells", c.cells);
     if p.divider {
@@ -194,7 +194,7 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         if cell.own {
             out.b.rect(ck.child("own"), cell.rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(st.own_stroke, cx.ink(st.own_line)));
         }
-        out.hit(MatrixTarget::Cell(p.key.clone(), cell.column.clone()), cell.rect);
+        out.legacy_hit(MatrixTarget::Cell(p.key.clone(), cell.column.clone()), cell.rect);
         let node = Node::new(ck.child("node"), Role::Cell, cell.rect).name(cell.name.clone()).value(cell.printed.clone(), cell.spoken.clone());
         out.b.node_in(node, table_key());
     }

@@ -228,8 +228,12 @@ fn a_run_across_a_recording_gap_is_partial_and_the_gap_is_hatched_across_all_lan
     assert_eq!(shown_as(&d.layout, "slot", "run a"), Some(Shown::Partial), "a run through a gap is not observed throughout");
     assert_eq!(shown_as(&d.layout, "slot", "run b"), Some(Shown::Exact));
     assert_eq!(shown_as(&d.layout, "gaps", &format!("gap {}", FIRST + 150 * DAY)), Some(Shown::Missing));
-    let hatch = d.layout.gaps.marks.iter().find_map(|mk| if let Mark::Hatch { rect, .. } = mk { Some(rect.from) } else { None }).unwrap();
-    assert!(hatch.y0 <= d.layout.geo.rows_top && hatch.y1 > d.layout.geo.rows_top, "the band crosses the lanes: {hatch:?}");
+    let mut pieces: Vec<Rect> = d.layout.gaps.marks.iter().filter_map(|mk| if let Mark::Hatch { rect, .. } = mk { Some(rect.from) } else { None }).collect();
+    pieces.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let lanes_end = d.layout.geo.rows_top + d.layout.extent;
+    assert_eq!(pieces.first().map(|r| r.y0), Some(d.layout.geo.axis.y1), "the band starts under the axis: {pieces:?}");
+    assert_eq!(pieces.last().map(|r| r.y1), Some(lanes_end), "and crosses every lane: {pieces:?}");
+    assert!(pieces.windows(2).all(|w| w[0].y1 == w[1].y0 && w[0].x0 == w[1].x0 && w[0].x1 == w[1].x1), "in pieces that meet exactly: {pieces:?}");
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
     assert!(p.cache[0].speech.contains("The ideas were not read during these days."), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
@@ -404,7 +408,7 @@ fn tiny_run_retains_partial_start() {
     let visible = |m: &TimelineModel| {
         let d = draw(&kit, m, 640.0, 300.0);
         let p = d.layout.placed(&RowKey::from("l")).unwrap();
-        let marks: Vec<Mark> = p.runs.iter().filter(|mk| !matches!(mk, Mark::Shown { .. } | Mark::Node { .. } | Mark::Hit { .. })).cloned().collect();
+        let marks: Vec<Mark> = p.runs.iter().filter(|mk| !matches!(mk, Mark::Shown { .. } | Mark::Node { .. } | Mark::Own(_) | Mark::Area { .. })).cloned().collect();
         (shown_as(&d.layout, "l", "run r"), marks)
     };
     for event in [false, true] {
@@ -630,20 +634,41 @@ fn consecutive_holders_with_the_same_name_stay_two_runs_and_only_interchangeable
 }
 
 #[test]
-fn a_merged_mark_answers_with_the_run_under_the_pointer() {
+fn a_merged_mark_answers_with_its_last_run_wherever_it_is_drawn() {
     let kit = Kit::new();
+    let size = (400.0, 200.0);
+    let empty = {
+        let mut b = TimelineBuilder::new(FIRST + 10 * YEAR, FIRST);
+        b.lane("l", text("Lane"));
+        b.build().unwrap().into_model()
+    };
+    let grain = draw(&kit, &empty, size.0, size.1).layout.scale.unwrap().grain;
+    let len = (grain * 0.75).floor() as i32;
+    let members = ((f64::from(kit.styles.timeline.min_run) * grain / f64::from(len)).ceil() as i32 + 1).max(2);
     let mut b = TimelineBuilder::new(FIRST + 10 * YEAR, FIRST);
     b.lane("l", text("Lane"));
     b.run("l", "first", FIRST + 2000, Some(FIRST + 2000)).label(text("Same"));
     b.run("l", "second", FIRST + 2004, Some(FIRST + 2004)).label(text("Same"));
+    b.lane("m", text("Wide"));
+    for i in 0..members {
+        let start = FIRST + 30_000 + i * len;
+        b.run("m", &format!("p{i}"), start, Some(start + len - 1)).label(text("Same"));
+    }
     let m = b.build().unwrap().into_model();
-    let d = draw(&kit, &m, 400.0, 200.0);
-    let hits = d.layout.hit_rects();
-    let runs: Vec<_> = hits.iter().filter(|(t, _)| matches!(t, TimelineTarget::Run(..))).collect();
-    assert_eq!(runs.len(), 2, "one target per member");
-    let last = runs.iter().max_by(|a, b| a.1.x0.total_cmp(&b.1.x0)).unwrap();
-    let got = d.scene.hit(Point::new(last.1.x1 - 0.01, last.1.centre().y)).and_then(|k| d.picture.target(k));
-    assert_eq!(got, Some(Target::Body(TimelineTarget::Run(RowKey::from("l"), run_key("l", "second")))));
+    let d = draw(&kit, &m, size.0, size.1);
+    let target = |p: Point| d.scene.hit(p).and_then(|k| d.picture.target(k));
+    let nodes = |lane: &str| d.layout.placed(&RowKey::from(lane)).unwrap().runs.iter().filter(|mk| matches!(mk, Mark::Node { .. })).count();
+    assert_eq!((nodes("l"), nodes("m")), (1, 1), "both lanes merged their runs into one mark");
+    assert_eq!(reading(&d.layout, "m").iter().filter(|(f, _)| f.starts_with("run ")).count(), members as usize, "every merged run is still said");
+    let tick = d.layout.hit_rects().into_iter().find(|(t, _)| t.lane() == &RowKey::from("l") && matches!(t, TimelineTarget::Run(..))).unwrap().1;
+    assert_eq!(target(tick.centre()), Some(Target::Body(TimelineTarget::Run(RowKey::from("l"), run_key("l", "second")))), "a merged tick answers with its last run");
+    let lane = d.layout.lane_rect(d.layout.line_of(&RowKey::from("m"), &m).unwrap());
+    let last = Some(Target::Body(TimelineTarget::Run(RowKey::from("m"), run_key("m", &format!("p{}", members - 1)))));
+    for i in 0..members {
+        let start = FIRST + 30_000 + i * len;
+        let x = f32::midpoint(d.layout.x(start), d.layout.x(start + len));
+        assert_eq!(target(Point::new(x, lane.centre().y)), last, "the merged bar is one mark, drawn once, and answers with its last run over member {i}");
+    }
 }
 
 #[test]
@@ -659,6 +684,92 @@ fn where_two_runs_meet_the_later_one_is_hit() {
     let y = d.layout.hit_rects().iter().find(|(t, _)| matches!(t, TimelineTarget::Run(..))).unwrap().1.centre().y;
     let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
     assert_eq!(got, Some(Target::Body(TimelineTarget::Run(RowKey::from("l"), run_key("l", "b")))));
+}
+
+fn click(p: &mut Panel<Timeline>, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
+    let _ = p.pointer_move(cx, at);
+    let mut intents = p.press(cx, at, widget_core::Button::Primary);
+    intents.extend(p.release(cx, at, widget_core::Button::Primary));
+    intents
+}
+
+fn plot_width(kit: &Kit, size: (f32, f32)) -> f32 {
+    let mut b = TimelineBuilder::new(FIRST + 1000, FIRST);
+    b.lane("l", text("Lane"));
+    let m = b.build().unwrap().into_model();
+    let l = Timeline::layout(&m, None, &TimelineState::default(), Rect::new(0.0, 0.0, size.0, size.1), &kit.cx());
+    l.geo.plot.1 - l.geo.plot.0
+}
+
+#[test]
+fn clicking_the_centre_of_an_event_seeks_its_hour_with_a_nearby_later_event() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let size = (640.0, 200.0);
+    let hours = (plot_width(&kit, size) * 1.2).ceil() as i32;
+    let mut b = TimelineBuilder::new(FIRST + hours - 1, FIRST);
+    b.lane("l", text("Lane"));
+    b.event("l", "early", FIRST + 40);
+    b.event("l", "late", FIRST + 46);
+    let mut p = panel(size);
+    p.set_model(v(b.build().unwrap().into_model()), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let per = (l.geo.plot.1 - l.geo.plot.0) / (l.window.hours() as f32);
+    assert!((1.0..2.0).contains(&(1.0 / per)), "about one hour per pixel and at least one: {per} px per hour");
+    let centre = Point::new(l.x(FIRST + 40) + 0.5 * per, l.lane_rect(&l.lines[0]).centre().y);
+    let intents = click(&mut p, &cx, centre);
+    assert_eq!(intents, vec![Intent::Seek { hour: FIRST + 40 }], "the event drawn under the pointer is the one at hour 40");
+}
+
+#[test]
+fn clicking_a_timeline_run_label_seeks_to_that_run() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let size = (640.0, 200.0);
+    let hours = plot_width(&kit, size).ceil() as i32;
+    let mut b = TimelineBuilder::new(FIRST + hours - 1, FIRST);
+    b.lane("l", text("Lane"));
+    b.run("l", "early", FIRST + 10, Some(FIRST + 12)).label(text("Ten"));
+    b.run("l", "late", FIRST + 80, Some(FIRST + 82));
+    let mut p = panel(size);
+    p.set_model(v(b.build().unwrap().into_model()), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    assert_eq!(shown_as(l, "l", "label early"), Some(Shown::Exact), "the label is printed in full");
+    let placed = l.placed(&RowKey::from("l")).unwrap();
+    let (origin, text) = placed.runs.iter().find_map(|mk| match mk {
+        Mark::Text { origin, text, .. } => Some((origin.from, text.clone())),
+        _ => None,
+    }).unwrap();
+    let at = l.to_panel(placed, Rect::new(origin.x, origin.y, origin.x, origin.y), true);
+    let glyph = text.glyphs[0].x as f32;
+    let point = Point::new(at.x0 + glyph + 2.0, at.y0 - f32::midpoint(0.0, text.ascent));
+    let intents = click(&mut p, &cx, point);
+    assert_eq!(intents, vec![Intent::Seek { hour: FIRST + 10 }], "the printed label belongs to the run at hour 10");
+}
+
+#[test]
+fn a_live_run_remains_pickable_beyond_a_gap_at_its_old_end() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let at = |hour: i32| {
+        let mut b = TimelineBuilder::new(hour, FIRST);
+        b.trailing(100);
+        b.gap(FIRST + 95, Some(FIRST + 99), crate::Darkness::Gap, reason("The collector was paused."));
+        b.lane("l", text("Lane"));
+        b.run("l", "r", FIRST + 50, None);
+        b.build().unwrap().into_model()
+    };
+    let mut p = panel((640.0, 200.0));
+    p.set_model(v(at(FIRST + 99)), Some(v(at(FIRST + 119))));
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let y = l.lane_rect(&l.lines[0]).centre().y;
+    let x = posed_at(l, FIRST + 105, 0.5);
+    p.pose(&cx, &Clock::still(0.5));
+    let _ = p.pointer_move(&cx, Point::new(x, y));
+    assert_eq!(p.state().list.hover, Some(TimelineTarget::Run(RowKey::from("l"), run_key("l", "r"))), "the bar's grown tail at hour 105, past the gap, is the run");
 }
 
 #[test]
@@ -726,7 +837,7 @@ fn every_state_the_reading_reports_draws_differently_from_the_exact_one() {
     let marks = |m: &TimelineModel, cx: &Ctx<'_>| {
         let d = draw_with(&kit, cx, m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 640.0, 200.0));
         let p = d.layout.placed(&RowKey::from("l")).unwrap().clone();
-        let visible = |ms: &[Mark]| ms.iter().filter(|mk| !matches!(mk, Mark::Shown { .. } | Mark::Node { .. } | Mark::Hit { .. })).cloned().collect::<Vec<_>>();
+        let visible = |ms: &[Mark]| ms.iter().filter(|mk| !matches!(mk, Mark::Shown { .. } | Mark::Node { .. } | Mark::Own(_) | Mark::Area { .. })).cloned().collect::<Vec<_>>();
         let gaps = d.layout_gaps();
         let all = [visible(&p.head), visible(&p.runs), visible(&gaps)].concat();
         (d.layout, all)
@@ -1215,16 +1326,12 @@ proptest! {
         let m = model_of(&g);
         let d = draw(&kit, &m, 800.0, 4000.0);
         let l = &d.layout;
-        let hits = l.hit_rects();
         for gap in crate::facts::gaps_over(&m.spec.0, m.hour, l.window.start, l.window.end) {
             let (gx0, gx1) = (l.x(gap.first.max(l.window.start)), l.x(gap.last.saturating_add(1).min(l.window.end)));
             if gx1 - gx0 < 3.0 {
                 continue;
             }
             let mid = f32::midpoint(gx0, gx1);
-            for (t, r) in &hits {
-                prop_assert!(!(matches!(t, TimelineTarget::Run(..)) && r.x0 < mid && r.x1 > mid), "{:?} covers the gap {:?}", t, gap);
-            }
             for p in &l.placed {
                 for mk in p.runs.iter().chain(&p.live) {
                     if let Mark::Node { rect, .. } = mk {

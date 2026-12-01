@@ -179,7 +179,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(st.tertiary_ink));
             }
-            out.hit(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
+            out.legacy_hit(TableTarget::Head(model.columns()[head.column].key.clone()), head.rect);
             let look = model.look(head.column);
             let label = model.columns()[head.column].label.to_string();
             let label = match &look.unit {
@@ -251,12 +251,12 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
         return;
     }
     for (target, rect) in &p.hits {
-        out.hit(target.clone(), *rect);
+        out.legacy_hit(target.clone(), *rect);
     }
     for c in &p.outs {
         out.b.set_clip(if c.pinned { clip } else { scrolled });
         for (target, rect) in &c.hits {
-            out.hit(target.clone(), *rect);
+            out.legacy_hit(target.clone(), *rect);
         }
     }
 }

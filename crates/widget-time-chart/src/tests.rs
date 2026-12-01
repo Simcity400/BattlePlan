@@ -1518,11 +1518,11 @@ fn a_resting_pointer_s_tooltip_names_the_hour_drawn_under_it_as_the_chart_glides
     panel.rebuild(&cx, Fades::NONE);
     let l = panel.layout().unwrap().clone();
     let x = l.plot.x0 + 0.4 * l.plot.width();
-    let _ = panel.pose(&cx, &Clock::still(0.0));
+    panel.pose(&cx, &Clock::still(0.0));
     let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
     panel.rebuild(&cx, Fades::NONE);
     for f in [0.0, 0.5, 1.0] {
-        let _ = panel.pose(&cx, &Clock::still(f));
+        panel.pose(&cx, &Clock::still(f));
         let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
         let under = w0 + (x - l.plot.x0) * (w1 - w0) / l.plot.width();
         let hour = l.origin + under.round() as i32;
