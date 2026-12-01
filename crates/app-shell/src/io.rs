@@ -19,7 +19,7 @@ pub type Segments = Vec<(u32, i32, i32)>;
 
 pub fn baked(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: Option<&[(u32, i32, i32)]>) -> io::Result<Option<dataset::Manifest>> {
     let Some(segments) = segments else { return Ok(None) };
-    dataset::manifest_for(cache, identity, branch, segments)
+    Ok(dataset::chain_manifests(cache, identity, branch, segments)?.into_iter().next())
 }
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {

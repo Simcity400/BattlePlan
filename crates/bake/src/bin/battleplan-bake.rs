@@ -160,7 +160,7 @@ fn run() -> io::Result<i32> {
         let baked = bake::bake(&opened, &cache, &plan, &progress, &STOP);
         skips(&baked.report.total());
         match baked.ended {
-            Ended::Complete => Some(baked.report),
+            Ended::Complete | Ended::Skipped => Some(baked.report),
             Ended::Failed(error) => return Err(error),
             Ended::Interrupted => {
                 eprintln!("battleplan-bake: interrupted; what was baked is kept and the next run resumes from it");
