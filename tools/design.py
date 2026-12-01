@@ -49,6 +49,7 @@ lists those uses, and for now reports them rather than refusing them.
 """
 import argparse
 import json
+from fractions import Fraction
 from decimal import Context, Decimal, InvalidOperation, localcontext
 import re
 import sys
@@ -151,6 +152,19 @@ def real(value, where, ty="f32"):
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text if "." in text else text + ".0"
+
+
+def as_f32(d):
+    x = abs(Fraction(d))
+    if x == 0:
+        return Fraction(0)
+    e = max(x.numerator.bit_length() - x.denominator.bit_length() - 24, -149)
+    while x / Fraction(2) ** e >= 2**24 and e >= -149:
+        e += 1
+    while e > -149 and x / Fraction(2) ** e < 2**23:
+        e -= 1
+    held = round(x / Fraction(2) ** e) * Fraction(2) ** e
+    return held if d > 0 else -held
 
 
 def whole(value, where, ty="u32", low=0):
@@ -1021,9 +1035,9 @@ class Gen:
             self.keyword_enums(bodies[e["role"]])
 
     def setting_range(self, entry, where):
-        low, reference, high = (decimal(entry[k], f"{where}.{k}") for k in ("min", "reference", "max"))
+        low, reference, high = (as_f32(decimal(entry[k], f"{where}.{k}")) for k in ("min", "reference", "max"))
         if not 0 <= low <= reference < high or reference <= 0:
-            fail(f"{where}: give 0 <= min <= reference < max with reference above 0")
+            fail(f"{where}: give 0 <= min <= reference < max with reference above 0, as each is held in an f32")
         return f"reference: {real(entry['reference'], where)}, min: {real(entry['min'], where)}, max: {real(entry['max'], where)}"
 
     def appearance(self):
