@@ -114,7 +114,94 @@ fn a_recording_moved_on_disk_is_repointed_from_the_library_listing() {
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
     let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name }];
     let effects = app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects();
+    let [AppEffect::Campaign(r, CampaignEffect::Check { token, revision, path: to })] = &effects[..] else { panic!("{effects:?}") };
+    assert_eq!((*r, revision.as_str(), to.as_path()), (role, recording.revision.as_str(), std::path::Path::new("moved/campaign-0.battleplan")), "the file there is checked for the revision the reader was opened at");
+    assert_eq!(app.campaigns().slot(role).and_then(|slot| slot.path()), Some(&path(0)), "the slot keeps its file until the check says the moved one is the same revision");
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token })).effects();
     assert!(matches!(&effects[..], [AppEffect::Campaign(r, CampaignEffect::Repoint { path, .. })] if *r == role && path.as_path() == std::path::Path::new("moved/campaign-0.battleplan")), "{effects:?}");
+}
+
+fn revision_at(app: &mut App, at: &str, revision: &str, last: i32) -> Role {
+    let (role, token) = opening(&app.step(AppEvent::Load(PathBuf::from(at))).effects());
+    let mut held = recording(&PathBuf::from(at), 2);
+    (held.id, held.revision) = (crate::session::RecordingId("one campaign".into()), revision.into());
+    for branch in &mut held.branches {
+        branch.extent = playback_clock::Extent { first: 0, last };
+    }
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: held })).applied());
+    role
+}
+
+fn listed(app: &mut App, paths: &[&str]) -> Vec<AppEffect> {
+    let token = match app.library().awaiting()[..] {
+        [token] => token,
+        _ => {
+            let effects = app.step(AppEvent::Library(LibraryEvent::Refresh)).effects();
+            effects.iter().find_map(|effect| match effect {
+                AppEffect::Library(LibraryEffect::List { token, .. }) => Some(*token),
+                _ => None,
+            }).expect("a listing")
+        }
+    };
+    let entries = paths.iter().map(|at| Entry { id: crate::session::RecordingId("one campaign".into()), path: PathBuf::from(at), name: (*at).into() }).collect();
+    app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects()
+}
+
+fn bake_paths(effects: &[AppEffect]) -> Vec<(String, PathBuf)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::Bake(crate::bake::BakeEffect::Spawn { order, .. }) => Some((order.chain.revision.clone(), order.path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
+    let mut app = start();
+    let older = revision_at(&mut app, "/recordings/backup/one.battleplan", "old", 50);
+    let newer = revision_at(&mut app, "/recordings/one.battleplan", "new", 150);
+    for order in [["/recordings/backup/one.battleplan", "/recordings/one.battleplan"], ["/recordings/one.battleplan", "/recordings/backup/one.battleplan"]] {
+        let effects = listed(&mut app, &order);
+        assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(..))), "both files are still listed, so neither reader moves: {effects:?}");
+    }
+    assert_eq!(app.campaigns().slot(older).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/backup/one.battleplan")));
+    assert_eq!(app.campaigns().slot(newer).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/one.battleplan")));
+    let baked = [(older, "old"), (newer, "new")].map(|(role, revision)| bake_paths(&app.step(AppEvent::Missing { role, revision: revision.into(), branch: 1, from: None }).effects()));
+    assert_eq!(baked[0], vec![("old".to_owned(), PathBuf::from("/recordings/backup/one.battleplan"))]);
+    assert_eq!(baked[1], vec![("new".to_owned(), PathBuf::from("/recordings/one.battleplan"))], "each bake order names its own revision's file");
+    let effects = listed(&mut app, &["/recordings/one.battleplan"]);
+    assert!(effects.iter().all(|effect| !matches!(effect, AppEffect::Campaign(..))), "the backup is gone and the only listed file is held by the other revision's reader, so it is not offered: {effects:?}");
+}
+
+#[test]
+fn a_late_move_cannot_repoint_a_reused_role() {
+    let mut app = start();
+    let role = revision_at(&mut app, "/recordings/a.battleplan", "a", 50);
+    let effects = listed(&mut app, &["/recordings/moved/a.battleplan"]);
+    let [AppEffect::Campaign(_, CampaignEffect::Check { token: late, .. })] = effects[..] else { panic!("{effects:?}") };
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    let reused = revision_at(&mut app, "/recordings/b.battleplan", "b", 50);
+    assert_eq!(reused, role, "the freed role is taken by the next campaign");
+    let effects = listed(&mut app, &["/recordings/moved/b.battleplan"]);
+    assert!(matches!(effects[..], [AppEffect::Campaign(_, CampaignEffect::Check { token, .. })] if token != late), "{effects:?}");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: late })), Outcome::Ignored(Ignored::Stale), "the closed campaign's check is not this reader's");
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("moving"), "the reader's own check still waits");
+    assert_eq!(app.campaigns().slot(role).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/b.battleplan")));
+}
+
+#[test]
+fn switching_revisions_rebinds_the_clock_to_the_shown_extent() {
+    let mut app = start();
+    let long = revision_at(&mut app, "/recordings/long.battleplan", "long", 500);
+    let short = revision_at(&mut app, "/recordings/short.battleplan", "short", 100);
+    app.step(AppEvent::Show(long));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(400)));
+    assert_eq!(app.sample().map(|sample| sample.hour()), Some(400));
+    app.step(AppEvent::Show(short));
+    assert_eq!(app.playback().extent(), Some(playback_clock::Extent { first: 0, last: 100 }), "the clock is bound to the shown revision's history");
+    assert!(app.sample().is_some_and(|sample| sample.hour() <= 100), "{:?}", app.sample());
 }
 
 #[test]
