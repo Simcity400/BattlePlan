@@ -256,3 +256,28 @@ fn a_dataset_parameter_named_chunk_keeps_every_chain_key_distinct() {
         }
     }
 }
+
+#[test]
+fn a_definition_before_a_failed_seed_cannot_shift_retry_reason_ids() {
+    let mut out = SeriesOut::new(ABSENT);
+    out.begin(0);
+    out.lit();
+    let mut seed = Vec::new();
+    out.seed(&mut seed);
+    let mut decoder = Decoder::default();
+    decoder.hour(0, &seed).unwrap();
+    let mut failed = widget_core::model::Writer::default();
+    failed.u8(9);
+    failed.str("spurious");
+    failed.u8(0);
+    failed.str("a seed the hour does not hold");
+    failed.u8(200);
+    assert!(decoder.hour(10, &failed.bytes).is_err(), "a payload with a bad tag fails");
+    let mut valid = widget_core::model::Writer::default();
+    valid.u8(9);
+    valid.str("table incomplete");
+    valid.u8(5);
+    valid.u64(1);
+    valid.u64(1);
+    assert_eq!(decoder.hour(10, &valid.bytes).unwrap(), vec![Record::Set { key: 1, reading: missing("table incomplete") }], "the retry resolves the reason a clean decode would");
+}
