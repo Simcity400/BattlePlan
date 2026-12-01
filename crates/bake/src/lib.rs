@@ -586,7 +586,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
             Planned::Fold(job) => fold(job),
-            Planned::Decided(unit, Ok(Done::Present)) if gone(unit) => fold(&Job { chunk: unit.chunk, units: vec![unit.clone()] }),
+            Planned::Decided(unit, Ok(Done::Present | Done::Baked)) if gone(unit) => fold(&Job { chunk: unit.chunk, units: vec![unit.clone()] }),
             Planned::Decided(unit, done) => vec![(unit.clone(), Cost::default(), done.clone().map_err(fault))],
         };
         let keyed = outcomes
