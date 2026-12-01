@@ -383,8 +383,9 @@ fn item_r4_1_a_recording_at_any_derived_destination_is_refused_before_anything_i
     let manifest = dataset::manifest_path(&cache, &published);
     let timeline = cache.path(&dataset::cache_key(&recording, &plan.instances[1], span));
     let stream = cache.stream_path(&dataset::stream_key(&recording, &plan.instances[1], span, dataset::Level::Hour));
-    assert_eq!(crate::outputs(&cache, &published, &plan).len(), 12, "the manifest, the report, one timeline per dataset, and its series' hour file and three level files");
-    for (name, stand_in) in [("manifest", &manifest), ("timeline", &timeline), ("series", &stream)] {
+    let started = dataset::discovery_path(&cache, &published);
+    assert_eq!(crate::outputs(&cache, &published, &plan).len(), 13, "the manifest, the report, the discovery record, one timeline per dataset, and its series' hour file and three level files");
+    for (name, stand_in) in [("manifest", &manifest), ("discovery record", &started), ("timeline", &timeline), ("series", &stream)] {
         std::fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
         std::fs::write(stand_in, b"the user's recording").unwrap();
         let refused = crate::refuse_overwriting(stand_in, &cache, &published, &plan).expect_err(name);
@@ -719,7 +720,7 @@ fn damage_in_the_reference_cache_is_damage() {
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
     let compared = crate::verify::compare_in(&recording, span, &cache, &crate::verify::other_cache_root(&theirs), &instance, &AtomicBool::new(false)).unwrap();
-    assert_eq!((compared.damaged, compared.not_exact), (1, 4), "the reference cache's damage is damage, and the four series files this fixture never wrote are missing: {compared:?}");
+    assert_eq!((compared.damaged, compared.not_exact), (1, 8), "the reference cache's damage is damage, and the four series files this fixture never wrote are missing from each cache: {compared:?}");
     assert!(compared.first_difference.as_ref().is_some_and(|(_, why)| why.contains("damaged")), "{compared:?}");
 }
 

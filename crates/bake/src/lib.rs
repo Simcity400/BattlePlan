@@ -549,7 +549,7 @@ pub fn outputs(cache: &Cache, manifest: &dataset::Manifest, plan: &Plan) -> Vec<
     }
     timelines.sort_unstable();
     timelines.dedup();
-    let mut out = vec![dataset::manifest_path(cache, manifest), dataset::report_path(cache, manifest)];
+    let mut out = vec![dataset::manifest_path(cache, manifest), dataset::report_path(cache, manifest), dataset::discovery_path(cache, manifest)];
     out.extend(timelines);
     out
 }
@@ -579,9 +579,16 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
         let instance = &plan.instances[unit.instance];
         registration_of(&plan.registered, instance).is_ok_and(|r| unsettled(cache, &dataset::unit_keys(&opened.recording, r, instance, unit.chunk), unit.chunk).is_some())
     };
+    let started = std::sync::OnceLock::new();
     let fold = |job: &Job| {
         let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect(), ..job.clone() };
-        if job.units.is_empty() { Vec::new() } else { opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop, &withheld)) }
+        if job.units.is_empty() {
+            return Vec::new();
+        }
+        match started.get_or_init(|| dataset::write_discovery(cache, &manifest).map_err(|error| format!("the bake could not record that it started: {error}"))) {
+            Ok(()) => opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop, &withheld)),
+            Err(why) => job.units.iter().map(|unit| (unit.clone(), Cost::default(), Err(io::Error::other(why.clone())))).collect(),
+        }
     };
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {

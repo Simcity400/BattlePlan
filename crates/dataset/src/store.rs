@@ -315,7 +315,7 @@ fn replace(manifest: &Manifest, path: &Path, text: &str) -> io::Result<()> {
     }
 }
 
-pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+fn manifest_text(manifest: &Manifest) -> String {
     let mut text = format!("identity={}\nbranch={}\nfirst={}\nlast={}\n", hex(&manifest.recording.identity), manifest.recording.branch, manifest.span.first(), manifest.span.last());
     for (run, first, last) in &manifest.recording.segments {
         text.push_str(&format!("segment={run},{first},{last}\n"));
@@ -323,7 +323,22 @@ pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Resul
     if let Some((content, language)) = &manifest.recording.content {
         text.push_str(&format!("content={}\nlanguage={language}\n", hex(content)));
     }
-    replace(manifest, &manifest_path(cache, manifest), &text)
+    text
+}
+
+pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+    replace(manifest, &manifest_path(cache, manifest), &manifest_text(manifest))
+}
+
+const MANIFEST: &str = "manifest";
+const STARTED: &str = "started";
+
+pub fn discovery_path(cache: &timeline::Cache, manifest: &Manifest) -> std::path::PathBuf {
+    manifest_dir(cache, &manifest.recording.identity).join(format!("{}.{STARTED}", manifest_name(BAKE_EPOCH, manifest)))
+}
+
+pub fn write_discovery(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
+    replace(manifest, &discovery_path(cache, manifest), &manifest_text(manifest))
 }
 
 fn parse_manifest(text: &str) -> Option<Manifest> {
@@ -369,18 +384,41 @@ pub fn published(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<boo
 }
 
 pub fn chain_manifests(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &[(u32, i32, i32)]) -> io::Result<Vec<Manifest>> {
-    let mut out: Vec<(std::time::SystemTime, Manifest)> = listed(cache, identity)?.into_iter().filter(|(_, m)| m.recording.branch == branch && m.recording.segments == segments).collect();
+    let mut out: Vec<(std::time::SystemTime, Manifest)> = listed(cache, identity, MANIFEST)?.into_iter().filter(|(_, m)| m.recording.branch == branch && m.recording.segments == segments).collect();
     out.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(out.into_iter().map(|(_, m)| m).collect())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Discovered {
+    pub manifest: Manifest,
+    pub certified: bool,
+}
+
+pub fn chain_variants(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &[(u32, i32, i32)]) -> io::Result<Vec<Discovered>> {
+    let mut out: Vec<(std::time::SystemTime, Discovered)> = Vec::new();
+    for (certified, extension) in [(true, MANIFEST), (false, STARTED)] {
+        for (modified, manifest) in listed(cache, identity, extension)?.into_iter().filter(|(_, m)| m.recording.branch == branch && m.recording.segments == segments) {
+            match out.iter_mut().find(|(_, held)| held.manifest == manifest) {
+                Some((at, held)) => {
+                    *at = (*at).max(modified);
+                    held.certified |= certified;
+                }
+                None => out.push((modified, Discovered { manifest, certified })),
+            }
+        }
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(out.into_iter().map(|(_, d)| d).collect())
+}
+
 pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<Manifest>> {
-    let mut out: Vec<Manifest> = listed(cache, identity)?.into_iter().map(|(_, m)| m).collect();
+    let mut out: Vec<Manifest> = listed(cache, identity, MANIFEST)?.into_iter().map(|(_, m)| m).collect();
     out.sort_by_key(|m| std::cmp::Reverse(hours(m.span)));
     Ok(out)
 }
 
-fn listed(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<(std::time::SystemTime, Manifest)>> {
+fn listed(cache: &timeline::Cache, identity: &[u8], extension: &str) -> io::Result<Vec<(std::time::SystemTime, Manifest)>> {
     let dir = manifest_dir(cache, identity);
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(&dir) {
@@ -390,7 +428,7 @@ fn listed(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<(std::time
     };
     for entry in entries {
         let path = entry?.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("manifest") {
+        if path.extension().and_then(|e| e.to_str()) != Some(extension) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
