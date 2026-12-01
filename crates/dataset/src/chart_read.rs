@@ -44,6 +44,13 @@ pub struct Read {
     pub cost: Cost,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Appended {
+    pub gains: Vec<Gain>,
+    pub cost: Cost,
+    pub failed: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gain {
     Hour { hour: i32, changes: Vec<(u64, Held)> },
@@ -281,10 +288,9 @@ impl Edge {
         Ok(())
     }
 
-    pub fn append(&mut self, source: &mut dyn Source, hour: i32) -> Result<(Vec<Gain>, Cost), String> {
-        let mut cost = Cost::default();
-        let mut gains = Vec::new();
-        self.extend(source, hour, &mut cost, &mut gains)?;
-        Ok((gains, cost))
+    pub fn append(&mut self, source: &mut dyn Source, hour: i32) -> Appended {
+        let mut appended = Appended::default();
+        appended.failed = self.extend(source, hour, &mut appended.cost, &mut appended.gains).err();
+        appended
     }
 }
