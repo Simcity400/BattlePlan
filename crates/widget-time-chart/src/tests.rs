@@ -2036,6 +2036,29 @@ mod interaction;
 mod said;
 mod reading;
 
+fn extents_of(h: &widget_core::model::series::History, shift: u32, count: usize) -> Option<widget_core::model::series::Exact> {
+    use widget_core::model::series::{Exact, Reading};
+    let mut scale = 0u8;
+    h.runs(0, (count as u64) << shift, |_, _, r| {
+        if let Some(Reading::Value { scale: s, .. }) = r {
+            scale = scale.max(*s);
+        }
+    });
+    let units = (0..count as u64)
+        .map(|b| {
+            let mut e: Option<(i64, i64)> = None;
+            h.runs(b << shift, (b + 1) << shift, |_, _, r| {
+                if let Some(Reading::Value { units, scale: s, .. }) = r {
+                    let u = units * 10i64.pow(u32::from(scale - s));
+                    e = Some(e.map_or((u, u), |(lo, hi)| (lo.min(u), hi.max(u))));
+                }
+            });
+            e.unwrap_or_default()
+        })
+        .collect();
+    Some(Exact::new(scale, units))
+}
+
 pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> TimeChartModel {
     let s = &full.series;
     let origin = s.origin();
@@ -2053,7 +2076,8 @@ pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> Tim
         let enter = edge.checked_sub(1).and_then(|e| line.history.at(e)).map(|p| (s.hour_of(u64::from(p.at)), s.value(&p.reading)));
         let name = full.name(&line.key).and_then(|t| t.text()).map_or_else(String::new, |t| t.as_str().to_owned());
         let readings: Vec<(i32, Value)> = line.history.points().into_iter().filter(|p| u64::from(p.at) >= edge).map(|p| (s.hour_of(u64::from(p.at)), s.value(&p.reading))).collect();
-        b.line(line.key.as_str(), who(&name, (i % 20) as u8)).window(shift, origin, sums, enter).readings(readings);
+        let extents = extents_of(&line.history, shift, sums.len());
+        b.line(line.key.as_str(), who(&name, (i % 20) as u8)).window(shift, origin, sums, extents, enter).readings(readings);
     }
     b.build().unwrap().into_model()
 }
@@ -2151,4 +2175,83 @@ fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its
     let edge = held.hour() - 10;
     assert!(matches!(&row(edge).value, TipValue::Exact(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
     assert_eq!(tip(edge).note, None);
+}
+
+fn held_and_hourly(values: &[Value], format: Format) -> (TimeChartModel, Kit) {
+    let end = H1936 + 63;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Score", format);
+    b.line("a", who("Country 0", 0)).readings((H1936..=end).map(|h| (h, values[usize::try_from(h - H1936).unwrap() % values.len()].clone())));
+    let full = b.build().unwrap().into_model();
+    (windowed(&full, 4, H1936 + 48), Kit::new())
+}
+
+fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
+    let d = draw(kit, m, None, &ChartState::default(), 500.0, 300.0);
+    crate::family::tooltip(m, &d.layout, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().find(|r| r.label == "Country 0").unwrap().value
+}
+
+fn exact_text(v: &TipValue) -> String {
+    match v {
+        TipValue::Exact(t) | TipValue::Partial { exact: t, .. } => t.clone(),
+        other => panic!("not a value: {other:?}"),
+    }
+}
+
+#[test]
+fn a_held_score_of_one_tenth_prints_exactly_one_tenth() {
+    let tenth = Value::known(Fixed::new(10_000, 5).unwrap());
+    let (m, kit) = held_and_hourly(&[tenth], Format::Decimal1);
+    let hourly = exact_text(&row_at(&kit, &m, H1936 + 50));
+    let held = row_at(&kit, &m, H1936 + 5);
+    assert!(matches!(&held, TipValue::Exact(t) if *t == hourly), "a held 0.1 prints as the hour's own reading {hourly:?}: {held:?}");
+}
+
+#[test]
+fn a_closed_score_tooltip_keeps_distinct_recorded_extrema_at_five_decimals() {
+    let (lo, hi) = (Fixed::new(102_400_001, 5).unwrap(), Fixed::new(102_400_002, 5).unwrap());
+    let (m, kit) = held_and_hourly(&[Value::known(lo), Value::known(hi)], Format::Decimal1);
+    let (a, z) = (exact_text(&row_at(&kit, &m, H1936 + 50)), exact_text(&row_at(&kit, &m, H1936 + 51)));
+    assert_ne!(a, z, "the hourly readings differ");
+    let held = row_at(&kit, &m, H1936 + 5);
+    assert!(matches!(&held, TipValue::Exact(t) if *t == format!("{a} – {z}")), "a held bucket says both recorded extremes exactly: {held:?}");
+}
+
+#[test]
+fn a_held_partial_reading_of_thirty_is_reported_as_partial_thirty() {
+    let partial = Value::partial(Fixed::integer(30), reason("only some divisions were read"), Bound::Partial);
+    let (m, kit) = held_and_hourly(&[partial], Format::Integer);
+    let held = row_at(&kit, &m, H1936 + 5);
+    assert!(matches!(&held, TipValue::Partial { exact, .. } if exact == "30"), "a held partial 30 is a partial 30, never an exact zero: {held:?}");
+}
+
+#[test]
+fn a_wider_draw_bucket_keeps_the_valued_child_of_a_mixed_held_bucket() {
+    use widget_core::model::series::{History, Summary, flag};
+    let known = Summary { first: 5.0, last: 5.0, min: 5.0, max: 5.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let missing = Summary { flags: flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY };
+    let h = History::windowed(4, 0, vec![known, missing], None, None, 32);
+    let pieces = crate::facts::pieces_of(&h, 5, 0, 31.0);
+    assert!(pieces.iter().any(|p| p.sum.has_value() && p.lo == 0 && p.hi == 16), "the known half is drawn: {pieces:?}");
+    assert!(pieces.iter().any(|p| p.sum.is_missing() && p.lo == 16), "and the missing half is a break: {pieces:?}");
+}
+
+#[test]
+fn hovering_before_the_first_recorded_hour_finds_nothing() {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let first = H1936 + 5;
+    let seven = Summary { first: 7.0, last: 7.0, min: 7.0, max: 7.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let exact = Some(Exact::new(0, vec![(7, 7), (7, 7)]));
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 40, "Score", Format::Integer);
+    b.first(first);
+    b.line("a", who("Country 0", 0)).window(4, H1936, vec![seven, seven], exact, Some((H1936 + 31, known(7)))).readings([(H1936 + 35, known(8))]);
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let d = draw(&kit, &m, None, &ChartState::default(), 500.0, 300.0);
+    assert!(d.layout.window.0 >= 5.0, "the whole chart starts at its first recorded hour: {:?}", d.layout.window);
+    let settled = crate::family::settle(&m, &d.layout, &ChartState { hover: Some(H1936 + 2), cursor: Some(H1936 + 2), ..ChartState::default() });
+    assert_eq!((settled.hover, settled.cursor), (None, None), "an hour before the first recorded hour is not inside the chart");
+    let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(first + 3)).unwrap();
+    let row = tip.rows.iter().find(|r| r.label == "Country 0").unwrap();
+    assert_eq!(row.hour, Some(first), "the held bucket is labelled from the first recorded hour");
+    assert!(tip.note.as_deref().is_some_and(|n| n.starts_with(&widget_core::date::format_date_range(first, H1936 + 15))), "{:?}", tip.note);
 }
