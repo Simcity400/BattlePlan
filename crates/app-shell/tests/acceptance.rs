@@ -1964,3 +1964,73 @@ fn the_appearance_page_offers_no_control_whose_value_nothing_reads() {
         }
     }
 }
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+fn png_claiming(width: u32, height: u32) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = b"IHDR".to_vec();
+    chunk.extend(width.to_be_bytes());
+    chunk.extend(height.to_be_bytes());
+    chunk.extend([8, 6, 0, 0, 0]);
+    out.extend(13u32.to_be_bytes());
+    out.extend(&chunk);
+    out.extend(crc32(&chunk).to_be_bytes());
+    out
+}
+
+#[test]
+fn oversized_imports_fail_without_buffering_the_whole_file() {
+    let run = Run::new("oversized");
+    let big = run.dir.join("big.json");
+    let mut text = vec![b' '; 8 << 20];
+    text.extend(br#"{"themeInputs":{}}"#);
+    std::fs::write(&big, text).unwrap();
+    let huge = run.dir.join("huge.png");
+    std::fs::write(&huge, png_claiming(1 << 20, 1 << 20)).unwrap();
+    let step = |job: Value, name: &str| vec![frames(1), start(job), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Files": "Dismiss" })), frames(1)];
+    run.play(script([step(json!({ "ImportTheme": { "from": big.to_string_lossy() } }), "big.json"), step(json!({ "StoreImage": { "from": huge.to_string_lossy(), "use_for": "Backdrop" } }), "huge.json")]), &[]);
+    let failed = |name: &str| run.snapshot(name)["fileFailure"].as_str().unwrap_or("").to_owned();
+    assert!(failed("big.json").contains(app_shell::theme_file::TOO_LARGE), "{}", failed("big.json"));
+    assert!(failed("huge.json").contains(app_shell::theme_file::NOT_DRAWABLE), "{}", failed("huge.json"));
+}
+
+#[test]
+fn damaged_image_data_and_missing_restored_backdrops_are_reported() {
+    let run = Run::new("damaged-image");
+    let damaged = run.dir.join("damaged.png");
+    let mut bytes = PNG_1X1.to_vec();
+    let data = bytes.windows(4).position(|window| window == b"IDAT").unwrap() + 6;
+    bytes[data] ^= 0xFF;
+    std::fs::write(&damaged, bytes).unwrap();
+    let end = run.play(script([vec![frames(1), start(json!({ "StoreImage": { "from": damaged.to_string_lossy(), "use_for": "Backdrop" } })), frames(1), json!("settle"), frames(2)]]), &[]);
+    assert!(end["fileFailure"].as_str().unwrap_or("").contains(app_shell::theme_file::NOT_A_PNG), "damaged pixel data is refused: {}", end["fileFailure"]);
+
+    let run = Run::new("restored-backdrop");
+    let mut restored = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    restored["appearance"]["backdrop"]["kind"] = json!({ "Image": "gone.png" });
+    run.play(script([vec![frames(1), app(json!({ "Settings": restored })), frames(1), json!("settle"), frames(1)]]), &[]);
+    let start_again = run.play(script([vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    assert!(notices(&start_again).iter().any(|text| text.contains("gone.png")), "a restored backdrop whose image is gone is reported at start: {:?}", notices(&start_again));
+}
+
+#[test]
+fn reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome() {
+    let run = Run::new("reimport");
+    let dusk = run.dir.join("dusk.json");
+    std::fs::write(&dusk, serde_json::to_vec(&theme_file("Dusk", "#0b0d11")).unwrap()).unwrap();
+    let import = || vec![frames(1), start(json!({ "ImportTheme": { "from": dusk.to_string_lossy() } })), frames(1), json!("settle"), frames(2)];
+    let end = run.play(script([import(), vec![app(json!({ "Theme": "Save" })), frames(1), json!("settle"), frames(1)], import(), vec![json!({ "snapshot": run.path("again.json") })]]), &[]);
+    let again = run.snapshot("again.json");
+    assert!(again["fileFailure"].as_str().unwrap_or("").contains(app_shell::theme_file::ALREADY_SAVED), "the second import says the theme is already saved: {} editor {}", again["fileFailure"], again["app"]["theme_editor"]);
+    assert_eq!(end["documents"]["settings"]["themes"].as_array().unwrap().len(), 1, "and no duplicate is made");
+}
