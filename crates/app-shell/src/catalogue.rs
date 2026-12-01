@@ -21,7 +21,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "apm-graph", "apm-table", "campaign-clock"]),
+    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "eapm", "campaign-clock"]),
     (
         "Politics",
         &[
@@ -115,8 +115,8 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "division-service-record",
         ],
     ),
-    ("Air", &["air-force-size", "air-kills-losses", "air-superiority-region", "air-superiority-timeline", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
-    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "minefields", "dockyards-and-repairs", "refits"]),
+    ("Air", &["air-force-size", "air-kills-losses", "air-superiority", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
+    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "admirals", "minefields", "dockyards-and-repairs", "refits"]),
     ("Occupation", &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"]),
     ("Intelligence", &["agency-comparison", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
 ];
