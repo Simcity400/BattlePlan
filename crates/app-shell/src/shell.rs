@@ -144,7 +144,7 @@ pub enum Done {
     Backdrop { name: String, result: Result<(), String> },
     Flags(crate::flags::Done),
     Held,
-    CacheSize { result: Result<(u64, Vec<String>), String> },
+    CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Repointed { role: Role, path: PathBuf, result: Result<(), String> },
@@ -260,6 +260,7 @@ pub struct Shell {
     pub(crate) flags: crate::flags::Art,
     cache: Option<CacheMeasure>,
     diagnostics_shown: bool,
+    diagnostics_visit: u64,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
@@ -441,6 +442,7 @@ impl Shell {
             flags: crate::flags::Art::default(),
             cache: None,
             diagnostics_shown: false,
+            diagnostics_visit: 0,
             copied: None,
             draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
@@ -984,13 +986,15 @@ impl Shell {
     fn diagnostics(&mut self) -> String {
         if !self.diagnostics_shown {
             self.diagnostics_shown = true;
+            self.diagnostics_visit += 1;
+            let visit = self.diagnostics_visit;
             self.cache = Some(CacheMeasure::Measuring);
             let data = self.folders.data.clone();
             self.pool.run(move || {
                 let mut unreadable = Vec::new();
                 let bytes = folder_bytes(&data, &mut unreadable);
-                Done::CacheSize { result: Ok((bytes, unreadable)) }
-            }, |why| Done::CacheSize { result: Err(why) });
+                Done::CacheSize { visit, result: Ok((bytes, unreadable)) }
+            }, move |why| Done::CacheSize { visit, result: Err(why) });
         }
         let settings = self.app.settings().value();
         let recordings: Vec<serde_json::Value> = self.readers.iter().map(|(role, reader)| {
@@ -1008,8 +1012,8 @@ impl Shell {
             "recordings": recordings,
             "progress": self.progress.as_ref().map(|(recording, branch, progress)| serde_json::json!({ "recording": recording.0, "branch": branch, "hoursBaked": progress.hours_baked, "hours": progress.hours })),
             "cache": match &self.cache {
-                Some(CacheMeasure::Measured { bytes, unreadable }) => serde_json::json!({ "bytes": bytes, "complete": unreadable.is_empty(), "unreadable": unreadable }),
-                Some(CacheMeasure::Failed(why)) => serde_json::json!({ "failed": why }),
+                Some(CacheMeasure::Measured { bytes, unreadable }) => serde_json::json!({ "bytes": bytes, "complete": unreadable.is_empty(), "unreadable": unreadable, "visit": self.diagnostics_visit, "when": "measured on entering this page" }),
+                Some(CacheMeasure::Failed(why)) => serde_json::json!({ "failed": why, "visit": self.diagnostics_visit }),
                 Some(CacheMeasure::Measuring) | None => serde_json::json!({ "measuring": true }),
             },
             "failures": failures,
@@ -1921,13 +1925,14 @@ impl Shell {
             }
             Done::Picked { path: None, .. } => {}
             Done::Held => {}
-            Done::CacheSize { result } => {
+            Done::CacheSize { visit, result } if visit == self.diagnostics_visit => {
                 self.cache = Some(match result {
                     Ok((bytes, unreadable)) => CacheMeasure::Measured { bytes, unreadable },
                     Err(why) => CacheMeasure::Failed(why),
                 });
                 self.redraw = true;
             }
+            Done::CacheSize { .. } => {}
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
             Done::Countries { scope, result } => {
                 if self.countries_asked.as_ref() == Some(&scope) {
