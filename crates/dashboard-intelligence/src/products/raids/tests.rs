@@ -166,6 +166,10 @@ fn a_raids_rows_are_pieces_with_its_phase_raider_and_launch() {
     assert_eq!(shown(&pieces(&steps, 25, &[])).last(), Some(&(20, 25, Some((4, 0, Some(7), true)))));
     let flew = pieces(&[step(10, native::PHASE_PREPARED, 0, Some(0), 0), step(15, native::PHASE_PREPARED, 0, Some(250), 0)], 29, &[]);
     assert_eq!(flew.iter().map(|piece| piece.unit.as_ref().is_some_and(|unit| unit.launched)).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(
+        [game_model::raids::PHASE_IN_PROGRESS, game_model::raids::PHASE_ENDED, game_model::raids::OUTCOME_SUCCESS, game_model::raids::OUTCOME_CRITICAL_SUCCESS],
+        [native::PHASE_IN_PROGRESS, native::PHASE_ENDED, native::OUTCOME_SUCCESS, native::OUTCOME_CRITICAL_SUCCESS]
+    );
 }
 
 #[test]

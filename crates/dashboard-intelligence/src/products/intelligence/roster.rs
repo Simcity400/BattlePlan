@@ -1,7 +1,7 @@
 
 use super::{
     Country, IDENTITY, Tags, branch, missing,
-    operative_content::{self, Art, CAPTURED, COOLDOWN, DISBANDED, KILLED, OPERATION, OPERATIVE_CATEGORY, OperativeContent},
+    operative_content::{self, Art, CAPTURED, COOLDOWN, OPERATION, OPERATIVE_CATEGORY, OperativeContent},
     placements::ACTIVE,
 };
 use dashboard_base::{Source, products::{LoadContext, at_hour::{At, AtHour, Edits, Held, Owner, Read, ReadsAt, field_columns, field_mask, warnings_through}}};
@@ -38,9 +38,7 @@ const TABLES: [TableId; 13] = [
 
 const AGENCY_FEATURE: u32 = 1 << 5;
 
-pub fn terminal(assignment: u32) -> bool {
-    matches!(assignment, DISBANDED | KILLED)
-}
+pub use game_model::operatives::terminal;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
