@@ -5,7 +5,7 @@ use timeline::Span;
 use widget_core::model::series::{Summary, flag};
 use widget_core::model::{CodecError, Reader, Writer};
 
-use crate::stream::{Decoder, Encoder, Reading, Record};
+use crate::stream::{Dark, Decoder, Encoder, Reading, Record};
 use crate::stream_replay::{SeriesEvent, SeriesReplay};
 
 pub const LEVELS: [u32; 3] = [4, 8, 12];
@@ -18,9 +18,13 @@ pub fn differs(a: Option<&Arc<str>>, b: Option<&Arc<str>>) -> bool {
     matches!((a, b), (Some(x), Some(y)) if x != y)
 }
 
+pub fn unlike(a: (Option<&Arc<str>>, Option<&Dark>), b: (Option<&Arc<str>>, Option<&Dark>)) -> bool {
+    differs(a.0, b.0) || matches!((a.1, b.1), (Some(x), Some(y)) if x != y)
+}
+
 pub fn recorded(replay: &SeriesReplay) -> Held {
     match replay.dark() {
-        Some(dark) => Held::Missing(Arc::clone(dark.reason())),
+        Some(dark) => Held::Dark(dark.clone()),
         None => Held::Value(1),
     }
 }
@@ -55,7 +59,7 @@ impl Sum {
     pub fn held(state: &Held) -> Sum {
         match state {
             Held::Absent => Sum { flags: flag::ABSENT | BREAKS, ..Sum::EMPTY },
-            Held::Missing(_) => Sum { flags: flag::MISSING | BREAKS, ..Sum::EMPTY },
+            Held::Missing(_) | Held::Dark(_) => Sum { flags: flag::MISSING | BREAKS, ..Sum::EMPTY },
             Held::Value(v) => Sum { first: *v, last: *v, min: *v, max: *v, flags: flag::VALUE | flag::EXACT },
         }
     }
@@ -143,6 +147,7 @@ pub enum Held {
     Absent,
     Value(i64),
     Missing(Arc<str>),
+    Dark(Dark),
 }
 
 impl Held {
@@ -157,21 +162,27 @@ impl Held {
         match self {
             Held::Value(v) => Reading::Value(*v),
             Held::Missing(why) => Reading::Missing(Arc::clone(why)),
+            Held::Dark(dark) => Reading::Missing(Arc::clone(dark.reason())),
             Held::Absent => Reading::Missing(Arc::from("")),
         }
     }
 
-    fn missing(&self) -> Option<Arc<str>> {
+    pub fn missing(&self) -> Option<&Arc<str>> {
         match self {
-            Held::Missing(why) => Some(Arc::clone(why)),
+            Held::Missing(why) => Some(why),
+            Held::Dark(dark) => Some(dark.reason()),
             Held::Value(_) | Held::Absent => None,
         }
+    }
+
+    fn explained(&self) -> Option<Held> {
+        self.missing().map(|_| self.clone())
     }
 
     pub fn scaled(&self, decimals: u8) -> Option<widget_core::Fixed> {
         match self {
             Held::Value(v) => widget_core::Fixed::from_i64(*v, decimals).ok(),
-            Held::Missing(_) | Held::Absent => None,
+            Held::Missing(_) | Held::Dark(_) | Held::Absent => None,
         }
     }
 
@@ -188,6 +199,7 @@ pub struct Bucket {
     pub sum: Sum,
     pub end: Held,
     pub reason: Option<Arc<str>>,
+    pub dark: Option<Dark>,
 }
 
 const L_SEED: u8 = 0;
@@ -202,9 +214,14 @@ fn put_held(w: &mut Writer, encoder: &mut Encoder, held: &Held, out: &mut Vec<u8
             w.u8(1);
             w.i64(*v);
         }
-        Held::Missing(why) => {
+        Held::Missing(why) | Held::Dark(Dark::Gap(why)) => {
             let id = define(encoder, why, out);
             w.u8(2);
+            w.u64(id);
+        }
+        Held::Dark(Dark::Blind(why)) => {
+            let id = define(encoder, why, out);
+            w.u8(3);
             w.u64(id);
         }
     }
@@ -217,11 +234,13 @@ fn define(encoder: &mut Encoder, text: &Arc<str>, out: &mut Vec<u8>) -> u64 {
     id
 }
 
-fn take_held(r: &mut Reader<'_>, decoder: &mut Decoder) -> Result<Held, CodecError> {
+fn take_held(r: &mut Reader<'_>, decoder: &mut Decoder, coverage: bool) -> Result<Held, CodecError> {
     Ok(match r.u8()? {
         0 => Held::Absent,
         1 => Held::Value(r.i64()?),
+        2 if coverage => Held::Dark(Dark::Gap(decoder.reason(r)?)),
         2 => Held::Missing(decoder.reason(r)?),
+        3 if coverage => Held::Dark(Dark::Blind(decoder.reason(r)?)),
         tag => return Err(CodecError::BadTag(tag)),
     })
 }
@@ -248,11 +267,11 @@ impl Population {
 
     pub fn resume(state: BTreeMap<u64, Held>, absent: Option<Arc<str>>) -> Self {
         let lines = state.iter().filter(|(k, h)| **k != RECORDED && **h != Held::Absent).map(|(k, h)| (*k, (h.reading(), i32::MIN))).collect();
-        let gap = match state.get(&RECORDED) {
-            Some(Held::Missing(why)) => Some(Arc::clone(why)),
+        let dark = match state.get(&RECORDED) {
+            Some(Held::Dark(dark)) => Some(dark.clone()),
             _ => None,
         };
-        Self { replay: SeriesReplay::resume_with(lines, gap, absent), state, keys: None }
+        Self { replay: SeriesReplay::resume_with(lines, dark, absent), state, keys: None }
     }
 
     fn held(&self, reading: Option<&Reading>) -> Held {
@@ -314,7 +333,7 @@ struct KeyAcc {
     since: i64,
     acc: [Sum; LEVELS.len()],
     changed: [bool; LEVELS.len()],
-    reason: [Option<Arc<str>>; LEVELS.len()],
+    reason: [Option<Held>; LEVELS.len()],
     varied: [bool; LEVELS.len()],
 }
 
@@ -344,9 +363,10 @@ impl LevelBuilder {
                 acc.acc[l] = acc.acc[l].then(Sum::held(&acc.state));
             }
             acc.changed[l] = true;
-            acc.varied[l] |= hour != start && differs(acc.reason[l].as_ref(), next.missing().as_ref());
+            let explained = next.explained();
+            acc.varied[l] |= hour != start && matches!((&acc.reason[l], &explained), (Some(was), Some(now)) if was != now);
             if hour == start || acc.reason[l].is_none() {
-                acc.reason[l] = next.missing();
+                acc.reason[l] = explained;
             }
         }
         acc.state = next;
@@ -401,10 +421,10 @@ impl LevelBuilder {
                 body.u64(key);
                 acc.acc[level].encode(&mut body);
                 put_held(&mut body, &mut encoder, &acc.state, &mut head);
-                match &acc.reason[level] {
-                    Some(why) => {
+                match acc.reason[level].as_ref().and_then(|held| held.missing().map(|why| (held, why))) {
+                    Some((held, why)) => {
                         let id = define(&mut encoder, why, &mut head);
-                        body.u8(1);
+                        body.u8(if matches!(held, Held::Dark(Dark::Blind(_))) { 3 } else { 1 });
                         body.u64(id);
                     }
                     None => body.u8(0),
@@ -415,7 +435,7 @@ impl LevelBuilder {
             acc.acc[level] = Sum::EMPTY;
             acc.changed[level] = false;
             acc.varied[level] = false;
-            acc.reason[level] = acc.state.missing();
+            acc.reason[level] = acc.state.explained();
         }
         let (bytes, held) = self.entry(level, bucket);
         bytes.extend_from_slice(&out);
@@ -430,14 +450,14 @@ impl LevelBuilder {
         if (hour == self.chunk.first() || crate::stream::segment_starts(hour)) && !records.iter().any(|r| matches!(r, Record::Seed { .. })) {
             return Err(refused(format!("hour {hour} starts a chunk or a 256-hour segment but holds no seed, so a reader starting there would not see what is held")));
         }
-        if hour == self.chunk.first() && !records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_))) {
-            return Err(refused(format!("the chunk's first hour {hour} is neither lit nor dark, so it says nothing about what was recorded")));
+        if records.iter().any(|r| matches!(r, Record::Seed { .. })) && !records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_))) {
+            return Err(refused(format!("the seed at hour {hour} is neither lit nor dark, so it says nothing about what was recorded")));
         }
         let changes = self.population.hour(hour, &records);
         let at = i64::from(hour);
         if hour == self.chunk.first() {
             for (key, next) in changes {
-                let reason = next.missing();
+                let reason = next.explained();
                 self.keys.insert(key, KeyAcc { state: next, since: at, reason: [reason.clone(), reason.clone(), reason], ..KeyAcc::default() });
             }
             self.seed();
@@ -506,7 +526,7 @@ impl LevelReader {
                 }
                 L_HOLD => {
                     let key = r.u64()?;
-                    let held = take_held(&mut r, &mut self.decoder)?;
+                    let held = take_held(&mut r, &mut self.decoder, key == RECORDED)?;
                     if kept(self.keys.as_ref(), key) {
                         self.carried.insert(key, held);
                     }
@@ -514,10 +534,12 @@ impl LevelReader {
                 L_BUCKET => {
                     let key = r.u64()?;
                     let sum = Sum::decode(&mut r)?;
-                    let end = take_held(&mut r, &mut self.decoder)?;
-                    let reason = if r.u8()? & 1 != 0 { Some(self.decoder.reason(&mut r)?) } else { None };
+                    let end = take_held(&mut r, &mut self.decoder, key == RECORDED)?;
+                    let flag = r.u8()?;
+                    let reason = if flag & 1 != 0 { Some(self.decoder.reason(&mut r)?) } else { None };
+                    let dark = reason.as_ref().filter(|_| key == RECORDED).map(|why| if flag & 2 != 0 { Dark::Blind(Arc::clone(why)) } else { Dark::Gap(Arc::clone(why)) });
                     if kept(self.keys.as_ref(), key) {
-                        records.insert(key, Bucket { sum, end, reason });
+                        records.insert(key, Bucket { sum, end, reason, dark });
                     }
                 }
                 tag => return Err(CodecError::BadTag(tag)),
@@ -526,11 +548,11 @@ impl LevelReader {
         let mut now: BTreeMap<u64, Bucket> = BTreeMap::new();
         for (key, held) in &self.carried {
             if !records.contains_key(key) && *held != Held::Absent {
-                let reason = match held {
-                    Held::Missing(why) => Some(Arc::clone(why)),
+                let dark = match held {
+                    Held::Dark(dark) => Some(dark.clone()),
                     _ => None,
                 };
-                now.insert(*key, Bucket { sum: Sum::held(held), end: held.clone(), reason });
+                now.insert(*key, Bucket { sum: Sum::held(held), end: held.clone(), reason: held.missing().cloned(), dark });
             }
         }
         for (key, bucket) in records {
@@ -548,9 +570,10 @@ impl LevelReader {
                 for (key, b) in now {
                     match before.get_mut(&key) {
                         Some(held) => {
-                            held.sum = held.sum.then(b.sum).vary(differs(held.reason.as_ref(), b.reason.as_ref()));
+                            held.sum = held.sum.then(b.sum).vary(unlike((held.reason.as_ref(), held.dark.as_ref()), (b.reason.as_ref(), b.dark.as_ref())));
                             held.end = b.end;
                             held.reason = held.reason.take().or(b.reason);
+                            held.dark = held.dark.take().or(b.dark);
                         }
                         None => {
                             let mut b = b;

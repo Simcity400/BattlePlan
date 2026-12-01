@@ -509,7 +509,7 @@ fn gaps_ending_before_a_trailing_timeline_do_not_reappear_at_its_start() {
                 out.dark(Dark::Gap(Arc::from("the recorder was not attached")));
             } else {
                 out.lit();
-                out.present(1, 1);
+                out.present(1, 1, 0);
             }
             let mut bytes = Vec::new();
             if hour == 0 {
@@ -580,7 +580,7 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
     let mut out = dataset::stream_out::HistoryOut::new();
     out.begin(first, true);
     out.lit();
-    out.present(1, 1);
+    out.present(1, 1, 0);
     let mut bytes = Vec::new();
     out.take(&mut Vec::new());
     out.seed(&mut bytes);
@@ -677,4 +677,33 @@ fn a_varied_dark_bucket_names_no_single_reason_at_every_level_and_when_combined(
         let bands: Vec<_> = gaps_of(&model).into_iter().filter(|g| shift != 8 || g.0 >= 256).collect();
         assert_eq!(bands, want, "shift {shift}");
     }
+}
+
+#[test]
+fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
+    use dataset::stream::Dark;
+    use widget_time_chart::Darkness;
+    const WHY: &str = "the score input was unavailable";
+    let mut source = series_hours(0, 111, |hour, out| match hour {
+        40..=42 | 64..=79 => out.dark(Dark::Gap(Arc::from(WHY))),
+        43..=49 | 80..=95 => out.dark(Dark::Blind(Arc::from(WHY))),
+        _ => {
+            out.lit();
+            out.set(7, Stored::Value(3));
+        }
+    });
+    let kinds = |model: &widget_time_chart::TimeChartModel| model.gap_spans().into_iter().map(|g| (g.first, g.last, g.kind)).collect::<Vec<_>>();
+    for shift in [0, 4] {
+        let (stepped, projected) = stepped_and_projected(&mut source, 0, 41, 55, shift);
+        let want = vec![(40, Some(42), Darkness::Gap), (43, Some(49), Darkness::Blind)];
+        assert_eq!(kinds(&stepped), want, "shift {shift}: stepping keeps a gap and a blindness with one text apart");
+        assert_eq!(kinds(&projected), want, "shift {shift}: and so does projecting");
+        assert!(gaps_of(&projected).iter().all(|g| g.2 == WHY), "shift {shift}: both bands keep their text");
+    }
+    let look = score_look();
+    let played = Played::open(&mut source, 0, 100, 4);
+    let held = crate::series::chart(&look, &played.slice(100), 100).unwrap();
+    let dark: Vec<_> = kinds(&held).into_iter().filter(|g| g.0 >= 64).collect();
+    assert_eq!(dark, [(64, Some(79), Darkness::Gap), (80, Some(95), Darkness::Blind)], "closed wholly dark buckets with one text and two kinds stay two bands");
+    assert_eq!(held.gap_at(85).map(|(_, kind, _)| kind), Some(Darkness::Blind), "the model says which kind explains an hour");
 }
