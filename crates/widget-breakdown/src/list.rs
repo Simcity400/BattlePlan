@@ -6,7 +6,7 @@ use widget_core::value::Text;
 use widget_core::{Look, Shown, TextValue, Value};
 
 use crate::facts::{self, Split};
-use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, ListArea, ListRow, Mark, Piece, Prior, Spoken, item_spoken, missing_marks, positive, printed, qualified, rest_spoken, row_colour, shown, shown_as, tab, text_mark, total_line, whole_spoken};
+use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, ListArea, ListRow, Mark, Piece, Prior, Spoken, inner_rect, item_spoken, missing_marks, positive, printed, qualified, rest_spoken, row_colour, shown, shown_as, tab, text_mark, total_line, whole_spoken};
 use crate::model::{BreakdownModel, Form};
 use widget_core::model::RowKey;
 
@@ -64,7 +64,7 @@ pub fn steady(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
     n == descendants(&pm.rows, c.cols.parent, j) && (0..=n).all(|m| unchanged(Some((t, top + m)), Some((&pm.rows, j + m)), None))
 }
 
-pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Spoken)) -> (ListArea, Vec<Entry>) {
+pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], tab_reserve: (bool, bool), prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Spoken)) -> (ListArea, Vec<Entry>) {
     let mut tops = Vec::with_capacity(lines.len());
     let mut y = 0.0;
     for l in lines {
@@ -75,7 +75,10 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Pri
     let viewport = rect.height().max(0.0);
     let scroll = c.state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
     let (pm, mut old, settled) = match prior {
-        Some(p) if p.same => (Some(p.model), p.layout.list.as_mut().map(|l| std::mem::take(&mut l.rows)).unwrap_or_default(), p.layout.composition == c.composition()),
+        Some(p) if p.same => {
+            let same_tabs = p.layout.list.as_ref().is_some_and(|l| l.tab_reserve == tab_reserve);
+            (Some(p.model), p.layout.list.as_mut().map(|l| std::mem::take(&mut l.rows)).unwrap_or_default(), p.layout.composition == c.composition() && same_tabs)
+        }
         _ => (None, Vec::new(), false),
     };
     let context = settled && pm.is_some_and(&steady_too);
@@ -118,7 +121,7 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Pri
     }
     let entries = lines.iter().zip(&tops).map(|(l, span)| Entry { piece: l.piece.clone(), name: name_at(c, l), span: *span, node: None }).collect();
     let pieces = lines.iter().map(|l| l.piece.clone()).collect();
-    (ListArea { rect, extent, scroll, tops, pieces, rows }, entries)
+    (ListArea { rect, extent, scroll, tops, pieces, rows, tab_reserve }, entries)
 }
 
 pub fn rows_below(c: &Ctx2<'_, '_>, i: usize) -> usize {
@@ -133,17 +136,19 @@ pub fn bands(c: &Ctx2<'_, '_>, piece: &Piece, band: Rect, marks: &mut Vec<Mark>)
     let (group, _) = group_key(piece);
     marks.push(Mark::Area { piece: piece.clone(), rect: Tween::from(band) });
     marks.push(Mark::Own(Some(piece.clone())));
-    if s.pinned.as_ref() == Some(piece) {
-        marks.push(Mark::Band { key: group.child("band"), rect: band, colour: cx.ink(st.selected_band) });
-    } else if s.hover.as_ref() == Some(piece) {
+    let pinned = s.pinned.as_ref() == Some(piece);
+    let focused = s.keyboard && s.focus.as_ref() == Some(piece);
+    if !pinned && s.hover.as_ref() == Some(piece) {
         marks.push(Mark::Band { key: group.child("band"), rect: band, colour: cx.ink(st.hover_band) });
     }
-    if s.keyboard && s.focus.as_ref() == Some(piece) {
+    if pinned || focused {
         marks.push(Mark::Focus { key: group.child("focus"), rect: band });
     }
 }
 
 pub struct Columns {
+    pub band_x0: f32,
+    pub band_x1: f32,
     pub name_x: f32,
     pub name_w: f32,
     pub bar_x: f32,
@@ -152,6 +157,8 @@ pub struct Columns {
     pub value_w: f32,
     pub share_x: f32,
     pub share_w: f32,
+    pub val_tab: bool,
+    pub share_tab: bool,
 }
 
 pub fn expanded(c: &Ctx2<'_, '_>, visible_rows: usize, narrow: bool) -> Vec<bool> {
@@ -184,12 +191,13 @@ pub fn expanded(c: &Ctx2<'_, '_>, visible_rows: usize, narrow: bool) -> Vec<bool
     open
 }
 
-fn value_text(c: &Ctx2<'_, '_>, v: &Value, right: f32, top: f32, height: f32, key: Key, ink: Color, marks: &mut Vec<Mark>) {
+#[expect(clippy::too_many_arguments, reason = "a row figure takes its geometry, font role, ink and partial-tab reservation")]
+fn value_text(c: &Ctx2<'_, '_>, v: &Value, right: f32, top: f32, height: f32, key: Key, font: scene_style::TypeRole, ink: Color, reserve_tab: bool, marks: &mut Vec<Mark>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let f = printed(v, &c.model.spec.0.format);
-    let reserve = st.partial_gap + cx.styles.table.partial_tab_w;
-    let t = cx.shape(&f.drawn, st.value_font, None);
+    let reserve = if reserve_tab { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
+    let t = cx.shape(&f.drawn, font, None);
     let x = right - reserve - t.width;
     marks.push(text_mark(key, x, top, height, t, ink));
     if qualified(f.look) {
@@ -198,14 +206,15 @@ fn value_text(c: &Ctx2<'_, '_>, v: &Value, right: f32, top: f32, height: f32, ke
     }
 }
 
-fn share_text(c: &Ctx2<'_, '_>, share: &widget_core::Share, right: f32, top: f32, height: f32, key: Key, marks: &mut Vec<Mark>) -> Look {
+#[expect(clippy::too_many_arguments, reason = "a row share takes its geometry and partial-tab reservation")]
+fn share_text(c: &Ctx2<'_, '_>, share: &widget_core::Share, right: f32, top: f32, height: f32, key: Key, reserve_tab: bool, marks: &mut Vec<Mark>) -> Look {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let f = share.text();
     if f.look.is_missing() {
         return f.look;
     }
-    let reserve = st.partial_gap + cx.styles.table.partial_tab_w;
+    let reserve = if reserve_tab { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
     let t = cx.shape(&f.drawn, st.share_font, None);
     marks.push(text_mark(key, right - reserve - t.width, top, height, t, Ink::of(cx).secondary));
     if qualified(f.look) {
@@ -233,24 +242,25 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let st = &cx.styles.breakdown;
     let t = &c.model.rows;
     let narrow = body.width() < st.narrow_below;
+    let inner = inner_rect(body, narrow, cx);
     let mut picture = Vec::new();
-    let total = total_line(c, Rect::new(body.x0, body.y0, body.x1, body.y0 + st.total_line_height), narrow, &mut picture);
+    let total = total_line(c, Rect::new(inner.x0, inner.y0, inner.x1, inner.y0 + st.total_line_height), narrow, &mut picture);
     let top = total.rect.y1 + st.total_gap;
-    let rect = Rect::new(body.x0, top.min(body.y1), body.x1, body.y1);
+    let inset = st.legend_band_inset;
+    let rect = Rect::new((inner.x0 - inset).max(body.x0), top.min(inner.y1), (inner.x1 + inset).min(body.x1), inner.y1);
     let visible_rows = ((rect.height() / st.parts_row_height).floor() as usize).max(1);
     let open = expanded(c, visible_rows, narrow);
-    let w = body.width();
+    let w = inner.width();
     let gap = if narrow { st.parts_gap_narrow } else { st.parts_gap };
     let name_w = if narrow { st.parts_name_narrow_max.min((w * st.parts_name_narrow_ratio).floor()) } else { st.parts_name_max.min((w * st.parts_name_ratio).floor()) };
     let value_w = if narrow { st.parts_value_narrow } else { st.parts_value_width };
     let share_w = if narrow { 0.0 } else { st.parts_share_width };
     let gaps = if narrow { gap + gap } else { gap + gap + gap };
     let bar_w = st.parts_bar_min.max(w - name_w - value_w - share_w - gaps);
-    let name_x = body.x0;
+    let name_x = inner.x0;
     let bar_x = name_x + name_w + gap;
     let value_x = bar_x + bar_w + gap;
     let share_x = if narrow { value_x + value_w } else { value_x + value_w + gap };
-    let cols = Columns { name_x, name_w, bar_x, bar_w, value_x, value_w, share_x, share_w };
     let max = scale_of(&c.tree.parts, |p| c.value(p).into_owned(), c.whole.rest.as_ref());
     let next_max = c.next.filter(|n| n.spec.0.form == Form::Parts).map(parts_max);
 
@@ -285,7 +295,13 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     if c.whole.rest.is_some() {
         lines.push(Line { piece: Piece::Rest, row: None, depth: 0, height: st.parts_row_height, open: None, last: false });
     }
-    let (list, mut entries) = area(c, rect, &lines, prior, |pm| parts_max(pm) == max, |line| part_row(c, line, &cols, (max, next_max), narrow));
+    let val_tab = lines.iter().any(|l| match l.row {
+        Some(i) => qualified(c.look(&c.value(i))),
+        None => c.whole.rest.as_ref().is_some_and(|r| qualified(c.look(r))),
+    });
+    let share_tab = qualified(c.whole_look()) && c.whole.withheld.is_none() && c.whole.unsplit.is_none();
+    let cols = Columns { band_x0: rect.x0, band_x1: rect.x1, name_x, name_w, bar_x, bar_w, value_x, value_w, share_x, share_w, val_tab, share_tab };
+    let (list, mut entries) = area(c, rect, &lines, (val_tab, share_tab), prior, |pm| parts_max(pm) == max, |line| part_row(c, line, &cols, (max, next_max), narrow));
     entries.insert(0, Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) });
     if c.whole.unsplit.is_some() {
         let mut m = Vec::new();
@@ -327,7 +343,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
     let ink = Ink::of(cx);
     let h = line.height;
     let mid = f32::midpoint(h, 0.0);
-    let band = Rect::new(c.model.rows.columns().first().map_or(g.name_x, |_| g.name_x), 0.0, g.share_x + g.share_w.max(0.0), h);
+    let band = Rect::new(g.band_x0, 0.0, g.band_x1, h);
     let mut marks = Vec::new();
     bands(c, &line.piece, band, &mut marks);
     let (group, _) = group_key(&line.piece);
@@ -352,7 +368,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
         if fill > 0.0 {
             marks.push(Mark::Hatch { key: k("bar"), rect: Tween::from(track.with_x(g.bar_x, g.bar_x + fill)), radius });
         }
-        value_text(c, &rest, g.value_x + g.value_w, 0.0, h, k("value"), ink.primary, &mut marks);
+        value_text(c, &rest, g.value_x + g.value_w, 0.0, h, k("value"), st.value_font, ink.primary, g.val_tab, &mut marks);
         shown_as(&mut marks, &Arc::from(""), "unaccounted", Shown::Missing);
         return (marks, rest_spoken(c, &rest));
     };
@@ -420,31 +436,46 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
             shown_as(&mut marks, &subject, "bar", Shown::Withheld);
         } else if let Some(kids) = segments {
             let pv = now.unwrap_or(0.0);
+            let drawn_kids: Vec<(usize, f32)> = kids
+                .iter()
+                .filter_map(|&kid| {
+                    let kv = positive(&c.value(kid))?;
+                    let w = (kv / pv) as f32 * fill;
+                    (w > 0.0).then_some((kid, w))
+                })
+                .collect();
+            let has_rest = matches!(&it.split, Split::Drawn { rest: Some(_) });
+            let hovered_seg = c.state.list.hover.as_ref().and_then(|hov| drawn_kids.iter().find(|&&(kid, _)| Piece::Row(c.model.rows.rows()[kid].key.clone()) == *hov).map(|&(kid, _)| kid));
             let mut sx = g.bar_x;
-            let usable = fill;
-            for &kid in &kids {
-                let kv = positive(&c.value(kid));
-                let Some(kv) = kv else { continue };
-                let w = (kv / pv) as f32 * usable;
-                if w <= 0.0 {
-                    continue;
-                }
+            for (idx, &(kid, w)) in drawn_kids.iter().enumerate() {
+                let is_last = idx + 1 == drawn_kids.len() && !has_rest;
                 let kc = crate::layout::child_colour(colour, crate::layout::tint_of(&c.model.rows, &c.cols, kid), &st.segment_tint_ratios, cx);
-                let seg = track.with_x(sx, (sx + w - st.segment_gap).max(sx));
+                let shown_kc = if hovered_seg.is_some_and(|h| h != kid) { kc.with_alpha(st.segment_dim_opacity) } else { kc };
+                let end = if is_last { (sx + w).min(g.bar_x + fill) } else { (sx + w - st.segment_gap).max(sx) };
+                let seg = track.with_x(sx, end);
                 let kkey = c.model.rows.rows()[kid].key.clone();
                 let (kg, _) = group_key(&Piece::Row(kkey.clone()));
                 marks.push(Mark::Area { piece: Piece::Row(kkey.clone()), rect: Tween::from(Rect::new(seg.x0, 0.0, seg.x1, h)) });
                 marks.push(Mark::Own(Some(Piece::Row(kkey.clone()))));
-                marks.push(Mark::Fill { key: kg.child("segment"), rect: Tween::from(seg), colour: kc, radius: 0.0, corners: Corners::SQUARE });
-                let klook = c.look(&c.value(kid));
-                if qualified(klook) || qualified(f.look) {
-                    marks.push(Mark::Hatch { key: kg.child("segment-hatch"), rect: Tween::from(seg), radius: 0.0 });
+                let (seg_r, seg_corners) = if is_last { (radius, Corners::ROUND_RIGHT) } else { (0.0, Corners::SQUARE) };
+                marks.push(Mark::Fill { key: kg.child("segment"), rect: Tween::from(seg), colour: shown_kc, radius: seg_r, corners: seg_corners });
+                let kv = c.value(kid);
+                let kf = printed(&kv, &c.model.spec.0.format);
+                if qualified(kf.look) || qualified(f.look) {
+                    marks.push(Mark::Hatch { key: kg.child("segment-hatch"), rect: Tween::from(seg), radius: seg_r });
                 }
-                shown_as(&mut marks, &c.subject(kid), "segment", if qualified(klook) || qualified(f.look) { Shown::Partial } else { Shown::Exact });
+                shown_as(&mut marks, &c.subject(kid), "segment", if qualified(kf.look) || qualified(f.look) { Shown::Partial } else { Shown::Exact });
                 let kname = facts::name_of(c.model.rows.cell(kid, c.cols.name).text().unwrap_or(it.name)).drawn;
-                if !narrow && w >= st.segment_label_min {
-                    let lt = cx.shape(&kname, st.label_font, Some((w - st.segment_label_pad - st.segment_label_pad).max(0.0)));
-                    if !lt.truncated {
+                let seg_w = seg.width();
+                if !narrow && seg_w >= st.segment_label_min {
+                    let room = (seg_w - st.segment_label_pad - st.segment_label_pad).max(0.0);
+                    let full = format!("{kname} {}", kf.drawn);
+                    let lt = cx.shape(&full, st.label_font, Some(room));
+                    let lt = if !lt.truncated { Some(lt) } else {
+                        let short = cx.shape(&kname, st.label_font, Some(room));
+                        (!short.truncated).then_some(short)
+                    };
+                    if let Some(lt) = lt {
                         let on = crate::layout::on_fill(kc, cx);
                         marks.push(text_mark(kg.child("segment-label"), sx + st.segment_label_pad, 0.0, h, lt, on));
                     }
@@ -452,9 +483,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
                 marks.push(Mark::Own(Some(line.piece.clone())));
                 sx += w;
             }
-            if let Split::Drawn { rest: Some(_) } = &it.split
-                && sx < g.bar_x + fill
-            {
+            if has_rest && sx < g.bar_x + fill {
                 marks.push(Mark::Hatch { key: k("rest"), rect: Tween::from(track.with_x(sx, g.bar_x + fill)), radius });
                 shown_as(&mut marks, &subject, "split rest", Shown::Missing);
             }
@@ -473,9 +502,14 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
         if let Split::Withheld(_) = it.split {
             shown_as(&mut marks, &subject, "split", Shown::Withheld);
         }
-        value_text(c, &it.value.value(), g.value_x + g.value_w, 0.0, h, k("value"), ink.primary, &mut marks);
+        let v_font = match line.depth {
+            0 => st.value_font,
+            1 => st.name_font,
+            _ => st.item_font,
+        };
+        value_text(c, &it.value.value(), g.value_x + g.value_w, 0.0, h, k("value"), v_font, ink.primary, g.val_tab, &mut marks);
         shown(&mut marks, &subject, "value", f.look);
-        let drawn = if g.share_w > 0.0 { it.share.as_ref().map(|s| share_text(c, s, g.share_x + g.share_w, 0.0, h, k("share"), &mut marks)).filter(|l| !l.is_missing()) } else { None };
+        let drawn = if g.share_w > 0.0 { it.share.as_ref().map(|s| share_text(c, s, g.share_x + g.share_w, 0.0, h, k("share"), g.share_tab, &mut marks)).filter(|l| !l.is_missing()) } else { None };
         share_shown(c, &it, drawn, &mut marks);
     }
     (marks, item_spoken(c, &it))

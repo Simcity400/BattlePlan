@@ -54,11 +54,15 @@ pub enum ColourRole {
     MissingFill,
     DataMeasure,
     MarkRing,
+    FillTint,
+    FillShade,
+    FillInkDark,
+    FillInkLight,
 }
 
 impl ColourRole {
-    pub const COUNT: usize = 43;
-    pub const ALL: [Self; 43] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing];
+    pub const COUNT: usize = 47;
+    pub const ALL: [Self; 47] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing, Self::FillTint, Self::FillShade, Self::FillInkDark, Self::FillInkLight];
     pub const fn name(self) -> &'static str {
         match self {
             Self::SurfaceCanvas => "surface-canvas",
@@ -104,6 +108,10 @@ impl ColourRole {
             Self::MissingFill => "missing-fill",
             Self::DataMeasure => "data-measure",
             Self::MarkRing => "mark-ring",
+            Self::FillTint => "fill-tint",
+            Self::FillShade => "fill-shade",
+            Self::FillInkDark => "fill-ink-dark",
+            Self::FillInkLight => "fill-ink-light",
         }
     }
 }
@@ -153,6 +161,10 @@ pub struct ColourRoles {
     pub missing_fill: Colour,
     pub data_measure: Colour,
     pub mark_ring: Colour,
+    pub fill_tint: Colour,
+    pub fill_shade: Colour,
+    pub fill_ink_dark: Colour,
+    pub fill_ink_light: Colour,
 }
 
 impl ColourRoles {
@@ -201,10 +213,14 @@ impl ColourRoles {
             ColourRole::MissingFill => self.missing_fill,
             ColourRole::DataMeasure => self.data_measure,
             ColourRole::MarkRing => self.mark_ring,
+            ColourRole::FillTint => self.fill_tint,
+            ColourRole::FillShade => self.fill_shade,
+            ColourRole::FillInkDark => self.fill_ink_dark,
+            ColourRole::FillInkLight => self.fill_ink_light,
         }
     }
 
-    pub(crate) const fn from_array(c: [Colour; 43]) -> Self {
+    pub(crate) const fn from_array(c: [Colour; 47]) -> Self {
         Self {
             surface_canvas: c[0],
             backdrop_glow_a: c[1],
@@ -249,6 +265,10 @@ impl ColourRoles {
             missing_fill: c[40],
             data_measure: c[41],
             mark_ring: c[42],
+            fill_tint: c[43],
+            fill_shade: c[44],
+            fill_ink_dark: c[45],
+            fill_ink_light: c[46],
         }
     }
 }
@@ -272,7 +292,7 @@ pub(crate) const LIGHT_INPUTS: ThemeInputs = ThemeInputs {
 pub(crate) const NEUTRAL_CHROMA_MIN: f64 = 0.012;
 pub(crate) const CONTRAST_RANGE: (f64, f64) = (50.0, 100.0);
 
-pub(crate) const COLOUR_SOURCES: [[Source; 43]; 2] = [
+pub(crate) const COLOUR_SOURCES: [[Source; 47]; 2] = [
     [
         Source::Input { input: Input::Canvas, alpha: None },
         Source::Input { input: Input::Accent, alpha: Some(0.0) },
@@ -317,6 +337,10 @@ pub(crate) const COLOUR_SOURCES: [[Source; 43]; 2] = [
         Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.03, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
         Source::Ramp { ramp: RampKind::Sequential, step: 4 },
         Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
     ],
     [
         Source::Input { input: Input::Canvas, alpha: None },
@@ -362,18 +386,22 @@ pub(crate) const COLOUR_SOURCES: [[Source; 43]; 2] = [
         Source::Literal { srgb: Srgb8::new(39, 39, 42), alpha: 0.025, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
         Source::Ramp { ramp: RampKind::Sequential, step: 4 },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(39, 39, 42), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
     ],
 ];
 
-pub(crate) const RESOLVE_ORDER: [[ColourRole; 43]; 2] = [
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing],
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing],
+pub(crate) const RESOLVE_ORDER: [[ColourRole; 47]; 2] = [
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight],
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight],
 ];
 
 #[cfg(test)]
-pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 43]; 2] = [
-    [ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::GlassPanel, ColourRole::SurfaceCanvas, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanelFlat, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
-    [ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::GlassPanel, ColourRole::SurfaceCanvas, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanelFlat, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
+pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 47]; 2] = [
+    [ColourRole::FillInkLight, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::GlassPanel, ColourRole::SurfaceCanvas, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanelFlat, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
+    [ColourRole::FillInkLight, ColourRole::GlassPanel, ColourRole::SurfaceCanvas, ColourRole::TextPrimary, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanelFlat, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
 ];
 
 pub(crate) const SERIES: [[Srgb8; 20]; 2] = [
@@ -564,6 +592,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TypeRole {
     FigureHero,
+    FigureTotal,
     FigureLarge,
     Title,
     Ui,
@@ -573,15 +602,17 @@ pub enum TypeRole {
     FigureStrong,
     Data,
     Label,
+    LabelStrong,
     Micro,
 }
 
 impl TypeRole {
-    pub const COUNT: usize = 11;
-    pub const ALL: [Self; 11] = [Self::FigureHero, Self::FigureLarge, Self::Title, Self::Ui, Self::Body, Self::BodyStrong, Self::Figure, Self::FigureStrong, Self::Data, Self::Label, Self::Micro];
+    pub const COUNT: usize = 13;
+    pub const ALL: [Self; 13] = [Self::FigureHero, Self::FigureTotal, Self::FigureLarge, Self::Title, Self::Ui, Self::Body, Self::BodyStrong, Self::Figure, Self::FigureStrong, Self::Data, Self::Label, Self::LabelStrong, Self::Micro];
     pub const fn name(self) -> &'static str {
         match self {
             Self::FigureHero => "type-figure-hero",
+            Self::FigureTotal => "type-figure-total",
             Self::FigureLarge => "type-figure-large",
             Self::Title => "type-title",
             Self::Ui => "type-ui",
@@ -591,6 +622,7 @@ impl TypeRole {
             Self::FigureStrong => "type-figure-strong",
             Self::Data => "type-data",
             Self::Label => "type-label",
+            Self::LabelStrong => "type-label-strong",
             Self::Micro => "type-micro",
         }
     }
@@ -601,6 +633,7 @@ pub(crate) const TYPE_MIN_SIZE: f32 = 10.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TypeScale {
     pub figure_hero: TypeStyle,
+    pub figure_total: TypeStyle,
     pub figure_large: TypeStyle,
     pub title: TypeStyle,
     pub ui: TypeStyle,
@@ -610,6 +643,7 @@ pub struct TypeScale {
     pub figure_strong: TypeStyle,
     pub data: TypeStyle,
     pub label: TypeStyle,
+    pub label_strong: TypeStyle,
     pub micro: TypeStyle,
 }
 
@@ -617,6 +651,7 @@ impl TypeScale {
     pub const fn get(&self, role: TypeRole) -> TypeStyle {
         match role {
             TypeRole::FigureHero => self.figure_hero,
+            TypeRole::FigureTotal => self.figure_total,
             TypeRole::FigureLarge => self.figure_large,
             TypeRole::Title => self.title,
             TypeRole::Ui => self.ui,
@@ -626,6 +661,7 @@ impl TypeScale {
             TypeRole::FigureStrong => self.figure_strong,
             TypeRole::Data => self.data,
             TypeRole::Label => self.label,
+            TypeRole::LabelStrong => self.label_strong,
             TypeRole::Micro => self.micro,
         }
     }
@@ -633,6 +669,7 @@ impl TypeScale {
     pub(crate) fn at(scale: Scale) -> Self {
         Self {
             figure_hero: TypeStyle::new(26.0, 30.0, 600, -0.02, true, scale),
+            figure_total: TypeStyle::new(22.0, 26.0, 600, -0.01, true, scale),
             figure_large: TypeStyle::new(17.0, 22.0, 600, -0.01, true, scale),
             title: TypeStyle::new(14.0, 18.0, 500, 0.0, false, scale),
             ui: TypeStyle::new(12.0, 16.0, 500, 0.0, false, scale),
@@ -642,6 +679,7 @@ impl TypeScale {
             figure_strong: TypeStyle::new(13.0, 18.0, 600, 0.0, true, scale),
             data: TypeStyle::new(12.0, 16.0, 500, 0.0, true, scale),
             label: TypeStyle::new(11.0, 14.0, 400, 0.0, true, scale),
+            label_strong: TypeStyle::new(11.5, 15.0, 600, 0.0, false, scale),
             micro: TypeStyle::new(10.0, 12.0, 600, 0.02, true, scale),
         }
     }
@@ -2178,20 +2216,29 @@ impl BarsStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BreakdownStyle {
+    pub pad_x: f32,
+    pub pad_top: f32,
+    pub pad_top_narrow: f32,
     pub ring_radius_max: f32,
     pub inner_width_ratio: f32,
     pub outer_width_ratio: f32,
     pub ring_gap: f32,
     pub sector_gap_px: f32,
+    pub outer_sector_gap_px: f32,
     pub hole_min: f32,
     pub list_gap: f32,
     pub legend_row_height: f32,
     pub legend_child_height: f32,
+    pub legend_item_height: f32,
+    pub legend_band_inset: f32,
     pub child_indent: f32,
     pub swatch: f32,
     pub swatch_radius: f32,
     pub child_tint_ratios: [f32; 2],
     pub centre_figure: TypeRole,
+    pub centre_figure_compact: TypeRole,
+    pub centre_compact_radius: f32,
+    pub centre_line_gap: f32,
     pub centre_label: TypeRole,
     pub legend_order: BreakdownLegendOrder,
     pub narrow_below: f32,
@@ -2242,6 +2289,7 @@ pub struct BreakdownStyle {
     pub parts_child_bar_radius: f32,
     pub min_bar: f32,
     pub segment_gap: f32,
+    pub segment_dim_opacity: f32,
     pub segment_label_min: f32,
     pub segment_label_pad: f32,
     pub tree_x: f32,
@@ -2268,6 +2316,8 @@ pub struct BreakdownStyle {
     pub mosaic_share_min_width: f32,
     pub mosaic_group_value_min_width: f32,
     pub mosaic_label_pad: f32,
+    pub mosaic_header_gap: f32,
+    pub mosaic_line_gap: f32,
     pub mosaic_active_width: f32,
     pub mosaic_value_opacity: f32,
     pub mosaic_group_shade_ratio: f32,
@@ -2303,6 +2353,8 @@ pub struct BreakdownStyle {
     pub top_rule: ColourRole,
     pub child_tint: ColourRole,
     pub group_tint: ColourRole,
+    pub fill_ink_dark: ColourRole,
+    pub fill_ink_light: ColourRole,
     pub active_line: ColourRole,
 }
 
@@ -2314,23 +2366,32 @@ pub enum BreakdownLegendOrder {
 impl BreakdownStyle {
     pub(crate) fn at(scale: Scale) -> Self {
         Self {
+            pad_x: scale.px(6.0),
+            pad_top: scale.px(7.0),
+            pad_top_narrow: scale.px(5.0),
             ring_radius_max: scale.px(132.0),
             inner_width_ratio: 0.38,
             outer_width_ratio: 0.17,
             ring_gap: scale.px(3.0),
             sector_gap_px: scale.px(1.5),
+            outer_sector_gap_px: scale.px(1.0),
             hole_min: scale.px(22.0),
             list_gap: scale.px(28.0),
             legend_row_height: scale.px(20.0),
-            legend_child_height: scale.px(18.0),
-            child_indent: scale.px(16.0),
-            swatch: scale.px(8.0),
+            legend_child_height: scale.px(19.0),
+            legend_item_height: scale.px(18.0),
+            legend_band_inset: scale.px(4.0),
+            child_indent: scale.px(14.0),
+            swatch: scale.px(10.0),
             swatch_radius: scale.px(2.0),
             child_tint_ratios: [0.12, 0.3],
-            centre_figure: TypeRole::FigureLarge,
+            centre_figure: TypeRole::FigureTotal,
+            centre_figure_compact: TypeRole::FigureLarge,
+            centre_compact_radius: scale.px(90.0),
+            centre_line_gap: scale.px(2.0),
             centre_label: TypeRole::Label,
             legend_order: BreakdownLegendOrder::Declared,
-            narrow_below: scale.px(396.0),
+            narrow_below: scale.px(400.0),
             ring_min: scale.px(44.0),
             ring_inset: scale.px(4.0),
             ring_left: scale.px(12.0),
@@ -2342,11 +2403,11 @@ impl BreakdownStyle {
             legend_value_width: scale.px(70.0),
             legend_share_width: scale.px(44.0),
             legend_gap: scale.px(6.0),
-            legend_name_gap: scale.px(8.0),
+            legend_name_gap: scale.px(6.0),
             legend_swatch_x: scale.px(14.0),
             legend_name_x: scale.px(30.0),
             chevron_width: scale.px(14.0),
-            child_swatch: scale.px(6.0),
+            child_swatch: scale.px(8.0),
             top_line_height: scale.px(28.0),
             top_line_gap: scale.px(4.0),
             total_line_height: scale.px(34.0),
@@ -2378,6 +2439,7 @@ impl BreakdownStyle {
             parts_child_bar_radius: scale.px(2.5),
             min_bar: scale.px(2.0),
             segment_gap: scale.px(1.0),
+            segment_dim_opacity: 0.65,
             segment_label_min: scale.px(36.0),
             segment_label_pad: scale.px(5.0),
             tree_x: scale.px(6.0),
@@ -2404,11 +2466,13 @@ impl BreakdownStyle {
             mosaic_share_min_width: scale.px(100.0),
             mosaic_group_value_min_width: scale.px(120.0),
             mosaic_label_pad: scale.px(6.0),
+            mosaic_header_gap: scale.px(8.0),
+            mosaic_line_gap: scale.px(2.0),
             mosaic_active_width: scale.px(1.5),
             mosaic_value_opacity: 0.85,
             mosaic_group_shade_ratio: 0.45,
             tile_tint_ratios: [0.0, 0.14, 0.26, 0.07],
-            label_margin: scale.px(3.0),
+            label_margin: scale.px(2.0),
             label_step: scale.px(2.5),
             label_step_count: 40,
             label_radial_shift: scale.px(6.0),
@@ -2419,14 +2483,14 @@ impl BreakdownStyle {
             name_font: TypeRole::Body,
             value_font: TypeRole::Data,
             share_font: TypeRole::Label,
-            total_font: TypeRole::FigureLarge,
-            unit_font: TypeRole::Label,
-            period_font: TypeRole::Label,
+            total_font: TypeRole::FigureTotal,
+            unit_font: TypeRole::Body,
+            period_font: TypeRole::Body,
             label_font: TypeRole::Label,
             item_font: TypeRole::Label,
-            sector_name_font: TypeRole::BodyStrong,
+            sector_name_font: TypeRole::LabelStrong,
             sector_share_font: TypeRole::Label,
-            mosaic_name_font: TypeRole::BodyStrong,
+            mosaic_name_font: TypeRole::LabelStrong,
             mosaic_value_font: TypeRole::Label,
             hover_band: ColourRole::RowHover,
             selected_band: ColourRole::RowSelected,
@@ -2434,11 +2498,13 @@ impl BreakdownStyle {
             secondary_ink: ColourRole::TextSecondary,
             missing_ink: ColourRole::Missing,
             other_mark: ColourRole::TextTertiary,
-            track_ground: ColourRole::BarTrack,
+            track_ground: ColourRole::RowHover,
             tree_rule: ColourRole::HairlineStrong,
             top_rule: ColourRole::Hairline,
-            child_tint: ColourRole::MarkRing,
-            group_tint: ColourRole::SurfaceCanvas,
+            child_tint: ColourRole::FillTint,
+            group_tint: ColourRole::FillShade,
+            fill_ink_dark: ColourRole::FillInkDark,
+            fill_ink_light: ColourRole::FillInkLight,
             active_line: ColourRole::TextPrimary,
         }
     }

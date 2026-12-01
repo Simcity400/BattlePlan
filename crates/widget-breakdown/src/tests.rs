@@ -1506,3 +1506,23 @@ fn an_unchanged_step_after_resting_on_a_collapsed_parts_segment_keeps_every_grou
     let steps = vec![step(collapsed_segments(), None, NARROW, vec![Poke::Move(at)])];
     assert_eq!(widget_core::testing::kept_matches_full(&check, &steps).map(|_| ()), Ok(()));
 }
+
+#[test]
+fn adding_a_partial_part_realigns_kept_list_values() {
+    let kit = Kit::new();
+    let refused = refused();
+    let check = kit_of(&kit, &summary, &refused, 0);
+    for form in [Form::Parts, Form::Ring] {
+        let mut a = BreakdownBuilder::new(1, form, "Spent", Format::Integer);
+        a.whole(known(1));
+        a.part("p0", who("Alpha", 0), known(163));
+        a.part("p1", who("Beta", 1), known(644));
+        let mut b = BreakdownBuilder::new(2, form, "Spent", Format::Integer);
+        b.whole(known(1));
+        b.part("p0", who("Alpha", 0), known(163));
+        b.part("p1", who("Beta", 1), known(644));
+        b.part("p2", who("Gamma", 2), partial(1, "One hour was not read."));
+        let steps = vec![step(a.build().unwrap(), None, (700.0, 300.0), Vec::new()), step(b.build().unwrap(), None, (700.0, 300.0), Vec::new())];
+        assert_eq!(widget_core::testing::kept_matches_full(&check, &steps).map(|_| ()), Ok(()), "{form:?}");
+    }
+}
