@@ -1208,7 +1208,7 @@ impl HitShape {
     fn contains(&self, t: &Transform, f: f32, p: Point) -> bool {
         match *self {
             HitShape::Rect(r) => transform_rect(t, rect_at(r, f)).contains(p),
-            HitShape::Band(band) => band.posed(t).contains(p, f),
+            HitShape::Band(band) => band.posed(t, f).contains(p, f),
             HitShape::Sector { centre, radii, angles } => {
                 let (a0, a1) = angles_at(angles, f);
                 let span = (a1 - a0).abs();
@@ -1224,8 +1224,8 @@ impl HitShape {
         match *self {
             HitShape::Rect(r) => transform_rect(t, rect_at(r, f)),
             HitShape::Band(band) => {
-                let posed = band.posed(t);
-                let (y0, y1) = posed.edges.from.lerp(posed.edges.to, f).span();
+                let posed = band.posed(t, f);
+                let (y0, y1) = posed.edges.from.span();
                 Rect::new(posed.x.0.min(posed.x.1), y0, posed.x.0.max(posed.x.1), y1)
             }
             HitShape::Sector { centre, radii, angles } => {

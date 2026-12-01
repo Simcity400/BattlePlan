@@ -2638,6 +2638,21 @@ fn a_band_hit_is_its_true_extent_at_the_posed_fraction() {
 }
 
 #[test]
+fn a_band_translated_from_a_large_origin_hits_its_shaded_pixel() {
+    let far = 2f32.powi(24);
+    let flat = |top: f32, bottom: f32| BandEdges { a0: top, a1: bottom, b0: top, b1: bottom };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let slot = b.slot(Key::of("far"), Transform::translate(0.0, -far));
+    b.set_slot(slot);
+    b.hit_band(Key::of("band hit"), (0.0, 10.0), Tween::new(flat(far, far + 2.0), flat(far + 2.0, far + 4.0)), 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    scene.set_fraction(0.5);
+    assert_eq!(scene.hit(Point::new(5.5, 0.5)), Some(Key::of("band hit")), "the shader mixes the edges to 0 and 4 before it translates them");
+    assert_eq!(scene.extent(Key::of("band hit")), Some(Rect::new(0.0, 0.0, 10.0, 4.0)));
+}
+
+#[test]
 fn band_ease_is_exact_when_straight_and_monotone_and_flat_ended_when_curved() {
     for k in 0..=20 {
         let u = k as f32 / 20.0;
