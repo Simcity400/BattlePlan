@@ -110,6 +110,11 @@ fn air_force_size_is_a_function_of_the_recording_and_pinned() {
     pinned(Registration::Stream(&crate::air_force::DATASET), 1, "5752 bytes c5cd17440775441a882e2d07aa2eab46bc29ba153e11003157dae0ea21afde92");
 }
 
+#[test]
+fn navy_size_is_a_function_of_the_recording_and_pinned() {
+    pinned(Registration::Stream(&crate::navy::DATASET), 1, "4623 bytes 9835556cd81cf07944486e64e16cebadebab9b3e105b26837b5be67aa2d5330a");
+}
+
 struct Hours {
     chunks: Vec<Span>,
     hours: Vec<(i32, Vec<u8>)>,
@@ -176,7 +181,7 @@ fn labels() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0)];
+const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0)];
 
 #[test]
 fn every_country_line_view_names_its_lines_from_the_labels_and_shows_the_top_countries() {
