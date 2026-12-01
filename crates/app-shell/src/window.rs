@@ -26,6 +26,7 @@ struct Driver {
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     pointer: egui::Pos2,
     until: Option<u32>,
+    window: Option<Arc<Winit>>,
     writers: Vec<timeline::Writer<dataset::StateCodec>>,
 }
 
@@ -66,6 +67,11 @@ impl Driver {
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
                 Action::HoldPool(held) => shell.hold_pool(held),
+                Action::OsClick(label) => {
+                    let at = shell.pressable(&label, shell.find(&label))? * shell.chrome_scale();
+                    let window = self.window.as_ref().ok_or("os-click needs the window")?;
+                    native_click(window, at)?;
+                }
                 Action::Rename([from, to]) => std::fs::rename(&from, &to).map_err(|error| format!("{}: {error}", from.display()))?,
                 Action::ReplaceOnOpen(from) => shell.replace_on_open(from),
                 Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
@@ -186,6 +192,7 @@ impl ApplicationHandler<Back> for Main {
         let ctx = egui::Context::default();
         let mut state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         state.init_accesskit(event_loop, &window, self.proxy.clone());
+        remember_native(&window);
         window.set_visible(true);
         self.state = Some(state);
         let (drawn, proxy, failed, wake) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), sender.clone());
@@ -267,7 +274,7 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(
 }
 
 fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>) -> Result<(), String> {
-    let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), ..Driver::default() };
+    let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
     let _ = platform::meter::precise_thread_ns();
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
     let mut state = window_state(&window, false);
@@ -282,12 +289,13 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let (mut events, mut focused, mut last) = (Vec::new(), true, Instant::now());
     let mut app = Vec::new();
     loop {
+        let zoom = shell.interface_zoom();
         let waiting = !state.visible() || turned == Turn::Idle;
         let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
         let first = inputs.recv_timeout(if waiting { Duration::from_secs_f64(longest) } else { Duration::ZERO });
         let mut redraw = false;
         let mut take = |message: Message, events: &mut Vec<egui::Event>, app: &mut Vec<AppEvent>, redraw: &mut bool| match message {
-            Message::Events(more) => events.extend(more),
+            Message::Events(more) => events.extend(more.into_iter().map(|event| unzoomed(event, zoom))),
             Message::Window(next) => state = next,
             Message::Scale(next) => scale = next,
             Message::Focused(on) => focused = on,
@@ -375,5 +383,50 @@ pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::scrip
     match failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
         Some(why) => Err(why),
         None => Ok(()),
+    }
+}
+
+static NATIVE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn remember_native(window: &Winit) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::Win32(handle) = handle.as_raw()
+    {
+        let _ = NATIVE.set(handle.hwnd.get());
+    }
+}
+
+#[cfg(not(windows))]
+fn remember_native(_: &Winit) {}
+
+#[cfg(windows)]
+fn native_click(_: &Winit, at: egui::Pos2) -> Result<(), String> {
+    use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+    let hwnd = *NATIVE.get().ok_or("the window has no Win32 handle")?;
+    let (x, y) = (at.x.round() as u16, at.y.round() as u16);
+    let place = ((u32::from(y) << 16) | u32::from(x)) as isize;
+    for (message, held) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0)] {
+        // SAFETY: the handle is this process's live window, and PostMessageW only queues the message for it.
+        let posted = unsafe { PostMessageW(hwnd as _, message, held as usize, place) };
+        if posted == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn native_click(_: &Winit, _: egui::Pos2) -> Result<(), String> {
+    Err("os-click is only built for Windows".into())
+}
+
+fn unzoomed(event: egui::Event, zoom: f32) -> egui::Event {
+    match event {
+        egui::Event::PointerMoved(at) => egui::Event::PointerMoved((at.to_vec2() / zoom).to_pos2()),
+        egui::Event::PointerButton { pos, button, pressed, modifiers } => egui::Event::PointerButton { pos: (pos.to_vec2() / zoom).to_pos2(), button, pressed, modifiers },
+        other => other,
     }
 }

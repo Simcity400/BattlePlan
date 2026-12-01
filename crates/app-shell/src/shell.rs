@@ -1588,6 +1588,14 @@ impl Shell {
         });
     }
 
+    pub fn interface_zoom(&self) -> f32 {
+        zoom(self.app.settings().value())
+    }
+
+    pub fn chrome_scale(&self) -> f32 {
+        self.pixels_per_point
+    }
+
     pub fn replace_on_open(&mut self, from: PathBuf) {
         self.replace_on_open = Some(from);
     }
