@@ -162,6 +162,7 @@ pub struct Store {
     streams: Streams,
     windows: HashMap<(Instance, Scope), Held>,
     refreshes: u64,
+    bakes: u64,
     cost: chart_read::Cost,
 }
 
@@ -201,13 +202,20 @@ impl Store {
             streams: HashMap::new(),
             windows: HashMap::new(),
             refreshes: 0,
+            bakes: 0,
             cost: chart_read::Cost::default(),
         };
         store.reread_report();
         store
     }
 
-    pub fn reread_report(&mut self) {
+    pub fn bake_ended(&mut self) {
+        self.bakes += 1;
+        self.damaged.clear();
+        self.reread_report();
+    }
+
+    fn reread_report(&mut self) {
         let manifest = Manifest { recording: self.recording.clone(), span: self.span };
         self.withheld = match dataset::read_report(&self.cache, &manifest) {
             Ok(Some(lines)) => lines.into_iter().filter_map(|(instance, reported)| if let Reported::Withheld(why) = reported { Some((instance, why)) } else { None }).collect(),
@@ -279,7 +287,7 @@ impl Store {
     fn table(&mut self, instance: &Instance, request: &Request, chunk: usize) -> Found {
         for at in (0..=chunk).rev() {
             if let Some(why) = self.damaged.get(&(instance.clone(), at)) {
-                return Found::Damaged { chunk: self.chunks[at], why: why.clone() };
+                return Found::Damaged { chunk: self.chunks[at], why: why.clone(), bake: self.bakes };
             }
             let hour = if at == chunk { request.hour } else { self.chunks[at].last() };
             match self.at(instance, at, hour) {
@@ -298,7 +306,7 @@ impl Store {
                         Failure::Damaged { chunk, .. } => {
                             let why = error.to_string();
                             self.lose(instance, at, why.clone());
-                            Found::Damaged { chunk, why }
+                            Found::Damaged { chunk, why, bake: self.bakes }
                         }
                         Failure::Other(why) => Found::Failed(why),
                     };
@@ -365,7 +373,7 @@ impl Store {
                 Failure::Damaged { chunk: span, .. } => {
                     let why = if why.is_empty() { error.to_string() } else { why };
                     self.lose(instance, chunk, why.clone());
-                    Found::Damaged { chunk: span, why }
+                    Found::Damaged { chunk: span, why, bake: self.bakes }
                 }
                 Failure::Other(why) => Found::Failed(why),
             },
@@ -382,7 +390,7 @@ impl Store {
         let (first, shift) = window_at(branch, scope, hour);
         let (Some(a), Some(z)) = (dataset::chunk_of(&self.chunks, first), dataset::chunk_of(&self.chunks, hour)) else { return Found::Outside };
         if let Some((chunk, why)) = (a..=z).find_map(|c| self.damaged.get(&(instance.clone(), c)).map(|why| (c, why))) {
-            return Found::Damaged { chunk: self.chunks[chunk], why: why.clone() };
+            return Found::Damaged { chunk: self.chunks[chunk], why: why.clone(), bake: self.bakes };
         }
         let Some(registration) = (self.registered)(instance.name()) else {
             return Found::Failed(format!("{instance} is not a registered dataset, so the files it is baked into are not known"));

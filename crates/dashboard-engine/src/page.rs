@@ -284,6 +284,10 @@ impl Page {
         self.engine.repaired(damage);
     }
 
+    pub fn bake_ended(&mut self) {
+        self.engine.bake_ended();
+    }
+
     pub fn retry(&mut self, widget: usize) -> bool {
         self.engine.retry(self.widgets[widget].source())
     }
