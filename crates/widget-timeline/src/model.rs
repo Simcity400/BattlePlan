@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
+pub use widget_core::model::Darkness;
 use widget_core::value::{Reason, Text};
 use widget_core::{Art, TextValue};
 
@@ -140,6 +141,7 @@ pub enum Height {
 pub struct Gap {
     pub first: i32,
     pub last: Option<i32>,
+    pub kind: Darkness,
     pub reason: Reason,
 }
 
@@ -491,16 +493,48 @@ fn refusal_of(e: DeltaError) -> Refusal {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLONES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn gaps_stepped(old: &TimelineSpec, next: &TimelineSpec, hour: i32) -> Option<Result<(), BuildError>> {
+    if next.first != old.first || next.scope != old.scope || next.height != old.height || next.legend != old.legend || next.empty != old.empty {
+        return None;
+    }
+    let keep = old.gaps.len() - usize::from(old.gaps.last().is_some_and(|g| g.last.is_none()));
+    if next.gaps.len() < keep || next.gaps.get(..keep) != old.gaps.get(..keep) {
+        return None;
+    }
+    let mut after = keep.checked_sub(1).map_or(i64::MIN, |i| next.gaps[i].last.map_or(i64::MAX, i64::from));
+    for (k, g) in next.gaps.iter().enumerate().skip(keep) {
+        if i64::from(g.first) <= after || g.last.is_some_and(|l| l < g.first) || (g.last.is_none() && k + 1 != next.gaps.len()) {
+            return Some(Err(BuildError::GapOrder));
+        }
+        if g.first > hour || g.last.is_some_and(|l| l > hour) {
+            return Some(Err(BuildError::GapLater));
+        }
+        after = g.last.map_or(i64::MAX, i64::from);
+    }
+    Some(Ok(()))
+}
+
 fn admits(m: &TimelineModel, d: &TimelineDelta) -> Result<(), Refusal> {
     let hour = d.hour.unwrap_or(m.hour);
-    let quick = d.spec.is_none() && d.lanes.is_empty() && d.runs.reset.is_none() && d.runs.dropped == 0 && hour >= m.hour;
+    let spec = match &d.spec {
+        None => Some(Ok(())),
+        Some(next) => gaps_stepped(&m.spec.0, next, hour),
+    };
+    let quick = spec.is_some() && d.lanes.is_empty() && d.runs.reset.is_none() && d.runs.dropped == 0 && hour >= m.hour;
     if !quick {
+        #[cfg(test)]
+        CLONES.with(|c| c.set(c.get() + 1));
         let mut whole = m.clone();
         whole.change(d).map_err(refusal_of)?;
         return check(&whole).map_err(Refusal::from);
     }
+    spec.unwrap_or(Ok(()))?;
     m.runs.check(&d.runs).map_err(refusal_of)?;
-    check_spec(hour, &m.spec.0)?;
     let first = m.spec.0.first;
     for (k, column, _) in &d.runs.cells {
         let fixed = match usize::try_from(*column) {
@@ -697,8 +731,8 @@ impl TimelineBuilder {
         self
     }
 
-    pub fn gap(&mut self, first: i32, last: Option<i32>, reason: Reason) -> &mut Self {
-        self.spec.gaps.push(Gap { first, last, reason });
+    pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: Reason) -> &mut Self {
+        self.spec.gaps.push(Gap { first, last, kind, reason });
         self
     }
 
@@ -786,13 +820,15 @@ impl Codec for Gap {
     fn encode(&self, w: &mut Writer) {
         w.i64(i64::from(self.first));
         w.opt(&self.last, |w, l| w.i64(i64::from(*l)));
+        self.kind.encode(w);
         self.reason.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let first = hour_of(r)?;
         let last = r.opt(hour_of)?;
-        Ok(Gap { first, last, reason: Reason::decode(r)? })
+        let kind = Darkness::decode(r)?;
+        Ok(Gap { first, last, kind, reason: Reason::decode(r)? })
     }
 }
 

@@ -323,15 +323,19 @@ impl Theme {
     }
 
     pub fn with_appearance(&self, appearance: &Appearance) -> Theme {
+        self.with_appearance_in(&ModeDesign::live(self.mode()), appearance)
+    }
+
+    pub(crate) fn with_appearance_in(&self, view: &ModeDesign, appearance: &Appearance) -> Theme {
         let wanted = appearance.within();
         let mut theme = Theme { appearance: wanted, ..self.clone() };
         if wanted.same_glass(&self.appearance) {
             theme.appearance = Appearance { glass: self.appearance.glass, chrome_glass: self.appearance.chrome_glass, ..wanted };
             return theme;
         }
-        match glaze(&GATE, &self.colour, &self.series, self.mode(), &wanted) {
+        match glaze(view, &self.colour, &self.series, &wanted) {
             Some(glazed) => {
-                theme.panel = Panel::of(&GATE, |role| glazed.colour.get(role));
+                theme.panel = Panel::of(view.gate, |role| glazed.colour.get(role));
                 theme.colour = glazed.colour;
                 theme.report = glazed.report;
                 theme.appearance = glazed.appearance;

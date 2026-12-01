@@ -47,7 +47,7 @@ fn a_click_pins_what_the_hover_showed() {
     let mid = Point::new(l.to_px(f32::midpoint(g.x0, g.x1)), l.plot.centre().y);
     moved(&kit, &mut panel, mid);
     let hovered = panel.tooltip().expect("the hover shows the gap");
-    assert_eq!(hovered.note.as_deref(), Some("Game not running"), "{hovered:?}");
+    assert_eq!(hovered.note.as_deref(), Some("No session was recorded. Game not running"), "the note is the kind, then the text: {hovered:?}");
     click(&kit, &mut panel, mid);
     assert_eq!(panel.tooltip(), Some(hovered), "the pin shows what the hover showed");
 }
