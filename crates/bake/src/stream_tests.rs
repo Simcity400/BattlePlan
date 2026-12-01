@@ -383,6 +383,10 @@ impl dataset::Fold for Counted {
         self.shown.take_day(out)
     }
 
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
     fn series(&mut self) -> Option<&mut SeriesOut> {
         Some(&mut self.out)
     }
@@ -516,6 +520,27 @@ fn extending_a_chunk_inside_its_last_bucket_rebuilds_that_bucket() {
     for (l, &shift) in LEVELS.iter().enumerate() {
         assert_eq!(stored[l + 1], levels[l], "the level of 2^{shift} hours summarises the hours of the chunk it belongs to, not a shorter bake's");
     }
+}
+
+#[test]
+fn a_busy_chain_releases_daily_before_images_while_its_series_runs() {
+    let root = crate::test_fold::temp_dir("busy-chain-day");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let chunk = Span::new(0, 499).unwrap();
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("churning").param("chunk", "0"), 1);
+    let held = drive::acquire(&cache, &key, chunk, || std::sync::Arc::new(dataset::State::default())).unwrap().unwrap();
+    let stop = AtomicBool::new(false);
+    let churning = crate::test_fold::Churning::new();
+    let shown = std::sync::Arc::clone(&churning.shown);
+    let mut lanes = [Lane::new(key)];
+    let mut stream = [StreamLane::new(0, keys("churning", chunk), chunk)];
+    let mut folds = [Folding::Chain(Box::new(churning))];
+    drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
+    assert!(matches!(lanes[0].done, Some(Ok(Done::Skipped(crate::Skip::WriterBusy)))), "the chain's writer was busy: {:?}", lanes[0].done);
+    assert!(stream[0].done.as_ref().is_some_and(|done| done.is_ok()), "the series lane ran its whole pass: {:?}", stream[0].done);
+    let records = shown.lock().unwrap().day_records();
+    assert!(records <= 48, "a row came and went every hour for 500 hours and the dead chain's day still holds {records} records");
+    drop(held);
 }
 
 struct Careless {

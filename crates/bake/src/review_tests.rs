@@ -1025,3 +1025,33 @@ fn a_lane_never_reports_days_it_did_not_write() {
         reads_every_hour(&cache, &key, span);
     }
 }
+
+#[test]
+fn a_cell_the_fold_could_not_place_fails_its_unit_by_name() {
+    let cases: [(&str, i32, fn(&mut dataset::Shown<u32>)); 3] = [
+        ("row 9 is not shown", 40, |s| s.set_cell(9, 0, crate::test_fold::number(1))),
+        ("row 9 is not shown", 0, |s| s.set_cell(9, 0, crate::test_fold::number(1))),
+        ("the columns changed this hour and row 1 was not set whole", 40, |s| {
+            s.reset(vec![widget_core::model::Column::new("other", "other")]);
+            s.set_cell(1, 0, crate::test_fold::number(1));
+        }),
+    ];
+    for (named, at, mistake) in cases {
+        let root = dir("misplaced");
+        let cache = Cache::new(&root.0, u64::MAX).unwrap();
+        let span = Span::new(0, 99).unwrap();
+        let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("misplaced"), 1);
+        let stop = AtomicBool::new(false);
+        let mut lanes = [Lane::new(key.clone())];
+        let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(crate::test_fold::Mistaken::new(at, mistake))];
+        drive::produce_chains(&cache, span, &mut lanes, &mut folds, &mut Hours { stop: None }, &stop);
+        let done = match drive::finish(&cache, span, &mut lanes[0]) {
+            Finished::Done(done) => done,
+            Finished::Rebuild => panic!("{named}: a fold's mistake is not damage to rebuild"),
+        };
+        let why = done.expect_err("a unit whose fold could not place a cell is never baked").to_string();
+        assert!(why.contains(dataset::MISPLACED) && why.contains(named) && why.contains(&format!("hour {at}")), "{named} at hour {at}: {why}");
+        let through = cache.open(&key, span, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
+        assert!(through.is_none_or(|through| through < at), "{named}: nothing from hour {at} on is stored, through {through:?}");
+    }
+}
