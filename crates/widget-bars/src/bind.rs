@@ -20,6 +20,10 @@ pub enum Measure {
     RaceParts { value: Arc<str>, parts: Parts },
     Shares { whole: Arc<str>, parts: Parts },
     Stacked { whole: Arc<str>, parts: Parts },
+    Need { value: Arc<str>, need: Arc<str> },
+    Paired { left: Arc<str>, right: Arc<str>, stacked: bool },
+    Net { value: Arc<str>, inflow: Arc<str>, outflow: Arc<str> },
+    Opponents { value: Arc<str>, against: Arc<str> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +76,26 @@ impl Bind {
 
     pub fn shares(whole: &str, parts: Parts) -> Self {
         Self::new(Measure::Shares { whole: Arc::from(whole), parts })
+    }
+
+    pub fn need(value: &str, need: &str) -> Self {
+        Self::new(Measure::Need { value: Arc::from(value), need: Arc::from(need) })
+    }
+
+    pub fn paired(left: &str, right: &str) -> Self {
+        Self::new(Measure::Paired { left: Arc::from(left), right: Arc::from(right), stacked: false })
+    }
+
+    pub fn stacked_pair(top: &str, bottom: &str) -> Self {
+        Self::new(Measure::Paired { left: Arc::from(top), right: Arc::from(bottom), stacked: true })
+    }
+
+    pub fn net(value: &str, inflow: &str, outflow: &str) -> Self {
+        Self::new(Measure::Net { value: Arc::from(value), inflow: Arc::from(inflow), outflow: Arc::from(outflow) })
+    }
+
+    pub fn opponents(value: &str, against: &str) -> Self {
+        Self::new(Measure::Opponents { value: Arc::from(value), against: Arc::from(against) })
     }
 }
 
@@ -307,7 +331,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         (None, n) => Some(crate::model::incomplete(usize::try_from(n).unwrap_or(usize::MAX), "not placed")),
     };
     let mut builder = match &bind.measure {
-        Measure::Race { value } | Measure::RaceParts { value, .. } => {
+        Measure::Race { value } | Measure::RaceParts { value, .. } | Measure::Need { value, .. } => {
             let v = column(value)?;
             let spec = &table.columns()[v];
             let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
@@ -322,6 +346,10 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             if split && columns.is_empty() {
                 b.unsplit(NO_PARTS);
             }
+            let need = match &bind.measure {
+                Measure::Need { need, .. } => Some(column(need)?),
+                _ => None,
+            };
             let missing = unread(table, v, &chosen.picks);
             if unranked.is_none() && missing > 0 {
                 unranked = Some(crate::model::incomplete(missing, "not recorded"));
@@ -340,13 +368,19 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 match pick {
                     Pick::Row(i) => {
                         let row = &table.rows()[i];
-                        let r = b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
+                        let mut r = b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
+                        if let Some(need) = need {
+                            r = r.target(value_of(&row.cells[need]));
+                        }
                         if !columns.is_empty() {
                             r.parts(breakdown(table, i, &columns, &declared));
                         }
                     }
                     Pick::Missing { key, value } => {
-                        let r = b.row(key.as_str(), absent_who(&key), value.clone());
+                        let mut r = b.row(key.as_str(), absent_who(&key), value.clone());
+                        if need.is_some() {
+                            r = r.target(value.clone());
+                        }
                         if !columns.is_empty() {
                             r.parts(declared.iter().map(|p| (p.key.clone(), value.clone())));
                         }
@@ -398,13 +432,75 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             }
             b
         }
+        Measure::Paired { left, right, stacked } => {
+            let (l, r) = (column(left)?, column(right)?);
+            let format = bind.format.clone().unwrap_or_else(|| table.columns()[l].format.clone());
+            let (left, right) = (&table.columns()[l].label, &table.columns()[r].label);
+            let mut b = if *stacked { BarsBuilder::stacked_pair(hour, left, right, format) } else { BarsBuilder::butterfly(hour, left, right, format) };
+            for pick in order(bind, table, l, name, chosen).0 {
+                match pick {
+                    Pick::Row(i) => {
+                        let cells = &table.rows()[i].cells;
+                        b.sides_row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), value_of(&cells[l]), value_of(&cells[r]));
+                    }
+                    Pick::Missing { key, value } => {
+                        b.sides_row(key.as_str(), absent_who(&key), value.clone(), value);
+                    }
+                }
+            }
+            b
+        }
+        Measure::Net { value, inflow, outflow } => {
+            let (v, inward, outward) = (column(value)?, column(inflow)?, column(outflow)?);
+            let spec = &table.columns()[v];
+            let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
+            let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
+            let pair = (&*table.columns()[inward].label, &*table.columns()[outward].label);
+            let mut b = BarsBuilder::net(hour, &label, format, pair, table.columns()[inward].format.clone());
+            for pick in order(bind, table, v, name, chosen).0 {
+                match pick {
+                    Pick::Row(i) => {
+                        let cells = &table.rows()[i].cells;
+                        b.row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), value_of(&cells[v])).in_out(value_of(&cells[inward]), value_of(&cells[outward]));
+                    }
+                    Pick::Missing { key, value } => {
+                        b.row(key.as_str(), absent_who(&key), value.clone()).in_out(value.clone(), value);
+                    }
+                }
+            }
+            b
+        }
+        Measure::Opponents { value, against } => {
+            let v = column(value)?;
+            let theirs = |what: &str| column(&Arc::from(format!("{against}{what}")));
+            let (their_value, their_name) = (theirs("value")?, theirs("name")?);
+            let (their_paint, their_art) = (table.column(&format!("{against}paint")), table.column(&format!("{against}art")));
+            let spec = &table.columns()[v];
+            let label = bind.label.clone().unwrap_or_else(|| spec.label.clone());
+            let format = bind.format.clone().unwrap_or_else(|| spec.format.clone());
+            let mut b = BarsBuilder::opponents(hour, &label, format);
+            for pick in order(bind, table, v, name, chosen).0 {
+                match pick {
+                    Pick::Row(i) => {
+                        let row = &table.rows()[i];
+                        let opponent = format!("{}{against}", row.key.as_str());
+                        let them = (opponent.as_str(), who(table, i, Some(their_name), their_paint, their_art), value_of(&row.cells[their_value]));
+                        b.pair_row(row.key.as_str(), Some((who(table, i, name, paint, art), value_of(&row.cells[v]))), Some(them));
+                    }
+                    Pick::Missing { key, value } => {
+                        b.pair_row(key.as_str(), Some((absent_who(&key), value)), None);
+                    }
+                }
+            }
+            b
+        }
     };
     if let Some(why) = &unranked {
         builder.unranked(why);
         followed_rank = None;
     }
     builder.axis(bind.axis);
-    if let Measure::Race { .. } | Measure::RaceParts { .. } = bind.measure {
+    if let Measure::Race { .. } | Measure::RaceParts { .. } | Measure::Need { .. } = bind.measure {
         builder.sorted(bind.direction);
         if bind.ranks {
             builder.ranked();

@@ -40,7 +40,12 @@ fn id(variant: Variant, slot: u32, h: u32) -> u32 {
 }
 
 fn occupier(variant: Variant, slot: u32, h: u32) -> Option<OccupierTotalRow> {
-    let row = |sum: Recorded<i64>, states: Recorded<i64>| Some(OccupierTotalRow { slot, id: id(variant, slot, h), resistance_sum: sum, compliance_sum: Recorded::Value(0), states, held_states: states, held_complete: 1 });
+    let compliance = |states: Recorded<i64>| match (slot, states) {
+        (0, _) if (15..18).contains(&h) => Recorded::NotRecorded,
+        (_, Recorded::Value(states)) => Recorded::Value((i64::from(h) * 7_000 + i64::from(slot) * 300_000) * states),
+        (_, other) => other,
+    };
+    let row = |sum: Recorded<i64>, states: Recorded<i64>| Some(OccupierTotalRow { slot, id: id(variant, slot, h), resistance_sum: sum, compliance_sum: compliance(states), states, held_states: states, held_complete: 1 });
     let level = |states: i64| Recorded::Value((i64::from(h) * 13_000 + i64::from(slot) * 700_000) * states);
     match slot {
         0 => row(level(3), Recorded::Value(3)),
@@ -133,9 +138,9 @@ thread_local! {
     static HOURS_TAKEN: RefCell<Vec<(i32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
 }
 
-pub(crate) struct Capture {
-    pub(crate) inner: Box<dyn Stream>,
-    pub(crate) hour: i32,
+struct Capture {
+    inner: Box<dyn Stream>,
+    hour: i32,
 }
 
 impl Stream for Capture {
@@ -175,7 +180,7 @@ static CAPTURED_OCCUPIERS: StreamDataset = StreamDataset {
     open: |instance, facts| Box::new(Capture { inner: (crate::occupiers::DATASET.open)(instance, facts), hour: 0 }),
 };
 
-pub(crate) fn series_hours(dataset: &'static StreamDataset, campaign: &Campaign) -> BTreeMap<i32, BTreeMap<u64, Held>> {
+fn series_hours(dataset: &'static StreamDataset, campaign: &Campaign) -> BTreeMap<i32, BTreeMap<u64, Held>> {
     HOURS_TAKEN.with(|taken| taken.borrow_mut().clear());
     let registration = Registration::Stream(dataset);
     bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
@@ -187,10 +192,18 @@ fn mean(slot: u32, h: u32) -> Held {
     Held::Value(i64::from(h) * 13_000 + i64::from(slot) * 700_000)
 }
 
+fn compliance(slot: u32, h: u32) -> Held {
+    Held::Value(i64::from(h) * 7_000 + i64::from(slot) * 300_000)
+}
+
+const RESISTED: u32 = 0;
+const COMPLIED: u32 = 1;
+
 #[test]
 fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
     let hours = series_hours(&CAPTURED_OCCUPIERS, &campaign(ORDINARY));
-    let at = |h: i32, slot: u64| hours[&h].get(&slot).cloned().unwrap_or_default();
+    let part = |h: i32, slot: u64, part: u32| hours[&h].get(&views::series::part_key(slot, part)).cloned().unwrap_or_default();
+    let at = |h: i32, slot: u64| part(h, slot, RESISTED);
     let missing = |why: &str| Held::Missing(Arc::from(why));
     assert_eq!(at(7, 0), mean(0, 7), "the recorded sum over the occupied states, divided by their number");
     assert_eq!(at(7, 4), mean(4, 7));
@@ -202,10 +215,15 @@ fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
     assert_eq!(at(91, 4), missing(crate::occupiers::SATURATED), "a saturated sum has no average");
     assert_eq!((at(59, 5), at(60, 5), at(61, 5)), (mean(5, 59), mean(5, 60), mean(5, 61)), "the line stays on its slot when the slot's country id changes");
     assert_eq!(at(7, 6), Held::Absent, "a country that occupies nothing has no line");
+    assert_eq!(part(7, 0, COMPLIED), compliance(0, 7), "compliance is the second part of the same slot: its recorded sum over the same states");
+    assert_eq!(part(16, 0, COMPLIED), missing(crate::occupiers::COMPLIANCE_UNRECORDED), "a compliance sum not recorded is not recorded, while resistance is");
+    assert_eq!(at(16, 0), mean(0, 16));
+    assert_eq!((part(91, 4, COMPLIED), part(12, 1, COMPLIED), part(22, 2, COMPLIED), part(30, 3, COMPLIED)), (compliance(4, 91), missing(crate::occupiers::COMPLIANCE_UNRECORDED), Held::Absent, Held::Absent), "each part has its own reading; no states or no row is absent for both");
+    assert_eq!(part(61, 5, COMPLIED), compliance(5, 61));
     let recorded = dataset::level::RECORDED;
-    assert!(matches!(at(46, recorded), Held::Dark(Dark::Gap(_))) && at(46, 0) == Held::Absent, "an hour no session recorded is a gap: {:?}", hours[&46]);
-    assert!(matches!(at(101, recorded), Held::Dark(Dark::Blind(why)) if why.contains("ccupier totals")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
-    assert_eq!(at(110, 0), mean(0, 110), "the lines come back with the table");
+    assert!(matches!(hours[&46].get(&recorded), Some(Held::Dark(Dark::Gap(_)))) && at(46, 0) == Held::Absent && part(46, 0, COMPLIED) == Held::Absent, "an hour no session recorded is a gap: {:?}", hours[&46]);
+    assert!(matches!(hours[&101].get(&recorded), Some(Held::Dark(Dark::Blind(why))) if why.contains("ccupier totals")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
+    assert_eq!((at(110, 0), part(110, 0, COMPLIED)), (mean(0, 110), compliance(0, 110)), "the lines come back with the table");
 }
 
 #[test]
@@ -213,7 +231,7 @@ fn occupiers_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned
     let registration = Registration::Stream(&crate::occupiers::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "a line is keyed by its holder slot, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { bare: true, ..ORDINARY }), stored(registration, ORDINARY), "an occupier with no occupied state stores what an occupier without a row stores");
-    pinned(registration, 1, "8581 bytes 90e7c40e4e99177ce17fac1d0f34c967b70e8ff0b5c89697a26f2d30d1e25f59");
+    pinned(registration, 2, "18783 bytes b6767a62cadd8cc9396ee929f7c38f4c0395cebf700456d661eb28c2756ccccf");
 }
 
 pub(crate) struct Hours {
@@ -242,7 +260,33 @@ impl dataset::chart_read::Source for Hours {
 }
 
 fn three_occupiers(last: i32) -> Hours {
-    source(crate::occupiers::ABSENT, &[(3, 4_250_000), (5, 1_000_000), (9, 2_500_000)], last)
+    let mut out = dataset::stream_out::SeriesOut::new(crate::occupiers::ABSENT);
+    let hours: Vec<(i32, Vec<u8>)> = (0..=last)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            let key = views::series::part_key;
+            out.set(key(3, RESISTED), Reading::Value(4_250_000));
+            out.set(key(3, COMPLIED), Reading::Value(500_000));
+            out.set(key(5, RESISTED), Reading::Value(1_000_000));
+            out.set(key(5, COMPLIED), Reading::Value(if hour < 8 { 9_000_000 } else { 8_000_000 }));
+            out.set(key(9, RESISTED), Reading::Value(2_500_000));
+            if hour >= 6 {
+                out.set(key(9, COMPLIED), Reading::Missing(Arc::from(crate::occupiers::COMPLIANCE_UNRECORDED)));
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let chunk = Span::new(0, last).unwrap();
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    Hours { chunks: vec![chunk], hours, levels }
 }
 
 pub(crate) fn source(absent: &str, values: &[(u64, i64)], last: i32) -> Hours {
@@ -299,15 +343,93 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     assert_eq!(view.reads[1].dataset.name, "world.countries", "the labels are read beside the series");
     let options = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let model = (stepping.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
-    let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
-    assert_eq!(keys, ["3", "9"], "the two occupiers facing the most resistance at the playhead");
-    let name = model.name(&RowKey::from("9")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(keys, [line(3, RESISTED), line(9, RESISTED)], "the two occupiers facing the most resistance at the playhead; compliance, the second part, is neither ranked nor drawn");
+    let name = model.name(&RowKey::new(line(9, RESISTED))).and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!(name.as_deref(), Some("Covet"), "a line is named by the country in its slot");
-    let at = match model.answer(&RowKey::from("3"), 10) {
+    assert_eq!(measured(&model, &line(3, RESISTED), 10), Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
+}
+
+fn line(slot: u64, part: u32) -> String {
+    views::series::line_key(views::series::part_key(slot, part))
+}
+
+fn measured(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> Option<Fixed> {
+    match model.answer(&RowKey::from(key), hour) {
         Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
-        other => panic!("no reading at the playhead: {other:?}"),
+        other => panic!("{key} has no reading at {hour}: {other:?}"),
+    }
+}
+
+#[test]
+fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part() {
+    use widget_time_chart::Role;
+    let view: &View = &crate::occupation_trend::MIX;
+    let Program::TimeChart(stepping) = view.program else { panic!("the occupation mix is a line chart") };
+    let mut source = three_occupiers(12);
+    let sides = [views::Side::Read(labels())];
+    let beside = views::Beside::new(view.beside(), &sides);
+    let options = |country: Option<&str>, measure: &str| {
+        let mut given = vec![("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))];
+        given.extend(country.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))));
+        view.options(given).unwrap()
     };
-    assert_eq!(at, Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
+    let read = slice(&mut source, 7);
+    let project = |options: &views::Options, hour: i32| (stepping.project)(options, &read, &beside, hour);
+    let looks = |model: &widget_time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
+    assert!(view.unbound(&options(None, "resistance")).is_some(), "with no country chosen the view asks for one");
+    assert!(project(&options(None, "resistance"), 7).is_err_and(|why| why.contains("no country is chosen")));
+    assert!(project(&options(Some("KZZ"), "resistance"), 7).is_err_and(|why| why.contains("holds no country KZZ")), "a country the labels do not hold is named, never another country's lines");
+    let resisted = project(&options(Some("KBB"), "resistance"), 7).unwrap();
+    assert_eq!(looks(&resisted), [(line(5, RESISTED), Some("Average resistance".to_owned()), Role::Primary)], "by default the chosen country's resistance, named by its part");
+    assert_eq!(measured(&resisted, &line(5, RESISTED), 7), Some(Fixed::new(1_000_000, 5).unwrap()));
+    let both = project(&options(Some("KBB"), "both"), 7).unwrap();
+    assert_eq!(looks(&both), [(line(5, RESISTED), Some("Average resistance".to_owned()), Role::Primary), (line(5, COMPLIED), Some("Average compliance".to_owned()), Role::Comparison)], "both parts of the one slot, compliance as the comparison; no other slot's parts");
+    assert_eq!(measured(&both, &line(5, COMPLIED), 7), Some(Fixed::new(9_000_000, 5).unwrap()));
+    let complied = project(&options(Some("KBB"), "compliance"), 7).unwrap();
+    assert_eq!(looks(&complied), [(line(5, COMPLIED), Some("Average compliance".to_owned()), Role::Primary)]);
+    let missing = project(&options(Some("KCC"), "compliance"), 7).unwrap();
+    assert!(matches!(missing.answer(&RowKey::new(line(9, COMPLIED)), 7), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing, never zero");
+    let mut played = played(&mut source, 7);
+    let chosen = options(Some("KBB"), "both");
+    let mut stepped = (stepping.project)(&chosen, &played.slice(7), &beside, 7).unwrap();
+    let gains = played.extend(&mut source, 12);
+    (stepping.step)(&chosen, &played.slice(12), &beside, &mut stepped, &gains, 12).unwrap();
+    assert_eq!(*stepped, *(stepping.project)(&chosen, &played.slice(12), &beside, 12).unwrap(), "stepping one country's parts equals projecting them");
+    assert_eq!(measured(&stepped, &line(5, COMPLIED), 12), Some(Fixed::new(8_000_000, 5).unwrap()));
+}
+
+struct Played {
+    window: Arc<views::Window>,
+    edge: dataset::chart_read::Edge,
+}
+
+impl Played {
+    fn slice(&self, through: i32) -> views::Slice {
+        views::Slice { window: Arc::clone(&self.window), through }
+    }
+
+    fn extend(&mut self, source: &mut Hours, through: i32) -> Vec<(i32, views::Gain)> {
+        let appended = self.edge.append(source, through);
+        assert_eq!(appended.failed, None);
+        let gains: Vec<(i32, views::Gain)> = appended.gains.into_iter().map(|g| (hour_of(&g), views::Gain::Series(g))).collect();
+        assert!(self.window.extend(through, gains.clone()));
+        gains
+    }
+}
+
+fn hour_of(gain: &dataset::chart_read::Gain) -> i32 {
+    match gain {
+        dataset::chart_read::Gain::Hour { hour, .. } => *hour,
+        dataset::chart_read::Gain::Closed { bucket } => i32::try_from(bucket + 1).unwrap(),
+    }
+}
+
+fn played(source: &mut Hours, last: i32) -> Played {
+    let mut read = dataset::chart_read::read(source, None, 0, last, 0).unwrap();
+    let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains).into_iter().map(|g| (hour_of(&g), views::Gain::Series(g))).collect();
+    let edge = read.edge.clone();
+    Played { window: views::Window::new(views::Base::Series(Box::new(read)), 0, last, gains), edge }
 }
 
 thread_local! {

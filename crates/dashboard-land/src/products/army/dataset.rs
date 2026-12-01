@@ -1,7 +1,7 @@
 use dashboard_base::datasets::Dataset;
-use dataset::catalogue::{ARMY, PART};
+use dataset::catalogue::PART;
 use dataset::rows::{CountryRows, count};
-use dataset::{Identities, Params, State};
+use dataset::{Descriptor, Identities, Params, State};
 use widget_core::Format;
 use widget_core::model::{Column, Paint};
 
@@ -12,15 +12,14 @@ pub struct ArmyByCountry;
 
 impl Dataset for ArmyByCountry {
     type Product = ArmyAt;
-    const DESCRIPTOR: &'static dataset::Descriptor = &ARMY;
 
     fn params(branch: u64, params: &Params) -> ArmyAtParams {
         let count_for = if params.get("count") == Some("host") { ArmyAttribution::Host } else { ArmyAttribution::Owner };
         ArmyAtParams { branch_id: branch.to_string(), countries: Vec::new(), top: None, group: None, count_for }
     }
 
-    fn state(reply: &ForceAtReply, identities: &Identities, hour: i32) -> State {
-        let mut rows = CountryRows::new(&ARMY, identities, hour);
+    fn state(descriptor: &'static Descriptor, reply: &ForceAtReply, identities: &Identities, hour: i32) -> State {
+        let mut rows = CountryRows::new(descriptor, identities, hour);
         if let Some(missing) = &reply.missing {
             return State::with_missing(rows.finish(), missing.as_str());
         }

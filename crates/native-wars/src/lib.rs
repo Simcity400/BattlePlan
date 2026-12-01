@@ -21,6 +21,7 @@ pub static DATASETS: &[dataset::Registration] = &[
 
 pub static VIEWS: &[&views::View] = &[
     &occupation_trend::LINES,
+    &occupation_trend::MIX,
     &occupied_states_table::TABLE,
     &faction_pooled_strength::MANPOWER_VIEW,
     &faction_pooled_strength::RESOURCES_VIEW,

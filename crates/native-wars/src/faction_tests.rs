@@ -1,8 +1,7 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::fold::{Dataset, Facts, Fold, Hour};
+use dataset::fold::{Dataset, Facts};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Instance, Names, Registration, State};
 use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionUnlockRow, LexicalTokenRow, ResourceDefinitionRow, TableId, TagNameRow};
@@ -171,77 +170,13 @@ pub fn pinned(registration: Registration, version: u32, digest: &str) {
     bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, version, digest);
 }
 
-thread_local! {
-    static TAKEN: RefCell<Vec<(i32, State)>> = const { RefCell::new(Vec::new()) };
-}
-
-pub struct Watch {
-    pub inner: Box<dyn Fold>,
-    pub hour: i32,
-}
-
-impl Fold for Watch {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.hour = at.hour;
-        self.inner.hour(at);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.hour = hour;
-        self.inner.gap_at(hour, reason);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        let state = self.inner.shown().clone();
-        TAKEN.with(|taken| taken.borrow_mut().push((self.hour, state)));
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-pub fn watched(dataset: &'static Dataset, campaign: &Campaign) -> BTreeMap<i32, State> {
-    TAKEN.with(|taken| taken.borrow_mut().clear());
+pub fn states(dataset: &'static Dataset) -> BTreeMap<i32, State> {
     let registration = Registration::Chain(dataset);
-    bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
-    TAKEN.with(|taken| std::mem::take(&mut *taken.borrow_mut())).into_iter().collect()
+    bake::testing::states(&campaign(ORDINARY), registration, &defaults(registration))
 }
-
-static WATCHED_FACTIONS: Dataset = Dataset {
-    descriptor: &crate::factions::FACTIONS,
-    inputs: crate::factions::DATASET.inputs,
-    stored: crate::factions::DATASET.stored,
-    seed: crate::factions::DATASET.seed,
-    series: false,
-    open: |instance, facts| Box::new(Watch { inner: (crate::factions::DATASET.open)(instance, facts), hour: 0 }),
-};
-
-static WATCHED_POOLS: Dataset = Dataset {
-    descriptor: &crate::faction_pools::FACTION_POOLS,
-    inputs: crate::faction_pools::DATASET.inputs,
-    stored: crate::faction_pools::DATASET.stored,
-    seed: crate::faction_pools::DATASET.seed,
-    series: false,
-    open: |instance, facts| Box::new(Watch { inner: (crate::faction_pools::DATASET.open)(instance, facts), hour: 0 }),
-};
 
 pub fn factions_hours() -> BTreeMap<i32, State> {
-    watched(&WATCHED_FACTIONS, &campaign(ORDINARY))
+    states(&crate::factions::DATASET)
 }
 
 pub fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
@@ -318,7 +253,7 @@ pub fn pool_row(faction: u64, rest: &str) -> String {
 
 #[test]
 fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
-    let hours = watched(&WATCHED_POOLS, &campaign(ORDINARY));
+    let hours = states(&crate::faction_pools::DATASET);
     let at = |h: i32| &hours[&h];
     let whole = |n: i64| Some(Fixed::from(n));
     assert_eq!(figure(cell(at(10), &pool_row(EMBER, "manpower"), "manpower")), whole(1010 + 500 + 250), "the pool's total is the sum of its contributions");
@@ -359,7 +294,7 @@ pub fn country(tag: &str) -> Vec<(String, OptionValue)> {
 
 #[test]
 fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
-    let pools = watched(&WATCHED_POOLS, &campaign(ORDINARY));
+    let pools = states(&crate::faction_pools::DATASET);
     let (manpower, resources): (&View, &View) = (&crate::faction_pooled_strength::MANPOWER_VIEW, &crate::faction_pooled_strength::RESOURCES_VIEW);
     let (Program::BarsAt(manpower_at), Program::BarsAt(resources_at)) = (manpower.program, resources.program) else { panic!("pooled strength is drawn as bars") };
     assert_eq!((manpower.kind, manpower.view, resources.view), ("faction-pooled-strength", "manpower", "resources"), "the old app's kind and views");
