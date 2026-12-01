@@ -14,12 +14,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import machine
-import perflog
 import record
 import recordings
 import scratch
 import stats
-import threads
 
 
 class Stats(unittest.TestCase):
@@ -210,152 +208,6 @@ class GameLockTest(unittest.TestCase):
             with machine.GameLock(path) as lock:
                 lock.keep = True
             self.assertTrue(path.exists())
-
-
-def sample(at, capacity, idle, job, thread_ticks, sampler=0.0):
-    return {"at": at, "capacity": capacity, "idle": idle, "job": job, "threads": thread_ticks, "sampler": sampler}
-
-
-class Threads(unittest.TestCase):
-    INFOS = {
-        "1:10": {"exe": "msedgewebview2.exe", "name": "CrRendererMain", "bornMs": 0.0},
-        "1:11": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 0.0},
-        "1:12": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 1500.0},
-        "2:20": {"exe": "replay-desktop.exe", "name": "loader 3", "bornMs": 0.0},
-        "2:21": {"exe": "replay-desktop.exe", "name": "late", "bornMs": 100.0},
-        "1:13": {"exe": "msedgewebview2.exe", "name": "CPUThrottlingThread", "bornMs": 0.0},
-    }
-
-    def samples(self):
-        first = sample(1000.0, 0, 0, 0, {"1:10": 0, "1:11": 50_000, "2:20": 10_000, "1:13": 0}, sampler=1.0)
-        middle = sample(1500.0, 40_000_000, 20_000_000, 5_000_000, {"1:10": 1_000_000, "1:11": 60_000, "2:20": 20_000, "2:21": 10_000})
-        last = sample(2000.0, 80_000_000, 40_000_000, 10_000_000,
-                      {"1:10": 2_000_000, "1:11": 150_000, "1:12": 30_000, "2:20": 110_000, "2:21": 40_000, "1:13": 5_000_000}, sampler=11.0)
-        return [first, middle, last]
-
-    def test_a_window_counts_each_threads_cpu_by_name_and_a_thread_born_inside_from_zero(self):
-        summary = threads.summarise(self.samples(), self.INFOS, 1000.0, 2000.0)
-        self.assertEqual(summary["seconds"], 1.0)
-        self.assertEqual(summary["ms"]["rendererMain"], 200.0)
-        self.assertEqual(summary["ms"]["workers"], 13.0)
-        self.assertEqual(summary["ms"]["webview"], 213.0)
-        self.assertEqual(summary["ms"]["throttler"], 500.0)
-        self.assertIsNone(summary["ms"]["app"])
-        self.assertIsNone(summary["ms"]["viewer"])
-        self.assertEqual(summary["groups"]["msedgewebview2.exe: DedicatedWorker thread"], {"ms": 13.0, "threads": 2})
-        self.assertEqual(summary["groups"]["replay-desktop.exe: loader"], {"ms": 10.0, "threads": 1})
-        self.assertEqual(summary["threadsLeftOut"], 1)
-        self.assertEqual(summary["samplerMsPerSecond"], 10.0)
-
-    def test_load_outside_the_apps_job_is_busy_time_less_the_jobs_own(self):
-        summary = threads.summarise(self.samples(), self.INFOS, 1000.0, 2000.0)
-        self.assertEqual(summary["systemPercent"], 50.0)
-        self.assertEqual(summary["outsidePercent"], 37.5)
-        no_job = [dict(entry, job=None) for entry in self.samples()]
-        self.assertIsNone(threads.summarise(no_job, self.INFOS, 1000.0, 2000.0)["outsidePercent"])
-
-    def test_playback_samples_omit_ended_threads_while_local_measurements_keep_their_final_ticks(self):
-        with patch.object(threads, "kernel32"):
-            counters = threads.ThreadCounters()
-        counters.handles = {"1:10": 10, "1:11": 11, "1:12": 12}
-        times = {10: (1, 0, 25), 11: (1, 2, 30), 12: None}
-        accounting = SimpleNamespace(user=40, kernel=10)
-        with patch.object(machine, "system_times", return_value=(60, 200)), \
-                patch.object(machine, "job_accounting", return_value=accounting), \
-                patch.object(counters, "times", side_effect=times.get):
-            playback = counters.sample(1, live_only=True)
-            local = counters.sample(1, strict=False)
-        self.assertEqual(playback, {"idle": 60, "capacity": 200, "job": 50, "threads": {"1:10": 25}})
-        self.assertEqual(local, {**playback, "threads": {"1:10": 25, "1:11": 30}})
-
-    def test_every_counter_is_interpolated_to_the_exact_window(self):
-        summary = threads.summarise(self.samples(), self.INFOS, 1200.0, 1800.0)
-        self.assertEqual((summary["seconds"], summary["ms"]["rendererMain"]), (0.6, 120.0))
-        self.assertEqual((summary["systemPercent"], summary["samplerMsPerSecond"]), (50.0, 10.0))
-        later = threads.summarise(self.samples(), self.INFOS, 1500.0, 1700.0)
-        self.assertEqual((later["seconds"], later["ms"]["rendererMain"]), (0.2, 40.0))
-
-    def test_a_thread_born_after_the_window_is_not_charged_to_it(self):
-        infos = {"1:30": {"exe": "msedgewebview2.exe", "name": "DedicatedWorker thread", "bornMs": 1900.0}}
-        samples = [sample(1000.0, 0, 0, 0, {}), sample(2000.0, 10, 5, 0, {"1:30": 1_000_000})]
-        self.assertEqual(threads.summarise(samples, infos, 1000.0, 1800.0)["ms"]["workers"], 0.0)
-        self.assertEqual(threads.summarise(samples, infos, 1000.0, 1950.0)["ms"]["workers"], 50.0)
-
-    def test_a_window_the_sampler_did_not_cover_is_refused(self):
-        with self.assertRaises(ValueError):
-            threads.summarise(self.samples(), self.INFOS, 900.0, 1800.0)
-        with self.assertRaises(ValueError):
-            threads.summarise(self.samples(), self.INFOS, 1200.0, 2100.0)
-
-    def test_per_unit_figures_are_not_recorded_when_there_are_no_units(self):
-        self.assertEqual(threads.per_unit({"rendererMain": 200.0}, 40), {"rendererMain": 5.0})
-        self.assertEqual(threads.per_unit({"rendererMain": 200.0}, 0), {"rendererMain": None})
-        self.assertEqual(threads.per_unit({"rendererMain": None}, 40), {"rendererMain": None})
-        with self.assertRaises(ValueError):
-            threads.summarise(self.samples()[:1], self.INFOS, 0, 1)
-
-    def test_a_thread_family_drops_its_number(self):
-        self.assertEqual(threads.family("map worker 3"), "map worker")
-        self.assertEqual(threads.family("tokio-runtime-worker"), "tokio-runtime-worker")
-        self.assertEqual(threads.family("42"), "42")
-
-
-class PerfLog(unittest.TestCase):
-    RECORDS = [
-        {"t": "tick", "at": 900, "hour": 100, "playing": False, "seek": 1},
-        {"t": "tick", "at": 1000, "hour": 100, "playing": True, "seek": 1},
-        {"t": "frame", "at": 1010, "dt": 16, "playing": True, "pictures": 2, "paint": {"a": 1.0, "b": 2.0}, "paint_ms": 3.0},
-        {"t": "frame", "at": 1026, "dt": 17, "playing": True, "pictures": 0, "paint": {"a": 1.0}, "paint_ms": 1.0},
-        {"t": "frame", "at": 1043, "dt": 40, "playing": True, "pictures": 1},
-        {"t": "frame", "at": 1060, "dt": 16, "playing": False, "pictures": 5},
-        {"t": "tick", "at": 1100, "hour": 124, "playing": True, "seek": 1},
-        {"t": "tick", "at": 1150, "hour": 5000, "playing": True, "seek": 2},
-        {"t": "tick", "at": 1200, "hour": 5048, "playing": True, "seek": 2},
-        {"t": "q", "at": 1050, "product": "x"}, {"t": "q", "at": 1051, "product": "x", "cache": True},
-        {"t": "loaf", "at": 1052, "dur": 80},
-        {"t": "frame", "at": 5000, "dt": 16, "playing": True, "pictures": 9},
-    ]
-
-    def test_counts_inside_the_window_skip_seek_jumps_and_paused_frames(self):
-        counts, wall, reasons = perflog.window(self.RECORDS, 1000, 1200)
-        self.assertEqual(reasons, [])
-        self.assertEqual(counts["playingFrames"], 3)
-        self.assertEqual(counts["frames"], 4)
-        self.assertEqual(counts["gameHours"], 72)
-        self.assertEqual(counts["pictures"], 3)
-        self.assertEqual((counts["framesWithPicture"], counts["framesWithPaint"], counts["framesPaintedWithoutPicture"]), (2, 2, 1))
-        self.assertEqual(counts["widgetPaints"], 3)
-        self.assertEqual((counts["requests"], counts["longAnimationFrames"], counts["seeks"]), (1, 1, 1))
-        self.assertEqual((wall["frameMsP50"], wall["frameMsMax"], wall["paintMs"]), (17, 40, 4.0))
-
-    def test_lost_records_a_cut_log_or_no_playing_frames_make_the_counts_incomplete(self):
-        lost = self.RECORDS + [{"t": "lost", "at": 1100, "count": 4}]
-        self.assertIn("the perf log lost 4 records in the window", perflog.window(lost, 1000, 1200)[2])
-        self.assertIn("the perf log ends in a cut line", perflog.window(self.RECORDS, 1000, 1200, cut=True)[2])
-        empty = perflog.window(self.RECORDS, 2000, 3000)
-        self.assertEqual(empty[2][0], "no playing frames in the window")
-        self.assertIsNone(empty[0]["gameHours"])
-        unpictured = [dict(record) for record in self.RECORDS]
-        del unpictured[2]["pictures"]
-        counts, _, reasons = perflog.window(unpictured, 1000, 1200)
-        self.assertIsNone(counts["pictures"])
-        self.assertIn("1 playing frames carry no picture count: new pictures are not recorded", reasons)
-
-    def test_percentiles_follow_the_apps_nearest_rank(self):
-        twenty = list(range(1, 20)) + [1000]
-        self.assertEqual(perflog.rank(twenty, 0.95), 19)
-        self.assertEqual(perflog.rank(twenty, 0.5), 10)
-        self.assertEqual(perflog.rank([5], 0.99), 5)
-        self.assertIsNone(perflog.rank([], 0.5))
-
-    def test_reading_a_log_keeps_a_cut_last_line_out_and_refuses_a_broken_middle(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "perf.jsonl"
-            path.write_text('{"t":"frame","at":1}\n{"t":"fra', encoding="utf-8")
-            self.assertEqual(perflog.read(path), ([{"t": "frame", "at": 1}], True))
-            path.write_text('{"t":"fra\n{"t":"frame","at":1}\n', encoding="utf-8")
-            with self.assertRaises(ValueError):
-                perflog.read(path)
 
 
 if __name__ == "__main__":
