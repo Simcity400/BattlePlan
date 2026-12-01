@@ -2242,3 +2242,31 @@ fn halfway_through_a_tween_the_part_under_the_pointer_is_the_part_on_the_screen(
     let (x0, x1) = (axis.px(0.0).min(axis.px(0.5)), axis.px(0.0).max(axis.px(0.5)));
     assert_eq!(tip.anchor, Rect::new(x0, top, x1, top + height), "the tooltip points at A as it is drawn halfway, not as it was drawn at the start");
 }
+
+#[test]
+fn a_part_entering_from_the_next_reading_is_pickable_once_visible() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let now = shares_of(known(100), known(50), known(50));
+    let three = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1)), PartSpec::new("c", "Gamma", Paint::Series(2))];
+    let mut x = BarsBuilder::shares(1, "Total", Format::Integer, &three);
+    x.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(40)), (Arc::from("b"), known(30)), (Arc::from("c"), known(30))]);
+    let next = x.build().unwrap();
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(now, Some(next));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.5));
+    let l = p.layout().unwrap();
+    let (axis, top, height) = (l.axes[0], l.rows_top + l.visible[0].top - l.scroll, l.visible[0].height);
+    let at = Point::new(axis.px(0.92), top + height * 0.5);
+    let _ = p.pointer_move(&cx, at);
+    let c = BarTarget::Part(RowKey::from("r"), Arc::from("part:c"));
+    assert_eq!(p.state().list.hover, Some(c), "halfway from 50/50 to 40/30/30, C is drawn over the last 15% of the bar");
+    let tip = p.tooltip().expect("the entering part's tooltip");
+    let lit: Vec<_> = tip.rows.iter().filter(|r| r.tone == widget_core::tooltip::Tone::Positive).collect();
+    assert_eq!(lit.len(), 1, "one lit row names the entering part: {:?}", tip.rows);
+    assert_eq!(lit[0].label, "Gamma");
+    assert!(matches!(lit[0].value, TipValue::NotRecorded(_)), "C has no reading at the shown hour: {:?}", lit[0].value);
+    let (x0, x1) = (axis.px(0.85).min(axis.px(1.0)), axis.px(0.85).max(axis.px(1.0)));
+    assert!((tip.anchor.x0 - x0).abs() < 0.01 && (tip.anchor.x1 - x1).abs() < 0.01, "the tooltip points at C as drawn halfway: {:?}", tip.anchor);
+}
