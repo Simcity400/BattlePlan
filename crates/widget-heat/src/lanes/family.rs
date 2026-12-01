@@ -21,6 +21,7 @@ impl Family for HeatLanes {
     type State = LanesState;
     type Layout = LanesLayout;
     type Target = LaneTarget;
+    type Hover = Option<LaneTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -47,6 +48,20 @@ impl Family for HeatLanes {
             })
             .collect();
         (LanesState { list }, intents)
+    }
+
+    fn hover(state: &LanesState) -> Option<LaneTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &LanesState, hover: Option<LaneTarget>) -> LanesState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &LanesModel, _: &LanesLayout, _: &Option<LaneTarget>, rest: &widget_core::Rest<LaneTarget>) -> Option<LaneTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &LanesModel, state: &LanesState, layout: &LanesLayout) -> Option<LaneTarget> {

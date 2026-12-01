@@ -108,7 +108,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, l: &LanesLayo
             }
         }
     }
-    out.hit(t.target.clone(), rect);
+    out.legacy_hit(t.target.clone(), rect);
 }
 
 fn tile_key(t: &PlacedTile) -> Key {
@@ -140,7 +140,7 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
     if let Some(x) = p.name_tab {
         partial_tab(out, k("name-tab"), x, f32::midpoint(p.top, p.top + p.height), cx);
     }
-    out.hit(LaneTarget::Lane(p.key.clone()), Rect::new(g.body.x0, p.top, g.name_x1, p.top + p.height));
+    out.legacy_hit(LaneTarget::Lane(p.key.clone()), Rect::new(g.body.x0, p.top, g.name_x1, p.top + p.height));
     out.b.rect(k("track"), p.track, &RectStyle::fill(cx.ink(st.track_ground)).radius(st.tile_radius));
     select(out, lanes_slot(), Some(plot_clip(l)));
     for t in &p.done {
@@ -199,7 +199,7 @@ fn live(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
                 out.b.text(k("readout-words"), Point::new(x.round(), baseline(p.top, p.height, t)), t, *ink);
             }
         }
-        out.hit(LaneTarget::Readout(p.key.clone()), ro.rect);
+        out.legacy_hit(LaneTarget::Readout(p.key.clone()), ro.rect);
     }
     let node = Node::new(k("node"), Role::ListItem, Rect::new(g.body.x0, p.top, g.body.x1, p.top + p.height)).name(p.spoken.0.clone()).value(p.spoken.1.clone(), p.spoken.2.clone());
     out.b.node_in(node, list_key());
