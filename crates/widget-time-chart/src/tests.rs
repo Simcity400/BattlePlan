@@ -1629,7 +1629,7 @@ fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build(
     let at10 = base(H1936 + 10);
     let mut stepped = at10.clone();
     stepped.change(&at10.step(H1936 + 14).unwrap().finish().unwrap()).unwrap();
-    assert!(matches!(stepped.series.value_at(&RowKey::from("A"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "the gap breaks A when the step crosses it");
+    assert!(matches!(stepped.answer(&RowKey::from("A"), H1936 + 12), Some(crate::Answer::Dark { .. })), "the gap breaks A when the step crosses it");
     assert_eq!(stepped, base(H1936 + 14), "a step across a declared gap equals building at the later hour");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(5));
@@ -1639,7 +1639,7 @@ fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build(
     st.gap_begins(H1936 + 12, crate::Darkness::Gap, "Game not running");
     let mut n = m.clone();
     n.change(&st.finish().unwrap()).unwrap();
-    assert!(matches!(n.series.value_at(&RowKey::from("B"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "a line born earlier in the same step is broken too");
+    assert!(matches!(n.answer(&RowKey::from("B"), H1936 + 12), Some(crate::Answer::Dark { .. })), "a line born earlier in the same step is broken too");
 }
 
 #[test]
@@ -2501,4 +2501,165 @@ fn a_bucket_that_only_touches_a_dark_band_joins_neither_neighbour() {
         .filter(|&(a, z)| z > a && a < 1_050.0 && z > 1_003.0)
         .collect();
     assert!(crossing.is_empty(), "no segment joins a bucket that only touches the dark hours: {crossing:?}");
+}
+
+fn partly_two_buckets(seven: [i64; 2]) -> TimeChartModel {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let held = |v: i64| Summary { first: v as f32, last: (v + 2) as f32, min: v as f32, max: (v + 2) as f32, flags: flag::VALUE | flag::EXACT | flag::ABSENT | flag::BREAK_AFTER, ..Summary::EMPTY };
+    let exact = Some(Exact::new(0, vec![(seven[0], seven[0] + 2), (seven[1], seven[1] + 2)]));
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 180, "Score", Format::Integer);
+    b.partly(H1936, H1936 + 63).partly(H1936 + 64, H1936 + 127);
+    b.line("7", who("Country 7", 7)).window(6, H1936, vec![held(seven[0]), held(seven[1])], exact, None).readings([(H1936 + 128, known(9))]);
+    b.line("9", who("Country 9", 9)).readings([(H1936 + 150, known(4))]);
+    b.build().unwrap().into_model()
+}
+
+#[test]
+fn an_edge_only_key_preserves_the_tooltip_dates_of_adjacent_partial_buckets() {
+    let kit = Kit::new();
+    let m = partly_two_buckets([1, 10]);
+    let span = |key: &str| match m.answer(&RowKey::from(key), H1936 + 80) {
+        Some(crate::Answer::Held { first, last, .. }) => (first, last),
+        other => panic!("{key}: {other:?}"),
+    };
+    assert_eq!(span("7"), (H1936 + 64, H1936 + 127), "country 7 answers for its own bucket");
+    assert_eq!(span("9"), (H1936 + 64, H1936 + 127), "country 9, first seen at the edge, answers for the same bucket, not the two joined");
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 80)).unwrap();
+    let note = tip.note.unwrap_or_default();
+    let (own, joined) = (widget_core::date::format_date_range(H1936 + 64, H1936 + 127), widget_core::date::format_date_range(H1936, H1936 + 127));
+    assert_ne!(own, joined, "the two spans print apart");
+    assert!(note.starts_with(&own), "the note dates the summary 64 to 127: {note}");
+    assert!(!note.contains(&joined), "and never 0 to 127: {note}");
+}
+
+#[test]
+fn a_listed_country_with_a_missing_score_is_not_absent_where_recorded() {
+    use widget_core::model::series::{Summary, flag};
+    use widget_core::tooltip::TipValue;
+    let kit = Kit::new();
+    let listed = Summary { flags: flag::MISSING | flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY };
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 44, "Score", Format::Integer);
+    b.partly(H1936, H1936 + 15);
+    b.line("7", who("Country 7", 7)).window(4, H1936, vec![listed, listed], None, None).readings([(H1936 + 32, Value::NotRecorded(reason("the score was not read")))]);
+    b.line("9", who("Country 9", 9)).readings([(H1936 + 40, known(4))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 2)).unwrap();
+    let row = |name: &str| tip.rows.iter().find(|r| r.label == name).map(|r| r.value.clone()).unwrap();
+    assert!(matches!(row("Country 7"), TipValue::NotRecorded(ref t) if t != crate::family::PARTLY_ABSENT && !t.starts_with("Absent")), "a listed country with a missing score is never called absent: {:?}", row("Country 7"));
+    assert_eq!(row("Country 9"), TipValue::NotRecorded(crate::family::PARTLY_ABSENT.to_owned()), "an omitted country is absent where recorded");
+}
+
+#[test]
+fn partial_coverage_preserves_an_explicit_hourly_observation() {
+    use widget_core::model::series::{Summary, flag};
+    let five = Summary { first: 5.0, last: 5.0, min: 5.0, max: 5.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 40, "Score", Format::Integer);
+    b.partly(H1936 + 16, H1936 + 31);
+    b.line("a", who("A", 0)).window(4, H1936, vec![five, five], None, None);
+    b.line("b", who("B", 1)).readings([(H1936 + 20, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let b_key = RowKey::from("b");
+    assert_eq!(m.answer(&b_key, H1936 + 20), Some(crate::Answer::At { hour: H1936 + 20, value: known(6) }), "the recorded value at a lit hour survives");
+    assert!(matches!(m.answer(&b_key, H1936 + 25), Some(crate::Answer::Held { partly: true, sum, .. }) if sum.has_value() && !sum.is_absent()), "carried through the partly dark bucket it is that value, qualified: {:?}", m.answer(&b_key, H1936 + 25));
+    assert!(matches!(m.answer(&b_key, H1936 + 17), Some(crate::Answer::Held { partly: true, sum, .. }) if sum.is_absent() && !sum.has_value()), "before its first point it is absent where recorded: {:?}", m.answer(&b_key, H1936 + 17));
+}
+
+#[test]
+fn a_coverage_only_blindness_suppresses_the_head_and_end_label() {
+    use widget_core::tooltip::TipValue;
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 12, "Score", Format::Integer);
+    b.gap(H1936 + 10, None, crate::Darkness::Blind, "the score input was not read");
+    b.line("A", who("A", 0)).readings([(H1936, known(4)), (H1936 + 9, known(5))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    assert_eq!(d.layout.lines[0].head, None, "a dark playhead draws no head dot");
+    assert!(d.layout.labels.iter().all(|e| e.key.as_str() != "A"), "and no end label with a carried value");
+    let legend = crate::family::tooltip(&m, &d.layout, &ChartTarget::Legend(RowKey::from("A"))).unwrap();
+    assert!(matches!(&legend.rows[0].value, TipValue::NotRecorded(t) if t.contains("the score input was not read")), "the legend's last reading is the blindness: {:?}", legend.rows[0].value);
+}
+
+#[test]
+fn adjacent_dark_kinds_blank_the_whole_drawing_bucket() {
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 63, "Score", Format::Integer);
+    b.gap(H1936 + 16, Some(H1936 + 23), crate::Darkness::Gap, "Game not running");
+    b.gap(H1936 + 24, Some(H1936 + 31), crate::Darkness::Blind, "the score input was not read");
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 40, known(6))]);
+    let m = b.build().unwrap().into_model();
+    assert_eq!(m.darkness_over(16, 32), (true, true), "a bucket covered by a gap then a blindness is wholly dark");
+    assert_eq!(m.darkness_over(16, 33), (true, false), "one lit hour more and it is not");
+    assert_eq!(m.darkness_over(8, 32), (true, false), "nor with lit hours before");
+}
+
+#[test]
+fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
+    let kit = Kit::new();
+    let m = partly_two_buckets([1, 10]);
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let down = Input::Key { nav: Nav::Down, mods: Mods::default(), time_ms: 0 };
+    let s = ChartState { cursor: Some(H1936 + 80), ..ChartState::default() };
+    let (_, said) = TimeChart::reduce(&m, &d.layout, &s, &down, &kit.cx());
+    let range = widget_core::date::format_date_range(H1936 + 64, H1936 + 127);
+    assert!(said.iter().any(|i| matches!(i, Intent::Announce(t) if t.contains(&range) && t.contains("10") && t.contains("12"))), "a held hour is announced with its bucket and range: {said:?}");
+    const WHY: &str = "the score input was unavailable";
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 40, "Score", Format::Integer);
+    b.gap(H1936 + 10, Some(H1936 + 19), crate::Darkness::Gap, WHY);
+    b.gap(H1936 + 20, Some(H1936 + 29), crate::Darkness::Blind, WHY);
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 30, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let spoken = |hour: i32| {
+        let s = ChartState { cursor: Some(hour), ..ChartState::default() };
+        let (_, said) = TimeChart::reduce(&m, &d.layout, &s, &down, &kit.cx());
+        said.into_iter().find_map(|i| if let Intent::Announce(t) = i { Some(t) } else { None }).unwrap()
+    };
+    let row = |hour: i32| crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(hour)).unwrap().rows[0].value.clone();
+    let undated = |hour: i32, from: i32| spoken(hour).replace(&widget_core::date::format_date_time(from), "");
+    assert_ne!(undated(H1936 + 12, H1936 + 10), undated(H1936 + 22, H1936 + 20), "a gap and a blindness with one text are spoken apart");
+    assert_ne!(row(H1936 + 12), row(H1936 + 22), "and the hour rows tell them apart");
+}
+
+#[test]
+fn disjoint_contributors_in_one_held_bucket_never_form_an_exact_stack_or_share() {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let kit = Kit::new();
+    let ten = |breaks: u8| Summary { first: 10.0, last: 10.0, min: 10.0, max: 10.0, flags: flag::VALUE | flag::EXACT | flag::ABSENT | breaks, ..Summary::EMPTY };
+    let steady = Summary { first: 4.0, last: 4.0, min: 4.0, max: 4.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let columns = |share: bool, a: Summary, b: Summary| {
+        let mut builder = if share { TimeChartBuilder::share(H1936, H1936 + 15, "Factories", Format::Integer) } else { TimeChartBuilder::stacked(H1936, H1936 + 15, "Factories", Format::Integer) };
+        builder.line("A", who("A", 0)).window(4, H1936, vec![a], Some(Exact::new(0, vec![(10, 10)])), None);
+        builder.line("B", who("B", 1)).window(4, H1936, vec![b], Some(Exact::new(0, vec![(10, 10)])), None);
+        let m = builder.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+        TimeChart::drawn(&m, &d.layout).into_iter().filter(|x| x.fact == "column").map(|x| x.shown).collect::<Vec<_>>()
+    };
+    for share in [true, false] {
+        let disjoint = columns(share, ten(flag::BREAK_AFTER), ten(flag::BREAK_BEFORE));
+        assert!(!disjoint.is_empty() && !disjoint.contains(&widget_core::Shown::Exact), "share {share}: A at 0 to 7 and B at 8 to 15 never form one exact column: {disjoint:?}");
+        let steady = columns(share, steady, steady);
+        assert!(steady.contains(&widget_core::Shown::Exact), "share {share}: two unchanged present values across the bucket do: {steady:?}");
+    }
+}
+
+#[test]
+fn a_dropped_gap_redraws_the_kept_stacked_columns_it_darkened() {
+    let kit = Kit::new();
+    let script = Script { form: 1, step: false, days: None, keys: vec!["L0".to_owned()], born: 1, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: 60_759_384, origin: 60_759_360, legend: None };
+    let edits = vec![(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::Late(Some(G::V(-2))), Vec::new()), (Edit::GapBegin, Vec::new()), (Edit::DropGap, Vec::new())];
+    let steps = script_steps(script, &edits, false, (200.0, 140.0));
+    let check = widget_core::testing::KeptKit::<TimeChart> {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: &summary,
+        targets: &chart_targets,
+        acted: &widget_core::testing::acts_through_intents,
+        refused: &refused_set(),
+        seed: 244_622_588_812_829_177,
+    };
+    let result = widget_core::testing::kept_matches_full(&check, &steps);
+    assert!(result.is_ok(), "{result:?}");
 }

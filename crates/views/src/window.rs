@@ -12,7 +12,7 @@ pub struct Scope {
 
 #[derive(Clone, Debug)]
 pub enum Base {
-    Series(Read),
+    Series(Box<Read>),
     History { from: i32 },
 }
 
