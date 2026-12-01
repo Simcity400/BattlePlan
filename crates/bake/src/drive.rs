@@ -82,7 +82,7 @@ impl Folding {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn stream_take(&mut self, out: &mut Vec<u8>) -> bool {
         match self {
             Folding::Chain(fold) => fold.series().is_some_and(|s| s.take(out)),
@@ -388,7 +388,7 @@ fn outcome(result: Result<(), Error>) -> Option<io::Result<Done>> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool) {
     run_lanes(cache, chunk, lanes, streams, folds, feed, stop, &|_, _| {});
 }

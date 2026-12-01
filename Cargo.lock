@@ -9386,6 +9386,7 @@ dependencies = [
 name = "native-air"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9408,6 +9409,7 @@ dependencies = [
 name = "native-diplomacy"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-province-area",
@@ -9444,6 +9446,7 @@ dependencies = [
 name = "native-economy"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9466,6 +9469,7 @@ dependencies = [
 name = "native-intelligence"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9488,6 +9492,7 @@ dependencies = [
 name = "native-land"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9510,6 +9515,7 @@ dependencies = [
 name = "native-naval"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9532,6 +9538,7 @@ dependencies = [
 name = "native-players"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9554,6 +9561,7 @@ dependencies = [
 name = "native-politics"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9576,6 +9584,7 @@ dependencies = [
 name = "native-production"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9598,6 +9607,7 @@ dependencies = [
 name = "native-research"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9637,6 +9647,7 @@ dependencies = [
 name = "native-wars"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "dataset",
  "game-model",
  "proptest",
@@ -9659,6 +9670,7 @@ dependencies = [
 name = "native-world"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-province-area",
