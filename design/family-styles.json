@@ -1087,7 +1087,7 @@
   "labelWidthMax": 210,
   "nodeBarWidth": 6,
   "centreBarWidth": 8,
-  "nodeGap": 10,
+  "nodeGap": 6,
   "labelMin": 14,
   "labelGap": 6,
   "flagW": 20,
@@ -1101,12 +1101,12 @@
   "ribbonMin": 2,
   "missingRibbonHeight": 6,
   "totalMarkWidth": 1,
-  "ribbonOpacity": 0.34,
-  "ribbonHoverOpacity": 0.7,
+  "ribbonOpacity": 0.62,
+  "ribbonHoverOpacity": 0.9,
   "othersOpacity": 0.45,
   "ribbonCurvature": 0.5,
   "nameFont": "type-label",
-  "figureFont": "type-data",
+  "figureFont": "type-label",
   "headerFont": "type-label",
   "noneFont": "type-body",
   "nameInk": {
@@ -1122,7 +1122,7 @@
    ]
   },
   "figureInk": {
-   "role": "text-secondary",
+   "role": "text-primary",
    "on": [
     "panel"
    ]
