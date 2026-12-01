@@ -169,6 +169,12 @@ impl MatrixLayout {
         let y = g.grid.y0 - self.scroll_y + r * g.ch;
         Some(Rect::new(g.body.x0, y, g.grid.x0, y + g.ch))
     }
+
+    pub fn margin_rect(&self, model: &MatrixModel, row: &RowKey) -> Option<Rect> {
+        let head = self.head_rect(model, row)?;
+        let m = self.geo.margin?;
+        Some(Rect::new(m.x0, head.y0, m.x1, head.y1))
+    }
 }
 
 pub struct MatrixRows<'a> {
