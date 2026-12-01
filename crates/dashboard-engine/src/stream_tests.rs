@@ -511,7 +511,7 @@ fn army_state(hour: i32) -> Arc<dataset::State> {
 
 fn battalions(state: &dataset::State) -> Vec<(String, widget_core::Value)> {
     let t = &state.table;
-    let column = t.column("battalions").unwrap();
+    let Some(column) = t.column("battalions") else { return Vec::new() };
     (0..t.len()).map(|i| (t.rows()[i].key.as_str().to_owned(), t.cell(i, column).value().cloned().unwrap())).collect()
 }
 
@@ -1380,11 +1380,19 @@ fn a_bad_history_record_inside_a_short_read_still_names_its_unit() {
     assert!(matches!(found, Found::Reading { shows: 300, quality: Quality::Beyond, .. }), "a clean prefix followed by hours not there shows the prefix and waits for progress: {found:?}");
 }
 
-#[test]
-fn a_table_waiting_on_a_damaged_earlier_fallback_stops_reasking() {
+struct Fallback {
+    root: Root,
+    army: Instance,
+    chunks: Vec<Span>,
+    path: std::path::PathBuf,
+    good: Vec<u8>,
+    bad: Vec<u8>,
+}
+
+fn fallback(name: &str) -> Fallback {
     let branch = Span::new(0, 3 * 4_320 - 1).unwrap();
     let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
-    let root = Root::new("fallback", branch);
+    let root = Root::new(name, branch);
     root.write_chain(&army);
     let chunks = dataset::chunks(branch);
     assert!(root.cache.discard(&dataset::cache_key(&root.recording, &army, chunks[1])).unwrap(), "the asked hour's unit is not baked");
@@ -1405,10 +1413,33 @@ fn a_table_waiting_on_a_damaged_earlier_fallback_stops_reasking() {
     }
     writer.close().unwrap();
     let path = root.cache.path(&early);
-    let mut bytes = std::fs::read(&path).unwrap();
-    let at = bytes.windows(11).position(|w| w == b"marker 4319").expect("the stored last hour");
-    bytes[at] = b'M';
-    std::fs::write(&path, &bytes).unwrap();
+    let good = std::fs::read(&path).unwrap();
+    let mut bad = good.clone();
+    let at = bad.windows(11).position(|w| w == b"marker 4319").expect("the stored last hour");
+    bad[at] = b'M';
+    std::fs::write(&path, &bad).unwrap();
+    Fallback { root, army, chunks, path, good, bad }
+}
+
+fn played(page: &mut Page, store: &mut Store, kit: &Kit, clock: &Clock, frames: usize) -> (Vec<crate::core::Damage>, Vec<Request>) {
+    let (mut reports, mut asked) = (Vec::new(), Vec::new());
+    for _ in 0..frames {
+        let frame = page.frame(clock);
+        reports.extend(frame.damaged);
+        for request in frame.requests {
+            asked.push(request);
+            let delivery = store.read(page.engine().instance(request.source), &request);
+            page.deliver(delivery);
+        }
+        page.update(&kit.cx(), clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    }
+    (reports, asked)
+}
+
+#[test]
+fn a_table_waiting_on_a_damaged_earlier_fallback_stops_reasking() {
+    let Fallback { root, army, chunks, .. } = fallback("fallback");
+    let branch = root.branch;
     let hour = 5_000;
     let probe = root.store().read(&army, &Request { source: 0, hour, generation: 0, serial: 0, window: None }).found;
     assert_eq!(damaged_chunk(&probe), Some(chunks[0]), "the table falls back to the damaged earlier unit: {probe:?}");
@@ -1556,4 +1587,178 @@ fn two_stores_of_one_file_with_different_content_give_their_own_recordings() {
     let a = Store::new(root.cache.clone(), english.clone(), branch, registered);
     let b = Store::new(root.cache.clone(), german.clone(), branch, registered);
     assert_eq!((a.recording(), b.recording()), (&english, &german), "each store says the variant it was opened with");
+}
+
+fn report(root: &Root, lines: &[(Instance, dataset::Reported)]) {
+    let manifest = dataset::Manifest { recording: root.recording.clone(), span: root.branch };
+    let version = |instance: &Instance| registered(instance.name()).map_or(0, |registration| registration.descriptor().version);
+    let lines: Vec<(String, u32, dataset::Reported)> = lines.iter().map(|(instance, reported)| (instance.to_string(), version(instance), reported.clone())).collect();
+    dataset::write_report(&root.cache, &manifest, &lines).unwrap();
+}
+
+#[test]
+fn a_report_only_withholding_wakes_a_paused_window_with_unchanged_frontiers() {
+    let branch = Span::new(420_000, 420_000 + YEAR).unwrap();
+    let root = Root::new("report-only", branch);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert!(!matches!(page.hosted(0).body(), Body::Failed { .. } | Body::Picture), "nothing is baked yet: {:?}", page.hosted(0).body());
+    let before = store.progress(&scores());
+    let reason = "the fold refused hour 420000 of the scores";
+    report(&root, &[(scores(), dataset::Reported::Withheld(reason.to_owned()))]);
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    let after = store.progress(&scores());
+    assert_eq!((before.hours_baked, before.days_baked), (after.hours_baked, after.days_baked), "the bake wrote no hour");
+    let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("the paused window learns of the withholding: {:?}", page.hosted(0).body()) };
+    assert!(failure.detail.contains(reason), "{}", failure.detail);
+}
+
+#[test]
+fn an_unreadable_report_cannot_reenable_a_previously_withheld_prefix() {
+    let branch = Span::new(460_000, 460_000 + YEAR).unwrap();
+    let root = Root::new("unreadable-report", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.first() + 3_000, true);
+    root.write(&pairs(), &history(branch, 5, &[]), branch.last(), true);
+    let reason = "the fold refused hour 463001 of the scores";
+    report(&root, &[(scores(), dataset::Reported::Withheld(reason.to_owned()))]);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut clock = Clock { position: f64::from(branch.first() + 2_000), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert!(matches!(page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains(reason)), "{:?}", page.hosted(0).body());
+    let manifest = dataset::Manifest { recording: root.recording.clone(), span: branch };
+    std::fs::write(dataset::report_path(&root.cache, &manifest), "battleplan-bake-report=99\n").unwrap();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    clock = Clock { position: f64::from(branch.first() + 1_500), generation: 1, ..clock };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("an unreadable report does not re-enable the withheld prefix: {:?}", page.hosted(0).body()) };
+    assert!(failure.detail.contains(reason), "the last known withholding is kept: {}", failure.detail);
+    let found = ask(&mut root.store(), &pairs(), branch.first() + 1_500, Scope { trailing: None, px: 0, zoom: None });
+    assert!(matches!(&found, Found::Failed(why) if why.contains("report cannot be read")), "an instance with no known status while the report is unreadable is a named failure: {found:?}");
+}
+
+#[test]
+fn a_level_rebuilt_between_progress_polls_wakes_the_paused_chart() {
+    let branch = Span::new(440_000, 440_000 + 4_000).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("rebuilt-level", branch);
+    root.write(&scores(), &hours, branch.last(), true);
+    let mut store = root.store();
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
+    let (_, shift) = window_at(branch, scope, branch.last());
+    let level = chart_read::level_for(shift).map(|l| Level::Shift(LEVELS[l])).expect("the chart reads a stored level");
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    page.progress(&mut store);
+    assert!(root.cache.discard_stream(&stream_key(&root.recording, &scores(), dataset::chunks(branch)[0], level)).unwrap());
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_ne!(page.hosted(0).body(), &Body::Picture, "the read found the level gone");
+    root.levels(&scores(), &hours, branch.last());
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the rebuilt level wakes the chart although every poll saw the unit whole");
+}
+
+#[test]
+fn a_good_prefix_after_rebake_does_not_rearm_identical_damage_later_in_the_chunk() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("good-prefix", branch);
+    let good = history(branch, 5, &[]);
+    root.write(&pairs(), &good, branch.last(), true);
+    let mut bad = good;
+    bad[200].1.push(0xff);
+    rewrite_hours(&root, &pairs(), dataset::chunks(branch)[0], &bad);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&TIMELINE, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let at = |hour: i32, generation: u64| Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation };
+    let (reports, _) = played(&mut page, &mut store, &kit, &at(250, 0), 3);
+    assert_eq!(reports.len(), 1, "the record at 200 is damage");
+    store.bake_ended();
+    page.bake_ended();
+    let (more, _) = played(&mut page, &mut store, &kit, &at(100, 1), 3);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the hours before the bad record read");
+    let (again, _) = played(&mut page, &mut store, &kit, &at(250, 2), 3);
+    assert!(more.is_empty() && again.is_empty(), "a good prefix does not show the failing record recovered, so the same damage is not reported again: {more:?} {again:?}");
+    let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("{:?}", page.hosted(0).body()) };
+    assert!(failure.detail.contains("baked again"), "{}", failure.detail);
+}
+
+#[test]
+fn retrying_a_settled_fallback_requests_the_paused_hour_once() {
+    let Fallback { root, .. } = fallback("retry-fallback");
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&*METER, Rect::new(0.0, 0.0, 640.0, 300.0))], root.branch);
+    let clock = Clock { position: 5_000.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let (reports, _) = played(&mut page, &mut store, &kit, &clock, 3);
+    assert_eq!(reports.len(), 1);
+    store.bake_ended();
+    page.bake_ended();
+    let (none, _) = played(&mut page, &mut store, &kit, &clock, 3);
+    assert!(none.is_empty(), "the same damage after a bake settles");
+    assert!(matches!(page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains("baked again")), "{:?}", page.hosted(0).body());
+    assert!(page.retry(0), "the retry clears the settled unit");
+    let (reported, asked) = played(&mut page, &mut store, &kit, &clock, 3);
+    assert_eq!(asked.iter().map(|r| r.hour).collect::<Vec<_>>(), [5_000], "the retry issues one new request for the paused hour");
+    assert_eq!(reported.len(), 1, "and the damage it finds is reported once");
+}
+
+#[test]
+fn a_successful_fallback_read_clears_the_unit_it_actually_showed() {
+    let Fallback { root, path, good, .. } = fallback("fallback-cleared");
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&*METER, Rect::new(0.0, 0.0, 640.0, 300.0))], root.branch);
+    let clock = Clock { position: 5_000.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let (reports, _) = played(&mut page, &mut store, &kit, &clock, 3);
+    assert_eq!(reports.len(), 1);
+    std::fs::write(&path, &good).unwrap();
+    store.bake_ended();
+    page.bake_ended();
+    let (_, asked) = played(&mut page, &mut store, &kit, &clock, 3);
+    assert_eq!(asked.len(), 1, "the paused hour is asked again once");
+    assert_eq!(page.engine().damaged_units(), 0, "the fallback showed hour 4,319 of the unit, so the engine holds no damage for it");
+}
+
+#[test]
+fn a_bad_score_record_in_a_short_prefix_survives_frontier_revalidation() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("short-score", branch);
+    let lines = series(branch, 5, &[]);
+    root.write(&scores(), &lines, branch.last(), true);
+    let mut store = root.store();
+    let whole = store.progress(&scores());
+    assert_eq!(whole.hours_baked, whole.hours, "the unit is memoized whole");
+    let early = dataset::chunks(branch)[0];
+    let mut bad: Vec<(i32, Vec<u8>)> = lines.iter().filter(|(h, _)| *h <= 300).cloned().collect();
+    bad[200].1.push(0xff);
+    rewrite_hours(&root, &scores(), early, &bad);
+    assert!(root.cache.discard_stream(&stream_key(&root.recording, &scores(), early, Level::Shift(LEVELS[1]))).unwrap(), "a sibling level is absent");
+    let found = ask(&mut store, &scores(), 500, Scope { trailing: None, px: 1_024, zoom: Some((0, 500)) });
+    assert_eq!(damaged_chunk(&found), Some(early), "a decode error in the hours that arrived names its unit on the first request: {found:?}");
+}
+
+#[test]
+fn a_subjects_seed_without_coverage_cannot_publish_exact_empty_history() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("seed-unmarked", branch);
+    let good = history(branch, 5, &[]);
+    root.write(&pairs(), &good, branch.last(), true);
+    let early = dataset::chunks(branch)[0];
+    let mut bad = good;
+    let mut w = widget_core::model::Writer { bytes: Vec::new() };
+    dataset::stream::Encoder::default().encode(&mut w, &dataset::stream::Record::Seed { absent: Arc::from("") });
+    bad[0].1 = w.bytes;
+    rewrite_hours(&root, &pairs(), early, &bad);
+    let mut store = root.store();
+    let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None });
+    assert_eq!(damaged_chunk(&found), Some(early), "a seed with no lit or dark declaration is damage of its unit: {found:?}");
 }

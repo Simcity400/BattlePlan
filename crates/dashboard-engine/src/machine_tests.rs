@@ -141,7 +141,7 @@ struct Frontiers {
 impl Frontiers {
     fn progress(self) -> Progress {
         let count = |through: i32| u64::try_from(through.min(LAST) - FIRST + 1).unwrap_or(0);
-        Progress { hours_baked: count(self.fine), hours: count(LAST), days_baked: count(self.coarse) / 24, days: count(LAST) / 24 }
+        Progress { hours_baked: count(self.fine), hours: count(LAST), days_baked: count(self.coarse) / 24, days: count(LAST) / 24, revision: 0 }
     }
 }
 
@@ -1432,6 +1432,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
     assert!(page.frame(&clock).requests.is_empty(), "nothing asks again on its own");
     assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
     page.repaired(&reports[0]);
+    clock.position = f64::from(chunk.last()) + 0.5;
     let frame = page.frame(&clock);
     assert!(frame.damaged.is_empty());
     for request in frame.requests {
