@@ -499,5 +499,114 @@ proptest::proptest! {
                 }
             }
         }
+        proptest::prop_assert_eq!(cells.fault(), None);
+        proptest::prop_assert_eq!(rows.fault(), None);
     }
+}
+
+#[test]
+fn a_cell_shown_cannot_place_is_named_not_dropped() {
+    let cases: [(&str, &dyn Fn(&mut crate::Shown<u32>)); 7] = [
+        ("row 9 is not shown", &|s| s.set_cell(9, 1, known(5))),
+        ("row 1 was removed or cleared earlier in the hour", &|s| {
+            s.remove(1);
+            s.set_cell(1, 1, known(5));
+        }),
+        ("row 1 has 2 columns, so column 7 is past its end", &|s| s.set_cell(1, 7, known(5))),
+        ("row 4 has 2 cells, so column 7 is past its end", &|s| {
+            row(s, 4, "DDD");
+            s.set_cell(4, 7, known(5));
+        }),
+        ("row 5 was set with 1 cells for 2 columns", &|s| s.set(5, RowKey::new("EEE#5"), vec![Cell::Empty])),
+        ("row 6 was set with a key another row already shows", &|s| s.set(6, RowKey::new("AAA#1"), vec![Cell::Empty, known(6)])),
+        ("the columns changed this hour and row 1 was not set whole", &|s| {
+            s.reset(vec![Column::new("name", "name"), Column::new("battalions", "Battalions"), Column::new("extra", "Extra")]);
+            s.set_cell(1, 1, known(5));
+        }),
+    ];
+    for (named, mistake) in cases {
+        let mut shown = shown_rows(&[1, 2]);
+        mistake(&mut shown);
+        shown.take(&mut Vec::new());
+        shown.take_day(&mut Vec::new());
+        let fault = shown.fault().unwrap_or_else(|| panic!("{named}: the mistake is named, not dropped"));
+        assert!(fault.starts_with(crate::MISPLACED) && fault.contains(named), "{named}: {fault}");
+    }
+    let mut shown = shown_rows(&[1, 2]);
+    shown.set_cell(1, 1, known(9));
+    row(&mut shown, 3, "CCC");
+    shown.remove(2);
+    shown.take(&mut Vec::new());
+    shown.take_day(&mut Vec::new());
+    assert_eq!(shown.fault(), None, "a fold that places every cell has no fault");
+}
+
+#[test]
+fn a_rejected_cell_delta_preserves_its_missing_reason_and_population() {
+    let mut base = table(&[(1, 10), (2, 20)]);
+    base.missing = Some(Arc::from("not recorded at this hour"));
+    let mut next = table(&[(1, 11), (2, 20)]);
+    next.population = crate::rows::Population { unplaced: 2, ..crate::rows::Population::default() };
+    let (base, next) = (Arc::new(base), Arc::new(next));
+    let mut bytes = Vec::new();
+    timeline::Codec::encode_delta(&mut StateCodec, &base, &next, &mut bytes);
+    let mut held = Arc::clone(&base);
+    timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes).unwrap();
+    assert_eq!(held, next, "the whole delta applies");
+    let mut held = Arc::clone(&base);
+    assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a delta cut in its last cell is refused");
+    assert_eq!(held, base, "and leaves the reason, the population and the cells as they were");
+}
+
+#[test]
+fn duplicate_row_keys_refuse_the_hour_before_any_delta_is_published() {
+    let wide = || vec![Column::new("name", "name"), Column::new("battalions", "Battalions"), Column::new("extra", "Extra")];
+    let cases: [(&str, &dyn Fn(&mut crate::Shown<u32>)); 3] = [
+        ("a column change", &|s| {
+            s.reset(wide());
+            s.set(1, RowKey::new("AAA#1"), vec![Cell::Empty, known(1), known(1)]);
+            s.set(2, RowKey::new("AAA#1"), vec![Cell::Empty, known(2), known(2)]);
+        }),
+        ("a key another shown row holds", &|s| s.set(3, RowKey::new("AAA#1"), vec![Cell::Empty, known(3)])),
+        ("two new rows with one key", &|s| {
+            s.set(3, RowKey::new("ZZZ"), vec![Cell::Empty, known(3)]);
+            s.set(4, RowKey::new("ZZZ"), vec![Cell::Empty, known(4)]);
+        }),
+    ];
+    for (named, mistake) in cases {
+        let mut shown = shown_rows(&[1, 2]);
+        let before = shown.shown().clone();
+        mistake(&mut shown);
+        let mut bytes = Vec::new();
+        assert!(!shown.take(&mut bytes), "{named}: the hour is refused");
+        assert!(bytes.is_empty(), "{named}: and writes nothing: {bytes:?}");
+        assert_eq!(shown.shown(), &before, "{named}: the shown state does not advance");
+        assert!(shown.fault().is_some_and(|why| why.starts_with(crate::MISPLACED) && why.contains("key another row")), "{named}: {:?}", shown.fault());
+    }
+}
+
+#[test]
+fn refusing_a_changed_table_visits_each_saved_cell_once() {
+    const ROWS: u32 = 1_500;
+    const WIDTH: usize = 15;
+    let mut shown = crate::Shown::<u32>::new((0..WIDTH).map(|at| Column::new(format!("c{at}"), "c")).collect());
+    for id in 0..ROWS {
+        shown.set(id, RowKey::new(format!("T{id}#{id}")), vec![known(i64::from(id)); WIDTH]);
+    }
+    shown.take(&mut Vec::new());
+    shown.take_day(&mut Vec::new());
+    for id in 0..ROWS {
+        for column in 0..WIDTH {
+            shown.set_cell(id, column, known(i64::from(id) + 1 + column as i64));
+        }
+    }
+    shown.take(&mut Vec::new());
+    let start = fold::VISITS.with(std::cell::Cell::get);
+    shown.clear();
+    shown.take(&mut Vec::new());
+    let spent = fold::VISITS.with(std::cell::Cell::get) - start;
+    let saved = u64::from(ROWS) * WIDTH as u64;
+    assert!(spent <= 4 * (u64::from(ROWS) + saved), "a refusal after a day that changed every figure visited {spent} entries for {saved} saved cells");
+    assert!(shown.take_day(&mut Vec::new()), "and the day still ends with every row gone");
+    assert!(shown.shown().table.is_empty());
 }
