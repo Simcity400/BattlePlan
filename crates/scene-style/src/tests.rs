@@ -1153,3 +1153,20 @@ fn a_passing_joint_glass_request_is_preserved() {
     let fitted = glaze(&design, base.colour(), base.series(), Mode::Dark, &wanted).expect("the request passes");
     assert_eq!((fitted.appearance.glass, fitted.appearance.chrome_glass), (95.0, 100.0), "a request that passes jointly comes back as asked");
 }
+
+#[test]
+fn lower_contrast_honours_a_pending_chrome_pairings_recorded_floor() {
+    let [ink, faint] = labels();
+    let mut design = Design::new(Mode::Dark);
+    design.set(ink, literal("#e9edf3", 1.0, Keep::Fixed, true, Some(Floor { ratio: 4.5, on: FloorOn::Panels })));
+    design.set(faint, Source::Role { role: ink, alpha: None });
+    let on: &'static [(Ground, &'static [(ColourRole, f32)])] = &[(Ground::PANEL, &[])];
+    design.gate.pairings = Box::leak(Box::new([
+        Pairing { name: "fixture.ink", ink: PairingInk::Role(ink), text: true, on, opacity: 1.0 },
+        Pairing { name: "fixture.faintInk", ink: PairingInk::Role(faint), text: true, on, opacity: 0.14 },
+    ]));
+    design.gate.pending = &[("fixture.faintInk", 1.05)];
+    let theme = design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }).expect("a pending pairing is held to its recorded floor, not to the text floor");
+    let faint = theme.gate_report().pending.iter().find(|p| p.name == "fixture.faintInk").expect("the pending pairing is reported").worst;
+    assert!(faint >= 1.05, "{faint}");
+}
