@@ -131,7 +131,7 @@ impl LaneFacts<'_> {
         let mut rows = Vec::new();
         for (label, t) in [(NAME, Some(self.name)), (NAME, self.pair)] {
             if let Some(f) = t.map(|t| said(t, label)).filter(|f| f.look != Look::Figure) {
-                rows.push(TipRow::new(label, TipValue::of(&f)));
+                rows.push(TipRow::of(label, &f));
             }
         }
         for (label, t) in [(DETAIL, self.sub), (OUTCOME, self.outcome)] {
@@ -282,12 +282,12 @@ impl RunFacts<'_> {
         let name = said(lane.name, LANE);
         let mut rows = vec![TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) })];
         if let Some(l) = self.label_said().filter(|l| l.look != Look::Figure) {
-            rows.push(TipRow::new(LABEL, TipValue::of(&l)));
+            rows.push(TipRow::of(LABEL, &l));
         }
         match self.shape {
-            Shape::Event => rows.push(TipRow::new(ON, TipValue::of(&said(&self.began(), ON)))),
+            Shape::Event => rows.push(TipRow::of(ON, &said(&self.began(), ON))),
             Shape::Bar => {
-                rows.push(TipRow::new(STARTED, TipValue::of(&said(&self.began(), STARTED))));
+                rows.push(TipRow::of(STARTED, &said(&self.began(), STARTED)));
                 let ended = said(&self.ended(), ENDED);
                 rows.push(TipRow::new(ENDED, if self.ongoing() { TipValue::Text(ended.drawn) } else { TipValue::of(&ended) }));
             }

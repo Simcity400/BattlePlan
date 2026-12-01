@@ -84,7 +84,7 @@ impl CellFacts<'_> {
 
     pub fn tip(&self, label: &str) -> TipRow {
         match &self.said {
-            Said::Figure(f) => TipRow::new(label, TipValue::of(f.text())),
+            Said::Figure(f) => TipRow::of(label, f.text()),
             Said::Word(w) => TipRow::new(label, TipValue::Text((*w).to_owned())),
             Said::Category(c) => {
                 let row = TipRow::new(label, TipValue::Text(c.label.to_string()));
@@ -175,13 +175,13 @@ impl RowFacts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         if let Some(m) = &self.margin {
-            rows.push(TipRow::new(m.label, TipValue::of(m.text())));
+            rows.push(TipRow::of(m.label, m.text()));
         }
         if let Some(c) = &self.cap {
-            rows.push(TipRow::new(format!("{} of", c.label), TipValue::of(c.text())));
+            rows.push(TipRow::of(format!("{} of", c.label), c.text()));
         }
         if let Some(t) = &self.trailing {
-            rows.push(TipRow::new("", TipValue::of(t)));
+            rows.push(TipRow::of("", t));
         }
         if let Some(a) = &self.art {
             rows.push(TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}"))));

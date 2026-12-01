@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
 
 use crate::facts::{cell, compose, is_heading, name_of, text_of};
@@ -102,7 +102,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let (name, pair) = (named(facts.name), named(facts.pair));
     for (label, f) in [("Name", &name), ("Target", &pair)] {
         if let Some(f) = f.as_ref().filter(|f| f.look.is_missing()) {
-            rows.insert(0, TipRow::new(label, TipValue::of(f)));
+            rows.insert(0, TipRow::of(label, f));
         }
     }
     let title = match (name, pair) {

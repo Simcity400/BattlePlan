@@ -94,7 +94,7 @@ impl TileFacts<'_> {
 
     pub fn tips(&self, label: &str) -> Vec<TipRow> {
         match &self.said {
-            Said::Figure(f) => vec![TipRow::new(label, TipValue::of(f.text()))],
+            Said::Figure(f) => vec![TipRow::of(label, f.text())],
             Said::Category(c, l) => {
                 let row = TipRow::new(label, TipValue::Text(c.map_or((*l).to_owned(), |c| c.label.to_string())));
                 vec![match c.and_then(|c| c.paint) {
@@ -106,7 +106,7 @@ impl TileFacts<'_> {
                 let mut rows: Vec<TipRow> = parts
                     .iter()
                     .map(|p| {
-                        let row = TipRow::new(p.label, TipValue::of(p.share.text()));
+                        let row = TipRow::of(p.label, p.share.text());
                         match p.category.and_then(|c| c.paint) {
                             Some(paint) => row.swatch(paint),
                             None => row,

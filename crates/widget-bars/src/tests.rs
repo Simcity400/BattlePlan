@@ -150,14 +150,18 @@ fn both_sides_of_a_two_sided_tooltip_keep_exact_partial_values_and_reasons() {
     assert_eq!(formatted(&l, &Format::Decimal1).drawn, "17.2");
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 180.0));
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Side(RowKey::from("A01"), Side::Left)).unwrap();
-    let got: Vec<TipValue> = tip.rows.iter().map(|r| r.value.clone()).collect();
+    let got: Vec<(TipValue, Option<String>)> = tip.rows.iter().map(|r| (r.value.clone(), r.exact.clone())).collect();
     assert_eq!(
         got,
         vec![
-            TipValue::Partial { figure: "17.2468".into(), reason: "Left coverage missing".into() },
-            TipValue::Partial { figure: "31.8642".into(), reason: "Right coverage missing".into() },
-        ]
+            (TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into() }, Some("17.2468".into())),
+            (TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into() }, Some("31.8642".into())),
+        ],
+        "each side prints as the widget does and keeps its exact value"
     );
+    let lines: Vec<(String, TipValue)> = tip.lines().into_iter().map(|r| (r.label, r.value)).collect();
+    assert_eq!(lines[1], (widget_core::tooltip::EXACT_VALUE.to_owned(), TipValue::Figure("17.2468".into())), "each exact row sits under its own side: {lines:?}");
+    assert_eq!(lines[3], (widget_core::tooltip::EXACT_VALUE.to_owned(), TipValue::Figure("31.8642".into())), "{lines:?}");
 }
 
 fn share_model(parts_b: Value) -> Valid<BarsModel> {
@@ -1116,7 +1120,8 @@ fn a_share_tooltip_prints_the_exact_share() {
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
     let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("part row");
-    assert!(matches!(&alpha.value, TipValue::Figure(e) if e.contains("12.5")), "{:?}", alpha.value);
+    assert!(matches!(&alpha.value, TipValue::Figure(e) if !e.contains("12.5")), "the row prints the share in the widget's digits: {:?}", alpha.value);
+    assert!(alpha.exact.as_deref().is_some_and(|e| e.contains("12.5")), "and its exact row keeps the exact share: {alpha:?}");
 }
 
 #[test]

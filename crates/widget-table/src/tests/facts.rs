@@ -460,10 +460,11 @@ fn every_kind(e: &Every) -> TableModel {
 
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
+    let exact = |printed: &String| row.exact.as_ref().unwrap_or(printed) == &f.exact;
     match (&row.value, f.look) {
-        (TipValue::Figure(x), Look::Figure | Look::Zero) => x == &f.exact,
-        (TipValue::AtLeast { figure, reason }, Look::AtLeast) => figure == &f.exact && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
-        (TipValue::Partial { figure, reason }, Look::Partial) => (figure == &f.exact || figure.ends_with(" listed") || figure == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::Figure(x), Look::Figure | Look::Zero) => exact(x),
+        (TipValue::AtLeast { figure, reason }, Look::AtLeast) => exact(figure) && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::Partial { figure, reason }, Look::Partial) => (exact(figure) || figure.ends_with(" listed") || figure == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
         (TipValue::NotRecorded(r), Look::NotRecorded | Look::GameWindowMissing) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref().is_some_and(|x| x.as_str() == r),
         _ => false,
     }

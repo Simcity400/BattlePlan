@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton};
 
 use crate::draw::reading;
@@ -140,7 +140,7 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     m.meter.unshown = unshown.iter().map(|(_, a)| a.clone()).collect();
                     let mut rows = m.meter.tip_rows();
                     if let Some(f) = m.meter.name.map(|n| text_of(n, "Name")).filter(|f| f.look.is_missing()) {
-                        rows.insert(0, TipRow::new("Name", TipValue::of(&f)));
+                        rows.insert(0, TipRow::of("Name", &f));
                     }
                     let title = m.meter.name.map(|n| text_of(n, "Name").drawn).or_else(|| m.gutter.map(|g| text_of(g, "Label").drawn)).unwrap_or_default();
                     let note = m.meter.sub.map(|s| text_of(s, "Detail").spoken);

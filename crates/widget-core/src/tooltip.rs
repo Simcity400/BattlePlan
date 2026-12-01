@@ -27,18 +27,22 @@ pub enum TipValue {
     Text(String),
 }
 
-pub fn figure(formatted: &Formatted) -> &str {
-    let unsigned = formatted.exact.trim_start_matches(['+', crate::format::MINUS]);
+fn rational(exact: &str) -> bool {
+    let unsigned = exact.trim_start_matches(['+', crate::format::MINUS]);
     let (top, rest) = unsigned.split_once('/').unwrap_or(("", ""));
     let bottom = rest.trim_end_matches(|c: char| !c.is_ascii_digit());
-    let rational = !top.is_empty() && !bottom.is_empty() && top.bytes().all(|b| b.is_ascii_digit()) && bottom.bytes().all(|b| b.is_ascii_digit());
-    if rational { &formatted.drawn } else { &formatted.exact }
+    !top.is_empty() && !bottom.is_empty() && top.bytes().all(|b| b.is_ascii_digit()) && bottom.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn exact_of(formatted: &Formatted) -> Option<&str> {
+    let figure = matches!(formatted.look, Look::Figure | Look::Zero | Look::Partial | Look::AtLeast);
+    (figure && formatted.exact != formatted.drawn && !rational(&formatted.exact)).then_some(formatted.exact.as_str())
 }
 
 impl TipValue {
     pub fn of(formatted: &Formatted) -> TipValue {
         let reason = || formatted.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default();
-        let shown = || figure(formatted).to_owned();
+        let shown = || formatted.drawn.clone();
         match formatted.look {
             Look::Figure | Look::Zero => TipValue::Figure(shown()),
             Look::Partial => TipValue::Partial { figure: shown(), reason: reason() },
@@ -64,6 +68,7 @@ impl TipValue {
 pub struct TipRow {
     pub label: String,
     pub value: TipValue,
+    pub exact: Option<String>,
     pub swatch: Option<Paint>,
     pub art: Option<Art>,
     pub tone: Tone,
@@ -75,7 +80,16 @@ pub struct TipRow {
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, art: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false }
+        Self { label: label.into(), value, exact: None, swatch: None, art: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false }
+    }
+
+    pub fn of(label: impl Into<String>, formatted: &Formatted) -> Self {
+        Self { exact: exact_of(formatted).map(str::to_owned), ..Self::new(label, TipValue::of(formatted)) }
+    }
+
+    pub fn unit(self, unit: Option<&str>) -> Self {
+        let suffix = unit.filter(|u| !u.is_empty()).map(|u| format!(" {u}")).unwrap_or_default();
+        Self { value: self.value.unit(unit), exact: self.exact.map(|e| e + &suffix), ..self }
     }
 
     pub fn at(self, hour: i32) -> Self {
@@ -123,6 +137,16 @@ impl Tooltip {
         Self { note, ..self }
     }
 
+    pub fn lines(&self) -> Vec<TipRow> {
+        self.rows
+            .iter()
+            .flat_map(|row| {
+                let exact = row.exact.as_ref().map(|e| TipRow { indent: true, ..TipRow::new(EXACT_VALUE, TipValue::Figure(e.clone())) });
+                std::iter::once(TipRow { exact: None, ..row.clone() }).chain(exact)
+            })
+            .collect()
+    }
+
     pub fn row_hour(&self, row: &TipRow) -> Option<i32> {
         row.hour.filter(|&h| self.hour != Some(h))
     }
@@ -137,14 +161,22 @@ mod tests {
     use scene_marks::Rect;
 
     #[test]
-    fn a_tooltip_figure_is_exact_and_a_share_without_a_finite_decimal_reads_as_the_widget_prints_it() {
-        let share = |part: i128, whole: i128| TipValue::of(Share::of(&Value::known(Fixed::integer(part)), &Value::known(Fixed::integer(whole))).text());
-        assert_eq!(share(1, 8), TipValue::Figure("12.5%".into()), "an eighth is exact");
-        let third = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(3)));
+    fn a_figure_prints_as_its_widget_does_and_keeps_an_exact_row_only_where_the_two_differ() {
+        let share = |part: i128, whole: i128| Share::of(&Value::known(Fixed::integer(part)), &Value::known(Fixed::integer(whole)));
+        let eighth = share(1, 8);
+        let row = TipRow::of("Alpha", eighth.text());
+        assert_eq!((row.value, row.exact.as_deref()), (TipValue::Figure(eighth.text().drawn.clone()), Some("12.5%")), "an eighth prints in the widget's digits and keeps 12.5% exactly");
+        let third = share(1, 3);
         assert!(third.text().exact.contains('/'), "a third has no finite decimal: {}", third.text().exact);
-        assert_eq!(share(1, 3), TipValue::Figure(third.text().drawn.clone()), "so the tooltip reads it as the widget does");
+        assert_eq!(TipRow::of("Beta", third.text()).exact, None, "so it has no exact row; speech and the copy keep the ratio");
         let precise = crate::fact::printed(&Value::known(Fixed::new(172_468, 4).unwrap()), &crate::Format::Decimal1);
-        assert_eq!(TipValue::of(&precise), TipValue::Figure("17.2468".into()), "a figure the widget rounds keeps every recorded digit");
+        let row = TipRow::of("Gamma", &precise).unit(Some("PP"));
+        assert_eq!((row.value, row.exact.as_deref()), (TipValue::Figure("17.2 PP".into()), Some("17.2468 PP")), "a rounded figure keeps every recorded digit in its exact row");
+        let whole = crate::fact::printed(&Value::known(Fixed::integer(52)), &crate::Format::Integer);
+        assert_eq!(TipRow::of("Delta", &whole).exact, None, "a figure printed exactly claims no exact row");
+        let tip = Tooltip::new("t", None, vec![TipRow::of("Gamma", &precise), TipRow::of("Delta", &whole)], Rect::new(0.0, 0.0, 1.0, 1.0));
+        let lines: Vec<(String, TipValue)> = tip.lines().into_iter().map(|r| (r.label, r.value)).collect();
+        assert_eq!(lines, [("Gamma".to_owned(), TipValue::Figure("17.2".into())), (super::EXACT_VALUE.to_owned(), TipValue::Figure("17.2468".into())), ("Delta".to_owned(), TipValue::Figure("52".into()))], "the exact row sits under its own row");
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton};
 
 use crate::facts::{self, Cols, Tree};
@@ -128,7 +128,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
         }
         Piece::Rest => {
             let rest = whole.rest.as_ref()?;
-            (facts::REST.to_owned(), vec![TipRow::new(&*spec.label, TipValue::of(&printed(rest, &spec.format)).unit(unit))], Some(facts::REST_REASON.to_owned()))
+            (facts::REST.to_owned(), vec![TipRow::of(&*spec.label, &printed(rest, &spec.format)).unit(unit)], Some(facts::REST_REASON.to_owned()))
         }
         Piece::Row(k) => {
             let i = t.position(k)?;
@@ -145,7 +145,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             for (n, &kid) in kids.iter().enumerate() {
                 let name = t.cell(kid, cols.name).text().map(|x| facts::name_of(x).drawn).unwrap_or_default();
                 let v = facts::cell_value(t, kid, cols.value);
-                let mut row = TipRow::new(name, TipValue::of(&printed(&v, &spec.format)).unit(unit));
+                let mut row = TipRow::of(name, &printed(&v, &spec.format)).unit(unit);
                 row.indent = true;
                 row.divider = n == 0;
                 rows.push(row);
