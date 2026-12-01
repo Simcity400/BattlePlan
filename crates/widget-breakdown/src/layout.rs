@@ -233,7 +233,25 @@ impl Ink {
 }
 
 pub fn on_fill(fill: Color, cx: &Ctx<'_>) -> Color {
-    widget_core::ctx::readable_on(fill, cx.ink(scene_style::ColourRole::TextOnAccent), cx.ink(cx.styles.breakdown.primary_ink))
+    let st = &cx.styles.breakdown;
+    widget_core::ctx::readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark))
+}
+
+pub fn inner_rect(body: Rect, narrow: bool, cx: &Ctx<'_>) -> Rect {
+    let st = &cx.styles.breakdown;
+    let px = if narrow { 0.0 } else { st.pad_x };
+    let pt = if narrow { st.pad_top_narrow } else { st.pad_top };
+    let x0 = (body.x0 + px).min(body.x1);
+    let x1 = (body.x1 - px).max(x0);
+    let y0 = (body.y0 + pt).min(body.y1);
+    Rect::new(x0, y0, x1, body.y1)
+}
+
+pub fn comparison_drawn(cf: &Formatted, unit: Option<&str>) -> String {
+    match unit {
+        Some(u) if !cf.look.is_missing() => format!("{} {u}", cf.drawn),
+        _ => cf.drawn.clone(),
+    }
 }
 
 pub fn part_colour(t: &Table, cols: &Cols, i: usize, cx: &Ctx<'_>) -> Color {
@@ -431,6 +449,7 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
     let mut x = rect.x0;
     let subject: Arc<str> = Arc::from("");
     marks.push(Mark::Own(Some(Piece::Whole)));
+    let mut fig_base = None;
     if f.look.is_missing() {
         let slot = Rect::new(x, top, rect.x1, top + h);
         x = missing_stub(slot, &f, false, cx).extent.x1;
@@ -438,17 +457,20 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
     } else {
         let t = cx.shape(&f.drawn, st.total_font, None);
         let w = t.width;
-        marks.push(text_mark(k("figure"), x, top, h, t, ink.primary));
+        let base = baseline(top, h, &t);
+        fig_base = Some(base);
+        marks.push(Mark::Text { key: k("figure"), origin: Point::new(x.round(), base), text: t, ink: ink.primary });
         x += w;
         if let Some(u) = &spec.unit {
             let t = cx.shape(u, st.unit_font, None);
             x += st.unit_gap;
             let w = t.width;
-            marks.push(text_mark(k("unit"), x, top, h, t, ink.secondary));
+            marks.push(Mark::Text { key: k("unit"), origin: Point::new(x.round(), base), text: t, ink: ink.secondary });
             x += w;
         }
         if qualified(f.look) {
-            let (m, w) = tab(k("tab"), x + st.partial_gap, f32::midpoint(top, top + h), cx);
+            let tab_mid = base - f32::midpoint(cx.styles.table.partial_tab_h, 0.0);
+            let (m, w) = tab(k("tab"), x + st.partial_gap, tab_mid, cx);
             marks.push(m);
             x += st.partial_gap + w;
         }
@@ -457,29 +479,34 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
     shown(marks, &subject, "whole", f.look);
     let figure = Rect::new(rect.x0, top, x, top + h);
     let mut right = rect.x1;
+    let place_inline = |key: Key, x: f32, text: ShapedText, ink: Color| match fig_base {
+        Some(base) => Mark::Text { key, origin: Point::new(x.round(), base), text, ink },
+        None => text_mark(key, x, top, h, text, ink),
+    };
     if !narrow && let Some(cmp) = &c.whole.comparison {
         let cf = cmp.text();
-        let v = cx.shape(&cf.drawn, st.value_font, None);
+        let v = cx.shape(&comparison_drawn(cf, spec.unit.as_deref()), st.value_font, None);
         let lab = cx.shape(cmp.label, st.period_font, None);
         let tab_w = if qualified(cf.look) { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
         let need = lab.width + st.legend_gap + v.width + tab_w;
         if right - need > x + st.period_gap {
             let vx = right - tab_w - v.width;
             if tab_w > 0.0 {
-                let (m, _) = tab(k("comparison-tab"), right - cx.styles.table.partial_tab_w, f32::midpoint(top, top + h), cx);
+                let mid = fig_base.map_or_else(|| f32::midpoint(top, top + h), |b| b - f32::midpoint(cx.styles.table.partial_tab_h, 0.0));
+                let (m, _) = tab(k("comparison-tab"), right - cx.styles.table.partial_tab_w, mid, cx);
                 marks.push(m);
             }
-            marks.push(text_mark(k("comparison-label"), vx - st.legend_gap - lab.width, top, h, lab, ink.secondary));
-            marks.push(text_mark(k("comparison"), vx, top, h, v, if cf.look.is_missing() { ink.missing } else { ink.primary }));
+            marks.push(place_inline(k("comparison-label"), vx - st.legend_gap - lab.width, lab, ink.secondary));
+            marks.push(place_inline(k("comparison"), vx, v, if cf.look.is_missing() { ink.missing } else { ink.primary }));
             shown(marks, &subject, "comparison", cf.look);
             right -= need + st.period_gap;
         }
     }
-    let note = composition_note(c);
+    let note = composition_note(c).filter(|_| !qualified(f.look) || c.whole.unsplit.is_some());
     let words: Vec<String> = [spec.period.as_ref().map(|p| facts::name_of(p).drawn), note.map(str::to_owned)].into_iter().flatten().collect();
     if !narrow && !words.is_empty() && right > x + st.period_gap + st.period_gap {
         let t = cx.shape(&words.join(" · "), st.period_font, Some(right - x - st.period_gap));
-        marks.push(text_mark(k("period"), x + st.period_gap, top, h, t, ink.secondary));
+        marks.push(place_inline(k("period"), x + st.period_gap, t, ink.secondary));
     }
     composition_shown(c, marks);
     TotalLine { rect, figure }
