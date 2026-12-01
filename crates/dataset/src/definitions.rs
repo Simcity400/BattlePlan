@@ -40,6 +40,8 @@ pub struct Operation {
     pub icon: Option<String>,
 }
 
+pub type Hasher = blake3::Hasher;
+
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
 
 pub trait DefinitionSource: Send + Sync {
@@ -59,7 +61,7 @@ pub trait DefinitionSource: Send + Sync {
 
     fn operation(&self, token: &str) -> Result<Option<Operation>, String>;
 
-    fn digest(&self, hash: &mut blake3::Hasher);
+    fn digest(&self, hash: &mut Hasher);
 }
 
 #[derive(Clone)]
