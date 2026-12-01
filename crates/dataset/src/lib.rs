@@ -3,6 +3,7 @@ pub mod art;
 pub mod catalogue;
 pub mod chart_read;
 pub mod countries;
+pub mod definitions;
 pub mod country_series;
 mod descriptor;
 pub mod designs;
