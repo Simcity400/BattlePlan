@@ -13,6 +13,8 @@ doctest = false
 dataset.workspace = true
 replay-data.workspace = true
 views.workspace = true
+widget-core.workspace = true
+widget-time-chart.workspace = true
 
 [lints]
 workspace = true

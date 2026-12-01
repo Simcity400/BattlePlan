@@ -221,10 +221,10 @@ fn a_damaged_level_is_rebuilt_from_its_hour_file_without_folding_again() {
     let stored = read_back(&cache, &keys, chunk);
     damage(&cache.stream_path(&keys[2].1));
     assert_eq!(streams::verify_unit(&cache, &keys, chunk).unwrap(), vec![true, true, false, true], "the damaged level is found by its checksum");
-    assert!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), "a whole hour file rebuilds its levels");
+    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Rebuilt, "a whole hour file rebuilds its levels");
     assert_eq!(read_back(&cache, &keys, chunk), stored, "and the rebuilt levels are the ones the bake wrote");
     damage(&cache.stream_path(&keys[0].1));
-    assert!(!streams::rebuild_levels(&cache, &keys, chunk).unwrap(), "a damaged hour file cannot rebuild its levels: the unit is folded again");
+    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Unusable, "a damaged hour file cannot rebuild its levels: the unit is folded again");
 }
 
 #[test]
@@ -412,4 +412,26 @@ fn a_recorded_score_has_the_same_game_units_in_a_bucket_and_at_the_edge() {
     assert_eq!(summary.last, at_edge, "a bucket's last value and the hour's value are read in the same units");
     let Held::Value(raw) = edge[&100] else { panic!("a recorded total") };
     assert!((f64::from(at_edge) - raw as f64 * 1e-5).abs() < 1e-9, "the game's own scale: {raw} is {at_edge} points");
+}
+
+#[test]
+fn extending_a_chunk_inside_its_last_bucket_rebuilds_that_bucket() {
+    let registration = native_world::DATASETS[0];
+    let instance = registration.descriptor().instance(registration.descriptor().defaults());
+    let recording = crate::open::recording(vec![7; 8], 1, &[(1, 0, 4_319)], None);
+    let (short, full) = (Span::new(0, 4_318).unwrap(), Span::new(0, 4_319).unwrap());
+    let root = crate::test_fold::temp_dir("stream-extended");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    for chunk in [short, full] {
+        let stop = AtomicBool::new(false);
+        let mut stream = [StreamLane::new(0, streams::stream_keys(&recording, &instance, chunk), chunk)];
+        let mut folds = [Folding::Stream(Box::new(Ramp::new()))];
+        drive::produce(&cache, chunk, &mut Vec::<Lane>::new(), &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
+        assert!(matches!(streams::finish(&cache, chunk, &mut stream[0]), streams::Finished::Done(Ok(Done::Baked))), "hours {}..{} bake", chunk.first(), chunk.last());
+    }
+    let stored = read_back(&cache, &streams::stream_keys(&recording, &instance, full), full);
+    let levels = dataset::level::build(full, &expected(full)).unwrap();
+    for (l, &shift) in LEVELS.iter().enumerate() {
+        assert_eq!(stored[l + 1], levels[l], "the level of 2^{shift} hours summarises the hours of the chunk it belongs to, not a shorter bake's");
+    }
 }
