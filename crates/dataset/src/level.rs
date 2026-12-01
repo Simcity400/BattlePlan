@@ -150,6 +150,13 @@ impl Held {
         }
     }
 
+    fn missing(&self) -> Option<Arc<str>> {
+        match self {
+            Held::Missing(why) => Some(Arc::clone(why)),
+            Held::Value(_) | Held::Absent => None,
+        }
+    }
+
     pub fn scaled(&self, decimals: u8) -> Option<widget_core::Fixed> {
         match self {
             Held::Value(v) => widget_core::Fixed::from_i64(*v, decimals).ok(),
@@ -325,10 +332,8 @@ impl LevelBuilder {
                 acc.acc[l] = acc.acc[l].then(Sum::held(&acc.state));
             }
             acc.changed[l] = true;
-            if let Held::Missing(why) = &next
-                && acc.reason[l].is_none()
-            {
-                acc.reason[l] = Some(Arc::clone(why));
+            if hour == start || acc.reason[l].is_none() {
+                acc.reason[l] = next.missing();
             }
         }
         acc.state = next;
@@ -396,7 +401,7 @@ impl LevelBuilder {
             }
             acc.acc[level] = Sum::EMPTY;
             acc.changed[level] = false;
-            acc.reason[level] = None;
+            acc.reason[level] = acc.state.missing();
         }
         let (bytes, held) = self.entry(level, bucket);
         bytes.extend_from_slice(&out);
@@ -415,7 +420,8 @@ impl LevelBuilder {
         let at = i64::from(hour);
         if hour == self.chunk.first() {
             for (key, next) in changes {
-                self.keys.insert(key, KeyAcc { state: next, since: at, ..KeyAcc::default() });
+                let reason = next.missing();
+                self.keys.insert(key, KeyAcc { state: next, since: at, reason: [reason.clone(), reason.clone(), reason], ..KeyAcc::default() });
             }
             self.seed();
         } else {
