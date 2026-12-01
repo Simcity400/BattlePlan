@@ -112,15 +112,15 @@ pub(crate) fn history(branch: Span, pairs: u64, dark: &[(i32, i32)]) -> Vec<(i32
     let mut hours = Vec::new();
     let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
     for hour in branch.first()..=branch.last() {
-        out.begin(hour, hour == branch.first());
+        out.begin(hour);
         if dark.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
             out.dark(Dark::Gap(Arc::from(GAP)));
         } else {
-            out.lit();
+            let listing = out.lit() || hour == branch.first();
             for pair in 0..pairs {
                 let period = 200 + 37 * i32::try_from(pair).unwrap_or(0);
                 if hour.rem_euclid(period) < period / 2 {
-                    out.present(pair, pair % 3, 0);
+                    out.present(pair, pair % 3, 0, !listing);
                 } else {
                     out.absent(pair);
                 }
@@ -703,14 +703,14 @@ fn subjects_with_darkness(branch: Span, gaps: &[(i32, i32)]) -> Vec<(i32, Vec<u8
     let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
     let pair = |overlord: u64, subject: u64| (overlord << 32) | subject;
     for hour in branch.first()..=branch.last() {
-        out.begin(hour, hour == branch.first());
+        out.begin(hour);
         if gaps.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
             out.dark(Dark::Gap(Arc::from(GAP)));
         } else {
-            out.lit();
+            let listing = out.lit() || hour == branch.first();
             for (overlord, subject, from, to) in [(7u64, 21u64, 0, 9_000), (7, 22, 1_500, 4_000), (9, 23, 3_000, 9_000)] {
                 if (branch.first() + from..branch.first() + to).contains(&hour) {
-                    out.present(pair(overlord, subject), overlord, 0);
+                    out.present(pair(overlord, subject), overlord, 0, !listing);
                 } else {
                     out.absent(pair(overlord, subject));
                 }

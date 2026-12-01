@@ -504,12 +504,12 @@ fn gaps_ending_before_a_trailing_timeline_do_not_reappear_at_its_start() {
     let dark = |hour: i32| matches!(hour, 10..=11 | 20..=21 | 95..=104);
     let gains: Vec<(i32, crate::window::Gain)> = (0..=120)
         .map(|hour| {
-            out.begin(hour, hour == 0);
+            out.begin(hour);
             if dark(hour) {
                 out.dark(Dark::Gap(Arc::from("the recorder was not attached")));
             } else {
                 out.lit();
-                out.present(1, 1, 0);
+                out.present(1, 1, 0, false);
             }
             let mut bytes = Vec::new();
             if hour == 0 {
@@ -578,9 +578,9 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
         assert_eq!(model.series.line(&RowKey::new("7")).map(|l| l.history.count()), Some(1), "shift {shift}: it reaches the chart once");
     }
     let mut out = dataset::stream_out::HistoryOut::new();
-    out.begin(first, true);
+    out.begin(first);
     out.lit();
-    out.present(1, 1, 0);
+    out.present(1, 1, 0, false);
     let mut bytes = Vec::new();
     out.take(&mut Vec::new());
     out.seed(&mut bytes);
