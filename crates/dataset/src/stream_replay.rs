@@ -146,7 +146,7 @@ impl HistoryReplay {
     }
 
     fn same_dark(&self, dark: &Dark) -> bool {
-        matches!(&self.light, Light::Dark(held) if held.reason() == dark.reason())
+        matches!(&self.light, Light::Dark(held) if held == dark)
     }
 
     pub fn dark(&self) -> Option<&Dark> {

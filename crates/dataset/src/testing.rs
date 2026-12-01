@@ -487,9 +487,10 @@ pub fn bucketed(states: &[HourState], shift: u32) -> Buckets {
         let at = out.entry(bucket_of(*hour, shift)).or_default();
         for &key in &keys {
             let held = state.get(&key).cloned().unwrap_or_default();
-            let (b, first) = at.entry(key).or_insert((Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None }, None));
+            let (b, first) = at.entry(key).or_insert((Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None, dark: None }, None));
             b.sum = summed(b.sum, first, &held, dark.as_ref().filter(|_| key == crate::level::RECORDED));
             b.reason = first.as_ref().map(|(_, why)| std::sync::Arc::clone(why));
+            b.dark = first.as_ref().and_then(|(kind, why)| kind.map(|blind| if blind { crate::stream::Dark::Blind(std::sync::Arc::clone(why)) } else { crate::stream::Dark::Gap(std::sync::Arc::clone(why)) }));
             b.end = held;
         }
     }
