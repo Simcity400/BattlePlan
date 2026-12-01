@@ -6196,6 +6196,7 @@ dependencies = [
  "dataset",
  "engine-executable",
  "engine-native-land",
+ "game-model",
  "proptest",
  "recorder-derive-framework",
  "replay-columnar",
