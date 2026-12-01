@@ -239,10 +239,10 @@ fn land_army_stored_bytes_and_version_pin() {
     let host = dataset::army::ARMY.instance(dataset::army::ARMY.params([("count", "host")]).unwrap());
     check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &owner, &[50, 120], 8, "58173 bytes b1333e8a379677e57a48f188a8268a0b5ea7a018f7bf549d26a6d68b1a703b81");
-    assert_pin(&planned, registration, &host, &[50, 120], 8, "34810 bytes 5132b04fcd2d04ae324a1f7ddb8b9e34e4f062d569e5dc4094e4ba5aa5b132d7");
-    assert_pin(&wide, registration, &owner, &[45], 8, "39403 bytes 213c090efefece1ccffdd349033fc6efae8ca07ad37eb9beed291abf3614b81c");
-    assert_pin(&wide, registration, &host, &[45], 8, "22621 bytes febcb57b52ba9d201a3ccc5471b7467d9b36ad24c53e7597a3ebf3ba060af099");
+    assert_pin(&planned, registration, &owner, &[50, 120], 8, "58621 bytes 83360713e26cf888baafb2c186ca1f9e0d66b3608b3724efc608093bda6bfac0");
+    assert_pin(&planned, registration, &host, &[50, 120], 8, "35104 bytes 5910f3cdf90fa202ac7f851598b6f14e88e9da397975f438c7c8de30e698858e");
+    assert_pin(&wide, registration, &owner, &[45], 8, "39494 bytes 74c1fa43afc6e6aecc1d9d5a4983fad97ee7c3893c1f99a0fc69f96d39f24849");
+    assert_pin(&wide, registration, &host, &[45], 8, "22691 bytes d59faeb5937b1fe5ec95bf5d7e4fb3e41d55b75aad404e9c698ef7cfa322c26c");
 }
 
 #[test]
@@ -252,8 +252,8 @@ fn world_factories_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::factories::DATASET);
     let instance = dataset::factories::FACTORIES.instance(dataset::factories::FACTORIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 8, "30368 bytes 9cdda2df8ec6a502430f16715659f9022606fef13aa5921514ca34225fdf0c94");
-    assert_pin(&wide, registration, &instance, &[45], 8, "27010 bytes 5f1e2eceb4d1d7a5920c19987e3ab3cccf40089400bece2819bc24dacca85fab");
+    assert_pin(&planned, registration, &instance, &[50, 120], 8, "30627 bytes 04aa03a2d177283cfb653b5d19e3b63f7a4b4cf7b3c9b4d5e37b6bc1a10e976d");
+    assert_pin(&wide, registration, &instance, &[45], 8, "27059 bytes 27ed6a2c62876376496b60b9a9b6529115bee73431cc6b5c1a66fb15830abfd6");
 }
 
 #[test]
@@ -263,8 +263,8 @@ fn world_countries_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::countries::DATASET);
     let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 1, "12487 bytes 558ab4461c5244f15735a1bb67677ce876f4b21e49befd14361fc30b38d055e8");
-    assert_pin(&wide, registration, &instance, &[45], 1, "13372 bytes 8a6e19c2be231b1f279f4b37e7e6c0efc83372beb3a0c2fe86f1b5dd141d8b57");
+    assert_pin(&planned, registration, &instance, &[50, 120], 1, "12739 bytes 664103e54882ef03772c2b899aa01d84950b3ea6e7434d8a14236b75961cc00a");
+    assert_pin(&wide, registration, &instance, &[45], 1, "13421 bytes 2dad8ba1a7b1eb23a0ad24c887b5f037210c2238b973474ba702d40193fce0b3");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {

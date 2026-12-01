@@ -23,6 +23,7 @@ fn cell() -> impl Strategy<Value = Cell> {
         "[a-z]{1,6}".prop_map(|s| Cell::Text(TextValue::Known(Text::new(s).unwrap()))),
         (0u32..u32::MAX).prop_map(|c| Cell::Paint(Paint::Recorded(Color(c)))),
         (0u8..20).prop_map(|s| Cell::Paint(Paint::Series(s))),
+        prop::sample::select(scene_style::ColourRole::ALL.to_vec()).prop_map(|role| Cell::Paint(Paint::Role(role))),
         Just(Cell::Art(Art::new("flag:GER", "GER"))),
         (-50i64..50).prop_map(Cell::Int),
     ]
@@ -104,6 +105,44 @@ proptest! {
         if a.same_storage(&b) {
             prop_assert_eq!(&a, &b);
         }
+    }
+}
+
+fn design_before(added: scene_style::ColourRole) -> Vec<scene_style::ColourRole> {
+    scene_style::ColourRole::ALL.into_iter().filter(|role| *role != added).collect()
+}
+
+#[test]
+fn a_stored_role_reads_as_the_same_role_after_a_role_is_added_before_it() {
+    use scene_style::ColourRole;
+    let older = design_before(ColourRole::FillControlSelected);
+    for role in older.iter().copied() {
+        let stored = Paint::Role(role).to_bytes();
+        assert_eq!(Paint::decode_with(&mut Reader::new(&stored), &older), Ok(Paint::Role(role)), "{} stored by the newer design", role.name());
+    }
+}
+
+#[test]
+fn a_role_the_design_does_not_know_reads_as_a_named_unknown_role_drawn_as_missing() {
+    use scene_style::ColourRole;
+    let older = design_before(ColourRole::FillControlSelected);
+    let stored = Paint::Role(ColourRole::FillControlSelected).to_bytes();
+    let read = Paint::decode_with(&mut Reader::new(&stored), &older).unwrap();
+    let Paint::UnknownRole(unknown) = read else { panic!("read as {read:?}") };
+    assert_eq!(unknown.name(), "fill-control-selected");
+    assert_eq!(read.to_bytes(), stored, "the unknown role is stored again under its own name");
+    let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+    assert_eq!(read.resolve(&tokens), Paint::Role(ColourRole::Missing).resolve(&tokens));
+    let cell = Cell::Paint(Paint::UnknownRole(UnknownRole::named("a-role-from-a-newer-design")));
+    assert_eq!(Cell::from_bytes(&cell.to_bytes()), Ok(cell));
+    let long = "a-".repeat(UnknownRole::LONGEST);
+    let mut w = Writer { bytes: vec![stored[0]] };
+    w.str(&long);
+    let read = Paint::from_bytes(&w.bytes).unwrap();
+    let Paint::UnknownRole(cut) = read else { panic!("a long name read as {read:?}") };
+    assert_eq!(cut.name(), &long[..UnknownRole::LONGEST]);
+    for role in ColourRole::ALL {
+        assert!(role.name().len() <= UnknownRole::LONGEST, "{}: an older design keeps a colour role's whole name only up to UnknownRole::LONGEST bytes", role.name());
     }
 }
 
