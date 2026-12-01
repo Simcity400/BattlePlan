@@ -47,6 +47,10 @@ impl Run {
     }
 
     fn attempt_in(&self, data: &Path, steps: Value, end: &Path, extra: &[&str]) -> std::process::Output {
+        let mut steps = steps;
+        if let Value::Array(list) = &mut steps {
+            list.insert(0, json!({ "scratch": self.dir.to_string_lossy() }));
+        }
         let script = self.dir.join("script.json");
         std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = self.dir.join("elsewhere");
@@ -1990,6 +1994,22 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
 }
 
 #[test]
+fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
+    let run = Run::new("windowed-until-drawn");
+    let script_path = run.dir.join("until.json");
+    std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 20 } })]])).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let said = String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned();
+    let drawn: u64 = said.split("waited through ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("the failure says how many frames were drawn: {said}"));
+    assert!(drawn >= 20, "every frame of the budget was a drawn frame: {said}");
+}
+
+#[test]
 fn a_refused_bake_and_a_hidden_expired_deadline_both_return_to_idle() {
     let run = Run::new("idle-refused");
     let recording = run.recording("campaign");
@@ -2568,12 +2588,30 @@ fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag
 
 #[test]
 fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
+    use std::io::{BufRead, Write};
     let run = Run::new("repoint");
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
     let moved = run.dir.join("moved.battleplan");
-    let steps = script([opened(own.to_str().unwrap()), vec![json!({ "rename": [own.to_string_lossy(), moved.to_string_lossy()] }), app(json!({ "Campaign": [0, { "Moved": moved.to_string_lossy() }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2)]]);
-    let end = run.play(steps, &[]);
+    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": moved.to_string_lossy() }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
+    let script_path = run.dir.join("repoint.json");
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+    assert_eq!(said.trim(), "ready");
+    std::fs::rename(&own, &moved).unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go
+").unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let end = run.snapshot("moved.json");
     let paths: Vec<String> = diagnostics_report(&end)["recordings"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().replace('\\', "/")).collect();
     assert_eq!(paths, [moved.to_string_lossy().replace('\\', "/")], "later disk reads use the moved file: {paths:?} {:?}", notices(&end));
 }
@@ -2708,7 +2746,7 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let mut scaled = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
         scaled["map"]["interface_scale"] = json!(scale);
         let script_path = run.dir.join("native.json");
-        let steps = script([vec![frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
+        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = run.dir.join("elsewhere");
         let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
@@ -2737,4 +2775,128 @@ fn appearance_controls_include_a_checkbox_before_the_themes_heading() {
         node(5, "CheckBox", Some("Outside the page"), None),
     ];
     assert_eq!(appearance_controls(&tree), ["Before the themes", "Glass"], "the whole page is enumerated, and nothing outside it");
+}
+
+#[test]
+fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement() {
+    for seed in [1u64, 2, 3, 4] {
+        let run = Run::new(&format!("diagnostics-visits-{seed}"));
+        let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
+        let steps = script([vec![frames(1), json!("hold-pool"), go("Diagnostics"), frames(1), go("Folders"), frames(1), go("Diagnostics"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2)]]);
+        let end = run.play(steps, &[]);
+        let cache = &diagnostics_report(&end)["cache"];
+        assert_eq!(cache["visit"], 2, "seed {seed}: the shown measurement is the current visit's: {cache:#}");
+    }
+}
+
+#[test]
+fn shipping_script_steps_preserve_recordings_and_protected_sources_and_destinations() {
+    use app_shell::script::CONFINED;
+    let run = Run::new("confined-steps");
+    let recording = run.recording("campaign");
+    let own = own_copy(&run, &recording);
+    let original = std::fs::read(&own).unwrap();
+    let outside = std::env::temp_dir().join(format!("battleplan-shell-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let far = outside.join("far.txt");
+    std::fs::write(&far, b"far").unwrap();
+    let near = run.dir.join("near.txt");
+    std::fs::write(&near, b"near").unwrap();
+    let garbage = run.dir.join("garbage.bin");
+    std::fs::write(&garbage, vec![1u8; 64]).unwrap();
+    let outside_recording = outside.join("original.battleplan");
+    std::fs::copy(&own, &outside_recording).unwrap();
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let refused = |steps: Vec<Value>, what: &str| {
+        let out = run.attempt(script([steps]), &run.dir.join("end.json"), &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && (said.contains(CONFINED) || said.contains(app_shell::io::RECORDING_DESTINATION)), "{what} is refused by name: {said}");
+    };
+    refused(vec![json!({ "rename": [path(&far), path(&run.dir.join("moved.txt"))] })], "a source outside the run");
+    refused(vec![json!({ "rename": [path(&near), path(&outside.join("moved.txt"))] })], "a destination outside the run");
+    refused([opened(own.to_str().unwrap()), vec![json!({ "rename": [path(&own), path(&run.dir.join("moved.bin"))] })]].concat(), "the open recording as a source");
+    refused(vec![json!({ "replace-on-open": path(&far) })], "a replacement from outside the run");
+    let end = run.play(script([vec![json!({ "replace-on-open": path(&garbage) })], opened(outside_recording.to_str().unwrap())]), &[]);
+    assert!(end["app"]["campaigns"][0]["why"].as_str().unwrap_or("").contains(CONFINED), "a recording outside the run is not replaced: {:#}", end["app"]["campaigns"][0]);
+    assert!(far.exists() && near.exists(), "neither file moved");
+    assert_eq!(std::fs::read(&own).unwrap(), original);
+    assert_eq!(std::fs::read(&outside_recording).unwrap(), original, "the original outside the run is intact");
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
+#[test]
+fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
+    use std::io::{BufRead, Write};
+    let run = Run::new("shared-config");
+    let (config_root, first_local, second_local) = (run.dir.join("config"), run.dir.join("local-a"), run.dir.join("local-b"));
+    let launch = |local: &Path, steps: Value, piped: bool| {
+        let script_path = run.dir.join(format!("{}.json", local.file_name().unwrap().to_string_lossy()));
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+        command.arg("--headless").arg("--script").arg(&script_path).arg("--size").arg("640x400");
+        for (name, value) in platform::redirect(&config_root, local) {
+            command.env(name, value);
+        }
+        if piped {
+            command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        }
+        command
+    };
+    let mut first = launch(&first_local, script([vec![frames(1), json!({ "say": "ready" }), json!("wait-input"), frames(1)]]), true).spawn().unwrap();
+    let mut said = String::new();
+    std::io::BufReader::new(first.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+    assert_eq!(said.trim(), "ready");
+    let second = launch(&second_local, script([vec![frames(1)]]), false).output().unwrap();
+    first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    assert!(first.wait_with_output().unwrap().status.success());
+    let refused = String::from_utf8_lossy(&second.stderr);
+    assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "a second instance on the same documents is refused: {refused}");
+}
+
+#[test]
+fn publishing_output_cannot_replace_the_active_instance_lock() {
+    let run = Run::new("lock-output");
+    let folder = config(&run);
+    for name in ["instance.lock", "settings.lock"] {
+        let out = run.attempt(script([vec![frames(1), json!({ "snapshot": folder.join(name).to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(app_shell::publish::COORDINATION), "{name} is not a destination: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn retrying_the_recreated_library_root_restores_recursive_notifications() {
+    use std::io::{BufRead, Write};
+    let run = Run::new("recreated-root");
+    let recording = run.recording("campaign");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let steps = script([vec![
+        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), json!("settle"), frames(2), json!({ "say": "watching" }), json!("wait-input"),
+        frames(2), json!("settle"), frames(2), app(json!({ "Library": "Refresh" })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "say": "listed" }), json!("wait-input"),
+        json!({ "until": { "label": "later", "frames": 600 } }), json!({ "snapshot": run.path("end.json") }),
+    ]]);
+    let script_path = run.dir.join("recreated.json");
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(&library).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "watching");
+    std::fs::remove_dir_all(&library).unwrap();
+    std::fs::create_dir_all(&library).unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "listed");
+    std::fs::copy(&recording, library.join("later.battleplan")).unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
 }

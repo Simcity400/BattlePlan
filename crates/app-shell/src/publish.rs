@@ -56,12 +56,12 @@ impl Published {
     }
 }
 
-fn nearest_existing(path: &Path) -> Option<PathBuf> {
+pub fn nearest_existing(path: &Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
     absolute.ancestors().skip(1).find(|ancestor| ancestor.exists()).and_then(|ancestor| std::fs::canonicalize(ancestor).ok())
 }
 
-fn within(path: &Path, folders: &[PathBuf]) -> bool {
+pub fn within(path: &Path, folders: &[PathBuf]) -> bool {
     let held: Vec<Handle> = folders.iter().filter_map(|folder| Handle::from_path(folder).ok()).collect();
     !held.is_empty() && path.ancestors().any(|ancestor| Handle::from_path(ancestor).is_ok_and(|handle| held.contains(&handle)))
 }
@@ -70,8 +70,13 @@ pub fn is_recording_name(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("battleplan"))
 }
 
+pub const COORDINATION: &str = "BattlePlan never writes over its own lock files";
+
 pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> {
     let refused = || Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
+    if destination.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lock")) {
+        return Err(format!("{COORDINATION}: {} was not written.", destination.display()));
+    }
     if is_recording_name(destination) {
         return refused();
     }

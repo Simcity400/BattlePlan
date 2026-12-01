@@ -130,7 +130,7 @@ pub enum Doc {
 
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<(Recording, Reader), String> },
-    Listed { token: Token, result: Result<Vec<Entry>, String> },
+    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
     Filed { destination: PathBuf, event: FilesEvent },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
@@ -144,7 +144,7 @@ pub enum Done {
     Backdrop { name: String, result: Result<(), String> },
     Flags(crate::flags::Done),
     Held,
-    CacheSize { result: Result<(u64, Vec<String>), String> },
+    CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Repointed { role: Role, path: PathBuf, result: Result<(), String> },
@@ -260,12 +260,15 @@ pub struct Shell {
     pub(crate) flags: crate::flags::Art,
     cache: Option<CacheMeasure>,
     diagnostics_shown: bool,
+    diagnostics_visit: u64,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, CountryScope>,
     countries_asked: Option<CountryScope>,
     replace_on_open: Option<PathBuf>,
+    scratch: Option<PathBuf>,
+    watch_failed: Option<PathBuf>,
     pub(crate) countries_requests: u64,
     header_flags: BTreeMap<Arc<str>, Result<egui::TextureHandle, String>>,
     pub(crate) releases: Vec<u32>,
@@ -441,12 +444,15 @@ impl Shell {
             flags: crate::flags::Art::default(),
             cache: None,
             diagnostics_shown: false,
+            diagnostics_visit: 0,
             copied: None,
             draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
             countries_asked: None,
             replace_on_open: None,
+            scratch: None,
+            watch_failed: None,
             countries_requests: 0,
             header_flags: BTreeMap::new(),
             releases: Vec::new(),
@@ -984,13 +990,15 @@ impl Shell {
     fn diagnostics(&mut self) -> String {
         if !self.diagnostics_shown {
             self.diagnostics_shown = true;
+            self.diagnostics_visit += 1;
+            let visit = self.diagnostics_visit;
             self.cache = Some(CacheMeasure::Measuring);
             let data = self.folders.data.clone();
             self.pool.run(move || {
                 let mut unreadable = Vec::new();
                 let bytes = folder_bytes(&data, &mut unreadable);
-                Done::CacheSize { result: Ok((bytes, unreadable)) }
-            }, |why| Done::CacheSize { result: Err(why) });
+                Done::CacheSize { visit, result: Ok((bytes, unreadable)) }
+            }, move |why| Done::CacheSize { visit, result: Err(why) });
         }
         let settings = self.app.settings().value();
         let recordings: Vec<serde_json::Value> = self.readers.iter().map(|(role, reader)| {
@@ -1008,8 +1016,8 @@ impl Shell {
             "recordings": recordings,
             "progress": self.progress.as_ref().map(|(recording, branch, progress)| serde_json::json!({ "recording": recording.0, "branch": branch, "hoursBaked": progress.hours_baked, "hours": progress.hours })),
             "cache": match &self.cache {
-                Some(CacheMeasure::Measured { bytes, unreadable }) => serde_json::json!({ "bytes": bytes, "complete": unreadable.is_empty(), "unreadable": unreadable }),
-                Some(CacheMeasure::Failed(why)) => serde_json::json!({ "failed": why }),
+                Some(CacheMeasure::Measured { bytes, unreadable }) => serde_json::json!({ "bytes": bytes, "complete": unreadable.is_empty(), "unreadable": unreadable, "visit": self.diagnostics_visit, "when": "measured on entering this page" }),
+                Some(CacheMeasure::Failed(why)) => serde_json::json!({ "failed": why, "visit": self.diagnostics_visit }),
                 Some(CacheMeasure::Measuring) | None => serde_json::json!({ "measuring": true }),
             },
             "failures": failures,
@@ -1139,7 +1147,13 @@ impl Shell {
             app_state::library::Listing::NoFolder => None,
             app_state::library::Listing::Reading { folder, .. } | app_state::library::Listing::Listed { folder, .. } | app_state::library::Listing::Failed { folder, .. } => Some(folder.clone()),
         };
-        if folder == self.watching {
+        if self.watcher.as_ref().is_some_and(crate::watch::Watcher::lost) && let Some(lost) = self.watcher.take() {
+            self.post(About::Fact(WATCHER.into()), crate::watch::ROOT_GONE.into(), Dismissal::BySender);
+            self.watch_failed = Some(lost.folder.clone());
+            self.watching = None;
+            self.retire(lost);
+        }
+        if folder == self.watching || folder.is_some() && folder == self.watch_failed {
             return;
         }
         if let Some(old) = self.watcher.take() {
@@ -1507,7 +1521,7 @@ impl Shell {
 
     fn lists_run(&mut self, token: Token, folder: PathBuf) {
         self.lists += 1;
-        self.pool.run(move || Done::Listed { token, result: io::list(&folder) }, move |why| Done::Listed { token, result: Err(why) });
+        self.pool.run(move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list(&folder) }, move |why| Done::Listed { token, born: None, result: Err(why) });
     }
 
     pub fn watched_folder(&self) -> Option<&Path> {
@@ -1566,6 +1580,10 @@ impl Shell {
         });
     }
 
+    pub fn frames_drawn(&self) -> u64 {
+        self.counts.frames
+    }
+
     pub fn interface_zoom(&self) -> f32 {
         zoom(self.app.settings().value())
     }
@@ -1574,8 +1592,35 @@ impl Shell {
         self.pixels_per_point
     }
 
-    pub fn replace_on_open(&mut self, from: PathBuf) {
+    pub fn set_scratch(&mut self, folder: PathBuf) {
+        self.scratch = Some(folder);
+    }
+
+    pub fn confine(&self, path: &Path, recording: bool) -> Result<(), String> {
+        let refused = || format!("{}: {}", crate::script::CONFINED, path.display());
+        let allowed: Vec<PathBuf> = std::iter::once(self.folders.data.clone()).chain(self.scratch.clone()).collect();
+        let resolved = std::fs::canonicalize(path).ok().or_else(|| crate::publish::nearest_existing(path)).ok_or_else(refused)?;
+        if !crate::publish::within(&resolved, &allowed) {
+            return Err(refused());
+        }
+        let protection = self.protection();
+        if recording {
+            let open = same_file::Handle::from_path(path).ok().is_some_and(|here| protection.open.iter().any(|open| same_file::Handle::from_path(open).is_ok_and(|handle| handle == here)));
+            return if open { Err(format!("{}: {} was not written.", io::RECORDING_DESTINATION, path.display())) } else { Ok(()) };
+        }
+        crate::publish::judge(&protection, path)
+    }
+
+    pub fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.confine(from, false)?;
+        self.confine(to, false)?;
+        std::fs::rename(from, to).map_err(|error| format!("{}: {error}", from.display()))
+    }
+
+    pub fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
+        self.confine(&from, false)?;
         self.replace_on_open = Some(from);
+        Ok(())
     }
 
     pub fn fail_writes(&self, writes: u32) {
@@ -1733,12 +1778,20 @@ impl Shell {
         match effect {
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins }) => {
                 let cache = self.folders.data.clone();
-                let replace = self.replace_on_open.take();
-                self.pool.run(move || Done::Opened { role, token, result: io::open_watched(&path, &cache, &joins, || {
-                    if let Some(from) = replace {
-                        let _ = std::fs::copy(&from, &path);
-                    }
-                }) }, move |why| Done::Opened { role, token, result: Err(why) });
+                let replace = match self.replace_on_open.take() {
+                    Some(from) => match self.confine(&path, true) {
+                        Ok(()) => Ok(Some(from)),
+                        Err(why) => Err(why),
+                    },
+                    None => Ok(None),
+                };
+                self.pool.run(move || {
+                    let result = replace.and_then(|replace| io::open_watched(&path, &cache, &joins, || match replace {
+                        Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
+                        None => Ok(()),
+                    }));
+                    Done::Opened { role, token, result }
+                }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {
@@ -1861,7 +1914,16 @@ impl Shell {
             Done::Opened { role, token, result: Err(why) } => {
                 self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why }), &mut queue);
             }
-            Done::Listed { token, result } => {
+            Done::Listed { token, born, result } => {
+                if result.is_ok() {
+                    self.watch_failed = None;
+                    if self.watcher.as_ref().is_some_and(|watcher| watcher.born() != born)
+                        && let Some(old) = self.watcher.take()
+                    {
+                        self.retire(old);
+                        self.watching = None;
+                    }
+                }
                 let event = match result {
                     Ok(entries) => LibraryEvent::Listed { token, entries },
                     Err(why) => LibraryEvent::NotListed { token, why },
@@ -1921,13 +1983,14 @@ impl Shell {
             }
             Done::Picked { path: None, .. } => {}
             Done::Held => {}
-            Done::CacheSize { result } => {
+            Done::CacheSize { visit, result } if visit == self.diagnostics_visit => {
                 self.cache = Some(match result {
                     Ok((bytes, unreadable)) => CacheMeasure::Measured { bytes, unreadable },
                     Err(why) => CacheMeasure::Failed(why),
                 });
                 self.redraw = true;
             }
+            Done::CacheSize { .. } => {}
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
             Done::Countries { scope, result } => {
                 if self.countries_asked.as_ref() == Some(&scope) {
@@ -1985,9 +2048,18 @@ impl Shell {
                 self.step(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome }), &mut queue);
             }
             Done::Watching { folder, result } => match result {
-                Ok(watcher) if self.watching.as_ref() == Some(&folder) => self.watcher = Some(watcher),
+                Ok(watcher) if self.watching.as_ref() == Some(&folder) => {
+                    self.watcher = Some(watcher);
+                    self.refreshes += 1;
+                }
                 Ok(stale) => self.retire(stale),
-                Err(why) => self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser),
+                Err(why) => {
+                    if self.watching.as_ref() == Some(&folder) {
+                        self.watching = None;
+                        self.watch_failed = Some(folder);
+                    }
+                    self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
+                }
             },
             Done::BakeStarted { token, child: Ok(tied) } => {
                 let pid = tied.pid();

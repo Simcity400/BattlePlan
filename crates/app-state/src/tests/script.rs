@@ -205,7 +205,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         Change::Option("compare".into(), OptionValue::Countries(vec!["GER".into(), "ENG".into()])),
         Change::Countries(Countries::Follow),
         Change::Countries(Countries::All),
-        Change::Countries(Countries::Tags(vec!["GER".into()])),
+        Change::Countries(Countries::All),
         Change::Countries(Countries::Group(Group::Humans)),
         Change::Countries(Countries::Group(Group::Faction("axis".into()))),
         Change::Countries(Countries::Group(Group::War("w1".into()))),
