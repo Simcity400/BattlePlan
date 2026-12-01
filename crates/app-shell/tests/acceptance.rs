@@ -1426,3 +1426,59 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
     let copied: Value = serde_json::from_str(end["copied"].as_str().expect("Copy put text on the clipboard")).unwrap();
     assert!(copied["app"].is_object() && copied["accessibility"].is_array(), "the same JSON as --snapshot");
 }
+
+#[test]
+fn a_writer_that_never_lets_go_ends_the_rebuild_with_a_named_failure() {
+    let run = Run::new("busy-writer");
+    let recording = run.recording("campaign");
+    if !run.baked(&recording) {
+        return;
+    }
+    let wait: Vec<Value> = (0..16).flat_map(|_| [json!({ "frames": { "count": 10, "dt": 1.0 } }), json!("settle")]).collect();
+    let steps = script([vec![json!({ "hold-writer": recording }), json!({ "damage": recording })], opened(&recording), wait]);
+    let end = run.play(steps, &[]);
+    assert_eq!(end["rebakes"]["done"], 0, "the held unit was never rebuilt: {:#}", end["rebakes"]);
+    assert_eq!(end["rebakes"]["asked"], app_shell::bake::BUSY_TRIES, "each try was asked, up to the bound: {:#} {:?} {:#}", end["rebakes"], notices(&end), end["failedSeen"]);
+    assert_eq!(end["rebakes"]["waiting"], 0, "no retry is still waiting: {:#}", end["rebakes"]);
+    let named = notices(&end).into_iter().find(|text| text.contains(app_shell::bake::STILL_HELD)).unwrap_or_else(|| panic!("the failure is named: {:?}", notices(&end)));
+    assert!(named.contains(&app_shell::bake::BUSY_TRIES.to_string()), "with the bound: {named}");
+}
+
+#[test]
+fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there() {
+    let run = Run::new("key-focus");
+    let recording = run.recording("campaign");
+    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    let widget = first["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["hidden"] == false).expect("a widget is shown");
+    let r: Vec<f64> = widget["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let chrome = json!({ "click": { "x": 640.0, "y": 2.0 } });
+    let on_widget = json!({ "click": { "x": x, "y": y } });
+    let key = |name: &str| json!({ "key": { "name": name } });
+    let steps = script([opened(&recording), vec![
+        frames(2), json!("settle"), frames(2),
+        on_widget.clone(), frames(1), key("ArrowDown"), frames(1),
+        chrome, frames(1), key("ArrowDown"), frames(1),
+        on_widget, frames(1), json!({ "key": { "name": "F10", "shift": true } }), frames(2),
+        json!({ "snapshot": run.path("open.json") }),
+        key("Escape"), frames(2), key("ArrowDown"), frames(1),
+    ]]);
+    let end = run.play(steps, &[]);
+    let open = run.snapshot("open.json");
+    assert!(open["popover"].is_number(), "Shift+F10 on the clicked widget opened its popover: {:#}", open["keysGiven"]);
+    let given: Vec<&str> = end["keysGiven"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+    assert_eq!(given, ["widget Down", "chrome Down", "widget F10", "chrome Escape", "widget Down"], "each key went to the surface clicked, Escape only to the popover, and the widget has its keys back");
+    assert!(end["popover"].is_null(), "Escape closed the popover");
+    let (Some(_), Some(game), Some(user)) = (std::env::var_os("BATTLEPLAN_SHELL_RECORDING"), std::env::var("BATTLEPLAN_SHELL_GAME").ok(), std::env::var("BATTLEPLAN_SHELL_USER").ok()) else {
+        return;
+    };
+    let map = script([opened(&recording), vec![
+        app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(30), json!("settle"), frames(30),
+        json!({ "click": { "x": 640.0, "y": 500.0 } }), frames(1), key("ArrowLeft"), frames(1), json!({ "snapshot": run.path("map.json") }),
+    ]]);
+    run.play(map, &["--game", &game, "--user", &user]);
+    let end = run.snapshot("map.json");
+    assert!(end["map"]["showing"].is_object(), "the map opened: {:#} {:?}", end["map"], notices(&end));
+    let given: Vec<&str> = end["keysGiven"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+    assert_eq!(given, ["map Left"], "a key after a click on the map goes to the map");
+}

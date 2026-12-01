@@ -25,6 +25,7 @@ struct Driver {
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     pointer: egui::Pos2,
+    writers: Vec<timeline::Writer<dataset::StateCodec>>,
 }
 
 impl Driver {
@@ -67,6 +68,7 @@ impl Driver {
                 Action::Scramble(seed) => shell.scramble(seed),
                 Action::Timeout(_) => {}
                 Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
+                Action::HoldWriter(recording) => self.writers.push(shell.hold_writer(&recording)?),
                 Action::Until { label, .. } => {
                     if shell.find(&label).is_none() {
                         self.actions.push_front(Action::Until { label, frames: 0 });

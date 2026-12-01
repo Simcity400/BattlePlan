@@ -27,6 +27,54 @@ pub fn order(program: &Path, recording: &Path, branch: u64, from: Option<i32>, c
     Order { program: program.to_owned(), args }
 }
 
+pub const STILL_HELD: &str = "its timeline was still held";
+pub const BUSY_TRIES: u32 = 6;
+pub const BUSY_FIRST_WAIT: f64 = 1.0;
+
+pub struct Retry {
+    pub damage: dashboard_engine::Damage,
+    pub tries: u32,
+    pub since: f64,
+}
+
+struct Waiting {
+    due: f64,
+    generation: u64,
+    retry: Retry,
+}
+
+#[derive(Default)]
+pub struct Retries {
+    waiting: Vec<Waiting>,
+}
+
+impl Retries {
+    pub fn held(&mut self, now: f64, generation: u64, retry: Retry, reason: &str) -> Result<(), String> {
+        if retry.tries >= BUSY_TRIES {
+            return Err(format!("Couldn’t rebuild a damaged part of {}: {STILL_HELD} after {} tries over {:.0} seconds ({reason}), so BattlePlan stopped asking.", retry.damage.instance, retry.tries, now - retry.since));
+        }
+        let due = now + BUSY_FIRST_WAIT * f64::from(1u32 << (retry.tries - 1));
+        self.waiting.push(Waiting { due, generation, retry: Retry { tries: retry.tries + 1, ..retry } });
+        Ok(())
+    }
+
+    pub fn due(&mut self, now: f64, generation: u64) -> Vec<Retry> {
+        self.waiting.extract_if(.., |waiting| waiting.due <= now || waiting.generation != generation).filter(|waiting| waiting.generation == generation).map(|waiting| waiting.retry).collect()
+    }
+
+    pub fn next(&self) -> Option<f64> {
+        self.waiting.iter().map(|waiting| waiting.due).reduce(f64::min)
+    }
+
+    pub fn len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+}
+
 pub const CLOSED: &str = "BattlePlan is closing, so no bake was started.";
 
 #[derive(Default)]

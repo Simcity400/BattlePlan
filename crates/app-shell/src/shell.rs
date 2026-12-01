@@ -133,7 +133,7 @@ pub enum Done {
     Filed { destination: PathBuf, event: FilesEvent },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool },
-    Rebaked { generation: u64, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
+    Rebaked { generation: u64, retry: crate::bake::Retry, result: Result<io::Rebuilt, String> },
     BakeStarted { recording: RecordingId, branch: u64, child: Result<u32, String> },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
@@ -192,6 +192,8 @@ struct Routing {
     pointer: Option<egui::Pos2>,
     keys: HashMap<u32, egui::Key>,
     chrome: Vec<egui::Event>,
+    given: Vec<String>,
+    under_popover: Option<Surface>,
 }
 
 pub struct Shell {
@@ -251,7 +253,7 @@ pub struct Shell {
     pub(crate) countries: BTreeMap<Role, (i32, Vec<crate::header::Country>)>,
     countries_asked: Option<(Role, i32)>,
     header_flags: BTreeMap<String, Result<egui::TextureHandle, String>>,
-    busy: Vec<(f64, u64, dashboard_engine::Damage)>,
+    pub(crate) busy: crate::bake::Retries,
     pub(crate) releases: Vec<u32>,
     pub(crate) paged: Vec<String>,
     pub(crate) due_why: &'static str,
@@ -390,7 +392,7 @@ impl Shell {
             countries: BTreeMap::new(),
             countries_asked: None,
             header_flags: BTreeMap::new(),
-            busy: Vec::new(),
+            busy: crate::bake::Retries::default(),
             releases: Vec::new(),
             paged: Vec::new(),
             due_why: "",
@@ -1070,30 +1072,30 @@ impl Shell {
             }, move |why| Done::Delivered { generation, deliveries: asked.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() });
         }
         self.flag_pass(&reader);
-        let mut damaged = self.dashboard.take_damaged();
         let now = self.time;
         let generation = self.dashboard.generation();
-        damaged.extend(self.busy.extract_if(.., |(at, held, _)| *at <= now || *held != generation).filter(|(_, held, _)| *held == generation).map(|(_, _, damage)| damage));
-        if let Some(at) = self.busy.iter().map(|(at, _, _)| *at).reduce(f64::min) {
+        let mut retries: Vec<crate::bake::Retry> = self.dashboard.take_damaged().into_iter().map(|damage| crate::bake::Retry { damage, tries: 1, since: now }).collect();
+        retries.extend(self.busy.due(now, generation));
+        if let Some(at) = self.busy.next() {
             self.due_for("busy rebuild", (at - now).max(0.0));
         }
-        if !damaged.is_empty() {
-            let content = self.folders.content_cache.clone();
-            for damage in damaged {
-                self.rebakes.0 += 1;
-                self.post(About::Fact(rebuilding(&damage)), format!("Rebuilding a damaged part of {}: hours {} to {}.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
-                let (reader, generation, branch, content) = (Arc::clone(&reader), self.dashboard.generation(), branch.id, content.clone());
-                let failed = damage.clone();
-                self.pool.run(move || {
-                    let result = reader.rebake(branch, &content, &damage.instance, damage.chunk);
-                    if result == Ok(io::Rebuilt::Done)
-                        && let Ok(Some(store)) = reader.store(branch)
-                    {
-                        store.lock().unwrap_or_else(PoisonError::into_inner).repaired(&damage);
-                    }
-                    Done::Rebaked { generation, damage, result }
-                }, move |why| Done::Rebaked { generation, damage: failed, result: Err(why) });
-            }
+        let content = self.folders.content_cache.clone();
+        for retry in retries {
+            self.rebakes.0 += 1;
+            let damage = &retry.damage;
+            self.post(About::Fact(rebuilding(damage)), format!("Rebuilding a damaged part of {}: hours {} to {}.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
+            let (reader, branch, content) = (Arc::clone(&reader), branch.id, content.clone());
+            let failed = crate::bake::Retry { damage: damage.clone(), ..retry };
+            self.pool.run(move || {
+                let damage = &retry.damage;
+                let result = reader.rebake(branch, &content, &damage.instance, damage.chunk);
+                if result == Ok(io::Rebuilt::Done)
+                    && let Ok(Some(store)) = reader.store(branch)
+                {
+                    store.lock().unwrap_or_else(PoisonError::into_inner).repaired(damage);
+                }
+                Done::Rebaked { generation, retry, result }
+            }, move |why| Done::Rebaked { generation, retry: failed, result: Err(why) });
         }
         let fresh = self.progressed_for != Some(self.dashboard.generation());
         if !self.progressing && (fresh || self.counts.frames % PROGRESS_FRAMES == 0) {
@@ -1143,6 +1145,10 @@ impl Shell {
         queue.submit(buffers.into_iter().chain([encoder.finish()]));
     }
 
+    pub(crate) fn keys_given(&self) -> &[String] {
+        &self.routing.given
+    }
+
     fn route(&mut self, event: egui::Event) {
         if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = &event {
             self.routing.pointer = Some(*at);
@@ -1158,6 +1164,7 @@ impl Shell {
                 self.map.input(event);
             }
             Routed::Router(input) => {
+                self.popover_focus(&input);
                 let pressed = match &input {
                     InputEvent::PointerDown { over, .. } => Some(*over),
                     _ => None,
@@ -1176,6 +1183,20 @@ impl Shell {
                     self.drain([AppEvent::Input(InputEvent::Focus(over))].into());
                 }
             }
+        }
+    }
+
+    fn popover_focus(&mut self, input: &InputEvent) {
+        let open = self.app.frames().about().is_some() || egui::Popup::is_any_open(self.chrome.context());
+        let focus = self.app.input().focus();
+        if open && matches!(input, InputEvent::KeyDown { .. }) && !matches!(focus, Surface::Chrome | Surface::Text(_)) {
+            self.routing.under_popover = Some(focus);
+            self.drain([AppEvent::Input(InputEvent::Focus(Surface::Chrome))].into());
+        } else if !open
+            && let Some(under) = self.routing.under_popover.take()
+            && focus == Surface::Chrome
+        {
+            self.drain([AppEvent::Input(InputEvent::Focus(under))].into());
         }
     }
 
@@ -1205,6 +1226,14 @@ impl Shell {
     }
 
     fn give(&mut self, to: Surface, event: egui::Event) {
+        if let egui::Event::Key { key, pressed: true, .. } = &event {
+            let surface = match to {
+                Surface::Chrome | Surface::Text(_) => "chrome",
+                Surface::Map(_) => "map",
+                Surface::Dashboard | Surface::Widget(_) => "widget",
+            };
+            self.routing.given.push(format!("{surface} {}", key.name()));
+        }
         match to {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
             Surface::Map(_) => self.map.input(event),
@@ -1357,13 +1386,20 @@ impl Shell {
         io::Guard { open: self.readers.values().map(|reader| reader.path().to_owned()).collect(), recordings: folders.recordings.clone(), game: folders.game.clone(), user: folders.user.clone() }
     }
 
-    pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
+    fn first_instance(&self) -> Result<Instance, String> {
         let catalogue = self.app.pages().catalogue();
         let first = catalogue.pages.first().and_then(|page| page.views.first()).ok_or("The catalogue has no default widget.")?;
         let view = crate::catalogue::find(&first.0).ok_or("The first default widget has no view.")?;
         let options = crate::catalogue::options(view, &BTreeMap::new())?;
-        let instance = view.sources(&options).map_err(|error| error.to_string())?.into_iter().next().ok_or("The first default widget reads nothing.")?;
-        io::damage(&self.guard(), &self.folders.data, recording, &instance)
+        view.sources(&options).map_err(|error| error.to_string())?.into_iter().next().ok_or_else(|| "The first default widget reads nothing.".to_owned())
+    }
+
+    pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
+        io::damage(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
+    }
+
+    pub fn hold_writer(&self, recording: &Path) -> Result<timeline::Writer<dataset::StateCodec>, String> {
+        io::hold_writer(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
     }
 
     pub fn retry_widget(&mut self, index: usize) -> bool {
@@ -1655,19 +1691,21 @@ impl Shell {
                 }
                 self.redraw = true;
             }
-            Done::Rebaked { generation, damage, result } => {
-                self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(rebuilding(&damage))))].into());
+            Done::Rebaked { generation, retry, result } => {
+                self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(rebuilding(&retry.damage))))].into());
                 match result {
                     Ok(io::Rebuilt::Done) => {
                         self.rebakes.1 += 1;
-                        self.dashboard.repaired(generation, &damage);
+                        self.dashboard.repaired(generation, &retry.damage);
                     }
-                    Ok(io::Rebuilt::Busy) => {
-                        self.rebakes.0 -= 1;
-                        self.busy.push((self.time + PROGRESS_SECONDS, generation, damage));
-                        self.due_for("busy rebuild", PROGRESS_SECONDS);
+                    Ok(io::Rebuilt::Held(reason)) => {
+                        let about = About::Fact(format!("{} failed", rebuilding(&retry.damage)));
+                        match self.busy.held(self.time, generation, retry, reason) {
+                            Ok(()) => self.redraw = true,
+                            Err(why) => self.post(about, why, Dismissal::ByUser),
+                        }
                     }
-                    Err(why) => self.post(About::Fact(BAKE.into()), why, Dismissal::ByUser),
+                    Err(why) => self.post(About::Fact(format!("{} failed", rebuilding(&retry.damage))), why, Dismissal::ByUser),
                 }
             }
             Done::Watching { folder, result } => match result {
