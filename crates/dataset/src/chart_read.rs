@@ -155,6 +155,13 @@ impl Window {
     }
 }
 
+fn short(shows: i32, needs: i32) -> Result<(), String> {
+    if shows < needs {
+        return Err(format!("the hour stream shows through {shows}, and the window needs hour {needs}: it is not stored that far yet"));
+    }
+    Ok(())
+}
+
 pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, last: i32, shift: u32) -> Result<Read, String> {
     let chunks = source.chunks().to_vec();
     let branch = match (chunks.first(), chunks.last()) {
@@ -187,19 +194,23 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 if through < i64::from(span.first()) {
                     break;
                 }
-                source.level(level, chunk, span.first(), i32::try_from(through).unwrap_or(span.last()), &mut |at, bytes| {
+                let through = i32::try_from(through).unwrap_or(span.last());
+                let shows = source.level(level, chunk, span.first(), through, &mut |at, bytes| {
                     cost.level_entries += 1;
                     if failed.is_ok() {
                         failed = reader.entry(i64::from(at), bytes, |unit, parts| window.put(unit, parts, keys, &mut cost)).map_err(|e| e.to_string());
                     }
                 })?;
                 failed.clone()?;
+                if shows < through {
+                    return Err(format!("the level of 2^{unit_shift} hours shows through bucket {shows}, and the window needs bucket {through}: it is not stored that far yet"));
+                }
             }
             reader.finish(|unit, parts| window.put(unit, parts, keys, &mut cost));
             let edge_chunk = crate::chunk_of(&chunks, edge_from).ok_or("the open bucket is outside the branch")?;
             let segment = i32::try_from((i64::from(edge_from) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(edge_from).max(chunks[edge_chunk].first());
             if segment < edge_from {
-                source.hours(edge_chunk, segment, edge_from - 1, &mut |hour, bytes| {
+                let shows = source.hours(edge_chunk, segment, edge_from - 1, &mut |hour, bytes| {
                     cost.hour_entries += 1;
                     cost.hour_bytes += bytes.len() as u64;
                     if failed.is_ok() {
@@ -207,6 +218,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                     }
                 })?;
                 failed.clone()?;
+                short(shows, edge_from - 1)?;
             }
             (reader.carried, reader.absent)
         }
@@ -222,7 +234,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 if from > through {
                     break;
                 }
-                source.hours(chunk, from, through, &mut |hour, bytes| {
+                let shows = source.hours(chunk, from, through, &mut |hour, bytes| {
                     cost.hour_entries += 1;
                     cost.hour_bytes += bytes.len() as u64;
                     if failed.is_err() {
@@ -239,6 +251,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                     }
                 })?;
                 failed.clone()?;
+                short(shows, through)?;
             }
             let absent = population.replay().absent().cloned();
             (population.state, absent)
@@ -281,6 +294,9 @@ impl Edge {
                 }
             })?;
             failed?;
+            if i64::from(shows) < i64::from(next) - 1 {
+                return Err(format!("the hour stream shows through {shows}, and the edge needs hour {} first: it is not stored that far yet", i64::from(next) - 1));
+            }
             if shows < last {
                 break;
             }
