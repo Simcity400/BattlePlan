@@ -1350,3 +1350,40 @@ fn a_group_tile_s_children_stay_inside_it_while_it_tweens() {
         assert_eq!(p.state().list.hover.as_ref(), Some(&kids[0]), "at {f} the child drawn under the pointer is the child picked");
     }
 }
+
+#[test]
+fn a_mosaic_tile_s_labels_and_active_outline_stay_on_the_tile_as_drawn() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+        m.whole(known(100));
+        m.part("A", who("The Most Serene and Ancient Republic of Arvenia", 0), known(a));
+        m.part("B", who("Belmar", 1), known(b));
+        m.build().unwrap()
+    };
+    let a = Piece::Row(RowKey::from("A"));
+    let mut state = BreakdownState::default();
+    state.list.hover = Some(a.clone());
+    let l = Breakdown::layout(&with(45, 55), Some(&with(30, 70)), &state, Rect::new(0.0, 0.0, 640.0, 300.0), &cx);
+    let key = tile_key(&a);
+    let tile = fill_of(&l, key).expect("A's tile");
+    assert_ne!(tile.from, tile.to, "A's tile tweens");
+    let both = Rect::new(tile.from.x0.max(tile.to.x0), tile.from.y0.max(tile.to.y0), tile.from.x1.min(tile.to.x1), tile.from.y1.min(tile.to.y1));
+    let mut texts = 0;
+    for m in &l.picture {
+        if let Mark::Text { key: k, origin, text, .. } = m
+            && (*k == key.child("name") || *k == key.child("value"))
+        {
+            texts += 1;
+            let drawn = Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent);
+            assert!(holds(both, drawn, 0.5), "A's label {drawn:?} leaves the part of the tile drawn at every fraction {both:?}");
+        }
+    }
+    assert!(texts > 0, "A is labelled");
+    let outline: scene_marks::Tween<Rect> = l.picture.iter().find_map(|m| match m {
+        Mark::Outline { key: k, rect, .. } if *k == key.child("active") => Some((*rect).into()),
+        _ => None,
+    }).expect("the hovered tile's outline");
+    assert_eq!(outline, tile, "the active outline moves with its tile");
+}
