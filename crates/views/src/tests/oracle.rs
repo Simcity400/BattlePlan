@@ -147,11 +147,12 @@ fn sound(truth: &Truth, m: &TimeChartModel, how: &str) -> Vec<String> {
                         bad("listed without a value where the truth is not".into());
                     }
                 }
-                Some(Answer::Absent { since, .. }) => {
+                Some(Answer::Absent { onset: (a, z), .. }) => {
+                    let since = truth.lit_absent_since(hour, k, m.first());
                     if *fact != Fact::Absent {
                         bad("absent where the truth lists the key or is dark".into());
-                    } else if *since != truth.lit_absent_since(hour, k, m.first()) {
-                        bad(format!("absent since {since}, and the truth's onset is {}", truth.lit_absent_since(hour, k, m.first())));
+                    } else if !(*a..=*z).contains(&since) {
+                        bad(format!("absent with an onset in {a}..={z}, and the truth's onset is {since}"));
                     }
                 }
                 Some(Answer::Held { first, last, sum, exact, partly }) => {
