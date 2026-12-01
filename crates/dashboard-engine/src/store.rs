@@ -3,8 +3,8 @@ use std::sync::{Arc, Weak};
 
 use dataset::chart_read::{self, Edge};
 use dataset::level::{LEVELS, bucket_of, bucket_start, level_span};
-use dataset::stream::Decoder;
-use dataset::{Failure, Instance, Level, Recording, Registration, Shape, StateCodec};
+use dataset::stream::{Decoder, Record, segment_starts};
+use dataset::{Failure, Instance, Level, Manifest, Recording, Registration, Reported, Shape, StateCodec};
 use timeline::{Cache, Cursor, Frontier, Quality, Span, StreamCursor};
 use views::{Base, Gain, Scope, Slice, Window};
 
@@ -64,7 +64,8 @@ struct Files<'a> {
     streams: &'a mut Streams,
     failed: Option<(usize, timeline::Error)>,
     reading: Option<usize>,
-    short: bool,
+    lacking: Vec<usize>,
+    malformed: Option<usize>,
 }
 
 impl Files<'_> {
@@ -84,7 +85,14 @@ impl Files<'_> {
         if failed.is_some() {
             return failed;
         }
-        self.reading.filter(|_| !self.short).map(|chunk| (chunk, timeline::Error::Corrupt(MALFORMED)))
+        let read = self.malformed.take().or(self.reading.filter(|_| self.lacking.is_empty()));
+        read.map(|chunk| (chunk, timeline::Error::Corrupt(MALFORMED)))
+    }
+
+    fn lacks(&mut self, chunk: usize) {
+        if !self.lacking.contains(&chunk) {
+            self.lacking.push(chunk);
+        }
     }
 
     fn fail(&mut self, chunk: usize, error: timeline::Error) -> String {
@@ -103,11 +111,13 @@ impl Files<'_> {
                     return before(from);
                 }
                 let read = cursor.each_hour(from, through, |hour, bytes| each(hour, bytes)).map(|p| p.shows);
-                self.short |= read.as_ref().is_ok_and(|&shows| shows < through);
+                if read.as_ref().is_ok_and(|&shows| shows < through) {
+                    self.lacks(chunk);
+                }
                 read
             }
             Ok(None) => {
-                self.short = true;
+                self.lacks(chunk);
                 return before(from);
             }
             Err(error) => Err(error),
@@ -142,14 +152,17 @@ struct Held {
 pub struct Store {
     cache: Cache,
     recording: Recording,
+    span: Span,
     chunks: Vec<Span>,
+    withheld: HashMap<String, String>,
     cursors: HashMap<(Instance, usize), Vec<Cursor<StateCodec>>>,
     registered: fn(&str) -> Option<Registration>,
     whole: HashSet<(Instance, usize)>,
-    damaged: HashSet<(Instance, usize)>,
+    damaged: HashMap<(Instance, usize), String>,
     streams: Streams,
     windows: HashMap<(Instance, Scope), Held>,
     refreshes: u64,
+    bakes: u64,
     cost: chart_read::Cost,
 }
 
@@ -176,23 +189,51 @@ fn add(total: &mut chart_read::Cost, cost: chart_read::Cost) {
 
 impl Store {
     pub fn new(cache: Cache, recording: Recording, branch: Span, registered: fn(&str) -> Option<Registration>) -> Self {
-        Self {
+        let mut store = Self {
             cache,
             recording,
+            span: branch,
             chunks: dataset::chunks(branch),
+            withheld: HashMap::new(),
             cursors: HashMap::new(),
             registered,
             whole: HashSet::new(),
-            damaged: HashSet::new(),
+            damaged: HashMap::new(),
             streams: HashMap::new(),
             windows: HashMap::new(),
             refreshes: 0,
+            bakes: 0,
             cost: chart_read::Cost::default(),
-        }
+        };
+        store.reread_report();
+        store
+    }
+
+    pub fn bake_ended(&mut self) {
+        self.bakes += 1;
+        self.damaged.clear();
+        self.reread_report();
+    }
+
+    fn reread_report(&mut self) {
+        let manifest = Manifest { recording: self.recording.clone(), span: self.span };
+        let registered = self.registered;
+        self.withheld = match dataset::read_report(&self.cache, &manifest, |name| registered(name).map(|registration| registration.descriptor().version)) {
+            Ok(Some(lines)) => lines.into_iter().filter_map(|(instance, reported)| if let Reported::Withheld(why) = reported { Some((instance, why)) } else { None }).collect(),
+            Ok(None) | Err(_) => HashMap::new(),
+        };
+    }
+
+    fn withheld(&self, instance: &Instance) -> Option<Found> {
+        self.withheld.get(&instance.to_string()).map(|why| Found::Failed(format!("The bake withheld {instance}: {why}")))
     }
 
     pub fn chunks(&self) -> &[Span] {
         &self.chunks
+    }
+
+    pub fn recording(&self) -> &Recording {
+        &self.recording
     }
 
     pub fn refreshes(&self) -> u64 {
@@ -246,21 +287,27 @@ impl Store {
 
     fn table(&mut self, instance: &Instance, request: &Request, chunk: usize) -> Found {
         for at in (0..=chunk).rev() {
-            if self.damaged.contains(&(instance.clone(), at)) {
-                return Found::Damaged(self.chunks[at]);
+            if let Some(why) = self.damaged.get(&(instance.clone(), at)) {
+                return Found::Damaged { chunk: self.chunks[at], why: why.clone(), bake: self.bakes };
             }
             let hour = if at == chunk { request.hour } else { self.chunks[at].last() };
             match self.at(instance, at, hour) {
                 Ok(Some(Found::Reading { shows, quality, content })) => {
+                    if shows < hour {
+                        self.forget(instance, at);
+                    }
                     let quality = if at == chunk { quality } else { Quality::Beyond };
                     return Found::Reading { shows, quality, content };
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    self.forget(instance, at);
+                }
                 Err(error) => {
                     return match Failure::of(&error, instance, self.chunks[at]) {
                         Failure::Damaged { chunk, .. } => {
-                            self.lose(instance, at);
-                            Found::Damaged(chunk)
+                            let why = error.to_string();
+                            self.lose(instance, at, why.clone());
+                            Found::Damaged { chunk, why, bake: self.bakes }
                         }
                         Failure::Other(why) => Found::Failed(why),
                     };
@@ -270,16 +317,26 @@ impl Store {
         Found::Nothing
     }
 
-    fn lose(&mut self, instance: &Instance, chunk: usize) {
+    fn forget(&mut self, instance: &Instance, chunk: usize) -> bool {
+        let key = (instance.clone(), chunk);
+        let stale = self.whole.remove(&key);
+        if stale {
+            self.cursors.remove(&key);
+            self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
+        }
+        stale
+    }
+
+    fn lose(&mut self, instance: &Instance, chunk: usize, why: String) {
         self.cursors.remove(&(instance.clone(), chunk));
         self.whole.remove(&(instance.clone(), chunk));
         self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
         self.windows.retain(|(i, _), _| i != instance);
-        self.damaged.insert((instance.clone(), chunk));
+        self.damaged.insert((instance.clone(), chunk), why);
     }
 
     fn files<'a>(cache: &'a Cache, recording: &'a Recording, instance: &'a Instance, chunks: &'a [Span], streams: &'a mut Streams) -> Files<'a> {
-        Files { cache, recording, instance, chunks, streams, failed: None, reading: None, short: false }
+        Files { cache, recording, instance, chunks, streams, failed: None, reading: None, lacking: Vec::new(), malformed: None }
     }
 
     fn supported(&mut self, instance: &Instance, registration: Registration, chunk: usize) -> Result<Option<Frontier>, timeline::Error> {
@@ -315,8 +372,9 @@ impl Store {
         match failed {
             Some((chunk, error)) => match Failure::of(&error, instance, self.chunks[chunk]) {
                 Failure::Damaged { chunk: span, .. } => {
-                    self.lose(instance, chunk);
-                    Found::Damaged(span)
+                    let why = if why.is_empty() { error.to_string() } else { why };
+                    self.lose(instance, chunk, why.clone());
+                    Found::Damaged { chunk: span, why, bake: self.bakes }
                 }
                 Failure::Other(why) => Found::Failed(why),
             },
@@ -324,7 +382,7 @@ impl Store {
         }
     }
 
-    fn window(&mut self, instance: &Instance, request: &Request, scope: Scope) -> Found {
+    fn window(&mut self, instance: &Instance, request: &Request, scope: Scope, again: bool) -> Found {
         let (Some(head), Some(tail)) = (self.chunks.first(), self.chunks.last()) else { return Found::Outside };
         let Some(branch) = Span::new(head.first(), tail.last()) else { return Found::Outside };
         let asked = request.hour;
@@ -332,8 +390,8 @@ impl Store {
         let series = instance.descriptor.shape != Shape::History;
         let (first, shift) = window_at(branch, scope, hour);
         let (Some(a), Some(z)) = (dataset::chunk_of(&self.chunks, first), dataset::chunk_of(&self.chunks, hour)) else { return Found::Outside };
-        if let Some(chunk) = (a..=z).find(|c| self.damaged.contains(&(instance.clone(), *c))) {
-            return Found::Damaged(self.chunks[chunk]);
+        if let Some((chunk, why)) = (a..=z).find_map(|c| self.damaged.get(&(instance.clone(), c)).map(|why| (c, why))) {
+            return Found::Damaged { chunk: self.chunks[chunk], why: why.clone(), bake: self.bakes };
         }
         let Some(registration) = (self.registered)(instance.name()) else {
             return Found::Failed(format!("{instance} is not a registered dataset, so the files it is baked into are not known"));
@@ -375,6 +433,12 @@ impl Store {
             }),
         };
         let failed = files.damage();
+        let lacking = std::mem::take(&mut files.lacking);
+        let stale = lacking.into_iter().fold(false, |stale, chunk| self.forget(instance, chunk) | stale);
+        if stale && again && failed.is_none() {
+            self.windows.remove(&key);
+            return self.window(instance, request, scope, false);
+        }
         match result {
             Ok(Some(window)) => {
                 let through = window.through().min(hour);
@@ -424,6 +488,7 @@ impl Store {
         while at <= through {
             let chunk = dataset::chunk_of(chunks, at).ok_or("an hour outside the branch")?;
             let last = through.min(chunks[chunk].last());
+            let first = chunks[chunk].first();
             let mut failed: Result<(), String> = Ok(());
             let read = files.each(chunk, None, at, last, &mut |hour, bytes| {
                 cost.hour_entries += 1;
@@ -432,11 +497,15 @@ impl Store {
                     return;
                 }
                 match decoder.hour(hour, bytes) {
+                    Ok(records) if (hour == first || segment_starts(hour)) && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(format!("the hour stream holds no seed at {hour}, where a read must start")),
                     Ok(records) if records.is_empty() => {}
                     Ok(records) => gains.push((hour, Gain::History { hour, records })),
                     Err(e) => failed = Err(format!("the stream does not decode at hour {hour}: {e}")),
                 }
             })?;
+            if failed.is_err() {
+                files.malformed = Some(chunk);
+            }
             failed?;
             shows = read;
             if read < last {
@@ -476,7 +545,8 @@ impl Read for Store {
             return Delivery { request: *request, found: Found::Outside };
         };
         let found = match (request.window, instance.descriptor.shape) {
-            (Some(scope), _) => self.window(instance, request, scope),
+            _ if let Some(withheld) = self.withheld(instance) => withheld,
+            (Some(scope), _) => self.window(instance, request, scope, true),
             (None, Shape::Table) => self.table(instance, request, chunk),
             (None, Shape::Series | Shape::History) => Found::Failed(format!("{instance} is read as a window, and the view asked for one hour of it")),
         };
@@ -484,13 +554,14 @@ impl Read for Store {
     }
 
     fn progress(&mut self, instance: &Instance) -> Progress {
+        self.reread_report();
         let registration = (self.registered)(instance.name());
         let (mut hourly, mut daily, mut hours, mut days) = (0u64, 0u64, 0u64, 0u64);
         for chunk in 0..self.chunks.len() {
             let span = self.chunks[chunk];
             hours += u64::try_from(dataset::hours(span)).unwrap_or(0);
             days += u64::from(span.day_count());
-            let Some(registration) = registration.filter(|_| !self.damaged.contains(&(instance.clone(), chunk))) else { continue };
+            let Some(registration) = registration.filter(|_| !self.damaged.contains_key(&(instance.clone(), chunk))) else { continue };
             let Ok(Some(frontier)) = self.supported(instance, registration, chunk) else { continue };
             hourly += u64::try_from(i64::from(frontier.fine_through) - i64::from(span.first()) + 1).unwrap_or(0);
             daily += frontier.coarse_through.filter(|&coarse| coarse >= span.first()).map_or(0, |coarse| u64::from(span.day_of(coarse) + 1));

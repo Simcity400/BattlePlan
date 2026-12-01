@@ -55,6 +55,7 @@ impl Family for HeatMatrix {
     type State = MatrixState;
     type Layout = MatrixLayout;
     type Target = MatrixTarget;
+    type Hover = Option<MatrixTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -89,6 +90,20 @@ impl Family for HeatMatrix {
             })
             .collect();
         (s, intents)
+    }
+
+    fn hover(state: &MatrixState) -> Option<MatrixTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &MatrixState, hover: Option<MatrixTarget>) -> MatrixState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &MatrixModel, _: &MatrixLayout, _: &Option<MatrixTarget>, rest: &widget_core::Rest<MatrixTarget>) -> Option<MatrixTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &MatrixModel, state: &MatrixState, layout: &MatrixLayout) -> Option<MatrixTarget> {

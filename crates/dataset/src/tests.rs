@@ -288,3 +288,13 @@ fn an_altered_manifest_extent_is_refused_and_can_be_withdrawn() {
     crate::take_back_manifest(&cache, &truth).unwrap();
     assert!(!path.exists(), "a take-back left the altered manifest at the variant's path");
 }
+
+#[test]
+fn an_old_report_cannot_certify_a_new_dataset_version() {
+    let dir = scratch("report-version");
+    let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
+    let truth = manifest(1);
+    crate::write_report(&cache, &truth, &[("land.army?count=owner".to_owned(), 8, crate::Reported::Whole)]).unwrap();
+    assert_eq!(crate::read_report(&cache, &truth, |_| Some(8)).unwrap(), Some(vec![("land.army?count=owner".to_owned(), crate::Reported::Whole)]), "a line for the version it was written for is read");
+    assert_eq!(crate::read_report(&cache, &truth, |_| Some(9)).unwrap(), Some(Vec::new()), "a line written for version 8 was taken as the word on version 9");
+}

@@ -49,10 +49,27 @@ pub fn value(look: &Look, held: &Held) -> Value {
     }
 }
 
-const PALETTE: u64 = 20;
+const PALETTE: u8 = 20;
 
-pub fn paint(key: u64) -> Paint {
-    Paint::Series(u8::try_from(key % PALETTE).unwrap_or(0))
+pub fn paints(keys: &[u64]) -> Vec<Paint> {
+    let size = usize::from(PALETTE);
+    let mut taken = vec![false; size];
+    let mut used = 0;
+    keys.iter()
+        .map(|&key| {
+            if used == size {
+                taken.fill(false);
+                used = 0;
+            }
+            let mut slot = usize::try_from(key % u64::from(PALETTE)).unwrap_or(0);
+            while taken[slot] {
+                slot = (slot + 1) % size;
+            }
+            taken[slot] = true;
+            used += 1;
+            Paint::Series(u8::try_from(slot).unwrap_or(0))
+        })
+        .collect()
 }
 
 const BREAKS: u8 = flag::BREAK_BEFORE | flag::BREAK_AFTER;
@@ -181,7 +198,8 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
             }
         }
     }
-    let keys: BTreeSet<u64> = stored.iter().chain(changed.keys()).copied().collect();
+    let keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().collect::<BTreeSet<u64>>().into_iter().collect();
+    let colours = paints(&keys);
     let hourly = if shift == 0 { read.hourly() } else { None };
     let mut b = TimeChartBuilder::lines(origin, hour.max(origin), look.measure, look.format.clone());
     if look.step {
@@ -198,9 +216,9 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
         let (a, z) = (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX));
         b.partly(a, z);
     }
-    for key in keys {
+    for (key, colour) in keys.into_iter().zip(colours) {
         let mut readings = changed.remove(&key).unwrap_or_default();
-        let who = Who::named(&(look.name)(key), paint(key));
+        let who = Who::named(&(look.name)(key), colour);
         let line_key = line_key(key);
         if let Some(hourly) = hourly.as_ref().filter(|_| !read.closed.is_empty()) {
             let mut before: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value(look, held))).collect()).unwrap_or_default();
@@ -271,15 +289,17 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
             }
         }
         fresh.sort_unstable();
-        let held: Vec<u64> = model.looks.rows().iter().filter_map(|r| r.key.as_str().parse().ok()).collect();
-        let behind = fresh.first().is_some_and(|f| held.last().is_some_and(|h| f < h));
-        let mut moves = Vec::new();
-        if behind {
+        let mut looks = TableDelta::default();
+        if !fresh.is_empty() {
+            let held: Vec<u64> = model.looks.rows().iter().filter_map(|r| r.key.as_str().parse().ok()).collect();
+            let behind = fresh.first().is_some_and(|f| held.last().is_some_and(|h| f < h));
             let mut all: Vec<u64> = Vec::with_capacity(held.len() + fresh.len());
             let (mut i, mut j) = (0, 0);
             while i < held.len() || j < fresh.len() {
                 if j < fresh.len() && (i == held.len() || fresh[j] < held[i]) {
-                    moves.push((RowKey::new(line_key(fresh[j])), u32::try_from(all.len()).unwrap_or(u32::MAX)));
+                    if behind {
+                        looks.moves.push((RowKey::new(line_key(fresh[j])), u32::try_from(all.len()).unwrap_or(u32::MAX)));
+                    }
                     all.push(fresh[j]);
                     j += 1;
                 } else {
@@ -287,20 +307,21 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
                     i += 1;
                 }
             }
-            s.order(all.iter().map(|&k| RowKey::new(line_key(k))).collect());
+            let paint_column = u32::try_from(widget_time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
+            for (&key, colour) in all.iter().zip(paints(&all)) {
+                let row = RowKey::new(line_key(key));
+                if fresh.binary_search(&key).is_ok() {
+                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(TextValue::from_option(Some((look.name)(key).as_str()), reason(NO_NAME))), Cell::Paint(colour), Cell::Empty, Cell::Int(0)] });
+                } else if model.paint(&row) != colour {
+                    looks.cells.push((row, paint_column, Cell::Paint(colour)));
+                }
+            }
+            if behind {
+                s.order(all.iter().map(|&k| RowKey::new(line_key(k))).collect());
+            }
         }
         let mut delta = s.finish().map_err(|e| e.to_string())?;
-        delta.looks = TableDelta {
-            inserted: fresh
-                .iter()
-                .map(|&key| Row {
-                    key: RowKey::new(line_key(key)),
-                    cells: vec![Cell::Text(TextValue::from_option(Some((look.name)(key).as_str()), reason(NO_NAME))), Cell::Paint(paint(key)), Cell::Empty, Cell::Int(0)],
-                })
-                .collect(),
-            moves,
-            ..TableDelta::default()
-        };
+        delta.looks = looks;
         delta
     };
     model.apply(&delta).map_err(|e| e.to_string())

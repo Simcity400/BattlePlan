@@ -552,9 +552,17 @@ fn seeded_random_lists_use_canonical_slots_across_five_thousand_countries() {
     );
     let text = ScriptedText::new(&f, &catalogue.localisation, content, 1);
     let mut counts = [0; 3];
+    let before = crate::triggers::footprint_property::decoded_rows();
+    let mut checked = None;
     for slot in 1..=5_000 {
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(slot))]);
         let result = text.expand_in("[Pick]", &scopes).unwrap();
+        let decoded = crate::triggers::footprint_property::decoded_rows() - before;
+        assert_eq!(
+            *checked.get_or_insert(decoded),
+            decoded,
+            "expanding [Pick] again at slot {slot} decoded the frame's rows for the footprint property again"
+        );
         counts[match result.as_str() {
             "A" => 0,
             "B" => 1,
@@ -563,6 +571,10 @@ fn seeded_random_lists_use_canonical_slots_across_five_thousand_countries() {
         }] += 1;
     }
     assert_eq!(counts, [2_494, 802, 1_704]);
+    assert!(
+        checked.is_some_and(|decoded| decoded >= 2 * 5_000),
+        "the footprint property checks [Pick] once, over every country row: {checked:?}"
+    );
 }
 
 #[test]

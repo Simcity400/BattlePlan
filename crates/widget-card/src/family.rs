@@ -24,6 +24,7 @@ impl Family for Card {
     type State = CardState;
     type Layout = CardLayout;
     type Target = CardTarget;
+    type Hover = Option<CardTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -67,6 +68,20 @@ impl Family for Card {
             }
         }
         (CardState { list }, intents)
+    }
+
+    fn hover(state: &CardState) -> Option<CardTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &CardState, hover: Option<CardTarget>) -> CardState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &CardModel, _: &CardLayout, _: &Option<CardTarget>, rest: &widget_core::Rest<CardTarget>) -> Option<CardTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &CardModel, state: &CardState, layout: &CardLayout) -> Option<CardTarget> {
