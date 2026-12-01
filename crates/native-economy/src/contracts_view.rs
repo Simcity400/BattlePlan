@@ -1,0 +1,45 @@
+use dataset::State;
+use views::table::{Shown, TableLook, table};
+use views::{Beside, Family, Options, Population, Program, Read, View};
+use widget_core::Direction;
+use widget_core::model::Valid;
+use widget_table::TableModel;
+
+use crate::contracts::CONTRACTS;
+
+const READS: &[Read] = &[Read { dataset: &CONTRACTS, params: &[] }];
+
+const LOOK: TableLook = TableLook {
+    who: "Seller",
+    countries: false,
+    shown: &[
+        Shown::Who { name: "buyer", art: "buyer-art" },
+        Shown::Who { name: "equipment", art: "equipment-art" },
+        Shown::Figure("price"),
+        Shown::Figure("convoys"),
+        Shown::Figure("convoys-needed"),
+        Shown::Figure("collected"),
+        Shown::Figure("deliveries"),
+    ],
+    sort: Some(("collected", Direction::Descending)),
+    ranked: false,
+    absent: "The recording holds no market contract for this row at this hour.",
+    missing: "The dataset holds no market contracts",
+};
+
+fn contracts_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    table(&LOOK, options, state, population, hour)
+}
+
+pub static CONTRACTS_VIEW: View = View {
+    kind: "international-market",
+    view: "contracts",
+    title: "International market",
+    group: "Economy",
+    label: "Contracts",
+    family: Family::Table,
+    reads: READS,
+    options: &[],
+    choose: None,
+    program: Program::Table(contracts_table),
+};
