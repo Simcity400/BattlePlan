@@ -325,13 +325,14 @@ impl Dashboard {
         }
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, renderer: &mut Renderer) -> Result<(), String> {
         let mut failed = None;
         let ids: Vec<(usize, WidgetId)> = self.widgets.iter().filter_map(|widget| match widget.drawn {
             Drawn::Engine(at) => Some((at, widget.id)),
             Drawn::Alone(_) => None,
         }).collect();
         if let Some(page) = self.page.as_mut() {
+            page.set_reduced(reduced);
             let mut patched = Vec::new();
             let mut apply = |at: usize, patch: Patch| {
                 if patch.bytes() > 0 {
