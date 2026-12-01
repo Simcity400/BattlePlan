@@ -82,7 +82,7 @@ pub struct Descriptor {
     pub missing: &'static str,
 }
 
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The country's name at the hour, from the recording's identities");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The country's name at the hour, from the recording's own content and identities");
 pub const PAINT: ColumnSpec = ColumnSpec::new("paint", CellKind::Paint, "The country's recorded map colour at the hour");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn");
 pub const TAG: ColumnSpec = ColumnSpec::new("tag", CellKind::Text, "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag");

@@ -1,4 +1,5 @@
 pub mod army;
+pub mod art;
 pub mod catalogue;
 pub mod chart_read;
 mod descriptor;
@@ -7,6 +8,7 @@ pub mod fold;
 pub mod history;
 mod identity;
 pub mod level;
+mod names;
 pub mod rows;
 mod state;
 mod store;
@@ -20,6 +22,7 @@ pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
+pub use names::{NameSource, Names};
 pub use state::{MISPLACED, Shown, State, StateCodec};
 pub use store::{BAKE_EPOCH, CHUNK_HOURS, Discovered, Failure, Level, Manifest, Recording, Reported, UnitKeys, cache_key, chain_manifests, chain_variants, chunk_of, chunks, committed_identity, discard_unit, discovery_path, frontier, hours, manifest_path, published, read_manifests, read_report, report_path, recording_identity, recording_identity_with, stream_frontier, stream_key, stream_keys, take_back_manifest, unit_keys, write_discovery, write_manifest, write_report};
 #[cfg(any(test, feature = "test-support"))]
