@@ -93,8 +93,8 @@ impl<D: Send + 'static> Pool<D> {
         let injected = self.failing > 0;
         self.failing = self.failing.saturating_sub(1);
         let (doing, id) = (Arc::clone(&self.doing), self.sent);
+        self.doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
         let guarded = move || {
-            doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
             let done = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || if injected { Err(INJECTED.to_owned()) } else { Ok(task()) })) {
                 Ok(Ok(done)) => done,
                 Ok(Err(why)) => failed(why),
@@ -107,6 +107,8 @@ impl<D: Send + 'static> Pool<D> {
             && jobs.send(Box::new(guarded)).is_ok()
         {
             self.sent += 1;
+        } else {
+            self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }
     }
 

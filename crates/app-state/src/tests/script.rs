@@ -349,7 +349,7 @@ const INTERNAL: [(&str, &[&str]); 17] = [
     ("widget frames", &["chosen", "reset", "gone", "shown"]),
     ("export", &["configure", "moved", "closed"]),
     ("update", &["install", "channel-changed"]),
-    ("leaving", &["request", "unsaved", "restart-failed"]),
+    ("leaving", &["request", "unsaved", "restart-failed", "tick"]),
     ("theme editor", &[]),
     ("appearance files", &[]),
     ("input", &[]),

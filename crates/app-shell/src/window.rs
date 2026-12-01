@@ -79,6 +79,7 @@ impl Driver {
                 Action::Say(text) => crate::script::say(&text)?,
                 Action::WaitInput => crate::script::wait_input()?,
                 Action::FailWrites(writes) => shell.fail_writes(writes),
+                Action::UnconfirmWrites(writes) => shell.unconfirm_writes(writes),
                 Action::FailJobs(jobs) => shell.fail_jobs(jobs),
                 Action::Scramble(seed) => shell.scramble(seed),
                 Action::Timeout(_) => {}
@@ -295,6 +296,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let mut lost = SurfaceState::default();
     let (mut events, mut focused, mut last) = (Vec::new(), true, Instant::now());
     let mut app = Vec::new();
+    let mut turns = || -> Result<(), String> {
     loop {
         let zoom = shell.interface_zoom();
         let waiting = !state.visible() || turned == Turn::Idle;
@@ -370,12 +372,15 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
             let _ = proxy.send_event(Back::Platform(platform));
         }
         if output.exit {
-            let finished = shell.finish();
-            shell.shutdown();
-            finished?;
             return Ok(());
         }
     }
+    };
+    let turned = turns();
+    let ended = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
+    shell.shutdown();
+    let failures: Vec<String> = [turned, ended].into_iter().filter_map(Result::err).collect();
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
 pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>) -> Result<(), String> {

@@ -31,6 +31,7 @@ impl Protection {
 pub struct Published {
     protection: RwLock<Protection>,
     failing: AtomicU32,
+    unconfirming: AtomicU32,
 }
 
 pub type Shared = Arc<Published>;
@@ -53,6 +54,14 @@ impl Published {
 
     fn failing(&self) -> bool {
         self.failing.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
+    }
+
+    pub fn unconfirm_next(&self, writes: u32) {
+        self.unconfirming.store(writes, Ordering::Relaxed);
+    }
+
+    fn unconfirming(&self) -> bool {
+        self.unconfirming.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
     }
 }
 
@@ -107,7 +116,7 @@ pub fn data_inside(data: &Path, protection: &Protection) -> Result<(), String> {
     Ok(())
 }
 
-pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<(), String> {
+pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<Option<String>, String> {
     use replay_settings::exit::{EXIT, Receipt, What};
     judge(&published.now(), destination)?;
     let failing = published.failing();
@@ -128,7 +137,11 @@ pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, s
         Some(lock) => EXIT.under_lock(lock, What::Change, stage),
         None => EXIT.admit(What::Change).and_then(|receipt| stage(&receipt)),
     };
-    applied.map(drop).map_err(|error| error.to_string())
+    let applied = applied.map_err(|error| error.to_string())?;
+    if published.unconfirming() {
+        return Ok(replay_settings::exit::Applied::unconfirmed(&io::Error::other(crate::shell::UNCONFIRMED_BY_SCRIPT)).warning);
+    }
+    Ok(applied.warning)
 }
 
 pub fn never() -> AtomicBool {

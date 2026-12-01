@@ -121,6 +121,20 @@ impl Unsaved {
         }
     }
 
+    pub fn unfinished(&self) -> String {
+        let names: Vec<String> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Write { document, state: Pending::InFlight } => Some(format!("the save of the {document}")),
+                Item::File { job, state: Pending::InFlight } => Some(format!("the {job}")),
+                Item::Bake => Some("the background bake".to_owned()),
+                _ => None,
+            })
+            .collect();
+        listed(&names.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
     pub fn finishing(&self, kind: Leave) -> Prompt {
         let title = match kind {
             Leave::Close => "Finishing before BattlePlan closes…",
@@ -130,15 +144,15 @@ impl Unsaved {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Leaving {
     Staying,
     Asking { kind: Leave, unsaved: Unsaved },
-    Finishing { kind: Leave, accepted: Unsaved, now: Unsaved },
-    Going { kind: Leave },
+    Finishing { kind: Leave, accepted: Unsaved, now: Unsaved, waited: f64 },
+    Going { kind: Leave, unfinished: Unsaved },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LeavingEvent {
     #[serde(skip)]
     Request { kind: Leave, unsaved: Unsaved },
@@ -149,6 +163,8 @@ pub enum LeavingEvent {
     Unsaved(Unsaved),
     #[serde(skip)]
     RestartFailed,
+    #[serde(skip)]
+    Tick(f64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +184,7 @@ impl Kind for LeavingEvent {
             LeavingEvent::Save => "save",
             LeavingEvent::Unsaved(_) => "unsaved",
             LeavingEvent::RestartFailed => "restart-failed",
+            LeavingEvent::Tick(_) => "tick",
         }
     }
 }
@@ -188,25 +205,44 @@ impl Kind for LeavingEffect {
 pub const LEAVING_NOW: &str = "The app is closing. Finish or cancel closing first.";
 pub const CLOSING: &str = "Closing BattlePlan…";
 pub const RESTARTING: &str = "Restarting BattlePlan to update…";
+pub const FINISH_SECONDS: f64 = 10.0;
 
 impl Leaving {
     fn decide(&mut self, kind: Leave, now: Unsaved, accepted: Unsaved, mut effects: Vec<LeavingEffect>) -> Outcome<LeavingEffect> {
         let next = if now.in_flight() {
-            Leaving::Finishing { kind, accepted, now }
+            Leaving::Finishing { kind, accepted, now, waited: self.waited() }
         } else if !now.within(&accepted) {
             Leaving::Asking { kind, unsaved: now }
         } else {
-            effects.push(match kind {
-                Leave::Close => LeavingEffect::Exit,
-                Leave::Restart => LeavingEffect::Restart,
-            });
-            Leaving::Going { kind }
+            effects.push(Self::going(kind));
+            Leaving::Going { kind, unfinished: Unsaved::NONE }
         };
         if *self == next && effects.is_empty() {
             return Outcome::Ignored(Ignored::Unchanged);
         }
         *self = next;
         Outcome::Applied(effects)
+    }
+
+    fn going(kind: Leave) -> LeavingEffect {
+        match kind {
+            Leave::Close => LeavingEffect::Exit,
+            Leave::Restart => LeavingEffect::Restart,
+        }
+    }
+
+    fn waited(&self) -> f64 {
+        match self {
+            Leaving::Finishing { waited, .. } => *waited,
+            _ => 0.0,
+        }
+    }
+
+    pub fn due(&self) -> Option<f64> {
+        match self {
+            Leaving::Finishing { waited, .. } => Some((FINISH_SECONDS - waited).max(0.0)),
+            _ => None,
+        }
     }
 
     fn accepted(&self) -> Unsaved {
@@ -245,6 +281,9 @@ impl Machine for Leaving {
         "finishing", "unsaved" => "finishing";
         "finishing", "unsaved" => "going" ["exit"];
         "finishing", "unsaved" => "going" ["restart"];
+        "finishing", "tick" => "finishing";
+        "finishing", "tick" => "going" ["exit"];
+        "finishing", "tick" => "going" ["restart"];
         "going", "restart-failed" => "staying";
     };
     const RESTING: &'static [&'static str] = &["staying", "going"];
@@ -279,14 +318,24 @@ impl Machine for Leaving {
                 self.decide(kind, now, unsaved, cancel)
             }
             (Leaving::Asking { kind, unsaved }, LeavingEvent::Save) if unsaved.savable() => {
-                *self = Leaving::Finishing { kind, accepted: Unsaved::NONE, now: unsaved };
+                *self = Leaving::Finishing { kind, accepted: Unsaved::NONE, now: unsaved, waited: 0.0 };
                 Outcome::one(LeavingEffect::SaveAll)
             }
+            (Leaving::Finishing { kind, accepted, now, waited }, LeavingEvent::Tick(seconds)) if seconds > 0.0 => {
+                let waited = waited + seconds;
+                if waited < FINISH_SECONDS {
+                    *self = Leaving::Finishing { kind, accepted, now, waited };
+                    return Outcome::none();
+                }
+                *self = Leaving::Going { kind, unfinished: now };
+                Outcome::one(Self::going(kind))
+            }
+            (_, LeavingEvent::Tick(_)) => Outcome::Ignored(Ignored::Unchanged),
             (Leaving::Finishing { kind, .. }, LeavingEvent::Unsaved(unsaved)) => {
                 let accepted = self.accepted();
                 self.decide(kind, unsaved, accepted, Vec::new())
             }
-            (Leaving::Going { kind: Leave::Restart }, LeavingEvent::RestartFailed) => {
+            (Leaving::Going { kind: Leave::Restart, .. }, LeavingEvent::RestartFailed) => {
                 *self = Leaving::Staying;
                 Outcome::none()
             }

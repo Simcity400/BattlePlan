@@ -720,6 +720,7 @@ impl App {
                         let outcome = self.bakes.step(BakeEvent::Tick(seconds));
                         self.baked(outcome)
                     },
+                    self.leave(LeavingEvent::Tick(seconds)),
                 ];
                 if !outcomes.iter().any(Outcome::applied) {
                     return Outcome::Ignored(Ignored::Unchanged);
