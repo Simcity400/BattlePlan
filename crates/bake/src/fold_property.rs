@@ -604,3 +604,40 @@ fn a_killed_job_resumes_over_a_committed_prefix() {
         assert_eq!(**cursor.state().unwrap(), seeded(&campaign, dataset, &instance, hour), "{instance} hour {hour}");
     }
 }
+
+fn job_states(campaign: &Campaign, registered: &[&'static Dataset], hours: std::ops::RangeInclusive<i32>) -> Vec<State> {
+    let mut folds: Vec<Folding> = registered.iter().map(|d| Folding::open(Registration::Chain(d), &d.descriptor.instance(d.descriptor.defaults()), &campaign.facts)).collect();
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, registered, &campaign.facts);
+    let mut costs = vec![Cost::default(); folds.len()];
+    hours
+        .map(|hour| {
+            feed.hour(hour, &mut folds, &mut costs).unwrap();
+            for fold in &mut folds {
+                fold.chain().take(&mut Vec::new());
+            }
+            folds[0].chain().shown().clone()
+        })
+        .collect()
+}
+
+fn factories_campaign(hours: u32) -> Campaign {
+    use dataset::testing::{recording, snapshot};
+    use replay_data::rows::CountryFactoriesRow;
+    let recording = recording(1, |synthetic, hour| {
+        let rows = [CountryFactoriesRow { country: 100, military_total_raw: 100_000, naval_total_raw: i64::from(hour + 1) * 100_000, ..Default::default() }];
+        snapshot(synthetic, TableId::CountryFactories, &rows);
+    });
+    let last = i32::try_from(hours).unwrap() - 1;
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap() }
+}
+
+#[test]
+fn a_fold_sees_the_same_touched_rows_beside_a_fold_reading_other_columns() {
+    let campaign = factories_campaign(6);
+    let alone = job_states(&campaign, &[&crate::test_fold::MILITARY], campaign.hours());
+    let beside = job_states(&campaign, &[&crate::test_fold::MILITARY, &crate::test_fold::NAVAL], campaign.hours());
+    for (hour, (a, b)) in campaign.hours().zip(alone.iter().zip(&beside)) {
+        assert_eq!(cell(a, "T1#1", "touched"), cell(b, "T1#1", "touched"), "hour {hour}: a fold reading military sees the rows touched in its own column, beside a fold reading naval or alone");
+    }
+    assert_eq!(cell(&alone[3], "T1#1", "touched"), &Cell::Value(Value::Zero), "a naval-only write touches no military row");
+}

@@ -142,7 +142,9 @@ pub(crate) struct Readers<'a> {
     held: Option<Held>,
     identities: std::sync::Arc<Identities>,
     holder_tables: Option<[usize; 2]>,
+    holder_fields: Vec<Vec<usize>>,
     holders: Holders,
+    fields: Vec<Vec<Vec<usize>>>,
 }
 
 impl<'a> Readers<'a> {
@@ -164,10 +166,17 @@ impl<'a> Readers<'a> {
             columns.dedup();
         }
         let maps = datasets.iter().map(|d| d.inputs().iter().map(|input| tables.iter().position(|(table, ..)| *table == input.table).unwrap_or(0)).collect()).collect();
+        let declared = |input: &dataset::fold::Input| {
+            let mut fields: Vec<usize> = input.columns.iter().map(|name| dataset::fold::column(input.table, name)).collect();
+            fields.sort_unstable();
+            fields
+        };
+        let fields = datasets.iter().map(|d| d.inputs().iter().map(declared).collect()).collect();
+        let holder_fields = dataset::fold::HOLDER_TABLES.iter().map(declared).collect();
         let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
         let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]);
-        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holders: Holders::default() }
+        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields }
     }
 
     #[cfg(test)]
@@ -191,13 +200,13 @@ impl<'a> Readers<'a> {
 
     fn fold(&mut self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
         if let Some(map) = self.holder_tables {
-            let at = Hour::new(held.hour, fresh, &held.readers, &map, &held.before);
+            let at = Hour::new(held.hour, fresh, &held.readers, &map, &held.before).projecting(&self.holder_fields);
             let ((), spent) = timed(|| self.holders.update(&at.input(0), &at.input(1), held.hour, &self.identities));
             let share = u64::try_from(folds.len().max(1)).unwrap_or(1);
             costs.iter_mut().for_each(|c| c.fold_ns += spent / share);
         }
-        for ((fold, map), cost) in folds.iter_mut().zip(&self.maps).zip(costs.iter_mut()) {
-            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before).lending(&self.holders)));
+        for (((fold, map), fields), cost) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(costs.iter_mut()) {
+            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before).projecting(fields).lending(&self.holders)));
             cost.fold_ns += spent;
             cost.hours += 1;
         }
