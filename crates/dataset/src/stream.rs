@@ -179,7 +179,7 @@ impl Decoder {
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<Vec<Record>, CodecError> {
         let (defined, absent) = (self.table.len(), self.absent);
         let mut cleared = segment_starts(hour).then(|| self.clear());
-        let records = self.records(bytes, &mut cleared);
+        let records = self.records(bytes, &mut cleared).and_then(|records| if seeds_marked(&records) { Ok(records) } else { Err(unmarked(hour)) });
         self.undo = Some((defined, absent, cleared.map(|(table, _)| table)));
         if records.is_err() {
             self.rewind();
@@ -241,6 +241,10 @@ impl Decoder {
         }
         Ok(out)
     }
+}
+
+fn unmarked(hour: i32) -> CodecError {
+    CodecError::Refused(widget_core::model::Refusal::new(format!("a seed at hour {hour} is neither lit nor dark, so it says nothing about what was recorded")))
 }
 
 pub fn seeds_marked(records: &[Record]) -> bool {
