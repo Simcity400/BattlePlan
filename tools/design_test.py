@@ -331,6 +331,8 @@ class Design(unittest.TestCase):
             radius = lambda change: lambda t: t["appearance"]["radius"].update(change)
             self.refused(root, "tokens.json", radius({"reference": 1e-45, "min": 0}), "appearance.radius", "finite")
             self.refused(root, "tokens.json", radius({"max": 3e38}), "appearance.radius", "finite")
+            between = lambda t: (t["appearance"]["radius"].update(reference=1, min=0, max=11), next(r for r in t["radius"] if r["role"] == "radius-overlay").update(value=30934759015802732751651180588902121472))
+            self.refused(root, "tokens.json", between, "appearance.radius", "finite")
             self.edit(root, "tokens.json", radius({"reference": 0.5, "min": 0}))
             self.assertEqual(run(root, "generate")[0], 0)
 
