@@ -1481,6 +1481,32 @@ fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glid
 }
 
 #[test]
+fn an_hour_tooltip_points_at_the_column_the_screen_shows_during_a_glide() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    for f in [0.0, 0.5, 1.0] {
+        panel.pose(&cx, &Clock::still(f));
+        let _ = panel.pointer_move(&cx, Point::new(l.plot.x0 + 0.4 * l.plot.width(), l.plot.centre().y));
+        let hour = panel.state().hover.expect("an hour under the pointer");
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(f));
+        let at = (hour - l.origin) as f32;
+        let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
+        let drawn = l.plot.x0 + (at - w0) * l.plot.width() / (w1 - w0);
+        let anchor = panel.tooltip().expect("the hovered hour's tooltip").anchor;
+        assert!((anchor.x0 - drawn).abs() < 0.05, "at {f} the hour {hour} is drawn at x {drawn} and its tooltip points at {}", anchor.x0);
+        assert_eq!((anchor.y0, anchor.y1), (l.plot.y0, l.plot.y1));
+    }
+}
+
+#[test]
 fn a_linear_stacked_band_slopes_at_both_edges() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 40, "Factories", Format::Integer);

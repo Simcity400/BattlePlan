@@ -172,11 +172,18 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     match slots.times.at(l.x_origin as u64) {
         Some(time) => {
             out.b.select_slot(time);
+            if let Some(h) = &l.hover {
+                let x = h.at - l.x_origin;
+                out.hit(ChartTarget::Hour(h.hour), Rect::new(x, plot.y0, x + l.px_per_hour.recip(), plot.y1));
+            }
             let (a, z) = (l.window.0.min(l.window_next.0), l.window.1.max(l.window_next.1));
             out.hit(ChartTarget::Plot, Rect::new(a - l.x_origin - 1.0, plot.y0, z - l.x_origin + 1.0, plot.y1));
             out.still();
         }
         None => {
+            if let Some(h) = &l.hover {
+                out.hit(ChartTarget::Hour(h.hour), Rect::new(h.px, plot.y0, h.px + 1.0, plot.y1));
+            }
             out.hit(ChartTarget::Plot, plot);
         }
     }
