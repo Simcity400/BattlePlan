@@ -1185,6 +1185,15 @@ pub struct Followers {
     pub axis_follower: AxisFollower,
 }
 
+impl Followers {
+    pub(crate) fn scaled(self, ms: impl Fn(u32) -> u32) -> Self {
+        Self {
+            rank_follower: RankFollower { interval_count: self.rank_follower.interval_count, min_ms: ms(self.rank_follower.min_ms), max_ms: ms(self.rank_follower.max_ms) },
+            axis_follower: AxisFollower { grow_ratio: self.axis_follower.grow_ratio, shrink_ratio: self.axis_follower.shrink_ratio, shrink_delay_ms: ms(self.axis_follower.shrink_delay_ms) },
+        }
+    }
+}
+
 pub(crate) const FOLLOWERS: Followers = Followers {
     rank_follower: RankFollower { interval_count: 2, min_ms: 120, max_ms: 400 },
     axis_follower: AxisFollower { grow_ratio: 0.4, shrink_ratio: 0.18, shrink_delay_ms: 400 },

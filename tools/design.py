@@ -1025,6 +1025,17 @@ class Gen:
             table = {k: v for k, v in e.items() if k not in ("role", "use")}
             fields = self.fields(owner, table, declared[e["role"]], pascal(e["role"]), scaled=False)
             bodies[e["role"]] = fields
+        self.w("impl Followers {")
+        self.w("    pub(crate) fn scaled(self, ms: impl Fn(u32) -> u32) -> Self {")
+        self.w("        Self {")
+        for e in entries:
+            role = snake(e["role"])
+            body = ", ".join(f"{name}: ms(self.{role}.{name})" if name.endswith("_ms") else f"{name}: self.{role}.{name}" for name, _, _, _ in bodies[e["role"]])
+            self.w(f"            {role}: {pascal(e['role'])} {{ {body} }},")
+        self.w("        }")
+        self.w("    }")
+        self.w("}")
+        self.w()
         self.w("pub(crate) const FOLLOWERS: Followers = Followers {")
         for e in entries:
             body = ", ".join(f"{name}: {expr}" for name, _, expr, _ in bodies[e["role"]])

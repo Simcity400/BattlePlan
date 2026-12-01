@@ -2,8 +2,8 @@ use std::ops::RangeInclusive;
 
 use crate::gate::{self, Gate, GateDesign, GateReport};
 use crate::generated::{
-    AxisFollower, BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers, GATE,
-    GLASS_SETTING, GlassSurface, MotionRole, Motions, RADIUS_SETTING, Radii, RadiusRole, RankFollower,
+    BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers,
+    GLASS_SETTING, GlassSurface, MotionRole, Motions, RADIUS_SETTING, Radii, RadiusRole,
 };
 use crate::motion::Motion;
 use crate::palette::Palette;
@@ -53,12 +53,7 @@ impl Appearance {
     }
 
     pub(crate) fn followers(&self, base: Followers) -> Followers {
-        let ms = |value| CHART_MOTION_SETTING.ms(self.chart_motion, value);
-        let (rank, axis) = (base.rank_follower, base.axis_follower);
-        Followers {
-            rank_follower: RankFollower { min_ms: ms(rank.min_ms), max_ms: ms(rank.max_ms), ..rank },
-            axis_follower: AxisFollower { shrink_delay_ms: ms(axis.shrink_delay_ms), ..axis },
-        }
+        base.scaled(|value| CHART_MOTION_SETTING.ms(self.chart_motion, value))
     }
 
     pub(crate) fn radii(&self, base: Radii) -> Radii {
