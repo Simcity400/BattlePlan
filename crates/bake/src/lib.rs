@@ -53,7 +53,6 @@ pub enum Skip {
     InUse,
     ReadersPresent,
     Corrupt,
-    DayUnheld,
 }
 
 impl Skip {
@@ -63,7 +62,6 @@ impl Skip {
             Skip::InUse => "the timeline stayed in use or under eviction by another process and never settled",
             Skip::ReadersPresent => "the timeline must be rebuilt but a reader holds it open",
             Skip::Corrupt => "the timeline was found corrupt again after it was rebuilt in this run, and was removed",
-            Skip::DayUnheld => "the timeline store cannot yet hold the day of a chunk one hour long, so the unit is not whole",
         }
     }
 }
@@ -525,12 +523,18 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     for (unit, cost) in scans {
         report.add(&unit, cost);
     }
+    let through = |unit: &Unit| {
+        let instance = &plan.instances[unit.instance];
+        registration_of(&plan.registered, instance).ok().and_then(|r| frontier(cache, &opened.recording, r, instance, unit.chunk))
+    };
+    let fold = |job: &Job| {
+        let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect(), ..job.clone() };
+        if job.units.is_empty() { Vec::new() } else { opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop, &withheld)) }
+    };
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
-            Planned::Fold(job) => {
-                let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect(), ..job.clone() };
-                if job.units.is_empty() { Vec::new() } else { opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop, &withheld)) }
-            }
+            Planned::Fold(job) => fold(job),
+            Planned::Decided(unit, Ok(Done::Present)) if through(unit) != Some(unit.chunk.last()) => fold(&Job { chunk: unit.chunk, units: vec![unit.clone()] }),
             Planned::Decided(unit, done) => vec![(unit.clone(), Cost::default(), done.clone().map_err(fault))],
         };
         let keyed = outcomes
@@ -541,10 +545,6 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
             })
             .collect();
         publish_job(cache, &manifest, keyed, &publication, &withheld)
-    };
-    let through = |unit: &Unit| {
-        let instance = &plan.instances[unit.instance];
-        registration_of(&plan.registered, instance).ok().and_then(|r| frontier(cache, &opened.recording, r, instance, unit.chunk))
     };
     let whole_units = Mutex::new(vec![0usize; plan.instances.len()]);
     let counted = |p: Progress| {

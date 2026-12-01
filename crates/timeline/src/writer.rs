@@ -138,6 +138,9 @@ impl<C: Codec> Writer<C> {
         if span.first() == span.day_end(0) {
             writer.finish_fine_day(&mut Feed::States)?;
         }
+        if span.first() == span.last() {
+            writer.day(0, None, &mut Feed::States)?;
+        }
         writer.dirty = true;
         writer.commit()?;
         let older = Commit { seq: writer.commit.seq - 1, ..writer.commit };
