@@ -112,7 +112,7 @@ fn every_state_the_reading_reports_changes_the_scene() {
     assert_ne!(words(&d), words(&draw(&kit, &plain, None, &ChartState::default(), 600.0, 240.0)), "a withheld share column is drawn apart");
 }
 
-fn kit_of(kit: &Kit) -> widget_core::testing::KeptKit<'_, TimeChart> {
+pub(super) fn kit_of(kit: &Kit) -> widget_core::testing::KeptKit<'_, TimeChart> {
     widget_core::testing::KeptKit {
         cx: kit.cx(),
         frame: widget_core::FrameContent::default(),
