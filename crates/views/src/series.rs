@@ -4,9 +4,10 @@ use std::sync::Arc;
 use dataset::{Descriptor, State};
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
+use widget_bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
 use widget_core::model::series::{Exact, Summary, flag};
-use widget_core::model::{Cell, Paint, Row, RowKey, TableDelta, Valid};
-use widget_core::{Art, Fixed, Format, TextValue, Value};
+use widget_core::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
+use widget_core::{Art, Direction, Fixed, Format, TextValue, Value};
 use dataset::stream::Dark;
 use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
 
@@ -136,6 +137,312 @@ impl Labels {
     pub fn slots(&self, tag: &str) -> Vec<u64> {
         self.state.as_ref().map(|state| dataset::rows::holders(&state.table, tag).filter_map(slot_of).collect()).unwrap_or_default()
     }
+
+    pub fn row_key(&self, key: u64) -> Option<&RowKey> {
+        let state = self.state.as_ref()?;
+        let row = *self.slots.get(&key)?;
+        state.table.rows().get(row).map(|r| &r.key)
+    }
+}
+
+pub const VALUE: &str = "value";
+pub const SLOT: &str = "slot";
+pub const PART: &str = "part";
+pub const KEY: &str = "key";
+
+fn data_paint(paint: Option<Paint>) -> Option<Paint> {
+    match paint {
+        Some(Paint::Role(_)) | None => None,
+        Some(other) => Some(other),
+    }
+}
+
+fn value_column(descriptor: &Descriptor) -> Column {
+    match descriptor.columns.first() {
+        Some(spec) => {
+            let label = if spec.label.is_empty() { spec.key } else { spec.label };
+            let format = match spec.unit {
+                Some("%") => Format::RecordedPercent,
+                _ if spec.decimals == 0 => Format::Integer,
+                _ => Format::Decimal1,
+            };
+            Column::new(spec.key, label).format(format)
+        }
+        None => {
+            let label = if descriptor.title.is_empty() { VALUE } else { descriptor.title };
+            Column::new(VALUE, label).format(Format::Integer)
+        }
+    }
+}
+
+fn series_columns(descriptor: &Descriptor) -> Vec<Column> {
+    vec![
+        Column::new(dataset::NAME.key, dataset::NAME.label),
+        Column::new(dataset::PAINT.key, dataset::PAINT.label),
+        Column::new(dataset::ART.key, dataset::ART.label),
+        value_column(descriptor),
+        Column::new(SLOT, "Slot"),
+        Column::new(PART, "Part"),
+        Column::new(KEY, "Key"),
+    ]
+}
+
+pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> {
+    let columns = series_columns(descriptor);
+    if let Some(Held::Dark(dark)) = held.get(&RECORDED) {
+        return Arc::new(State::with_missing(Table::new(columns), said(dark.reason())));
+    }
+    let composite = descriptor.columns.len() > 1 || held.iter().any(|(&k, h)| k != RECORDED && *h != Held::Absent && k > u64::from(u32::MAX));
+    let mut table = Table::new(columns);
+    let unnamed = TextValue::NotRecorded(reason(UNNAMED));
+    for (&k, h) in held {
+        if k == RECORDED || *h == Held::Absent {
+            continue;
+        }
+        let (slot, part_cell, decimals, row_key) = if composite {
+            let (slot, part) = split(k);
+            let decimals = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).or_else(|| descriptor.columns.first()).map_or(0, |c| c.decimals);
+            (slot, Cell::Int(i64::from(part)), decimals, format!("#{slot}:{part}"))
+        } else {
+            let decimals = descriptor.columns.first().map_or(0, |c| c.decimals);
+            (k, Cell::Empty, decimals, format!("#{k}"))
+        };
+        let value = match h {
+            Held::Value(v) => Fixed::new(i128::from(*v), decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
+            Held::Missing(why) => Value::NotRecorded(reason(why)),
+            Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
+            Held::Absent => continue,
+        };
+        let cells = vec![
+            Cell::Text(unnamed.clone()),
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Value(value),
+            Cell::Int(i64::try_from(slot).unwrap_or(i64::MAX)),
+            part_cell,
+            Cell::Int(k as i64),
+        ];
+        let _ = table.push(RowKey::new(row_key), cells);
+    }
+    Arc::new(State::new(table))
+}
+
+pub fn label_state(state: &Arc<State>, beside: &Beside<'_>) -> Arc<State> {
+    if state.missing.is_some() {
+        return Arc::clone(state);
+    }
+    let t = &state.table;
+    let Some(slot_col) = t.column(SLOT) else { return Arc::clone(state) };
+    let (name_col, paint_col, art_col, part_col) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key), t.column(PART));
+    let labels = match beside.reads().first() {
+        Some(read) => Labels::from(beside, read.dataset),
+        None => Labels::of(beside),
+    };
+    let mut table = Table::new(t.columns().to_vec());
+    for row in t.rows() {
+        let Some(slot) = row.cells[slot_col].int().and_then(|s| u64::try_from(s).ok()) else { continue };
+        let (name, paint, art) = labels.who(slot);
+        let base = labels.row_key(slot).map_or_else(|| format!("#{slot}"), |k| k.as_str().to_owned());
+        let key = match part_col.and_then(|c| row.cells[c].int()) {
+            Some(part) => RowKey::new(format!("{base}:{part}")),
+            None => RowKey::new(base),
+        };
+        let mut cells = row.cells.clone();
+        if let Some(c) = name_col {
+            cells[c] = Cell::Text(name);
+        }
+        if let Some(c) = paint_col {
+            cells[c] = data_paint(paint).map_or(Cell::Empty, Cell::Paint);
+        }
+        if let Some(c) = art_col {
+            cells[c] = art.map_or(Cell::Empty, Cell::Art);
+        }
+        let _ = table.push(key, cells);
+    }
+    Arc::new(State::new(table))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixForm {
+    Shares,
+    Stacked,
+}
+
+#[derive(Clone, Debug)]
+pub struct MixLook {
+    pub measure: &'static str,
+    pub format: Format,
+    pub form: MixForm,
+    pub names: Names,
+    pub absent: &'static str,
+    pub parts: &'static [u32],
+}
+
+const NOT_SERIES_STATE: &str = "This mix reads a series at the playhead, and its table holds no series keys";
+const NO_COUNTRY_READING: &str = "The recording holds no reading for this country at this hour.";
+
+fn bar_who(labels: &Labels, slot: u64) -> BarWho {
+    let (name, paint, art) = labels.who(slot);
+    let who = match data_paint(paint) {
+        Some(paint) => BarWho::new(name, paint),
+        None => BarWho::unpainted(name),
+    };
+    match art {
+        Some(art) => who.art(art),
+        None => who,
+    }
+}
+
+fn part_specs(look: &MixLook, parts: &[u32], beside: &Beside<'_>) -> Vec<PartSpec> {
+    let part_labels = match look.names {
+        Names::Labels(source) => Some(Labels::from(beside, source)),
+        Names::Columns(_) => None,
+    };
+    let colours = paints(&parts.iter().map(|&p| u64::from(p)).collect::<Vec<u64>>());
+    parts
+        .iter()
+        .zip(colours)
+        .map(|(&part, fallback)| {
+            let (label, paint): (Arc<str>, Paint) = match look.names {
+                Names::Columns(descriptor) => {
+                    let label = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map_or_else(|| Arc::from("Not recorded"), |c| Arc::from(if c.label.is_empty() { c.key } else { c.label }));
+                    (label, fallback)
+                }
+                Names::Labels(_) => {
+                    let (name, paint, _) = part_labels.as_ref().expect("part labels").who(u64::from(part));
+                    let label = name.text().map_or_else(|| Arc::from("Not recorded"), |t| Arc::from(t.as_str()));
+                    (label, data_paint(paint).unwrap_or(fallback))
+                }
+            };
+            PartSpec::new(part.to_string(), label, paint)
+        })
+        .collect()
+}
+
+pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let t = &state.table;
+    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
+    let val_col = t.columns().iter().position(|c| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, SLOT, PART, KEY].contains(&&*c.key)).ok_or(NOT_SERIES_STATE)?;
+    let mut by_country: BTreeMap<u64, BTreeMap<u32, Value>> = BTreeMap::new();
+    let mut seen_parts: BTreeSet<u32> = BTreeSet::new();
+    for row in t.rows() {
+        let Some(raw) = row.cells[key_col].int().map(|k| k as u64) else { continue };
+        let (slot, part) = split(raw);
+        if !look.parts.is_empty() && !look.parts.contains(&part) {
+            continue;
+        }
+        let val = row.cells[val_col].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(look.absent)));
+        seen_parts.insert(part);
+        by_country.entry(slot).or_default().insert(part, val);
+    }
+    let parts: Vec<u32> = if !look.parts.is_empty() {
+        look.parts.to_vec()
+    } else if !seen_parts.is_empty() {
+        seen_parts.into_iter().collect()
+    } else if let Names::Columns(descriptor) = look.names {
+        (0..u32::try_from(descriptor.columns.len()).unwrap_or(0)).collect()
+    } else {
+        Vec::new()
+    };
+    let specs = part_specs(look, &parts, beside);
+    let labels = Labels::of(beside);
+    let chosen = options.countries(COUNTRIES.name);
+    let follow = options.country(FOLLOW.name);
+    let mut requested: Vec<&str> = chosen.iter().map(|s| &**s).collect();
+    if let Some(tag) = follow
+        && !requested.contains(&tag)
+    {
+        requested.push(tag);
+    }
+    let mut kept_slots: BTreeSet<u64> = BTreeSet::new();
+    let mut missing_rows: Vec<(String, Value)> = Vec::new();
+    let mut followed_key: Option<String> = None;
+    for tag in requested {
+        let held = labels.slots(tag);
+        let present: Vec<u64> = held.into_iter().filter(|slot| by_country.contains_key(slot)).collect();
+        let resolved = match present.as_slice() {
+            [one] => {
+                kept_slots.insert(*one);
+                labels.row_key(*one).map_or_else(|| format!("#{one}"), |k| k.as_str().to_owned())
+            }
+            [] => {
+                missing_rows.push((tag.to_owned(), Value::NotRecorded(reason(NO_COUNTRY_READING))));
+                tag.to_owned()
+            }
+            many => {
+                let names: Vec<String> = many.iter().map(|s| labels.row_key(*s).map_or_else(|| format!("#{s}"), |k| k.as_str().to_owned())).collect();
+                let why = format!("{tag} is held by {} countries at this hour ({}); choose one of them.", many.len(), names.join(", "));
+                missing_rows.push((tag.to_owned(), Value::NotApplicable(reason(&why))));
+                tag.to_owned()
+            }
+        };
+        if follow == Some(tag) {
+            followed_key = Some(resolved);
+        }
+    }
+    let slots: Vec<u64> = if chosen.is_empty() { by_country.keys().copied().collect() } else { kept_slots.into_iter().collect() };
+    let mut b = match look.form {
+        MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
+        MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
+    };
+    b.sorted(Direction::Descending).ranked();
+    if chosen.is_empty()
+        && let Some(top) = options.count(TOP.name)
+    {
+        b.top(top);
+    }
+    if let Some(ref key) = followed_key {
+        b.follow(key);
+    }
+    for slot in slots {
+        let row_key = labels.row_key(slot).map_or_else(|| format!("#{slot}"), |k| k.as_str().to_owned());
+        let who = bar_who(&labels, slot);
+        let entry = &by_country[&slot];
+        let mut raw_values: Vec<(Arc<str>, Value)> = Vec::with_capacity(parts.len());
+        let mut sum = Fixed::ZERO;
+        let mut missing_whole: Option<Value> = None;
+        let mut negative: Option<(Arc<str>, Fixed)> = None;
+        for (&part, spec) in parts.iter().zip(&specs) {
+            let val = entry.get(&part).cloned().unwrap_or_else(|| Value::NotApplicable(reason(look.absent)));
+            match &val {
+                Value::NotRecorded(why) if missing_whole.is_none() => missing_whole = Some(Value::NotRecorded(why.clone())),
+                _ => {
+                    if let Some(n) = val.measured() {
+                        if n.is_negative() && negative.is_none() {
+                            negative = Some((spec.label.clone(), n));
+                        }
+                        match sum.checked_add(n) {
+                            Ok(next) => sum = next,
+                            Err(_) if missing_whole.is_none() => missing_whole = Some(Value::NotRecorded(reason(UNSCALED))),
+                            Err(_) => {}
+                        }
+                    }
+                }
+            }
+            raw_values.push((spec.key.clone(), val));
+        }
+        let whole = match missing_whole {
+            Some(missing) => missing,
+            None => Value::known(sum),
+        };
+        let row_parts = match negative {
+            Some((label, n)) => {
+                let why = reason(&format!("{label} is below zero here ({n}), so this row's breakdown is not shown."));
+                specs.iter().map(|s| (s.key.clone(), Value::NotApplicable(why.clone()))).collect()
+            }
+            None => raw_values,
+        };
+        b.share_row(&row_key, who, whole, row_parts);
+    }
+    for (tag, val) in missing_rows {
+        let who = BarWho::unpainted(TextValue::from_option(Some(tag.as_str()), reason(NO_COUNTRY_READING)));
+        let empty = specs.iter().map(|s| (s.key.clone(), val.clone())).collect::<Vec<_>>();
+        b.share_row(&tag, who, val, empty);
+    }
+    b.build().map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

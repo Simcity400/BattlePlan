@@ -10,7 +10,7 @@ pub mod territory;
 
 pub static DATASETS: &[dataset::Registration] = &[dataset::Registration::Stream(&score::DATASET), dataset::Registration::Stream(&air_force::DATASET), dataset::Registration::Stream(&navy::DATASET), dataset::Registration::Stream(&nuclear::DATASET), dataset::Registration::Stream(&territory::DATASET), dataset::Registration::Stream(&political_power::DATASET), dataset::Registration::Chain(&game_scores::DATASET)];
 
-pub static VIEWS: &[&views::View] = &[&game_score::LINES, &lines::AIR_FORCE_LINES, &lines::NAVY_LINES, &lines::NUCLEAR_LINES, &lines::TERRITORY_LINES, &lines::POLITICAL_POWER_LINES, &game_score::TABLE];
+pub static VIEWS: &[&views::View] = &[&game_score::LINES, &lines::AIR_FORCE_LINES, &lines::NAVY_LINES, &lines::NUCLEAR_LINES, &nuclear::RACE, &lines::TERRITORY_LINES, &lines::POLITICAL_POWER_LINES, &game_score::TABLE];
 
 #[cfg(test)]
 mod tests;

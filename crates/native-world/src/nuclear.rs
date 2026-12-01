@@ -3,6 +3,8 @@ use dataset::fold::{HOLDER_TABLES, Input};
 use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::TableId;
+use views::{Family, Program, Read, View};
+use widget_bars::Bind;
 
 pub const ABSENT: &str = "CountryNukeTotals holds no row for this country at this hour";
 
@@ -33,3 +35,16 @@ pub const SERIES: CountrySeries = CountrySeries {
 };
 
 pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
+
+pub static RACE: View = View {
+    kind: "nuclear-arsenal",
+    view: "race",
+    title: "Nuclear arsenal",
+    group: "Research",
+    label: "Race",
+    family: Family::Bars,
+    reads: &[Read { dataset: &NUCLEAR, params: &[] }, views::series::LABELS],
+    options: views::series::OPTIONS,
+    choose: None,
+    program: Program::Bars(|o| Bind { ranks: true, ..views::common::countries(Bind::race(NUKES.key), o) }),
+};

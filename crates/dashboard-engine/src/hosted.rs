@@ -296,7 +296,13 @@ impl<P: Projection> Widget<P> {
     }
 
     fn project(&self, content: &Content, hour: i32) -> Result<Model<P>, String> {
-        self.projection.project(&self.placement.options, content, &Beside::new(self.placement.view.beside(), &self.beside), hour)
+        let beside = Beside::new(self.placement.view.beside(), &self.beside);
+        let series = self.placement.view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
+        if series && !self.projection.steps() && let Some(state) = content.table() {
+            let labeled = Content::Table(views::series::label_state(state, &beside));
+            return self.projection.project(&self.placement.options, &labeled, &beside, hour);
+        }
+        self.projection.project(&self.placement.options, content, &beside, hour)
     }
 
     fn clear(&mut self) {
