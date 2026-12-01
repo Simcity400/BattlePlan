@@ -1220,3 +1220,26 @@ fn clicking_a_gliding_flow_node_opens_the_country_drawn_there() {
     assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::ShowCountry { tag } if &**tag == "B")), "a click on B's bar opens B: {intents:?}");
     assert_eq!(p.over(Point::new(label.x0 + 2.0, label.centre().y)), Some(Target::Body(node("A"))), "A's label is painted where it started, and is A's");
 }
+
+#[test]
+fn a_split_ribbon_that_holds_its_paint_also_holds_its_hit() {
+    let kit = Kit::new();
+    let now = two_links(known(60), known(40), Some((known(30), known(30))));
+    let next = two_links(known(20), known(80), Some((known(10), unread())));
+    let p = posed_panel(&kit, now, next, 0.75);
+    let l = p.layout().unwrap();
+    let off = l.offset();
+    let a = placed(l, &ribbon("A", "C"));
+    let bands: Vec<_> = a.marks.iter().filter_map(|m| if let Mark::Band { edges, .. } = m { Some(*edges) } else { None }).collect();
+    assert_eq!(bands.len(), 2, "both parts are drawn");
+    assert!(bands.iter().all(|e| e.from == e.to), "the parts hold their starting edges");
+    let Some(crate::Hit::Band { x, curvature, .. }) = a.hits.first().copied() else { panic!("a band hit") };
+    let mid = f32::midpoint(x.0, x.1);
+    let (top, bottom) = bands[0].from.at(0.5, curvature);
+    let (_, bottom) = (top, bottom.max(bands[1].from.at(0.5, curvature).1));
+    let Some(crate::Hit::Band { edges: b, .. }) = placed(l, &ribbon("B", "D")).hits.first().copied() else { panic!("a band hit") };
+    let b_top = mix(b.from.at(0.5, curvature).0, b.to.at(0.5, curvature).0, 0.75);
+    let y = b_top - 2.0;
+    assert!(y > top && y < bottom, "the probe lies inside A's painted parts and above B as drawn: {top} {y} {bottom}");
+    assert_eq!(p.over(Point::new(mid, y + off)), Some(Target::Body(ribbon("A", "C"))), "A's ribbon is painted there at 0.75");
+}
