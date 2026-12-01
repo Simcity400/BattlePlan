@@ -108,6 +108,7 @@ fn catalogue_enumeration_covers_every_registered_dataset_and_its_parameter_choic
     assert!(listed.contains(&"land.army?count=owner".to_owned()));
     assert!(listed.contains(&"land.army?count=host".to_owned()));
     assert!(listed.contains(&"world.factories".to_owned()));
+    assert!(listed.contains(&"world.countries".to_owned()));
     assert!(listed.contains(&"world.score".to_owned()));
     assert!(listed.contains(&"diplomacy.subjects".to_owned()));
 }
@@ -238,10 +239,10 @@ fn land_army_stored_bytes_and_version_pin() {
     let host = dataset::army::ARMY.instance(dataset::army::ARMY.params([("count", "host")]).unwrap());
     check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &owner, &[50, 120], 8, "58173 bytes 092b025990105d09241bc3f63c9c813cad3d9c3461cca03f6893db2d8c698845");
-    assert_pin(&planned, registration, &host, &[50, 120], 8, "34810 bytes 10e79ed71995ae96fcea2f7ba2169215e3125215a804eae1b5eb296d069968fc");
-    assert_pin(&wide, registration, &owner, &[45], 8, "39403 bytes 84e500a581e119652a1ea295b5f9a0148e9b32b17241d5609671c1c4b03ebbb9");
-    assert_pin(&wide, registration, &host, &[45], 8, "22621 bytes c7e09ea3625a4edd67e1cf0df83f1905a7db2ff5097d5bcd23c6c6d002ffcfe9");
+    assert_pin(&planned, registration, &owner, &[50, 120], 8, "58173 bytes b1333e8a379677e57a48f188a8268a0b5ea7a018f7bf549d26a6d68b1a703b81");
+    assert_pin(&planned, registration, &host, &[50, 120], 8, "34810 bytes 5132b04fcd2d04ae324a1f7ddb8b9e34e4f062d569e5dc4094e4ba5aa5b132d7");
+    assert_pin(&wide, registration, &owner, &[45], 8, "39403 bytes 213c090efefece1ccffdd349033fc6efae8ca07ad37eb9beed291abf3614b81c");
+    assert_pin(&wide, registration, &host, &[45], 8, "22621 bytes febcb57b52ba9d201a3ccc5471b7467d9b36ad24c53e7597a3ebf3ba060af099");
 }
 
 #[test]
@@ -251,8 +252,19 @@ fn world_factories_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&dataset::factories::DATASET);
     let instance = dataset::factories::FACTORIES.instance(dataset::factories::FACTORIES.defaults());
     check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &instance, &[50, 120], 7, "29366 bytes 9c273cbc872e11c02bb7bc03faa95428d4db0c156c18ea5cd27827c4c9f71a2f");
-    assert_pin(&wide, registration, &instance, &[45], 7, "27711 bytes 0d44a4e577912ea4db581ed587a9cbb63f87d248326aa5c491322ed5f1051834");
+    assert_pin(&planned, registration, &instance, &[50, 120], 8, "30368 bytes 9cdda2df8ec6a502430f16715659f9022606fef13aa5921514ca34225fdf0c94");
+    assert_pin(&wide, registration, &instance, &[45], 8, "27010 bytes 5f1e2eceb4d1d7a5920c19987e3ab3cccf40089400bece2819bc24dacca85fab");
+}
+
+#[test]
+fn world_countries_stored_bytes_and_version_pin() {
+    let planned = fixed_campaign();
+    let wide = countries_campaign(40, 100);
+    let registration = Registration::Chain(&dataset::countries::DATASET);
+    let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
+    assert_pin(&planned, registration, &instance, &[50, 120], 1, "12487 bytes 558ab4461c5244f15735a1bb67677ce876f4b21e49befd14361fc30b38d055e8");
+    assert_pin(&wide, registration, &instance, &[45], 1, "13372 bytes 8a6e19c2be231b1f279f4b37e7e6c0efc83372beb3a0c2fe86f1b5dd141d8b57");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {

@@ -736,7 +736,7 @@ impl Children {
         for (_, launch) in app.bakes().launches().filter(|(_, launch)| launch.child.holds_files()) {
             assert!(acting.insert(launch.order.chain.clone()), "B4: a child starts while another of its chain may still run, after {next:?}");
         }
-        for rebuild in app.bakes().rebuilds().iter().filter(|rebuild| rebuild.now != crate::bake::Try::Waiting) {
+        for rebuild in app.bakes().rebuilds().iter().filter(|rebuild| matches!(rebuild.now, crate::bake::Try::Running { .. })) {
             assert!(acting.insert(rebuild.chain.clone()), "B4: a discard acts beside a child or another discard of its chain, after {next:?}");
         }
         if effects.iter().any(|effect| matches!(effect, AppEffect::Exit | AppEffect::Update(UpdateEffect::Install { .. }))) {

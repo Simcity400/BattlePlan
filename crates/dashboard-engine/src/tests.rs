@@ -875,9 +875,9 @@ fn resume_rejects_the_abandoned_reply() {
     page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208, revision: 0 });
     let resumed = clock(100.75, 30.0, true, 0);
     let again = page.requests(&resumed);
-    assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [101], "the dropped lookahead is asked again");
+    assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101], "the dropped lookahead is asked again, and the answered hour too because the bake moved");
     assert!(!page.deliver(Delivery { request: late[0], found: Found::Nothing }), "the reply to the abandoned asking is not taken for the new one");
-    assert!(page.deliver(exact(&again[0])));
+    assert!(again.iter().all(|request| page.deliver(exact(request))));
     let at = clock(101.0, 0.0, false, 0);
     page.requests(&at);
     page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
@@ -1034,7 +1034,7 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
 
 static PROJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+fn counted(_: &views::Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
     PROJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut b = widget_table::TableBuilder::new(hour);
     let value = b.figure("value", "Battalions", widget_core::Format::Integer).id();

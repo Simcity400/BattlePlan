@@ -11,7 +11,7 @@ pub use resolver::{
     resolve, resolve_equipment_icon,
     resolve_flag, resolve_flag_pixels, resolve_portrait_entry, resolve_sprite,
     resolve_sprite_or_texture, resolve_sprite_type, resolve_sprite_type_on_layers,
-    resolve_text_icon, resolve_texture, resolve_with_sprites, sprite_definition,
+    resolve_text_icon, resolve_texture, resolve_with_sprites, sprite_definition, url_bytes,
 };
 
 use super::ContentOptions;

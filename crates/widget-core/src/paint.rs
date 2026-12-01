@@ -64,12 +64,14 @@ pub fn missing_stub(slot: Rect, label: &Formatted, right: bool, cx: &Ctx<'_>) ->
     }
     let stub = m.stub_width.min(width);
     let h = m.stub_height.min(slot.height());
-    let x0 = if right { slot.x1 - stub } else { slot.x0 };
-    let r = Rect::from_size(x0, (slot.centre().y - f32::midpoint(h, 0.0)).round(), stub, h);
     let words = cx.shape(&label.drawn, m.words_font, None);
-    if width - stub - m.gap >= words.width {
-        let x = if right { x0 - m.gap - words.width } else { r.x1 + m.gap };
-        let extent = Rect::new(x.min(r.x0), slot.y0, (x + words.width).max(r.x1), slot.y1);
+    let fits = width - stub - m.gap >= words.width;
+    let run = if fits { stub + m.gap + words.width } else { stub };
+    let x0 = if right { slot.x1 - run } else { slot.x0 };
+    let r = Rect::from_size(x0, (slot.centre().y - f32::midpoint(h, 0.0)).round(), stub, h);
+    if fits {
+        let x = r.x1 + m.gap;
+        let extent = Rect::new(r.x0, slot.y0, x + words.width, slot.y1);
         return MissingStub { hatch: Some(r), words: Some((x, words, cx.ink(m.words_ink))), extent };
     }
     MissingStub { hatch: Some(r), words: None, extent: r }

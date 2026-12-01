@@ -369,6 +369,10 @@ impl ResolvedArtCache {
     }
 }
 
+pub fn url_bytes(url: &str) -> Option<Arc<[u8]>> {
+    dashboard_text::artwork::url_bytes(url)
+}
+
 fn asset_id_from_url(url: &str) -> String {
     url.strip_prefix(dashboard_text::artwork::base())
         .unwrap_or(url)

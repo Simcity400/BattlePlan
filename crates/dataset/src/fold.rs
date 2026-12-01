@@ -36,6 +36,7 @@ pub fn column(table: TableId, name: &str) -> usize {
 pub struct Facts {
     pub identities: Arc<Identities>,
     pub groups: Arc<crate::army::Groups>,
+    pub names: Arc<crate::Names>,
 }
 
 pub struct Dataset {
@@ -454,6 +455,10 @@ impl Holders {
 
     pub fn country(&self, slot: u32) -> Option<&Country> {
         self.countries.get(&slot)
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.countries.keys().copied()
     }
 
     pub fn changed(&self) -> &BTreeSet<u32> {

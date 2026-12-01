@@ -179,7 +179,8 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
         }
     }
     let labels = labels(&end);
-    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", app_shell::catalogue::OVERVIEW_LABEL] {
+    let first = app_shell::catalogue::build().pages.remove(0).label;
+    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", first.as_str()] {
         assert!(labels.iter().any(|label| label == wanted), "the accessibility tree names {wanted}: {labels:?}");
     }
     assert!(std::fs::metadata(&shot).unwrap().len() > 0);
@@ -250,7 +251,7 @@ fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_
 fn with_a_data_folder_given_nothing_is_written_outside_it() {
     let run = Run::new("folders");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![app(json!({ "Pages": { "Show": app_shell::catalogue::OVERVIEW } })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
+    let steps = script([opened(&recording), vec![app(json!({ "Pages": { "Show": app_shell::catalogue::build().pages.remove(0).id.0 } })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
     run.play(steps, &[]);
     assert_eq!(std::fs::read_dir(run.dir.join("elsewhere")).unwrap().count(), 0, "the user's own folders are untouched");
     let mut outside: Vec<String> = std::fs::read_dir(&run.dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -1170,7 +1171,7 @@ fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() 
     let flags = &end["flags"];
     assert!(flags["placeholders"].as_u64().unwrap() > 0, "rows carry flags: {flags:#}");
     assert_eq!(flags["loaded"], 0, "{flags:#}");
-    assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| reason == app_shell::flags::NO_GAME_FOLDER), "{flags:#}");
+    assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| reason == app_shell::art::NO_GAME_FOLDER), "{flags:#}");
     assert!(!notices(&end).iter().any(|text| text.contains("Art")), "the renderer refused no art: {:?}", notices(&end));
     assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].is_null()));
 }
@@ -1219,7 +1220,12 @@ fn equal_size_and_mtime_keep_campaign_notes_separate() {
     let run = Run::new("identity");
     let (first, second) = (run.dir.join("first.battleplan"), run.dir.join("second.battleplan"));
     synthetic_of(&first, b"campaign-alpha");
-    synthetic_of(&second, b"campaign-bravo");
+    let length = |path: &Path| std::fs::metadata(path).unwrap().len();
+    let matched = (0..64).map(|n| format!("campaign-{n:05}")).find(|id| {
+        synthetic_of(&second, id.as_bytes());
+        length(&second) == length(&first)
+    });
+    assert!(matched.is_some_and(|id| id.len() == "campaign-alpha".len()), "an id of the same length gives a file of the same length: {} bytes", length(&first));
     let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     for path in [&first, &second] {
         std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
@@ -1998,13 +2004,13 @@ fn glass_the_theme_holds_back_is_shown_with_both_numbers_and_the_setting_kept() 
     use app_state::settings::Settings;
     let run = Run::new("glass-held");
     let mut changed = serde_json::to_value(Settings::default()).unwrap();
-    changed["appearance"]["scheme"] = json!("Dark");
+    changed["appearance"]["scheme"] = json!("Light");
     changed["appearance"]["glass"] = json!(40.0);
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
     let settings: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
     assert_eq!(settings.appearance.glass, 40.0, "the saved setting is still 40");
     let used = end["appearanceInUse"]["glass"].as_f64().unwrap();
-    assert!(used > 40.0, "the built-in dark theme holds glass 40 back: {used}");
+    assert!(used > 40.0, "the built-in light theme holds glass 40 back: {used}");
     let said: Vec<String> = end["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).filter(|t| t.starts_with(app_shell::settings_page::HELD_AT)).map(str::to_owned).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     assert_eq!(said.len(), 1, "one line, under the glass slider: {said:?}");
     assert!(said[0].contains(&format!("{used:.0}")) && said[0].contains("40"), "with both numbers: {}", said[0]);
@@ -3190,7 +3196,8 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let out = command.output().unwrap();
         assert!(out.status.success(), "{scale}%: the windowed run ended normally: {}", String::from_utf8_lossy(&out.stderr));
         let clicked = run.snapshot("clicked.json");
-        assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}", clicked["app"]["location"]);
+        assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}
+{}", clicked["app"]["location"], String::from_utf8_lossy(&out.stdout));
     }
 }
 
