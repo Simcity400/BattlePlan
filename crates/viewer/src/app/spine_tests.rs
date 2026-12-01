@@ -405,6 +405,13 @@ fn a_paused_zoom_after_first_presentation_waits_for_buildings_when_the_window_is
     assert!(!reports_whole && owes_buildings, "the old picture cannot answer a zoom that reveals Buildings");
 }
 
+#[test]
+fn saved_frames_with_raid_icons_hidden_finish_without_waiting_for_the_pending_placeholder() {
+    let pending = viewer_raids::map::raids::RaidReport { pending: true, ..Default::default() };
+    assert!(super::saved_raid_waiting(&pending, false).is_none());
+    assert_eq!(super::saved_raid_waiting(&pending, true).as_deref(), Some("its raid icons were still being built"));
+}
+
 fn viewer(side: MapSide, hour: Hour) -> Viewer {
     let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::new(Mutex::new(None)), None);
     viewer.playhead = Some(at(hour));

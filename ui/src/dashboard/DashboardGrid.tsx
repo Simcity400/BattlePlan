@@ -107,7 +107,7 @@ function DashboardGrid({ prepared = false, template, runtime, editing, onLayouts
     onLayouts(next);
   }, [onLayouts, runtime.maps, sharedHost]);
   return <div className={`dash-grid${editing ? ' is-editing' : ''}`} ref={containerRef}>
-    {mounted && <SpatialLaneContext.Provider value={spatialLanes}><Responsive<Breakpoint> width={width} layouts={template.layouts}
+    {mounted && <SpatialLaneContext.Provider value={spatialLanes}><Responsive width={width} layouts={template.layouts}
       breakpoints={{ lg: 1280, md: 850, sm: 520, xs: 0 }} cols={GRID_COLUMNS} rowHeight={26} margin={[6, 6]} containerPadding={[0, 0]} positionStrategy={placement}
       dragConfig={{ enabled: editing, handle: '.dash-drag-grip', cancel: 'input,select,textarea,a' }}
       resizeConfig={{ enabled: editing, handles: ['se'] }} onLayoutChange={changed}
