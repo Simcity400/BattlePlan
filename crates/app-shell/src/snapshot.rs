@@ -36,18 +36,17 @@ pub fn snapshot(shell: &Shell) -> Value {
             })
         })
         .collect();
-    let bakes: Vec<Value> = shell
-        .bakes
-        .all()
-        .map(|(recording, branch, state)| {
-            let state = match state {
-                crate::bake::State::Starting => json!({ "state": "starting" }),
-                crate::bake::State::Running { pid } => json!({ "state": "running", "pid": pid }),
-                crate::bake::State::Ended { pid, code } => json!({ "state": "ended", "pid": pid, "code": code }),
-                crate::bake::State::Stopped { pid } => json!({ "state": "stopped", "pid": pid }),
-                crate::bake::State::Refused { why } => json!({ "state": "refused", "why": why }),
+    let bakes: Vec<Value> = app
+        .bakes()
+        .launches()
+        .map(|(_, launch)| {
+            use app_state::Machine;
+            let state = match &launch.child {
+                app_state::bake::Child::Refused { why } => json!({ "state": "refused", "why": why }),
+                app_state::bake::Child::Ended { pid, exit } => json!({ "state": "ended", "pid": pid, "code": exit.code }),
+                child => json!({ "state": child.kind(), "pid": child.pid() }),
             };
-            json!({ "recording": recording.0, "branch": branch, "bake": state })
+            json!({ "recording": launch.order.recording.0, "branch": launch.order.chain.branch, "bake": state })
         })
         .collect();
     let counts = shell.counts;
@@ -59,7 +58,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "dashboard": { "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
         "bakes": bakes,
-        "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1, "waiting": shell.busy.len() },
+        "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1, "waiting": app.bakes().waiting(), "children": shell.children.held() },
         "failedSeen": shell.dashboard.failed,
         "flags": { "loaded": shell.flags.loaded, "placeholders": shell.flags.placeholders, "cpuNs": shell.flags.cpu_ns, "reasons": shell.flags.reasons },
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),

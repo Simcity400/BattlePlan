@@ -111,16 +111,16 @@ fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
     let paused = clock(500.0, 0.0, false, 0);
     let first = engine.frame(&paused).requests[0];
     engine.deliver(Delivery { request: first, found: Found::Nothing });
-    engine.set_progress(source, Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10 });
     let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "a waiting widget asks again once coverage grows");
     engine.deliver(Delivery { request: again[0], found: Found::Reading { shows: 479, quality: Quality::Coarse, content: Content::Table(state(479)) } });
-    engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
     let exact_now = engine.frame(&paused).requests;
     assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
     engine.deliver(exact(&exact_now[0]));
-    engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
-    engine.set_progress(source, Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10 });
     assert!(engine.frame(&paused).requests.is_empty(), "an exact reading for the hour is final");
 }
 
@@ -160,7 +160,7 @@ fn item_6_an_hour_outside_the_branch_is_outside_the_recording() {
     let dir = std::env::temp_dir().join(format!("engine-outside-{}", std::process::id()));
     let cache = timeline::Cache::new(&dir, u64::MAX).unwrap();
     let recording = dataset::Recording { identity: vec![1, 2, 3], branch: 1, segments: vec![(1, 1_000, 4_999)], content: None };
-    let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap());
+    let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap(), crate::stream_tests::registered);
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests[0];

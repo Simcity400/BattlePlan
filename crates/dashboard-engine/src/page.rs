@@ -16,7 +16,7 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
-use crate::core::{Damage, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId};
+use crate::core::{Damage, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, Wanted};
 use crate::hosted::{At, BuiltProgram, Hosted, Steps, Widget};
 use crate::store::Read;
 
@@ -67,6 +67,7 @@ pub struct Page {
     widgets: Vec<Box<dyn Hosted>>,
     due: Vec<(SourceId, Reading)>,
     hidden: Vec<u64>,
+    reduced: bool,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -101,7 +102,11 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
 }
 
 fn source_of(placement: &Placement) -> Result<(Instance, Option<Scope>), ViewError> {
-    let instance = placement.view.sources(&placement.options)?.into_iter().next().ok_or(ViewError::Dataset("no dataset"))?;
+    let mut sources = placement.view.sources(&placement.options)?;
+    if sources.len() > 1 {
+        return Err(ViewError::Reads { view: placement.view.id(), datasets: placement.view.reads.iter().map(|read| read.dataset.name).collect() });
+    }
+    let instance = sources.pop().ok_or(ViewError::Dataset("no dataset"))?;
     let scope = scope(placement.view, &placement.options, &instance, placement.rect);
     Ok((instance, scope))
 }
@@ -114,7 +119,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new() };
+        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -256,6 +261,10 @@ impl Page {
         PageFrame { requests: frame.requests, damaged: frame.damaged }
     }
 
+    pub fn wanted(&self) -> Wanted {
+        self.engine.wanted()
+    }
+
     pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
         self.frame(clock).requests
     }
@@ -301,16 +310,24 @@ impl Page {
         self.engine.set_late(frames);
     }
 
-    pub fn set_progress(&mut self, source: SourceId, progress: Progress) {
-        self.engine.set_progress(source, progress);
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
+    pub fn set_progress(&mut self, instance: &Instance, progress: Progress) {
+        self.engine.set_progress(instance, progress);
     }
 
     pub fn progress(&mut self, store: &mut dyn Read) {
-        for source in 0..self.engine.sources() {
-            if self.engine.is_live(source) {
-                let progress = store.progress(self.engine.instance(source));
-                self.set_progress(source, progress);
+        let mut instances: Vec<Instance> = Vec::new();
+        for (_, instance) in self.sources() {
+            if !instances.contains(instance) {
+                instances.push(instance.clone());
             }
+        }
+        for instance in instances {
+            let progress = store.progress(&instance);
+            self.set_progress(&instance, progress);
         }
     }
 
@@ -336,7 +353,7 @@ impl Page {
         for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
             let decision = self.engine.decide(source, clock.playing);
-            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: false, reset: false };
+            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: self.reduced, reset: false };
             let t0 = now();
             for (_, reading) in due.iter().filter(|(s, _)| *s == source) {
                 widget.offer(reading);
