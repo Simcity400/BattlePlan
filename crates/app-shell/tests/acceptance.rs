@@ -2208,3 +2208,25 @@ fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
     assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED), "the run ends by naming the save that failed: {said}");
     run.snapshot("end.json")
 }
+
+#[test]
+fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
+    for scale in [150, 200] {
+        let run = Run::new(&format!("native-scale-{scale}"));
+        let mut scaled = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+        scaled["map"]["interface_scale"] = json!(scale);
+        let script_path = run.dir.join("native.json");
+        let steps = script([vec![frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let elsewhere = run.dir.join("elsewhere");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+        command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{scale}%: the windowed run ended normally: {}", String::from_utf8_lossy(&out.stderr));
+        let clicked = run.snapshot("clicked.json");
+        assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}", clicked["app"]["location"]);
+    }
+}
