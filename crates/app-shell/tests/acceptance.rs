@@ -366,7 +366,7 @@ fn a_failed_settings_write_shows_the_failure_and_its_retry() {
     let run = Run::new("unwritten");
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
     let steps = script([vec![frames(1), light(), frames(1), json!("settle"), frames(1), json!({ "press": "Settings" }), frames(2)]]);
-    let end = run.play(steps, &[]);
+    let end = play_failing_save(&run, steps, &[]);
     assert_eq!(end["app"]["writes"]["settings"]["state"], "failed", "{:#}", end["app"]["writes"]);
     assert!(find(&end, app_shell::chrome::TRY_AGAIN).is_some(), "the failed write offers its retry");
     assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light", "the change still applies for this session");
@@ -413,14 +413,14 @@ fn closing_with_unsaved_writes_goes_through_the_leave_prompt() {
     let run = Run::new("leave");
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
     let failing = vec![frames(1), light(), frames(1), json!("settle"), frames(1), app(json!({ "Leave": "Close" })), frames(2)];
-    run.play(script([failing.clone(), vec![json!({ "snapshot": run.path("asking.json") })]]), &[]);
+    play_failing_save(&run, script([failing.clone(), vec![json!({ "snapshot": run.path("asking.json") })]]), &[]);
     let asking = run.snapshot("asking.json");
     let leaving = &asking["app"]["leaving"];
     assert_eq!(leaving["state"], "asking", "{leaving:#}");
     assert!(find(&asking, leaving["prompt"]["title"].as_str().unwrap()).is_some(), "the machine's prompt is on screen: {leaving:#}");
     let unsaved = app_state::leaving::Unsaved { items: [app_state::leaving::Item::Write { document: "settings", state: app_state::leaving::Pending::Failed }].into() };
     let discard = unsaved.prompt(app_state::leaving::Leave::Close).discard;
-    let end = run.play(script([failing, vec![json!({ "press": discard }), frames(2)]]), &[]);
+    let end = play_failing_save(&run, script([failing, vec![json!({ "press": discard }), frames(2)]]), &[]);
     assert_eq!(end["exit"], true, "discarding closes the app");
 }
 
@@ -597,7 +597,7 @@ fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
         json!("settle"),
         frames(2),
     ]]);
-    let end = run.play(steps, &[]);
+    let end = play_failing_save(&run, steps, &[]);
     let failed = run.snapshot("failed.json");
     assert_eq!(failed["app"]["writes"]["layouts"]["state"], "failed", "{:#}", failed["app"]["writes"]);
     let text = format!("Couldn’t save your pages and layouts: {}", failed["app"]["writes"]["layouts"]["why"].as_str().unwrap());
@@ -1280,7 +1280,7 @@ fn notices_cover_no_widget_and_no_control() {
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
     let missing = run.dir.join("no-baker.exe");
     let steps = script([vec![frames(1), light(), frames(1), json!("settle"), frames(1)], opened(&recording), vec![frames(5), json!({ "shot": run.path("notices.png") })]]);
-    let end = run.play(steps, &["--baker", missing.to_str().unwrap()]);
+    let end = play_failing_save(&run, steps, &["--baker", missing.to_str().unwrap()]);
     let texts = notices(&end);
     assert!(texts.len() + usize::from(end["app"]["writes"]["settings"]["state"] == "failed") >= 3, "three notices are shown: {texts:?}");
     let tree = end["accessibility"].as_array().unwrap();
@@ -2200,4 +2200,11 @@ fn a_widget_drop_uses_the_position_of_the_release_event() {
         end["app"]["page"]["widgets"][0]["cell"].clone()
     };
     assert_eq!(drop(true), drop(false), "a final motion delivered with the release drops where the release is");
+}
+
+fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
+    let out = run.attempt(steps, &run.dir.join("end.json"), extra);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED), "the run ends by naming the save that failed: {said}");
+    run.snapshot("end.json")
 }
