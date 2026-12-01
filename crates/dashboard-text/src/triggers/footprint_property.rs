@@ -154,6 +154,7 @@ struct Rows;
 impl RowsVisit for Rows {
     type Output = std::io::Result<Vec<Row>>;
     fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
+        DECODED.with(|decoded| decoded.set(decoded.get() + rows.len()));
         rows.iter()
             .map(|row| {
                 let mut fields = Vec::new();
@@ -370,6 +371,11 @@ fn rebuilt_or_fewer(table: TableId, original: &[Row], fresh: Vec<Row>) -> Option
 
 thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(false) };
+    static DECODED: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn decoded_rows() -> usize {
+    DECODED.with(Cell::get)
 }
 
 #[derive(Debug, Default)]
