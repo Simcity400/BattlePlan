@@ -17887,6 +17887,7 @@ name = "views"
 version = "0.1.0"
 dependencies = [
  "dataset",
+ "timeline",
  "widget-bars",
  "widget-breakdown",
  "widget-card",

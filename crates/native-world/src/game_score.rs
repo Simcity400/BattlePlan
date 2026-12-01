@@ -4,11 +4,9 @@ use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
 
-use crate::score::{ABSENT, SCORE};
+use crate::score::{ABSENT, SCORE, TOTAL};
 
-pub const POINTS_DECIMALS: u8 = 5;
-
-pub const LOOK: Look = Look { measure: "Game score", format: Format::Decimal1, decimals: POINTS_DECIMALS, step: true, absent: ABSENT, name: |key| format!("#{key}") };
+pub const LOOK: Look = Look { measure: "Game score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT, name: |key| format!("#{key}") };
 
 fn project(_: &Options, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     series::chart(&LOOK, slice, hour)
