@@ -1219,7 +1219,12 @@ fn equal_size_and_mtime_keep_campaign_notes_separate() {
     let run = Run::new("identity");
     let (first, second) = (run.dir.join("first.battleplan"), run.dir.join("second.battleplan"));
     synthetic_of(&first, b"campaign-alpha");
-    synthetic_of(&second, b"campaign-bravo");
+    let length = |path: &Path| std::fs::metadata(path).unwrap().len();
+    let matched = (0..64).map(|n| format!("campaign-{n:05}")).find(|id| {
+        synthetic_of(&second, id.as_bytes());
+        length(&second) == length(&first)
+    });
+    assert!(matched.is_some_and(|id| id.len() == "campaign-alpha".len()), "an id of the same length gives a file of the same length: {} bytes", length(&first));
     let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     for path in [&first, &second] {
         std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
