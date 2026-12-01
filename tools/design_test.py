@@ -279,7 +279,7 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.edit(root, "family-styles.json", lambda s: s["frame"].update(
-                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand"], "opacity": "heldOpacity"},
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand", "backdrop+chipBand"], "opacity": "heldOpacity"},
                 chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
                 chipSelectedBand="accent-soft",
                 heldOpacity=0.37,
@@ -287,7 +287,7 @@ class Design(unittest.TestCase):
             ))
             self.assertEqual(run(root, "generate")[0], 0)
             line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
-            self.assertIn("on: &[(GlassSurface::Panel, &[]), (GlassSurface::Panel, &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]), (GlassSurface::Chrome, &[]), (GlassSurface::Chrome, &[(ColourRole::FillControl, 0.25)])], opacity: 0.37 }", line)
+            self.assertIn("on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 0.25)]), (Ground::Backdrop, &[(ColourRole::FillControl, 0.25)])], opacity: 0.37 }", line)
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
@@ -503,6 +503,31 @@ class Property(unittest.TestCase):
             entry = next(e for e in t["colour"] if e["role"] == role)
             entry.update(dark="rgba(0,0,0,0)", light="rgba(0,0,0,0)", derive={"keep": "fixed"})
         return f"unseen-{cls}-{role}", f"refuse {cls}", None, change
+
+    def test_handed_chrome_tint_edit_refuses_secondary_ink_on_itself(self):
+        cases = [("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))]
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            out = temp / "designs"
+            out.mkdir()
+            for i, (label, expect, change) in enumerate(cases):
+                root = temp / f"{i:03}"
+                shutil.copytree(ROOT / "design", root / "design")
+                (root / design.OUTPUT).parent.mkdir(parents=True)
+                self.edit_design(root, change)
+                self.assertEqual(run(root, "generate")[0], 0, label)
+                (out / f"{i:03}-{label}.design").write_text(f"case {label}\nexpect {expect}\n{design.render_data(root)}", encoding="utf-8", newline="\n")
+            env = os.environ | {"SCENE_STYLE_DESIGNS": str(out), "SCENE_STYLE_DESIGN_COUNT": str(len(cases))}
+            cargo = subprocess.run(["cargo", "test", "-p", "scene-style", "--lib", "--", HANDED, "--exact"], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            self.assertEqual(cargo.returncode, 0, cargo.stdout[-6000:] + cargo.stderr[-3000:])
+            self.assertIn("1 passed", cargo.stdout)
+
+    def edit_design(self, root, change):
+        tokens = json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8"))
+        styles = json.loads((root / "design" / "family-styles.json").read_text(encoding="utf-8"))
+        change(tokens, styles)
+        (root / "design" / "tokens.json").write_text(json.dumps(tokens, indent=1), encoding="utf-8")
+        (root / "design" / "family-styles.json").write_text(json.dumps(styles, indent=1), encoding="utf-8")
 
     def test_seeded_valid_edits_keep_what_the_design_resolves_to_and_what_the_gate_passes(self):
         started = time.perf_counter()

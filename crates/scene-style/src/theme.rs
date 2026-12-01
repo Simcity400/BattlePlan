@@ -5,7 +5,7 @@ use crate::appearance::{Appearance, glaze};
 use crate::colour::{Colour, Oklch, Srgb8};
 use crate::gate::{self, Against, Gate, GateDesign, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
-    COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, GlassSurface, LIGHT_INPUTS,
+    COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, LIGHT_INPUTS,
     NEUTRAL_CHROMA_MIN, RESOLVE_ORDER, SEQUENTIAL, SEQUENTIAL_KEEP, SERIES,
 };
 use crate::palette::{Palette, Ramp, RampKind, Vision};
@@ -538,8 +538,8 @@ impl<'a> Derivation<'a> {
                 on: FloorTarget::Role(on),
             });
         }
-        let panels = GlassSurface::ALL.map(|ground| Panel::on(self.design.gate, ground, |r| colours[r as usize]));
-        let mut measured: Vec<(f32, GlassSurface, Vec<Colour>)> = vec![(alpha, GlassSurface::Panel, Vec::new())];
+        let panels = gate::Ground::all().map(|ground| Panel::on(self.design.gate, ground, |r| colours[r as usize]));
+        let mut measured: Vec<(f32, gate::Ground, Vec<Colour>)> = vec![(alpha, gate::Ground::PANEL, Vec::new())];
         for p in self.design.gate.pairings.iter().filter(|p| p.text) {
             let PairingInk::Role(ink) = p.ink else { continue };
             let Some(drawn) = self.drawn_as(ink, role, alpha) else { continue };

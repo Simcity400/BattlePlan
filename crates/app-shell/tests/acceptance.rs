@@ -1683,3 +1683,273 @@ fn the_appearance_page_offers_no_control_whose_value_nothing_reads() {
         }
     }
 }
+
+const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
+const CHROME: &str = "chrome";
+const PAGE: &str = "backdrop";
+const WIDGET: &str = "panel";
+const CHROME_MENU: &str = "chrome+overlayPlate";
+const PAGE_PLATE: &str = "backdrop+overlayPlate";
+const PLATE: &str = "backdrop+overlayGround+overlayPlate";
+const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu_button(", "egui::TextEdit"];
+const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
+const SITES: &[(&str, &str, &str, &[&str])] = &[
+    ("chrome.rs", "run", PLATE, &[]),
+    ("chrome.rs", "header_country", CHROME, &["button_ink", "quiet_ink"]),
+    ("chrome.rs", "header_country", CHROME_MENU, &[]),
+    ("chrome.rs", "title", CHROME, &[]),
+    ("chrome.rs", "sidebar", CHROME, &[]),
+    ("chrome.rs", "campaigns", CHROME, &[]),
+    ("chrome.rs", "transport", CHROME, &[]),
+    ("chrome.rs", "transport", CHROME_MENU, &["row_ink"]),
+    ("chrome.rs", "notices", CHROME, &[]),
+    ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
+    ("chrome.rs", "page", PAGE, &[]),
+    ("arrange.rs", "toolbar", PAGE, &["tab_ink", "tab_selected_ink", "quiet_ink", "button_ink", "primary_ink"]),
+    ("arrange.rs", "toolbar", PAGE_PLATE, &["row_ink", "overlay_quiet_ink", "danger_ink"]),
+    ("arrange.rs", "edit_spot", WIDGET, &[]),
+    ("arrange.rs", "overlays", PLATE, &[]),
+    ("arrange.rs", "confirm", PLATE, &[]),
+    ("arrange.rs", "naming", PLATE, &[]),
+    ("arrange.rs", "picker", PLATE, &[]),
+    ("arrange.rs", "popover_area", PLATE, &[]),
+    ("arrange.rs", "settings", PLATE, &[]),
+    ("arrange.rs", "option_control", PLATE, &[]),
+    ("arrange.rs", "choice_option", PLATE, &[]),
+    ("arrange.rs", "toggle_option", PLATE, &[]),
+    ("arrange.rs", "count_option", PLATE, &[]),
+    ("arrange.rs", "tags_field", PLATE, &[]),
+    ("arrange.rs", "countries", PLATE, &[]),
+    ("arrange.rs", "time", PLATE, &[]),
+    ("settings_page.rs", "nav", CHROME, &[]),
+    ("settings_page.rs", "page", PAGE, &[]),
+    ("settings_page.rs", "folders", PAGE, &[]),
+    ("settings_page.rs", "choice", PAGE, &[]),
+    ("settings_page.rs", "themes", PAGE, &[]),
+    ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
+    ("settings_page.rs", "appearance", PAGE, &[]),
+    ("settings_page.rs", "map", PAGE, &[]),
+    ("settings_page.rs", "prompt", PLATE, &[]),
+];
+
+fn functions(source: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let item = line.trim_start();
+        let item = item.strip_prefix("pub(crate) ").or_else(|| item.strip_prefix("pub ")).unwrap_or(item);
+        match item.strip_prefix("fn ").and_then(|rest| rest.split(['(', '<']).next()) {
+            Some(name) if indent <= 4 => out.push((name.to_owned(), String::new())),
+            _ => {
+                if let Some((_, body)) = out.last_mut() {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+fn named_inks(body: &str, inks: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    for (at, _) in body.match_indices("c.") {
+        if body[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let name: String = body[at + 2..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        if inks.contains(&name) {
+            found.insert(name);
+        }
+    }
+    found
+}
+
+fn called<'a>(body: &str, names: impl Iterator<Item = &'a String>, prefixes: &[&str]) -> Vec<String> {
+    names.filter(|name| prefixes.iter().any(|prefix| body.contains(&format!("{prefix}{name}(")))).cloned().collect()
+}
+
+const BUTTON_KINDS: [(&str, &str); 4] = [("Kind::Primary", "primary_ink"), ("Kind::Secondary", "button_ink"), ("Kind::Quiet", "quiet_ink"), ("Kind::Danger", "danger_ink")];
+
+fn through(component: &str, body: &str, drawn_by: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>) -> std::collections::BTreeSet<String> {
+    let kinds: std::collections::BTreeSet<String> = BUTTON_KINDS.iter().filter(|(kind, _)| body.contains(kind)).map(|(_, ink)| (*ink).to_owned()).collect();
+    if component == "button" && !kinds.is_empty() { kinds } else { drawn_by[component].clone() }
+}
+
+fn snake(key: &str) -> String {
+    key.chars().fold(String::new(), |mut out, c| {
+        if c.is_uppercase() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+        out
+    })
+}
+
+fn stack_of(stack: &str) -> Vec<String> {
+    let mut parts: Vec<String> = stack.split('+').map(str::to_owned).collect();
+    if !GROUNDS.contains(&parts[0].as_str()) {
+        parts.insert(0, "panel".to_owned());
+    }
+    parts
+}
+
+fn family_styles() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/family-styles.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn every_chrome_ink_the_shell_draws_is_measured_on_the_ground_it_is_drawn_on() {
+    let problems = site_problems(&family_styles());
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+fn site_problems(styles: &Value) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut declared: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+    for (key, value) in styles["chrome"].as_object().unwrap() {
+        if !(key.ends_with("Ink") || key.ends_with("Mark")) {
+            continue;
+        }
+        let stacks = value["on"].as_array().map_or_else(|| vec![stack_of("panel")], |on| on.iter().map(|s| stack_of(s.as_str().unwrap())).collect());
+        declared.insert(snake(key), stacks);
+    }
+    let inks: BTreeSet<String> = declared.keys().cloned().collect();
+    let read = |file: &str| std::fs::read_to_string(root.join("src").join(file)).unwrap();
+    let components = functions(&read("components.rs"));
+    let mut drawn_by: BTreeMap<String, BTreeSet<String>> = components.iter().map(|(name, body)| (name.clone(), named_inks(body, &inks))).collect();
+    if let Some(field) = drawn_by.get_mut("field") {
+        field.extend(VISUALS.map(str::to_owned));
+    }
+    for _ in 0..components.len() {
+        for (name, body) in &components {
+            let inner: BTreeSet<String> = called(body, components.iter().map(|(n, _)| n).filter(|n| *n != name), &[" ", "("]).iter().flat_map(|n| through(n, body, &drawn_by)).collect();
+            drawn_by.get_mut(name).unwrap().extend(inner);
+        }
+    }
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut files: Vec<String> = std::fs::read_dir(root.join("src")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    for file in files {
+        if ["components.rs", "style.rs"].contains(&file.as_str()) {
+            continue;
+        }
+        for (name, body) in functions(&read(&file)) {
+            let mut drawn = named_inks(&body, &inks);
+            for component in called(&body, drawn_by.keys(), &["kit_ui::", "components::"]) {
+                drawn.extend(through(&component, &body, &drawn_by));
+            }
+            if NATIVE.iter().any(|native| body.contains(native)) {
+                drawn.extend(VISUALS.map(str::to_owned));
+            }
+            let sites: Vec<_> = SITES.iter().filter(|(f, n, ..)| *f == file && *n == name).collect();
+            if drawn.is_empty() {
+                continue;
+            }
+            seen.insert((file.clone(), name.clone()));
+            let mut covered = BTreeSet::new();
+            for (_, _, ground, listed) in sites {
+                let at: Vec<String> = if listed.is_empty() { drawn.iter().cloned().collect() } else { listed.iter().map(|s| (*s).to_owned()).collect() };
+                for ink in at {
+                    if !drawn.contains(&ink) {
+                        problems.push(format!("{file} {name} lists {ink} on {ground}, which it does not draw"));
+                        continue;
+                    }
+                    if !declared[&ink].iter().any(|stack| stack.starts_with(&stack_of(ground))) {
+                        problems.push(format!("{ink} is drawn by {file} {name} on {ground}, and its pairing does not declare that ground"));
+                    }
+                    covered.insert(ink);
+                }
+            }
+            for ink in drawn.difference(&covered) {
+                problems.push(format!("{file} {name} draws {ink} and no site says on what ground"));
+            }
+        }
+    }
+    for (file, name, ..) in SITES {
+        if !seen.contains(&((*file).to_owned(), (*name).to_owned())) {
+            problems.push(format!("{file} {name} is listed but draws no chrome ink"));
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    problems
+}
+
+fn composite(top: scene_style::Colour, under: [f64; 3]) -> [f64; 3] {
+    let a = f64::from(scene_style::pack_alpha(top.alpha)) / 255.0;
+    let c = [top.srgb.r, top.srgb.g, top.srgb.b].map(|v| f64::from(v) / 255.0);
+    [0, 1, 2].map(|i| c[i] * a + under[i] * (1.0 - a))
+}
+
+fn ratio(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let lum = |c: [f64; 3]| {
+        let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn worst_over_backdrop(tokens: &scene_style::Tokens, bands: &[scene_style::Colour], ink: scene_style::Colour) -> f64 {
+    let backdrop = tokens.backdrop();
+    let canvas = composite(backdrop.canvas, [0.0; 3]);
+    let lights = backdrop.lights.len();
+    (0..1usize << lights)
+        .map(|lit| {
+            let ground = backdrop.lights.iter().enumerate().fold(canvas, |acc, (i, &light)| if lit >> i & 1 == 1 { composite(light, acc) } else { acc });
+            let under = bands.iter().fold(ground, |acc, &band| composite(band, acc));
+            ratio(composite(ink, under), under)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+fn reported(theme: &scene_style::Theme, name: &str) -> f64 {
+    f64::from(theme.gate_report().text.iter().find(|ink| ink.name == name).unwrap_or_else(|| panic!("{name} is reported")).worst)
+}
+
+#[test]
+fn light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop() {
+    use app_state::settings::{Scheme, Settings};
+    use scene_style::Mode;
+    let mut settings = Settings::default();
+    settings.appearance.scheme = Scheme::Light;
+    settings.appearance.contrast = *app_state::settings::CONTRAST.start();
+    let theme = app_shell::style::theme(&settings, Mode::Light).unwrap();
+    let styled = app_shell::style::styled(&theme, 1.0).unwrap();
+    let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
+    let measured = worst_over_backdrop(tokens, &[tokens.colour(c.tab_track_band), tokens.colour(c.tab_selected_band)], tokens.colour(c.tab_selected_ink));
+    assert!(measured >= 4.5, "the selected tab over the bare backdrop measures {measured}");
+    assert!(reported(&theme, "chrome.tabSelectedInk") <= measured + 0.005, "the gate reports {} where the tab measures {measured}", reported(&theme, "chrome.tabSelectedInk"));
+}
+
+#[test]
+fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
+    use app_state::settings::Settings;
+    use scene_style::Mode;
+    let mut settings = Settings::default();
+    settings.appearance.glass = 100.0;
+    settings.appearance.chrome_glass = 100.0;
+    let theme = app_shell::style::theme(&settings, Mode::Dark).unwrap();
+    let styled = app_shell::style::styled(&theme, 1.0).unwrap();
+    let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
+    let plate = tokens.colour(c.overlay_plate);
+    assert_eq!(plate.alpha, 1.0, "at glass 100 the theme editor's plate is opaque");
+    let on_plate = f64::from(scene_style::contrast_ratio(tokens.colour(c.group_ink).srgb, plate.srgb));
+    assert!(reported(&theme, "chrome.groupInk") <= on_plate + 0.005, "the group heading measures {on_plate} on the editor's plate; the gate reports {}", reported(&theme, "chrome.groupInk"));
+    let ground = composite(tokens.colour(c.overlay_ground), [0.0; 3]);
+    let band = tokens.colour(c.notice_band);
+    let under = composite(band.with_alpha(band.alpha * c.notice_opacity), ground);
+    let notice = ratio(composite(tokens.colour(c.notice_ink), under), under);
+    assert!(reported(&theme, "chrome.noticeInk") <= notice + 0.005, "a warning measures {notice} on its opaque ground; the gate reports {}", reported(&theme, "chrome.noticeInk"));
+}
+
+#[test]
+fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
+    let mut styles = family_styles();
+    styles["chrome"]["groupInk"]["on"] = json!(["panel"]);
+    let problems = site_problems(&styles);
+    assert!(problems.iter().any(|p| p == "group_ink is drawn by chrome.rs sidebar on chrome, and its pairing does not declare that ground"), "{problems:#?}");
+}
