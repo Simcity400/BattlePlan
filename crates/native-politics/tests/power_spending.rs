@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dataset::parts::{NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{COMPOSITION, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, Names, Registration, State};
+use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, State};
 use native_politics::power_spending::{DATASET, GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 use native_politics::{power_spending_breakdown, power_spending_table};
 use replay_data::rows::{
@@ -16,77 +16,10 @@ use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Direction, Fixed, Text, TextValue, Value};
 use widget_table::TableCell;
 
-type Captured = Arc<Mutex<Vec<(i32, State)>>>;
-
-static CAPTURE: Mutex<Option<Captured>> = Mutex::new(None);
-static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
-
-struct SpyFold {
-    inner: Box<dyn Fold>,
-    captured: Captured,
-    last_hour: Option<i32>,
-}
-
-impl Fold for SpyFold {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.inner.hour(at);
-        self.last_hour = Some(at.hour);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.inner.gap_at(hour, reason);
-        self.last_hour = Some(hour);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        if let Some(hour) = self.last_hour.take() {
-            self.captured.lock().unwrap().push((hour, self.inner.shown().clone()));
-        }
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-fn open_spy(instance: &Instance, facts: &Facts) -> Box<dyn Fold> {
-    let captured = CAPTURE.lock().unwrap().clone().expect("capture slot installed");
-    Box::new(SpyFold { inner: (DATASET.open)(instance, facts), captured, last_hour: None })
-}
-
-static SPY: Dataset = Dataset {
-    descriptor: DATASET.descriptor,
-    inputs: DATASET.inputs,
-    stored: DATASET.stored,
-    seed: DATASET.seed,
-    series: DATASET.series,
-    open: open_spy,
-};
-
 fn capture(campaign: &Campaign, currency: &str) -> BTreeMap<i32, State> {
-    let _guard = CAPTURE_LOCK.lock().unwrap();
-    let held: Captured = Arc::new(Mutex::new(Vec::new()));
-    *CAPTURE.lock().unwrap() = Some(Arc::clone(&held));
     let params = POWER_SPENDING.params([("currency", currency)]).unwrap();
     let instance = POWER_SPENDING.instance(params);
-    let _ = bake::testing::stored_digest(campaign, Registration::Chain(&SPY), &instance, &[]);
-    *CAPTURE.lock().unwrap() = None;
-    let rows = held.lock().unwrap().clone();
-    rows.into_iter().collect()
+    bake::testing::states(campaign, Registration::Chain(&DATASET), &instance)
 }
 
 fn identities() -> Identities {
@@ -148,7 +81,7 @@ fn item(holder: u32, ordinal: u32, currency: PowerCurrency, cause: PowerCause) -
 }
 
 fn synthetic_campaign() -> Campaign {
-    let rec = recording(14, |s, ord| {
+    let rec = recording(1, |s, ord| {
         let h = ord as i32;
         let tag_names: Vec<TagNameRow> = vec![tag_name(0, "KRR"), tag_name(1, "ZYY"), tag_name(2, "QRR")];
         let holders: Vec<TagHolderRow> = vec![
