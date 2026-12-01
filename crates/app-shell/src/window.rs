@@ -72,8 +72,9 @@ impl Driver {
                     let window = self.window.as_ref().ok_or("os-click needs the window")?;
                     native_click(window, at)?;
                 }
-                Action::Rename([from, to]) => std::fs::rename(&from, &to).map_err(|error| format!("{}: {error}", from.display()))?,
-                Action::ReplaceOnOpen(from) => shell.replace_on_open(from),
+                Action::Rename([from, to]) => shell.rename(&from, &to)?,
+                Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
+            Action::Scratch(folder) => shell.set_scratch(folder),
                 Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
                 Action::Say(text) => crate::script::say(&text)?,
                 Action::WaitInput => crate::script::wait_input()?,

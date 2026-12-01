@@ -267,6 +267,7 @@ pub struct Shell {
     countries_failed: BTreeMap<Role, CountryScope>,
     countries_asked: Option<CountryScope>,
     replace_on_open: Option<PathBuf>,
+    scratch: Option<PathBuf>,
     pub(crate) countries_requests: u64,
     header_flags: BTreeMap<Arc<str>, Result<egui::TextureHandle, String>>,
     pub(crate) releases: Vec<u32>,
@@ -449,6 +450,7 @@ impl Shell {
             countries_failed: BTreeMap::new(),
             countries_asked: None,
             replace_on_open: None,
+            scratch: None,
             countries_requests: 0,
             header_flags: BTreeMap::new(),
             releases: Vec::new(),
@@ -1582,8 +1584,35 @@ impl Shell {
         self.pixels_per_point
     }
 
-    pub fn replace_on_open(&mut self, from: PathBuf) {
+    pub fn set_scratch(&mut self, folder: PathBuf) {
+        self.scratch = Some(folder);
+    }
+
+    pub fn confine(&self, path: &Path, recording: bool) -> Result<(), String> {
+        let refused = || format!("{}: {}", crate::script::CONFINED, path.display());
+        let allowed: Vec<PathBuf> = std::iter::once(self.folders.data.clone()).chain(self.scratch.clone()).collect();
+        let resolved = std::fs::canonicalize(path).ok().or_else(|| crate::publish::nearest_existing(path)).ok_or_else(refused)?;
+        if !crate::publish::within(&resolved, &allowed) {
+            return Err(refused());
+        }
+        let protection = self.protection();
+        if recording {
+            let open = same_file::Handle::from_path(path).ok().is_some_and(|here| protection.open.iter().any(|open| same_file::Handle::from_path(open).is_ok_and(|handle| handle == here)));
+            return if open { Err(format!("{}: {} was not written.", io::RECORDING_DESTINATION, path.display())) } else { Ok(()) };
+        }
+        crate::publish::judge(&protection, path)
+    }
+
+    pub fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.confine(from, false)?;
+        self.confine(to, false)?;
+        std::fs::rename(from, to).map_err(|error| format!("{}: {error}", from.display()))
+    }
+
+    pub fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
+        self.confine(&from, false)?;
         self.replace_on_open = Some(from);
+        Ok(())
     }
 
     pub fn fail_writes(&self, writes: u32) {
@@ -1741,12 +1770,20 @@ impl Shell {
         match effect {
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins }) => {
                 let cache = self.folders.data.clone();
-                let replace = self.replace_on_open.take();
-                self.pool.run(move || Done::Opened { role, token, result: io::open_watched(&path, &cache, &joins, || {
-                    if let Some(from) = replace {
-                        let _ = std::fs::copy(&from, &path);
-                    }
-                }) }, move |why| Done::Opened { role, token, result: Err(why) });
+                let replace = match self.replace_on_open.take() {
+                    Some(from) => match self.confine(&path, true) {
+                        Ok(()) => Ok(Some(from)),
+                        Err(why) => Err(why),
+                    },
+                    None => Ok(None),
+                };
+                self.pool.run(move || {
+                    let result = replace.and_then(|replace| io::open_watched(&path, &cache, &joins, || match replace {
+                        Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
+                        None => Ok(()),
+                    }));
+                    Done::Opened { role, token, result }
+                }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {

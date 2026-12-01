@@ -56,12 +56,12 @@ impl Published {
     }
 }
 
-fn nearest_existing(path: &Path) -> Option<PathBuf> {
+pub fn nearest_existing(path: &Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
     absolute.ancestors().skip(1).find(|ancestor| ancestor.exists()).and_then(|ancestor| std::fs::canonicalize(ancestor).ok())
 }
 
-fn within(path: &Path, folders: &[PathBuf]) -> bool {
+pub fn within(path: &Path, folders: &[PathBuf]) -> bool {
     let held: Vec<Handle> = folders.iter().filter_map(|folder| Handle::from_path(folder).ok()).collect();
     !held.is_empty() && path.ancestors().any(|ancestor| Handle::from_path(ancestor).is_ok_and(|handle| held.contains(&handle)))
 }
