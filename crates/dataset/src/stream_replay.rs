@@ -130,6 +130,13 @@ pub enum HistoryEvent {
     Opened(Run),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub runs: Vec<Run>,
+    pub open: Vec<Run>,
+    pub dark: Option<Dark>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryReplay {
     light: Light,
@@ -154,27 +161,29 @@ impl HistoryReplay {
         }
     }
 
-    pub fn runs(&self) -> impl Iterator<Item = &Run> + '_ {
-        self.runs.values()
+    fn open(&self) -> impl Iterator<Item = &Run> + '_ {
+        self.open.iter().filter_map(|(&key, &start)| self.runs.get(&(start, key)))
     }
 
-    pub fn open(&self) -> impl Iterator<Item = &Run> + '_ {
-        let mut at: Vec<(i32, u64)> = self.open.iter().map(|(&key, &start)| (start, key)).collect();
-        at.sort_unstable();
-        at.into_iter().filter_map(|at| self.runs.get(&at))
+    pub fn shown(&self, first: i32) -> Shown {
+        let from = |run: &Run| if run.start < first { Run { start: first, held_before: true, ..*run } } else { *run };
+        let mut runs: Vec<Run> = self.runs.values().filter(|run| run.end.is_none_or(|end| end >= first)).map(from).collect();
+        runs.sort_unstable_by_key(|run| (run.start, run.key));
+        Shown { runs, open: self.open().map(from).collect(), dark: self.dark().cloned() }
     }
 
-    pub fn declared(&self) -> Declared {
+    fn declared(&self) -> Declared {
         let open = self.open().map(|run| (run.key, Presence { lane: run.lane, id: run.id, began: false })).collect();
-        Declared { light: self.light.clone(), ended: BTreeSet::new(), open }
+        Declared { light: self.light.clone(), open }
     }
 
     pub fn hour(&mut self, hour: i32, records: &[Record]) -> Vec<HistoryEvent> {
         let (said, seed) = Said::of(records);
         let before = self.declared();
-        let now = if seed { said.declare(&Declared { light: before.light.clone(), ..Declared::default() }) } else { said.declare(&before) };
+        let now = if seed { said.declare(&Declared { light: before.light.clone(), open: BTreeMap::new() }) } else { said.declare(&before) };
+        let seen = now.light == Light::Lit;
         let mut events = Vec::new();
-        for (key, seen) in history::ends(&before, &now) {
+        for key in history::ends(&before, &now) {
             if let Some(start) = self.open.remove(&key)
                 && let Some(run) = self.runs.get_mut(&(start, key))
             {

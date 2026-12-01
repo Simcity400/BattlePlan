@@ -9,7 +9,7 @@ use replay_data::rows::TableId;
 
 pub static SUBJECTS: Descriptor = Descriptor {
     name: "diplomacy.subjects",
-    version: 5,
+    version: 6,
     title: "Subject relations",
     shape: Shape::History,
     key: "The overlord's and the subject's own country ids, as Subjects holds them; a run lasts while the recording holds the pair as a relation that is not cancelled and not past its recorded end, and a relation recorded with a new start is a run of its own",

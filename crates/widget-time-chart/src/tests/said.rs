@@ -123,7 +123,7 @@ fn row_for<'t>(tip: &'t widget_core::Tooltip, name: &str) -> Option<&'t widget_c
 }
 
 fn said_as_drawn(kit: &Kit, m: &TimeChartModel, hour: i32) -> Result<(), String> {
-    let s = &m.series;
+    let s = &m.series();
     let names: Vec<(RowKey, String)> = s.lines().iter().map(|l| (l.key.clone(), crate::layout::name_of(m.name(&l.key)).drawn)).collect();
     let n = names.len();
     for (i, (key, name)) in names.iter().enumerate() {

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::model::series::Summary;
+use widget_core::model::series::{History, Summary};
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, Row, RowKey, Series, SeriesDelta, SeriesError, Spec, Table, TableDelta, Writer};
 use widget_core::value::{Reason, Text};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
@@ -103,9 +103,35 @@ fn gap_columns() -> Vec<Column> {
 pub struct TimeChartModel {
     pub spec: Spec<ChartSpec>,
     pub looks: Table,
-    pub series: Series,
+    series: Series,
     pub markers: Log,
     pub gaps: Log,
+}
+
+#[derive(Clone, Copy)]
+pub struct Trace<'a> {
+    history: &'a History,
+}
+
+impl Trace<'_> {
+    pub fn bucket(&self, shift: u32, b: u64) -> Summary {
+        self.history.bucket(shift, b)
+    }
+
+    pub fn buckets(&self, shift: u32, first: u64, count: usize, out: &mut Vec<Summary>) {
+        self.history.buckets(shift, first, count, out);
+    }
+
+    pub fn floor(&self, b: u64, shift: u32) -> u32 {
+        self.history.prefix().filter(|p| u128::from(b) << shift < u128::from(p.end())).map_or(0, |p| p.shift)
+    }
+
+    pub fn range(&self, lo: u64, hi: u64, shift: u32) -> Summary {
+        let Some(p) = self.history.prefix().filter(|p| lo < p.end() && lo < hi) else { return self.history.range(lo, hi, shift) };
+        let (a, z) = ((lo >> p.shift).max(p.first), (hi.min(p.end()) - 1) >> p.shift);
+        let held = (a..=z).filter_map(|b| p.sums.get(usize::try_from(b - p.first).ok()?)).fold(Summary::EMPTY, |s, b| s.then(*b));
+        if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -129,9 +155,53 @@ pub const NOT_LISTED: &str = "The recording's listing at this hour does not hold
 pub enum Answer {
     At { hour: i32, value: Value },
     Listed { hour: i32, value: Value },
-    Absent { since: i32, reason: Reason },
+    Absent { onset: (i32, i32), reason: Reason },
     Dark { first: i32, kind: Darkness, reason: Reason },
     Held { first: i32, last: i32, sum: Summary, exact: Option<(Fixed, Fixed)>, partly: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Composition {
+    Exact,
+    Dark,
+    Partial,
+    Missing,
+    Negative,
+    ZeroTotal,
+    Varies,
+    Incomplete,
+}
+
+fn steady(v: &Summary) -> bool {
+    if !v.has_value() {
+        return !v.is_missing() && !v.is_partial();
+    }
+    v.whole() && !v.is_partial() && v.first == v.last && v.min == v.max && v.first == v.min
+}
+
+pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Option<Composition> {
+    if !known && col.iter().any(|v| !v.is_empty()) {
+        return Some(Composition::Dark);
+    }
+    if col.iter().any(Summary::is_partial) {
+        return Some(Composition::Partial);
+    }
+    if col.iter().any(Summary::is_missing) {
+        return Some(Composition::Missing);
+    }
+    if share && col.iter().any(|v| v.has_value() && v.last < 0.0) {
+        return Some(Composition::Negative);
+    }
+    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
+    let valued = col.iter().any(Summary::has_value);
+    if share && valued && total <= 0.0 {
+        return Some(Composition::ZeroTotal);
+    }
+    if held && valued && !col.iter().all(steady) {
+        let whole = col.iter().all(|v| if v.has_value() { v.whole() } else { steady(v) });
+        return Some(if whole { Composition::Varies } else { Composition::Incomplete });
+    }
+    valued.then_some(Composition::Exact)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +216,171 @@ pub struct GapSpan {
 impl TimeChartModel {
     pub fn hour(&self) -> i32 {
         self.series.hour()
+    }
+
+    pub fn origin(&self) -> i32 {
+        self.series.origin()
+    }
+
+    pub fn covered(&self) -> u64 {
+        self.series.covered()
+    }
+
+    pub fn offset(&self, hour: i32) -> Option<u64> {
+        self.series.offset(hour)
+    }
+
+    pub fn hour_of(&self, at: u64) -> i32 {
+        self.series.hour_of(at)
+    }
+
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &RowKey> + Clone {
+        self.series.lines().iter().map(|l| &l.key)
+    }
+
+    pub fn has_line(&self, key: &RowKey) -> bool {
+        self.series.line(key).is_some()
+    }
+
+    pub fn lineage(&self, key: &RowKey) -> Option<u64> {
+        self.series.line(key).map(|l| l.lineage)
+    }
+
+    pub fn floor(&self) -> u32 {
+        self.series.shift()
+    }
+
+    pub fn held_end(&self) -> u64 {
+        self.series.lines().iter().filter_map(|l| l.history.prefix().map(|p| p.end())).max().unwrap_or(0)
+    }
+
+    pub fn trace(&self, key: &RowKey) -> Option<Trace<'_>> {
+        self.series.line(key).map(|l| Trace { history: &l.history })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn series(&self) -> &Series {
+        &self.series
+    }
+
+    pub fn steps_from(&self, before: &TimeChartModel) -> (bool, bool) {
+        let (a, b) = (&before.series, &self.series);
+        let same_lines = a.origin() == b.origin() && a.lines().len() == b.lines().len() && b.reasons().starts_with(a.reasons());
+        let extends = same_lines && a.lines().iter().zip(b.lines()).all(|(x, y)| x.key == y.key && x.lineage == y.lineage && y.history.extends(&x.history));
+        let still = extends && a.covered() == b.covered() && a.lines().iter().zip(b.lines()).all(|(x, y)| x.history.count() == y.history.count());
+        (extends, still)
+    }
+
+    pub fn change_hour(&self, key: &RowKey, from: i32, forward: bool) -> Option<i32> {
+        let line = self.series.line(key)?;
+        let (first, last) = (self.first(), self.hour());
+        let mut at = from;
+        loop {
+            let c = if forward { self.next_boundary(&line.history, at)? } else { self.previous_boundary(&line.history, at)? };
+            if !(first..=last).contains(&c) {
+                return None;
+            }
+            if c == first || self.answer(key, c) != self.answer(key, c - 1) {
+                return Some(c);
+            }
+            at = c;
+        }
+    }
+
+    pub fn held_column(&self, hour: i32) -> Option<Composition> {
+        let breaks = widget_core::model::series::flag::BREAK_BEFORE | widget_core::model::series::flag::BREAK_AFTER;
+        let gone = |flag: u8| Summary { flags: flag | breaks, ..Summary::EMPTY };
+        let mut span = None;
+        let mut col = Vec::with_capacity(self.keys().len());
+        for key in self.keys() {
+            col.push(match self.answer(key, hour)? {
+                Answer::Held { first, last, sum, .. } => {
+                    span.get_or_insert((first, last));
+                    sum
+                }
+                Answer::At { value, .. } => {
+                    let v = value.measured().map_or(0.0, Fixed::plotted);
+                    let kind = if matches!(value, Value::Partial { .. }) { widget_core::model::series::flag::PARTIAL } else { widget_core::model::series::flag::EXACT };
+                    Summary { first: v, last: v, min: v, max: v, partial_min: v, partial_max: v, flags: widget_core::model::series::flag::VALUE | kind }
+                }
+                Answer::Listed { .. } => gone(widget_core::model::series::flag::MISSING),
+                Answer::Absent { .. } => gone(widget_core::model::series::flag::ABSENT),
+                Answer::Dark { .. } => return Some(Composition::Dark),
+            });
+        }
+        let (first, last) = span?;
+        composition(&col, self.spec().form == Form::Share, self.known(first, last), true)
+    }
+
+    pub fn shows(&self, key: &RowKey, lo: i32, hi: i32) -> bool {
+        let valued = |a: Option<Answer>| matches!(a, Some(Answer::At { .. })) || matches!(a, Some(Answer::Held { sum, .. }) if sum.has_value());
+        let lo = lo.max(self.first());
+        if valued(self.answer(key, lo)) {
+            return true;
+        }
+        let mut at = lo;
+        while let Some(c) = self.change_hour(key, at, true).filter(|c| *c <= hi) {
+            if valued(self.answer(key, c)) {
+                return true;
+            }
+            at = c;
+        }
+        false
+    }
+
+    fn next_boundary(&self, h: &History, from: i32) -> Option<i32> {
+        let first = self.first();
+        if from < first {
+            return Some(first);
+        }
+        let at = self.series.offset(from)?;
+        let mut best = h.after(at).map(|p| self.series.hour_of(u64::from(p.at)));
+        let mut take = |c: Option<i32>| {
+            if let Some(c) = c.filter(|c| *c > from) {
+                best = Some(best.map_or(c, |b| b.min(c)));
+            }
+        };
+        let next_band = self.band_index(from).map_or(0, |i| i + 1);
+        take(self.band(next_band).map(|(f, _)| f));
+        take(self.band_index(from).and_then(|i| self.band(i)).and_then(|(_, l)| l).and_then(|l| l.checked_add(1)));
+        let spans = &self.spec.0.partly;
+        let i = spans.partition_point(|&(a, _)| a <= from);
+        take(spans.get(i).map(|&(a, _)| a));
+        take(i.checked_sub(1).and_then(|i| spans.get(i)).and_then(|&(_, z)| z.checked_add(1)));
+        if let Some(p) = h.prefix().filter(|p| at < p.end()) {
+            take(Some(self.series.hour_of(((at >> p.shift) + 1) << p.shift)));
+        }
+        best
+    }
+
+    fn previous_boundary(&self, h: &History, from: i32) -> Option<i32> {
+        let first = self.first();
+        if from <= first {
+            return None;
+        }
+        let from = from.min(self.hour().saturating_add(1));
+        let back = from - 1;
+        let at = self.series.offset(back)?;
+        let mut best = Some(first);
+        let mut take = |c: Option<i32>| {
+            if let Some(c) = c.filter(|c| *c <= back) {
+                best = Some(best.map_or(c, |b| b.max(c)));
+            }
+        };
+        take(h.before(at + 1).map(|p| self.series.hour_of(u64::from(p.at))));
+        if let Some((f, l)) = self.band_index(back).and_then(|i| self.band(i)) {
+            take(Some(f));
+            take(l.and_then(|l| l.checked_add(1)));
+        }
+        let spans = &self.spec.0.partly;
+        if let Some(&(a, z)) = spans.partition_point(|&(a, _)| a <= back).checked_sub(1).and_then(|i| spans.get(i)) {
+            take(Some(a));
+            take(z.checked_add(1));
+        }
+        if let Some(p) = h.prefix() {
+            take(Some(self.series.hour_of(if at < p.end() { at >> p.shift << p.shift } else { p.end() })));
+        }
+        best
     }
 
     pub fn first(&self) -> i32 {
@@ -258,18 +493,36 @@ impl TimeChartModel {
         (any, covered <= a)
     }
 
-    fn lit_since(&self, at: i32, hour: i32) -> i32 {
-        let band = self.band_index(hour).and_then(|i| self.band(i)).and_then(|(_, l)| l).filter(|l| *l >= at).map_or(at, |l| l.saturating_add(1));
+    fn onset(&self, (lo, hi): (i32, i32), hour: i32) -> (i32, i32) {
+        let mut onset = (lo, hi);
+        let mut after = |a: i32, z: i32| onset = (onset.0.max(a), onset.1.max(z));
+        if let Some(end) = self.band_index(hour).and_then(|i| self.band(i)).and_then(|(_, l)| l).filter(|l| *l < hour) {
+            after(end.saturating_add(1), end.saturating_add(1));
+        }
         let spans = &self.spec.0.partly;
-        let partly = spans.partition_point(|&(a, _)| a <= hour).checked_sub(1).and_then(|i| spans.get(i)).map(|&(_, z)| z).filter(|z| *z >= at && *z < hour).map_or(at, |z| z.saturating_add(1));
-        band.max(partly).max(self.first())
+        if let Some(&(a, z)) = spans.partition_point(|&(a, _)| a <= hour).checked_sub(1).and_then(|i| spans.get(i)).filter(|&&(_, z)| z < hour) {
+            after(a.saturating_add(1), z.saturating_add(1));
+        }
+        let first = self.first();
+        let hi = onset.1.clamp(first, hour);
+        (onset.0.clamp(first, hi), hi)
     }
 
-    fn read(&self, p: widget_core::model::series::Point, hour: i32) -> Answer {
+    fn listed_in(&self, history: &History) -> (i32, i32) {
+        let first = (self.first(), self.first());
+        let Some(p) = history.prefix() else { return first };
+        let Some(i) = p.sums.iter().rposition(|s| s.flags & (widget_core::model::series::flag::VALUE | widget_core::model::series::flag::MISSING) != 0) else { return first };
+        let b = p.first + i as u64;
+        let s = &self.series;
+        (s.hour_of(b << p.shift).saturating_add(1), s.hour_of((b + 1) << p.shift))
+    }
+
+    fn read(&self, history: &History, p: widget_core::model::series::Point, hour: i32) -> Answer {
         let s = &self.series;
         let at = s.hour_of(u64::from(p.at));
+        let held = history.prefix().is_some_and(|w| u64::from(p.at) < w.end());
         match s.value(&p.reading) {
-            Value::NotApplicable(reason) => Answer::Absent { since: self.lit_since(at, hour), reason },
+            Value::NotApplicable(reason) => Answer::Absent { onset: self.onset(if held { self.listed_in(history) } else { (at, at) }, hour), reason },
             value @ (Value::NotRecorded(_) | Value::Pending(_)) => Answer::Listed { hour: at, value },
             value => Answer::At { hour: at, value },
         }
@@ -294,9 +547,7 @@ impl TimeChartModel {
             return Some(Answer::Held { first, last, sum: *p.sums.get(i)?, exact: p.extent(i), partly: partly.is_some() });
         }
         let point = line.history.at(at);
-        if let Some((a, z)) = partly
-            && point.is_none_or(|p| u64::from(p.at) != at)
-        {
+        if let Some((a, z)) = partly {
             let exact = match point.map(|p| p.reading) {
                 Some(widget_core::model::Reading::Value { units, scale, .. }) => Fixed::new(i128::from(units), scale).ok().map(|f| (f, f)),
                 _ => None,
@@ -305,8 +556,8 @@ impl TimeChartModel {
             return Some(Answer::Held { first: a.max(self.first()), last: z.min(self.hour()), sum, exact, partly: true });
         }
         Some(match point {
-            Some(p) => self.read(p, hour),
-            None => Answer::Absent { since: self.lit_since(self.first(), hour), reason: Reason::new(NOT_LISTED).expect("a fixed reason") },
+            Some(p) => self.read(&line.history, p, hour),
+            None => Answer::Absent { onset: self.onset(self.listed_in(&line.history), hour), reason: Reason::new(NOT_LISTED).expect("a fixed reason") },
         })
     }
 
@@ -316,7 +567,8 @@ impl TimeChartModel {
         if b.len() < a.len() || self.spec.0.partly != earlier.spec.0.partly {
             return false;
         }
-        let kept = a.rows().zip(b.rows()).enumerate().all(|(i, (x, y))| x == y || (i + 1 == a.len() && x.key == y.key && x.cells[last] == Cell::Empty && x.cells.iter().zip(&y.cells).enumerate().all(|(c, (p, q))| c == last || p == q)));
+        let forward = |c: &Cell| c.int().is_some_and(|l| l >= i64::from(earlier.hour()));
+        let kept = a.rows().zip(b.rows()).enumerate().all(|(i, (x, y))| x == y || (i + 1 == a.len() && x.key == y.key && x.cells[last] == Cell::Empty && forward(&y.cells[last]) && x.cells.iter().zip(&y.cells).enumerate().all(|(c, (p, q))| c == last || p == q)));
         kept && b.rows().skip(a.len()).all(|r| r.cells[first].int().is_some_and(|f| f > i64::from(earlier.hour())))
     }
 
@@ -381,7 +633,8 @@ impl Model for TimeChartModel {
     }
 
     fn check(&self) -> Result<(), widget_core::model::Refusal> {
-        invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, true, &[]).map_err(BuildError::refusal)
+        invariants(&self.looks, &self.markers, &self.gaps, &self.series, &self.spec().format, true, &[]).map_err(BuildError::refusal)?;
+        held_hours(&self.series, &self.spec().partly).map_err(BuildError::refusal)
     }
 
     fn admits(&self, d: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
@@ -407,6 +660,12 @@ impl Model for TimeChartModel {
             return Err(BuildError::Schema("markers").refusal());
         }
         let format = d.spec.as_ref().map_or(&self.spec().format, |s| &s.format);
+        if d.spec.as_ref().is_some_and(|s| s.partly != self.spec().partly) {
+            counted(0, 1);
+            let mut next = self.clone();
+            next.change(d).map_err(refuse)?;
+            return next.check();
+        }
         if *format == Format::Share && self.spec().format != Format::Share {
             shares(&self.series, &[], true).map_err(BuildError::refusal)?;
         }
@@ -414,7 +673,8 @@ impl Model for TimeChartModel {
         if *format == Format::Share {
             shares(&self.series, &pending, false).map_err(BuildError::refusal)?;
         }
-        outside(&bands, &pending).map_err(BuildError::refusal)
+        outside(&bands, &pending).map_err(BuildError::refusal)?;
+        hourly_in_held(&self.spec().partly, &pending).map_err(BuildError::refusal)
     }
 
     fn change(&mut self, d: &TimeChartDelta) -> Result<(), DeltaError> {
@@ -436,6 +696,8 @@ pub enum BuildError {
     ReadingInGap { key: RowKey, hour: i32 },
     TwoReadingsAtOneHour { key: RowKey, hour: i32 },
     MarkerOutsideStep { key: RowKey, hour: i32 },
+    HourlyInHeld { key: RowKey, hour: i32 },
+    BeforeStep { hour: i32, shown: i32 },
     GapEndsBeforeStart { first: i32, last: i32 },
     OutsideShare { key: RowKey, hour: i32 },
     Schema(&'static str),
@@ -451,6 +713,8 @@ impl fmt::Display for BuildError {
             BuildError::ReadingInGap { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, inside a recording gap"),
             BuildError::TwoReadingsAtOneHour { key, hour } => write!(f, "series {key:?} has two readings at hour {hour}"),
             BuildError::MarkerOutsideStep { key, hour } => write!(f, "marker {key:?} at hour {hour} is outside the hours this step covers"),
+            BuildError::BeforeStep { hour, shown } => write!(f, "a step changes hour {hour}, which the chart already showed through hour {shown}; a step only adds later hours, so the chart is projected anew"),
+            BuildError::HourlyInHeld { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading"),
             BuildError::GapEndsBeforeStart { first, last } => write!(f, "a recording gap starting at hour {first} ends before it, at hour {last}"),
             BuildError::OutsideShare { key, hour } => write!(f, "series {key:?} has a reading at hour {hour} that a share cannot show: a share lies between zero and one"),
             BuildError::Schema(what) => write!(f, "the chart's {what} do not have the chart's columns"),
@@ -468,8 +732,8 @@ impl BuildError {
             return r;
         }
         let key = match &self {
-            BuildError::DuplicateKey(k) | BuildError::ReadingInGap { key: k, .. } | BuildError::TwoReadingsAtOneHour { key: k, .. } | BuildError::MarkerOutsideStep { key: k, .. } | BuildError::OutsideShare { key: k, .. } => Some(k.clone()),
-            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::Schema(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
+            BuildError::DuplicateKey(k) | BuildError::ReadingInGap { key: k, .. } | BuildError::TwoReadingsAtOneHour { key: k, .. } | BuildError::MarkerOutsideStep { key: k, .. } | BuildError::HourlyInHeld { key: k, .. } | BuildError::OutsideShare { key: k, .. } => Some(k.clone()),
+            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::BeforeStep { .. } | BuildError::Schema(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
         };
         let refusal = widget_core::model::Refusal::new(self.to_string());
         match key {
@@ -603,6 +867,30 @@ fn outside(bands: &[Band], pending: &[(RowKey, i32, Value)]) -> Result<(), Build
     Ok(())
 }
 
+fn hourly_in_held(partly: &[(i32, i32)], pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
+    for (key, h, _) in pending {
+        let at = partly.partition_point(|s| s.0 <= *h);
+        if at.checked_sub(1).and_then(|i| partly.get(i)).is_some_and(|s| *h <= s.1) {
+            return Err(BuildError::HourlyInHeld { key: key.clone(), hour: *h });
+        }
+    }
+    Ok(())
+}
+
+fn held_hours(series: &Series, partly: &[(i32, i32)]) -> Result<(), BuildError> {
+    for &(a, z) in partly {
+        let (Some(lo), Some(hi)) = (series.offset(a), series.offset(z.min(series.hour()))) else { continue };
+        for line in series.lines() {
+            let h = &line.history;
+            let from = lo.max(h.prefix().map_or(0, |p| p.end()));
+            if let Some(p) = h.at(from).filter(|p| u64::from(p.at) == from).or_else(|| h.after(from)).filter(|p| u64::from(p.at) <= hi) {
+                return Err(BuildError::HourlyInHeld { key: line.key.clone(), hour: series.hour_of(u64::from(p.at)) });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Result<Vec<Band>, Option<BuildError>> {
     let gaps = &model.gaps;
     let last_col = gaps.column(col::LAST).and_then(|c| u32::try_from(c).ok()).ok_or(None)?;
@@ -623,6 +911,9 @@ fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Result<Vec<Band>, Opti
         }
         if let Some(l) = last.filter(|l| l < first) {
             return Err(Some(BuildError::GapEndsBeforeStart { first: *first, last: l }));
+        }
+        if last.is_some_and(|l| l < base) {
+            return Err(None);
         }
         let band = (*first, last);
         bands.push(band);
@@ -958,6 +1249,7 @@ impl TimeChartBuilder {
         }
         series.finish();
         invariants(&self.looks, &self.markers, &gaps, &series, &self.spec.format, true, &[])?;
+        held_hours(&series, &self.spec.partly)?;
         widget_core::model::Valid::new(TimeChartModel { spec: Spec(self.spec), looks: self.looks, series, markers: self.markers, gaps }).map_err(BuildError::Refused)
     }
 }
@@ -1043,11 +1335,15 @@ impl ChartStep<'_> {
             return Err(e);
         }
         let model = self.model;
+        if let Some(l) = self.gaps.cells.iter().filter_map(|(_, _, c)| c.int().and_then(|v| i32::try_from(v).ok())).find(|l| *l < model.hour()) {
+            return Err(BuildError::BeforeStep { hour: l.saturating_add(1), shown: model.hour() });
+        }
         let bands = stepped_bands(model, &self.gaps).map_err(|e| e.unwrap_or(BuildError::Schema("gaps")))?;
         if model.spec().format == Format::Share {
             shares(&model.series, &self.readings, false)?;
         }
         outside(&bands, &self.readings)?;
+        hourly_in_held(&model.spec().partly, &self.readings)?;
         self.readings.sort_by_key(|p| p.1);
         for (key, hour, value) in &self.readings {
             self.series.reading(key, *hour, value).map_err(BuildError::Series)?;

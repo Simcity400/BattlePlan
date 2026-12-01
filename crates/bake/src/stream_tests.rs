@@ -82,14 +82,14 @@ impl Viewer {
             }
             Viewer::History(replay) => {
                 replay.hour(hour, &records);
-                Seen::History(replay.dark().cloned(), replay.open().map(|run| (run.key, run.lane, !run.held_before && run.start == hour)).collect())
+                Seen::History(replay.dark().cloned(), replay.shown(i32::MIN).open.iter().map(|run| (run.key, run.lane, !run.held_before && run.start == hour)).collect())
             }
         }
     }
 
     pub(crate) fn runs(&self) -> Vec<Run> {
         match self {
-            Viewer::History(replay) => replay.runs().copied().collect(),
+            Viewer::History(replay) => replay.shown(i32::MIN).runs,
             Viewer::Series(_) => Vec::new(),
         }
     }
@@ -590,6 +590,28 @@ fn a_subject_renewal_at_an_adjacent_stretch_and_chunk_boundary_keeps_both_runs()
     let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end, r.held_before)).collect::<Vec<_>>();
     assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1), true), (boundary, None, false)], "a continuous fold closes the renewed relation and opens its successor, whose recorded start is that hour");
     assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the renewal reads through to the same two runs");
+}
+
+#[test]
+fn a_cold_subject_seed_keeps_the_end_dated_by_its_own_row() {
+    let first_run = RunPlan::new(vec![HourPlan::recorded(Vec::new()); 6]);
+    let mut ending = vec![HourPlan::recorded(vec![Op::SubjectEnds { overlord: 0, subject: 1, after: Some(0) }])];
+    ending.extend(vec![HourPlan::recorded(Vec::new()); 5]);
+    let campaign = Plan::new(vec![first_run, RunPlan::new(ending)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let boundary = campaign.span.first() + 6;
+    let mut folds = vec![Folding::open(registration, &instance, &campaign.facts)];
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration], &campaign.facts);
+    let mut costs = [Cost::default()];
+    for hour in campaign.span.first()..=boundary {
+        feed.hour(hour, &mut folds, &mut costs).unwrap();
+        folds[0].stream_take(&mut Vec::new());
+    }
+    let mut folded = Vec::new();
+    folds[0].stream_seed(&mut folded);
+    let cold = stream_hours(&campaign, registration, &instance, Span::new(boundary, campaign.span.last()).unwrap());
+    assert_eq!(folded, cold[0].1, "the seed at the hour a relation's own row ends it is the same bytes from a fold since the start and from a chunk starting cold there");
 }
 
 struct Scaled {

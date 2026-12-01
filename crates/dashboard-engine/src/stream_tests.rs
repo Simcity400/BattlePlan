@@ -451,7 +451,7 @@ fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_w
     let fresh_chart = chart(&Options::defaults(&[]), window(&ask(&mut other, &scores(), hour, scope(&CHART))).0, hour).unwrap();
     let fresh_runs = runs(&Options::defaults(&[]), window(&ask(&mut other, &pairs(), hour, scope(&TIMELINE))).0, hour).unwrap();
     assert_eq!(chart_model.gap_spans(), fresh_chart.gap_spans(), "the chart's gaps are the window's recorded darkness");
-    assert_eq!(chart_model.series.lines().len(), fresh_chart.series.lines().len());
+    assert_eq!(chart_model.keys().len(), fresh_chart.keys().len());
     assert_eq!(**runs_model, *fresh_runs, "the timeline is its window projected at the hour");
     assert!(!runs_model.spec.0.gaps.is_empty() && !chart_model.gap_spans().is_empty());
 }
@@ -767,7 +767,7 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     assert!(recorded.flags & widget_core::model::series::flag::MISSING != 0 && recorded.flags & widget_core::model::series::flag::VALUE != 0, "the partly blind bucket says it is partly not recorded");
     assert!(chart_model.gap_spans().iter().all(|g| g.reason == GAP || g.reason.contains("read only in part")), "each gap says why");
     assert_eq!(**chart_model, *native_world_chart(&shown, hour), "the stepped chart is its window projected at the hour");
-    let (_, said) = chart_model.series.value_at(&widget_core::model::RowKey::from("100"), hour).unwrap();
+    let Some(widget_time_chart::Answer::At { value: said, .. }) = chart_model.answer(&widget_core::model::RowKey::from("100"), hour) else { panic!("country 100 has a score at {hour}") };
     assert_eq!(said.measured(), Some(widget_core::Fixed::new(i128::from(score(0, hour)), native_world::score::TOTAL.decimals).unwrap()), "a stored score is the game's points times 100,000, and the chart says the points");
     let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
     let (window, _) = page.hosted(1).shows().unwrap();
@@ -807,7 +807,7 @@ fn a_ten_year_chart_draws_at_once_from_the_coarsest_level_its_pixels_need_and_zo
     assert_eq!(store.cost(), first, "and nothing more is read");
     let panel = page.panel_of::<TimeChart>(0).unwrap();
     let drawn = panel.layout().unwrap().shift;
-    assert!(panel.model().unwrap().series.shift() <= drawn, "never coarser than what the chart draws");
+    assert!(panel.model().unwrap().floor() <= drawn, "never coarser than what the chart draws");
     assert_eq!(chart_read::level_for(drawn), chart_read::level_for(shift), "the stored level read is the one the drawn resolution needs: drawn at {drawn}, read at {shift}");
     let centre = panel.layout().unwrap().plot.centre();
     let at = scene_marks::Point::new(centre.x + rect.x0, centre.y + rect.y0);
@@ -823,7 +823,7 @@ fn a_ten_year_chart_draws_at_once_from_the_coarsest_level_its_pixels_need_and_zo
     assert!(fine <= 2, "a month at 512 px is a new read at a finer level: shift {fine}");
     assert_eq!(page.hosted(0).work().projected, 2, "zooming in is one new read and one projection");
     let zoomed = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
-    assert!(zoomed.series.origin() <= a && zoomed.hour() <= z.max(a) && zoomed.hour() >= a, "the zoomed model covers the zoomed hours: {}..{} for {a}..{z}", zoomed.series.origin(), zoomed.hour());
+    assert!(zoomed.origin() <= a && zoomed.hour() <= z.max(a) && zoomed.hour() >= a, "the zoomed model covers the zoomed hours: {}..{} for {a}..{z}", zoomed.origin(), zoomed.hour());
     let spent = store.cost();
     assert!(spent.hour_entries - first.hour_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap() + 2 * 256, "and reads no more than the zoomed hours' chunk: {spent:?}");
     assert!(spent.level_entries - first.level_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap(), "and no level beyond it: {spent:?}");

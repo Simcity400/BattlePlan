@@ -30,10 +30,8 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 skrifa = { version = "0.44.0", default-features = false, features = ["autohint_shaping", "std"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
 unify-hashbrown = { workspace = true }
 unify-log = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-thiserror = { workspace = true }
@@ -41,11 +39,8 @@ unify-thiserror = { workspace = true }
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 skrifa = { version = "0.44.0", default-features = false, features = ["autohint_shaping", "std"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core", "std"] }
-unify-bytemuck-linux = { workspace = true }
 unify-hashbrown = { workspace = true }
 unify-log = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-thiserror = { workspace = true }

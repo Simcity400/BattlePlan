@@ -72,10 +72,8 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-uuid = { workspace = true }
 unify-winapi-util = { workspace = true }
@@ -89,7 +87,6 @@ viewer-unit-reads = { workspace = true, features = ["test-support"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-bytemuck = { version = "1.25.2", default-features = false, features = ["aarch64_simd", "bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
@@ -103,10 +100,8 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core", "std"] }
 unify-getrandom = { workspace = true }
 unify-indexmap = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-uuid = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-map-modes = { workspace = true, features = ["test-support"] }
