@@ -120,7 +120,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
                 1 => Change::Zoom([40, 100, 150, 250][pick as usize / 7 % 4]),
                 2 => Change::Option("metric".into(), OptionValue::Choice(["divisions", "ships"][pick as usize / 7 % 2].into())),
                 3 => Change::Time([TimeMode::Pin(5), TimeMode::Campaign, TimeMode::Range { from: 9, to: 2 }][pick as usize / 7 % 3]),
-                4 => Change::Countries(Countries::Tags(vec!["GER".into()])),
+                4 => Change::Countries(Countries::All),
                 5 => Change::View(view(kinds[pick as usize / 7 % 4])),
                 _ => Change::Title(None),
             },
@@ -407,4 +407,14 @@ fn narrowing_a_layout_with_three_valid_tall_widgets_keeps_every_bottom_represent
     }
     let below = layout::add_below(grid.clone(), PlacementId(1), place(4, 0)).unwrap();
     assert!(below.iter().all(|placed| placed.cell.y.checked_add(placed.cell.h).is_some()), "{below:?}");
+}
+
+#[test]
+fn a_restored_country_filtered_placement_cannot_display_unfiltered_figures() {
+    let catalogue = catalogue();
+    let placement = catalogue.placement(&view("chart"), PlacementId(1), None).unwrap();
+    let mut saved = serde_json::to_value(&placement).unwrap();
+    saved["countries"] = serde_json::json!({ "Tags": ["GER"] });
+    let restored = serde_json::from_value::<Placement>(saved);
+    assert!(restored.is_err(), "a placement carrying the old country tags is refused, never shown unfiltered: {restored:?}");
 }

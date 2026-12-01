@@ -59,7 +59,6 @@ pub enum Group {
 pub enum Countries {
     Follow,
     All,
-    Tags(Vec<String>),
     Group(Group),
 }
 
@@ -295,7 +294,6 @@ impl Catalogue {
         let Some(entry) = self.view(&placement.view) else { return false };
         match change {
             Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
-            Change::Countries(Countries::Tags(tags)) => tags.len() == 1 && entry.options.iter().any(|option| option.single_country),
             _ => false,
         }
     }

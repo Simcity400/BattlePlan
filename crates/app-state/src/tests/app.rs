@@ -185,7 +185,7 @@ fn a_single_country_widget_closes_its_countries_popover_on_choose() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Show(crate::layout::PageId("land".into()))));
     let id = app.pages().placements()[0].id;
-    let germany = Change::Countries(crate::layout::Countries::Tags(vec!["GER".into()]));
+    let germany = Change::Option("country".into(), crate::layout::OptionValue::Country(Some("GER".into())));
     app.step(AppEvent::Frames(FramesEvent::Open(id, crate::frame::Popover::Countries)));
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Chosen(id, germany.clone()))), Outcome::Ignored(Ignored::NotNow), "only the app decides a choice is final");
     app.step(AppEvent::Frames(FramesEvent::Set(id, germany)));
@@ -194,7 +194,7 @@ fn a_single_country_widget_closes_its_countries_popover_on_choose() {
     app.step(AppEvent::Pages(PagesEvent::Show(overview)));
     let many = app.pages().placements()[0].id;
     app.step(AppEvent::Frames(FramesEvent::Open(many, crate::frame::Popover::Countries)));
-    app.step(AppEvent::Frames(FramesEvent::Set(many, Change::Countries(crate::layout::Countries::Tags(vec!["ENG".into()])))));
+    app.step(AppEvent::Frames(FramesEvent::Set(many, Change::Option("country".into(), crate::layout::OptionValue::Country(Some("ENG".into()))))));
     assert_eq!(app.frames().kind(), "open", "a widget of many countries keeps its popover open");
 }
 
