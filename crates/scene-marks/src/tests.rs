@@ -3229,3 +3229,454 @@ fn forced_key_collision_reports_named_fault_in_scene() {
     scene.reconcile_from(&mut builder, Fades::NONE);
     assert_eq!(&*scene.faults(), [Fault { kind: FaultKind::DuplicateMark, key: ma, dropped: Some(group_key) }]);
 }
+
+fn ring_1500_scene() -> Scene {
+    let mut b = SceneBuilder::new();
+    let centre = Point::new(200.0, 200.0);
+    let step = std::f32::consts::TAU / 1500.0;
+    let fill = Color::hex(0x3d8bf0);
+    let tint = Color::hex(0x60a5fa);
+    for i in 0..1500u32 {
+        let a0 = i as f32 * step;
+        let a1 = (i + 1) as f32 * step;
+        b.own(Some((Key::of(("slice", i)), Reach::EXACT)));
+        b.sector(Key::of(("inner", i)), centre, (80.0, 140.0), (a0, a1), 0.0, fill);
+        b.sector(Key::of(("outer", i)), centre, (140.0, 148.0), (a0, a1), 0.0, tint);
+    }
+    b.own(Some((Key::of("whole"), Reach::EXACT)));
+    b.rect(Key::of(("centre", 0u32)), Rect::new(160.0, 180.0, 240.0, 204.0), &RectStyle::fill(fill));
+    b.rect(Key::of(("centre", 1u32)), Rect::new(170.0, 206.0, 230.0, 222.0), &RectStyle::fill(fill));
+    for r in 0..19u32 {
+        let y = 10.0 + r as f32 * 20.0;
+        let target = Key::of(("slice", r));
+        b.own(Some((target, Reach::EXACT)));
+        b.rect(Key::of(("leg-swatch", r)), Rect::new(400.0, y + 4.0, 412.0, y + 16.0), &RectStyle::fill(fill));
+        b.rect(Key::of(("leg-name", r)), Rect::new(420.0, y + 2.0, 620.0, y + 18.0), &RectStyle::fill(fill));
+        b.rect(Key::of(("leg-val", r)), Rect::new(640.0, y + 2.0, 760.0, y + 18.0), &RectStyle::fill(fill));
+        b.rect(Key::of(("leg-share", r)), Rect::new(780.0, y + 2.0, 880.0, y + 18.0), &RectStyle::fill(fill));
+        b.own(None);
+        b.hit_area(target, Rect::new(396.0, y, 884.0, y + 20.0));
+    }
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    scene
+}
+
+fn table_visible_20_scene(placed_rows: u32) -> Scene {
+    let mut b = SceneBuilder::new();
+    let clip = b.clip(Rect::new(0.0, 0.0, 900.0, 400.0));
+    b.set_clip(clip);
+    let fill = RectStyle::fill(Color::hex(0x3d8bf0));
+    for r in 0..placed_rows {
+        let y = r as f32 * 20.0;
+        let target = Key::of(("row", r));
+        b.own(Some((target, Reach::EXACT)));
+        b.rect(Key::of(("flag", r)), Rect::new(10.0, y + 4.0, 26.0, y + 16.0), &fill);
+        b.rect(Key::of(("name", r)), Rect::new(34.0, y + 2.0, 220.0, y + 18.0), &fill);
+        b.rect(Key::of(("c0", r)), Rect::new(260.0, y + 2.0, 420.0, y + 18.0), &fill);
+        b.rect(Key::of(("c1", r)), Rect::new(460.0, y + 2.0, 620.0, y + 18.0), &fill);
+        b.rect(Key::of(("c2", r)), Rect::new(660.0, y + 2.0, 860.0, y + 18.0), &fill);
+        b.own(None);
+        b.hit_area(target, Rect::new(0.0, y, 900.0, y + 20.0));
+    }
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    scene
+}
+
+fn ten_line_chart_scene() -> Scene {
+    let mut b = SceneBuilder::new();
+    let fill = Color::hex(0x3d8bf0);
+    let style = RectStyle::fill(fill);
+    let x0 = 60.0f32;
+    let dx = 740.0 / 50.0;
+    for s in 0..10u32 {
+        let target = Key::of(("series", s));
+        b.own(Some((target, Reach::EXACT.pad(4.0))));
+        let base_y = 60.0 + s as f32 * 28.0;
+        for i in 0..50u32 {
+            let xa = x0 + i as f32 * dx;
+            let xb = x0 + (i + 1) as f32 * dx;
+            let ya = base_y + ((i as f32 * 0.35 + s as f32 * 0.7).sin()) * 14.0;
+            let yb = base_y + (((i + 1) as f32 * 0.35 + s as f32 * 0.7).sin()) * 14.0;
+            b.line(Key::of(("seg", s, i)), (Point::new(xa, ya), Point::new(xb, yb)), 2.0, fill);
+        }
+        let end_y = base_y + ((50.0 * 0.35 + s as f32 * 0.7).sin()) * 14.0;
+        b.rect(Key::of(("dot", s)), Rect::new(796.0, end_y - 4.0, 804.0, end_y + 4.0), &style);
+        b.rect(Key::of(("label", s)), Rect::new(812.0, end_y - 8.0, 890.0, end_y + 8.0), &style);
+    }
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    scene
+}
+
+fn count_pick(scene: &Scene, point: Point) -> (Option<Hit>, usize, usize) {
+    work::take(&work::OWNED_PICK_VISITS);
+    work::take(&work::OWNED_EXTENT_VISITS);
+    let hit = scene.pick(point);
+    (hit, work::take(&work::OWNED_PICK_VISITS), work::take(&work::OWNED_EXTENT_VISITS))
+}
+
+#[test]
+fn pointer_move_region_visits_are_bounded_by_local_density() {
+    let ring = ring_1500_scene();
+    let step = std::f32::consts::TAU / 1500.0;
+    let on_slice = |i: u32| {
+        let a = (i as f32 + 0.5) * step;
+        Point::new(200.0 + 110.0 * a.cos(), 200.0 + 110.0 * a.sin())
+    };
+    let (h0, p0, e0) = count_pick(&ring, on_slice(0));
+    let (h750, p750, e750) = count_pick(&ring, on_slice(750));
+    let (h1499, p1499, e1499) = count_pick(&ring, on_slice(1499));
+    let (hmiss, pmiss, emiss) = count_pick(&ring, Point::new(200.0, 150.0));
+    let (h0_again, p0_again, e0_again) = count_pick(&ring, on_slice(0));
+    assert_eq!(h0.map(|h| h.key), Some(Key::of(("slice", 0u32))));
+    assert_eq!(h750.map(|h| h.key), Some(Key::of(("slice", 750u32))));
+    assert_eq!(h1499.map(|h| h.key), Some(Key::of(("slice", 1499u32))));
+    assert_eq!(hmiss, None);
+    assert_eq!(h0_again.map(|h| h.key), Some(Key::of(("slice", 0u32))));
+
+    let table20 = table_visible_20_scene(20);
+    let (th, tp, te) = count_pick(&table20, Point::new(100.0, 10.0));
+    let (th_miss, tp_miss, te_miss) = count_pick(&table20, Point::new(240.0, 10.0));
+    assert_eq!(th.map(|h| h.key), Some(Key::of(("row", 0u32))));
+    assert_eq!(th_miss.map(|h| h.key), Some(Key::of(("row", 0u32))));
+
+    let table1500 = table_visible_20_scene(1500);
+    let (t15h, t15p, t15e) = count_pick(&table1500, Point::new(100.0, 10.0));
+    assert_eq!(t15h.map(|h| h.key), Some(Key::of(("row", 0u32))));
+
+    let chart = ten_line_chart_scene();
+    let probe_y = 60.0 + ((10.5f32 * 0.35).sin()) * 14.0;
+    let probe_x = 60.0 + 10.5 * (740.0 / 50.0);
+    let (ch, cp, ce) = count_pick(&chart, Point::new(probe_x, probe_y));
+    let (ch_again, cp_again, ce_again) = count_pick(&chart, Point::new(probe_x, probe_y));
+    assert_eq!(ch.map(|h| h.key), Some(Key::of(("series", 0u32))));
+    assert_eq!(ch_again.map(|h| h.key), Some(Key::of(("series", 0u32))));
+
+    assert!(
+        p0 <= 60 && p0_again <= 60 && e0 == 6 && e0_again == 0 && p750 <= 60 && e750 == 2 && p1499 <= 10 && e1499 == 2 && pmiss == 0 && emiss == 0,
+        "ring(s0: pick={p0} ext={e0} repeat_pick={p0_again} repeat_ext={e0_again}, s750: pick={p750} ext={e750}, s1499: pick={p1499} ext={e1499}, miss: pick={pmiss} ext={emiss})"
+    );
+    assert!(
+        tp <= 4 && te == 5 && tp_miss == 0 && te_miss == 0 && t15p <= 4 && t15e == 5,
+        "table20(hit: pick={tp} ext={te}, area: pick={tp_miss} ext={te_miss}); table1500_clipped(hit: pick={t15p} ext={t15e})"
+    );
+    assert!(
+        cp <= 10 && cp_again <= 10 && ce == 52 && ce_again == 0,
+        "chart10(hit: pick={cp} ext={ce} repeat_pick={cp_again} repeat_ext={ce_again})"
+    );
+}
+
+#[test]
+fn binned_pick_matches_linear_oracle_across_grid_and_tweens() {
+    let mut b = SceneBuilder::new();
+    let moving_slot = b.slot(Key::of("moving"), Transform::translate(20.0, 10.0));
+    let deco_slot = b.slot(Key::of("deco"), Transform::IDENTITY);
+    let fading_slot = b.slot(Key::of("fading"), Transform::IDENTITY);
+    let flipped_slot = b.slot(Key::of("flipped"), Transform::project((0.0, 100.0), (50.0, 250.0), (0.0, 100.0), (350.0, 200.0)));
+    let clip = b.clip(Rect::new(20.0, 20.0, 380.0, 360.0));
+    let fill = Color::hex(0x3d8bf0);
+
+    b.own(Some((Key::of("bg"), Reach::EXACT)));
+    b.rect(Key::of("bg-rect"), Rect::new(0.0, 0.0, 420.0, 380.0), &RectStyle::fill(fill));
+
+    b.set_clip(clip);
+    b.own(Some((Key::of("rect"), Reach::EXACT.pad(3.0).at_least(18.0))));
+    b.rect(
+        Key::of("rect-mark"),
+        Tween::new(Rect::new(30.0, 30.0, 42.0, 42.0), Rect::new(150.0, 80.0, 210.0, 110.0)),
+        &RectStyle::fill(fill).radius(6.0),
+    );
+
+    b.own(Some((Key::of("hatch"), Reach::EXACT)));
+    b.hatch(
+        Key::of("hatch-mark"),
+        Tween::new(Rect::new(60.0, 140.0, 140.0, 180.0), Rect::new(100.0, 120.0, 180.0, 160.0)),
+        &Hatch { pitch: 6.0, width: 2.0, radius: 4.0, line: fill, ground: Color::TRANSPARENT },
+    );
+
+    b.own(Some((Key::of("line"), Reach::EXACT.pad(4.0).at_least(10.0))));
+    b.line(
+        Key::of("line-mark"),
+        Tween::new((Point::new(40.0, 220.0), Point::new(160.0, 280.0)), (Point::new(120.0, 200.0), Point::new(260.0, 320.0))),
+        2.0,
+        fill,
+    );
+
+    b.own(Some((Key::of("trap"), Reach::EXACT.at_least(14.0))));
+    b.area(
+        Key::of("trap-mark"),
+        Tween::new(
+            Area { x0: 200.0, x1: 280.0, top0: 120.0, top1: 130.0, bottom: 180.0 },
+            Area { x0: 220.0, x1: 310.0, top0: 90.0, top1: 150.0, bottom: 180.0 },
+        ),
+        &AreaPaint::Solid(fill),
+    );
+
+    b.own(Some((Key::of("band"), Reach::EXACT.pad(2.0))));
+    b.band(
+        Key::of("band-mark"),
+        (180.0, 340.0),
+        Tween::new(BandEdges { a0: 210.0, a1: 240.0, b0: 230.0, b1: 270.0 }, BandEdges { a0: 250.0, a1: 290.0, b0: 200.0, b1: 240.0 }),
+        &BandStyle::solid(fill).curvature(0.4),
+    );
+
+    b.own(Some((Key::of("sector"), Reach::EXACT.pad(2.0))));
+    b.sector(
+        Key::of("sector-mark"),
+        Point::new(290.0, 100.0),
+        (30.0, 70.0),
+        Tween::new((0.0, 0.35), (std::f32::consts::PI, std::f32::consts::PI + 0.35)),
+        2.0,
+        fill,
+    );
+
+    b.own(Some((Key::of("abut-left"), Reach::EXACT)));
+    b.rect(Key::of("abut-left-mark"), Rect::new(163.69466_f32, 40.0, 167.66412_f32, 64.0), &RectStyle::fill(fill));
+    b.own(Some((Key::of("abut-right"), Reach::EXACT)));
+    b.rect(Key::of("abut-right-mark"), Rect::new(167.66412_f32, 40.0, 169.64885_f32, 64.0), &RectStyle::fill(fill));
+
+    b.set_slot(moving_slot);
+    b.own(Some((Key::of("text"), Reach::EXACT.pad(1.0))));
+    b.text(Key::of("text-mark"), Tween::new(Point::new(30.0, 310.0), Point::new(90.0, 290.0)), &glyphs(5), fill);
+
+    b.set_slot(flipped_slot);
+    b.own(Some((Key::of("flipped"), Reach::EXACT)));
+    b.rect(Key::of("flipped-mark"), Tween::new(Rect::new(10.0, 10.0, 40.0, 40.0), Rect::new(50.0, 40.0, 90.0, 80.0)), &RectStyle::fill(fill));
+
+    b.set_slot(fading_slot);
+    b.own(Some((Key::of("fading"), Reach::EXACT)));
+    b.rect(Key::of("fading-mark"), Rect::new(260.0, 260.0, 340.0, 330.0), &RectStyle::fill(fill));
+
+    b.set_slot(deco_slot);
+    b.own(None);
+    b.rect(Key::of("deco-mark"), Rect::new(0.0, 0.0, 20.0, 20.0), &RectStyle::fill(fill));
+    b.set_slot(SlotId::NONE);
+    b.set_clip(ClipId::WIDGET);
+    b.hit_area(Key::of("free-area"), Rect::new(0.0, 0.0, 420.0, 380.0));
+
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades { enter: 1.0, exit: 1.0 });
+
+    let probe_all = |scene: &Scene, tag: &str| {
+        for gx in 0..=42 {
+            for gy in 0..=38 {
+                let p = Point::new(gx as f32 * 10.0, gy as f32 * 10.0);
+                assert_eq!(scene.pick(p), scene.pick_linear_oracle(p), "{tag} at {p:?}");
+            }
+        }
+        let seam = 167.66412_f32;
+        for x in [163.69466_f32, seam.next_down(), seam, seam.next_up(), 169.64885_f32] {
+            for y in [40.0_f32, 52.0_f32, 64.0_f32] {
+                let p = Point::new(x, y);
+                assert_eq!(scene.pick(p), scene.pick_linear_oracle(p), "{tag} shared edge at {p:?}");
+            }
+        }
+    };
+
+    work::take(&work::OWNED_GRID_BUILDS);
+    for f in [0.0f32, 0.5, 0.75, 1.0] {
+        scene.set_fraction(f);
+        probe_all(&scene, &format!("f={f}"));
+    }
+    assert_eq!(work::take(&work::OWNED_GRID_BUILDS), 1, "swept grid is built once across all fractions in [0, 1]");
+
+    scene.set_transform(Key::of("deco"), Transform::translate(50.0, 50.0));
+    probe_all(&scene, "after decorative slot move");
+    assert_eq!(work::take(&work::OWNED_GRID_BUILDS), 0, "moving a decorative slot does not rebuild the owned grid");
+
+    scene.advance(0.6);
+    probe_all(&scene, "after fading slot crosses 0.5");
+    assert_eq!(work::take(&work::OWNED_GRID_BUILDS), 0, "fade crossing 0.5 reuses the grid and refreshes extents");
+
+    scene.set_transform(Key::of("moving"), Transform::translate(120.0, -40.0));
+    probe_all(&scene, "after owned slot move");
+    assert_eq!(work::take(&work::OWNED_GRID_BUILDS), 1, "moving an owned slot rebuilds the grid once");
+
+    scene.set_fraction(1.25);
+    probe_all(&scene, "out-of-range fraction 1.25");
+}
+
+#[test]
+fn ring_1500_binned_pick_matches_oracle_across_fractions() {
+    let mut b = SceneBuilder::new();
+    let centre = Point::new(200.0, 200.0);
+    let step = std::f32::consts::TAU / 1500.0;
+    let shift = step * 3.0;
+    let fill = Color::hex(0x3d8bf0);
+    let tint = Color::hex(0x60a5fa);
+    for i in 0..1500u32 {
+        let a0 = i as f32 * step;
+        let a1 = (i + 1) as f32 * step;
+        let angles = Tween::new((a0, a1), (a0 + shift, a1 + shift));
+        b.own(Some((Key::of(("slice", i)), Reach::EXACT)));
+        b.sector(Key::of(("inner", i)), centre, (80.0, 140.0), angles, 0.0, fill);
+        b.sector(Key::of(("outer", i)), centre, (140.0, 148.0), angles, 0.0, tint);
+    }
+    b.own(Some((Key::of("whole"), Reach::EXACT)));
+    b.rect(Key::of("centre"), Rect::new(160.0, 180.0, 240.0, 220.0), &RectStyle::fill(fill));
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+
+    work::take(&work::OWNED_GRID_BUILDS);
+    let mut max_pick_visits = 0usize;
+    for f in [0.0f32, 0.5, 0.75, 1.0] {
+        scene.set_fraction(f);
+        for gx in 0..=20 {
+            for gy in 0..=20 {
+                let p = Point::new(40.0 + gx as f32 * 16.0, 40.0 + gy as f32 * 16.0);
+                work::take(&work::OWNED_PICK_VISITS);
+                let got = scene.pick(p);
+                max_pick_visits = max_pick_visits.max(work::take(&work::OWNED_PICK_VISITS));
+                let want = scene.pick_linear_oracle(p);
+                assert_eq!(got, want, "ring mismatch at f={f}, p={p:?}");
+            }
+        }
+    }
+    assert_eq!(work::take(&work::OWNED_GRID_BUILDS), 1, "one grid build across all four fractions");
+    assert!(max_pick_visits <= 120, "max pick visits on 1,500-slice tweening ring: {max_pick_visits}");
+}
+
+#[test]
+fn abutting_owned_boxes_never_drop_the_pointer_at_a_shared_edge() {
+    let a = 163.69466_f32;
+    let seam = 167.66412_f32;
+    let b = 169.64885_f32;
+    let fill = Color::hex(0x3d8bf0);
+
+    for radius in [0.0_f32, 2.0_f32] {
+        let mut vb = SceneBuilder::new();
+        vb.own(Some((Key::of("first"), Reach::EXACT)));
+        vb.rect(Key::of("first-box"), Rect::new(a, 0.0, seam, 20.0), &RectStyle::fill(fill).radius(radius));
+        vb.own(Some((Key::of("second"), Reach::EXACT)));
+        vb.rect(Key::of("second-box"), Rect::new(seam, 0.0, b, 20.0), &RectStyle::fill(fill).radius(radius));
+        let mut scene = Scene::new();
+        scene.reconcile_from(&mut vb, Fades::NONE);
+
+        let mut xs: Vec<f32> = (0..=60).map(|i| a + (b - a) * (i as f32 / 60.0)).collect();
+        xs.extend([seam.next_down().next_down(), seam.next_down(), seam, seam.next_up(), seam.next_up().next_up()]);
+        for x in xs {
+            let p = Point::new(x, 10.0);
+            let got = scene.pick(p);
+            assert_eq!(got, scene.pick_linear_oracle(p), "vertical radius={radius} oracle mismatch at {p:?}");
+            let key = got.map(|h| h.key);
+            assert!(
+                key == Some(Key::of("first")) || key == Some(Key::of("second")),
+                "vertical radius={radius} fell through at x={x:?}: got {key:?}"
+            );
+        }
+        assert_eq!(scene.pick(Point::new(seam, 10.0)).map(|h| h.key), Some(Key::of("second")), "vertical radius={radius} later mark wins on shared edge");
+        assert_eq!(scene.pick(Point::new(seam.next_down(), 10.0)).map(|h| h.key), Some(Key::of("first")), "vertical radius={radius} left neighbour picks first");
+        assert_eq!(scene.pick(Point::new(seam.next_up(), 10.0)).map(|h| h.key), Some(Key::of("second")), "vertical radius={radius} right neighbour picks second");
+
+        let mut hb = SceneBuilder::new();
+        hb.own(Some((Key::of("top"), Reach::EXACT)));
+        hb.rect(Key::of("top-box"), Rect::new(0.0, a, 20.0, seam), &RectStyle::fill(fill).radius(radius));
+        hb.own(Some((Key::of("bottom"), Reach::EXACT)));
+        hb.rect(Key::of("bottom-box"), Rect::new(0.0, seam, 20.0, b), &RectStyle::fill(fill).radius(radius));
+        let mut hscene = Scene::new();
+        hscene.reconcile_from(&mut hb, Fades::NONE);
+
+        let mut ys: Vec<f32> = (0..=60).map(|i| a + (b - a) * (i as f32 / 60.0)).collect();
+        ys.extend([seam.next_down().next_down(), seam.next_down(), seam, seam.next_up(), seam.next_up().next_up()]);
+        for y in ys {
+            let p = Point::new(10.0, y);
+            let got = hscene.pick(p);
+            assert_eq!(got, hscene.pick_linear_oracle(p), "horizontal radius={radius} oracle mismatch at {p:?}");
+            let key = got.map(|h| h.key);
+            assert!(
+                key == Some(Key::of("top")) || key == Some(Key::of("bottom")),
+                "horizontal radius={radius} fell through at y={y:?}: got {key:?}"
+            );
+        }
+        assert_eq!(hscene.pick(Point::new(10.0, seam)).map(|h| h.key), Some(Key::of("bottom")), "horizontal radius={radius} later mark wins on shared edge");
+        assert_eq!(hscene.pick(Point::new(10.0, seam.next_down())).map(|h| h.key), Some(Key::of("top")), "horizontal radius={radius} upper neighbour picks top");
+        assert_eq!(hscene.pick(Point::new(10.0, seam.next_up())).map(|h| h.key), Some(Key::of("bottom")), "horizontal radius={radius} lower neighbour picks bottom");
+    }
+}
+
+#[test]
+fn abutting_owned_bands_areas_and_capsules_hold_their_shared_seams() {
+    let a = 163.69466_f32;
+    let seam = 167.66412_f32;
+    let b = 169.64885_f32;
+    let fill = Color::hex(0x3d8bf0);
+
+    let mut bb = SceneBuilder::new();
+    bb.own(Some((Key::of("band-left"), Reach::EXACT)));
+    bb.band(Key::of("bl"), (a, seam), BandEdges { a0: -100.0, a1: 40.0, b0: 0.000007_f32, b1: 40.0 }, &BandStyle::solid(fill).curvature(0.3));
+    let mut bl_only = Scene::new();
+    bl_only.reconcile_from(&mut bb, Fades::NONE);
+    assert_eq!(bl_only.pick(Point::new(seam, 0.000007_f32)).map(|h| h.key), Some(Key::of("band-left")), "band right-end top edge is exact at u=1");
+
+    let mut bb2 = SceneBuilder::new();
+    bb2.own(Some((Key::of("band-left"), Reach::EXACT)));
+    bb2.band(Key::of("bl"), (a, seam), BandEdges { a0: 10.0, a1: 40.0, b0: 15.0, b1: 45.0 }, &BandStyle::solid(fill).curvature(0.3));
+    bb2.own(Some((Key::of("band-right"), Reach::EXACT)));
+    bb2.band(Key::of("br"), (seam, b), BandEdges { a0: 15.0, a1: 45.0, b0: 10.0, b1: 50.0 }, &BandStyle::solid(fill).curvature(0.3));
+    let mut bscene = Scene::new();
+    bscene.reconcile_from(&mut bb2, Fades::NONE);
+    for x in [seam.next_down(), seam, seam.next_up()] {
+        let p = Point::new(x, 20.0);
+        let got = bscene.pick(p);
+        assert_eq!(got, bscene.pick_linear_oracle(p));
+        assert!(got.is_some(), "abutting bands fell through at {p:?}");
+    }
+    assert_eq!(bscene.pick(Point::new(seam, 20.0)).map(|h| h.key), Some(Key::of("band-right")), "later band wins on shared x edge");
+    assert_eq!(bscene.pick(Point::new(seam.next_down(), 20.0)).map(|h| h.key), Some(Key::of("band-left")));
+    assert_eq!(bscene.pick(Point::new(seam.next_up(), 20.0)).map(|h| h.key), Some(Key::of("band-right")));
+
+    let mut sb = SceneBuilder::new();
+    sb.own(Some((Key::of("stack-top"), Reach::EXACT)));
+    sb.band(Key::of("st"), (a, b), BandEdges { a0: 10.0, a1: 30.0, b0: 20.0, b1: 50.0 }, &BandStyle::solid(fill).curvature(0.4));
+    sb.own(Some((Key::of("stack-bot"), Reach::EXACT)));
+    sb.band(Key::of("sb"), (a, b), BandEdges { a0: 30.0, a1: 60.0, b0: 50.0, b1: 80.0 }, &BandStyle::solid(fill).curvature(0.4));
+    let mut sscene = Scene::new();
+    sscene.reconcile_from(&mut sb, Fades::NONE);
+    for i in 0..=20 {
+        let u = i as f32 / 20.0;
+        let x = a + (b - a) * u;
+        let e = band_ease((x - a) / (b - a), 0.4).0;
+        let y = if e == 1.0 { 50.0 } else { 30.0 + (50.0 - 30.0) * e };
+        let p = Point::new(x, y);
+        assert_eq!(sscene.pick(p), sscene.pick_linear_oracle(p));
+        assert_eq!(sscene.pick(p).map(|h| h.key), Some(Key::of("stack-bot")), "stacked band shared curve at {p:?}");
+        assert_eq!(sscene.pick(Point::new(x, y.next_down())).map(|h| h.key), Some(Key::of("stack-top")));
+        assert_eq!(sscene.pick(Point::new(x, y.next_up())).map(|h| h.key), Some(Key::of("stack-bot")));
+    }
+
+    let mut ab_only = SceneBuilder::new();
+    ab_only.own(Some((Key::of("area-left"), Reach::EXACT)));
+    ab_only.area(Key::of("al"), Area { x0: a, x1: seam, top0: -100.0, top1: 0.000007_f32, bottom: 120.0 }, &AreaPaint::Solid(fill));
+    let mut a_only = Scene::new();
+    a_only.reconcile_from(&mut ab_only, Fades::NONE);
+    assert_eq!(a_only.pick(Point::new(seam, 0.000007_f32)).map(|h| h.key), Some(Key::of("area-left")), "trapezoid right-end top edge is exact at u=1");
+
+    let mut ab = SceneBuilder::new();
+    ab.own(Some((Key::of("area-left"), Reach::EXACT)));
+    ab.area(Key::of("al"), Area { x0: a, x1: seam, top0: 10.0, top1: 15.0, bottom: 120.0 }, &AreaPaint::Solid(fill));
+    ab.own(Some((Key::of("area-right"), Reach::EXACT)));
+    ab.area(Key::of("ar"), Area { x0: seam, x1: b, top0: 15.0, top1: 25.0, bottom: 120.0 }, &AreaPaint::Solid(fill));
+    let mut ascene = Scene::new();
+    ascene.reconcile_from(&mut ab, Fades::NONE);
+    for x in [seam.next_down(), seam, seam.next_up()] {
+        let p = Point::new(x, 40.0);
+        assert_eq!(ascene.pick(p), ascene.pick_linear_oracle(p));
+    }
+    assert_eq!(ascene.pick(Point::new(seam, 40.0)).map(|h| h.key), Some(Key::of("area-right")), "later area wins on shared x edge");
+    assert_eq!(ascene.pick(Point::new(seam.next_down(), 40.0)).map(|h| h.key), Some(Key::of("area-left")));
+    assert_eq!(ascene.pick(Point::new(seam.next_up(), 40.0)).map(|h| h.key), Some(Key::of("area-right")));
+
+    let mut cb = SceneBuilder::new();
+    cb.own(Some((Key::of("cap-a"), Reach::EXACT)));
+    cb.line(Key::of("ca"), (Point::new(a, 10.0), Point::new(seam, 20.0)), 4.0, fill);
+    cb.own(Some((Key::of("cap-b"), Reach::EXACT)));
+    cb.line(Key::of("cb"), (Point::new(seam, 20.0), Point::new(b, 15.0)), 4.0, fill);
+    let mut cscene = Scene::new();
+    cscene.reconcile_from(&mut cb, Fades::NONE);
+    let joint = Point::new(seam, 20.0);
+    assert_eq!(cscene.pick(joint), cscene.pick_linear_oracle(joint));
+    assert_eq!(cscene.pick(joint).map(|h| h.key), Some(Key::of("cap-b")), "later capsule wins at shared vertex");
+    assert_eq!(cscene.pick(Point::new(seam.next_down(), 20.0)).map(|h| h.key), Some(Key::of("cap-b")));
+}

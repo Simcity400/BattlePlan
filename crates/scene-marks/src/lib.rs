@@ -28,6 +28,9 @@ pub(crate) mod work {
         pub static CLIP_REMAP: Cell<usize> = const { Cell::new(0) };
         pub static MOTION_VISITS: Cell<usize> = const { Cell::new(0) };
         pub static HIT_TESTS: Cell<usize> = const { Cell::new(0) };
+        pub static OWNED_PICK_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static OWNED_EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static OWNED_GRID_BUILDS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn add(counter: &'static LocalKey<Cell<usize>>, n: usize) {

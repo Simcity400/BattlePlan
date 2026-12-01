@@ -150,10 +150,38 @@ struct Region {
     len: u32,
 }
 
+const TARGET_CELL_PX: f32 = 16.0;
+const MAX_GRID_CELLS: usize = 4096;
+const MAX_REGION_CELLS: usize = 256;
+
+#[derive(Clone, Debug, Default)]
+struct ExtentCache {
+    epoch: u64,
+    values: KeyMap<Option<Rect>>,
+}
+
+#[derive(Clone, Debug)]
+struct Grid {
+    bounds: Rect,
+    inv_cell: f32,
+    cols: u32,
+    rows: u32,
+    offsets: Vec<u32>,
+    entries: Vec<u32>,
+    overflow: Vec<u32>,
+    swept: bool,
+    fraction_bits: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Owned {
     regions: Vec<Region>,
     pool: Vec<u32>,
+    target_head: KeyMap<u32>,
+    target_next: Vec<u32>,
+    slot_used: Vec<bool>,
+    grid: std::cell::RefCell<Option<Grid>>,
+    extents: std::cell::RefCell<ExtentCache>,
 }
 
 #[derive(Clone, Debug)]
@@ -1012,6 +1040,11 @@ impl Scene {
             st.base = transform;
             self.dirty_slots.push(u32::from(idx));
             self.pick_epoch += 1;
+            if let Some(owned) = self.owned.get_mut()
+                && owned.slot_used.get(usize::from(idx)).copied().unwrap_or(false)
+            {
+                *owned.grid.get_mut() = None;
+            }
         }
         true
     }
@@ -1149,11 +1182,145 @@ impl Scene {
                 let st = &self.marks[key];
                 let Some(o) = st.owner else { continue };
                 let start = owned.pool.len() as u32;
+                for &i in &st.pool {
+                    let slot = usize::from(self.pool[i as usize].slot);
+                    if slot >= owned.slot_used.len() {
+                        owned.slot_used.resize(slot + 1, false);
+                    }
+                    owned.slot_used[slot] = true;
+                }
                 owned.pool.extend_from_slice(&st.pool);
+                let idx = owned.regions.len() as u32;
                 owned.regions.push(Region { target: o.key, reach: o.reach, laid: st.laid, start, len: st.pool.len() as u32 });
+                let prev = owned.target_head.insert(o.key, idx).unwrap_or(u32::MAX);
+                owned.target_next.push(prev);
             }
             owned
         })
+    }
+
+    fn region_bin_bounds(&self, owned: &Owned, region: &Region, fraction: Option<f32>) -> Option<Rect> {
+        self.records(owned, region)
+            .filter_map(|r| {
+                let t = self.slot_transform(r.slot);
+                let b = crate::pick::bounds(r, &t, fraction, region.laid, region.reach)?;
+                let clip = self.clip_rect(r.clip);
+                if let Some(c) = clip
+                    && (c.x1 <= c.x0 || c.y1 <= c.y0)
+                {
+                    return None;
+                }
+                let shown = clipped(b, clip);
+                (shown.x1 >= shown.x0 && shown.y1 >= shown.y0).then_some(shown)
+            })
+            .reduce(|a, b| a.union(&b))
+    }
+
+    fn build_grid(&self, owned: &Owned, swept: bool) -> Grid {
+        #[cfg(test)]
+        crate::work::add(&crate::work::OWNED_GRID_BUILDS, 1);
+        let fraction = if swept { None } else { Some(self.fraction) };
+        let fraction_bits = self.fraction.to_bits();
+        let mut bboxes = Vec::with_capacity(owned.regions.len());
+        let mut bounds: Option<Rect> = None;
+        for region in &owned.regions {
+            let b = self.region_bin_bounds(owned, region, fraction);
+            if let Some(rect) = b {
+                bounds = Some(match bounds {
+                    Some(acc) => acc.union(&rect),
+                    None => rect,
+                });
+            }
+            bboxes.push(b);
+        }
+        let Some(bounds) = bounds else {
+            return Grid {
+                bounds: Rect::default(),
+                inv_cell: 0.0,
+                cols: 0,
+                rows: 0,
+                offsets: Vec::new(),
+                entries: Vec::new(),
+                overflow: Vec::new(),
+                swept,
+                fraction_bits,
+            };
+        };
+        let w = bounds.width().max(1.0);
+        let h = bounds.height().max(1.0);
+        let area = (f64::from(w) * f64::from(h)).max(1.0);
+        let cell = TARGET_CELL_PX
+            .max((area / MAX_GRID_CELLS as f64).sqrt() as f32)
+            .max(w / MAX_GRID_CELLS as f32)
+            .max(h / MAX_GRID_CELLS as f32);
+        let inv_cell = 1.0 / cell;
+        let cols = ((w * inv_cell).ceil() as u32).max(1);
+        let rows = ((h * inv_cell).ceil() as u32).max(1);
+        let total_cells = (cols as usize) * (rows as usize);
+        let cell_span = |b: Rect| {
+            let x0 = (((b.x0 - bounds.x0) * inv_cell).floor() as i64).clamp(0, i64::from(cols) - 1) as u32;
+            let x1 = (((b.x1 - bounds.x0) * inv_cell).floor() as i64).clamp(0, i64::from(cols) - 1) as u32;
+            let y0 = (((b.y0 - bounds.y0) * inv_cell).floor() as i64).clamp(0, i64::from(rows) - 1) as u32;
+            let y1 = (((b.y1 - bounds.y0) * inv_cell).floor() as i64).clamp(0, i64::from(rows) - 1) as u32;
+            (x0, x1, y0, y1)
+        };
+        let mut counts = vec![0u32; total_cells];
+        let mut overflow = Vec::new();
+        for (idx, b) in bboxes.iter().enumerate() {
+            let Some(b) = *b else { continue };
+            let (x0, x1, y0, y1) = cell_span(b);
+            let span = (x1 - x0 + 1) as usize * (y1 - y0 + 1) as usize;
+            if span > MAX_REGION_CELLS {
+                overflow.push(idx as u32);
+                continue;
+            }
+            for cy in y0..=y1 {
+                let row = (cy * cols) as usize;
+                for cx in x0..=x1 {
+                    counts[row + cx as usize] += 1;
+                }
+            }
+        }
+        let mut offsets = Vec::with_capacity(total_cells + 1);
+        let mut total_entries = 0u32;
+        for c in counts {
+            offsets.push(total_entries);
+            total_entries += c;
+        }
+        offsets.push(total_entries);
+        let mut cursor = offsets[..total_cells].to_vec();
+        let mut entries = vec![0u32; total_entries as usize];
+        for (idx, b) in bboxes.iter().enumerate() {
+            let Some(b) = *b else { continue };
+            let (x0, x1, y0, y1) = cell_span(b);
+            let span = (x1 - x0 + 1) as usize * (y1 - y0 + 1) as usize;
+            if span > MAX_REGION_CELLS {
+                continue;
+            }
+            for cy in y0..=y1 {
+                let row = (cy * cols) as usize;
+                for cx in x0..=x1 {
+                    let c = row + cx as usize;
+                    entries[cursor[c] as usize] = idx as u32;
+                    cursor[c] += 1;
+                }
+            }
+        }
+        Grid { bounds, inv_cell, cols, rows, offsets, entries, overflow, swept, fraction_bits }
+    }
+
+    fn ensure_grid(&self, owned: &Owned) {
+        let use_swept = (0.0..=1.0).contains(&self.fraction);
+        let fbits = self.fraction.to_bits();
+        let needs = match owned.grid.borrow().as_ref() {
+            None => true,
+            Some(g) if use_swept => !g.swept,
+            Some(g) => g.swept || g.fraction_bits != fbits,
+        };
+        if needs {
+            let built = self.build_grid(owned, use_swept);
+            *owned.grid.borrow_mut() = Some(built);
+        }
     }
 
     fn records<'a>(&'a self, owned: &'a Owned, region: &Region) -> impl Iterator<Item = &'a Record> + 'a {
@@ -1162,7 +1329,10 @@ impl Scene {
 
     fn holding(&self, owned: &Owned, region: &Region, point: Point) -> Option<Transform> {
         #[cfg(test)]
-        crate::work::add(&crate::work::HIT_TESTS, 1);
+        {
+            crate::work::add(&crate::work::HIT_TESTS, 1);
+            crate::work::add(&crate::work::OWNED_PICK_VISITS, 1);
+        }
         self.records(owned, region).find_map(|r| {
             let t = self.slot_transform(r.slot);
             let held = self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && crate::pick::holds(r, &t, self.fraction, region.laid, region.reach, point);
@@ -1190,19 +1360,122 @@ impl Scene {
 
     fn owned_extent(&self, key: Key) -> Option<Rect> {
         let owned = self.owned_index();
-        owned.regions.iter().filter(|r| r.target == key).filter_map(|r| self.region_extent(owned, r)).reduce(|a, b| a.union(&b))
+        let Some(&head) = owned.target_head.get(&key) else { return None };
+        {
+            let mut cache = owned.extents.borrow_mut();
+            if cache.epoch != self.pick_epoch {
+                cache.values.clear();
+                cache.epoch = self.pick_epoch;
+            }
+            if let Some(&cached) = cache.values.get(&key) {
+                return cached;
+            }
+        }
+        let mut cur = head;
+        let mut acc: Option<Rect> = None;
+        while cur != u32::MAX {
+            #[cfg(test)]
+            crate::work::add(&crate::work::OWNED_EXTENT_VISITS, 1);
+            if let Some(ext) = self.region_extent(owned, &owned.regions[cur as usize]) {
+                acc = Some(match acc {
+                    Some(a) => a.union(&ext),
+                    None => ext,
+                });
+            }
+            cur = owned.target_next[cur as usize];
+        }
+        let mut cache = owned.extents.borrow_mut();
+        if cache.epoch == self.pick_epoch {
+            cache.values.insert(key, acc);
+        }
+        acc
     }
 
     pub fn pick(&self, point: Point) -> Option<Hit> {
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return None;
+        }
         let owned = self.owned_index();
-        for region in owned.regions.iter().rev() {
-            if let Some(t) = self.holding(owned, region, point) {
-                let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
-                let rect = self.owned_extent(region.target).unwrap_or(Rect::new(point.x, point.y, point.x, point.y));
-                return Some(Hit { key: region.target, rect, local });
+        if !owned.regions.is_empty() && self.fraction.is_finite() {
+            self.ensure_grid(owned);
+            let grid_ref = owned.grid.borrow();
+            if let Some(grid) = grid_ref.as_ref()
+                && grid.cols > 0
+                && point.x >= grid.bounds.x0
+                && point.x <= grid.bounds.x1
+                && point.y >= grid.bounds.y0
+                && point.y <= grid.bounds.y1
+            {
+                let cx = (((point.x - grid.bounds.x0) * grid.inv_cell).floor() as i64).clamp(0, i64::from(grid.cols) - 1) as u32;
+                let cy = (((point.y - grid.bounds.y0) * grid.inv_cell).floor() as i64).clamp(0, i64::from(grid.rows) - 1) as u32;
+                let c = (cy * grid.cols + cx) as usize;
+                let bin = &grid.entries[grid.offsets[c] as usize..grid.offsets[c + 1] as usize];
+                let over = &grid.overflow[..];
+                let mut bi = bin.len();
+                let mut oi = over.len();
+                while bi > 0 || oi > 0 {
+                    let idx = match (bi > 0, oi > 0) {
+                        (true, true) if bin[bi - 1] > over[oi - 1] => {
+                            bi -= 1;
+                            bin[bi]
+                        }
+                        (true, false) => {
+                            bi -= 1;
+                            bin[bi]
+                        }
+                        _ => {
+                            oi -= 1;
+                            over[oi]
+                        }
+                    };
+                    let region = &owned.regions[idx as usize];
+                    if let Some(t) = self.holding(owned, region, point) {
+                        drop(grid_ref);
+                        let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
+                        let rect = self.owned_extent(region.target).unwrap_or(Rect::new(point.x, point.y, point.x, point.y));
+                        return Some(Hit { key: region.target, rect, local });
+                    }
+                }
             }
         }
         self.regions().find_map(|(h, clip)| self.posed(h, clip, point))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pick_linear_oracle(&self, point: Point) -> Option<Hit> {
+        let owned = self.owned_index();
+        for region in owned.regions.iter().rev() {
+            let held = self.records(owned, region).find_map(|r| {
+                let t = self.slot_transform(r.slot);
+                let ok = self.takes_input(r.slot) && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && crate::pick::holds(r, &t, self.fraction, region.laid, region.reach, point);
+                ok.then_some(t)
+            });
+            if let Some(t) = held {
+                let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
+                let rect = owned
+                    .regions
+                    .iter()
+                    .filter(|r| r.target == region.target)
+                    .filter_map(|r| self.region_extent(owned, r))
+                    .reduce(|a, b| a.union(&b))
+                    .unwrap_or(Rect::new(point.x, point.y, point.x, point.y));
+                return Some(Hit { key: region.target, rect, local });
+            }
+        }
+        self.regions().find_map(|(h, clip)| {
+            if !self.takes_input(h.slot) || clip.is_some_and(|c| !c.contains(point)) {
+                return None;
+            }
+            let t = self.slot_transform(h.slot);
+            if !h.shape.contains(&t, self.fraction, point) {
+                return None;
+            }
+            let local = Point::new((point.x - t.translate.x) / t.scale.x, (point.y - t.translate.y) / t.scale.y);
+            if !(local.x.is_finite() && local.y.is_finite()) {
+                return None;
+            }
+            Some(Hit { key: h.key, rect: clipped(h.shape.extent(&t, self.fraction), clip), local })
+        })
     }
 
     fn regions(&self) -> impl Iterator<Item = (&BuiltHit, Option<Rect>)> + '_ {
