@@ -175,17 +175,15 @@ impl Decoder {
     }
 
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<Vec<Record>, CodecError> {
-        let mut cleared = segment_starts(hour).then(|| self.clear());
         let (defined, absent) = (self.table.len(), self.absent);
+        let mut cleared = segment_starts(hour).then(|| self.clear());
         let records = self.records(bytes, &mut cleared);
         if records.is_err() {
-            match cleared {
-                Some((table, absent)) => (self.table, self.absent) = (table, absent),
-                None => {
-                    self.table.truncate(defined);
-                    self.absent = absent;
-                }
+            if let Some((table, _)) = cleared {
+                self.table = table;
             }
+            self.table.truncate(defined);
+            self.absent = absent;
         }
         records
     }
