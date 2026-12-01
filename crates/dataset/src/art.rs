@@ -5,15 +5,20 @@ use widget_core::Art;
 pub const FLAG_PREFIX: &str = "flag-chain/1/";
 pub const EQUIPMENT_SPRITE_PREFIX: &str = "equipment/1/sprite/";
 pub const EQUIPMENT_PATH_PREFIX: &str = "equipment/1/path/";
+pub const EQUIPMENT_UNRESOLVED_PREFIX: &str = "equipment/1/unresolved/";
 pub const UNIT_PREFIX: &str = "unit/1/";
 pub const SPRITE_PREFIX: &str = "sprite/1/";
 pub const PORTRAIT_PREFIX: &str = "portrait/1/";
 pub const RESOURCE_PREFIX: &str = "resource/1/";
 
+pub const EQUIPMENT_POOL_REASON: &str = "Equipment icon uses a graphics pool chosen from country, ideology, culture, faction and continent at the hour";
+pub const EQUIPMENT_FALLBACK_REASON: &str = "Equipment icon uses fallback rules over country, culture, technology and equipment family at the hour";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EquipmentIcon<'a> {
     Sprite(&'a str),
     Path(&'a str),
+    Unresolved(&'a str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -45,8 +50,29 @@ pub fn equipment(icon: EquipmentIcon<'_>, short: impl Into<Arc<str>>) -> Art {
     let handle = match icon {
         EquipmentIcon::Sprite(name) => format!("{EQUIPMENT_SPRITE_PREFIX}{name}"),
         EquipmentIcon::Path(path) => format!("{EQUIPMENT_PATH_PREFIX}{path}"),
+        EquipmentIcon::Unresolved(reason) => format!("{EQUIPMENT_UNRESOLVED_PREFIX}{reason}"),
     };
     Art::new(handle, short)
+}
+
+pub fn recorded_equipment_icon(icon_active: u8, icon_kind: u32, icon: &[u8]) -> EquipmentIcon<'_> {
+    if icon_kind == 1 && icon == b"." {
+        return EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON);
+    }
+    if icon_active == 0 {
+        return EquipmentIcon::Unresolved(EQUIPMENT_FALLBACK_REASON);
+    }
+    let Ok(text) = std::str::from_utf8(icon) else {
+        return EquipmentIcon::Unresolved("Recorded equipment icon is not UTF-8");
+    };
+    if text.is_empty() || text.contains('\0') {
+        return EquipmentIcon::Unresolved("Recorded equipment icon is empty");
+    }
+    match icon_kind {
+        0 => EquipmentIcon::Sprite(text),
+        1 => EquipmentIcon::Path(text),
+        _ => EquipmentIcon::Unresolved("Recorded equipment icon has an unsupported kind"),
+    }
 }
 
 pub fn unit(unit: &str, short: impl Into<Arc<str>>) -> Art {
@@ -90,6 +116,9 @@ pub fn parse(handle: &str) -> Result<Handle<'_>, String> {
     if let Some(rest) = handle.strip_prefix(EQUIPMENT_PATH_PREFIX) {
         return Ok(Handle::Equipment(EquipmentIcon::Path(non_empty(handle, "equipment", rest)?)));
     }
+    if let Some(rest) = handle.strip_prefix(EQUIPMENT_UNRESOLVED_PREFIX) {
+        return Ok(Handle::Equipment(EquipmentIcon::Unresolved(non_empty(handle, "equipment", rest)?)));
+    }
     if let Some(rest) = handle.strip_prefix(UNIT_PREFIX) {
         return Ok(Handle::Unit(non_empty(handle, "unit", rest)?));
     }
@@ -129,6 +158,9 @@ mod tests {
         let eq_path = equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.dds"), "carbine");
         assert_eq!(parse(&eq_path.handle), Ok(Handle::Equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.dds"))));
 
+        let eq_unresolved = equipment(EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON), "carbine");
+        assert_eq!(parse(&eq_unresolved.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON))));
+
         let built_unit = unit("zz_troopers", "TR");
         assert_eq!(&*built_unit.short, "TR");
         assert_eq!(parse(&built_unit.handle), Ok(Handle::Unit("zz_troopers")));
@@ -163,6 +195,7 @@ mod tests {
             "flag-chain/1/;ZZA",
             "equipment/1/sprite/",
             "equipment/1/path/",
+            "equipment/1/unresolved/",
             "equipment/1/sprite/bad\0name",
             "unit/1/",
             "unit/1/bad\0unit",
@@ -179,5 +212,17 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }
+    }
+
+    #[test]
+    fn recorded_equipment_icon_distinguishes_explicit_icons_from_hour_dependent_rules() {
+        assert_eq!(recorded_equipment_icon(1, 0, b"GFX_zz_carbine"), EquipmentIcon::Sprite("GFX_zz_carbine"));
+        assert_eq!(recorded_equipment_icon(1, 1, b"gfx/interface/zz_carbine.dds"), EquipmentIcon::Path("gfx/interface/zz_carbine.dds"));
+        assert_eq!(recorded_equipment_icon(1, 1, b"."), EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON));
+        assert_eq!(recorded_equipment_icon(0, 1, b"."), EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON));
+        assert_eq!(recorded_equipment_icon(0, 0, b"GFX_zz_carbine"), EquipmentIcon::Unresolved(EQUIPMENT_FALLBACK_REASON));
+        assert!(matches!(recorded_equipment_icon(1, 0, b""), EquipmentIcon::Unresolved(why) if why.contains("empty")));
+        assert!(matches!(recorded_equipment_icon(1, 0, b"\xff"), EquipmentIcon::Unresolved(why) if why.contains("UTF-8")));
+        assert!(matches!(recorded_equipment_icon(1, 2, b"GFX_zz_carbine"), EquipmentIcon::Unresolved(why) if why.contains("unsupported")));
     }
 }
