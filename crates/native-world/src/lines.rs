@@ -36,3 +36,7 @@ lines!(AIR_FORCE_LINES, AIR_FORCE, air_force, air_force_step, "air-force-size", 
 pub const NAVY: Look = Look { measure: "Ships", format: Format::Integer, decimals: 0, step: true, absent: crate::navy::ABSENT };
 
 lines!(NAVY_LINES, NAVY, navy, navy_step, "navy-size", "lines", "Navy size", "Naval", "Lines", crate::navy::NAVY);
+
+pub const NUCLEAR: Look = Look { measure: "Nuclear weapons", format: Format::Integer, decimals: 0, step: true, absent: crate::nuclear::ABSENT };
+
+lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines", "Nuclear arsenal", "World", "Lines", crate::nuclear::NUCLEAR);

@@ -97,6 +97,16 @@ fn defaults(registration: Registration) -> dataset::Instance {
     descriptor.instance(descriptor.defaults())
 }
 
+fn stored(registration: Registration, variant: Variant) -> String {
+    bake::testing::stored_digest(&campaign(12, 120, variant), registration, &defaults(registration), &[33, 70])
+}
+
+fn keyed_by_holder_slot(registration: Registration) {
+    let ordinary = stored(registration, ORDINARY);
+    assert_eq!(stored(registration, Variant { stray: false, ..ORDINARY }), ordinary, "{}: a row whose country id no slot holds is withheld, so it stores nothing", registration.name());
+    assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), ordinary, "{}: rows are keyed by the slot holding their id, so other ids held by the same slots store the same bytes", registration.name());
+}
+
 fn pinned(registration: Registration, version: u32, digest: &str) {
     let instance = defaults(registration);
     let ordinary = campaign(12, 120, ORDINARY);
@@ -113,6 +123,13 @@ fn air_force_size_is_a_function_of_the_recording_and_pinned() {
 #[test]
 fn navy_size_is_a_function_of_the_recording_and_pinned() {
     pinned(Registration::Stream(&crate::navy::DATASET), 1, "4623 bytes 9835556cd81cf07944486e64e16cebadebab9b3e105b26837b5be67aa2d5330a");
+}
+
+#[test]
+fn nuclear_arsenal_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Stream(&crate::nuclear::DATASET);
+    keyed_by_holder_slot(registration);
+    pinned(registration, 1, "4078 bytes ae4c6288811722f5cefc6293c28d87183afa534127da2de45c5e4ecde27cc7f4");
 }
 
 struct Hours {
@@ -181,7 +198,7 @@ fn labels() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0)];
+const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crate::lines::NAVY_LINES, 0), (&crate::lines::NUCLEAR_LINES, 0)];
 
 #[test]
 fn every_country_line_view_names_its_lines_from_the_labels_and_shows_the_top_countries() {
