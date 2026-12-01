@@ -17,7 +17,7 @@ use timeline::{Cache, CacheKey, Span, ViewKey};
 use crate::drive::{self, Feed, Folding, Lane, Readers};
 use crate::streams::{self, StreamLane};
 use crate::test_fold::{Hours, Scripted, text};
-use crate::{Cost, Done, Pass};
+use crate::{Cost, Done};
 
 pub(crate) struct Ramp {
     out: SeriesOut,
@@ -149,7 +149,7 @@ fn rows(hour: i32) -> Vec<(u32, Vec<widget_core::model::Cell>)> {
 
 fn job(cache: &Cache, chunk: Span, kill: Option<i32>) -> Option<(Done, Done)> {
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", chunk.first().to_string()), 1), Pass::Fine)];
+    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", chunk.first().to_string()), 1))];
     let mut stream = [StreamLane::new(1, keys("ramp", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(Scripted::new(&["name"], rows))), Folding::Stream(Box::new(Ramp::new()))];
     let mut feed = Hours { stop: kill.map(|at| (&stop, at)) };
@@ -203,29 +203,6 @@ fn one_pass_writes_a_chain_and_a_stream_with_its_levels_and_a_killed_run_resumes
     assert_eq!(job(&cache2, chunk, Some(chunk.first() + 700)), None);
     assert_eq!(job(&cache2, chunk, None), Some((Done::Baked, Done::Baked)), "the resumed run finishes both units");
     assert_eq!(read_back(&cache2, &keys("ramp", chunk), chunk), stored, "a killed and resumed run stores the same bytes as a straight one");
-}
-
-fn damage(path: &std::path::Path) {
-    let mut bytes = std::fs::read(path).unwrap();
-    let at = bytes.len() - 3;
-    bytes[at] ^= 0x55;
-    std::fs::write(path, &bytes).unwrap();
-}
-
-#[test]
-fn a_damaged_level_is_rebuilt_from_its_hour_file_without_folding_again() {
-    let chunk = Span::new(4_100, 5_300).unwrap();
-    let root = crate::test_fold::temp_dir("stream-level-damage");
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    job(&cache, chunk, None).unwrap();
-    let keys = keys("ramp", chunk);
-    let stored = read_back(&cache, &keys, chunk);
-    damage(&cache.stream_path(&keys[2].1));
-    assert_eq!(streams::verify_unit(&cache, &keys, chunk).unwrap(), vec![true, true, false, true], "the damaged level is found by its checksum");
-    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Rebuilt, "a whole hour file rebuilds its levels");
-    assert_eq!(read_back(&cache, &keys, chunk), stored, "and the rebuilt levels are the ones the bake wrote");
-    damage(&cache.stream_path(&keys[0].1));
-    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Unusable, "a damaged hour file cannot rebuild its levels: the unit is folded again");
 }
 
 #[test]
@@ -411,7 +388,7 @@ fn a_busy_stream_does_not_buffer_the_rest_of_another_lanes_pass() {
     Ramp::new().seed(&mut first);
     let held = cache.stream_writer(&ramp[0].1, chunk, &first).unwrap();
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1), Pass::Fine)];
+    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1))];
     let mut stream = [StreamLane::new(1, ramp, chunk)];
     let mut folds = [Folding::Chain(Box::new(Scripted::new(&["name"], rows))), Folding::Stream(Box::new(Ramp::new()))];
     drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
@@ -431,7 +408,7 @@ fn a_busy_chain_beside_its_own_series_does_not_buffer_its_cells() {
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1);
     let held = drive::acquire(&cache, &key, chunk, || counted().shown.state()).unwrap().unwrap();
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(key, Pass::Fine)];
+    let mut lanes = [Lane::new(key)];
     let mut stream = [StreamLane::new(0, keys("counted", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(counted()))];
     drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);

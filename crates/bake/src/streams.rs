@@ -70,7 +70,7 @@ impl StreamLane {
         Ok(())
     }
 
-    pub(crate) fn emit(&mut self, cache: &Cache, chunk: Span, hour: i32, fold: &mut Folding) -> Result<(), Error> {
+    pub(crate) fn take(&mut self, chunk: Span, hour: i32, fold: &mut Folding) -> Option<String> {
         self.bytes.clear();
         self.scratch.clear();
         if hour == chunk.first() {
@@ -79,23 +79,18 @@ impl StreamLane {
         } else {
             fold.stream_take(&mut self.bytes);
         }
-        if let Err(refusal) = self.builder.hour(hour, &self.bytes) {
-            let why = format!("the levels refuse hour {hour} of the stream: {refusal}");
-            self.refused = Some(why.clone());
-            return Err(Error::Io(io::Error::other(why)));
-        }
-        if hour == chunk.first() {
-            let bytes = std::mem::take(&mut self.bytes);
-            let opened = self.open(cache, 0, chunk, &bytes);
-            self.bytes = bytes;
-            if !opened? {
-                return Ok(());
-            }
-        } else {
-            let bytes = std::mem::take(&mut self.bytes);
-            let appended = self.append(0, hour, &bytes);
-            self.bytes = bytes;
-            appended?;
+        let refusal = self.builder.hour(hour, &self.bytes).err()?;
+        let why = format!("the levels refuse hour {hour} of the stream: {refusal}");
+        self.refused = Some(why.clone());
+        Some(why)
+    }
+
+    pub(crate) fn write(&mut self, cache: &Cache, chunk: Span, hour: i32) -> Result<(), Error> {
+        let bytes = std::mem::take(&mut self.bytes);
+        let written = if hour == chunk.first() { self.open(cache, 0, chunk, &bytes) } else { self.append(0, hour, &bytes).map(|()| true) };
+        self.bytes = bytes;
+        if !written? {
+            return Ok(());
         }
         for (l, &shift) in LEVELS.iter().enumerate() {
             let at = l + 1;
@@ -157,8 +152,8 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut StreamLane) -> Finis
     if let Some(why) = lane.refused.take() {
         drop(writers);
         return Finished::Done(Err(match discard(cache, &lane.keys) {
-            Ok(true) => io::Error::other(why),
-            Ok(false) => io::Error::other(format!("{why}; a reader holds the unit's files, so they were not removed")),
+            Ok(true) => crate::fault(why),
+            Ok(false) => crate::fault(format!("{why}; a reader holds the unit's files, so they were not removed")),
             Err(error) => io::Error::other(format!("{why}; removing the unit's files failed: {error}")),
         }));
     }
@@ -205,42 +200,10 @@ fn io(error: Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-pub fn discard(cache: &Cache, keys: &[(Level, CacheKey)]) -> io::Result<bool> {
+pub(crate) fn discard(cache: &Cache, keys: &[(Level, CacheKey)]) -> io::Result<bool> {
     let mut all = true;
     for (_, key) in keys {
         all &= cache.discard_stream(key)?;
     }
     Ok(all)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Levels {
-    Rebuilt,
-    Held,
-    Unusable,
-}
-
-pub(crate) fn rebuild_levels(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> io::Result<Levels> {
-    let Some(mut cursor) = cache.open_stream(&keys[0].1, chunk).map_err(io)? else { return Ok(Levels::Unusable) };
-    if cursor.verify().map_err(io)?.is_some() || cursor.frontier().fine_through != chunk.last() {
-        return Ok(Levels::Unusable);
-    }
-    let mut hours: Vec<(i32, Vec<u8>)> = Vec::new();
-    cursor.each_hour(chunk.first(), chunk.last(), |hour, bytes| hours.push((hour, bytes.to_vec()))).map_err(io)?;
-    drop(cursor);
-    let levels = dataset::level::build(chunk, &hours).map_err(|e| io::Error::other(e.to_string()))?;
-    for (l, entries) in levels.iter().enumerate() {
-        let (level, key) = &keys[l + 1];
-        let span = level.span(chunk);
-        if !cache.discard_stream(key)? {
-            return Ok(Levels::Held);
-        }
-        let Some((first, rest)) = entries.split_first() else { return Ok(Levels::Unusable) };
-        let mut writer = cache.stream_writer(key, span, &first.1).map_err(io)?;
-        for (bucket, entry) in rest {
-            writer.append_hour(*bucket, entry).map_err(io)?;
-        }
-        writer.close().map_err(io)?;
-    }
-    Ok(if verify_unit(cache, keys, chunk).map_err(io)?.into_iter().all(|ok| ok) { Levels::Rebuilt } else { Levels::Unusable })
 }

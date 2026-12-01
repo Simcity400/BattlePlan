@@ -57,23 +57,25 @@ impl Folding {
         }
     }
 
-    fn settle(&mut self, chain: bool, stream: bool, scratch: &mut Vec<u8>) {
-        match self {
-            Folding::Chain(fold) if chain || stream => {
-                if !chain {
-                    scratch.clear();
-                    fold.take(scratch);
-                    scratch.clear();
-                    fold.take_day(scratch);
-                }
-                if !stream && let Some(series) = fold.series() {
-                    scratch.clear();
-                    series.take(scratch);
-                }
+    fn drain_unwanted(&mut self, chain: bool, stream: bool, scratch: &mut Vec<u8>) {
+        if let Folding::Chain(fold) = self {
+            if !chain && stream {
+                scratch.clear();
+                fold.take(scratch);
+                scratch.clear();
+                fold.take_day(scratch);
             }
-            Folding::Stream(_) if stream => {}
-            Folding::Idle => {}
-            _ => *self = Folding::Idle,
+            if chain && !stream && let Some(series) = fold.series() {
+                scratch.clear();
+                series.take(scratch);
+            }
+        }
+    }
+
+    fn fault(&self) -> Option<&str> {
+        match self {
+            Folding::Chain(fold) => fold.fault(),
+            Folding::Stream(_) | Folding::Idle => None,
         }
     }
 
@@ -295,53 +297,53 @@ pub(crate) struct Lane {
     pub done: Option<io::Result<Done>>,
     since: i32,
     pub(crate) commit: i32,
-    pub(crate) days: bool,
-    pub(crate) hours: bool,
+    changed: bool,
+    day_changed: bool,
     bytes: Vec<u8>,
     day_bytes: Vec<u8>,
 }
 
 impl Lane {
     pub(crate) fn new(key: CacheKey) -> Self {
-        Self { fold: None, key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, days: true, hours: true, bytes: Vec::new(), day_bytes: Vec::new() }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_pass(key: CacheKey, pass: crate::Pass) -> Self {
-        Self { hours: pass == crate::Pass::Fine, ..Self::new(key) }
+        Self { fold: None, key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS, changed: false, day_changed: false, bytes: Vec::new(), day_bytes: Vec::new() }
     }
 
     fn complete(&self) -> bool {
-        self.writer.as_ref().is_some_and(|w| if self.hours { w.next_hour().is_none() } else { w.next_day().is_none() })
+        self.writer.as_ref().is_some_and(|w| w.next_hour().is_none())
     }
 
-    fn misplaced(&mut self, hour: i32, fold: &dyn Fold) -> bool {
-        let Some(why) = fold.fault() else { return false };
-        self.done = Some(Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})"))));
-        true
-    }
-
-    fn emit(&mut self, chunk: Span, hour: i32, fold: &mut dyn Fold) -> Result<(), Error> {
-        if self.writer.is_none() {
-            return Ok(());
-        }
-        let day = chunk.day_of(hour);
+    fn take(&mut self, chunk: Span, hour: i32, fold: &mut dyn Fold) {
+        let first = hour == chunk.first();
+        let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
         self.bytes.clear();
-        let changed = fold.take(&mut self.bytes);
-        let day_end = chunk.day_end(day) == hour;
-        let day_changed = day_end && {
-            self.day_bytes.clear();
-            fold.take_day(&mut self.day_bytes)
-        };
-        if self.misplaced(hour, fold) {
+        self.changed = fold.take(&mut self.bytes);
+        self.day_bytes.clear();
+        self.day_changed = (first || day_end) && fold.take_day(&mut self.day_bytes);
+    }
+
+    fn write(&mut self, cache: &Cache, chunk: Span, hour: i32, fold: &mut dyn Fold) -> Result<(), Error> {
+        if hour == chunk.first() {
+            match acquire(cache, &self.key, chunk, || fold.state())? {
+                Ok(mut writer) => {
+                    if chunk.day_end(0) == hour && writer.next_day() == Some(0) {
+                        writer.append_day_delta(0, None, || fold.state())?;
+                    }
+                    self.writer = Some(writer);
+                }
+                Err(skip) => {
+                    self.cost.damaged += u64::from(skip == Skip::ReadersPresent);
+                    self.done = Some(Ok(Done::Skipped(skip)));
+                }
+            }
             return Ok(());
         }
         let Some(writer) = self.writer.as_mut() else { return Ok(()) };
-        if day_end && self.days && writer.next_day() == Some(day) {
-            writer.append_day_delta(day, day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
+        let day = chunk.day_of(hour);
+        if chunk.day_end(day) == hour && writer.next_day() == Some(day) {
+            writer.append_day_delta(day, self.day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
         }
-        if self.hours && writer.next_hour() == Some(hour) {
-            writer.append_hour_delta(hour, changed.then_some(self.bytes.as_slice()), || fold.state())?;
+        if writer.next_hour() == Some(hour) {
+            writer.append_hour_delta(hour, self.changed.then_some(self.bytes.as_slice()), || fold.state())?;
         }
         self.since += 1;
         if self.since >= self.commit && (writer.pending_bytes() >= COMMIT_BYTES || self.since >= self.commit * 4) {
@@ -366,10 +368,25 @@ pub(crate) fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl 
     }
 }
 
+fn outcome(result: Result<(), Error>) -> Option<io::Result<Done>> {
+    match result {
+        Ok(()) => None,
+        Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => Some(Ok(Done::Skipped(Skip::Corrupt))),
+        Err(error) => Some(Err(io(error))),
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool) {
+    run_lanes(cache, chunk, lanes, streams, folds, feed, stop, &|_, _| {});
+}
+
+#[expect(clippy::too_many_arguments, reason = "the lanes of one chunk, their folds and feed, the stop flag, and who hears of a fold's fault")]
+pub(crate) fn run_lanes(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool, faulted: &dyn Fn(usize, &str)) {
     let mut costs = vec![Cost::default(); folds.len()];
     let mut wanted = vec![(false, false); folds.len()];
     let mut scratch = Vec::new();
+    let mut refused: Vec<(usize, String)> = Vec::new();
     for hour in chunk.first()..=chunk.last() {
         let settled = lanes.iter().all(|lane| lane.done.is_some() || lane.complete()) && streams.iter().all(|lane| lane.done.is_some() || lane.complete());
         if stop.load(Ordering::Relaxed) || settled && hour > chunk.first() {
@@ -384,70 +401,6 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
             }
             break;
         }
-        for (at, lane) in lanes.iter_mut().enumerate() {
-            if lane.done.is_some() {
-                continue;
-            }
-            let fold = folds[lane.fold.unwrap_or(at)].chain();
-            let (result, spent) = timed(|| {
-                if hour != chunk.first() {
-                    return lane.emit(chunk, hour, fold);
-                }
-                fold.take(&mut lane.bytes);
-                fold.take_day(&mut lane.day_bytes);
-                if lane.misplaced(hour, fold) {
-                    return Ok(());
-                }
-                match acquire(cache, &lane.key, chunk, || fold.state())? {
-                    Ok(mut writer) => {
-                        if lane.days && writer.next_hour().is_none() && writer.frontier().coarse_through != Some(chunk.last()) {
-                            match writer.remove_file() {
-                                Ok(()) => lane.hours = true,
-                                Err(Error::ReadersPresent) => {
-                                    lane.done = Some(Ok(Done::Skipped(Skip::ReadersPresent)));
-                                    return Ok(());
-                                }
-                                Err(error) => return Err(error),
-                            }
-                            writer = match acquire(cache, &lane.key, chunk, || fold.state())? {
-                                Ok(fresh) => fresh,
-                                Err(skip) => {
-                                    lane.done = Some(Ok(Done::Skipped(skip)));
-                                    return Ok(());
-                                }
-                            };
-                        }
-                        if lane.days && chunk.day_end(0) == hour && writer.next_day() == Some(0) {
-                            writer.append_day_delta(0, None, || fold.state())?;
-                        }
-                        lane.writer = Some(writer);
-                    }
-                    Err(skip) => {
-                        lane.cost.damaged += u64::from(skip == Skip::ReadersPresent);
-                        lane.done = Some(Ok(Done::Skipped(skip)));
-                    }
-                }
-                Ok(())
-            });
-            lane.cost.store_ns += spent;
-            match result {
-                Ok(()) => {}
-                Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => lane.done = Some(Ok(Done::Skipped(Skip::Corrupt))),
-                Err(error) => lane.done = Some(Err(io(error))),
-            }
-        }
-        for lane in streams.iter_mut() {
-            if lane.done.is_some() {
-                continue;
-            }
-            let (result, spent) = timed(|| lane.emit(cache, chunk, hour, &mut folds[lane.fold]));
-            lane.cost.store_ns += spent;
-            match result {
-                Ok(()) => {}
-                Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => lane.done = Some(Ok(Done::Skipped(Skip::Corrupt))),
-                Err(error) => lane.done = Some(Err(io(error))),
-            }
-        }
         wanted.fill((false, false));
         for (at, lane) in lanes.iter().enumerate().filter(|(_, lane)| lane.done.is_none()) {
             wanted[lane.fold.unwrap_or(at)].0 = true;
@@ -455,8 +408,55 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
         for lane in streams.iter().filter(|lane| lane.done.is_none()) {
             wanted[lane.fold].1 = true;
         }
+        for (at, lane) in lanes.iter_mut().enumerate().filter(|(_, lane)| lane.done.is_none()) {
+            let fold = folds[lane.fold.unwrap_or(at)].chain();
+            let ((), spent) = timed(|| lane.take(chunk, hour, fold));
+            lane.cost.store_ns += spent;
+        }
+        refused.clear();
+        for lane in streams.iter_mut().filter(|lane| lane.done.is_none()) {
+            let (refusal, spent) = timed(|| lane.take(chunk, hour, &mut folds[lane.fold]));
+            lane.cost.store_ns += spent;
+            refused.extend(refusal.map(|why| (lane.fold, why)));
+        }
         for (fold, &(chain, stream)) in folds.iter_mut().zip(&wanted) {
-            fold.settle(chain, stream, &mut scratch);
+            fold.drain_unwanted(chain, stream, &mut scratch);
+        }
+        for (index, fold) in folds.iter().enumerate() {
+            let Some(why) = fold.fault().map(|why| format!("{why} (noticed at hour {hour})")).or_else(|| refused.iter().find(|(at, _)| *at == index).map(|(_, why)| why.clone())) else { continue };
+            let mut ended = false;
+            for (_, lane) in lanes.iter_mut().enumerate().filter(|(at, lane)| lane.fold.unwrap_or(*at) == index && lane.done.is_none()) {
+                lane.done = Some(Err(crate::fault(why.clone())));
+                ended = true;
+            }
+            for lane in streams.iter_mut().filter(|lane| lane.fold == index && lane.done.is_none()) {
+                lane.done = Some(Err(crate::fault(why.clone())));
+                ended = true;
+            }
+            if ended {
+                faulted(index, &why);
+            }
+        }
+        for (at, lane) in lanes.iter_mut().enumerate().filter(|(_, lane)| lane.done.is_none()) {
+            let fold = folds[lane.fold.unwrap_or(at)].chain();
+            let (result, spent) = timed(|| lane.write(cache, chunk, hour, fold));
+            lane.cost.store_ns += spent;
+            if let Some(done) = outcome(result) {
+                lane.done = Some(done);
+            }
+        }
+        for lane in streams.iter_mut().filter(|lane| lane.done.is_none()) {
+            let (result, spent) = timed(|| lane.write(cache, chunk, hour));
+            lane.cost.store_ns += spent;
+            if let Some(done) = outcome(result) {
+                lane.done = Some(done);
+            }
+        }
+        for (index, fold) in folds.iter_mut().enumerate() {
+            let chain = lanes.iter().enumerate().any(|(at, lane)| lane.fold.unwrap_or(at) == index && lane.done.is_none());
+            if !chain && !streams.iter().any(|lane| lane.fold == index && lane.done.is_none()) {
+                *fold = Folding::Idle;
+            }
         }
     }
     let stopped = stop.load(Ordering::Relaxed);
@@ -478,7 +478,7 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
             lane.cost.hours += cost.hours;
         }
         if lane.done.is_none() {
-            lane.done = Some(match (lane.complete(), stop.load(Ordering::Relaxed)) {
+            lane.done = Some(match (lane.complete(), stopped) {
                 (true, _) => Ok(Done::Baked),
                 (false, true) => Ok(Done::Stopped),
                 (false, false) => Err(io::Error::other("the pass ended before the chunk's last hour")),
@@ -510,11 +510,12 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
         }
         let written = writer.commit()?;
         let mut cursor = cache.open(&lane.key, chunk, StateCodec)?.ok_or(Error::Corrupt("the committed timeline does not open"))?;
-        if cursor.scan_chain()? == written { Ok(()) } else { Err(Error::Corrupt("the stored chain is not the one written")) }
+        if cursor.scan_chain()? == written { Ok(written) } else { Err(Error::Corrupt("the stored chain is not the one written")) }
     });
     lane.cost.verify_ns += spent;
     match checked {
-        Ok(()) => Finished::Done(writer.close().map_err(io).map(|_| Done::Baked)),
+        Ok(written) if written.coarse_through != Some(chunk.last()) => Finished::Done(writer.close().map_err(io).map(|_| Done::Skipped(Skip::DayUnheld))),
+        Ok(_) => Finished::Done(writer.close().map_err(io).map(|_| Done::Baked)),
         Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => match writer.remove_file() {
             Ok(()) => Finished::Rebuild,
             Err(Error::ReadersPresent) => {
