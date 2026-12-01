@@ -1163,3 +1163,56 @@ fn seeking_repeatedly_with_a_stalled_reader_bounds_the_store_work_before_the_lat
     page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(0).body(), &Body::Picture);
 }
+
+fn flagged_chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    let origin = slice.window.first.max(hour - 10);
+    let mut b = widget_time_chart::TimeChartBuilder::lines(origin, hour, "Score", Format::Integer);
+    for (slot, tag) in ["AAA", "BBB"].into_iter().enumerate() {
+        let who = widget_time_chart::Who::named(tag, widget_core::model::Paint::Series(u8::try_from(slot).unwrap())).art(widget_core::Art::new(format!("flag:{tag}"), tag));
+        b.line(tag, who).reading(hour, widget_core::Value::known(widget_core::Fixed::from(i64::try_from(slot).unwrap() + 1)));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn flagged_runs(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    let first = slice.window.first.max(hour - 10);
+    let mut b = widget_timeline::TimelineBuilder::new(hour, first);
+    let name = widget_core::TextValue::from_option(Some("CCC"), widget_core::Reason::new("no name").unwrap());
+    b.lane("CCC", name).flag(widget_core::Art::new("flag:CCC", "CCC"));
+    b.run("CCC", "r", first, None);
+    b.build().map_err(|e| e.to_string())
+}
+
+fn chart_unstepped(_: &Options, _: &mut Valid<TimeChartModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+    Err("projected each hour".to_owned())
+}
+
+fn runs_unstepped(_: &Options, _: &mut Valid<TimelineModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+    Err("projected each hour".to_owned())
+}
+
+static FLAG_CHART: View = View { program: Program::TimeChart(Stepping { project: flagged_chart, step: chart_unstepped, trailing: |_| None }), view: "flag-chart", ..CHART };
+static FLAG_RUNS: View = View { program: Program::Timeline(Stepping { project: flagged_runs, step: runs_unstepped, trailing: |_| None }), view: "flag-runs", ..TIMELINE };
+
+#[test]
+fn a_chart_and_a_timeline_whose_lines_are_countries_ask_for_those_countries_flags() {
+    let branch = Span::new(300_000, 300_000 + YEAR).unwrap();
+    let root = Root::new("flags", branch);
+    root.write(&scores(), &series(branch, 4, &[]), branch.last(), true);
+    root.write(&pairs(), &history(branch, 4, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let mut page = page(&[(&FLAG_CHART, rect), (&FLAG_RUNS, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    for _ in 0..2 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    let wants = |widget: usize| -> Vec<String> {
+        page.hosted(widget).wants().iter().map(ToString::to_string).collect()
+    };
+    assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
+    let chart_flags = wants(0);
+    assert!(chart_flags.contains(&"flag:AAA".to_owned()) && chart_flags.contains(&"flag:BBB".to_owned()), "the chart asks for its countries' flags: {chart_flags:?}");
+    assert!(wants(1).contains(&"flag:CCC".to_owned()), "the timeline asks for its lane's flag: {:?}", wants(1));
+}

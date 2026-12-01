@@ -232,10 +232,9 @@ impl Dashboard {
         let mut out: Vec<std::sync::Arc<str>> = Vec::new();
         for widget in self.widgets.iter().filter(|widget| !widget.hidden) {
             let Drawn::Engine(index) = widget.drawn else { continue };
-            let wants = page.panel_of::<Bars>(index).map(|panel| panel.picture().wants.art.clone()).or_else(|| page.panel_of::<widget_table::TableFamily>(index).map(|panel| panel.picture().wants.art.clone())).unwrap_or_default();
-            for handle in wants {
-                if !out.contains(&handle) {
-                    out.push(handle);
+            for handle in page.hosted(index).wants() {
+                if !out.contains(handle) {
+                    out.push(std::sync::Arc::clone(handle));
                 }
             }
         }
