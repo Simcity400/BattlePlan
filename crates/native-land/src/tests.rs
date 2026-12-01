@@ -309,6 +309,7 @@ fn decorated_campaign(hours: u32) -> Campaign {
     let last = i32::try_from(hours).unwrap() - 1;
     let mut names = Names::default();
     names.insert("ZZ_TEMPLATE_KEY", "Quell Guard");
+    names.insert("K02_ZZ_TEMPLATE_KEY", "Quell Vanguard");
     let facts = Facts { names: Arc::new(names), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
@@ -322,7 +323,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     let states = capture(&decorated_campaign(120), &DECORATED_SPY, &crate::decorated::DATASET, &decorated_defaults());
     let at = &states[&30];
     assert_eq!(known(cell(at, "1", "name")).as_deref(), Some("Zed Rifles"), "a division is named by its template's recorded name");
-    assert_eq!(known(cell(at, "2", "name")).as_deref(), Some("Quell Guard"), "a template without a literal name is named from its key");
+    assert_eq!(known(cell(at, "2", "name")).as_deref(), Some("Quell Vanguard"), "a template without a literal name is named from its key, its owner's own key first");
     assert!(matches!(cell(at, "1", "counter"), Cell::Art(art) if &*art.handle == "unit/1/zinfantry"), "the counter is the priority unit's: {:?}", cell(at, "1", "counter"));
     assert!(matches!(cell(at, "2", "counter"), Cell::Art(art) if art.handle.contains("GFX_div_templ_4_large")), "a custom icon is the template's own: {:?}", cell(at, "2", "counter"));
     assert_eq!(known(cell(at, "1", "country")).as_deref(), Some("K00"));
@@ -353,7 +354,8 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
 
 #[test]
 fn enemy_killed_rounds_to_whole_men_and_a_counter_needs_a_priority_unit() {
-    use crate::decorated::{counter, killed};
+    use crate::decorated::killed;
+    use crate::template::counter;
     assert_eq!(killed(None).measured(), whole(0), "a division without a kill row has killed no one in the battles recorded");
     assert_eq!(killed(Some((Some(149_999), None))).measured(), whole(1));
     assert_eq!(killed(Some((Some(49_999), None))).measured(), whole(0));
@@ -370,5 +372,5 @@ fn decorated_divisions_are_a_function_of_the_recording_and_pinned() {
     let campaign = decorated_campaign(120);
     bake::testing::check_dataset(&campaign, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[33, 70], 1, "5907 bytes 7e17d7b8bf273aabe30a3d03d75c0e758f2ab4ec5265355ca99bd6dd33dad96c");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[33, 70], 2, "5934 bytes bb5c10d0e0b3e336f120ca712ef28f9256ca6a6ef1e27b8edc98ef2ba8555e55");
 }
