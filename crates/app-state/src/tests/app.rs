@@ -813,12 +813,9 @@ fn closing_a_campaign_invalidates_its_header_request() {
     use crate::country::{Followed, HeaderEffect, HeaderEvent};
     let mut app = start();
     let role = open(&mut app, 0);
-    app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
-    let moved = app.step(AppEvent::Playback(PlaybackEvent::Seek(120))).effects();
-    let Some(token) = moved.iter().find_map(|e| match e {
-        AppEffect::Header(_, HeaderEffect::Resolve { token, .. }) => Some(*token),
-        _ => None,
-    }) else { panic!("{moved:?}") };
+    let picked = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 })).effects();
+    let [AppEffect::Header(_, HeaderEffect::Resolve { token, .. })] = picked[..] else { panic!("{picked:?}") };
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(120)));
     app.step(AppEvent::Campaign(role, CampaignEvent::Close));
     assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None })), Outcome::Ignored(Ignored::Stale), "the closed recording's answer is stale");
     assert_eq!(app.followed(role), Followed::Player);
