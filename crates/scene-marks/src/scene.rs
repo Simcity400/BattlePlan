@@ -131,6 +131,14 @@ struct ItemState {
     nodes: Vec<BuiltNode>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Fading {
+    above: u32,
+    group: Option<Key>,
+    clip: Option<Rect>,
+    hit: BuiltHit,
+}
+
 #[derive(Clone, Debug)]
 pub struct Scene {
     pool: Vec<Record>,
@@ -139,6 +147,7 @@ pub struct Scene {
     seq: Vec<Key>,
     order: Vec<u32>,
     items: Vec<ItemState>,
+    fading: Vec<Fading>,
     present: usize,
     need: usize,
     slots: Vec<Option<SlotState>>,
@@ -231,6 +240,7 @@ impl Scene {
             seq: Vec::new(),
             order: Vec::new(),
             items: Vec::new(),
+            fading: Vec::new(),
             present: 0,
             need: 0,
             slots: vec![None],
@@ -498,7 +508,57 @@ impl Scene {
             })
     }
 
+    fn leaving(&mut self, build: &Build, generation: u64) -> Vec<(Option<Key>, Fading)> {
+        let exiting = |slots: &[Option<SlotState>], slot: u16| slots[usize::from(slot)].as_ref().is_some_and(|s| s.exiting);
+        let old = std::mem::take(&mut self.fading);
+        if old.is_empty() && !self.slots.iter().flatten().any(|s| s.exiting) {
+            return Vec::new();
+        }
+        let doomed = |group: Option<Key>| group.is_some_and(|g| build.dropped.contains(&g));
+        let kept: KeyMap<()> = build.items.iter().filter(|it| it.kept).filter_map(|it| it.group.map(|(k, _)| (k, ()))).collect();
+        let mut anchor = None;
+        let mut out = Vec::new();
+        let mut old = old.into_iter().peekable();
+        for (i, it) in self.items.iter().enumerate() {
+            while let Some(f) = old.next_if(|f| f.above as usize <= i) {
+                if exiting(&self.slots, f.hit.slot) && !doomed(f.group) {
+                    out.push((anchor, f));
+                }
+            }
+            let group = it.group.map(|(k, _)| k);
+            let still = group.is_some_and(|g| kept.contains_key(&g));
+            for m in &it.marks {
+                if still || self.marks.get(m).is_some_and(|st| st.seen == generation) {
+                    anchor = Some(*m);
+                }
+            }
+            if still || doomed(group) {
+                continue;
+            }
+            for h in it.hits.iter().filter(|h| exiting(&self.slots, h.slot)) {
+                out.push((anchor, Fading { above: 0, group, clip: self.clip_rect(h.clip), hit: *h }));
+            }
+        }
+        out.extend(old.filter(|f| exiting(&self.slots, f.hit.slot) && !doomed(f.group)).map(|f| (anchor, f)));
+        out
+    }
+
+    fn settle_leaving(&mut self, leaving: Vec<(Option<Key>, Fading)>) {
+        if leaving.is_empty() {
+            return;
+        }
+        let mut above: KeyMap<u32> = KeyMap::default();
+        for (i, it) in self.items.iter().enumerate() {
+            for m in &it.marks {
+                above.insert(*m, i as u32 + 1);
+            }
+        }
+        self.fading = leaving.into_iter().map(|(anchor, f)| Fading { above: anchor.and_then(|k| above.get(&k).copied()).unwrap_or(0), ..f }).collect();
+        self.fading.sort_by_key(|f| f.above);
+    }
+
     fn restructure(&mut self, build: &mut Build, generation: u64) {
+        let leaving = self.leaving(build, generation);
         let mut old_items: KeyMap<ItemState> =
             std::mem::take(&mut self.items).into_iter().filter_map(|it| it.group.map(|(k, _)| (k, it))).collect();
         let ends = build.ends();
@@ -535,6 +595,7 @@ impl Scene {
         }
         drop(nodes);
         self.items = items;
+        self.settle_leaving(leaving);
         self.present = present.len();
 
         let mut anchors: KeyMap<Vec<Key>> = KeyMap::default();
@@ -818,6 +879,7 @@ impl Scene {
             return;
         }
         let slots = &self.slots;
+        self.fading.retain(|f| slots[usize::from(f.hit.slot)].is_some());
         let marks = &mut self.marks;
         let free = &mut self.free;
         let order = &mut self.order;
@@ -855,11 +917,14 @@ impl Scene {
 
     fn retire(&mut self, keys: &KeyMap<()>) {
         self.seq.retain(|k| !keys.contains_key(k));
+        let mut slots = Vec::new();
         for key in keys.keys() {
             if let Some(st) = self.marks.remove(key) {
+                slots.push(st.slot);
                 self.give_back(st);
             }
         }
+        self.fading.retain(|f| !slots.contains(&f.hit.slot));
     }
 
     pub fn advance(&mut self, dt: f32) {
@@ -1033,22 +1098,34 @@ impl Scene {
     }
 
     pub fn pick(&self, point: Point) -> Option<Hit> {
-        self.items.iter().rev().flat_map(|it| it.hits.iter().rev()).find_map(|h| self.posed(h, point))
+        self.regions().find_map(|(h, clip)| self.posed(h, clip, point))
+    }
+
+    fn regions(&self) -> impl Iterator<Item = (&BuiltHit, Option<Rect>)> + '_ {
+        (0..=self.items.len()).rev().flat_map(move |above| {
+            let (lo, hi) = (self.fading.partition_point(|f| (f.above as usize) < above), self.fading.partition_point(|f| (f.above as usize) <= above));
+            let leaving = self.fading[lo..hi].iter().rev().map(|f| (&f.hit, f.clip));
+            let own = above.checked_sub(1).map_or(&[][..], |i| &self.items[i].hits[..]);
+            leaving.chain(own.iter().rev().map(move |h| (h, self.clip_rect(h.clip))))
+        })
+    }
+
+    fn takes_input(&self, slot: u16) -> bool {
+        self.slots.get(usize::from(slot)).and_then(Option::as_ref).is_none_or(|s| s.fade >= 0.5)
     }
 
     pub fn extent(&self, key: Key) -> Option<Rect> {
-        self.items.iter().rev().flat_map(|it| it.hits.iter().rev()).filter(|h| h.key == key).find_map(|h| {
-            let (t, clip) = (self.slot_transform(h.slot), self.clip_rect(h.clip));
+        self.regions().filter(|(h, _)| h.key == key && self.takes_input(h.slot)).find_map(|(h, clip)| {
+            let t = self.slot_transform(h.slot);
             let rect = clipped(h.shape.extent(&t, self.fraction), clip);
             (!rect.is_empty() && clip.is_none_or(|c| h.shape.meets(&t, self.fraction, c))).then_some(rect)
         })
     }
 
-    fn posed(&self, h: &BuiltHit, point: Point) -> Option<Hit> {
+    fn posed(&self, h: &BuiltHit, clip: Option<Rect>, point: Point) -> Option<Hit> {
         #[cfg(test)]
         crate::work::add(&crate::work::HIT_TESTS, 1);
-        let clip = self.clip_rect(h.clip);
-        if clip.is_some_and(|c| !c.contains(point)) {
+        if !self.takes_input(h.slot) || clip.is_some_and(|c| !c.contains(point)) {
             return None;
         }
         let t = self.slot_transform(h.slot);
@@ -1063,7 +1140,7 @@ impl Scene {
     }
 
     pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
-        self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key))
+        self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key)).chain(self.fading.iter().map(|f| f.hit.key))
     }
 
     pub fn semantics(&self) -> Vec<Node> {

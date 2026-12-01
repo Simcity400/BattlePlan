@@ -319,6 +319,72 @@ fn an_entering_row_fades_in_and_a_returning_row_revives() {
     assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
 }
 
+fn layers(names: &[&str], grouped: bool) -> Build {
+    let mut b = SceneBuilder::new();
+    for &name in names {
+        let s = b.slot(Key::of(("layer", name)), Transform::IDENTITY);
+        b.set_slot(s);
+        let draw = |b: &mut SceneBuilder| {
+            b.rect(Key::of(("paint", name)), Rect::new(0.0, 0.0, 40.0, 20.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            b.hit(Key::of(("layer", name)), Rect::new(0.0, 0.0, 40.0, 20.0));
+        };
+        if grouped {
+            if b.group(Key::of(("group", name)), Stamp::fresh()) {
+                continue;
+            }
+            draw(&mut b);
+            b.end_group();
+        } else {
+            draw(&mut b);
+        }
+        b.set_slot(SlotId::NONE);
+    }
+    b.finish()
+}
+
+#[test]
+fn overlapping_rows_respect_visible_paint_order_during_entry_and_exit() {
+    let fades = Fades { enter: 0.2, exit: 0.2 };
+    let at = Point::new(20.0, 10.0);
+    let layer = |name: &str| Some(Key::of(("layer", name)));
+    for grouped in [false, true] {
+        let mut scene = Scene::new();
+        scene.reconcile(layers(&["b", "a"], grouped), Fades::NONE);
+        assert_eq!(scene.hit(at), layer("a"), "A is drawn over B, grouped {grouped}");
+        scene.reconcile(layers(&["b"], grouped), fades);
+        assert_eq!(scene.draw_list().last().map(|(_, s)| s.opacity), Some(1.0), "A is still drawn at full opacity");
+        assert_eq!(scene.hit(at), layer("a"), "an exiting row still painted over B keeps the click, grouped {grouped}");
+        assert_eq!(scene.extent(Key::of(("layer", "a"))), Some(Rect::new(0.0, 0.0, 40.0, 20.0)));
+        scene.advance(0.2);
+        assert_eq!(scene.hit(at), layer("b"), "once A is gone B takes the click, grouped {grouped}");
+        scene.reconcile(layers(&["b", "c"], grouped), fades);
+        assert_eq!(scene.draw_list().last().map(|(_, s)| s.opacity), Some(0.0), "C enters unpainted");
+        assert_eq!(scene.hit(at), layer("b"), "an entering row not yet painted lets the click through to B, grouped {grouped}");
+        scene.advance(0.2);
+        assert_eq!(scene.hit(at), layer("c"), "grouped {grouped}");
+    }
+}
+
+#[test]
+fn a_fading_row_takes_input_while_it_is_at_least_half_painted() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
+    let at = Point::new(20.0, 10.0);
+    let (a, b, c) = (Key::of(("layer", "a")), Key::of(("layer", "b")), Key::of(("layer", "c")));
+    let mut scene = Scene::new();
+    scene.reconcile(layers(&["b", "a"], false), Fades::NONE);
+    scene.reconcile(layers(&["b"], false), fades);
+    scene.advance(0.125);
+    assert_eq!((scene.hit(at), scene.extent(a).is_some()), (Some(a), true), "half faded out, A still takes input");
+    scene.advance(0.0078125);
+    assert_eq!((scene.hit(at), scene.extent(a)), (Some(b), None), "past half faded out, A takes none");
+    scene.advance(1.0);
+    scene.reconcile(layers(&["b", "c"], false), fades);
+    scene.advance(0.1171875);
+    assert_eq!((scene.hit(at), scene.extent(c)), (Some(b), None), "short of half faded in, C takes none");
+    scene.advance(0.0078125);
+    assert_eq!((scene.hit(at), scene.extent(c).is_some()), (Some(c), true), "half faded in, C takes input");
+}
+
 fn clipped(b: &mut SceneBuilder, key: u32, y: f32, clip: Rect, colour: u32) {
     let s = b.slot(Key::of(("row", key)), Transform::translate(0.0, y));
     b.set_slot(s);
