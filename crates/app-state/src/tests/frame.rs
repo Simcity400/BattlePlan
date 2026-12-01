@@ -29,7 +29,7 @@ fn widget_frames_keep_one_popover_and_a_timed_undo_and_never_stick() {
                 10 => FramesEvent::Shown(place(pick % 2)),
                 0 | 1 => FramesEvent::Open(id, popover),
                 2 => FramesEvent::Close,
-                9 => FramesEvent::Chosen(id, Change::Countries(crate::layout::Countries::Tags(vec!["GER".into()]))),
+                9 => FramesEvent::Chosen(id, Change::Countries(crate::layout::Countries::All)),
                 3 => FramesEvent::Set(id, [Change::Time(TimeMode::Follow), Change::Zoom(120), Change::Time(TimeMode::Pin(3))][pick as usize / 12 % 3].clone()),
                 4 => FramesEvent::Reset { current: placement(id.0, [100, 150][pick as usize / 12 % 2]), default: placement(id.0, 100) },
                 5 => FramesEvent::Undo,

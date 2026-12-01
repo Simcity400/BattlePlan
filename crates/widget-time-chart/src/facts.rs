@@ -53,7 +53,7 @@ fn said<'a>(model: &'a TimeChartModel, key: &RowKey, at: i32, value: Value) -> S
 }
 
 pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option<Said<'a>> {
-    let (at, value) = model.value_at(key, hour)?;
+    let (at, value) = model.reading_at(key, hour)?;
     Some(said(model, key, at, value))
 }
 
@@ -180,7 +180,7 @@ impl<'a> Raw<'a> {
         Raw { history, lo, hi, hours: None }
     }
 
-    fn floor(&self, b: u64, shift: u32) -> u32 {
+    pub fn floor(&self, b: u64, shift: u32) -> u32 {
         self.history.prefix().filter(|p| u128::from(b) << shift < u128::from(p.end())).map_or(0, |p| p.shift)
     }
 

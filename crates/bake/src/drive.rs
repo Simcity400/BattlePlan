@@ -503,12 +503,11 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
         }
         let written = writer.commit()?;
         let mut cursor = cache.open(&lane.key, chunk, StateCodec)?.ok_or(Error::Corrupt("the committed timeline does not open"))?;
-        if cursor.scan_chain()? == written { Ok(written) } else { Err(Error::Corrupt("the stored chain is not the one written")) }
+        if cursor.scan_chain()? == written { Ok(()) } else { Err(Error::Corrupt("the stored chain is not the one written")) }
     });
     lane.cost.verify_ns += spent;
     match checked {
-        Ok(written) if written.coarse_through != Some(chunk.last()) => Finished::Done(writer.close().map_err(io).map(|_| Done::Skipped(Skip::DayUnheld))),
-        Ok(_) => Finished::Done(writer.close().map_err(io).map(|_| Done::Baked)),
+        Ok(()) => Finished::Done(writer.close().map_err(io).map(|_| Done::Baked)),
         Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => match writer.remove_file() {
             Ok(()) => Finished::Rebuild,
             Err(Error::ReadersPresent) => {

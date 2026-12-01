@@ -76,7 +76,7 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the handle was just created and is owned by nothing else.
-        let job = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+        let job = unsafe { OwnedHandle::from_raw_handle(raw.cast()) };
         // SAFETY: the structure is plain data for which all zeroes is a valid value.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -95,7 +95,7 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the snapshot handle was just created and is owned by nothing else.
-        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot as _) };
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.cast()) };
         // SAFETY: the structure is plain data for which all zeroes is a valid value; its size field is set before use.
         let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
         entry.dwSize = size_of::<THREADENTRY32>() as u32;

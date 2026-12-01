@@ -382,7 +382,7 @@ fn an_empty_interior_checkpoint_cannot_turn_a_held_score_into_an_absent_row() {
     let (mut source, stream) = memory(0, &plan, &[]);
     let at = stream.iter().position(|(h, _)| *h == 256).unwrap();
     source.hours[0][at].1.clear();
-    let mut tampered = stream.clone();
+    let mut tampered = stream;
     tampered[at].1.clear();
     let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a segment start without its seed cannot be baked");
     assert!(refused.to_string().contains("seed"), "the builder names the missing seed: {refused}");
@@ -429,7 +429,7 @@ fn an_interior_seed_without_visibility_cannot_certify_coverage() {
     header.u8(0);
     header.str(crate::level_tests::ABSENT);
     source.hours[0][at].1 = header.bytes.clone();
-    let mut tampered = stream.clone();
+    let mut tampered = stream;
     tampered[at].1 = header.bytes;
     let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a seed that says nothing about what is lit cannot be baked");
     assert!(refused.to_string().contains("neither lit nor dark"), "the builder names it: {refused}");
@@ -445,4 +445,40 @@ fn a_closed_chunk_frontier_probe_counts_its_hour_bytes() {
     let read = chart_read::read(&mut source, None, 4_315, 4_320, 4).unwrap();
     assert!(served(&source, &[4_319]) > 0, "hour 4319 has a payload");
     assert_eq!(read.cost.hour_bytes, served(&source, &[4_319, 4_320]), "the read counts the bytes of every hour it was served: the probe of 4319 and the edge's 4320");
+}
+
+fn seed_header(sight: bool) -> Vec<u8> {
+    let mut w = widget_core::model::Writer::default();
+    w.u8(0);
+    w.str(crate::level_tests::ABSENT);
+    if sight {
+        w.u8(1);
+        w.u64(0);
+    }
+    w.bytes
+}
+
+#[test]
+fn an_unscheduled_bare_seed_is_refused_on_append() {
+    let (mut source, _) = memory(0, &steady(200), &[]);
+    let at = source.hours[0].iter().position(|(h, _)| *h == 99).unwrap();
+    source.hours[0][at].1 = seed_header(false);
+    let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
+    let appended = edge.append(&mut source, 99);
+    assert!(appended.failed.as_deref().is_some_and(|e| e.contains("neither lit nor dark")), "a seed that says nothing about what is lit is refused wherever it occurs: {:?}", appended.failed);
+}
+
+#[test]
+fn a_second_seed_cannot_borrow_the_first_seeds_sight() {
+    let (mut source, stream) = memory(0, &steady(300), &[]);
+    let at = stream.iter().position(|(h, _)| *h == 256).unwrap();
+    let mut twice = seed_header(true);
+    twice.extend(seed_header(false));
+    source.hours[0][at].1 = twice.clone();
+    let mut tampered = stream.clone();
+    tampered[at].1 = twice;
+    let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a second seed without its own mark cannot be baked");
+    assert!(refused.to_string().contains("neither lit nor dark"), "the builder names it: {refused}");
+    let read = chart_read::read(&mut source, None, 256, 256, 0);
+    assert!(read.as_ref().is_err_and(|e| e.contains("neither lit nor dark")), "the read names it: {:?}", read.map(|r| r.edge.population.state));
 }

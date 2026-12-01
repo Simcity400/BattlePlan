@@ -25,7 +25,7 @@ struct Driver {
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     pointer: egui::Pos2,
-    until: Option<u32>,
+    until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
     writers: Vec<timeline::Writer<dataset::StateCodec>>,
 }
@@ -72,8 +72,9 @@ impl Driver {
                     let window = self.window.as_ref().ok_or("os-click needs the window")?;
                     native_click(window, at)?;
                 }
-                Action::Rename([from, to]) => std::fs::rename(&from, &to).map_err(|error| format!("{}: {error}", from.display()))?,
-                Action::ReplaceOnOpen(from) => shell.replace_on_open(from),
+                Action::Rename([from, to]) => shell.rename(&from, &to)?,
+                Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
+            Action::Scratch(folder) => shell.set_scratch(folder),
                 Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
                 Action::Say(text) => crate::script::say(&text)?,
                 Action::WaitInput => crate::script::wait_input()?,
@@ -85,14 +86,20 @@ impl Driver {
                 Action::HoldWriter(recording) => self.writers.push(shell.hold_writer(&recording)?),
                 Action::Until { label, frames } => {
                     if shell.find(&label).is_none() {
-                        let left = self.until.get_or_insert(frames);
-                        if *left == 0 {
-                            self.until = None;
-                            return Err(format!("“{label}” did not appear within {frames} frames."));
+                        let drawn = shell.frames_drawn();
+                        let (left, seen, first) = self.until.get_or_insert((frames, drawn, drawn));
+                        if drawn > *seen {
+                            *left = left.saturating_sub(u32::try_from(drawn - *seen).unwrap_or(u32::MAX));
+                            *seen = drawn;
                         }
-                        *left -= 1;
+                        if *left == 0 {
+                            let spent = drawn - *first;
+                            self.until = None;
+                            return Err(format!("“{label}” did not appear within {frames} frames (waited through {spent} drawn frames)."));
+                        }
                         self.actions.push_front(Action::Until { label, frames });
                         self.wait = f64::MIN_POSITIVE;
+                        app.push(AppEvent::Tick(0.0));
                     } else {
                         self.until = None;
                     }
@@ -279,7 +286,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
     let mut state = window_state(&window, false);
     let mut scale = window.scale_factor() as f32;
-    let woken = wake.clone();
+    let woken = wake;
     let mut shell = build(gpu, state.size, scale, Arc::new(move || drop(woken.send(Message::Wake))))?;
     shell.system_theme(window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
     let mut turned = Turn::Drawn;
