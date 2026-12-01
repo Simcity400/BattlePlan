@@ -451,7 +451,7 @@ fn countries(count: u32, hours: u32) -> Campaign {
     use dataset::testing::{holder, recording, snapshot};
     use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TagHolderRow, TagNameRow};
     let tags: Vec<String> = (0..count).map(|i| format!("T{i:03}")).collect();
-    let recording = recording(hours, |synthetic, hour| {
+    let recording = recording(hours.div_ceil(720), |synthetic, hour| {
         let holders: Vec<TagHolderRow> = (0..count).filter(|&i| i != 3 || !(30..50).contains(&hour)).map(|i| holder(&tags[usize::try_from(if i == 5 && hour >= 60 { 6 } else { i }).unwrap()], i, i, 1000 + i)).collect();
         snapshot(synthetic, TableId::TagHolders, &holders);
         let names: Vec<TagNameRow> = (0..count).map(|i| TagNameRow { number: i, tag: tags[usize::try_from(i).unwrap()].as_bytes().to_vec() }).collect();
