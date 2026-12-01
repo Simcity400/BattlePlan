@@ -1263,4 +1263,180 @@ fn a_ring_shows_the_chosen_countrys_parts_and_children_and_names_a_split_not_rec
     let beta = program(&with(Some("BBB")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)), "a whole not recorded stays missing, never zero");
     assert_eq!(beta.spec.0.unsplit.as_deref(), Some("Beta's spending is not split at this hour"), "a whole with no parts carries why");
+    for form in [widget_breakdown::Form::Mosaic, widget_breakdown::Form::Parts] {
+        let shaped = crate::breakdown::breakdown(&RING, form, &with(Some("AAA")), &state, 9).unwrap();
+        assert_eq!((shaped.spec.0.form, &shaped.rows, &shaped.spec.0.whole), (form, &model.rows, &model.spec.0.whole), "the {form:?} form draws the same parts and whole as the ring");
+    }
+    assert!(crate::breakdown::breakdown(&RING, widget_breakdown::Form::Mosaic, &with(Some("ZZZ")), &state, 9).unwrap_err().contains("no spending for ZZZ"), "every form refuses an unheld country by name");
+}
+
+static BY_SOURCE: crate::series::Parts = crate::series::Parts { names: crate::series::Names::Labels(&dataset::countries::COUNTRIES), form: widget_time_chart::Form::Stacked, area: true, drawn: &[] };
+static SHARE_WITH_CEILING: crate::series::Parts = crate::series::Parts { form: widget_time_chart::Form::Share, area: false, drawn: &[(5, widget_time_chart::Role::Primary), (9, widget_time_chart::Role::Ceiling)], ..BY_SOURCE };
+
+#[test]
+fn a_countrys_parts_are_drawn_in_the_parts_form_named_by_a_labels_table_and_a_part_with_a_role_projects_again() {
+    use crate::series::{Lines, chart, line_key, part_key, step};
+    use widget_time_chart::{Form, Role};
+    let mut source = series_hours(0, 20, |hour, out| {
+        out.lit();
+        out.set(part_key(3, 5), Stored::Value(10));
+        out.set(part_key(4, 5), Stored::Value(99));
+        if hour >= 15 {
+            out.set(part_key(3, 9), Stored::Value(30));
+            out.set(part_key(3, 7), Stored::Value(1));
+        }
+    });
+    let mut played = Played::open(&mut source, 0, 10, 0);
+    let side = crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 1), ("BBB#5", Some("Beta"), 2), ("CCC#9", Some("Gamma"), 3), ("DDD#4", Some("Delta"), 4)]));
+    let reads = [crate::series::LABELS];
+    let sides = [side];
+    let beside = crate::Beside::new(&reads, &sides);
+    let options = crate::Options::of(crate::series::PART_OPTIONS, [("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap();
+    let stacked = Lines::parts(&options, &beside, &BY_SOURCE);
+    let mut model = chart(&score_look(), &stacked, &played.slice(10), 10).unwrap();
+    assert_eq!((model.spec().form, model.spec().area), (Form::Stacked, true), "the parts' form and area reach the chart");
+    assert_eq!(names(&model), [(line_key(part_key(3, 5)), Some("Beta".to_owned()))], "only the chosen slot's parts, each named by the labels row of its part");
+    let gains = played.extend(&mut source, 20);
+    step(&score_look(), &stacked, &played.slice(20), &mut model, &gains, 20).unwrap();
+    assert_eq!(*model, *chart(&score_look(), &stacked, &played.slice(20), 20).unwrap(), "a part entering during play steps in as a projection draws it");
+    let unnamed = model.name(&RowKey::new(line_key(part_key(3, 7))));
+    assert!(matches!(unnamed, Some(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country in this line's slot")), "a part the labels do not hold is named missing with the reason: {unnamed:?}");
+    let share = Lines::parts(&options, &beside, &SHARE_WITH_CEILING);
+    let model = chart(&score_look(), &share, &played.slice(20), 20).unwrap();
+    let roles: Vec<(String, Role)> = model.keys().map(|k| (k.as_str().to_owned(), model.role(k))).collect();
+    assert_eq!((model.spec().form, roles), (Form::Share, vec![(line_key(part_key(3, 5)), Role::Primary), (line_key(part_key(3, 9)), Role::Ceiling)]), "only the drawn parts, each in its role");
+    let mut played = Played::open(&mut source, 0, 10, 0);
+    let mut model = chart(&score_look(), &share, &played.slice(10), 10).unwrap();
+    let gains = played.extend(&mut source, 20);
+    assert!(step(&score_look(), &share, &played.slice(20), &mut model, &gains, 20).is_err_and(|why| why.contains("projected again")), "a part with its own role is never stepped in as a primary line");
+}
+
+static REGIONS: dataset::Descriptor = dataset::Descriptor {
+    name: "test.regions",
+    version: 1,
+    title: "Invented regions",
+    shape: dataset::Shape::Table,
+    key: "#region",
+    columns: &[dataset::NAME, dataset::PAINT, dataset::ART],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "none",
+};
+
+fn share_scale() -> widget_heat::Scale {
+    widget_heat::Scale::sequential(widget_core::Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100))
+}
+
+const SHARE_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook { tiles: crate::lanes::Tiles::Level(share_scale), decimals: 0, names: &REGIONS };
+const WEATHER_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook {
+    tiles: crate::lanes::Tiles::Category(&[crate::lanes::Code { value: 10, key: "calm", label: "Calm" }, crate::lanes::Code { value: 30, key: "storm", label: "Storm" }]),
+    decimals: 0,
+    names: &REGIONS,
+};
+
+fn regions() -> Hours {
+    series_hours(0, 95, |hour, out| {
+        if (48..64).contains(&hour) {
+            out.dark(dataset::stream::Dark::Gap(Arc::from("No session was recorded in these hours")));
+            return;
+        }
+        out.lit();
+        out.set(11, Stored::Value(match hour {
+            ..40 => 30,
+            80.. => 90,
+            _ => 70,
+        }));
+        if hour <= 20 {
+            out.set(12, Stored::Missing(Arc::from("Control of this region was not recorded")));
+        } else {
+            out.set(12, Stored::Value(50));
+        }
+        if hour >= 50 {
+            out.set(13, Stored::Value(10));
+        }
+    })
+}
+
+fn runs_of(model: &widget_heat::LanesModel) -> Vec<(String, i32, Option<i32>, widget_heat::Tile)> {
+    model.runs.rows().filter_map(|r| r.cells.first()).map(|run| (run.lane.as_str().to_owned(), run.start, run.end, run.tile.clone())).collect()
+}
+
+#[test]
+fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_they_project() {
+    use crate::lanes::{lanes, step};
+    use widget_heat::Tile;
+    let mut source = regions();
+    let mut played = Played::open(&mut source, 0, 70, 4);
+    let reads = [crate::Read { dataset: &REGIONS, params: &[] }];
+    let sides = [crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 1), ("#12", Some("Saltmere"), 2)]))];
+    let beside = crate::Beside::new(&reads, &sides);
+    let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
+    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70).unwrap();
+    let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), match &r.cells[0] {
+        Cell::Text(t) => t.text().map(|t| t.as_str().to_owned()),
+        _ => None,
+    })).collect();
+    assert_eq!(heads, [("11".to_owned(), Some("Northern Reach".to_owned())), ("12".to_owned(), Some("Saltmere".to_owned())), ("13".to_owned(), None)], "one lane per key, named by the labels table read beside; a key it does not hold is unnamed");
+    assert!(matches!(&model.lanes.rows()[2].cells[0], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("test.regions holds no name")), "an unnamed lane says why");
+    let gaps: Vec<(i32, i32, String)> = model.spec.0.gaps.iter().map(|g| (g.first, g.last, g.reason.as_str().to_owned())).collect();
+    assert_eq!(gaps, [(48, 63, "No session was recorded in these hours".to_owned())], "the hours no session recorded are the lanes' gap");
+    let runs = runs_of(&model);
+    assert!(runs.iter().all(|(_, start, end, _)| *start > 63 || end.is_some_and(|e| e < 48)), "no run fills the gap: {runs:?}");
+    let lane = |runs: &[(String, i32, Option<i32>, Tile)], key: &str| runs.iter().filter(|r| r.0 == key).map(|r| (r.1, r.2, r.3.clone())).collect::<Vec<_>>();
+    assert_eq!(lane(&runs, "11"), [(0, Some(31), level(30)), (32, Some(47), level(70)), (64, None, level(70))], "a bucket's tile is its last value; the gap splits the run");
+    let twelve = lane(&runs, "12");
+    assert!(matches!(&twelve[0], (0, Some(15), Tile::Level(Value::NotRecorded(why))) if why.as_str() == "Control of this region was not recorded"), "a value not recorded is a missing tile with its reason, never zero: {twelve:?}");
+    assert_eq!(twelve[1..], [(16, Some(47), level(50)), (64, None, level(50))]);
+    assert_eq!(lane(&runs, "13"), [(64, None, level(10))], "a key with no row before the gap has no run there");
+    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70).unwrap();
+    let gains = played.extend(&mut source, 90);
+    step(&SHARE_LANES, &played.slice(90), &mut stepped, &gains, 90).unwrap();
+    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90).unwrap();
+    assert_eq!(*stepped, *projected, "stepping the lanes forward equals projecting them");
+    let mut dark = Played::open(&mut source, 0, 55, 4);
+    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55).unwrap();
+    let gains = dark.extend(&mut source, 60);
+    step(&SHARE_LANES, &dark.slice(60), &mut inside, &gains, 60).unwrap();
+    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
+    let gains = dark.extend(&mut source, 70);
+    assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70).is_err_and(|why| why.contains("projected again")), "the end of a gap is projected, not stepped");
+    assert_eq!(lane(&runs_of(&projected), "11")[2..], [(64, Some(79), level(70)), (80, None, level(90))]);
+    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90).unwrap();
+    let weather = runs_of(&weather);
+    assert_eq!(lane(&weather, "11")[0], (0, Some(31), Tile::Category(Arc::from("storm"))), "a code is its category");
+    assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("code 70")), "a code the lanes do not name is missing with the code, never another category");
+}
+
+fn pairs_state() -> State {
+    let mut t = Table::new(vec![Column::new("from", "From"), Column::new("to", "To"), Column::new("shipped", "Shipped"), Column::new("part:grain", "Grain"), Column::new("part:ore", "Ore")]);
+    let n = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+    let unread = Cell::Value(Value::NotRecorded(Reason::new("This route was not read at this hour").unwrap()));
+    t.push(RowKey::from("3"), vec![n(3), Cell::Empty, Cell::Value(Value::Zero), Cell::Empty, Cell::Empty]).unwrap();
+    t.push(RowKey::from("3>5"), vec![n(3), n(5), n(12), n(10), n(2)]).unwrap();
+    t.push(RowKey::from("3>9"), vec![n(3), n(9), unread.clone(), unread, n(1)]).unwrap();
+    t.push(RowKey::from("5>9"), vec![n(5), n(9), n(-4), n(0), n(0)]).unwrap();
+    State::new(t)
+}
+
+const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook { value: "shipped", parts: Some("part:"), names: &dataset::countries::COUNTRIES, label: "Shipped", headers: ("Exporter", "Importer"), unread: "The recording holds no figure for this route" };
+
+#[test]
+fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_never_draws_a_negative_or_missing_figure() {
+    use widget_flow::col;
+    let reads = [crate::series::LABELS];
+    let sides = [crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 1), ("BBB#5", Some("Beta"), 2)]))];
+    let model = crate::flow::flow(&ROUTES, &pairs_state(), &crate::Beside::new(&reads, &sides), 9).unwrap();
+    let nodes: Vec<(String, Option<String>)> = model.nodes.rows().iter().map(|r| (r.key.as_str().to_owned(), r.cells[model.nodes.column(col::NAME).unwrap()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect();
+    assert_eq!(nodes, [("l:3".to_owned(), Some("Alpha".to_owned())), ("l:5".to_owned(), Some("Beta".to_owned())), ("r:5".to_owned(), Some("Beta".to_owned())), ("r:9".to_owned(), None)], "each from end on the left and each to end on the right, named by the labels; an owner row draws nothing");
+    let edge = |from: &str, to: &str, column: &str| {
+        let e = &model.edges;
+        let at = e.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from} to {to}"));
+        e.cell(at, e.column(column).unwrap()).value().cloned().unwrap()
+    };
+    assert_eq!((edge("l:3", "r:5", col::AMOUNT), edge("l:3", "r:5", &col::part("part:grain"))), (Value::known(Fixed::from(12)), Value::known(Fixed::from(10))), "the pair's value and its parts");
+    assert!(matches!(edge("l:3", "r:9", col::AMOUNT), Value::NotRecorded(why) if why.as_str() == "This route was not read at this hour"), "a figure not recorded stays missing with its reason, never zero");
+    assert!(matches!(edge("l:5", "r:9", col::AMOUNT), Value::NotApplicable(why) if why.as_str().contains("below zero")), "a negative figure is withheld by name, never drawn as a flow");
+    let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
+    assert!(crate::flow::flow(&ROUTES, &refused, &crate::Beside::new(&reads, &sides), 9).is_err_and(|why| why.contains("Trade routes are not known")));
 }
