@@ -5,13 +5,14 @@ use dataset::{Names, Registration};
 use replay_data::rows::{LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagHolderRow, TradeFlowRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side};
-use widget_core::model::Cell;
-use widget_core::{Direction, Fixed, TextValue, Value};
+use widget_core::model::{Cell, Column, Table};
+use widget_core::{Direction, Fixed, Format, TextValue, Value};
 use widget_flow::col as flow_col;
+use widget_heat::{Entry, MatrixModel};
 
 use super::*;
 use crate::trade::{COL_DELIVERED, DATASET, NOT_RECORDED, TRADE};
-use crate::trade_view::{FLOW_VIEW, NO_COUNTRY, TABLE_VIEW};
+use crate::trade_view::{FLOW_VIEW, MATRIX_VIEW, NO_COUNTRY, TABLE_VIEW};
 
 const FLOWS_GONE: u32 = 10;
 const DEFS_GONE: u32 = 12;
@@ -225,6 +226,62 @@ fn trade_table_view_shows_signed_net_by_partner_and_resource_for_the_chosen_coun
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&krr, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
     assert_eq!((TABLE_VIEW.kind, TABLE_VIEW.view, TABLE_VIEW.group, TABLE_VIEW.label), ("trade-flows", "table", "Economy", "Table"));
+}
+
+fn factories_state(entries: &[(u32, &str, i64)]) -> Arc<State> {
+    let mut table = Table::new(vec![
+        Column::new(dataset::NAME.key, dataset::NAME.label),
+        Column::new("all.built", "Factories").format(Format::Integer),
+    ]);
+    for &(slot, tag, built) in entries {
+        table.push(RowKey::new(format!("{tag}#{slot}")), vec![known(tag), Cell::Value(Value::known(Fixed::from(built)))]).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+fn matrix_entry<'a>(model: &'a MatrixModel, row: &str, col: &str) -> &'a Entry {
+    let r = model.rows.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing matrix row {row}"));
+    let cells_col = model.rows.column("cells").unwrap();
+    let absent_col = model.rows.column("absent").unwrap();
+    let entries = model.rows.get(r, cells_col).unwrap().entries();
+    if let Ok(i) = entries.binary_search_by(|(k, _)| (**k).cmp(col)) {
+        return &entries[i].1;
+    }
+    model.rows.get(r, absent_col).unwrap().entry().unwrap()
+}
+
+#[test]
+fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_deals() {
+    let campaign = trade_campaign();
+    let instance = TRADE.instance(TRADE.defaults());
+    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let countries = baked_countries(&campaign);
+    let Program::HeatMatrix(program) = MATRIX_VIEW.program else { panic!("trade-flows/matrix is a heat matrix view") };
+
+    let h0 = at(&states, 0);
+    let factories = factories_state(&[(0, "KRR", 50), (1, "MNN", 30), (2, "PQQ", 10)]);
+    let sides = [Side::Read(Arc::new(at(&countries, 0).clone())), Side::Read(factories)];
+    let beside = Beside::new(MATRIX_VIEW.beside(), &sides);
+
+    let all = MATRIX_VIEW.options(Vec::new()).unwrap();
+    let model = program(&all, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(matrix_entry(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(850_000, 5).unwrap())));
+    assert_eq!(matrix_entry(&model, "MNN#1", "KRR#0"), &Entry::Value(Value::known(Fixed::from_i64(300_000, 5).unwrap())));
+    assert_eq!(matrix_entry(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::Zero), "an unlisted pair on a complete hour is zero trade, not missing");
+    assert!(matches!(matrix_entry(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(why)) if why.as_str() == NOT_RECORDED));
+
+    let top2 = MATRIX_VIEW.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let ranked = program(&top2, h0, &h0.population, &beside, 0).unwrap();
+    let keys: Vec<&str> = ranked.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["KRR#0", "MNN#1"]);
+
+    let with_unheld = MATRIX_VIEW.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("ZZZ")]))]).unwrap();
+    let unheld_model = program(&with_unheld, h0, &h0.population, &beside, 0).unwrap();
+    assert!(matches!(matrix_entry(&unheld_model, "KRR#0", "unheld:ZZZ"), Entry::Value(Value::NotRecorded(why)) if why.as_str().contains("No country holds")));
+
+    let refused = at(&states, FLOWS_GONE);
+    assert!(program(&all, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
+    assert_eq!((MATRIX_VIEW.kind, MATRIX_VIEW.view, MATRIX_VIEW.group, MATRIX_VIEW.label), ("trade-flows", "matrix", "Economy", "Matrix"));
 }
 
 #[test]

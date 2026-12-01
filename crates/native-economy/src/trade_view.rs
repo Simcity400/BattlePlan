@@ -5,12 +5,14 @@ use dataset::rows::reason;
 use game_model::resources::DECIMALS;
 use views::common::COUNTRY;
 use views::flow::{FlowLook, flow};
+use views::matrix::{MatrixLook, Rank, matrix};
 use views::pairs;
-use views::series::{LABELS, Labels};
+use views::series::{LABELS, Labels, OPTIONS};
 use views::{Beside, Choose, Family, Options, Population, Program, Read, Side, View};
 use widget_core::model::{Paint, Valid};
 use widget_core::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
 use widget_flow::FlowModel;
+use widget_heat::{MatrixModel, Scale};
 use widget_table::{TableBuilder, TableModel, Who};
 
 use crate::trade::{COL_DELIVERED, PART, TRADE, TRADE_UNREAD};
@@ -18,7 +20,10 @@ use crate::trade::{COL_DELIVERED, PART, TRADE, TRADE_UNREAD};
 pub const NO_COUNTRY: &str = "Choose a country to see its trade by partner and resource";
 
 const OUT_OF_RANGE: &str = "The recorded trade balance is out of range";
+const UNHELD: &str = "No country holds this tag at this hour.";
+const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) to rank top countries.";
 const FLOW_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS];
+const MATRIX_READS: &[Read] = &[Read { dataset: &TRADE, params: &[] }, LABELS, Read { dataset: &dataset::factories::FACTORIES, params: &[] }];
 const TABLE_OPTIONS: &[views::OptionSpec] = &[COUNTRY];
 
 const FLOW_LOOK: FlowLook = FlowLook {
@@ -28,6 +33,21 @@ const FLOW_LOOK: FlowLook = FlowLook {
     label: "Trade",
     headers: ("Exporters", "Importers"),
     unread: TRADE_UNREAD,
+};
+
+fn trade_scale() -> Scale {
+    Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit("per day")
+}
+
+const MATRIX_LOOK: MatrixLook = MatrixLook {
+    value: COL_DELIVERED,
+    names: &dataset::countries::COUNTRIES,
+    corner: "Exporter \u{2193} \u{00b7} importer \u{2192}",
+    own: "Self",
+    scale: trade_scale,
+    unread: TRADE_UNREAD,
+    unheld: UNHELD,
+    rank: Some(Rank { by: &dataset::factories::FACTORIES, column: "all.built", none: NO_FACTORIES }),
 };
 
 pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>, prompt: &str) -> Result<(u64, TextValue), String> {
@@ -160,6 +180,10 @@ pub static FLOW_VIEW: View = View {
     program: Program::Flow(trade_flow),
 };
 
+fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+    matrix(&MATRIX_LOOK, options, state, beside, hour)
+}
+
 pub static TABLE_VIEW: View = View {
     kind: "trade-flows",
     view: "table",
@@ -171,4 +195,17 @@ pub static TABLE_VIEW: View = View {
     options: TABLE_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
     program: Program::Table(trade_table),
+};
+
+pub static MATRIX_VIEW: View = View {
+    kind: "trade-flows",
+    view: "matrix",
+    title: "Trade flows",
+    group: "Economy",
+    label: "Matrix",
+    family: Family::HeatMatrix,
+    reads: MATRIX_READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::HeatMatrix(trade_matrix),
 };
