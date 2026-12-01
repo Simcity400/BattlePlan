@@ -1006,13 +1006,138 @@ fn closing_while_a_bake_runs_leaves_no_child_alive() {
     let run = Run::new("reap");
     let recording = run.recording("campaign");
     let baker = lingering_baker(&run);
-    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(1), app(json!({ "Leave": "Close" }))]]);
+    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("baking.json") }), app(json!({ "Leave": "Close" }))]]);
     let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
-    let pids: Vec<u64> = end["bakes"].as_array().unwrap().iter().filter_map(|bake| bake["bake"]["pid"].as_u64()).collect();
-    assert!(!pids.is_empty(), "the bake was started: {:#}", end["bakes"]);
+    let baking = run.snapshot("baking.json");
+    let pids: Vec<u64> = baking["bakes"].as_array().unwrap().iter().filter_map(|bake| bake["bake"]["pid"].as_u64()).collect();
+    assert!(!pids.is_empty(), "the bake was started: {:#}", baking["bakes"]);
     for pid in pids {
         assert!(!alive(pid), "the bake child {pid} does not outlive the app");
     }
+    assert_eq!(end["bakes"], json!([]), "the app holds no child when it has left: {:#}", end["bakes"]);
+    assert_eq!(end["app"]["leaving"]["state"], "going", "it left once its child was gone: {:#}", end["app"]["leaving"]);
+}
+
+const GONE_WITHIN_MS: u32 = 20_000;
+const SAID_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
+
+#[cfg(windows)]
+fn signalling_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<u32>) {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_INBOUND;
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT};
+    let name = format!(r"\\.\pipe\battleplan-bake-test-{}", std::process::id());
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: the name is a NUL-terminated wide string that outlives the call; no security attributes are passed.
+    let pipe = unsafe { CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 4096, 0, std::ptr::null()) };
+    assert_ne!(pipe, INVALID_HANDLE_VALUE, "the test pipe is made: {}", std::io::Error::last_os_error());
+    let pipe = pipe as usize;
+    let (tell, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let handle = pipe as windows_sys::Win32::Foundation::HANDLE;
+        let mut pid = 0u32;
+        // SAFETY: the pipe handle is open and owned by this thread until it is wrapped below; the pointer is to a local.
+        let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) != 0 && GetNamedPipeClientProcessId(handle, &raw mut pid) != 0 };
+        // SAFETY: the handle is open and nothing else closes it.
+        let mut file = unsafe { std::fs::File::from_raw_handle(handle as _) };
+        let mut line = String::new();
+        let _ = std::io::Read::read_to_string(&mut file, &mut line);
+        if connected {
+            let _ = tell.send(pid);
+        }
+    });
+    let path = run.dir.join("signalling-baker.cmd");
+    std::fs::write(&path, format!("@echo started>{name}\r\n@ping -n 600 127.0.0.1 >nul\r\n")).unwrap();
+    (path, said)
+}
+
+#[cfg(windows)]
+fn gone_within(pid: u32, millis: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    // SAFETY: opening a process by id takes no pointers; a null result means no such process.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        return true;
+    }
+    // SAFETY: the handle was just opened with the right to wait on it, and is closed once.
+    unsafe {
+        let waited = WaitForSingleObject(process, millis);
+        CloseHandle(process);
+        waited == WAIT_OBJECT_0
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn signalling_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<u32>) {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let fifo = run.dir.join("said");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "the test fifo is made");
+    let (tell, said) = std::sync::mpsc::channel();
+    let reading = fifo.clone();
+    std::thread::spawn(move || {
+        if let Ok(text) = std::fs::read_to_string(&reading) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                let _ = tell.send(pid);
+            }
+        }
+    });
+    let path = run.dir.join("signalling-baker.sh");
+    std::fs::write(&path, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 600\n", fifo.display())).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (path, said)
+}
+
+#[cfg(target_os = "linux")]
+fn gone_within(pid: u32, millis: u32) -> bool {
+    // SAFETY: pidfd_open takes an id and flags; a negative result is checked.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int;
+    if fd < 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd for an open descriptor, which is closed once afterwards.
+    unsafe {
+        let ready = libc::poll(&raw mut poll, 1, millis as libc::c_int);
+        libc::close(fd);
+        ready == 1
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn terminating_the_shell_ends_its_bake() {
+    let run = Run::new("terminate");
+    let recording = run.recording("campaign");
+    let (baker, said) = signalling_baker(&run);
+    let steps = script([opened(&recording), vec![json!({ "until": { "label": "a label no screen shows", "frames": 100_000_000 } })]]);
+    let script_path = run.dir.join("script.json");
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800").arg("--baker").arg(&baker);
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut app = command.spawn().unwrap();
+    let pid = match said.recv_timeout(SAID_WITHIN) {
+        Ok(pid) => pid,
+        Err(_) => {
+            let _ = app.kill();
+            let _ = app.wait();
+            panic!("the bake child never said it started");
+        }
+    };
+    assert!(app.try_wait().unwrap().is_none(), "the app is still running when it is ended");
+    assert!(!gone_within(pid, 0), "the bake child {pid} runs while the app does");
+    app.kill().unwrap();
+    app.wait().unwrap();
+    assert!(gone_within(pid, GONE_WITHIN_MS), "the bake child {pid} ended with the app that was terminated");
 }
 
 #[test]
