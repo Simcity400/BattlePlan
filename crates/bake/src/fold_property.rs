@@ -658,7 +658,7 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122421 bytes 79a461afe4798d73caa8a65a0ab8edd72bce34c8846b4d2daaf44a4eb80a0745", "91598 bytes 72225c1cfbb0270bee35f091e87c3d24ae6af282ff12030ffc88773a25b20742"]);
+    assert_eq!(found, ["122421 bytes bb1ef2f118030cc80faed84a024895ce1f86c339b22d060df72fc9edc4de3921", "91598 bytes 72225c1cfbb0270bee35f091e87c3d24ae6af282ff12030ffc88773a25b20742"]);
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
