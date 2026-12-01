@@ -6,7 +6,7 @@ use proptest::collection::vec;
 use proptest::prelude::any;
 
 use crate::app::{App, AppEffect, AppEvent};
-use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Child, ChildEffect, ChildEvent, Exit, Holding, Order, Part, Rebaked, BUSY_TRIES, STILL_HELD, STOP_SECONDS};
+use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Child, ChildEffect, ChildEvent, Exit, Holding, Order, Part, Rebaked, Wants, BUSY_TRIES, QUEUED, REBUILDING, STILL_HELD, STOP_SECONDS, UNASKED};
 use crate::check::{token, Audit, Explore};
 use crate::leaving::{Leave, LeavingEvent};
 use crate::machine::{Ignored, Kind, Machine, Outcome, Token};
@@ -147,8 +147,18 @@ fn chain(revision: u32, branch: u64) -> Chain {
     Chain { revision: format!("revision-{}", revision % 2), branch, joins: BTreeMap::new() }
 }
 
+const HOST: &str = "land.army?count=host";
+const FIGHTERS: &str = "air.wings?kind=fighter";
+const FACTORIES: &str = "world.factories";
+
+pub(crate) fn wants_of(pick: u32) -> Wants {
+    let also: BTreeSet<String> = [HOST, FIGHTERS].iter().enumerate().filter(|(at, _)| pick >> at & 1 == 1).map(|(_, name)| (*name).to_owned()).collect();
+    let first = if pick >> 2 & 1 == 1 { also.iter().cloned().chain([FACTORIES.to_owned()]).collect() } else { vec![FACTORIES.to_owned()] };
+    Wants { first, also }
+}
+
 fn order(revision: u32, branch: u64) -> Order {
-    Order { chain: chain(revision, branch), recording: RecordingId("campaign".into()), path: PathBuf::from(format!("campaign-{}.battleplan", revision % 2)), from: None }
+    Order { chain: chain(revision, branch), recording: RecordingId("campaign".into()), path: PathBuf::from(format!("campaign-{}.battleplan", revision % 2)), from: None, wants: wants_of(revision / 4) }
 }
 
 fn holding(revision: u32) -> Holding {
@@ -245,6 +255,8 @@ fn holds(bakes: &Bakes, answers: &Answers) {
             assert!(bakes.wants(&launch.order.chain), "{token:?} runs for a chain nothing wants: {bakes:?}");
         }
         assert_ne!(launch.child, Child::Gone, "a gone child is still listed");
+        let live = bakes.launches().filter(|(_, other)| other.order.chain == launch.order.chain && other.child.live()).count();
+        assert!(live <= 1, "{live} live launches on one chain, so which one plans its data is not known: {bakes:?}");
     }
     let mut acting = BTreeSet::new();
     for chain in answers.actors() {
@@ -389,7 +401,7 @@ fn app() -> App {
 }
 
 fn missing(app: &mut App, role: Role, revision: &str) -> Vec<AppEffect> {
-    app.step(AppEvent::Missing { role, revision: revision.into(), branch: 1, from: Some(120) }).effects()
+    app.step(AppEvent::Missing { role, revision: revision.into(), branch: 1, from: Some(120), wants: Wants::default() }).effects()
 }
 
 #[test]
@@ -435,7 +447,7 @@ fn f16_two_open_revisions_of_one_campaign_prepare_their_own_missing_data() {
     let [(_, ref second)] = spawned(&missing(&mut app, newer, "new"))[..] else { panic!("the newer revision's bake was suppressed by the older one's") };
     assert_eq!((first.chain.revision.as_str(), first.path.as_path()), ("old", PathBuf::from("/r/older.battleplan").as_path()));
     assert_eq!((second.chain.revision.as_str(), second.path.as_path()), ("new", PathBuf::from("/r/newer.battleplan").as_path()), "the requesting reader's revision and file are baked");
-    assert_eq!(app.step(AppEvent::Missing { role: newer, revision: "old".into(), branch: 1, from: None }), Outcome::Ignored(Ignored::NotNow), "a report naming another revision than the role holds is not acted on");
+    assert_eq!(app.step(AppEvent::Missing { role: newer, revision: "old".into(), branch: 1, from: None, wants: Wants::default() }), Outcome::Ignored(Ignored::NotNow), "a report naming another revision than the role holds is not acted on");
 }
 
 #[test]
@@ -759,4 +771,78 @@ fn an_exhausted_partial_discard_cannot_launch_a_bake() {
     let token = rebake_of(&damaged(&mut app, role, "a1")).expect("another damage report discards it again");
     app.step(AppEvent::Bake(BakeEvent::Rebaked { token, outcome: Rebaked::Done }));
     assert_eq!(spawned(&missing(&mut app, role, "a1")).len(), 1, "a discard that succeeds makes the chain clean");
+}
+
+fn missing_wanting(app: &mut App, role: Role, wants: Wants) -> Vec<AppEffect> {
+    app.step(AppEvent::Missing { role, revision: "a1".into(), branch: 1, from: Some(120), wants }).effects()
+}
+
+fn host() -> Wants {
+    Wants { first: vec![HOST.to_owned()], also: BTreeSet::from([HOST.to_owned()]) }
+}
+
+fn chain_of(app: &App) -> Chain {
+    app.bakes().launches().next().map(|(_, launch)| launch.order.chain.clone()).expect("a launch names the chain")
+}
+
+#[test]
+fn a_bake_order_carries_the_instances_the_pages_place_with_the_shown_page_first() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let wants = Wants { first: vec![FACTORIES.to_owned(), HOST.to_owned()], also: BTreeSet::from([HOST.to_owned(), FIGHTERS.to_owned()]) };
+    let [(_, ref order)] = spawned(&missing_wanting(&mut app, role, wants.clone()))[..] else { panic!("no bake was asked for") };
+    assert_eq!(order.wants, wants, "the order hands the bake the instances the pages place, the shown page's first");
+}
+
+#[test]
+fn a_view_placed_after_a_bake_ended_starts_a_bake_of_its_instance_when_the_chain_is_free() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(first, _)] = spawned(&missing_wanting(&mut app, role, Wants::default()))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Started { token: first, pid: PID }));
+    app.step(AppEvent::Bake(BakeEvent::Exited { token: first, exit: Exit { code: Some(0) } }));
+    assert!(spawned(&missing_wanting(&mut app, role, Wants { first: vec![FACTORIES.to_owned()], also: BTreeSet::new() })).is_empty(), "an ended bake that planned every wanted instance is not started again");
+    let chain = chain_of(&app);
+    assert_eq!(app.bakes().waits(&chain, |wants| wants.also.contains(HOST)).as_deref(), Some(UNASKED), "an instance the ended bake never planned waits, and says for what");
+    let [(again, ref order)] = spawned(&missing_wanting(&mut app, role, host()))[..] else { panic!("a placed instance no bake planned starts a bake of it") };
+    assert_ne!(again, first);
+    assert_eq!(order.wants, host(), "the new bake is asked for the placed instance");
+    assert_eq!(app.bakes().launches().map(|(token, _)| token).collect::<Vec<_>>(), vec![again], "the ended launch is replaced, so one launch says what the chain's bake plans");
+    assert_eq!(app.bakes().waits(&chain, |wants| wants.also.contains(HOST)), None, "once a bake plans it, nothing is said beside its progress");
+}
+
+#[test]
+fn a_view_placed_during_a_bake_waits_for_it_and_never_starts_a_second_beside_it() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(running, _)] = spawned(&missing_wanting(&mut app, role, Wants::default()))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::Started { token: running, pid: PID }));
+    assert_eq!(app.step(AppEvent::Missing { role, revision: "a1".into(), branch: 1, from: None, wants: host() }), Outcome::Ignored(Ignored::NotNow), "no second bake runs beside the first on one chain");
+    let chain = chain_of(&app);
+    assert_eq!(app.bakes().waits(&chain, |wants| wants.also.contains(HOST)).as_deref(), Some(QUEUED));
+    assert_eq!(app.bakes().waits(&chain, |_| true), None, "an instance the running bake plans says nothing beside its progress");
+    app.step(AppEvent::Bake(BakeEvent::Exited { token: running, exit: Exit { code: Some(0) } }));
+    let [(next, ref order)] = spawned(&missing_wanting(&mut app, role, host()))[..] else { panic!("the placed instance is baked once the running bake has ended") };
+    assert_ne!(next, running);
+    assert!(order.wants.also.contains(HOST));
+}
+
+#[test]
+fn an_instance_no_bake_will_produce_is_named() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(token, _)] = spawned(&missing_wanting(&mut app, role, Wants::default()))[..] else { panic!() };
+    app.step(AppEvent::Bake(BakeEvent::NotStarted { token, why: "Not installed.".into() }));
+    let chain = chain_of(&app);
+    assert_eq!(app.bakes().waits(&chain, |_| true).as_deref(), Some("Not installed."), "a refused bake names why nothing will be baked, even for what it planned");
+    assert!(spawned(&missing_wanting(&mut app, role, host())).is_empty(), "a refused bake is not tried again by placing a view");
+
+    let mut app = self::app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let discard = rebake_of(&damaged(&mut app, role, "a1")).expect("a damaged part is discarded");
+    let chain = Chain { revision: "a1".into(), branch: 1, joins: BTreeMap::new() };
+    assert_eq!(app.bakes().waits(&chain, |_| false).as_deref(), Some(REBUILDING));
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Failed("Access is denied.".into()) }));
+    let named = app.bakes().waits(&chain, |_| false).unwrap_or_default();
+    assert!(named.starts_with("Not baked while a damaged part") && named.contains("Access is denied."), "an unclean chain is never baked, and says so: {named}");
 }
