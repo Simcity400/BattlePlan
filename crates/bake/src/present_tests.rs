@@ -22,12 +22,16 @@ struct Campaign {
 }
 
 fn campaign(name: &str) -> Campaign {
+    campaign_over(name, 100..148)
+}
+
+fn campaign_over(name: &str, hours: std::ops::Range<i32>) -> Campaign {
     dashboard_base::test_fixtures::game::enter();
     let root = Dir(std::env::temp_dir().join(format!("bake-present-{name}-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&root.0);
     std::fs::create_dir_all(&root.0).unwrap();
     let country = |hour: i32| NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: i64::from(hour % 5) };
-    let frames = (100..148).map(|hour| named_frame(hour, &[country(hour)])).collect();
+    let frames = hours.map(|hour| named_frame(hour, &[country(hour)])).collect();
     let names = ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n");
     let (path, _) = recording_with_facts_frames(&root.0, &[names], frames, true);
     let opened = crate::open_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
@@ -321,4 +325,41 @@ fn a_held_factories_level_preserves_its_chain_and_hour_file_during_repair() {
     assert_eq!(crate::rebake_unit(&campaign.opened, &campaign.cache, registration, instance, span, &AtomicBool::new(false)).unwrap(), Done::Baked, "once the reader lets go the levels are rebuilt");
     assert!(crate::streams::verify_unit(&campaign.cache, &keys, span).unwrap().into_iter().all(|ok| ok), "every file of the unit is whole");
     assert!(reads_every_hour(&campaign, instance));
+}
+
+#[test]
+fn a_dataset_whose_fold_fails_is_withheld_by_name_and_the_others_bake() {
+    let campaign = campaign_over("withheld", 4_300..4_340);
+    let chunks = dataset::chunks(campaign.opened.span);
+    assert_eq!(chunks.len(), 2, "the campaign spans two chunks");
+    let (army, factories) = (&dataset::army::DATASET, &dataset::factories::DATASET);
+    let faulty: &'static dataset::Dataset = Box::leak(Box::new(dataset::Dataset {
+        descriptor: factories.descriptor,
+        inputs: factories.inputs,
+        stored: factories.stored,
+        seed: factories.seed,
+        series: false,
+        open: |_, _| Box::new(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1)))),
+    }));
+    let instances = vec![
+        army.descriptor.instance(army.descriptor.defaults()),
+        army.descriptor.instance(army.descriptor.params([("count", "host")]).unwrap()),
+        factories.descriptor.instance(factories.descriptor.defaults()),
+    ];
+    let plan = Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered: vec![dataset::Registration::Chain(army), dataset::Registration::Chain(faulty)] };
+    let done = run(&campaign, &plan);
+    let ended = format!("{:?}", done.ended);
+    assert!(!matches!(done.ended, Ended::Complete), "a run with a failed dataset is not complete");
+    assert!(ended.contains(&plan.instances[2].to_string()) && ended.contains(dataset::MISPLACED) && ended.contains("hour 4310"), "the run's ending names the failed dataset and its error: {ended}");
+    for instance in &plan.instances[..2] {
+        for chunk in &chunks {
+            let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, *chunk), *chunk, dataset::StateCodec).unwrap();
+            let frontier = cursor.unwrap_or_else(|| panic!("{instance} {chunk:?} was never baked: {ended}")).frontier();
+            assert_eq!((frontier.fine_through, frontier.coarse_through), (chunk.last(), Some(chunk.last())), "{instance} {chunk:?} is baked whole");
+        }
+    }
+    assert!(dataset::manifest_for(&campaign.cache, &campaign.opened.recording).unwrap().is_some(), "the datasets that baked are published");
+    let factories_at = |chunk: Span| campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], chunk), chunk, dataset::StateCodec).unwrap().map(|c| c.frontier().fine_through);
+    assert!(factories_at(chunks[0]).is_none_or(|through| through < 4_310), "nothing of the failed dataset from its failing hour on is stored");
+    assert_eq!(factories_at(chunks[1]), None, "the failed dataset's later chunks are not attempted");
 }
