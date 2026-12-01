@@ -374,6 +374,7 @@ dependencies = [
  "widget-bars",
  "widget-card",
  "widget-core",
+ "widget-heat",
  "widget-meter",
  "widget-table",
  "widget-time-chart",
