@@ -21,12 +21,6 @@ pub enum Motion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HeaderFlag {
-    Native,
-    Large,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChartMotion {
     Snappy,
     Smooth,
@@ -39,12 +33,6 @@ pub enum FrameRate {
     Sixty,
     HundredTwenty,
     Uncapped,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CountryColours {
-    Raw,
-    Fixed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,10 +59,8 @@ pub struct Appearance {
     pub chrome_glass: f32,
     pub radius: f32,
     pub motion: Motion,
-    pub header_flag: HeaderFlag,
     pub chart_motion: ChartMotion,
     pub frame_rate: FrameRate,
-    pub country_colours: CountryColours,
     pub backdrop: Backdrop,
     pub workspace_backdrop: Option<Backdrop>,
 }
@@ -244,10 +230,8 @@ impl Default for Settings {
                 chrome_glass: 82.4,
                 radius: 8.0,
                 motion: Motion::System,
-                header_flag: HeaderFlag::Native,
                 chart_motion: ChartMotion::Smooth,
                 frame_rate: FrameRate::Sixty,
-                country_colours: CountryColours::Raw,
                 backdrop,
                 workspace_backdrop: None,
             },
