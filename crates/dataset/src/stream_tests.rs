@@ -129,3 +129,130 @@ fn a_key_without_a_row_and_every_key_in_the_dark_is_absent_as_a_function_of_the_
     assert_eq!(seen[3].get(&2), Some(&Held::Absent), "while the table is not complete nothing says who is there");
     assert_eq!(seen[3].get(&RECORDED), Some(&Held::Missing(Arc::from("Scores read only in part"))), "and the darkness keeps its reason for the chart's gap");
 }
+
+static LEVELLED: crate::Descriptor = crate::Descriptor {
+    name: "test.levelled",
+    version: 1,
+    title: "A made-up series with a parameter named like a store field",
+    shape: crate::Shape::Series,
+    key: "A made-up key",
+    columns: &[],
+    cadence: crate::Cadence::Hourly,
+    content: false,
+    params: &[crate::ParamSpec { name: "level", choices: &["country", "state"], default: "country", meaning: "A made-up choice" }, crate::ParamSpec { name: "chunk", choices: &["a", "b"], default: "a", meaning: "A made-up choice" }],
+    missing: "Made up",
+};
+
+#[test]
+fn a_dataset_parameter_named_level_keeps_all_four_stream_keys_distinct() {
+    let recording = crate::Recording { identity: vec![7; 8], branch: 1, segments: vec![(1, 0, 8_639)], content: None };
+    let chunk = timeline::Span::new(0, 4_319).unwrap();
+    let next = timeline::Span::new(4_320, 8_639).unwrap();
+    let country = LEVELLED.instance(LEVELLED.defaults());
+    let state = LEVELLED.instance(LEVELLED.params([("level", "state"), ("chunk", "b")]).unwrap());
+    let mut files = std::collections::BTreeSet::new();
+    for instance in [&country, &state] {
+        for span in [chunk, next] {
+            for level in crate::Level::all() {
+                assert!(files.insert(crate::stream_key(&recording, instance, span, level).file_name()), "{instance} {}..{} {level:?} has a file of its own", span.first(), span.last());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_present_missing_row_survives_a_reason_equal_to_the_absence_text() {
+    use crate::level::{Held, Population};
+    let mut out = SeriesOut::new("no row");
+    let mut population = Population::default();
+    let mut decoder = Decoder::default();
+    let mut stream = Vec::new();
+    let mut seen = Vec::new();
+    for hour in 0..16 {
+        out.begin(hour);
+        out.lit();
+        match hour {
+            0 => {
+                out.set(7, Reading::Value(3));
+                out.set(8, Reading::Value(4));
+            }
+            1 => {
+                out.set(7, missing("no row"));
+                out.gone(8);
+            }
+            _ => {}
+        }
+        let mut bytes = Vec::new();
+        if hour == 0 {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        population.hour(hour, &decoder.hour(hour, &bytes).unwrap());
+        seen.push(population.state.clone());
+        stream.push((hour, bytes));
+    }
+    assert_eq!(seen[1].get(&7), Some(&Held::Missing(Arc::from("no row"))), "the writer holds key 7: its reading is missing, whatever its reason says");
+    assert_eq!(seen[1].get(&8), Some(&Held::Absent), "a row that is gone is absent");
+    let mut seed = Vec::new();
+    out.seed(&mut seed);
+    let mut fresh = Population::default();
+    fresh.hour(15, &Decoder::default().hour(15, &seed).unwrap());
+    assert_eq!(fresh.state.get(&7), Some(&Held::Missing(Arc::from("no row"))), "a reader starting at a seed agrees");
+    let levels = crate::level::build(timeline::Span::new(0, 15).unwrap(), &stream).unwrap();
+    let mut reader = crate::level::LevelReader::default();
+    let mut buckets = Vec::new();
+    for (bucket, bytes) in &levels[0] {
+        reader.entry(i64::from(*bucket), bytes, |_, b| buckets.push(b)).unwrap();
+    }
+    reader.finish(|_, b| buckets.push(b));
+    assert_eq!(buckets[0].get(&7).map(|b| &b.end), Some(&Held::Missing(Arc::from("no row"))), "and so do the levels");
+}
+
+#[test]
+fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    for hour in 250..259 {
+        out.begin(hour, false);
+        out.lit();
+        if hour == 250 {
+            out.present(7, 1);
+        }
+        if hour == 256 {
+            out.absent(7);
+            out.present(7, 2);
+        }
+        let mut bytes = Vec::new();
+        if hour == 250 {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    let continuous = replayed(&hours);
+    assert_eq!(
+        continuous.runs,
+        vec![Run { key: 7, lane: 1, start: 250, held_before: true, end: Some(255), unseen: false }, Run { key: 7, lane: 2, start: 256, held_before: false, end: None, unseen: false }],
+        "a key closed and reopened at a checkpoint is two runs to a reader that reads through the seed"
+    );
+    let fresh = replayed(&hours[6..]);
+    assert_eq!(fresh.open().cloned().collect::<Vec<_>>(), continuous.open().cloned().collect::<Vec<_>>(), "and a reader starting at the seed agrees on what is open");
+}
+
+#[test]
+fn a_dataset_parameter_named_chunk_keeps_every_chain_key_distinct() {
+    let recording = crate::Recording { identity: vec![7; 8], branch: 1, segments: vec![(1, 0, 8_639)], content: None };
+    let spans = [timeline::Span::new(0, 4_319).unwrap(), timeline::Span::new(4_320, 8_639).unwrap()];
+    let country = LEVELLED.instance(LEVELLED.defaults());
+    let state = LEVELLED.instance(LEVELLED.params([("level", "state"), ("chunk", "b")]).unwrap());
+    let mut files = std::collections::BTreeSet::new();
+    for instance in [&country, &state] {
+        for span in spans {
+            assert!(files.insert(crate::cache_key(&recording, instance, span).file_name()), "{instance} {}..{} has a chain file of its own", span.first(), span.last());
+        }
+    }
+}
