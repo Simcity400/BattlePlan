@@ -1393,6 +1393,14 @@ impl Shell {
         self.chrome.find(label)
     }
 
+    pub fn pressable(&self, label: &str, at: Option<egui::Pos2>) -> Result<egui::Pos2, String> {
+        let at = at.ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+        if !self.chrome.context().content_rect().contains(at) {
+            return Err(format!("“{label}” is not on screen: it is outside the window, so a press would press nothing."));
+        }
+        Ok(at)
+    }
+
     pub fn guard(&self) -> io::Guard {
         let folders = self.app.folders();
         io::Guard { open: self.readers.values().map(|reader| reader.path().to_owned()).collect(), recordings: folders.recordings.clone(), game: folders.game.clone(), user: folders.user.clone() }

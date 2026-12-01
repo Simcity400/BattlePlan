@@ -109,7 +109,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         match script::action(step)? {
             Action::App(event) => app.push(event),
             Action::DownOn(label) => {
-                let at = shell.find(&label).ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                let at = shell.pressable(&label, shell.find(&label))?;
                 pointer = at;
                 events.extend(script::down(at));
             }
@@ -128,7 +128,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     }
                     at = now;
                 }
-                let at = at.ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
+                let at = shell.pressable(&label, at)?;
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
