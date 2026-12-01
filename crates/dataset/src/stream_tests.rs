@@ -159,3 +159,53 @@ fn a_dataset_parameter_named_level_keeps_all_four_stream_keys_distinct() {
         }
     }
 }
+
+#[test]
+fn a_present_missing_row_survives_a_reason_equal_to_the_absence_text() {
+    use crate::level::{Held, Population};
+    let mut out = SeriesOut::new("no row");
+    let mut population = Population::default();
+    let mut decoder = Decoder::default();
+    let mut stream = Vec::new();
+    let mut seen = Vec::new();
+    for hour in 0..16 {
+        out.begin(hour);
+        out.lit();
+        match hour {
+            0 => {
+                out.set(7, Reading::Value(3));
+                out.set(8, Reading::Value(4));
+            }
+            1 => {
+                out.set(7, missing("no row"));
+                out.gone(8);
+            }
+            _ => {}
+        }
+        let mut bytes = Vec::new();
+        if hour == 0 {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        population.hour(hour, &decoder.hour(hour, &bytes).unwrap());
+        seen.push(population.state.clone());
+        stream.push((hour, bytes));
+    }
+    assert_eq!(seen[1].get(&7), Some(&Held::Missing(Arc::from("no row"))), "the writer holds key 7: its reading is missing, whatever its reason says");
+    assert_eq!(seen[1].get(&8), Some(&Held::Absent), "a row that is gone is absent");
+    let mut seed = Vec::new();
+    out.seed(&mut seed);
+    let mut fresh = Population::default();
+    fresh.hour(15, &Decoder::default().hour(15, &seed).unwrap());
+    assert_eq!(fresh.state.get(&7), Some(&Held::Missing(Arc::from("no row"))), "a reader starting at a seed agrees");
+    let levels = crate::level::build(timeline::Span::new(0, 15).unwrap(), &stream).unwrap();
+    let mut reader = crate::level::LevelReader::default();
+    let mut buckets = Vec::new();
+    for (bucket, bytes) in &levels[0] {
+        reader.entry(i64::from(*bucket), bytes, |_, b| buckets.push(b)).unwrap();
+    }
+    reader.finish(|_, b| buckets.push(b));
+    assert_eq!(buckets[0].get(&7).map(|b| &b.end), Some(&Held::Missing(Arc::from("no row"))), "and so do the levels");
+}

@@ -51,6 +51,7 @@ pub enum Record {
     Sight { absent: Arc<str> },
     Dark(Dark),
     Set { key: u64, reading: Reading },
+    Gone { key: u64 },
     Open { key: u64, lane: u64, known: bool },
     Close { key: u64 },
 }
@@ -69,22 +70,43 @@ const REASON: u8 = 9;
 #[derive(Clone, Debug, Default)]
 pub struct Encoder {
     ids: HashMap<Arc<str>, u64>,
+    next: u64,
+    absent: Option<(Arc<str>, u64)>,
 }
 
 impl Encoder {
     pub fn reset(&mut self) {
         self.ids.clear();
+        self.next = 0;
+        self.absent = None;
+    }
+
+    fn define(&mut self, w: &mut Writer, text: &Arc<str>) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        w.u8(REASON);
+        w.str(text);
+        id
     }
 
     pub fn reason(&mut self, w: &mut Writer, text: &Arc<str>) -> u64 {
         if let Some(&id) = self.ids.get(text) {
             return id;
         }
-        let id = self.ids.len() as u64;
-        w.u8(REASON);
-        w.str(text);
+        let id = self.define(w, text);
         self.ids.insert(Arc::clone(text), id);
         id
+    }
+
+    fn absent(&mut self, w: &mut Writer, text: &Arc<str>) -> u64 {
+        match &self.absent {
+            Some((held, id)) if held == text => *id,
+            _ => {
+                let id = self.define(w, text);
+                self.absent = Some((Arc::clone(text), id));
+                id
+            }
+        }
     }
 
     pub fn encode(&mut self, w: &mut Writer, record: &Record) {
@@ -93,10 +115,11 @@ impl Encoder {
                 self.reset();
                 w.u8(SEED);
                 w.str(absent);
-                self.ids.insert(Arc::clone(absent), 0);
+                self.absent = Some((Arc::clone(absent), 0));
+                self.next = 1;
             }
             Record::Sight { absent } => {
-                let id = self.reason(w, absent);
+                let id = self.absent(w, absent);
                 w.u8(SIGHT);
                 w.u64(id);
             }
@@ -116,6 +139,13 @@ impl Encoder {
                 w.u64(*key);
                 w.u64(id);
             }
+            Record::Gone { key } => {
+                if let Some((_, id)) = self.absent {
+                    w.u8(MISSING);
+                    w.u64(*key);
+                    w.u64(id);
+                }
+            }
             Record::Open { key, lane, known } => {
                 w.u8(if *known { OPEN_KNOWN } else { OPEN_CARRIED });
                 w.u64(*key);
@@ -132,16 +162,23 @@ impl Encoder {
 #[derive(Clone, Debug, Default)]
 pub struct Decoder {
     table: Vec<Arc<str>>,
+    absent: Option<usize>,
 }
 
 impl Decoder {
     pub fn reset(&mut self) {
         self.table.clear();
+        self.absent = None;
+    }
+
+    fn id(&self, r: &mut Reader<'_>) -> Result<usize, CodecError> {
+        let id = usize::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        if id < self.table.len() { Ok(id) } else { Err(CodecError::BadNumber) }
     }
 
     pub fn reason(&mut self, r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
-        let id = usize::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
-        self.table.get(id).cloned().ok_or(CodecError::BadNumber)
+        let id = self.id(r)?;
+        Ok(Arc::clone(&self.table[id]))
     }
 
     pub fn define(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
@@ -167,15 +204,21 @@ impl Decoder {
                     self.reset();
                     let absent = r.str()?;
                     self.table.push(Arc::clone(&absent));
+                    self.absent = Some(0);
                     Record::Seed { absent }
                 }
-                SIGHT => Record::Sight { absent: self.reason(&mut r)? },
+                SIGHT => {
+                    let id = self.id(&mut r)?;
+                    self.absent = Some(id);
+                    Record::Sight { absent: Arc::clone(&self.table[id]) }
+                }
                 GAP => Record::Dark(Dark::Gap(self.reason(&mut r)?)),
                 BLIND => Record::Dark(Dark::Blind(self.reason(&mut r)?)),
                 VALUE => Record::Set { key: r.u64()?, reading: Reading::Value(r.i64()?) },
                 MISSING => {
                     let key = r.u64()?;
-                    Record::Set { key, reading: Reading::Missing(self.reason(&mut r)?) }
+                    let id = self.id(&mut r)?;
+                    if self.absent == Some(id) { Record::Gone { key } } else { Record::Set { key, reading: Reading::Missing(Arc::clone(&self.table[id])) } }
                 }
                 OPEN_KNOWN | OPEN_CARRIED => Record::Open { key: r.u64()?, lane: r.u64()?, known: tag == OPEN_KNOWN },
                 CLOSE => Record::Close { key: r.u64()? },
