@@ -895,7 +895,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         if r.row.spoken.spoken.contains("125") && shown_in(p, "r", "fill") == Some(Shown::Exact) { Ok(()) } else { Err(r.row.spoken.spoken.clone()) }
     };
     let facts = [
-        Expected { name: "pinning Beta still names Beta after the rows swap", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(beta), Poke::Key(widget_core::Nav::Pin)]), step(two([("b", "Beta"), ("a", "Alpha")]), None, Vec::new())], holds: &pinned_beta },
+        Expected { name: "Beta, clicked and pinned, is still named after the rows swap with the pointer resting on Alpha", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(beta), Poke::Click(beta), Poke::Key(widget_core::Nav::Pin)]), step(two([("b", "Beta"), ("a", "Alpha")]), None, Vec::new())], holds: &pinned_beta },
         Expected { name: "a lower bound shows its fill and its figure as at least", steps: vec![step(one(at_least(30), known(100)), None, Vec::new())], holds: &bound },
         Expected { name: "an unread meter prints no digit and hatches its track", steps: vec![step(one(known(30), known(100)), Some(one(unread(), known(100))), Vec::new()), step(one(unread(), known(100)), None, Vec::new())], holds: &unread_no_digit },
         Expected { name: "125 of 100 fills the track and says 125", steps: vec![step(one(known(125), known(100)), None, Vec::new())], holds: &over },
