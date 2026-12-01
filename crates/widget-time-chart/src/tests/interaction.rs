@@ -77,7 +77,7 @@ fn a_zoom_window_and_its_hours_follow_the_recording_onto_a_new_branch() {
     assert!(panel.state().shown_hour().is_some() && panel.state().cursor.is_some());
     let inside = |panel: &widget_core::Panel<TimeChart>, what: &str| {
         let m = panel.model().unwrap();
-        let (first, last) = (m.series.origin(), m.hour());
+        let (first, last) = (m.series().origin(), m.hour());
         let l = panel.layout().unwrap();
         let head = (last - first) as f32;
         assert!(l.window.0 >= 0.0 && l.window.1 <= head && l.window.1 > l.window.0, "{what}: window {:?} of {head} hours", l.window);
@@ -163,7 +163,7 @@ fn a_drag_is_consumed_before_any_click_action() {
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
     let l = &d.layout;
-    let dragged = ChartState { drag: Some(crate::layout::Drag { x: l.plot.x0 + 10.0, window: (m.series.origin(), m.hour()), moved: true, pin: None }), ..ChartState::default() };
+    let dragged = ChartState { drag: Some(crate::layout::Drag { x: l.plot.x0 + 10.0, window: (m.series().origin(), m.hour()), moved: true, pin: None }), ..ChartState::default() };
     let marker = l.markers.iter().find(|x| x.key == RowKey::from("m1")).unwrap().hit.centre();
     let release = |over: ChartTarget, at: Point| Input::Release { at, over: Some(widget_core::Hit { target: over, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, intents) = TimeChart::reduce(&m, l, &dragged, &release(ChartTarget::Marker(RowKey::from("m1")), marker), &kit.cx());
@@ -206,7 +206,7 @@ fn poke_panel(panel: &mut widget_core::Panel<TimeChart>, cx: &Ctx<'_>, p: &widge
 pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>) -> Result<(), String> {
     let (Some(m), Some(l)) = (panel.model(), panel.layout()) else { return Ok(()) };
     let s = panel.state();
-    let (first, last) = (m.series.origin(), m.hour());
+    let (first, last) = (m.series().origin(), m.hour());
     let inside = |h: i32| (first..=last).contains(&h);
     for (what, h) in [("shown", s.shown_hour()), ("cursor", s.cursor), ("hover", s.hover)] {
         if let Some(h) = h.filter(|h| !inside(*h)) {
@@ -224,7 +224,7 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
     {
         return Err(format!("a zoom window {a}..{z} starts outside {first}..={last}"));
     }
-    let line = |k: &RowKey| m.series.line(k).is_some();
+    let line = |k: &RowKey| m.series().line(k).is_some();
     for (what, k) in [("selected", &s.line), ("focused", &s.focus)] {
         if let Some(k) = k.as_ref().filter(|k| !line(k)) {
             return Err(format!("the {what} line {k:?} is not in the model"));
