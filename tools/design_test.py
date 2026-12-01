@@ -322,6 +322,15 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_glass_at_max_keeps_its_opaque_tint_when_chrome_names_the_same_role(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            surface = lambda name, change: lambda t: t["glass"]["surfaces"][name].update(change)
+            self.refused(root, "tokens.json", surface("chrome", {"tint": "glass-panel"}), "glass.surfaces.chrome.tint", "glass-panel", "appearance.glass", "appearance.chromeGlass")
+            self.refused(root, "tokens.json", surface("chrome", {"flatTint": "glass-overlay"}), "glass.surfaces.chrome.flatTint", "glass-overlay")
+            self.edit(root, "tokens.json", surface("overlay", {"flatTint": "glass-panel-flat"}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_chrome_at_max_has_zero_blur_when_panel_and_chrome_share_a_role(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
