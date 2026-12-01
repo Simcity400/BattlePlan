@@ -413,14 +413,13 @@ fn resuming_from_open_runs_preserves_recorded_start_order() {
             _ => out.absent(9),
         }
     });
-    let continuous = replayed(&hours[..2]);
-    let mut resumed = HistoryReplay::resume(continuous.open().copied(), continuous.dark().cloned());
-    assert_eq!(runs_of(&resumed), runs_of(&continuous), "a replay resumed from its own open runs holds them in their recorded order");
+    let mut through = replayed(&hours[..2]);
+    let mut resumed = HistoryReplay::resume(through.open().copied(), through.dark().cloned());
+    assert_eq!(runs_of(&resumed), runs_of(&through), "a replay resumed from its own open runs holds them in their recorded order");
     let mut decoder = Decoder::default();
     decoder.hour(100, &hours[0].1).unwrap();
     decoder.hour(101, &hours[1].1).unwrap();
     let records = decoder.hour(102, &hours[2].1).unwrap();
-    let mut through = continuous.clone();
     through.hour(102, &records);
     resumed.hour(102, &records);
     assert_eq!(runs_of(&resumed), runs_of(&through), "and the next hour's close lands on the same run");
