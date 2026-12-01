@@ -167,12 +167,26 @@ fn draws_what_the_gate_reports(label: String, theme: &Theme) -> usize {
     c.measurements
 }
 
+fn ends((lo, hi): (f64, f64)) -> [f32; 2] {
+    let (least, most) = (lo as f32, hi as f32);
+    [if f64::from(least) < lo { least.next_up() } else { least }, if f64::from(most) > hi { most.next_down() } else { most }]
+}
+
+#[test]
+fn the_probed_contrasts_lie_inside_a_range_whose_ends_are_not_f32_values() {
+    for range in [(50.1, 100.0), (50.0, 99.9), (50.1, 99.9), CONTRAST_RANGE] {
+        let [least, most] = ends(range);
+        assert!(f64::from(least) >= range.0 && f64::from(most) <= range.1, "{range:?}: {least} and {most} are inside");
+        assert!(f64::from(least.next_down()) < range.0 && f64::from(most.next_up()) > range.1, "{range:?}: {least} and {most} are the outermost values inside");
+    }
+}
+
 #[test]
 fn every_declared_pairing_draws_what_the_gate_reports_at_the_reference_and_glazed_appearances() {
     let glazed = [(40.0, 40.0), (100.0, 100.0), (40.0, 100.0), (100.0, 40.0)].map(|(glass, chrome_glass)| Appearance { glass, chrome_glass, ..Appearance::REFERENCE });
     let mut measurements = 0;
     for mode in [Mode::Dark, Mode::Light] {
-        for contrast in [CONTRAST_RANGE.0 as f32, CONTRAST_RANGE.1 as f32] {
+        for contrast in ends(CONTRAST_RANGE) {
             let theme = Theme::custom(ThemeInputs { contrast, ..ThemeInputs::reference(mode) }).unwrap_or_else(|e| panic!("{mode:?} at contrast {contrast}: {e}"));
             for wanted in std::iter::once(Appearance::REFERENCE).chain(glazed) {
                 let theme = theme.with_appearance(&wanted);
