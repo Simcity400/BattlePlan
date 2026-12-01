@@ -249,7 +249,6 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, spot: &Spot, placement: &Placement, grid: O
     let Some(grid) = grid else { return };
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     let (pointer, origin) = ui.input(|input| (input.pointer.interact_pos(), input.pointer.press_origin()));
-    let travel = pointer.zip(origin).map(|(pointer, origin)| pointer - origin);
     let released = ui.input(|input| input.pointer.any_released() || !input.pointer.any_down());
     for (response, resizing) in [(&dragged, false), (&corner, true)] {
         let cancelled = response.id.with(CANCELLED);
@@ -265,14 +264,15 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, spot: &Spot, placement: &Placement, grid: O
         }
         let kept = response.id.with(TRAVEL);
         if response.dragged()
-            && let Some(travel) = travel
+            && let Some(origin) = origin
         {
-            ui.data_mut(|data| data.insert_temp(kept, travel));
+            ui.data_mut(|data| data.insert_temp(kept, origin));
         }
-        let Some(travel) = ui.data(|data| data.get_temp::<Vec2>(kept)).filter(|_| response.dragged() || response.drag_stopped()) else { continue };
+        let Some(start) = ui.data(|data| data.get_temp::<egui::Pos2>(kept)).filter(|_| response.dragged() || response.drag_stopped()) else { continue };
         if response.drag_stopped() {
-            ui.data_mut(|data| data.remove::<Vec2>(kept));
+            ui.data_mut(|data| data.remove::<egui::Pos2>(kept));
         }
+        let Some(travel) = pointer.map(|pointer| pointer - start) else { continue };
         let target = if resizing {
             let (w, h) = grid.span(spot.rect.size() + travel);
             app_state::layout::Cell { w, h, ..cell }
