@@ -178,6 +178,7 @@
    "skeletonFigureWidth",
    "skeletonRingRatio",
    "skeletonLineCount",
+   "viewSegmentCount",
    "stateIconStroke",
    "platePad",
    "partialSwatch",

@@ -212,6 +212,10 @@ impl Page {
         self.settle();
     }
 
+    pub fn set_views(&mut self, widget: usize, views: Option<widget_core::ViewSwitch>) {
+        self.widgets[widget].set_views(views);
+    }
+
     pub fn show(&mut self, widget: usize, shown: bool) {
         let key = self.widgets[widget].placement().key;
         let was = !self.hidden.contains(&key);
