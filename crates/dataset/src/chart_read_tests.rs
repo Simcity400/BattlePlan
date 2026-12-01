@@ -482,3 +482,35 @@ fn a_second_seed_cannot_borrow_the_first_seeds_sight() {
     let read = chart_read::read(&mut source, None, 256, 256, 0);
     assert!(read.as_ref().is_err_and(|e| e.contains("neither lit nor dark")), "the read names it: {:?}", read.map(|r| r.edge.population.state));
 }
+
+#[test]
+fn a_valid_edge_retry_uses_the_reason_from_before_two_refusals() {
+    let mut plan = steady(200);
+    plan[50] = Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] };
+    let (mut source, _) = memory(0, &plan, &[]);
+    let at = source.hours[0].iter().position(|(h, _)| *h == 99).unwrap();
+    let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
+    let mut redefined = widget_core::model::Writer { bytes: seed_header(false) };
+    redefined.u8(9);
+    redefined.str("wrong table");
+    source.hours[0][at].1 = redefined.bytes;
+    assert!(edge.append(&mut source, 99).failed.is_some(), "a seed with no mark is refused");
+    source.hours[0][at].1 = vec![200];
+    assert!(edge.append(&mut source, 99).failed.is_some(), "a bad tag is refused");
+    let mut valid = widget_core::model::Writer::default();
+    valid.u8(5);
+    valid.u64(1);
+    valid.u64(1);
+    source.hours[0][at].1 = valid.bytes;
+    let appended = edge.append(&mut source, 99);
+    assert_eq!(appended.failed, None);
+    let changes: Vec<(u64, Held)> = appended
+        .gains
+        .into_iter()
+        .flat_map(|g| match g {
+            Gain::Hour { changes, .. } => changes,
+            Gain::Closed { .. } => Vec::new(),
+        })
+        .collect();
+    assert!(changes.contains(&(1, Held::Missing(std::sync::Arc::from("the total was not recorded")))), "the retry reads the reason defined before both refusals: {changes:?}");
+}

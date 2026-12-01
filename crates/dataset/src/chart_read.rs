@@ -156,13 +156,7 @@ impl Window {
 }
 
 fn unseeded(records: &[Record], hour: i32, required: bool) -> Option<String> {
-    if required && !records.iter().any(|r| matches!(r, Record::Seed { .. })) {
-        return Some(format!("the hour stream holds no seed at {hour}, where a read must start"));
-    }
-    if !crate::stream::seeds_marked(records) {
-        return Some(format!("a seed at hour {hour} is neither lit nor dark, so it cannot say what was recorded"));
-    }
-    None
+    (required && !records.iter().any(|r| matches!(r, Record::Seed { .. }))).then(|| format!("the hour stream holds no seed at {hour}, where a read must start"))
 }
 
 fn short(shows: i32, needs: i32) -> Result<(), String> {
@@ -309,7 +303,10 @@ impl Edge {
                     return;
                 }
                 match self.decoder.hour(hour, bytes) {
-                    Ok(records) if let Some(why) = unseeded(&records, hour, hour == first || segment_starts(hour)) => failed = Err(why),
+                    Ok(records) if let Some(why) = unseeded(&records, hour, hour == first || segment_starts(hour)) => {
+                        self.decoder.rewind();
+                        failed = Err(why);
+                    }
                     Ok(records) => {
                         if hour > self.from && i64::from(hour) & ((1i64 << self.shift) - 1) == 0 {
                             gains.push(Gain::Closed { bucket: bucket_of(hour, self.shift) - 1 });

@@ -81,16 +81,16 @@ impl Viewer {
                 Seen::Series(population.state.iter().filter(|(_, held)| **held != Held::Absent).map(|(&key, held)| (key, held.clone())).collect())
             }
             Viewer::History(replay) => {
-                replay.hour(hour, &records, |_, _| {});
+                replay.hour(hour, &records);
                 Seen::History(replay.dark().cloned(), replay.open().map(|run| (run.key, run.lane, !run.held_before && run.start == hour)).collect())
             }
         }
     }
 
-    pub(crate) fn runs(&self) -> &[dataset::stream_replay::Run] {
+    pub(crate) fn runs(&self) -> Vec<Run> {
         match self {
-            Viewer::History(replay) => &replay.runs,
-            Viewer::Series(_) => &[],
+            Viewer::History(replay) => replay.runs().copied().collect(),
+            Viewer::Series(_) => Vec::new(),
         }
     }
 }
@@ -248,7 +248,7 @@ fn seen_of(plan: &dataset::testing::Plan, registration: dataset::Registration, i
             Seen::History(..) => BTreeMap::new(),
         })
         .collect();
-    (series, viewer.runs().to_vec())
+    (series, viewer.runs())
 }
 
 fn defaults(registration: dataset::Registration) -> dataset::Instance {
@@ -736,7 +736,7 @@ fn a_subject_starting_at_its_first_listed_hour_has_a_known_start() {
     let instance = defaults(registration);
     let boundary = campaign.span.first() + 6;
     let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
-    let successor = continuous.runs().iter().find(|r| r.start == boundary).cloned().expect("the renewed relation's run");
+    let successor = continuous.runs().into_iter().find(|r| r.start == boundary).expect("the renewed relation's run");
     assert!(!successor.held_before, "a relation whose recorded start is the hour it is first listed began then: {successor:?}");
     let read = through_chunks(&campaign, registration, &instance, &[Span::new(campaign.span.first(), boundary - 1).unwrap(), Span::new(boundary, campaign.span.last()).unwrap()]);
     assert_eq!(runs_of(&read), runs_of(&continuous), "and a chunk baked on its own from that hour says the same");
