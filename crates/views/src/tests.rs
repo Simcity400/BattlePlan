@@ -418,7 +418,7 @@ fn adding_1500_countries_through_the_chart_view_uses_linear_key_lookups() {
 #[test]
 fn a_change_of_darkness_reason_survives_projection_and_stepping() {
     use dataset::stream::Dark;
-    let mut source = series_hours(0, 95, |hour, out| match hour {
+    let mut source = series_hours(0, 111, |hour, out| match hour {
         40..=42 | 80..=95 => out.dark(Dark::Blind(Arc::from("the score input was not read"))),
         43..=49 | 64..=79 => out.dark(Dark::Gap(Arc::from("the recorder was not attached"))),
         _ => {
@@ -432,10 +432,10 @@ fn a_change_of_darkness_reason_survives_projection_and_stepping() {
     assert_eq!(gaps_of(&projected), want, "projecting keeps the second reason from its first hour");
     assert!(*stepped == *projected);
     let look = score_look();
-    let played = Played::open(&mut source, 0, 95, 4);
-    let held = crate::series::chart(&look, &played.slice(95), 95).unwrap();
+    let played = Played::open(&mut source, 0, 100, 4);
+    let held = crate::series::chart(&look, &played.slice(100), 100).unwrap();
     let dark: Vec<_> = gaps_of(&held).into_iter().filter(|g| g.0 >= 64).collect();
-    assert_eq!(dark, [(64, Some(79), "the recorder was not attached".to_owned()), (80, None, "the score input was not read".to_owned())], "wholly dark buckets with different reasons stay two bands");
+    assert_eq!(dark, [(64, Some(79), "the recorder was not attached".to_owned()), (80, Some(95), "the score input was not read".to_owned())], "closed wholly dark buckets with different reasons stay two bands");
 }
 
 #[test]
