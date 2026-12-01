@@ -222,3 +222,56 @@ pub(crate) static PEEKS: dataset::Dataset = dataset::Dataset {
     series: false,
     open: |_, _| touches(true),
 };
+
+pub(crate) struct Churning {
+    pub(crate) shown: std::sync::Arc<std::sync::Mutex<Shown<u32>>>,
+    out: dataset::stream_out::SeriesOut,
+}
+
+impl Churning {
+    pub(crate) fn new() -> Self {
+        Self { shown: std::sync::Arc::new(std::sync::Mutex::new(Shown::new(vec![Column::new("count", "count")]))), out: dataset::stream_out::SeriesOut::new("no row") }
+    }
+}
+
+impl Fold for Churning {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.out.lit();
+        self.out.set(0, dataset::stream::Reading::Value(i64::from(at.hour)));
+        let id = u32::try_from(at.hour).unwrap_or(0) + 10;
+        let mut shown = self.shown.lock().unwrap();
+        shown.set(id, key(id), vec![number(i64::from(at.hour))]);
+        if shown.has(id - 1) {
+            shown.remove(id - 1);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.lock().unwrap().refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.lock().unwrap().take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.lock().unwrap().take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        None
+    }
+
+    fn series(&mut self) -> Option<&mut dataset::stream_out::SeriesOut> {
+        Some(&mut self.out)
+    }
+
+    fn shown(&self) -> &State {
+        unreachable!("the churning fold's state is read through its shared handle")
+    }
+
+    fn state(&self) -> Arc<State> {
+        self.shown.lock().unwrap().state()
+    }
+}

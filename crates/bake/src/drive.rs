@@ -63,6 +63,8 @@ impl Folding {
                 if !chain {
                     scratch.clear();
                     fold.take(scratch);
+                    scratch.clear();
+                    fold.take_day(scratch);
                 }
                 if !stream && let Some(series) = fold.series() {
                     scratch.clear();
