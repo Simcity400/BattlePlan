@@ -56,7 +56,7 @@ pub static MIX: View = View {
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";
 
-fn one_country(o: &Options, state: &State, _: &crate::Population, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, String> {
+fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, String> {
     let tag = o.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
     let table = &state.table;
     let row = dataset::rows::holder(table, tag)?.ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;

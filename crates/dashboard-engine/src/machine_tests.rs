@@ -76,7 +76,7 @@ fn drawable(widget: usize, hour: i32) -> bool {
     widget == STREAM_WIDGET || !refused(hour) && (widget == 0 || !lacks(hour))
 }
 
-fn table(_: &Options, state: &State, _: &dataset::rows::Population, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
+fn table(_: &Options, state: &State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<TableModel>, String> {
     let t = &state.table;
     let total = t.column("all.available").ok_or("the dataset holds no factory totals")?;
     t.position(&RowKey::from("AAA")).ok_or_else(|| format!("The recording holds no row for AAA at {hour}"))?;
@@ -601,8 +601,8 @@ impl Run {
 
     fn refusal(&self, widget: usize, content: &Content, hour: i32) -> Option<String> {
         match (self.views[widget].0.family, content) {
-            (Families::Table, Content::Table(state)) => table(&self.views[widget].1, state, &dataset::rows::population(state), hour).err(),
-            (Families::TimeChart, Content::Window(slice)) => chart(&self.views[widget].1, slice, hour).err(),
+            (Families::Table, Content::Table(state)) => table(&self.views[widget].1, state, &dataset::rows::population(state), &views::Beside::NONE, hour).err(),
+            (Families::TimeChart, Content::Window(slice)) => chart(&self.views[widget].1, slice, &views::Beside::NONE, hour).err(),
             _ => self.bars(widget, content, hour).err(),
         }
     }
@@ -802,11 +802,11 @@ impl Run {
             return self.clean(widget, panel, at, |s, n| self.bars(widget, s, n));
         }
         if let Some(panel) = self.page.panel_of::<TimeChart>(index) {
-            return self.clean(widget, panel, at, |s, n| chart(&self.views[widget].1, s.slice().ok_or("a chart reads a window")?, n));
+            return self.clean(widget, panel, at, |s, n| chart(&self.views[widget].1, s.slice().ok_or("a chart reads a window")?, &views::Beside::NONE, n));
         }
         self.clean(widget, self.page.panel_of::<TableFamily>(index).expect("a table widget"), at, |s, n| {
             let state = s.table().ok_or("a table reads a table")?;
-            table(&self.views[widget].1, state, &dataset::rows::population(state), n)
+            table(&self.views[widget].1, state, &dataset::rows::population(state), &views::Beside::NONE, n)
         })
     }
 
@@ -854,7 +854,7 @@ fn stepped_is_projected(run: &Run, widget: usize) -> Result<(), String> {
     let (content, hour) = run.page.hosted(index).shows().ok_or("a stepped picture with nothing drawn")?;
     let slice = content.slice().ok_or("a stepped picture drawn from a table")?;
     let model = run.page.panel_of::<TimeChart>(index).and_then(Panel::model).ok_or("a stepped picture with no model")?;
-    let fresh = chart(&run.views[widget].1, slice, hour)?;
+    let fresh = chart(&run.views[widget].1, slice, &views::Beside::NONE, hour)?;
     if **model != *fresh {
         return Err(format!("the chart stepped to hour {hour} is not its window projected at that hour ({} stepped, {} projected)", run.page.hosted(index).work().stepped, run.page.hosted(index).work().projected));
     }
@@ -1388,6 +1388,24 @@ fn a_kept_reading_survives_a_failure_and_its_retry() {
         Op::Retry,
     ];
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &ops), Ok(()));
+}
+
+#[test]
+fn damage_found_again_after_a_repair_is_reported_once_per_finding() {
+    let case = Case { start: 1_000, fine: 950, coarse: 950, then: false, fail: false, fades: false, floor: 0, late: 0, pace: 1, pacing: Pacing::Sixty, from: 1_000, seed: 0 };
+    let ops = [
+        Op::Damage { pick: 0 },
+        Op::Retry,
+        Op::Play { advance: 0.0, speed: 0, playing: false },
+        Op::Place { pick: 0 },
+        Op::Place { pick: 0 },
+        Op::Play { advance: 7.012_316_793_043_909, speed: 1, playing: true },
+        Op::Deliver { pick: 230_281_341_688_857_880 },
+        Op::Deliver { pick: 85_098_944_712_980 },
+        Op::Repair,
+        Op::Damage { pick: 0 },
+    ];
+    assert_eq!(play(&case, &ops), Ok(()));
 }
 
 fn cases() -> u32 {
