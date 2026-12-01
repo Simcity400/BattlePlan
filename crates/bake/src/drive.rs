@@ -400,6 +400,23 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
                 }
                 match acquire(cache, &lane.key, chunk, || fold.state())? {
                     Ok(mut writer) => {
+                        if lane.days && writer.next_hour().is_none() && writer.frontier().coarse_through != Some(chunk.last()) {
+                            match writer.remove_file() {
+                                Ok(()) => lane.hours = true,
+                                Err(Error::ReadersPresent) => {
+                                    lane.done = Some(Ok(Done::Skipped(Skip::ReadersPresent)));
+                                    return Ok(());
+                                }
+                                Err(error) => return Err(error),
+                            }
+                            writer = match acquire(cache, &lane.key, chunk, || fold.state())? {
+                                Ok(fresh) => fresh,
+                                Err(skip) => {
+                                    lane.done = Some(Ok(Done::Skipped(skip)));
+                                    return Ok(());
+                                }
+                            };
+                        }
                         if lane.days && chunk.day_end(0) == hour && writer.next_day() == Some(0) {
                             writer.append_day_delta(0, None, || fold.state())?;
                         }
