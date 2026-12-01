@@ -360,6 +360,7 @@ pub(crate) struct Gate<'a> {
 }
 
 impl<'a> Gate<'a> {
+    #[cfg(test)]
     pub fn panel(&self) -> &Panel {
         &self.grounds[Ground::PANEL.index()]
     }
