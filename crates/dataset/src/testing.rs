@@ -33,6 +33,14 @@ pub enum Op {
     Twin { slot: u8, on: bool },
     TwinFactories { slot: u8, military: Option<u8> },
     Spell { token: u8, literal: u8 },
+    SubjectEnds { overlord: u8, subject: u8, after: Option<u8> },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Relation {
+    start: i32,
+    end: i32,
+    cancel: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +117,7 @@ struct World {
     totals: BTreeMap<u8, Option<u8>>,
     mix: BTreeMap<(u8, u8), u8>,
     scores: BTreeMap<u8, Option<u8>>,
-    subjects: BTreeSet<(u8, u8)>,
+    subjects: BTreeMap<(u8, u8), Relation>,
     twins: BTreeSet<u8>,
     twin_factories: BTreeMap<u8, u8>,
     spelled: BTreeMap<u8, u8>,
@@ -126,13 +134,13 @@ impl World {
                 totals: (0..4).map(|slot| (slot, Some(10 + slot))).collect(),
                 mix: (0..4).map(|slot| ((slot, slot % 2), 3)).collect(),
                 scores: (0..4).map(|slot| (slot, Some(20 + slot))).collect(),
-                subjects: [(0, 1)].into_iter().collect(),
+                subjects: [((0, 1), Relation::default())].into_iter().collect(),
                 ..Self::default()
             },
         }
     }
 
-    fn apply(&mut self, op: Op) {
+    fn apply(&mut self, op: Op, hour: i32) {
         match op {
             Op::Hold { slot, number } => {
                 self.holders.insert((slot, number));
@@ -173,7 +181,7 @@ impl World {
                 self.scores.remove(&slot);
             }
             Op::Subject { overlord, subject, on: true } => {
-                self.subjects.insert((overlord, subject));
+                self.subjects.insert((overlord, subject), Relation { start: hour, ..Relation::default() });
             }
             Op::Subject { overlord, subject, on: false } => {
                 self.subjects.remove(&(overlord, subject));
@@ -192,6 +200,14 @@ impl World {
             }
             Op::Spell { token, literal } => {
                 self.spelled.insert(token, literal);
+            }
+            Op::SubjectEnds { overlord, subject, after } => {
+                if let Some(relation) = self.subjects.get_mut(&(overlord, subject)) {
+                    match after {
+                        Some(after) => relation.end = hour + i32::from(after),
+                        None => relation.cancel = 1,
+                    }
+                }
             }
         }
     }
@@ -242,7 +258,7 @@ fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Cov
     put(synthetic, TableId::ArmyMix, &mix, coverage[3]);
     let scores: Vec<CountryGameScoreRow> = world.scores.iter().map(|(&slot, &n)| score(object(slot), n.map(i64::from))).collect();
     put(synthetic, TableId::CountryGameScores, &scores, coverage[4]);
-    let subjects: Vec<SubjectRow> = world.subjects.iter().map(|&(overlord, subject)| subject_row(object(overlord), object(subject))).collect();
+    let subjects: Vec<SubjectRow> = world.subjects.iter().map(|(&(overlord, subject), r)| SubjectRow { start_hour: r.start, end_hour: r.end, cancel: r.cancel, ..subject_row(object(overlord), object(subject)) }).collect();
     put(synthetic, TableId::Subjects, &subjects, coverage[5]);
 }
 
@@ -288,7 +304,7 @@ impl Plan {
             let mut held = Vec::new();
             for planned in &run.hours {
                 for &op in &planned.ops {
-                    world.apply(op);
+                    world.apply(op, hour);
                 }
                 held.push((world.clone(), planned.coverage));
                 if planned.recorded {
@@ -357,6 +373,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0..5u8, any::<bool>()).prop_map(|(slot, on)| Op::Twin { slot, on }),
         3 => (0..5u8, proptest::option::weighted(0.85, 0..20u8)).prop_map(|(slot, military)| Op::TwinFactories { slot, military }),
         2 => (0..2u8, 0..3u8).prop_map(|(token, literal)| Op::Spell { token, literal }),
+        2 => (0..3u8, 0..5u8, proptest::option::weighted(0.7, 0..6u8)).prop_map(|(overlord, subject, after)| Op::SubjectEnds { overlord, subject, after }),
     ]
 }
 
@@ -390,4 +407,63 @@ pub fn recording(hours: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Reco
     let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
     let (bytes, _) = replay_journal::fixtures::written(writers, b"fold tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
     Recording::open(bytes).unwrap()
+}
+
+pub type Buckets = BTreeMap<i64, BTreeMap<u64, crate::level::Bucket>>;
+
+fn content(sum: &crate::level::Sum) -> bool {
+    use widget_core::model::series::flag;
+    sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0
+}
+
+pub fn stored_buckets(entries: &[(i32, Vec<u8>)]) -> Result<Buckets, String> {
+    let mut reader = crate::level::LevelReader::default();
+    let mut out = Buckets::new();
+    for (bucket, bytes) in entries {
+        reader.entry(i64::from(*bucket), bytes, |at, b| {
+            out.insert(at, b);
+        }).map_err(|e| format!("bucket {bucket} does not decode: {e}"))?;
+    }
+    reader.finish(|at, b| {
+        out.insert(at, b);
+    });
+    for buckets in out.values_mut() {
+        buckets.retain(|_, b| content(&b.sum));
+    }
+    Ok(out)
+}
+
+pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<(i32, BTreeMap<u64, crate::level::Held>)>, String> {
+    let mut decoder = crate::stream::Decoder::default();
+    let mut population = crate::level::Population::default();
+    hours
+        .iter()
+        .map(|(hour, bytes)| {
+            let records = decoder.hour(*hour, bytes).map_err(|e| format!("hour {hour} does not decode: {e}"))?;
+            population.hour(*hour, &records);
+            Ok((*hour, population.state.iter().filter(|(_, h)| **h != crate::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect()))
+        })
+        .collect()
+}
+
+pub fn bucketed(states: &[(i32, BTreeMap<u64, crate::level::Held>)], shift: u32) -> Buckets {
+    use crate::level::{Bucket, Held, Sum, bucket_of};
+    let keys: BTreeSet<u64> = states.iter().flat_map(|(_, s)| s.keys().copied()).collect();
+    let mut out = Buckets::new();
+    for (hour, state) in states {
+        let at = out.entry(bucket_of(*hour, shift)).or_default();
+        for &key in &keys {
+            let held = state.get(&key).cloned().unwrap_or_default();
+            let b = at.entry(key).or_insert(Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None });
+            b.sum = b.sum.then(Sum::held(&held));
+            if let (None, Held::Missing(why)) = (&b.reason, &held) {
+                b.reason = Some(std::sync::Arc::clone(why));
+            }
+            b.end = held;
+        }
+    }
+    for buckets in out.values_mut() {
+        buckets.retain(|_, b| content(&b.sum));
+    }
+    out
 }

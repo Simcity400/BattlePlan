@@ -441,6 +441,66 @@ fn a_busy_chain_beside_its_own_series_does_not_buffer_its_cells() {
 }
 
 #[test]
+fn a_subject_run_ends_at_its_recorded_expiry_even_when_the_row_stays() {
+    let hours = vec![
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::SubjectEnds { overlord: 0, subject: 1, after: Some(3) }, Op::Subject { overlord: 1, subject: 2, on: true }]),
+        HourPlan::recorded(vec![Op::Subject { overlord: 2, subject: 3, on: true }]),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::SubjectEnds { overlord: 1, subject: 2, after: None }]),
+        HourPlan::recorded(vec![Op::Subject { overlord: 2, subject: 3, on: true }]),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let registration = native_diplomacy::DATASETS[0];
+    let (_, runs) = seen_of(&Plan::new(vec![RunPlan::new(hours)]), registration, &defaults(registration));
+    let pair = |overlord: u64, subject: u64| (overlord << 32) | subject;
+    let first = dataset::testing::FIRST_DAY * 24;
+    assert_eq!(
+        runs,
+        vec![
+            Run { key: pair(100, 101), lane: 100, start: first, held_before: true, end: Some(first + 3), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, held_before: false, end: Some(first + 3), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 2, held_before: false, end: Some(first + 4), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 5, held_before: false, end: None, unseen: false },
+        ],
+        "a relation is open through the hour before its recorded end, closes when cancelled though its row stays, and a renewed relation is a run of its own"
+    );
+}
+
+#[test]
+fn a_recorded_score_has_the_same_game_units_in_a_bucket_and_at_the_edge() {
+    let mut hours: Vec<HourPlan> = (0..16u8).map(|n| HourPlan::recorded(vec![Op::Score { slot: 0, total: Some(Some(n % 5 + 1)) }])).collect();
+    hours.push(HourPlan::recorded(Vec::new()));
+    let campaign = Plan { start: 8, ..Plan::new(vec![RunPlan::new(hours)]) }.write();
+    let registration = native_world::DATASETS[0];
+    let instance = defaults(registration);
+    let decimals = native_world::score::SCORE.column("total").expect("the score's value column").decimals;
+    assert_eq!(decimals, 5, "a recorded total is in hundred-thousandths of a game-score point");
+    let chunk = campaign.span;
+    let hours = stream_hours(&campaign, registration, &instance, chunk);
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    let mut reader = dataset::level::LevelReader::default();
+    let mut buckets = BTreeMap::new();
+    for (bucket, bytes) in &levels[0] {
+        reader.entry(i64::from(*bucket), bytes, |at, b| {
+            buckets.insert(at, b);
+        }).unwrap();
+    }
+    reader.finish(|at, b| {
+        buckets.insert(at, b);
+    });
+    let (seen, _) = viewed(registration, &hours);
+    let bucket = dataset::level::bucket_of(chunk.first(), 4);
+    let last = i32::try_from(dataset::level::bucket_start(bucket + 1, 4) - 1).unwrap();
+    let Seen::Series(edge) = &seen[usize::try_from(last - chunk.first()).unwrap()] else { panic!("a series") };
+    let summary = buckets[&bucket][&100].sum.summary_scaled(decimals);
+    let at_edge = edge[&100].scaled(decimals).expect("a value").plotted();
+    assert_eq!(summary.last, at_edge, "a bucket's last value and the hour's value are read in the same units");
+    let Held::Value(raw) = edge[&100] else { panic!("a recorded total") };
+    assert!((f64::from(at_edge) - raw as f64 * 1e-5).abs() < 1e-9, "the game's own scale: {raw} is {at_edge} points");
+}
+
+#[test]
 fn extending_a_chunk_inside_its_last_bucket_rebuilds_that_bucket() {
     let registration = native_world::DATASETS[0];
     let instance = registration.descriptor().instance(registration.descriptor().defaults());
@@ -481,4 +541,51 @@ fn a_busy_chain_releases_daily_before_images_while_its_series_runs() {
     let records = shown.lock().unwrap().day_records();
     assert!(records <= 48, "a row came and went every hour for 500 hours and the dead chain's day still holds {records} records");
     drop(held);
+}
+
+struct Careless {
+    out: SeriesOut,
+    lights: bool,
+}
+
+impl Stream for Careless {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        if self.lights {
+            self.out.lit();
+            self.out.set(dataset::level::RECORDED, Reading::Value(9));
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}
+
+#[test]
+fn a_level_refusal_reaches_the_bake_outcome_by_its_own_text() {
+    let chunk = Span::new(0, 47).unwrap();
+    for (lights, named) in [(true, "coverage"), (false, "neither lit nor dark")] {
+        let root = crate::test_fold::temp_dir("stream-refused");
+        let cache = Cache::new(&root.0, u64::MAX).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut stream = [StreamLane::new(0, keys("careless", chunk), chunk)];
+        let mut folds = [Folding::Stream(Box::new(Careless { out: SeriesOut::new("no row"), lights }))];
+        drive::produce(&cache, chunk, &mut Vec::<Lane>::new(), &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
+        let outcome = match streams::finish(&cache, chunk, &mut stream[0]) {
+            streams::Finished::Done(done) => done,
+            streams::Finished::Rebuild => panic!("a refusal is not damage to rebuild"),
+        };
+        let why = outcome.expect_err("a refused unit does not bake").to_string();
+        assert!(why.contains(named), "the bake says why, in the level builder's own words: {why}");
+    }
 }
