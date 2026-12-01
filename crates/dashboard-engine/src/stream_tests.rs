@@ -277,7 +277,7 @@ impl Source for Memory {
 }
 
 pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
-pub(crate) const RUNS: views::history::Look = views::history::Look { lane: |lane| format!("Overlord #{lane}"), label: |key| format!("Pair #{key}") };
+pub(crate) const RUNS: views::history::Look = views::history::Look::of(&dataset::countries::COUNTRIES, &dataset::countries::COUNTRIES, |run| run.key);
 
 pub(crate) fn chart(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     views::series::chart(&LOOK, &views::series::Lines::default(), slice, hour)
@@ -287,12 +287,12 @@ pub(crate) fn chart_step(_: &Options, slice: &views::Slice, _: &views::Beside<'_
     views::series::step(&LOOK, &views::series::Lines::default(), slice, model, gains, hour)
 }
 
-pub(crate) fn runs(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
-    views::history::timeline(&RUNS, slice, hour)
+pub(crate) fn runs(_: &Options, slice: &views::Slice, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    views::history::timeline(&RUNS, beside, slice, hour)
 }
 
-pub(crate) fn runs_step(_: &Options, _: &views::Slice, _: &views::Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
-    views::history::step(&RUNS, model, gains, hour)
+pub(crate) fn runs_step(_: &Options, _: &views::Slice, beside: &views::Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+    views::history::step(&RUNS, beside, model, gains, hour)
 }
 
 pub(crate) static CHART: View = View {
@@ -571,8 +571,8 @@ fn matrix(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _:
     b.build().map_err(|e| e.to_string())
 }
 
-fn lanes(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_heat::LanesModel>, String> {
-    let timeline = views::history::timeline(&RUNS, slice, hour)?;
+fn lanes(_: &Options, slice: &views::Slice, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_heat::LanesModel>, String> {
+    let timeline = views::history::timeline(&RUNS, beside, slice, hour)?;
     let first = timeline.spec.0.first;
     let mut b = widget_heat::LanesBuilder::new(timeline.hour, (first, timeline.hour.max(first)), widget_heat::Scale::sequential(Format::Integer));
     let mut runs: Vec<(String, i32, Option<i32>)> = Vec::new();
@@ -806,7 +806,8 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     assert_eq!(said.measured(), Some(widget_core::Fixed::new(i128::from(score(0, hour)), native_world::score::TOTAL.decimals).unwrap()), "a stored score is the game's points times 100,000, and the chart says the points");
     let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
     let (window, _) = page.hosted(1).shows().unwrap();
-    assert_eq!(**runs, *views::history::timeline(&native_diplomacy::subjects_view::LOOK, window.slice().unwrap(), hour).unwrap());
+    let pending = [views::Side::Without(Arc::from(crate::hosted::UNSIDED))];
+    assert_eq!(**runs, *views::history::timeline(&native_diplomacy::subjects_view::LOOK, &views::Beside::new(subjects.beside(), &pending), window.slice().unwrap(), hour).unwrap());
     let gaps: Vec<(i32, Option<i32>)> = runs.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
     assert_eq!(gaps, vec![(held.0, Some(held.1)), (crossed.0, Some(crossed.1))], "the timeline's gaps are the recorded darkness, to the hour");
     let unseen = runs.runs.rows().filter(|r| r.cells[widget_timeline::R::Until.at()] == widget_core::model::Cell::Int(widget_timeline::tag(widget_timeline::UNTILS, &widget_timeline::Until::Unseen))).count();
