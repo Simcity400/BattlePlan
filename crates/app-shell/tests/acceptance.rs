@@ -179,7 +179,8 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
         }
     }
     let labels = labels(&end);
-    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", app_shell::catalogue::OVERVIEW_LABEL] {
+    let first = app_shell::catalogue::build().pages.remove(0).label;
+    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", first.as_str()] {
         assert!(labels.iter().any(|label| label == wanted), "the accessibility tree names {wanted}: {labels:?}");
     }
     assert!(std::fs::metadata(&shot).unwrap().len() > 0);
@@ -250,7 +251,7 @@ fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_
 fn with_a_data_folder_given_nothing_is_written_outside_it() {
     let run = Run::new("folders");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![app(json!({ "Pages": { "Show": app_shell::catalogue::OVERVIEW } })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
+    let steps = script([opened(&recording), vec![app(json!({ "Pages": { "Show": app_shell::catalogue::build().pages.remove(0).id.0 } })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
     run.play(steps, &[]);
     assert_eq!(std::fs::read_dir(run.dir.join("elsewhere")).unwrap().count(), 0, "the user's own folders are untouched");
     let mut outside: Vec<String> = std::fs::read_dir(&run.dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
