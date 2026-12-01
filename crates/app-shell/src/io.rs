@@ -17,9 +17,14 @@ pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
 
 pub type Segments = Vec<(u32, i32, i32)>;
 
+fn choose_variant(variants: &[dataset::Discovered]) -> Option<&dataset::Discovered> {
+    variants.iter().find(|variant| variant.certified).or(variants.first())
+}
+
 pub fn baked(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: Option<&[(u32, i32, i32)]>) -> io::Result<Option<dataset::Manifest>> {
     let Some(segments) = segments else { return Ok(None) };
-    Ok(dataset::chain_manifests(cache, identity, branch, segments)?.into_iter().next())
+    let variants = dataset::chain_variants(cache, identity, branch, segments)?;
+    Ok(choose_variant(&variants).map(|variant| variant.manifest.clone()))
 }
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
@@ -99,16 +104,21 @@ impl Reader {
         if let Some(store) = stores.get(&branch) {
             return Ok(Some(Arc::clone(store)));
         }
-        let manifests = match self.segments.get(&branch) {
-            Some(segments) => dataset::chain_manifests(&self.cache, &self.identity, branch, segments)?,
+        let variants = match self.segments.get(&branch) {
+            Some(segments) => dataset::chain_variants(&self.cache, &self.identity, branch, segments)?,
             None => Vec::new(),
         };
         let mut shown_as = self.shown_as.lock().unwrap_or_else(PoisonError::into_inner);
-        let kept = shown_as.get(&branch).and_then(|shown| manifests.iter().find(|manifest| manifest.recording == *shown));
-        let which = if kept.is_some() { "the variant this history was first shown with" } else { "the most recently written variant for this history" };
-        let Some(manifest) = kept.or(manifests.first()).cloned() else {
-            return Ok(None);
+        let kept = shown_as.get(&branch).and_then(|shown| variants.iter().find(|variant| variant.manifest.recording == *shown));
+        let (which, chosen) = match kept {
+            Some(variant) => ("the variant this history was first shown with", variant),
+            None => match choose_variant(&variants) {
+                Some(variant) if variant.certified => ("the most recently written variant for this history", variant),
+                Some(variant) => ("the most recently started variant for this history", variant),
+                None => return Ok(None),
+            },
         };
+        let manifest = chosen.manifest.clone();
         shown_as.insert(branch, manifest.recording.clone());
         drop(shown_as);
         let variant = match &manifest.recording.content {
@@ -445,6 +455,149 @@ mod manifest_tests {
         assert!(files(&newer).iter().all(|path| path.exists()), "the other variant is left alone");
         let reopened = reader.store(4).unwrap().expect("the store reopens");
         assert_eq!(*reopened.lock().unwrap().recording(), shown, "on the variant it was shown with, not the most recently written");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    fn test_reader(folder: &Path, cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &Segments) -> Reader {
+        Reader {
+            id: RecordingId("campaign".into()),
+            path: std::sync::RwLock::new(folder.join("campaign.battleplan")),
+            identity: identity.to_vec(),
+            cache: cache.clone(),
+            stores: Mutex::default(),
+            shown_as: Mutex::default(),
+            choices: std::collections::BTreeMap::new(),
+            segments: HashMap::from([(branch, segments.clone())]),
+            countries: Mutex::default(),
+            variants: Mutex::default(),
+        }
+    }
+
+    fn set_mtime(path: &Path, seconds: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_started_chain_with_no_manifest_opens_its_store_and_reads_the_units_already_written() {
+        let folder = std::env::temp_dir().join(format!("battleplan-started-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
+        let identity = b"campaign-started".to_vec();
+        let segments: Segments = vec![(1, 0, 719)];
+        let span = timeline::Span::new(0, 719).unwrap();
+        let recording = dataset::Recording {
+            identity: identity.clone(),
+            branch: 4,
+            segments: segments.clone(),
+            content: Some(([7; 32], "english".into())),
+        };
+        let manifest = dataset::Manifest { recording: recording.clone(), span };
+        dataset::write_discovery(&cache, &manifest).unwrap();
+        assert!(!dataset::manifest_path(&cache, &manifest).exists());
+
+        let mut tables = catalogue::datasets().filter(|reg| reg.descriptor().shape == dataset::Shape::Table && reg.chain());
+        let written_desc = tables.next().expect("a registered table dataset with a chain").descriptor();
+        let absent_desc = tables.next().expect("a second registered table dataset with a chain").descriptor();
+        let written = written_desc.instance(written_desc.defaults());
+        let absent = absent_desc.instance(absent_desc.defaults());
+        let chunk = *dataset::chunks(span).first().unwrap();
+        let key = dataset::cache_key(&recording, &written, chunk);
+        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(dataset::State::default())).unwrap();
+        let state = Arc::new(dataset::State::default());
+        for hour in 1..=47 {
+            writer.append_hour(hour, Some(&state)).unwrap();
+        }
+        writer.close().unwrap();
+
+        assert_eq!(baked(&cache, &identity, 4, Some(&segments)).unwrap(), Some(manifest), "io::baked discovers a started chain with no manifest");
+        let reader = test_reader(&folder, &cache, &identity, 4, &segments);
+        let store = reader.store(4).unwrap().expect("a started chain with no manifest opens its store");
+        assert_eq!(*store.lock().unwrap().recording(), recording);
+
+        let ask = |hour: i32, serial: u64| Request { source: 0, hour, generation: 1, serial, window: None };
+        let mut guard = store.lock().unwrap();
+        let exact = guard.read(&written, &ask(24, 1));
+        assert!(matches!(exact.found, dashboard_engine::Found::Reading { shows: 24, .. }), "written hours read directly: {:?}", exact.found);
+        let beyond = guard.read(&written, &ask(100, 2));
+        assert!(matches!(beyond.found, dashboard_engine::Found::Reading { shows: 47, quality: timeline::Quality::Beyond, .. }), "hours past the frontier clamp to what is committed: {:?}", beyond.found);
+        let missing = guard.read(&absent, &ask(24, 3));
+        assert!(matches!(missing.found, dashboard_engine::Found::Nothing), "unwritten units are absent, never an error: {:?}", missing.found);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_certified_variant_is_preferred_to_a_started_one() {
+        let folder = std::env::temp_dir().join(format!("battleplan-certified-pref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
+        let identity = b"campaign-certified".to_vec();
+        let segments: Segments = vec![(1, 0, 719)];
+        let span = timeline::Span::new(0, 719).unwrap();
+        let variant = |byte: u8| dataset::Recording {
+            identity: identity.clone(),
+            branch: 4,
+            segments: segments.clone(),
+            content: Some(([byte; 32], "english".into())),
+        };
+        let certified = dataset::Manifest { recording: variant(1), span };
+        let started = dataset::Manifest { recording: variant(2), span };
+        dataset::write_manifest(&cache, &certified).unwrap();
+        set_mtime(&dataset::manifest_path(&cache, &certified), 2_000_000_000);
+        dataset::write_discovery(&cache, &started).unwrap();
+        set_mtime(&dataset::discovery_path(&cache, &started), 4_000_000_000);
+
+        let listed = dataset::chain_variants(&cache, &identity, 4, &segments).unwrap();
+        assert_eq!(listed[0].manifest, started, "the started variant is more recent");
+        assert!(!listed[0].certified);
+        assert_eq!(listed[1].manifest, certified);
+        assert!(listed[1].certified);
+
+        assert_eq!(baked(&cache, &identity, 4, Some(&segments)).unwrap(), Some(certified.clone()), "io::baked prefers a certified variant to a newer started one");
+        let reader = test_reader(&folder, &cache, &identity, 4, &segments);
+        let store = reader.store(4).unwrap().expect("opens the certified variant");
+        assert_eq!(*store.lock().unwrap().recording(), certified.recording, "Reader::store prefers a certified variant to a newer started one");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_stores_own_variant_is_preferred_to_both() {
+        let folder = std::env::temp_dir().join(format!("battleplan-own-variant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
+        let identity = b"campaign-own".to_vec();
+        let segments: Segments = vec![(1, 0, 719)];
+        let span = timeline::Span::new(0, 719).unwrap();
+        let variant = |byte: u8| dataset::Recording {
+            identity: identity.clone(),
+            branch: 4,
+            segments: segments.clone(),
+            content: Some(([byte; 32], "english".into())),
+        };
+        let own = dataset::Manifest { recording: variant(1), span };
+        let certified = dataset::Manifest { recording: variant(2), span };
+        let started = dataset::Manifest { recording: variant(3), span };
+        dataset::write_discovery(&cache, &own).unwrap();
+        set_mtime(&dataset::discovery_path(&cache, &own), 1_000_000_000);
+
+        let reader = test_reader(&folder, &cache, &identity, 4, &segments);
+        let store = reader.store(4).unwrap().expect("opens the started variant first shown");
+        assert_eq!(*store.lock().unwrap().recording(), own.recording);
+        drop(store);
+
+        dataset::write_manifest(&cache, &certified).unwrap();
+        set_mtime(&dataset::manifest_path(&cache, &certified), 3_000_000_000);
+        dataset::write_discovery(&cache, &started).unwrap();
+        set_mtime(&dataset::discovery_path(&cache, &started), 4_000_000_000);
+
+        reader.stores.lock().unwrap().remove(&4);
+        let reopened = reader.store(4).unwrap().expect("reopens on the store's own variant");
+        assert_eq!(*reopened.lock().unwrap().recording(), own.recording, "shown_as is preferred over both a newer certified variant and a newer started variant");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
