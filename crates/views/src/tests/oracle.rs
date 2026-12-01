@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::stream::{Dark, Reading as Stored};
 use widget_core::model::RowKey;
 use widget_core::{Fixed, Value};
-use widget_time_chart::{Answer, Darkness, TimeChartModel};
+use widget_time_chart::{Answer, Composition, Darkness, TimeChartModel};
 
 use super::{Played, score_look, series_hours};
 
@@ -185,6 +185,58 @@ fn sound(truth: &Truth, m: &TimeChartModel, how: &str) -> Vec<String> {
             }
             if matches!(fact, Fact::Dark(_)) && !matches!(answer, Some(Answer::Dark { .. } | Answer::Held { partly: true, .. }) | None) {
                 wrong.push(format!("{how}: key {key} at {hour}: the truth is dark and the answer is {answer:?}"));
+            }
+        }
+        wrong.extend(reads(m, &row, how));
+    }
+    for hour in m.first()..=m.hour() {
+        let Some(Composition::Exact) = m.held_column(hour) else { continue };
+        let span = KEYS.iter().find_map(|key| match m.answer(&RowKey::new(key.to_string()), hour) {
+            Some(Answer::Held { first, last, .. }) => Some((first, last)),
+            _ => None,
+        });
+        let Some((a, z)) = span else { continue };
+        for k in 0..KEYS.len() {
+            if (a..=z).any(|h| truth.at(h, k) != truth.at(a, k)) {
+                wrong.push(format!("{how}: the held column at {hour} is exact, and key {} changes in {a}..={z}", KEYS[k]));
+            }
+        }
+    }
+    wrong
+}
+
+fn valued(a: Option<&Answer>) -> bool {
+    matches!(a, Some(Answer::At { .. })) || matches!(a, Some(Answer::Held { sum, .. }) if sum.has_value())
+}
+
+fn reads(m: &TimeChartModel, key: &RowKey, how: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let (first, last) = (m.first(), m.hour());
+    let answers: Vec<Option<Answer>> = (first..=last).map(|h| m.answer(key, h)).collect();
+    if answers.iter().all(Option::is_none) {
+        return wrong;
+    }
+    let at = |h: i32| answers.get(usize::try_from(h - first).ok()?).cloned().flatten();
+    let changes: Vec<i32> = (first..=last).filter(|h| *h == first || at(*h) != at(h - 1)).collect();
+    for h in first - 1..=last {
+        let ahead = changes.iter().copied().find(|c| *c > h);
+        if m.change_hour(key, h, true) != ahead {
+            wrong.push(format!("{how}: key {} after {h}: the next change is {:?}, and the answers change at {ahead:?}", key.as_str(), m.change_hour(key, h, true)));
+        }
+        let back = changes.iter().rev().copied().find(|c| *c < h + 1);
+        if h + 1 <= last + 1 && m.change_hour(key, h + 1, false) != back {
+            wrong.push(format!("{how}: key {} before {}: the previous change is {:?}, and the answers change at {back:?}", key.as_str(), h + 1, m.change_hour(key, h + 1, false)));
+        }
+    }
+    let Some(trace) = m.trace(key) else { return wrong };
+    for shift in [0u32, m.floor(), m.floor() + 2] {
+        let (lo, hi) = (m.offset(first).unwrap() >> shift, m.offset(last).unwrap() >> shift);
+        for b in lo..=hi {
+            let (a, z) = (m.hour_of(b << shift).max(first), m.hour_of(((b + 1) << shift) - 1).min(last));
+            let drawn = trace.range(m.offset(a).unwrap(), m.offset(z).unwrap() + 1, shift).has_value();
+            let said = (a..=z).any(|h| valued(at(h).as_ref()));
+            if drawn != said {
+                wrong.push(format!("{how}: key {} in {a}..={z} at shift {shift}: the trace draws a value {drawn}, and the answers hold one {said}", key.as_str()));
             }
         }
     }
