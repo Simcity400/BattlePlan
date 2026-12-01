@@ -302,3 +302,202 @@ fn a_damaged_cell_delta_changes_nothing() {
     assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a cut delta is refused");
     assert_eq!(held, base, "and changes nothing");
 }
+
+fn shown_rows(ids: &[u32]) -> crate::Shown<u32> {
+    let mut shown = crate::Shown::<u32>::new(vec![Column::new("name", "name"), Column::new("battalions", "Battalions")]);
+    for &id in ids {
+        row(&mut shown, id, "AAA");
+    }
+    shown.take(&mut Vec::new());
+    shown.take_day(&mut Vec::new());
+    shown
+}
+
+fn applied(before: &State, bytes: &[u8]) -> State {
+    let mut held = Arc::new(before.clone());
+    timeline::Codec::apply_delta(&mut StateCodec, &mut held, bytes).unwrap();
+    (*held).clone()
+}
+
+#[test]
+fn a_cell_set_back_within_the_hour_writes_nothing() {
+    let mut shown = shown_rows(&[1, 2]);
+    shown.set_cell(1, 1, known(40));
+    shown.set_cell(1, 1, known(1));
+    let mut bytes = Vec::new();
+    assert!(!shown.take(&mut bytes), "an hour whose only cell went back to its value changed nothing");
+    assert!(bytes.is_empty(), "and wrote nothing: {bytes:?}");
+    assert!(!shown.take_day(&mut bytes) && bytes.is_empty(), "nor did its day");
+}
+
+#[test]
+fn a_cell_set_then_its_row_removed_removes_the_row() {
+    let mut shown = shown_rows(&[1, 2, 3]);
+    let start = shown.shown().clone();
+    let (mut hour, mut day) = (Vec::new(), Vec::new());
+    shown.set_cell(2, 1, known(40));
+    shown.remove(2);
+    assert!(shown.take(&mut hour));
+    assert_eq!(keys_in_order(shown.shown()), ["AAA#1", "AAA#3"]);
+    assert_eq!(applied(&start, &hour), *shown.shown(), "the hour's delta is the removal");
+    assert!(shown.take_day(&mut day));
+    assert_eq!(applied(&start, &day), *shown.shown(), "and so is the day's");
+}
+
+#[test]
+fn a_row_that_appears_and_changes_in_one_hour_is_inserted_changed() {
+    let mut shown = shown_rows(&[1, 3]);
+    let start = shown.shown().clone();
+    let (mut hour, mut day) = (Vec::new(), Vec::new());
+    row(&mut shown, 2, "BBB");
+    shown.set_cell(2, 1, known(77));
+    shown.set_cell(3, 1, known(33));
+    assert!(shown.take(&mut hour));
+    assert_eq!(keys_in_order(shown.shown()), ["AAA#1", "BBB#2", "AAA#3"]);
+    assert_eq!(cell(shown.shown(), "BBB#2", "battalions"), &known(77), "the row appears with the cell set after it");
+    assert_eq!(cell(shown.shown(), "AAA#3", "battalions"), &known(33));
+    assert_eq!(applied(&start, &hour), *shown.shown());
+    assert!(shown.take_day(&mut day));
+    assert_eq!(applied(&start, &day), *shown.shown());
+}
+
+#[test]
+fn a_day_whose_only_change_is_undone_within_the_day_writes_no_day_delta() {
+    let mut shown = shown_rows(&[1, 2, 3]);
+    let steps: [&dyn Fn(&mut crate::Shown<u32>); 4] = [
+        &|s| {
+            s.set_cell(1, 1, known(50));
+            row(s, 4, "DDD");
+            s.remove(3);
+        },
+        &|s| {
+            s.set_cell(1, 1, known(1));
+            s.remove(4);
+            row(s, 3, "AAA");
+        },
+        &|s| s.set_cell(2, 1, known(9)),
+        &|s| s.set_cell(2, 1, known(2)),
+    ];
+    for step in steps {
+        step(&mut shown);
+        assert!(shown.take(&mut Vec::new()), "every hour changes something");
+    }
+    let mut bytes = Vec::new();
+    assert!(!shown.take_day(&mut bytes), "the day ends as it began");
+    assert!(bytes.is_empty(), "and writes nothing: {bytes:?}");
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Row { id: u32, tag: u8, value: i8 },
+    Cell { id: u32, value: i8, far: bool },
+    Remove(u32),
+    Clear,
+    Refuse(bool),
+    Reset(bool),
+    Take,
+    Day,
+}
+
+fn edits() -> impl proptest::strategy::Strategy<Value = Vec<Edit>> {
+    use proptest::prelude::*;
+    let edit = prop_oneof![
+        3 => (0..6u32, 0..2u8, any::<i8>()).prop_map(|(id, tag, value)| Edit::Row { id, tag, value }),
+        6 => (0..6u32, any::<i8>(), any::<bool>()).prop_map(|(id, value, far)| Edit::Cell { id, value, far }),
+        2 => (0..6u32).prop_map(Edit::Remove),
+        1 => Just(Edit::Clear),
+        1 => any::<bool>().prop_map(Edit::Refuse),
+        1 => any::<bool>().prop_map(Edit::Reset),
+        5 => Just(Edit::Take),
+        2 => Just(Edit::Day),
+    ];
+    proptest::collection::vec(edit, 0..80)
+}
+
+fn width_columns(wide: bool) -> Vec<Column> {
+    let mut columns = vec![Column::new("name", "name"), Column::new("battalions", "Battalions")];
+    if wide {
+        columns.extend((2..70).map(|at| Column::new(format!("extra{at}"), "Extra")));
+    }
+    columns
+}
+
+proptest::proptest! {
+    #[test]
+    fn single_cells_write_what_whole_rows_write_and_every_delta_rebuilds_its_state(edits in edits()) {
+        let (mut cells, mut rows) = (crate::Shown::<u32>::new(width_columns(false)), crate::Shown::<u32>::new(width_columns(false)));
+        let mut model: std::collections::BTreeMap<u32, (RowKey, Vec<Cell>)> = std::collections::BTreeMap::new();
+        let mut wide = false;
+        let (mut hour_state, mut day_state) = (cells.shown().clone(), cells.shown().clone());
+        for edit in edits {
+            match edit {
+                Edit::Row { id, tag, value } => {
+                    let mut row = vec![Cell::Empty, known(i64::from(value))];
+                    row.resize(width_columns(wide).len(), known(i64::from(id)));
+                    let key = RowKey::new(format!("{}#{id}", ["AAA", "BBB"][usize::from(tag)]));
+                    cells.set(id, key.clone(), row.clone());
+                    rows.set(id, key.clone(), row.clone());
+                    model.insert(id, (key, row));
+                }
+                Edit::Cell { id, value, far } => {
+                    proptest::prop_assert_eq!(cells.has(id), model.contains_key(&id));
+                    if let Some((key, row)) = model.get_mut(&id) {
+                        let column = if far && wide { 69 } else { 1 };
+                        row[column] = known(i64::from(value));
+                        cells.set_cell(id, column, known(i64::from(value)));
+                        rows.set(id, key.clone(), row.clone());
+                    }
+                }
+                Edit::Remove(id) => {
+                    cells.remove(id);
+                    rows.remove(id);
+                    model.remove(&id);
+                }
+                Edit::Clear => {
+                    cells.clear();
+                    rows.clear();
+                    model.clear();
+                }
+                Edit::Refuse(on) => {
+                    let why: Option<Arc<str>> = on.then(|| Arc::from("refused"));
+                    cells.refuse(why.clone());
+                    rows.refuse(why);
+                }
+                Edit::Reset(to) => {
+                    wide = to;
+                    cells.reset(width_columns(wide));
+                    rows.reset(width_columns(wide));
+                    for (&id, (key, row)) in &mut model {
+                        row.resize(width_columns(wide).len(), known(i64::from(id)));
+                        cells.set(id, key.clone(), row.clone());
+                        rows.set(id, key.clone(), row.clone());
+                    }
+                }
+                Edit::Take => {
+                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                    let changed = cells.take(&mut a);
+                    proptest::prop_assert_eq!((changed, &a), (rows.take(&mut b), &b), "an hour of single cells writes what whole rows write");
+                    proptest::prop_assert_eq!(changed, hour_state != *cells.shown());
+                    if changed {
+                        proptest::prop_assert_eq!(&applied(&hour_state, &a), cells.shown(), "the hour's delta rebuilds the hour");
+                    }
+                    hour_state = cells.shown().clone();
+                }
+                Edit::Day => {
+                    for shown in [&mut cells, &mut rows] {
+                        shown.take(&mut Vec::new());
+                    }
+                    hour_state = cells.shown().clone();
+                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                    let changed = cells.take_day(&mut a);
+                    proptest::prop_assert_eq!((changed, &a), (rows.take_day(&mut b), &b), "a day of single cells writes what whole rows write");
+                    proptest::prop_assert_eq!(changed, day_state != *cells.shown(), "a day says it changed exactly when it did");
+                    if changed {
+                        proptest::prop_assert_eq!(&applied(&day_state, &a), cells.shown(), "the day's delta rebuilds the day from where it began");
+                    }
+                    day_state = cells.shown().clone();
+                }
+            }
+        }
+    }
+}

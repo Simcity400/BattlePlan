@@ -73,17 +73,27 @@ pub trait Fold: Send {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Hour<'a> {
     pub hour: i32,
     pub fresh: bool,
     readers: &'a [TableReader],
     map: &'a [usize],
     before: &'a [Option<Status>],
+    holders: Option<&'a Holders>,
 }
 
 impl<'a> Hour<'a> {
     pub fn new(hour: i32, fresh: bool, readers: &'a [TableReader], map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, readers, map, before }
+        Self { hour, fresh, readers, map, before, holders: None }
+    }
+
+    pub fn lending(self, holders: &'a Holders) -> Self {
+        Self { holders: Some(holders), ..self }
+    }
+
+    pub fn holders(&self) -> &'a Holders {
+        self.holders.expect("a fold that reads who holds what is opened through fold::lent, and its hours lend the job's holders")
     }
 
     pub fn input(&self, at: usize) -> In<'a> {
@@ -240,7 +250,6 @@ pub enum Holder<'a> {
 pub struct Holding {
     rows: HashMap<u128, Held>,
     tags: HashMap<u32, Arc<str>>,
-    literals: HashMap<u32, Arc<str>>,
     refused: Option<String>,
     slot_tags: BTreeMap<u32, BTreeMap<u32, u32>>,
     tag_slots: HashMap<u32, BTreeMap<u32, u32>>,
@@ -340,15 +349,6 @@ impl Holding {
         self.slot_ids.get(&slot).into_iter().flat_map(|ids| ids.keys().copied())
     }
 
-    pub fn literal(&mut self, token: u32, tokens: &In<'_>, column: usize) -> Option<Arc<str>> {
-        if let Some(literal) = self.literals.get(&token) {
-            return Some(Arc::clone(literal));
-        }
-        let literal: Arc<str> = Arc::from(std::str::from_utf8(tokens.text(column, tokens.find(u128::from(token))?)?).ok()?);
-        self.literals.insert(token, Arc::clone(&literal));
-        Some(literal)
-    }
-
     pub fn refused(&self) -> Option<&str> {
         self.refused.as_deref()
     }
@@ -380,23 +380,114 @@ pub struct Country {
 }
 
 #[derive(Default)]
-pub struct Countries {
-    held: HashMap<u32, Option<Country>>,
+pub struct Holders {
+    holding: Holding,
+    countries: HashMap<u32, Country>,
+    changed: BTreeSet<u32>,
+    whole: bool,
+    renamed: bool,
+    last: Option<i32>,
 }
 
-impl Countries {
-    pub fn forget(&mut self, slots: &BTreeSet<u32>, all: bool) {
-        if all {
-            self.held.clear();
-        } else {
-            for slot in slots {
-                self.held.remove(slot);
+impl Holders {
+    pub fn update(&mut self, holders: &In<'_>, names: &In<'_>, hour: i32, identities: &Identities) {
+        self.changed = self.holding.update(holders, names);
+        self.whole = holders.whole;
+        self.renamed = self.last.is_none_or(|last| identities.changes_in(last, hour));
+        self.last = Some(hour);
+        if self.renamed || self.whole {
+            visit(self.holding.slot_tags.len());
+            self.countries.clear();
+            for &slot in self.holding.slot_tags.keys() {
+                if let Some(country) = country(&self.holding, identities, slot, hour) {
+                    self.countries.insert(slot, country);
+                }
             }
+            return;
+        }
+        for &slot in &self.changed {
+            match country(&self.holding, identities, slot, hour) {
+                Some(country) => self.countries.insert(slot, country),
+                None => self.countries.remove(&slot),
+            };
         }
     }
 
-    pub fn get(&mut self, holding: &Holding, identities: &Identities, slot: u32, hour: i32) -> Option<&Country> {
-        self.held.entry(slot).or_insert_with(|| country(holding, identities, slot, hour)).as_ref()
+    pub fn gap(&mut self) {
+        *self = Holders::default();
+    }
+
+    pub fn holding(&self) -> &Holding {
+        &self.holding
+    }
+
+    pub fn country(&self, slot: u32) -> Option<&Country> {
+        self.countries.get(&slot)
+    }
+
+    pub fn changed(&self) -> &BTreeSet<u32> {
+        &self.changed
+    }
+
+    pub fn whole(&self) -> bool {
+        self.whole
+    }
+
+    pub fn renamed(&self) -> bool {
+        self.renamed
+    }
+}
+
+pub struct Lent<F> {
+    fold: F,
+    identities: Arc<Identities>,
+    inputs: [usize; 2],
+    own: Option<Box<Holders>>,
+}
+
+pub fn lent<F: Fold + 'static>(fold: F, facts: &Facts, inputs: &[Input]) -> Box<dyn Fold> {
+    let at = |table: TableId| inputs.iter().position(|input| input.table == table).unwrap_or_else(|| panic!("a fold that reads who holds what declares {table:?}"));
+    Box::new(Lent { fold, identities: Arc::clone(&facts.identities), inputs: [at(TableId::TagHolders), at(TableId::TagNames)], own: None })
+}
+
+impl<F: Fold> Fold for Lent<F> {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.holders.is_some() {
+            return self.fold.hour(at);
+        }
+        let own = self.own.get_or_insert_with(Box::default);
+        own.update(&at.input(self.inputs[0]), &at.input(self.inputs[1]), at.hour, &self.identities);
+        self.fold.hour(&at.lending(own));
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.own = None;
+        self.fold.gap(reason);
+    }
+
+    fn gap_at(&mut self, hour: i32, reason: &str) {
+        self.own = None;
+        self.fold.gap_at(hour, reason);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.fold.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.fold.take_day(out)
+    }
+
+    fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
+        self.fold.series()
+    }
+
+    fn shown(&self) -> &State {
+        self.fold.shown()
+    }
+
+    fn state(&self) -> Arc<State> {
+        self.fold.state()
     }
 }
 
