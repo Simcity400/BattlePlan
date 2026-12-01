@@ -102,11 +102,12 @@ impl Loader for Installed {
     }
 
     fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable> {
-        let catalogue = self.catalogue()?;
         let icon = match icon {
             EquipmentIcon::Sprite(name) => Icon::Sprite(name.to_owned()),
             EquipmentIcon::Path(path) => Icon::Path(path.to_owned()),
+            EquipmentIcon::Unresolved(reason) => return Err(unavailable(reason)),
         };
+        let catalogue = self.catalogue()?;
         decode_resolution(self.source.in_scope(|| resolve_equipment_icon(catalogue, &icon, edge)))
     }
 
@@ -305,6 +306,7 @@ mod tests {
             match icon {
                 EquipmentIcon::Sprite(name) => ok(format!("eq-sprite:{name}:{edge}"), [2, 0, 0, 255]),
                 EquipmentIcon::Path(path) => ok(format!("eq-path:{path}:{edge}"), [3, 0, 0, 255]),
+                EquipmentIcon::Unresolved(reason) => Err(unavailable(reason)),
             }
         }
 
@@ -335,6 +337,9 @@ mod tests {
 
         let eq_path = dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.png"), "carbine");
         assert_eq!(dispatch(&Stub, &eq_path.handle).unwrap().name, format!("eq-path:gfx/interface/zz_carbine.png:{ICON_EDGE}"));
+
+        let eq_pool = dataset::art::equipment(dataset::art::recorded_equipment_icon(1, 1, b"."), "carbine");
+        assert_eq!(dispatch(&Stub, &eq_pool.handle).unwrap_err().reason, dataset::art::EQUIPMENT_POOL_REASON);
 
         let unit = dataset::art::unit("zz_troopers", "TR");
         assert_eq!(dispatch(&Stub, &unit.handle).unwrap().name, format!("unit:zz_troopers:{ICON_EDGE}"));
@@ -463,6 +468,10 @@ mod tests {
 
         let missing_resource = dispatch(&*loader, &dataset::art::resource("zz_absent", 1, "abs").handle).expect_err("undeclared resource becomes a placeholder");
         assert!(missing_resource.reason.contains("zz_absent"), "{}", missing_resource.reason);
+
+        let unresolved_equipment = dispatch(&*loader, &dataset::art::equipment(dataset::art::recorded_equipment_icon(0, 0, b"GFX_zz_equip"), "eq").handle)
+            .expect_err("hour-dependent fallback equipment becomes a named placeholder");
+        assert_eq!(unresolved_equipment.reason, dataset::art::EQUIPMENT_FALLBACK_REASON);
 
         let _ = std::fs::remove_dir_all(&root);
     }
