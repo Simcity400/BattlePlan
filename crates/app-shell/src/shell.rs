@@ -252,7 +252,9 @@ pub struct Shell {
     pub(crate) copied: Option<String>,
     draft_refused: [Option<String>; 2],
     pub(crate) countries: BTreeMap<Role, (i32, Vec<crate::header::Country>)>,
+    countries_failed: BTreeMap<Role, i32>,
     countries_asked: Option<(Role, i32)>,
+    pub(crate) countries_requests: u64,
     header_flags: BTreeMap<String, Result<egui::TextureHandle, String>>,
     pub(crate) busy: crate::bake::Retries,
     pub(crate) releases: Vec<u32>,
@@ -392,7 +394,9 @@ impl Shell {
             copied: None,
             draft_refused: [None, None],
             countries: BTreeMap::new(),
+            countries_failed: BTreeMap::new(),
             countries_asked: None,
+            countries_requests: 0,
             header_flags: BTreeMap::new(),
             busy: crate::bake::Retries::default(),
             releases: Vec::new(),
@@ -888,11 +892,12 @@ impl Shell {
         let (_, branch) = self.app.campaigns().shown()?;
         let hour = self.app.sample()?.hour();
         let branch = branch.id;
-        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == hour);
+        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == hour) || self.countries_failed.get(&role) == Some(&hour);
         if !fresh && self.countries_asked.is_none()
             && let Some(reader) = self.readers.get(&role).map(Arc::clone)
         {
             self.countries_asked = Some((role, hour));
+            self.countries_requests += 1;
             let cache = self.folders.content_cache.clone();
             self.pool.run(
                 move || Done::Countries { role, hour, result: reader.countries(branch, &cache).map(|countries| countries.at(hour)) },
@@ -1676,9 +1681,13 @@ impl Shell {
                 self.countries_asked = None;
                 match result {
                     Ok(list) => {
+                        self.countries_failed.remove(&role);
                         self.countries.insert(role, (hour, list));
                     }
-                    Err(why) => self.post(About::Fact(crate::header::HEADER.into()), why, Dismissal::ByUser),
+                    Err(why) => {
+                        self.countries_failed.insert(role, hour);
+                        self.post(About::Fact(crate::header::HEADER.into()), why, Dismissal::ByUser);
+                    }
                 }
                 self.redraw = true;
             }

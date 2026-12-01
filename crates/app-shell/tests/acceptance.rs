@@ -1398,8 +1398,9 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
     use app_shell::header::*;
     let run = Run::new("header");
     let recording = run.recording("campaign");
-    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(30), json!("settle"), frames(30)]]), &[]);
     assert!(find(&first, &format!("{HEADER}: {PLAYER}")).is_some(), "the header follows the player until one is picked");
+    assert_eq!(first["countriesAsked"], 1, "the countries of one hour are asked for once, whatever the answer");
     let Some(country) = first["countries"]["list"].as_array().and_then(|list| list.first()).cloned() else {
         assert!(notices(&first).iter().any(|n| n.starts_with("Couldn’t reopen the recording")), "a recording whose countries can't be read says so by name: {:?}", notices(&first));
         return;
