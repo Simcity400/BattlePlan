@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scene_marks::{Color, Key, Point, Rect, Role, ShapedText, Stamp, Tween};
+use scene_marks::{Color, Corners, Key, Point, Rect, Role, ShapedText, Stamp, Tween};
 use widget_core::art::unshown;
 use widget_core::ctx::{Ctx, baseline, mix, shifted};
 use widget_core::model::{Paint, RowKey};
@@ -41,12 +41,14 @@ pub struct TimelineState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
+    Piece { rect: Rect, radius: f32, ink: Color, corners: Corners },
     Hatch { rect: Tween<Rect>, radius: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Tween<Point>, text: ShapedText, ink: Color },
     Art { rect: Rect, art: widget_core::Art, radius: f32 },
     Ring { rect: Rect },
-    Hit { target: TimelineTarget, rect: Tween<Rect> },
+    Own(Option<TimelineTarget>),
+    Area { target: TimelineTarget, rect: Rect },
     Node { key: Key, role: Role, rect: Rect, name: String, value: Option<(String, String)>, parent: Key },
     Shown { subject: Arc<str>, fact: String, shown: Shown },
 }
@@ -259,13 +261,15 @@ impl TimelineLayout {
         let mut out = Vec::new();
         for p in &self.placed {
             for (marks, data) in [(&p.head, false), (&p.runs, true), (&p.live, true)] {
-                for m in marks {
-                    if let Mark::Hit { target, rect } = m {
-                        out.push((target.clone(), self.to_panel(p, rect.from, data)));
-                    }
-                }
+                out.extend(owned_boxes(marks).into_iter().map(|(t, r)| (t, self.to_panel(p, r, data))));
             }
         }
+        out.extend(owned_boxes(&self.gaps.marks).into_iter().map(|(t, r)| {
+            let per = crate::window::hours_px(self.window, self.geo.plot);
+            let start = i64::from(self.window.start) - i64::from(self.origin);
+            let x = |d: f32| self.geo.plot.0 + ((f64::from(d) - start as f64) * per) as f32;
+            (t, Rect::new(x(r.x0), r.y0, x(r.x1), r.y1))
+        }));
         out
     }
 
@@ -280,6 +284,34 @@ impl TimelineLayout {
             })
             .collect()
     }
+}
+
+fn owned_boxes(marks: &[Mark]) -> Vec<(TimelineTarget, Rect)> {
+    let mut owner = None;
+    let mut out = Vec::new();
+    for m in marks {
+        let drawn = match m {
+            Mark::Own(t) => {
+                owner.clone_from(t);
+                continue;
+            }
+            Mark::Area { target, rect } => {
+                out.push((target.clone(), *rect));
+                continue;
+            }
+            Mark::Rect { rect, .. } | Mark::Hatch { rect, .. } => rect.from,
+            Mark::Piece { rect, .. } => *rect,
+            Mark::Line { ends, width, .. } => {
+                let (a, b) = ends.from;
+                Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)).inset(-f32::midpoint(0.0, *width))
+            }
+            _ => continue,
+        };
+        if let Some(t) = &owner {
+            out.push((t.clone(), drawn));
+        }
+    }
+    out
 }
 
 pub struct RowsOf<'a> {
@@ -466,7 +498,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         Some(a) if same_view => a,
         a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k)), a),
     };
-    let gaps = Decor::keep(gap_marks(&ctx, extent - scroll), gaps_b);
+    let gaps = Decor::keep(gap_marks(&ctx, extent - scroll, scroll, &placed), gaps_b);
     let playhead = Decor::keep(playhead_marks(&ctx, extent - scroll), playhead_b);
     let legend = geo.legend.map(|r| {
         match legend_b {
@@ -730,9 +762,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     if heading {
         m.push(Mark::Node { key: node, role: Role::Label, rect: band, name: speech.clone(), value: None, parent: list_key() });
     } else {
-        m.push(Mark::Hit { target: TimelineTarget::Lane(lane.key.clone()), rect: Tween::from(band) });
+        m.push(Mark::Area { target: TimelineTarget::Lane(lane.key.clone()), rect: band });
         if let Some(r) = toggle {
-            m.push(Mark::Hit { target: TimelineTarget::Toggle(lane.key.clone()), rect: Tween::from(r) });
+            m.push(Mark::Area { target: TimelineTarget::Toggle(lane.key.clone()), rect: r });
         }
         m.push(Mark::Node { key: node, role: Role::ListItem, rect: band, name: lane.title(), value: Some((printed.clone(), speech.clone())), parent: list_key() });
     }
@@ -830,9 +862,6 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         }
         _ => {
             p.runs = run_marks(&done);
-            for &(first, last) in &basis.gaps {
-                p.runs.push(Mark::Hit { target: TimelineTarget::Gap(lane.key.clone(), first), rect: Tween::from(Rect::new(c.data(first), 0.0, c.data(last.saturating_add(1)), line.height)) });
-            }
             p.runs_stamp = Stamp::fresh();
         }
     }
@@ -975,50 +1004,63 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let hours = f64::from(end_now - it.start);
     let tick_hours = f64::from(st.min_run) * scale.grain;
     let half_tick = (tick_hours * f64::from(f32::midpoint(0.0, 1.0))) as f32;
-    let hit_rect;
-    let then: (f32, f32);
     let uncertain = first.since != Since::Seen || (!it.open && last.until == Until::Unseen);
-    match it.shape {
+    let run = |f: &RunFacts<'_>| Mark::Own(Some(TimelineTarget::Run(lane.key.clone(), f.key.clone())));
+    let n = it.facts.len();
+    let band = match it.shape {
         Shape::Event => {
             let x = x0 + f32::midpoint(0.0, 1.0);
+            let band = (mid - f32::midpoint(0.0, st.event_size), mid + f32::midpoint(0.0, st.event_size));
+            out.push(run(first));
             out.push(Mark::Line { ends: Tween::from((Point::new(x, mid), Point::new(x, mid))), width: st.event_size, ink });
-            hit_rect = Rect::new(hx0, mid - f32::midpoint(0.0, st.event_size), hx1, mid + f32::midpoint(0.0, st.event_size));
-            then = (hx0, hx1);
             if uncertain {
-                out.push(Mark::Hatch { rect: Tween::from(hit_rect), radius: 0.0 });
+                out.push(Mark::Hatch { rect: Tween::from(Rect::new(hx0, band.0, hx1, band.1)), radius: 0.0 });
             }
+            band
         }
         Shape::Bar if hours < tick_hours => {
             let x = Tween::new(f32::midpoint(x0, xe0), f32::midpoint(x0, xe1));
             let inset = f32::midpoint(0.0, st.min_run);
+            out.push(run(last));
             out.push(Mark::Line { ends: x.map(|x| (Point::new(x, y0 + inset), Point::new(x, y1 - inset))), width: st.min_run, ink });
-            hit_rect = Rect::new(hx0, y0, hx1, y1);
-            then = (hx0 + (x.to - x.from), hx1 + (x.to - x.from));
             if uncertain {
                 out.push(Mark::Hatch { rect: x.map(|x| Rect::new(x - half_tick, y0, x + half_tick, y1)), radius: 0.0 });
             }
+            (y0, y1)
         }
         Shape::Bar => {
             let radius = cx.radius(st.bar_radius).min(bar_h);
-            let rect = Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1));
-            out.push(Mark::Rect { rect, radius, ink });
+            if n == 1 {
+                out.push(run(first));
+                out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
+            } else {
+                for (j, f) in it.facts.iter().enumerate() {
+                    let a = if j == 0 { x0 } else { c.data(f.start) };
+                    let b = it.facts.get(j + 1).map_or(xe0, |g| c.data(g.start)).max(a);
+                    let corners = if j == 0 { Corners::ROUND_LEFT } else if j + 1 == n { Corners::ROUND_RIGHT } else { Corners::SQUARE };
+                    out.push(run(f));
+                    out.push(Mark::Piece { rect: Rect::new(a, y0, b, y1), radius, ink, corners });
+                }
+            }
             let tab = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
             if first.since != Since::Seen {
                 let w = tab.min(xe0 - x0);
+                out.push(run(first));
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, y0, x0 + w, y1)), radius: 0.0 });
             }
             if !it.open && last.until == Until::Unseen {
                 let w = tab.min(xe0 - x0);
+                out.push(run(last));
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(xe0 - w, y0, xe0, y1)), radius: 0.0 });
             }
-            hit_rect = Rect::new(hx0, y0, hx1, y1);
-            then = (hx0, xe1.max(x0));
+            (y0, y1)
         }
-    }
+    };
     if fits && let Some((text, look)) = label_of(it, caches) {
         let ink = if look.is_missing() { cx.ink(st.sub_ink) } else { cx.ink(st.run_label_ink) };
         let shown = shifted(text.clone(), st.run_label_gap);
         let y = baseline(0.0, h, &shown);
+        out.push(run(last));
         out.push(Mark::Text { origin: Tween::new(Point::new(xe0, y), Point::new(xe1, y)), text: shown, ink });
         if matches!(look, Look::Partial | Look::AtLeast) {
             let tab = &cx.styles.table;
@@ -1029,6 +1071,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         let id = last.id;
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("label {id}"), shown: Shown::of(*look) });
     }
+    out.push(Mark::Own(None));
     let mut spoken = Vec::new();
     let n = it.facts.len();
     let gaps: Vec<(f32, f32)> = facts::gaps_over(&c.model.spec.0, c.model.hour, i32::MIN, i32::MAX).map(|g| (c.data(g.first), c.data(g.last.saturating_add(1)))).collect();
@@ -1036,10 +1079,10 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     for (j, (f, &ci)) in it.facts.iter().zip(&it.caches).enumerate() {
         let rc = &caches[ci];
         let (a, b) = if n == 1 {
-            (hit_rect.x0, hit_rect.x1)
+            (hx0, hx1)
         } else {
-            let a = if j == 0 { hit_rect.x0 } else { c.data(f.start) };
-            let b = it.facts.get(j + 1).map_or(hit_rect.x1, |g| c.data(g.start));
+            let a = if j == 0 { hx0 } else { c.data(f.start) };
+            let b = it.facts.get(j + 1).map_or(hx1, |g| c.data(g.start));
             (a, b.max(a))
         };
         if !inside(c, (a, b)) {
@@ -1047,10 +1090,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         }
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("run {}", f.id), shown: rc.shown });
         for (x0, x1) in cut((a, b), &gaps) {
-            let t0 = if x0 == hit_rect.x0 { then.0 } else { x0 };
-            let t1 = if x1 == hit_rect.x1 { then.1 } else { x1 };
-            let rect = Tween::new(Rect::new(x0, hit_rect.y0, x1, hit_rect.y1), Rect::new(t0, hit_rect.y0, t1.max(t0), hit_rect.y1));
-            out.push(Mark::Hit { target: TimelineTarget::Run(lane.key.clone(), f.key.clone()), rect });
             if widest.is_none_or(|(w0, w1)| x1 - x0 > w1 - w0) {
                 widest = Some((x0, x1));
             }
@@ -1058,7 +1097,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         spoken.push(rc.speech.clone());
     }
     if let Some((x0, x1)) = widest {
-        out.push(Mark::Node { key: Key::of(("timeline", "run node", first.key.as_str())), role: Role::Point, rect: Rect::new(x0, hit_rect.y0, x1, hit_rect.y1), name: spoken.join("; "), value: None, parent: lane_node(lane.key) });
+        out.push(Mark::Node { key: Key::of(("timeline", "run node", first.key.as_str())), role: Role::Point, rect: Rect::new(x0, band.0, x1, band.1), name: spoken.join("; "), value: None, parent: lane_node(lane.key) });
     }
 }
 
@@ -1134,14 +1173,30 @@ fn axis_marks(c: &Context<'_, '_>, step: i32) -> Vec<Mark> {
     out
 }
 
-fn gap_marks(c: &Context<'_, '_>, shown_extent: f32) -> Vec<Mark> {
+fn gap_marks(c: &Context<'_, '_>, shown_extent: f32, scroll: f32, placed: &[Placed]) -> Vec<Mark> {
     let geo = c.geo;
     let bottom = geo.rows_top + shown_extent.min(geo.viewport).max(0.0);
     let mut out = Vec::new();
     let hatch_radius = 0.0;
     for g in facts::gaps_over(&c.model.spec.0, c.model.hour, c.window.start, c.window.end) {
-        let rect = Rect::new(c.data(g.first), geo.axis.y1, c.data(g.last.saturating_add(1)), bottom.max(geo.axis.y1));
-        out.push(Mark::Hatch { rect: Tween::from(rect), radius: hatch_radius });
+        let (x0, x1) = (c.data(g.first), c.data(g.last.saturating_add(1)));
+        if geo.rows_top > geo.axis.y1 {
+            out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, geo.axis.y1, x1, geo.rows_top)), radius: hatch_radius });
+        }
+        for p in placed {
+            let (y0, y1) = ((geo.rows_top + p.top - scroll).max(geo.rows_top), (geo.rows_top + p.top + p.height - scroll).min(bottom));
+            if y1 <= y0 {
+                continue;
+            }
+            let owner = (p.kind != Kind::Heading).then(|| TimelineTarget::Gap(p.key.clone(), g.first));
+            let owned = owner.is_some();
+            out.push(Mark::Own(owner));
+            out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, y0, x1, y1)), radius: hatch_radius });
+            if owned {
+                out.push(Mark::Own(None));
+            }
+        }
+        let rect = Rect::new(x0, geo.axis.y1, x1, bottom.max(geo.axis.y1));
         gap_reading(&g, rect, &mut out);
     }
     out
