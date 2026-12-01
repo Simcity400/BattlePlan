@@ -171,6 +171,7 @@ pub struct Stamps {
     pub legend: Stamp,
     pub hover: Stamp,
     pub unread: Stamp,
+    pub playhead: Stamp,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,12 +204,20 @@ pub struct Dot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct DateChip {
+    pub label: String,
+    pub text: ShapedText,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct HoverPlace {
     pub hour: i32,
     pub at: f32,
     pub px: f32,
     pub nearest: Option<RowKey>,
     pub dots: Vec<Dot>,
+    pub chip: Option<DateChip>,
 }
 
 #[derive(Clone, Debug)]
@@ -235,6 +244,8 @@ pub struct ChartLayout {
     pub y_label_right: f32,
     pub time_ticks: Vec<(TimeTick, Option<ShapedText>)>,
     pub axis_band: Rect,
+    pub playhead: Option<DateChip>,
+    pub hidden_ticks: Vec<i32>,
     pub legend: Option<(Rect, Vec<LegendEntry>, Vec<(ChartTarget, Rect)>)>,
     pub legend_next: Option<RowKey>,
     pub legend_hidden: Option<Shown>,
@@ -279,6 +290,53 @@ impl ChartLayout {
     pub fn line(&self, key: &RowKey) -> Option<&LinePlace> {
         self.lines.iter().find(|l| &l.key == key)
     }
+
+    pub fn tick_shown(&self, hour: i32) -> bool {
+        !self.hidden_ticks.contains(&hour)
+    }
+}
+
+fn significant(text: &str) -> String {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_end_matches('0').to_owned()
+}
+
+fn tick_labels(ticks: &[Decimal], format: &widget_core::Format) -> Vec<String> {
+    let compact: Option<Vec<String>> = ticks
+        .iter()
+        .map(|d| {
+            let fixed = widget_core::Fixed::new(d.units, d.scale).ok()?;
+            let c = widget_core::format::format_compact(fixed, format).ok()?;
+            (!c.compacted || significant(&c.text) == significant(&d.units.to_string())).then_some(c.text)
+        })
+        .collect();
+    compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect())
+}
+
+fn date_chip(hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateChip>, cx: &Ctx<'_>) -> DateChip {
+    let st = &cx.styles.time_chart;
+    let label = widget_core::date::format_day(hour);
+    let text = match prior.filter(|c| c.label == label) {
+        Some(c) => c.text.clone(),
+        None => cx.shape(&label, st.date_chip_font, None),
+    };
+    let w = (text.width + st.date_chip_pad + st.date_chip_pad).ceil();
+    let x0 = (x - f32::midpoint(w, 0.0)).round().min(l.body.x1 - w).max(l.plot.x0);
+    let y0 = l.axis_band.y0 + st.date_chip_lift;
+    DateChip { label, text, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) }
+}
+
+fn hidden_ticks(l: &ChartLayout, clear: f32) -> Vec<i32> {
+    let chips: Vec<Rect> = l.playhead.iter().chain(l.hover.iter().filter_map(|h| h.chip.as_ref())).map(|c| c.rect).collect();
+    l.time_ticks
+        .iter()
+        .filter_map(|(t, text)| {
+            let text = text.as_ref()?;
+            let x = l.to_px((i64::from(t.hour) - i64::from(l.origin)) as f32);
+            let half = f32::midpoint(text.width, 0.0);
+            chips.iter().any(|c| x + half > c.x0 - clear && x - half < c.x1 + clear).then_some(t.hour)
+        })
+        .collect()
 }
 
 
@@ -473,7 +531,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
             let show_name = !small || art.is_none();
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
-            let name = show_name.then(|| named(before, &full_name, st.end_label_width).unwrap_or_else(|| cx.shape(&full_name, TypeRole::Label, Some(st.end_label_width))));
+            let name = show_name.then(|| named(before, &full_name, st.end_label_width).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, Some(st.end_label_width))));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, k, state, cx).0;
             labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: st.end_label_width, reading: p, who: Stamp::fresh(), stamp: Stamp::fresh() });
@@ -567,10 +625,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let ticks_kept = prior.as_ref().is_some_and(|p| p.extends && p.layout.y_ticks.iter().map(|t| t.0).eq(axis.ticks.iter().copied()));
     let y_ticks: Vec<(Decimal, ShapedText)> = match prior.as_mut().filter(|_| ticks_kept) {
         Some(p) => std::mem::take(&mut p.layout.y_ticks),
-        None => axis.ticks.iter().map(|d| (*d, cx.shape(&tick_label(*d, &tick_format), st.tick_font, None))).collect(),
+        None => {
+            let labels = tick_labels(&axis.ticks, &tick_format);
+            axis.ticks.iter().zip(labels).map(|(d, label)| (*d, cx.shape(&label, st.tick_font, None))).collect()
+        }
     };
     let widest = y_ticks.iter().map(|(_, t)| t.width).fold(0.0f32, f32::max);
-    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap + st.plot_gap).ceil();
+    let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil();
     let right = (body.x1 - column).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
     let px_per_hour = plot.width() / span;
@@ -599,7 +660,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         {
             let room = budget - (l.width - n.width);
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| e.key == l.key));
-            l.name = (room > 0.0).then(|| named(before, &l.full_name, room).unwrap_or_else(|| cx.shape(&l.full_name, TypeRole::Label, Some(room)))).filter(|n| !n.glyphs.is_empty());
+            l.name = (room > 0.0).then(|| named(before, &l.full_name, room).unwrap_or_else(|| cx.shape(&l.full_name, st.end_label_font, Some(room)))).filter(|n| !n.glyphs.is_empty());
             l.name_room = room;
         }
         l.width = l.width.min(budget);
@@ -690,8 +751,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let axis_band = Rect::new(plot.x0, axis_top, plot.x1, body.y1);
     let tick_font = cx.ty(st.tick_font);
     let fresh_ticks = time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), st);
-    let years = |t: &mut dyn Iterator<Item = &TimeTick>| t.filter(|t| t.major && t.label.is_some()).map(|t| t.hour).collect::<Vec<_>>();
-    let same_years = prior.as_ref().is_some_and(|p| years(&mut p.layout.time_ticks.iter().map(|x| &x.0)) == years(&mut fresh_ticks.iter()));
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),
@@ -730,7 +789,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let visible = (first_bucket / chunk, last_bucket / chunk);
     let step = spec.interpolation == Interpolation::Step;
     let fresh = Stamp::fresh;
-    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh() };
+    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh(), playhead: fresh() };
     if let Some(p) = &prior {
         let b = &p.layout;
         let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area;
@@ -744,10 +803,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if history && p.heads && b.visible.1 == visible.1 && b.lines.iter().zip(&lines).all(|(x, y)| x.head == y.head) {
             stamps.head = b.stamps.head;
         }
-        if ticks_kept && b.plot == plot {
+        if ticks_kept && b.plot == plot && (b.axis.lo < 0.0) == (axis.lo < 0.0) {
             stamps.ticks = b.stamps.ticks;
         }
-        if same_years && b.gaps == gaps && b.x_origin == x_origin && b.plot == plot && b.origin == model.origin() {
+        if b.gaps == gaps && b.x_origin == x_origin && b.plot == plot && b.origin == model.origin() {
             stamps.time = b.stamps.time;
         }
         if same_ticks && b.axis_band == axis_band && b.origin == model.origin() && b.x_origin == x_origin && b.plot == plot {
@@ -791,6 +850,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         y_label_right: plot.x0 - st.plot_gap,
         time_ticks,
         axis_band,
+        playhead: None,
+        hidden_ticks: Vec::new(),
         legend,
         legend_next,
         legend_hidden,
@@ -815,17 +876,25 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             x.2 = Stamp::fresh();
         }
     }
-    layout.hover = hover(model, &layout, state);
-    if let Some(p) = &prior
-        && p.layout.hover == layout.hover
-        && p.layout.plot == layout.plot
-    {
-        layout.stamps.hover = p.layout.stamps.hover;
+    let prior_chip = |p: &Prior<'_>| p.layout.playhead.clone();
+    layout.playhead = in_view.then(|| date_chip(model.hour(), plot.x1, &layout, prior.as_ref().and_then(prior_chip).as_ref(), cx));
+    layout.hover = hover(model, &layout, state, prior.as_ref().and_then(|p| p.layout.hover.as_ref()).and_then(|h| h.chip.as_ref()), cx);
+    layout.hidden_ticks = hidden_ticks(&layout, st.date_chip_clear);
+    if let Some(p) = &prior {
+        if p.layout.hover == layout.hover && p.layout.plot == layout.plot {
+            layout.stamps.hover = p.layout.stamps.hover;
+        }
+        if p.layout.playhead == layout.playhead && p.layout.plot == layout.plot {
+            layout.stamps.playhead = p.layout.stamps.playhead;
+        }
+        if p.layout.hidden_ticks != layout.hidden_ticks {
+            layout.stamps.tlabels = Stamp::fresh();
+        }
     }
     layout
 }
 
-fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Option<HoverPlace> {
+fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Option<&DateChip>, cx: &Ctx<'_>) -> Option<HoverPlace> {
     let hour = state.shown_hour()?;
     let at = model.offset(hour)? as f32;
     if at < l.window.0 || at > l.window.1 || hour > model.hour() {
@@ -844,5 +913,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Option<
         let y = state.pointer_y?;
         dots.iter().min_by(|a, b| (l.y_px(a.value) - y).abs().total_cmp(&(l.y_px(b.value) - y).abs())).map(|d| d.key.clone())
     });
-    Some(HoverPlace { hour, at, px: l.to_px(at), nearest, dots })
+    let px = l.to_px(at);
+    let chip = Some(date_chip(hour, px, l, prior, cx));
+    Some(HoverPlace { hour, at, px, nearest, dots, chip })
 }
