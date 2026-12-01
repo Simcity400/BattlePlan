@@ -19,6 +19,7 @@ pub(crate) struct Memory {
     levels: Vec<[Entries; LEVELS.len()]>,
     pub(crate) shown: Vec<[Option<i32>; 1 + LEVELS.len()]>,
     pub(crate) fail: Option<usize>,
+    garble: Option<i32>,
 }
 
 fn serve(entries: &Entries, span: Span, frontier: Option<i32>, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
@@ -45,7 +46,22 @@ impl Source for Memory {
             self.fail = None;
             return Err(format!("chunk {chunk} could not be opened"));
         }
-        serve(&self.hours[chunk], self.chunks[chunk], self.shown[chunk][0], from, through, each)
+        let garble = self.garble.filter(|at| (from..=through).contains(at));
+        if garble.is_some() {
+            self.garble = None;
+        }
+        serve(&self.hours[chunk], self.chunks[chunk], self.shown[chunk][0], from, through, &mut |at, bytes| {
+            if Some(at) == garble {
+                let mut w = widget_core::model::Writer::default();
+                w.u8(9);
+                w.str("a reason the hour does not hold");
+                w.bytes.extend_from_slice(bytes);
+                w.u8(200);
+                each(at, &w.bytes);
+            } else {
+                each(at, bytes);
+            }
+        })
     }
 
     fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
@@ -65,7 +81,7 @@ pub(crate) fn memory(first: i32, plan: &[Hour], cuts: &[u16]) -> (Memory, Entrie
     let hours: Vec<Entries> = chunks.iter().map(|c| parts.iter().filter(|(h, _)| c.contains(*h)).cloned().collect()).collect();
     let levels = chunks.iter().zip(&hours).map(|(c, h)| level::build(*c, h).unwrap()).collect();
     let shown = vec![[None; 1 + LEVELS.len()]; chunks.len()];
-    (Memory { chunks, hours, levels, shown, fail: None }, write(first, plan, &[]))
+    (Memory { chunks, hours, levels, shown, fail: None, garble: None }, write(first, plan, &[]))
 }
 
 fn direct(stream: &Entries, window: i32, last: i32, shift: u32) -> (BTreeMap<i64, BTreeMap<u64, Sum>>, BTreeMap<u64, Held>) {
@@ -126,7 +142,11 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16], a: u16, b: u16, shift: u32) -
     }
     if to < last_hour {
         let mut edge = read.edge;
-        let (gains, _) = edge.append(&mut source, to + 1).map_err(TestCaseError::fail)?;
+        let appended = edge.append(&mut source, to + 1);
+        if let Some(why) = appended.failed {
+            return Err(TestCaseError::fail(why));
+        }
+        let gains = appended.gains;
         prop_assert!(gains.iter().any(|g| matches!(g, Gain::Hour { hour, .. } if *hour == to + 1)), "appending an hour gains that hour");
         let closes = bucket_of(to + 1, shift) != bucket_of(to, shift);
         prop_assert_eq!(gains.iter().any(|g| matches!(g, Gain::Closed { .. })), closes, "the open bucket closes exactly when the hour starts a new one");
@@ -262,4 +282,31 @@ fn a_window_can_start_at_the_minimum_representable_hour() {
         let first = i32::try_from(bucket_start(bucket_of(last, shift), shift)).unwrap();
         assert_eq!(hours_gained(&read.gains), (first..=last).collect::<Vec<_>>(), "..{last} at shift {shift}: every hour of the open bucket once");
     }
+}
+
+#[test]
+fn retrying_a_failed_cross_chunk_append_delivers_every_gain_once() {
+    let (mut source, _) = memory(0, &steady(200), &[100]);
+    let read = chart_read::read(&mut source, None, 0, 98, 0).unwrap();
+    let mut edge = read.edge;
+    let mut gained = hours_gained(&read.gains);
+    source.fail = Some(1);
+    for _ in 0..2 {
+        let appended = edge.append(&mut source, 101);
+        gained.extend(hours_gained(&appended.gains));
+        if let Some(e) = appended.failed {
+            assert!(e.contains("could not be opened"), "{e}");
+        }
+    }
+    assert_eq!(gained, (98..=101).collect::<Vec<_>>(), "every hour is gained once, the one before the failed chunk included");
+    let mut plan = steady(200);
+    plan[99] = Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] };
+    let (mut source, _) = memory(0, &plan, &[100]);
+    let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
+    source.garble = Some(99);
+    let failed = edge.append(&mut source, 99);
+    assert!(failed.failed.is_some() && failed.gains.is_empty(), "an hour that does not decode is not gained");
+    let retried = edge.append(&mut source, 99);
+    assert_eq!((hours_gained(&retried.gains), retried.failed), (vec![99], None), "and the retry gains it");
+    assert_eq!(edge.population.state.get(&1), Some(&Held::Missing(std::sync::Arc::from("the total was not recorded"))), "with the reason the hour holds: the failed decode left the reason table as it was");
 }
