@@ -629,3 +629,73 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
         "12213 bytes 8a1378268b11c0ba3df806d8c355eab3b7fd0709eb1704531eadd59feef13895",
     );
 }
+
+#[test]
+fn politics_power_spending_command_accumulates_command_items_and_lost_at_cap() {
+    let campaign = synthetic_campaign();
+    let by_hour = capture(&campaign, "command");
+
+    let h0 = &by_hour[&0];
+    assert!(matches!(cell(h0, "KRR#0", VALUE), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("first hour")));
+
+    let h2 = &by_hour[&2];
+    assert_eq!(cell(h2, "KRR#0", VALUE), &Cell::Value(Value::known(Fixed::from_i64(4_000_000, 5).unwrap())));
+    assert_eq!(cell(h2, "KRR#0", GAINED.key), &Cell::Value(Value::known(Fixed::from_i64(6_000_000, 5).unwrap())));
+    assert_eq!(cell(h2, "KRR#0", LOST_AT_CAP.key), &Cell::Value(Value::known(Fixed::from_i64(1_200_000, 5).unwrap())));
+    assert_eq!(cell(h2, "KRR#0/abilities", VALUE), &Cell::Value(Value::known(Fixed::from_i64(2_500_000, 5).unwrap())));
+    assert_eq!(cell(h2, "KRR#0/traits", VALUE), &Cell::Value(Value::known(Fixed::from_i64(1_500_000, 5).unwrap())));
+    let krr_rows = rows_of_owner(h2, "KRR#0");
+    let ability_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/abilities/")).expect("ability child row");
+    assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"));
+    let trait_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/traits/")).expect("trait child row");
+    assert!(matches!(cell(h2, trait_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Vanguard Tactician"));
+
+    let h4 = &by_hour[&4];
+    assert_eq!(cell(h4, "ZYY#1", VALUE), &Cell::Value(Value::Zero));
+}
+
+#[test]
+fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
+    let campaign = synthetic_campaign();
+    let by_hour = capture(&campaign, "command");
+    let Program::Table(program) = power_spending_table::COMMAND.program else { panic!("command spending is a table") };
+    let with = |tag: Option<&str>| {
+        power_spending_table::COMMAND
+            .options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))))
+            .unwrap()
+    };
+
+    assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
+    let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
+    assert_eq!(model.rows().len(), 4);
+    let spent_col = model.columns().iter().position(|c| &*c.key == "spent").unwrap();
+    let share_col = model.columns().iter().position(|c| &*c.key == "share").unwrap();
+    assert_eq!(model.look(spent_col).unit.as_deref(), Some("CP"));
+    assert!(
+        model
+            .spec()
+            .title
+            .as_deref()
+            .is_some_and(|t| t.contains("40 CP spent") && t.contains("60 CP gained") && t.contains("12 CP lost at the cap"))
+    );
+    let abilities = model.rows().position(&RowKey::from("abilities")).unwrap();
+    assert_eq!(model.rows().cell(abilities, share_col).value().and_then(Value::measured), Some(Fixed::new(625, 1).unwrap()));
+    let traits = model.rows().position(&RowKey::from("traits")).unwrap();
+    assert_eq!(model.rows().cell(traits, share_col).value().and_then(Value::measured), Some(Fixed::new(375, 1).unwrap()));
+}
+
+#[test]
+fn politics_power_spending_command_stored_bytes_and_version_pin() {
+    let campaign = synthetic_campaign();
+    let params = POWER_SPENDING.params([("currency", "command")]).unwrap();
+    let instance = POWER_SPENDING.instance(params);
+    bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
+    bake::testing::assert_pin(
+        &campaign,
+        Registration::Chain(&DATASET),
+        &instance,
+        &[4, 11],
+        1,
+        "6130 bytes 3a32ff2d04ec4bac364f7e7f61f0e7bba4c234a8a2a6c96242580c57647b1b88",
+    );
+}

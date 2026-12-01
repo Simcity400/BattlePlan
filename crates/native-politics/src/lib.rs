@@ -15,4 +15,5 @@ pub static VIEWS: &[&views::View] = &[
     &next_elections::DEFAULT,
     &governments_in_exile::DEFAULT,
     &power_spending_table::POLITICAL,
+    &power_spending_table::COMMAND,
 ];

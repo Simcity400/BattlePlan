@@ -11,6 +11,7 @@ use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const POLITICAL_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("political"))] }];
+const COMMAND_READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Fixed("command"))] }];
 const NOT_PARTS: &str = "The dataset is not a power spending table";
 const NO_SHARE_WHOLE: &str = "No share where the whole is not known";
 const NO_SHARE_LOWER_BOUND: &str = "No share where the whole is a lower bound";
@@ -30,6 +31,13 @@ const POLITICAL_SPEC: TableSpec = TableSpec {
     show_lost_at_cap: false,
     choose: "Choose a country to see its political power spending.",
     none: "The recording holds no political power spending for",
+};
+
+const COMMAND_SPEC: TableSpec = TableSpec {
+    unit: "CP",
+    show_lost_at_cap: true,
+    choose: "Choose a country to see its command power spending.",
+    none: "The recording holds no command power spending for",
 };
 
 fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
@@ -258,6 +266,10 @@ fn political_table(options: &Options, state: &State, population: &Population, _:
     project(POLITICAL_SPEC, options, state, population, hour)
 }
 
+fn command_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    project(COMMAND_SPEC, options, state, population, hour)
+}
+
 pub static POLITICAL: View = View {
     kind: "political-power-spending",
     view: "default",
@@ -269,4 +281,17 @@ pub static POLITICAL: View = View {
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: POLITICAL_SPEC.choose }),
     program: Program::Table(political_table),
+};
+
+pub static COMMAND: View = View {
+    kind: "command-power-spending",
+    view: "default",
+    title: "Command power spending",
+    group: "Politics",
+    label: "Table",
+    family: Family::Table,
+    reads: COMMAND_READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: COMMAND_SPEC.choose }),
+    program: Program::Table(command_table),
 };
