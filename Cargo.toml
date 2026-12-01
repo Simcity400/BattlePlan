@@ -97,6 +97,16 @@ dashboard-engine = { path = "crates/dashboard-engine" }
 bake = { path = "crates/bake" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
+native-land = { path = "crates/native-land" }
+native-air = { path = "crates/native-air" }
+native-naval = { path = "crates/native-naval" }
+native-economy = { path = "crates/native-economy" }
+native-production = { path = "crates/native-production" }
+native-politics = { path = "crates/native-politics" }
+native-intelligence = { path = "crates/native-intelligence" }
+native-wars = { path = "crates/native-wars" }
+native-players = { path = "crates/native-players" }
+native-research = { path = "crates/native-research" }
 app-harness = { path = "crates/app-harness" }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 dashboard-base = { path = "crates/dashboard-base" }

@@ -1,0 +1,34 @@
+[package]
+name = "native-naval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+dataset.workspace = true
+game-model.workspace = true
+replay-data.workspace = true
+views.workspace = true
+widget-bars.workspace = true
+widget-breakdown.workspace = true
+widget-card.workspace = true
+widget-core.workspace = true
+widget-flow.workspace = true
+widget-heat.workspace = true
+widget-meter.workspace = true
+widget-table.workspace = true
+widget-time-chart.workspace = true
+widget-timeline.workspace = true
+
+[dev-dependencies]
+dataset = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
+timeline.workspace = true
+
+[lints]
+workspace = true
