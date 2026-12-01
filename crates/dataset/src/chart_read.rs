@@ -26,7 +26,7 @@ pub struct Cost {
 #[derive(Clone, Debug)]
 pub struct Edge {
     pub from: i32,
-    pub through: i32,
+    pub through: Option<i32>,
     pub shift: u32,
     decoder: Decoder,
     pub population: Population,
@@ -207,7 +207,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
             let mut population = Population::default();
             let checkpoint = i32::try_from((i64::from(window_hour) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(window_hour);
             for (chunk, span) in chunks.iter().enumerate().skip(start) {
-                let through = span.last().min(edge_from - 1);
+                let Ok(through) = i32::try_from(i64::from(span.last()).min(i64::from(edge_from) - 1)) else { break };
                 if through < span.first() {
                     break;
                 }
@@ -239,7 +239,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
     };
     let entered: BTreeMap<u64, Held> = state.into_iter().filter(|(k, h)| wanted(keys, *k) && *h != Held::Absent).collect();
     let closed = window.finish();
-    let mut edge = Edge { from: edge_from, through: edge_from - 1, shift, decoder, population: Population::resume(entered.clone(), absent), keys: keys.cloned() };
+    let mut edge = Edge { from: edge_from, through: None, shift, decoder, population: Population::resume(entered.clone(), absent), keys: keys.cloned() };
     let mut gains = Vec::new();
     edge.extend(source, last, &mut cost, &mut gains)?;
     Ok(Read { shift, first: a, closed, entered, edge, gains, cost })
@@ -248,8 +248,8 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
 impl Edge {
     fn extend(&mut self, source: &mut dyn Source, through: i32, cost: &mut Cost, gains: &mut Vec<Gain>) -> Result<(), String> {
         let chunks = source.chunks().to_vec();
-        while self.through < through {
-            let next = self.through + 1;
+        while self.through.is_none_or(|at| at < through) {
+            let next = self.through.map_or(self.from, |at| at + 1);
             let chunk = crate::chunk_of(&chunks, next).ok_or("an hour outside the branch")?;
             let last = through.min(chunks[chunk].last());
             let mut failed: Result<(), String> = Ok(());
@@ -268,7 +268,7 @@ impl Edge {
                         let keys = self.keys.as_ref();
                         let changes = self.population.hour(hour, &records).into_iter().filter(|(k, _)| wanted(keys, *k)).collect();
                         gains.push(Gain::Hour { hour, changes });
-                        self.through = hour;
+                        self.through = Some(hour);
                     }
                     Err(e) => failed = Err(e.to_string()),
                 }

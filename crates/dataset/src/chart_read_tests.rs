@@ -253,3 +253,13 @@ fn a_single_hour_at_a_segment_checkpoint_reads_from_the_store() {
     let (mut memory, _) = self::memory(0, &steady(1_000), &[]);
     assert_eq!(hours_gained(&chart_read::read(&mut memory, None, 256, 256, 0).unwrap().gains), [256], "the in-memory source refuses what the store refuses, so the two agree");
 }
+
+#[test]
+fn a_window_can_start_at_the_minimum_representable_hour() {
+    let (mut source, _) = memory(i32::MIN, &steady(100), &[40]);
+    for (last, shift) in [(i32::MIN, 0), (i32::MIN, 4), (i32::MIN + 50, 0), (i32::MIN + 50, 4), (i32::MIN + 99, 8)] {
+        let read = chart_read::read(&mut source, None, i32::MIN, last, shift).unwrap_or_else(|e| panic!("..{last} at shift {shift}: {e}"));
+        let first = i32::try_from(bucket_start(bucket_of(last, shift), shift)).unwrap();
+        assert_eq!(hours_gained(&read.gains), (first..=last).collect::<Vec<_>>(), "..{last} at shift {shift}: every hour of the open bucket once");
+    }
+}
