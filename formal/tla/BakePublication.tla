@@ -1,42 +1,41 @@
 --------------------------- MODULE BakePublication ---------------------------
 (***************************************************************************)
-(* Models: crates/bake/src/lib.rs (Publication, publish_job, bake, rebake, *)
-(* rebake_with), crates/bake/src/drive.rs (produce, finish, rebuild), the  *)
-(* manifest files of crates/dataset/src/store.rs (write_manifest,          *)
-(* displace_manifest, take_back_manifest, settle_manifest, manifest_for)   *)
-(* and the unit files of crates/timeline (Cache::writer, open, discard).   *)
+(* Models: crates/bake/src/lib.rs (Publication, publish_job, bake,          *)
+(* rebake_unit), drive.rs and streams.rs (produce, finish, discard,        *)
+(* rebuild_levels), the manifests of crates/dataset/src/store.rs           *)
+(* (write_manifest, take_back_manifest, manifest_for) and the unit files   *)
+(* of crates/timeline (Cache::writer, open, discard, discard_stream).      *)
 (*                                                                         *)
 (* One recording identity and branch id with two chains of segments (a     *)
-(* changed join choice). A unit key holds the chain (dataset::cache_key),  *)
-(* so each chain's units are their own files; the manifest and its         *)
-(* displaced copy are one file each per branch id. A unit is Files files   *)
-(* (an hour file and its level files), each absent, whole or damaged, as   *)
-(* the store's models describe them: a commit is atomic, a kill leaves the *)
-(* last one. A partial file is folded into absent: only a damaged file is  *)
-(* ever removed, so no rule here tells the two apart. A writer holds the   *)
-(* unit's writer lock; a reader's presence lock makes every removal refuse.*)
+(* changed join choice). A unit key holds the chain, and so does a         *)
+(* manifest's file name: each chain has its own manifest, published by a   *)
+(* temporary file and a rename, and taken back by removing it. A unit is   *)
+(* Files files that are whole only together (a chain file; a chain file    *)
+(* with an hour stream and its level files; or the streams alone); each is *)
+(* absent, whole or damaged, as the store's models describe them (a commit *)
+(* is atomic, a kill leaves the last one; a partial file is folded into    *)
+(* absent: only a damaged file is ever removed). File 1 is the one a       *)
+(* unit's "held" check opens (its chain file, or its hour stream). A       *)
+(* writer holds the unit's writer lock; a reader's presence lock on a file *)
+(* makes that file's removal refuse.                                       *)
 (*                                                                         *)
 (* Procs slots run a bake of either chain, or the app's rebake of a unit   *)
 (* it found damaged, interleaved freely: nothing keeps them apart beyond   *)
-(* the per-file locks (the app starts a bake process per branch id it      *)
-(* shows, the command line or a second app start more, a rebake runs in    *)
-(* the app's pool). Each manifest operation is a step and a kill may fall  *)
-(* between any two; an I/O error there ends the run as a kill does. One    *)
-(* reader, standing for all, asks manifest_for for a chain, holds units by *)
-(* the keys of the manifest it was handed, and starts a rebake of a held   *)
-(* unit whose checksums fail.                                              *)
+(* the per-file locks. A kill may fall between any two steps; an I/O error *)
+(* there ends the run as a kill does. One reader, standing for all, asks   *)
+(* manifest_for for a chain, holds files of the units of the manifest it   *)
+(* was handed, and starts a rebake of a held unit whose checksums fail.    *)
 (*                                                                         *)
 (* Abstracted, soundly: contents are tokens (the store's checksums turn    *)
 (* damage into a refusal; its models check that); a unit's writing is one  *)
 (* step to any later state of its files, which covers a kill between its   *)
 (* commits; a job is one unit, and the code's joint settling of a job is   *)
 (* one order the model explores; a process runs its units one at a time.   *)
-(* Eviction, other branches and content variants are left out.             *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS Chains, Units, Procs, Files, MaxRuns, MaxKills, MaxDamage,
-          ByBranchOnly, PublishBeforeVerify, SettleAtPublish,
+          ByBranchOnly, PublishBeforeVerify, SharedManifest, TrustPublished,
           RebakeIgnoresReaders, FreshPublicationPerJob, VerifyFirstFileOnly
 
 FileIds == 1..Files
@@ -48,53 +47,50 @@ Symmetry == {x @@ y @@ z : x \in Permutations(Chains), y \in Permutations(Units)
 VARIABLES
     file,       \* file[c][u][f]: the store's view of each unit file
     lock,       \* lock[c][u]: the process holding the unit's writer lock, or None
-    manifest,   \* the chain branch-N.manifest names, or None
-    displaced,  \* the chain branch-N.displaced names, or None
+    published,  \* the chains whose manifest file is on disk
     proc,       \* each process: program counter, unit, outcome, Publication state
-    rChain, rMan, rHeld,   \* the reader: chain asked for, manifest handed, units held
+    rChain, rMan, rHeld,   \* the reader: chain asked for, manifest handed, files held
     verified,   \* ghost: chains of which some run has verified a unit whole
-    flaw,       \* ghost: a check passed a unit while one of its files was not whole
-    safe,       \* ghost: chains whose complete bake is published and not yet superseded
-    relit,      \* ghost: a run put back in place the chain it had taken back
+    flaw,       \* ghost: a unit counted baked while one of its files was not whole
+    safe,       \* ghost: chains whose complete bake is published and not taken back
+    relit,      \* ghost: a run published the chain it had taken back
     scar, recovered, runs, kills, damages
 
-vars == <<file, lock, manifest, displaced, proc, rChain, rMan, rHeld,
+vars == <<file, lock, published, proc, rChain, rMan, rHeld,
           verified, flaw, safe, relit, scar, recovered, runs, kills, damages>>
 reader == <<rChain, rMan, rHeld>>
 budget == <<runs, kills, damages>>
 ghosts == <<verified, flaw, safe, relit, scar, recovered>>
 
-Idle == [pc |-> "off", kind |-> "bake", ch |-> None, cur |-> None, out |-> "none",
-         todo |-> {}, missed |-> FALSE, wrote |-> FALSE, trusted |-> FALSE, again |-> FALSE,
-         written |-> FALSE, bad |-> FALSE, tookBack |-> FALSE]
+Idle == [pc |-> "off", kind |-> "bake", ch |-> None, cur |-> None, out |-> "none", todo |-> {},
+         missed |-> FALSE, wrote |-> FALSE, trusted |-> FALSE, again |-> FALSE, written |-> FALSE,
+         bad |-> FALSE, tookBack |-> FALSE, left |-> {}, refused |-> FALSE, why |-> "none", lv |-> 0]
 
 TypeOK ==
     /\ file \in [Chains -> [Units -> [FileIds -> States]]]
     /\ lock \in [Chains -> [Units -> Procs \cup {None}]]
-    /\ manifest \in Chains \cup {None} /\ displaced \in Chains \cup {None}
-    /\ \A p \in Procs : proc[p].pc \in {"off", "discard", "acquire", "write", "verify", "settle",
-                                        "tb1", "tb2", "d1", "d2", "finish"}
-    /\ rChain \in Chains /\ rMan \in Chains \cup {None} /\ rHeld \subseteq Units
+    /\ published \subseteq Chains
+    /\ rChain \in Chains /\ rMan \in Chains \cup {None} /\ rHeld \subseteq (Units \X FileIds)
 
 Init ==
     /\ file = [c \in Chains |-> [u \in Units |-> [f \in FileIds |-> "absent"]]]
     /\ lock = [c \in Chains |-> [u \in Units |-> None]]
-    /\ manifest = None /\ displaced = None
+    /\ published = {}
     /\ proc = [p \in Procs |-> Idle]
     /\ rChain \in Chains /\ rMan = None /\ rHeld = {}
     /\ verified = {} /\ flaw = FALSE /\ safe = {} /\ relit = FALSE
     /\ scar = FALSE /\ recovered = FALSE /\ runs = 0 /\ kills = 0 /\ damages = 0
 
-Held(c, u) == rMan = c /\ u \in rHeld
+HeldFile(c, u, f) == rMan = c /\ <<u, f>> \in rHeld
+Held(c, u) == \E f \in FileIds : HeldFile(c, u, f)
 Damaged(c, u) == \E f \in FileIds : file[c][u][f] = "damaged"
+Whole(c, u) == \A f \in FileIds : file[c][u][f] = "whole"
 Opens(c, u) == file[c][u][1] /= "absent"
-Gone(c, u) == [file EXCEPT ![c][u] = [f \in FileIds |-> "absent"]]
 Unlock(p) == lock' = [lock EXCEPT ![proc[p].ch][proc[p].cur] = None]
 Set(p, r) == proc' = [proc EXCEPT ![p] = r]
 
-(* After a unit settles: a stop or failure ends the run (finish does      *)
-(* nothing), a rebake ends, a bake takes any unit left; a Skipped unit     *)
-(* counts as finished but is missed.                                       *)
+(* After a unit settles: a stop or failure ends the run, a rebake ends,    *)
+(* a bake takes any unit left; a Skipped unit is missed (Ended::Skipped).  *)
 Then(r) == LET m == r.missed \/ r.out \notin {"none", "baked"} IN
            IF r.kind = "rebake" \/ r.out = "ended" THEN {Idle}
            ELSE IF r.todo = {} THEN {[r EXCEPT !.pc = "finish", !.cur = None, !.out = "none", !.missed = m]}
@@ -102,51 +98,102 @@ Then(r) == LET m == r.missed \/ r.out \notin {"none", "baked"} IN
                            !.again = FALSE] : u \in r.todo}
 Go(p, r) == \E n \in Then(r) : Set(p, n)
 
-(* dataset::manifest_for: the branch's manifest, and only for the chain it *)
-(* was baked from. ByBranchOnly is the lookup by branch id alone.          *)
-ManifestFor(c) == IF ByBranchOnly \/ manifest = c THEN manifest ELSE None
+(* manifest_for opens the one file named for the chain. ByBranchOnly       *)
+(* stands for a lookup by branch id alone, which may hand any chain's.     *)
+Handed(c) == IF ByBranchOnly THEN (IF published = {} THEN {None} ELSE published)
+             ELSE IF c \in published THEN {c} ELSE {None}
 
-(* bake::bake: trusted when the manifest was this chain's at the start.    *)
+(* bake::bake. TrustPublished is the old rule: a run whose chain was        *)
+(* published at its start closes a complete unit it did not write unchecked.*)
 Start(p, c) ==
     /\ proc[p].pc = "off" /\ runs < MaxRuns
-    /\ Go(p, [Idle EXCEPT !.ch = c, !.todo = Units, !.trusted = (manifest = c)])
+    /\ Go(p, [Idle EXCEPT !.ch = c, !.todo = Units, !.trusted = TrustPublished /\ c \in published])
     /\ runs' = runs + 1
-    /\ UNCHANGED <<file, lock, manifest, displaced, reader, ghosts, kills, damages>>
+    /\ UNCHANGED <<file, lock, published, reader, ghosts, kills, damages>>
 
-(* A read of a held unit is refused by its checksums (dataset::Failure::  *)
-(* Damaged) and the app runs bake::rebake of it under its own joins.      *)
+(* A read of a held file is refused by its checksums (Failure::Damaged)    *)
+(* and the app runs bake::rebake_unit of that unit under its own joins.    *)
 StartRebake(p, u) ==
-    /\ proc[p].pc = "off" /\ runs < MaxRuns /\ u \in rHeld /\ Damaged(rMan, u)
-    /\ Set(p, [Idle EXCEPT !.pc = "discard", !.kind = "rebake", !.ch = rChain, !.cur = u, !.again = TRUE])
+    /\ proc[p].pc = "off" /\ runs < MaxRuns
+    /\ \E f \in FileIds : <<u, f>> \in rHeld /\ rMan /= None /\ file[rMan][u][f] = "damaged"
+    /\ Set(p, [Idle EXCEPT !.pc = "rebake", !.kind = "rebake", !.ch = rChain, !.cur = u, !.again = TRUE])
     /\ runs' = runs + 1
-    /\ UNCHANGED <<file, lock, manifest, displaced, reader, ghosts, kills, damages>>
+    /\ UNCHANGED <<file, lock, published, reader, ghosts, kills, damages>>
 
-(* rebake_with: Cache::discard refuses while a writer or a reader holds    *)
-(* the file, and the refusal is reported as Skipped(ReadersPresent).       *)
-Discard(p) ==
+(* rebake_unit: a stream-only unit whose hour file is whole rebuilds only   *)
+(* its level files (rebuild_levels); otherwise, or if that fails, the unit *)
+(* is discarded file by file and folded again.                             *)
+Rebake(p) ==
     LET c == proc[p].ch  u == proc[p].cur IN
-    /\ proc[p].pc = "discard"
-    /\ IF lock[c][u] /= None \/ (Held(c, u) /\ ~RebakeIgnoresReaders)
-       THEN Set(p, [proc[p] EXCEPT !.pc = "settle", !.out = "held"]) /\ UNCHANGED file
-       ELSE Set(p, [proc[p] EXCEPT !.pc = "acquire"]) /\ file' = Gone(c, u)
-    /\ UNCHANGED <<lock, manifest, displaced, reader, ghosts, budget>>
+    /\ proc[p].pc = "rebake"
+    /\ \/ Files > 1 /\ file[c][u][1] = "whole" /\ Set(p, [proc[p] EXCEPT !.pc = "lvrm", !.lv = 2])
+       \/ Set(p, [proc[p] EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "rebake"])
+    /\ UNCHANGED <<file, lock, published, reader, ghosts, budget>>
 
-(* drive::acquire through Cache::writer: another writer is WriterBusy; a   *)
-(* resume may diagnose damage, whose removal refuses while held.           *)
+(* rebuild_levels: each level removed (refused while held or written,       *)
+(* which sends the rebake to the full discard) and written again.          *)
+LevelRemove(p) ==
+    LET c == proc[p].ch  u == proc[p].cur  f == proc[p].lv IN
+    /\ proc[p].pc = "lvrm"
+    /\ IF lock[c][u] /= None \/ (HeldFile(c, u, f) /\ ~RebakeIgnoresReaders)
+       THEN Set(p, [proc[p] EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "rebake"]) /\ UNCHANGED file
+       ELSE Set(p, [proc[p] EXCEPT !.pc = "lvw"]) /\ file' = [file EXCEPT ![c][u][f] = "absent"]
+    /\ UNCHANGED <<lock, published, reader, ghosts, budget>>
+
+LevelWrite(p) ==
+    LET c == proc[p].ch  u == proc[p].cur  f == proc[p].lv IN
+    /\ proc[p].pc = "lvw"
+    /\ file' = [file EXCEPT ![c][u][f] = "whole"]
+    /\ Set(p, [proc[p] EXCEPT !.pc = IF f = Files THEN "lvcheck" ELSE "lvrm", !.lv = f + 1])
+    /\ UNCHANGED <<lock, published, reader, ghosts, budget>>
+
+(* verify_unit over every file of the unit before it counts as baked.      *)
+LevelCheck(p) ==
+    LET c == proc[p].ch  u == proc[p].cur IN
+    /\ proc[p].pc = "lvcheck"
+    /\ IF Whole(c, u)
+       THEN Set(p, [proc[p] EXCEPT !.pc = "settle", !.out = "baked"]) /\ verified' = verified \cup {c}
+       ELSE Set(p, [proc[p] EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "rebake"]) /\ UNCHANGED verified
+    /\ UNCHANGED <<file, lock, published, reader, flaw, safe, relit, scar, recovered, budget>>
+
+(* Cache::discard and discard_stream, one file at a time in key order: a    *)
+(* writer or a reader on a file refuses that file. The chain file's        *)
+(* refusal ends the discard, a stream's does not, so either may follow. A  *)
+(* refusal is Skipped(ReadersPresent); after a failed check a whole        *)
+(* removal rebuilds once, then Skipped(Corrupt).                           *)
+Remove(p) ==
+    LET c == proc[p].ch  u == proc[p].cur  r == proc[p]  f == CHOOSE g \in r.left : \A h \in r.left : g <= h IN
+    /\ r.pc = "rm"
+    /\ IF r.left = {}
+       THEN /\ Set(p, IF r.refused THEN [r EXCEPT !.pc = "settle", !.out = "held"]
+                      ELSE IF r.why = "check" /\ r.again THEN [r EXCEPT !.pc = "settle", !.out = "corrupt"]
+                      ELSE [r EXCEPT !.pc = "acquire", !.again = TRUE])
+            /\ UNCHANGED file
+       ELSE IF lock[c][u] /= None \/ (HeldFile(c, u, f) /\ ~(RebakeIgnoresReaders /\ r.why = "rebake"))
+       THEN /\ \E stop \in BOOLEAN : Set(p, [r EXCEPT !.left = IF stop THEN {} ELSE @ \ {f}, !.refused = TRUE])
+            /\ UNCHANGED file
+       ELSE Set(p, [r EXCEPT !.left = @ \ {f}]) /\ file' = [file EXCEPT ![c][u][f] = "absent"]
+    /\ UNCHANGED <<lock, published, reader, ghosts, budget>>
+
+(* Cache::writer and stream_writer: another writer is WriterBusy; a resume  *)
+(* may diagnose a damaged file, whose removal refuses while that file is   *)
+(* held.                                                                   *)
 Acquire(p) ==
-    LET c == proc[p].ch  u == proc[p].cur  r == [proc[p] EXCEPT !.pc = "write", !.wrote = FALSE] IN
+    LET c == proc[p].ch  u == proc[p].cur  r == [proc[p] EXCEPT !.pc = "write", !.wrote = FALSE]
+        bad == {f \in FileIds : file[c][u][f] = "damaged"} IN
     /\ proc[p].pc = "acquire"
     /\ IF lock[c][u] /= None
        THEN Set(p, [proc[p] EXCEPT !.pc = "settle", !.out = "busy"]) /\ UNCHANGED <<file, lock>>
        ELSE \/ Set(p, r) /\ lock' = [lock EXCEPT ![c][u] = p] /\ UNCHANGED file
-            \/ /\ Damaged(c, u)
-               /\ IF Held(c, u)
+            \/ /\ bad /= {}
+               /\ IF \E f \in bad : HeldFile(c, u, f)
                   THEN Set(p, [proc[p] EXCEPT !.pc = "settle", !.out = "held"]) /\ UNCHANGED <<file, lock>>
-                  ELSE Set(p, r) /\ lock' = [lock EXCEPT ![c][u] = p] /\ file' = Gone(c, u)
-    /\ UNCHANGED <<manifest, displaced, reader, ghosts, budget>>
+                  ELSE /\ Set(p, r) /\ lock' = [lock EXCEPT ![c][u] = p]
+                       /\ file' = [file EXCEPT ![c][u] = [f \in FileIds |-> IF f \in bad THEN "absent" ELSE @[f]]]
+    /\ UNCHANGED <<published, reader, ghosts, budget>>
 
-(* drive::produce: absent files may be written whole; the unit goes to    *)
-(* its check once the files it completes (Checked) are, or it ends.        *)
+(* drive::produce: absent files may be written whole; the unit goes to its *)
+(* check once the files it completes (Checked) are, or it ends.            *)
 Write(p) ==
     LET c == proc[p].ch  u == proc[p].cur  r == proc[p] IN
     /\ r.pc = "write"
@@ -156,153 +203,126 @@ Write(p) ==
           /\ \/ /\ \A f \in Checked : g[f] /= "absent"
                 /\ Set(p, [r EXCEPT !.pc = "verify", !.wrote = (r.wrote \/ g /= file[c][u])]) /\ UNCHANGED lock
              \/ Set(p, [r EXCEPT !.pc = "settle", !.out = "ended"]) /\ Unlock(p)
-    /\ UNCHANGED <<manifest, displaced, reader, ghosts, budget>>
+    /\ UNCHANGED <<published, reader, ghosts, budget>>
 
-(* drive::finish: a trusted run closes an unwritten complete unit         *)
-(* unchecked; otherwise a failed scan removes the files (refused while     *)
-(* held) and rebuilds once, then Skipped(Corrupt); a rebake is the rebuild.*)
+(* drive::finish and streams::finish: scan every file (VerifyFirstFileOnly: *)
+(* the first alone); a failure removes the unit's files.                   *)
 Verify(p) ==
     LET c == proc[p].ch  u == proc[p].cur  r == proc[p] IN
     /\ r.pc = "verify"
     /\ Unlock(p)
     /\ IF ~r.wrote /\ r.trusted /\ ~r.again
-       THEN Set(p, [r EXCEPT !.pc = "settle", !.out = "baked"]) /\ UNCHANGED <<file, verified, flaw>>
+       THEN Set(p, [r EXCEPT !.pc = "settle", !.out = "baked"]) /\ flaw' = (flaw \/ ~Whole(c, u))
+            /\ UNCHANGED verified
        ELSE IF \A f \in Checked : file[c][u][f] = "whole"
        THEN /\ Set(p, [r EXCEPT !.pc = "settle", !.out = "baked"])
-            /\ verified' = verified \cup {c} /\ flaw' = (flaw \/ \E f \in FileIds : file[c][u][f] /= "whole")
-            /\ UNCHANGED file
-       ELSE IF Held(c, u)
-       THEN Set(p, [r EXCEPT !.pc = "settle", !.out = "held"]) /\ UNCHANGED <<file, verified, flaw>>
-       ELSE /\ Set(p, IF r.again THEN [r EXCEPT !.pc = "settle", !.out = "corrupt"]
-                      ELSE [r EXCEPT !.pc = "acquire", !.again = TRUE])
-            /\ file' = Gone(c, u) /\ UNCHANGED <<verified, flaw>>
-    /\ UNCHANGED <<manifest, displaced, reader, safe, relit, scar, recovered, budget>>
+            /\ verified' = verified \cup {c} /\ flaw' = (flaw \/ ~Whole(c, u))
+       ELSE Set(p, [r EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "check"])
+            /\ UNCHANGED <<verified, flaw>>
+    /\ UNCHANGED <<file, published, reader, safe, relit, scar, recovered, budget>>
 
 (* Publication::settle, under its lock: held damage takes the chain back   *)
 (* for the rest of the run; else the first baked unit that opens publishes.*)
+(* FreshPublicationPerJob gives each job its own Publication.              *)
 Settle(p) ==
     LET r0 == proc[p]  c == r0.ch
         r == IF FreshPublicationPerJob THEN [r0 EXCEPT !.written = FALSE, !.bad = FALSE] ELSE r0 IN
     /\ r.pc = "settle"
     /\ IF r.out = "held"
-       THEN Set(p, [r EXCEPT !.pc = "tb1", !.bad = TRUE, !.written = FALSE])
+       THEN Set(p, [r EXCEPT !.pc = "tb", !.bad = TRUE, !.written = FALSE])
        ELSE IF ~r.bad /\ ~r.written /\ (r.out = "baked" \/ PublishBeforeVerify) /\ Opens(c, r.cur)
-       THEN Set(p, [r EXCEPT !.pc = "d1"])
+       THEN Set(p, [r EXCEPT !.pc = "pub"])
        ELSE Go(p, r)
-    /\ UNCHANGED <<file, lock, manifest, displaced, reader, ghosts, budget>>
+    /\ UNCHANGED <<file, lock, published, reader, ghosts, budget>>
 
-(* take_back_manifest: remove the manifest if it names this chain; then    *)
-(* rename the displaced copy, whatever it names, over the manifest.        *)
-TakeBackRemove(p) ==
-    /\ proc[p].pc = "tb1"
-    /\ manifest' = IF manifest = proc[p].ch THEN None ELSE manifest
-    /\ safe' = IF manifest = proc[p].ch THEN safe \ {proc[p].ch} ELSE safe
-    /\ Set(p, [proc[p] EXCEPT !.pc = "tb2"])
-    /\ UNCHANGED <<file, lock, displaced, reader, verified, flaw, relit, scar, recovered, budget>>
-
-TakeBackRestore(p) ==
-    /\ proc[p].pc = "tb2"
-    /\ IF displaced /= None
-       THEN manifest' = displaced /\ displaced' = None /\ relit' = (relit \/ displaced = proc[p].ch)
-       ELSE UNCHANGED <<manifest, displaced, relit>>
+(* take_back_manifest: remove this chain's manifest, nothing else.         *)
+TakeBack(p) ==
+    /\ proc[p].pc = "tb"
+    /\ published' = published \ {proc[p].ch}
+    /\ safe' = safe \ {proc[p].ch}
     /\ Go(p, [proc[p] EXCEPT !.tookBack = TRUE])
-    /\ UNCHANGED <<file, lock, reader, verified, flaw, safe, scar, recovered, budget>>
+    /\ UNCHANGED <<file, lock, reader, verified, flaw, relit, scar, recovered, budget>>
 
-(* displace_manifest: copy another chain's manifest aside.                 *)
-Displace(p) ==
-    /\ proc[p].pc = "d1"
-    /\ displaced' = IF manifest \notin {None, proc[p].ch} THEN manifest ELSE displaced
-    /\ Set(p, [proc[p] EXCEPT !.pc = "d2"])
-    /\ UNCHANGED <<file, lock, manifest, reader, ghosts, budget>>
-
-(* write_manifest: a temporary file renamed over the manifest.             *)
-(* SettleAtPublish removes the displaced copy here instead of at finish.   *)
+(* write_manifest: this chain's file only. SharedManifest is the old       *)
+(* design, one file per branch id that a publication of either chain       *)
+(* replaces.                                                               *)
 Publish(p) ==
-    /\ proc[p].pc = "d2"
-    /\ manifest' = proc[p].ch /\ relit' = (relit \/ proc[p].tookBack)
-    /\ displaced' = IF SettleAtPublish THEN None ELSE displaced
+    /\ proc[p].pc = "pub"
+    /\ published' = IF SharedManifest THEN {proc[p].ch} ELSE published \cup {proc[p].ch}
+    /\ relit' = (relit \/ proc[p].tookBack)
     /\ Go(p, [proc[p] EXCEPT !.written = TRUE])
     /\ UNCHANGED <<file, lock, reader, verified, flaw, safe, scar, recovered, budget>>
 
-(* Publication::finish on Ended::Complete: settle_manifest removes the     *)
-(* displaced copy. A clean bake, one that baked every unit itself,         *)
-(* supersedes the earlier complete bake.                                   *)
+(* The end of a bake changes no file; a clean bake (every unit baked) of a *)
+(* published chain is complete, for the ghost safe.                        *)
 Finish(p) ==
     LET r == proc[p]  c == r.ch  clean == r.written /\ ~r.bad /\ ~r.missed IN
     /\ r.pc = "finish"
-    /\ displaced' = IF r.written /\ ~r.bad THEN None ELSE displaced
-    /\ safe' = IF clean THEN (IF manifest = c THEN {c} ELSE {}) ELSE safe
-    /\ recovered' = (recovered \/ (clean /\ manifest = c /\ scar))
+    /\ safe' = IF clean /\ c \in published THEN safe \cup {c} ELSE safe
+    /\ recovered' = (recovered \/ (clean /\ c \in published /\ scar))
     /\ Set(p, Idle)
-    /\ UNCHANGED <<file, lock, manifest, reader, verified, flaw, relit, scar, budget>>
+    /\ UNCHANGED <<file, lock, published, reader, verified, flaw, relit, scar, budget>>
 
-(* A kill between any two file operations; the system frees its locks.    *)
+(* A kill between any two steps; the system frees its locks.              *)
 Kill(p) ==
     /\ proc[p].pc /= "off" /\ kills < MaxKills
     /\ Set(p, Idle)
     /\ lock' = [c \in Chains |-> [u \in Units |-> IF lock[c][u] = p THEN None ELSE lock[c][u]]]
-    /\ scar' = (scar \/ proc[p].pc \in {"verify", "d2", "tb2"})
+    /\ scar' = (scar \/ proc[p].pc \in {"verify", "pub", "rm", "lvw"})
     /\ kills' = kills + 1
-    /\ UNCHANGED <<file, manifest, displaced, reader, verified, flaw, safe, relit, recovered, runs, damages>>
+    /\ UNCHANGED <<file, published, reader, verified, flaw, safe, relit, recovered, runs, damages>>
 
 Damage(c, u, f) ==
     /\ file[c][u][f] = "whole" /\ damages < MaxDamage
     /\ file' = [file EXCEPT ![c][u][f] = "damaged"] /\ damages' = damages + 1
-    /\ UNCHANGED <<lock, manifest, displaced, proc, reader, ghosts, runs, kills>>
+    /\ UNCHANGED <<lock, published, proc, reader, ghosts, runs, kills>>
 
-(* The reader: a new store per ask; units held until closed or re-asked. *)
+(* The reader: a new store per ask; files held until closed or re-asked.  *)
 Ask(c) ==
-    /\ rChain' = c /\ rMan' = ManifestFor(c) /\ rHeld' = {}
-    /\ UNCHANGED <<file, lock, manifest, displaced, proc, ghosts, budget>>
+    /\ \E m \in Handed(c) : rMan' = m
+    /\ rChain' = c /\ rHeld' = {}
+    /\ UNCHANGED <<file, lock, published, proc, ghosts, budget>>
 
-Open(u) ==
-    /\ rMan /= None /\ u \notin rHeld /\ Opens(rMan, u) /\ rHeld' = rHeld \cup {u}
-    /\ UNCHANGED <<file, lock, manifest, displaced, proc, rChain, rMan, ghosts, budget>>
+Open(u, f) ==
+    /\ rMan /= None /\ <<u, f>> \notin rHeld /\ file[rMan][u][f] /= "absent" /\ rHeld' = rHeld \cup {<<u, f>>}
+    /\ UNCHANGED <<file, lock, published, proc, rChain, rMan, ghosts, budget>>
 
-Close(u) ==
-    /\ u \in rHeld /\ rHeld' = rHeld \ {u}
-    /\ UNCHANGED <<file, lock, manifest, displaced, proc, rChain, rMan, ghosts, budget>>
+Close(u, f) ==
+    /\ <<u, f>> \in rHeld /\ rHeld' = rHeld \ {<<u, f>>}
+    /\ UNCHANGED <<file, lock, published, proc, rChain, rMan, ghosts, budget>>
 
 Next ==
     \/ \E p \in Procs : \/ \E c \in Chains : Start(p, c)
                         \/ \E u \in Units : StartRebake(p, u)
-                        \/ Discard(p) \/ Acquire(p) \/ Write(p) \/ Verify(p) \/ Settle(p)
-                        \/ TakeBackRemove(p) \/ TakeBackRestore(p) \/ Displace(p) \/ Publish(p)
+                        \/ Rebake(p) \/ LevelRemove(p) \/ LevelWrite(p) \/ LevelCheck(p) \/ Remove(p)
+                        \/ Acquire(p) \/ Write(p) \/ Verify(p) \/ Settle(p) \/ TakeBack(p) \/ Publish(p)
                         \/ Finish(p) \/ Kill(p)
     \/ \E c \in Chains, u \in Units, f \in FileIds : Damage(c, u, f)
     \/ \E c \in Chains : Ask(c)
-    \/ \E u \in Units : Open(u) \/ Close(u)
+    \/ \E u \in Units, f \in FileIds : Open(u, f) \/ Close(u, f)
 
 Spec == Init /\ [][Next]_vars
 
 (* 2. A reader is handed only its chain's manifest and keys units by it   *)
 (* (store.rs manifest_for; facts_tests a_bake_under_other_joins_...).      *)
 ManifestSpeaksForItsChain == rMan \in {None, rChain}
-
 (* 1. A manifest is on disk only after a run verified a unit of its chain *)
 (* (lib.rs Publication::settle; review_tests completed_resume_verifies_...).*)
-PublishedOnlyAfterVerify == manifest /= None => manifest \in verified
-
-(* 1. A check passes a unit only when every one of its files is whole     *)
-(* (drive.rs finish: scan_chain against the committed frontier).           *)
+PublishedOnlyAfterVerify == published \subseteq verified
+(* 1. A unit counts as baked only when every one of its files is whole    *)
+(* (drive.rs and streams.rs finish; review_tests completed_resume_...).    *)
 VerifiedIsWhole == ~flaw
-
-(* 3. A complete published bake stays on disk, as manifest or displaced   *)
-(* copy, until a later bake bakes every unit cleanly or a run takes it     *)
-(* back for damage (store.rs displace/take_back/settle_manifest;           *)
-(* review_tests a_displaced_manifest_comes_back_when_its_successor_...).   *)
-EarlierCompleteKept == \A c \in safe : manifest = c \/ displaced = c
-
-(* 4. A held unit is never removed (timeline remove_locked; lib.rs        *)
-(* rebake_with; review_tests held_damaged_unit_is_not_reported_rebuilt).   *)
-HeldNotRemoved == \A u \in rHeld : Opens(rMan, u)
-
-(* 4. A run that took its chain back for held damage puts nothing naming  *)
-(* that chain back in place (lib.rs settle; review_tests damage_found_     *)
-(* after_publication_...: "no manifest names B").                          *)
+(* 3. A complete published bake stays published until a run takes it back *)
+(* for damage: no bake of the other chain, and no other step, removes it   *)
+(* (review_tests a_finishing_bake_keeps_the_copy_another_chain_made_...).  *)
+EarlierCompleteKept == safe \subseteq published
+(* 4. A held file is never removed (timeline remove_locked; streams.rs     *)
+(* discard; review_tests held_damaged_unit_is_not_reported_rebuilt).       *)
+HeldNotRemoved == \A uf \in rHeld : file[rMan][uf[1]][uf[2]] /= "absent"
+(* 4. A run that took its chain back for held damage never publishes it   *)
+(* again (lib.rs settle; review_tests damage_found_after_publication_...). *)
 TakenBackStaysDown == ~relit
-
-(* 5. Witness: after a kill mid-check or mid-publication a fresh bake     *)
-(* bakes every unit and publishes, with no manual step.                    *)
+(* 5. Witness: after a kill mid-check, mid-publication or mid-removal a    *)
+(* fresh bake bakes every unit and publishes, with no manual step.         *)
 NoRecoveryAfterKill == ~recovered
 =============================================================================
