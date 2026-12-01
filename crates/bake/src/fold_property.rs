@@ -1,412 +1,36 @@
-use std::io;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
 use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, plans};
-use replay_data::rows::TableId;
-use widget_core::model::{Cell, RowKey};
-use widget_core::Value;
-use dataset::level::LEVELS;
-use dataset::{Dataset, Fold, Instance, Level, Registration, State, StateCodec};
+use dataset::{Dataset, Instance, Registration, State, StateCodec};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
-use timeline::{Cache, CacheKey, Quality, Span, ViewKey};
+use replay_data::rows::TableId;
+use timeline::{Cache, Span};
+use widget_core::Value;
+use widget_core::model::{Cell, RowKey};
 
-use crate::drive::{self, Feed, Finished, Folding, Lane, Readers};
-use crate::stream_tests::{Seen, stream_hours, viewed};
-use crate::streams::{self, StreamLane};
-use crate::verify::describe;
-use crate::{Cost, Done};
+use crate::Cost;
+use crate::drive::{Feed, Folding, Readers};
+use crate::testing::{Chunking, assert_pin, check_dataset, check_units, countries_campaign, dir, fixed_campaign, hourly, instances_of, job_units, key, same, seeded};
 
-pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
-    let army = &dataset::army::DATASET;
-    let factories = &dataset::factories::DATASET;
-    let host = army.descriptor.params([("count", "host")]).unwrap();
-    vec![
-        (army, army.descriptor.instance(army.descriptor.defaults())),
-        (army, army.descriptor.instance(host)),
-        (factories, factories.descriptor.instance(factories.descriptor.defaults())),
-    ]
-}
-
-pub(crate) fn streamed() -> Vec<(Registration, Instance)> {
-    let mut out: Vec<(Registration, Instance)> = instances().into_iter().filter(|(d, _)| d.series).map(|(d, i)| (Registration::Chain(d), i)).collect();
-    for &registration in native_world::DATASETS.iter().chain(native_diplomacy::DATASETS) {
-        let descriptor = registration.descriptor();
-        out.push((registration, descriptor.instance(descriptor.defaults())));
-    }
-    out
-}
-
-fn stream_seeded(campaign: &Campaign, registration: Registration, instance: &Instance, hour: i32) -> Seen {
-    let hours = stream_hours(campaign, registration, instance, Span::new(hour, hour).unwrap());
-    viewed(registration, &hours).0.remove(0)
-}
-
-fn open(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Box<dyn Fold> {
-    (dataset.open)(instance, &campaign.facts)
-}
-
-pub(crate) fn hourly(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
-    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset], &campaign.facts);
-    let mut costs = [Cost::default()];
-    let mut bytes = Vec::new();
-    campaign
-        .hours()
-        .map(|hour| {
-            feed.hour(hour, &mut folds, &mut costs).unwrap();
-            bytes.clear();
-            folds[0].chain().take(&mut bytes);
-            folds[0].chain().shown().clone()
-        })
+fn all_units() -> Vec<(Registration, Instance)> {
+    catalogue::datasets()
+        .flat_map(|registration| instances_of(registration.descriptor()).into_iter().map(move |instance| (registration, instance)))
         .collect()
 }
 
-pub(crate) fn seeded(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance, hour: i32) -> State {
-    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset], &campaign.facts);
-    feed.hour(hour, &mut folds, &mut [Cost::default()]).unwrap();
-    folds[0].chain().take(&mut Vec::new());
-    folds[0].chain().shown().clone()
-}
-
-fn day_end(span: Span, hour: i32) -> bool {
-    span.day_end(span.day_of(hour)) == hour
-}
-
-fn daily(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<(i32, State)> {
-    let mut folds = vec![drive::Folding::Chain(open(campaign, dataset, instance))];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[dataset], &campaign.facts);
-    let mut costs = [Cost::default()];
-    let mut out = Vec::new();
-    let mut held: Option<std::sync::Arc<State>> = None;
-    let mut bytes = Vec::new();
-    for hour in campaign.hours() {
-        feed.hour(hour, &mut folds, &mut costs).unwrap();
-        folds[0].chain().take(&mut Vec::new());
-        let first = hour == campaign.span.first();
-        if first || day_end(campaign.span, hour) {
-            bytes.clear();
-            let changed = folds[0].chain().take_day(&mut bytes);
-            let state = held.get_or_insert_with(|| folds[0].chain().state());
-            if changed && !first {
-                timeline::Codec::apply_delta(&mut StateCodec, state, &bytes).unwrap();
-            }
-        }
-        if let (Some(state), true) = (&held, day_end(campaign.span, hour)) {
-            out.push((hour, (**state).clone()));
-        }
-    }
-    out
-}
-
-fn same(what: &str, name: &Instance, hour: i32, a: &State, b: &State) -> Result<(), TestCaseError> {
-    if a == b {
-        return Ok(());
-    }
-    Err(TestCaseError::fail(format!("{what} at hour {hour} for {name}: {}", describe(a, b))))
-}
-
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    Dir(std::env::temp_dir().join(format!("bake-property-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
-}
-
-struct Killing<'a> {
-    feed: Readers<'a>,
-    stop: Option<(&'a AtomicBool, i32)>,
-}
-
-impl Feed for Killing<'_> {
-    fn hour(&mut self, hour: i32, folds: &mut [drive::Folding], costs: &mut [Cost]) -> io::Result<()> {
-        self.feed.hour(hour, folds, costs)?;
-        if let Some((stop, at)) = self.stop
-            && hour >= at
-        {
-            stop.store(true, Ordering::Relaxed);
-        }
-        Ok(())
-    }
-}
-
-fn key(instance: &Instance, chunk: Span) -> CacheKey {
-    level_key(instance, chunk, None)
-}
-
-fn level_key(instance: &Instance, chunk: Span, level: Option<Level>) -> CacheKey {
-    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string());
-    if let Some(level) = level {
-        view = view.param("level", format!("{level:?}"));
-    }
-    for (name, value) in instance.params.iter() {
-        view = view.param(name, value);
-    }
-    CacheKey::new(b"generated campaign".to_vec(), 1, view, instance.descriptor.version)
-}
-
-fn stream_keys(instance: &Instance, chunk: Span) -> Vec<(Level, CacheKey)> {
-    Level::all().map(|level| (level, level_key(instance, chunk, Some(level)))).collect()
-}
-
-pub(crate) struct Chunking<'a> {
-    pub cuts: &'a [u8],
-    pub order: &'a [u8],
-    pub kill: (bool, u8, u8),
-    pub commit: u8,
-}
-
-fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commit: i32) -> Result<(), TestCaseError> {
-    let units = instances();
-    let mut registered: Vec<Registration> = units.iter().map(|(d, _)| Registration::Chain(d)).collect();
-    let mut folds: Vec<Folding> = units.iter().map(|(d, i)| Folding::Chain(open(campaign, d, i))).collect();
-    let mut streams: Vec<StreamLane> = Vec::new();
-    for (registration, instance) in streamed() {
-        let fold = match registration {
-            Registration::Chain(_) => units.iter().position(|(_, i)| *i == instance).expect("a chain the property bakes"),
-            Registration::Stream(_) => {
-                registered.push(registration);
-                folds.push(Folding::open(registration, &instance, &campaign.facts));
-                folds.len() - 1
-            }
-        };
-        let mut lane = StreamLane::new(fold, stream_keys(&instance, chunk), chunk);
-        lane.commit = commit;
-        streams.push(lane);
-    }
-    let mut lanes: Vec<Lane> = units
-        .iter()
-        .map(|(_, i)| {
-            let mut lane = Lane::new(key(i, chunk));
-            lane.commit = commit;
-            lane
-        })
-        .collect();
-    let stop = AtomicBool::new(false);
-    let mut feed = Killing { feed: Readers::new(&campaign.recording, &campaign.stretches, &registered, &campaign.facts), stop: kill.map(|at| (&stop, at)) };
-    drive::produce(cache, chunk, &mut lanes, &mut streams, &mut folds, &mut feed, &stop);
-    if kill.is_some() {
-        for lane in &mut lanes {
-            drop(lane.writer.take());
-        }
-        return Ok(());
-    }
-    for (lane, (_, instance)) in lanes.iter_mut().zip(&units) {
-        match drive::finish(cache, chunk, lane) {
-            Finished::Done(Ok(Done::Baked)) => {}
-            Finished::Done(other) => return Err(TestCaseError::fail(format!("{instance} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
-            Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
-        }
-    }
-    for (lane, (_, instance)) in streams.iter_mut().zip(streamed()) {
-        match streams::finish(cache, chunk, lane) {
-            streams::Finished::Done(Ok(Done::Baked)) => {}
-            streams::Finished::Done(other) => return Err(TestCaseError::fail(format!("the stream of {instance} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
-            streams::Finished::Rebuild => return Err(TestCaseError::fail(format!("the stream of {instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
-        }
-    }
-    Ok(())
-}
-
-fn chunked(campaign: &Campaign, chunking: &Chunking<'_>, hourly: &[Vec<State>], seen: &[Vec<Seen>]) -> Result<(), TestCaseError> {
-    let span = campaign.span;
-    let mut firsts: Vec<i32> = chunking.cuts.iter().map(|&c| span.first() + i32::from(c)).filter(|&h| h > span.first() && h <= span.last()).collect();
-    firsts.sort_unstable();
-    firsts.dedup();
-    firsts.insert(0, span.first());
-    let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &first)| Span::new(first, firsts.get(i + 1).map_or(span.last(), |next| next - 1)).unwrap()).collect();
-    let root = dir();
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let (_, kill_chunk, kill_at) = chunking.kill;
-    let kill_chunk = usize::from(kill_chunk) % chunks.len();
-    let commit = i32::from(chunking.commit.max(1));
-    let mut visits: Vec<usize> = (0..chunks.len()).collect();
-    visits.sort_by_key(|&at| (chunking.order.get(at).copied().unwrap_or(0), at));
-    for &at in &visits {
-        let chunk = chunks[at];
-        let killed = (at == kill_chunk).then(|| chunk.first() + i32::from(kill_at) % (chunk.last() - chunk.first() + 1));
-        if killed.is_some() {
-            job(&cache, campaign, chunk, killed, commit)?;
-        }
-        job(&cache, campaign, chunk, None, commit)?;
-    }
-    for ((_, instance), states) in instances().iter().zip(hourly) {
-        for &chunk in &chunks {
-            let mut cursor = cache.open(&key(instance, chunk), chunk, StateCodec).unwrap().ok_or_else(|| TestCaseError::fail(format!("{instance} {}..{} is not stored", chunk.first(), chunk.last())))?;
-            cursor.verify_chain().map_err(|why| TestCaseError::fail(format!("{instance} {}..{}: the stored chain does not check: {why}", chunk.first(), chunk.last())))?;
-            for hour in chunk.first()..=chunk.last() {
-                let position = cursor.seek(hour).unwrap();
-                prop_assert_eq!(position.quality, Quality::Exact, "{} hour {}", instance, hour);
-                let index = usize::try_from(hour - span.first()).unwrap();
-                same("(c) stored against continuous", instance, hour, cursor.state().unwrap(), &states[index])?;
-            }
-        }
-    }
-    for ((registration, instance), seen) in streamed().into_iter().zip(seen) {
-        let mut through = Vec::new();
-        for &chunk in &chunks {
-            let keys = stream_keys(&instance, chunk);
-            let stored = crate::stream_tests::read_back(&cache, &keys, chunk);
-            let straight = stream_hours(campaign, registration, &instance, chunk);
-            prop_assert_eq!(&stored[0], &straight, "(d) the hour stream of {} {}..{} is what a straight bake writes", instance, chunk.first(), chunk.last());
-            let levels = dataset::level::build(chunk, &straight).unwrap();
-            for (l, &shift) in LEVELS.iter().enumerate() {
-                prop_assert!(stored[l + 1] == levels[l], "(d) the level of 2^{} hours of {} {}..{} is what a straight bake writes", shift, instance, chunk.first(), chunk.last());
-            }
-            let (read, _) = viewed(registration, &stored[0]);
-            for (hour, view) in (chunk.first()..).zip(&read) {
-                let index = usize::try_from(hour - span.first()).unwrap();
-                prop_assert_eq!(view, &seen[index], "(c) the stream of {} read back at hour {} against continuous", instance, hour);
-            }
-            levels_against_the_hours(&instance, chunk, &stored[0], &stored)?;
-            through.extend(stored[0].iter().cloned());
-        }
-        let (read, viewer) = viewed(registration, &through);
-        for (hour, view) in campaign.hours().zip(&read) {
-            let index = usize::try_from(hour - span.first()).unwrap();
-            prop_assert_eq!(view, &seen[index], "(h) the stored chunks of {} read straight through, at hour {}, against continuous", instance, hour);
-        }
-        let (_, continuous) = viewed(registration, &stream_hours(campaign, registration, &instance, campaign.span));
-        prop_assert_eq!(viewer.runs(), continuous.runs(), "(h) the stored chunks of {} read straight through keep every run, its end and whether it was seen to end", instance);
-        if registration.streams() == Some(dataset::Kind::Series) {
-            edges_against_the_hours(&cache, campaign, &instance, &chunks, &stream_hours(campaign, registration, &instance, campaign.span))?;
-        }
-    }
-    Ok(())
-}
-
-struct Stored {
-    chunks: Vec<Span>,
-    files: Vec<Vec<timeline::StreamCursor>>,
-}
-
-impl Stored {
-    fn open(cache: &Cache, instance: &Instance, chunks: &[Span]) -> Result<Self, TestCaseError> {
-        let mut files = Vec::new();
-        for &chunk in chunks {
-            let mut each = Vec::new();
-            for (level, key) in stream_keys(instance, chunk) {
-                each.push(cache.open_stream(&key, level.span(chunk)).map_err(|e| TestCaseError::fail(e.to_string()))?.ok_or_else(|| TestCaseError::fail(format!("{instance} {level:?} {}..{} is not stored", chunk.first(), chunk.last())))?);
-            }
-            files.push(each);
-        }
-        Ok(Self { chunks: chunks.to_vec(), files })
-    }
-}
-
-impl dataset::chart_read::Source for Stored {
-    fn chunks(&self) -> &[Span] {
-        &self.chunks
-    }
-
-    fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        self.files[chunk][0].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
-    }
-
-    fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        self.files[chunk][level + 1].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
-    }
-}
-
-fn levels_against_the_hours(instance: &Instance, chunk: Span, hours: &[(i32, Vec<u8>)], stored: &[Vec<(i32, Vec<u8>)>]) -> Result<(), TestCaseError> {
-    let states = dataset::testing::hour_states(hours).map_err(TestCaseError::fail)?;
-    for (l, &shift) in LEVELS.iter().enumerate() {
-        let got = dataset::testing::stored_buckets(&stored[l + 1]).map_err(TestCaseError::fail)?;
-        let want = dataset::testing::bucketed(&states, shift);
-        for bucket in want.keys().chain(got.keys()).copied().collect::<std::collections::BTreeSet<i64>>() {
-            prop_assert_eq!(got.get(&bucket), want.get(&bucket), "(e) the level of 2^{} hours of {} {}..{}, bucket {}: summary, end state and first missing reason against the hours", shift, instance, chunk.first(), chunk.last(), bucket);
-        }
-    }
-    Ok(())
-}
-
-fn edges_against_the_hours(cache: &Cache, campaign: &Campaign, instance: &Instance, chunks: &[Span], hours: &[(i32, Vec<u8>)]) -> Result<(), TestCaseError> {
-    let mut source = Stored::open(cache, instance, chunks)?;
-    let mut decoder = dataset::stream::Decoder::default();
-    let mut population = dataset::level::Population::default();
-    for (hour, bytes) in hours {
-        population.hour(*hour, &decoder.hour(*hour, bytes).map_err(|e| TestCaseError::fail(e.to_string()))?);
-        let lines: std::collections::BTreeMap<u64, dataset::level::Held> = population.state.iter().filter(|(_, h)| **h != dataset::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
-        for shift in [4, 8] {
-            let read = dataset::chart_read::read(&mut source, None, campaign.span.first(), *hour, shift).map_err(TestCaseError::fail)?;
-            let edge: std::collections::BTreeMap<u64, dataset::level::Held> = read.edge.population.state.iter().filter(|(_, h)| **h != dataset::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect();
-            prop_assert_eq!(&edge, &lines, "(f) {} at hour {}, shift {}: the edge read from the store holds the hour's lines", instance, hour, shift);
-            prop_assert_eq!(read.edge.population.replay().dark(), population.replay().dark(), "(f) {} at hour {}, shift {}: the edge read from the store holds the hour's darkness and its kind", instance, hour, shift);
-        }
-    }
-    Ok(())
-}
-
-fn seeded_every_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<(i32, Vec<u8>)> {
-    let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration], &campaign.facts);
-    let mut costs = [Cost::default()];
-    let mut scratch = Vec::new();
-    campaign
-        .hours()
-        .map(|hour| {
-            feed.hour(hour, &mut folds, &mut costs).unwrap();
-            if registration.chain() {
-                folds[0].chain().take(&mut Vec::new());
-            }
-            scratch.clear();
-            folds[0].stream_take(&mut scratch);
-            let mut bytes = Vec::new();
-            folds[0].stream_seed(&mut bytes);
-            (hour, bytes)
+pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
+    all_units()
+        .into_iter()
+        .filter_map(|(registration, instance)| match registration {
+            Registration::Chain(dataset) => Some((dataset, instance)),
+            Registration::Stream(_) => None,
         })
         .collect()
 }
 
 pub(crate) fn check(plan: &Plan, cuts: &[u8], kill: (bool, u8, u8)) -> Result<(), TestCaseError> {
-    check_with(plan, &Chunking { cuts, order: &[], kill, commit: 5 })
-}
-
-pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), TestCaseError> {
-    let campaign = plan.write();
-    let mut all = Vec::new();
-    for (dataset, instance) in instances() {
-        let states = hourly(&campaign, dataset, &instance);
-        for (hour, state) in campaign.hours().zip(&states) {
-            same("(a) continuous against seeded", &instance, hour, state, &seeded(&campaign, dataset, &instance, hour))?;
-        }
-        for (hour, state) in daily(&campaign, dataset, &instance) {
-            same("(b) daily against hourly", &instance, hour, &state, &states[usize::try_from(hour - campaign.span.first()).unwrap()])?;
-        }
-        if dataset.descriptor.name == dataset::army::ARMY.name {
-            for (&hour, spelled) in &campaign.witnessed {
-                let state = &states[usize::try_from(hour - campaign.span.first()).unwrap()];
-                let spelling = |key: &str| key.strip_prefix("part:group:").or_else(|| key.strip_prefix("part:unknown:")).map(str::to_owned);
-                let named = state.table.columns().iter().filter(|c| c.key.starts_with(dataset::army::PART) && !c.key.starts_with("part:unknown:Unresolved sub-unit token")).find(|c| spelling(&c.key).is_none_or(|s| !spelled.contains(s.as_str())));
-                if let Some(named) = named {
-                    return Err(TestCaseError::fail(format!("(e) {instance} at hour {hour} assigns battalions to {} while the token dictionary witnesses only {spelled:?}", named.key)));
-                }
-            }
-        }
-        all.push(states);
-    }
-    let mut seen = Vec::new();
-    for (registration, instance) in streamed() {
-        let (hours, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
-        for (hour, view) in campaign.hours().zip(&hours) {
-            prop_assert_eq!(view, &stream_seeded(&campaign, registration, &instance, hour), "(a) the stream of {} continuous against a fresh seed at hour {}", instance, hour);
-        }
-        let (again, through_seeds) = viewed(registration, &seeded_every_hour(&campaign, registration, &instance));
-        for ((hour, view), seed) in campaign.hours().zip(&hours).zip(&again) {
-            prop_assert_eq!(seed, view, "(g) the stream of {} read through a seed at every hour against its deltas at hour {}", instance, hour);
-        }
-        prop_assert_eq!(through_seeds.runs(), continuous.runs(), "(g) the stream of {} read through a seed at every hour keeps every run, its end and whether it was seen to end", instance);
-        seen.push(hours);
-    }
-    chunked(&campaign, chunking, &all, &seen)
+    let cuts: Vec<i32> = cuts.iter().map(|&c| i32::from(c)).collect();
+    let kill = kill.0.then_some((kill.1, kill.2));
+    check_units(&plan.write(), &all_units(), &Chunking { cuts: &cuts, order: &[], kill, commit: 5 }).map_err(TestCaseError::fail)
 }
 
 fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: bool) -> (Plan, Vec<u8>) {
@@ -448,7 +72,9 @@ proptest! {
     #[test]
     fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12, boundary in any::<bool>(), renew in any::<bool>()) {
         let (plan, cuts) = at_stretch_starts(plan, cuts, boundary, renew);
-        check_with(&plan, &Chunking { cuts: &cuts, order: &order, kill, commit })?;
+        let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
+        let kill = kill.0.then_some((kill.1, kill.2));
+        check_units(&plan.write(), &all_units(), &Chunking { cuts: &cuts, order: &order, kill, commit }).map_err(TestCaseError::fail)?;
     }
 }
 
@@ -470,6 +96,64 @@ fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
 
 const FACTORIES: &str = "world.factories";
 const ARMY: &str = "land.army?count=owner";
+
+#[test]
+fn catalogue_enumeration_covers_every_registered_dataset_and_its_parameter_choices() {
+    let listed: Vec<String> = all_units().into_iter().map(|(_, instance)| instance.to_string()).collect();
+    for registration in catalogue::datasets() {
+        for instance in instances_of(registration.descriptor()) {
+            assert!(listed.contains(&instance.to_string()), "{instance} is missing from the property's catalogued units");
+        }
+    }
+    assert!(listed.contains(&"land.army?count=owner".to_owned()));
+    assert!(listed.contains(&"land.army?count=host".to_owned()));
+    assert!(listed.contains(&"world.factories".to_owned()));
+    assert!(listed.contains(&"world.countries".to_owned()));
+    assert!(listed.contains(&"world.score".to_owned()));
+    assert!(listed.contains(&"diplomacy.subjects".to_owned()));
+}
+
+#[test]
+fn check_dataset_rejects_a_fold_whose_seeded_state_differs_from_continuous() {
+    struct Drift {
+        shown: dataset::Shown<u32>,
+        calls: i64,
+    }
+    impl dataset::Fold for Drift {
+        fn hour(&mut self, _: &dataset::Hour<'_>) {
+            self.calls += 1;
+            self.shown.set(1, RowKey::from("A"), vec![Cell::Value(Value::known(widget_core::Fixed::from(self.calls)))]);
+        }
+        fn gap(&mut self, why: &str) {
+            self.shown.refuse(Some(std::sync::Arc::from(why)));
+        }
+        fn take(&mut self, out: &mut Vec<u8>) -> bool {
+            self.shown.take(out)
+        }
+        fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+            self.shown.take_day(out)
+        }
+        fn fault(&self) -> Option<&str> {
+            None
+        }
+        fn shown(&self) -> &State {
+            self.shown.shown()
+        }
+    }
+    static DRIFT: Dataset = Dataset {
+        descriptor: &dataset::factories::FACTORIES,
+        inputs: &[],
+        stored: dataset::Stored::Chain,
+        seed: dataset::Seed::HourBefore,
+        series: false,
+        open: |_, _| Box::new(Drift { shown: dataset::Shown::new(vec![widget_core::model::Column::new("calls", "Calls")]), calls: 0 }),
+    };
+    let campaign = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); 4])]).write();
+    let registration = Registration::Chain(&DRIFT);
+    let instance = DRIFT.descriptor.instance(DRIFT.descriptor.defaults());
+    let err = check_dataset(&campaign, registration, &instance, &[2]).expect_err("a fold whose seeded state differs from continuous must fail check_dataset");
+    assert!(err.contains("continuous against seeded"), "unexpected failure: {err}");
+}
 
 #[test]
 fn gap_clears_pending_daily_rows() {
@@ -546,158 +230,46 @@ fn unplaced_survives_empty_population() {
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self, n: u64) -> u64 {
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) % n
-    }
-
-    fn small(&mut self, n: u64) -> u8 {
-        u8::try_from(self.next(n)).unwrap()
-    }
-}
-
-fn fixed_plan() -> Plan {
-    let mut lcg = Lcg(0x9e37_79b9_7f4a_7c15);
-    let coverages = [Coverage::Truncated, Coverage::Unavailable, Coverage::NotRecorded];
-    let runs = (0..3)
-        .map(|_| {
-            let hours = (0..70)
-                .map(|_| {
-                    let ops = (0..lcg.next(4))
-                        .map(|_| match lcg.next(9) {
-                            0 => Op::Hold { slot: lcg.small(5), number: lcg.small(3) },
-                            1 => Op::Release { slot: lcg.small(5), number: lcg.small(3) },
-                            2 => Op::Unknown(lcg.next(2) == 0),
-                            3 => Op::Unresolved { number: lcg.small(3), on: lcg.next(2) == 0 },
-                            4 => Op::Factories { slot: lcg.small(5), military: (lcg.next(7) != 0).then(|| lcg.small(20)) },
-                            5 => Op::Total { slot: lcg.small(5), battalions: (lcg.next(7) != 0).then(|| (lcg.next(5) != 0).then(|| lcg.small(20))) },
-                            6 => Op::Mix { slot: lcg.small(5), token: lcg.small(2), battalions: (lcg.next(5) != 0).then(|| lcg.small(9)) },
-                            7 => Op::Score { slot: lcg.small(5), total: (lcg.next(7) != 0).then(|| (lcg.next(5) != 0).then(|| lcg.small(20))) },
-                            _ => Op::Subject { overlord: lcg.small(3), subject: lcg.small(5), on: lcg.next(2) == 0 },
-                        })
-                        .collect();
-                    let planned = if lcg.next(25) == 0 { HourPlan::gap() } else { HourPlan::recorded(ops) };
-                    if lcg.next(10) == 0 { planned.covered(dataset::testing::COVERED[lcg.next(6) as usize], coverages[lcg.next(3) as usize]) } else { planned }
-                })
-                .collect();
-            RunPlan { after: lcg.small(3), tags: [lcg.small(5), lcg.small(5), lcg.small(5)], tokens: [lcg.small(3), lcg.small(3)], hours }
-        })
-        .collect::<Vec<RunPlan>>();
-    let mut runs = runs;
-    for (at, hour) in runs.iter_mut().flat_map(|run| run.hours.iter_mut()).enumerate() {
-        if at % 17 == 3 {
-            *hour = std::mem::replace(hour, HourPlan::gap()).covered(TableId::LexicalTokens, Coverage::Truncated);
-        }
-    }
-    Plan { start: 5, begin: Begin::Held, content: Some(dataset::testing::Content { renamed: 40, unknown: Some(90) }), runs }
-}
-
-fn countries(count: u32, hours: u32) -> Campaign {
-    use dataset::testing::{holder, recording, snapshot};
-    use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TagHolderRow, TagNameRow};
-    let tags: Vec<String> = (0..count).map(|i| format!("T{i:03}")).collect();
-    let recording = recording(hours.div_ceil(720), |synthetic, hour| {
-        let tag = |i: u32| if i == 5 && hour >= 60 { 6 } else { i };
-        let holders: Vec<TagHolderRow> = (0..count).filter(|&i| i != 3 || !(30..50).contains(&hour)).map(|i| holder(&tags[usize::try_from(tag(i)).unwrap()], tag(i), i, 1000 + i)).collect();
-        snapshot(synthetic, TableId::TagHolders, &holders);
-        let names: Vec<TagNameRow> = (0..count).map(|i| TagNameRow { number: i, tag: tags[usize::try_from(i).unwrap()].as_bytes().to_vec() }).collect();
-        snapshot(synthetic, TableId::TagNames, &names);
-        let tokens: Vec<LexicalTokenRow> = ["infantry", "armour", "artillery"].iter().zip(0u32..).map(|(l, t)| LexicalTokenRow { token: t, literal: l.as_bytes().to_vec() }).collect();
-        snapshot(synthetic, TableId::LexicalTokens, &tokens);
-        let factories: Vec<CountryFactoriesRow> = (0..count).map(|i| CountryFactoriesRow { country: 1000 + i, military_total_raw: i64::from((hour + i * 7) / 48) * 100_000, civilian_total_raw: i64::from((hour + i * 3) / 96) * 100_000, ..Default::default() }).collect();
-        snapshot(synthetic, TableId::CountryFactories, &factories);
-        let n = |i: u32, step: u32| i64::from((hour + i * 11) / step);
-        let totals: Vec<ArmyTotalRow> = (0..count).filter(|&i| i != 8 || hour % 40 < 30).map(|i| ArmyTotalRow { slot: i, owner_battalions: Recorded::Value(n(i, 24) * 3), host_battalions: Recorded::Value(n(i, 24) * 2), ..Default::default() }).collect();
-        snapshot(synthetic, TableId::ArmyTotals, &totals);
-        let mix: Vec<ArmyMixRow> = (0..count).flat_map(|i| (0..if hour > 70 { 3 } else { 2 }).map(move |t| ArmyMixRow { slot: i, attribution: 0, token: t, battalions: n(i, 24) })).collect();
-        snapshot(synthetic, TableId::ArmyMix, &mix);
-    });
-    let last = i32::try_from(hours).unwrap() - 1;
-    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), witnessed: std::collections::BTreeMap::new() }
-}
-
-struct Hashing(std::rc::Rc<std::cell::RefCell<(blake3::Hasher, u64)>>);
-
-impl Hashing {
-    fn take(&self, kind: u8, bytes: &[u8]) {
-        let mut held = self.0.borrow_mut();
-        held.0.update(&[kind]);
-        held.0.update(&(bytes.len() as u64).to_le_bytes());
-        held.0.update(bytes);
-        held.1 += bytes.len() as u64;
-    }
-}
-
-impl timeline::Codec for Hashing {
-    type State = std::sync::Arc<State>;
-
-    fn encode_full(&mut self, state: &Self::State, out: &mut Vec<u8>) {
-        StateCodec.encode_full(state, out);
-    }
-
-    fn decode_full(&mut self, bytes: &[u8]) -> Result<Self::State, timeline::CodecError> {
-        self.take(0, bytes);
-        StateCodec.decode_full(bytes)
-    }
-
-    fn encode_delta(&mut self, base: &Self::State, new: &Self::State, out: &mut Vec<u8>) {
-        StateCodec.encode_delta(base, new, out);
-    }
-
-    fn apply_delta(&mut self, state: &mut Self::State, delta: &[u8]) -> Result<(), timeline::CodecError> {
-        self.take(1, delta);
-        StateCodec.apply_delta(state, delta)
-    }
-}
-
-fn stored_digest(campaign: &Campaign, cuts: &[i32]) -> String {
-    let span = campaign.span;
-    let mut firsts: Vec<i32> = cuts.iter().map(|c| span.first() + c).collect();
-    firsts.insert(0, span.first());
-    let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &first)| Span::new(first, firsts.get(i + 1).map_or(span.last(), |next| next - 1)).unwrap()).collect();
-    let root = dir();
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    for &chunk in &chunks {
-        job(&cache, campaign, chunk, None, 5).unwrap();
-    }
-    let held = std::rc::Rc::new(std::cell::RefCell::new((blake3::Hasher::new(), 0u64)));
-    for &chunk in &chunks {
-        for (_, instance) in instances() {
-            let mut cursor = cache.open(&key(&instance, chunk), chunk, Hashing(std::rc::Rc::clone(&held))).unwrap().expect("a stored chain");
-            cursor.verify_chain().unwrap();
-        }
-        for (_, instance) in streamed() {
-            for level in crate::stream_tests::read_back(&cache, &stream_keys(&instance, chunk), chunk) {
-                for (hour, bytes) in level {
-                    Hashing(std::rc::Rc::clone(&held)).take(2, &hour.to_le_bytes());
-                    Hashing(std::rc::Rc::clone(&held)).take(3, &bytes);
-                }
-            }
-        }
-    }
-    let (hash, bytes) = &*held.borrow();
-    format!("{bytes} bytes {}", hash.finalize().to_hex())
+#[test]
+fn land_army_stored_bytes_and_version_pin() {
+    let planned = fixed_campaign();
+    let wide = countries_campaign(40, 100);
+    let registration = Registration::Chain(&dataset::army::DATASET);
+    let owner = dataset::army::ARMY.instance(dataset::army::ARMY.defaults());
+    let host = dataset::army::ARMY.instance(dataset::army::ARMY.params([("count", "host")]).unwrap());
+    check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
+    check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
+    assert_pin(&planned, registration, &owner, &[50, 120], 8, "58173 bytes b1333e8a379677e57a48f188a8268a0b5ea7a018f7bf549d26a6d68b1a703b81");
+    assert_pin(&planned, registration, &host, &[50, 120], 8, "34810 bytes 5132b04fcd2d04ae324a1f7ddb8b9e34e4f062d569e5dc4094e4ba5aa5b132d7");
+    assert_pin(&wide, registration, &owner, &[45], 8, "39403 bytes 213c090efefece1ccffdd349033fc6efae8ca07ad37eb9beed291abf3614b81c");
+    assert_pin(&wide, registration, &host, &[45], 8, "22621 bytes febcb57b52ba9d201a3ccc5471b7467d9b36ad24c53e7597a3ebf3ba060af099");
 }
 
 #[test]
-fn a_fixed_campaign_stores_the_same_bytes() {
-    let planned = fixed_plan().write();
-    let wide = countries(40, 100);
-    let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
-    assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["135591 bytes 196a73c0a97cbd57204bc996910f3af913ac78dd8b8e95ef6df5013ed41ebbac", "91294 bytes 81c85529b20ff90bb30add9b03131d621d57199c2d945524f395d0a7be1296eb"], "the stored bytes changed: raise the dataset's version when the change is that dataset's own, or dataset::BAKE_EPOCH when it comes from code every dataset shares (the record language, the level builder, the state codec, the driver's seed rule), then update these digests");
-    let mut versions: Vec<(&str, u32)> = instances().iter().map(|(d, _)| (d.descriptor.name, d.descriptor.version)).chain(streamed().iter().map(|(r, _)| (r.name(), r.descriptor().version))).collect();
-    versions.sort_unstable();
-    versions.dedup();
-    assert_eq!(versions, [("diplomacy.subjects", 6), ("land.army", 8), ("world.factories", 8), ("world.score", 4)], "stored bytes that change come with a raised version: the digest above and these versions move together");
+fn world_factories_stored_bytes_and_version_pin() {
+    let planned = fixed_campaign();
+    let wide = countries_campaign(40, 100);
+    let registration = Registration::Chain(&dataset::factories::DATASET);
+    let instance = dataset::factories::FACTORIES.instance(dataset::factories::FACTORIES.defaults());
+    check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
+    assert_pin(&planned, registration, &instance, &[50, 120], 8, "30368 bytes 9cdda2df8ec6a502430f16715659f9022606fef13aa5921514ca34225fdf0c94");
+    assert_pin(&wide, registration, &instance, &[45], 8, "27010 bytes 5f1e2eceb4d1d7a5920c19987e3ab3cccf40089400bece2819bc24dacca85fab");
+}
+
+#[test]
+fn world_countries_stored_bytes_and_version_pin() {
+    let planned = fixed_campaign();
+    let wide = countries_campaign(40, 100);
+    let registration = Registration::Chain(&dataset::countries::DATASET);
+    let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
+    assert_pin(&planned, registration, &instance, &[50, 120], 1, "12487 bytes 558ab4461c5244f15735a1bb67677ce876f4b21e49befd14361fc30b38d055e8");
+    assert_pin(&wide, registration, &instance, &[45], 1, "13372 bytes 8a6e19c2be231b1f279f4b37e7e6c0efc83372beb3a0c2fe86f1b5dd141d8b57");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
     use replay_recording::cells::TableReader;
-    let mut fold = open(campaign, dataset, instance);
+    let mut fold = (dataset.open)(instance, &campaign.facts);
     let mut readers: Vec<TableReader> = dataset
         .inputs
         .iter()
@@ -729,7 +301,7 @@ fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) ->
 
 #[test]
 fn a_fold_alone_shows_what_it_shows_in_a_job() {
-    let campaign = countries(12, 100);
+    let campaign = countries_campaign(12, 100);
     for (dataset, instance) in instances() {
         for ((hour, a), b) in campaign.hours().zip(alone(&campaign, dataset, &instance)).zip(hourly(&campaign, dataset, &instance)) {
             same("a fold holding its own holders against one lent the job's", &instance, hour, &a, &b).unwrap();
@@ -744,13 +316,14 @@ fn a_killed_job_resumes_over_a_committed_prefix() {
     let root = dir();
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let chunk = campaign.span;
-    job(&cache, &campaign, chunk, Some(chunk.first() + 20), 4).unwrap();
+    let units = all_units();
+    job_units(&cache, &campaign, &units, chunk, Some(chunk.first() + 20), 4).unwrap();
     for (_, instance) in instances() {
         let cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().expect("the killed unit is stored");
         let through = cursor.frontier().fine_through;
         assert!(through >= chunk.first() + 4 && through < chunk.last(), "{instance}: the kill left a committed prefix to resume over, through {through}");
     }
-    job(&cache, &campaign, chunk, None, 4).unwrap();
+    job_units(&cache, &campaign, &units, chunk, None, 4).unwrap();
     for ((dataset, instance), hour) in instances().into_iter().flat_map(|unit| campaign.hours().map(move |hour| (unit.clone(), hour))) {
         let mut cursor = cache.open(&key(&instance, chunk), chunk, StateCodec).unwrap().unwrap();
         cursor.seek(hour).unwrap();
@@ -842,12 +415,14 @@ fn run_start_warmup_drains_day_history_at_day_boundaries() {
 
 #[test]
 fn the_fixed_campaign_rekeys_slot_five_in_both_continuous_and_seeded_reads() {
-    let campaign = countries(40, 100);
+    let campaign = countries_campaign(40, 100);
     for (dataset, instance) in instances() {
         let states = hourly(&campaign, dataset, &instance);
         let index = usize::try_from(61 - campaign.span.first()).unwrap();
         same("continuous against seeded", &instance, 61, &states[index], &seeded(&campaign, dataset, &instance, 61)).unwrap();
-        assert!(states[index].table.position(&RowKey::from("T006#5")).is_some(), "{instance}: slot 5 holds T006 from hour 60: {:?}", states[index].table.rows().iter().map(|r| r.key.as_str()).take(8).collect::<Vec<_>>());
+        if dataset.descriptor.name == dataset::army::ARMY.name || dataset.descriptor.name == dataset::factories::FACTORIES.name {
+            assert!(states[index].table.position(&RowKey::from("T006#5")).is_some(), "{instance}: slot 5 holds T006 from hour 60: {:?}", states[index].table.rows().iter().map(|r| r.key.as_str()).take(8).collect::<Vec<_>>());
+        }
     }
 }
 

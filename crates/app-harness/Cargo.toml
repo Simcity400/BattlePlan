@@ -75,7 +75,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-dpi = { workspace = true }
-unify-either = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-log = { workspace = true }
@@ -105,7 +104,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-dpi = { workspace = true }
-unify-either = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-log = { workspace = true }

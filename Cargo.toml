@@ -37,12 +37,10 @@ test-unify = { path = "crates/test-unify" }
 unify-adler2 = { package = "adler2", version = "2.0.1", default-features = false, features = [] }
 unify-ahash = { package = "ahash", version = "0.8.12", default-features = false, features = ["default", "getrandom", "no-rng", "runtime-rng", "std"] }
 unify-bitflags = { package = "bitflags", version = "1.3.2", default-features = false, features = ["default"] }
-unify-crossbeam-utils = { package = "crossbeam-utils", version = "0.8.23", default-features = false, features = ["default", "std"] }
 unify-dpi = { package = "dpi", version = "0.1.2", default-features = false, features = ["default", "serde", "std"] }
 unify-egui-wgpu = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
 unify-egui-wgpu-linux = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
 unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
-unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
 unify-fdeflate = { package = "fdeflate", version = "0.3.7", default-features = false, features = [] }
 unify-flate2 = { package = "flate2", version = "1.1.10", default-features = false, features = ["any_impl", "default", "miniz_oxide", "runtime_detection", "rust_backend"] }
 unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
@@ -97,6 +95,16 @@ dashboard-engine = { path = "crates/dashboard-engine" }
 bake = { path = "crates/bake" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
+native-land = { path = "crates/native-land" }
+native-air = { path = "crates/native-air" }
+native-naval = { path = "crates/native-naval" }
+native-economy = { path = "crates/native-economy" }
+native-production = { path = "crates/native-production" }
+native-politics = { path = "crates/native-politics" }
+native-intelligence = { path = "crates/native-intelligence" }
+native-wars = { path = "crates/native-wars" }
+native-players = { path = "crates/native-players" }
+native-research = { path = "crates/native-research" }
 app-harness = { path = "crates/app-harness" }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 dashboard-base = { path = "crates/dashboard-base" }

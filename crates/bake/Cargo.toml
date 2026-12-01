@@ -9,6 +9,9 @@ license.workspace = true
 [lib]
 doctest = false
 
+[features]
+test-support = ["dataset/test-support"]
+
 [[bin]]
 name = "battleplan-bake"
 path = "src/bin/battleplan-bake.rs"
@@ -19,10 +22,19 @@ path = "src/bin/battleplan-bake-check.rs"
 
 [dependencies]
 content-reader-layers.workspace = true
+dashboard-air.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
+dashboard-economy.workspace = true
 dashboard-engine.workspace = true
+dashboard-intelligence.workspace = true
 dashboard-land.workspace = true
+dashboard-naval.workspace = true
+dashboard-players.workspace = true
+dashboard-politics.workspace = true
+dashboard-production.workspace = true
+dashboard-research.workspace = true
+dashboard-wars.workspace = true
 dashboard-world.workspace = true
 blake3.workspace = true
 dataset.workspace = true
@@ -61,11 +73,21 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+bake = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
+content-reader-weather = { workspace = true, features = ["test-support"] }
+dashboard-air = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-economy = { workspace = true, features = ["export-types"] }
 dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-naval = { workspace = true, features = ["export-types"] }
+dashboard-players = { workspace = true, features = ["export-types"] }
+dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-production = { workspace = true, features = ["export-types"] }
+dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recording", "test-support"] }
@@ -75,7 +97,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -87,11 +108,21 @@ unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+bake = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
+content-reader-weather = { workspace = true, features = ["test-support"] }
+dashboard-air = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-economy = { workspace = true, features = ["export-types"] }
 dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-naval = { workspace = true, features = ["export-types"] }
+dashboard-players = { workspace = true, features = ["export-types"] }
+dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-production = { workspace = true, features = ["export-types"] }
+dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recording", "test-support"] }
@@ -101,7 +132,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-indexmap = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
