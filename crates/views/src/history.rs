@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
@@ -43,16 +44,16 @@ fn from_of(slice: &Slice) -> Result<i32, String> {
     }
 }
 
-fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>, mut f: impl FnMut(HistoryEvent<'_>)) {
+fn replay(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>, mut f: impl FnMut(HistoryEvent)) {
     for (hour, gain) in gains {
         if after.is_some_and(|after| *hour <= after) || *hour > through {
             continue;
         }
         if let Gain::History { hour, records } = gain {
-            replay.hour(*hour, records, |event, _| {
+            for event in replay.hour(*hour, records) {
                 gap_events(gaps, &event);
                 f(event);
-            });
+            }
             kind_now(gaps, replay);
         }
     }
@@ -99,9 +100,9 @@ fn kind_now(gaps: &mut [Gap], replay: &HistoryReplay) {
     }
 }
 
-fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent<'_>) {
+fn gap_events(gaps: &mut Vec<Gap>, event: &HistoryEvent) {
     match event {
-        HistoryEvent::GapBegins { hour, reason: why } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, kind: Darkness::Gap, reason: reason(why) }),
+        HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => gaps.push(Gap { first: *hour, last: None, kind: Darkness::Gap, reason: reason(dark.reason()) }),
         HistoryEvent::GapEnds { last } => {
             if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
                 g.last = Some((*last).max(g.first));
@@ -118,7 +119,7 @@ pub fn timeline(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimelineM
     let mut r = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay(&mut r, g, None, hour, &mut gaps, |_| {}));
-    let runs: Vec<&Run> = r.runs.iter().filter(|run| run.end.is_none_or(|e| e >= first)).collect();
+    let runs: Vec<&Run> = r.runs().filter(|run| run.end.is_none_or(|e| e >= first)).collect();
     let mut lanes: Vec<u64> = Vec::new();
     for run in &runs {
         if !lanes.contains(&run.lane) {
@@ -161,19 +162,16 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
     });
     let mut r = HistoryReplay::resume(open, dark);
     let mut gaps = model.spec.0.gaps.clone();
-    let mut touched: Vec<usize> = Vec::new();
+    let mut touched: BTreeMap<(i32, u64), Run> = BTreeMap::new();
     replay(&mut r, gains, Some(base), hour, &mut gaps, |event| {
-        if let HistoryEvent::Opened(i) | HistoryEvent::Closed(i) = event {
-            touched.push(i);
+        if let HistoryEvent::Opened(run) | HistoryEvent::Closed(run) = event {
+            touched.insert((run.start, run.key), run);
         }
     });
     let mut lanes = TableDelta::default();
     let mut runs = LogDelta::default();
     let mut new_lanes: Vec<u64> = Vec::new();
-    touched.sort_unstable();
-    touched.dedup();
-    for i in touched {
-        let run = &r.runs[i];
+    for run in touched.values() {
         let key = run_key(&lane_key(run.lane), &run_id(run));
         let cells = run_cells(look, run, first);
         if model.runs.position(&key).is_some() {
