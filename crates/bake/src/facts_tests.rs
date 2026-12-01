@@ -28,6 +28,7 @@ fn facts_with_no_folders_are_the_recordings_own() {
     let facts = source.in_scope(|| dataset::Facts {
         identities: std::sync::Arc::new(dashboard_world::datasets::identities(source, &installed, without.branch)),
         groups: std::sync::Arc::new(dashboard_land::products::army::groups(source, &installed)),
+        names: std::sync::Arc::new(dashboard_base::content::names(source, installed.content.as_ref())),
     });
     let language = dashboard_base::content::recorded_language(source.replay_ref());
     assert!(without.recording.content.is_some(), "a bake with no game folder keys the recording's facts");
@@ -113,4 +114,37 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     let served = through_first.recording;
     assert_eq!(military(&served, 106), military(&served, 102), "hour 106 is the first session's under this choice");
     assert!(manifest(&through_second), "and the other chain's bake is still served for its own choice");
+}
+
+#[test]
+fn names_fact_comes_only_from_the_recording_and_changes_the_content_digest() {
+    use dashboard_base::test_fixtures::{recording_with_facts_frames, source};
+    use widget_core::{Text, TextValue};
+    dashboard_base::test_fixtures::game::enter();
+    let first_root = dir("names-first");
+    let second_root = dir("names-second");
+    let first_file = ("localisation/english/zz_items_l_english.yml", "\u{feff}l_english:\n zz_carbine:0 \"Zed Carbine\"\n zz_scripted:0 \"[Root.GetName] Carbine\"\n");
+    let second_file = ("localisation/english/zz_items_l_english.yml", "\u{feff}l_english:\n zz_carbine:0 \"Zed Carbine Mk II\"\n zz_scripted:0 \"[Root.GetName] Carbine\"\n");
+    let (first_path, first_options) = recording_with_facts_frames(&first_root.0, &[first_file], vec![source(1, 100, Some(1))], true);
+    let (second_path, _) = recording_with_facts_frames(&second_root.0, &[second_file], vec![source(1, 100, Some(1))], true);
+
+    std::fs::write(first_options.options.game_dir.join(first_file.0), "\u{feff}l_english:\n zz_carbine:0 \"Installed Override\"\n").unwrap();
+
+    let first = crate::open_with(&first_path, &crate::Inputs { content_cache: first_root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
+    let second = crate::open_with(&second_path, &crate::Inputs { content_cache: second_root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
+
+    assert_eq!(first.facts.names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()));
+    assert_eq!(second.facts.names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine Mk II").unwrap()));
+
+    let installed = dashboard_base::products::ContentOptions { allow_unverified: false, ..first_options };
+    let with_folder = first.source.in_scope(|| dashboard_base::content::names(&first.source, Some(&installed)));
+    assert_eq!(with_folder.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()), "playback takes names from the recording's own facts, never the installed folder");
+
+    let missing = first.facts.names.text("zz_absent");
+    assert!(matches!(&missing, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_absent" && reason.as_str().contains("zz_absent")), "{missing:?}");
+
+    let scripted = first.facts.names.text("zz_scripted");
+    assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_scripted" && reason.as_str().contains("[Root.GetName]")), "{scripted:?}");
+
+    assert_ne!(first.recording.content, second.recording.content, "changing a recorded name must change the bake content digest");
 }

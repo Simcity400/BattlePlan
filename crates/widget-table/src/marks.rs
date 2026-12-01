@@ -165,13 +165,17 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
             if let Some(d) = head.sorted {
                 let s = st.chevron_size;
-                let cx0 = head.x + head.text.width + f32::midpoint(st.sort_arrow_width, 0.0);
+                let ax = (head.x - f32::midpoint(st.sort_arrow_width, 0.0)).round();
                 let my = f32::midpoint(h.y0, h.y1);
                 let down = d == widget_core::value::Direction::Descending;
-                let (tip, foot) = if down { (my + f32::midpoint(s, 0.0), my - f32::midpoint(s, 0.0)) } else { (my - f32::midpoint(s, 0.0), my + f32::midpoint(s, 0.0)) };
-                let w = cx.hairline() + cx.hairline();
-                out.b.line(key.child("chevron-a"), (Point::new(cx0 - s, foot), Point::new(cx0, tip)), w, head.ink);
-                out.b.line(key.child("chevron-b"), (Point::new(cx0, tip), Point::new(cx0 + s, foot)), w, head.ink);
+                let reach = s + f32::midpoint(s, 0.0);
+                let (tip, tail) = if down { (my + reach, my - reach) } else { (my - reach, my + reach) };
+                let back = if down { tip - s } else { tip + s };
+                let w = cx.hairline() + f32::midpoint(cx.hairline(), 0.0);
+                let ink = cx.ink(st.accent_mark);
+                out.b.line(key.child("arrow-shaft"), (Point::new(ax, tail), Point::new(ax, tip)), w, ink);
+                out.b.line(key.child("arrow-a"), (Point::new(ax - s, back), Point::new(ax, tip)), w, ink);
+                out.b.line(key.child("arrow-b"), (Point::new(ax, tip), Point::new(ax + s, back)), w, ink);
             }
             if let Some(r) = head.hatch {
                 out.b.hatch(key.child("hatch"), r, &hatch(cx, cx.radius(RadiusRole::Mark)));

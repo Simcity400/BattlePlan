@@ -328,6 +328,10 @@ impl App {
         self.asked.as_ref().map(|(token, _)| *token)
     }
 
+    pub fn asked_folders(&self) -> Option<&Folders> {
+        self.asked.as_ref().map(|(_, folders)| folders)
+    }
+
     pub fn theme(&self) -> &ThemeEditor {
         &self.theme
     }

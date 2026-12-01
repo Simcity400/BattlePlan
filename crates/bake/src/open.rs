@@ -71,6 +71,7 @@ pub fn facts_key(facts: &Facts, language: &str) -> [u8; 32] {
     hash.update(language.as_bytes());
     facts.identities.digest(&mut hash);
     facts.groups.digest(&mut hash);
+    facts.names.digest(&mut hash);
     *hash.finalize().as_bytes()
 }
 
@@ -109,7 +110,11 @@ fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>
     let (span, _coverage) = extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     drop(query);
     let identity = snapshot_identity(&source)?;
-    let facts = Facts { identities: Arc::new(dashboard_world::datasets::identities(&source, &load, branch)), groups: Arc::new(dashboard_land::products::army::groups(&source, &load)) };
+    let facts = Facts {
+        identities: Arc::new(dashboard_world::datasets::identities(&source, &load, branch)),
+        groups: Arc::new(dashboard_land::products::army::groups(&source, &load)),
+        names: Arc::new(dashboard_base::content::names(&source, load.content.as_ref())),
+    };
     let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;
     let recording = recording(identity, branch, &stretches, content);
     Ok(Opened { path: path.to_path_buf(), source, load, branch, span, recording, facts })
