@@ -669,3 +669,18 @@ fn the_fixed_campaign_rekeys_slot_five_in_both_continuous_and_seeded_reads() {
         assert!(states[index].table.position(&RowKey::from("T006#5")).is_some(), "{instance}: slot 5 holds T006 from hour 60: {:?}", states[index].table.rows().iter().map(|r| r.key.as_str()).take(8).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn switching_factory_readings_replaces_every_figure_in_the_slot() {
+    let hours = vec![
+        HourPlan::recorded(vec![Op::Twin { slot: 0, on: true }, Op::TwinFactories { slot: 0, military: Some(4) }]),
+        HourPlan::recorded(vec![Op::Factories { slot: 0, military: None }, Op::TwinFactories { slot: 0, military: Some(5) }]),
+        HourPlan::recorded(Vec::new()),
+    ];
+    let plan = Plan::new(vec![RunPlan::new(hours)]);
+    let factories = states_of(&plan, FACTORIES);
+    let known = |n: i64| Cell::Value(Value::known(widget_core::Fixed::from(n)));
+    assert_eq!(cell(&factories[1], "AAA#0", "military.built"), &known(5), "slot 0 now shows the second id's military count");
+    assert_eq!(cell(&factories[1], "AAA#0", "civilian.built"), &known(dataset::testing::TWIN_CIVILIAN), "and its civilian count, not the first id's");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
