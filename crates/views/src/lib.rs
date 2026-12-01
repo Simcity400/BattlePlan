@@ -84,6 +84,10 @@ impl<'a> Beside<'a> {
     pub fn of(&self, dataset: &Descriptor) -> Option<&'a Side> {
         self.reads.iter().zip(self.sides).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
     }
+
+    pub fn reads(&self) -> &'a [Read] {
+        self.reads
+    }
 }
 
 pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, String>;
@@ -205,8 +209,16 @@ impl View {
     }
 
     pub fn hosted(&self) -> Result<(), ViewError> {
-        let takes = !matches!(self.program, Program::Bars(_));
-        match self.beside().iter().find(|read| !takes || read.dataset.shape != dataset::Shape::Table) {
+        let primary_series = self.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
+        let max_beside = match self.program {
+            Program::Bars(_) if primary_series => 1,
+            Program::Bars(_) => 0,
+            _ => usize::MAX,
+        };
+        if let Some(read) = self.beside().get(max_beside) {
+            return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
+        }
+        match self.beside().iter().find(|read| read.dataset.shape != dataset::Shape::Table) {
             Some(read) => Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name }),
             None => Ok(()),
         }
