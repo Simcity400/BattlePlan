@@ -1356,3 +1356,25 @@ fn the_open_runs_are_indexed_so_a_close_finds_its_run_without_a_scan() {
     let back = Valid::<crate::model::TimelineModel>::read(&model.to_bytes()).unwrap();
     assert_eq!(open(&back), open(&model), "a decoded model holds the same index");
 }
+
+#[test]
+fn a_gap_step_validates_only_the_changed_gap_without_cloning_the_model() {
+    let hour = FIRST + 2_000;
+    let mut b = TimelineBuilder::new(hour, FIRST);
+    for k in 0..100 {
+        b.gap(FIRST + 10 * k, Some(FIRST + 10 * k + 2), crate::Darkness::Gap, reason("Not read"));
+    }
+    b.lane("winter", text("Winter War"));
+    b.run("winter", "w", FIRST + 5, None).label(text("Winter War"));
+    let mut m = v(b.build().unwrap().into_model());
+    crate::model::CLONES.with(|c| c.set(0));
+    let mut spec = m.spec.0.clone();
+    spec.gaps.push(crate::Gap { first: hour + 1, last: None, kind: crate::Darkness::Blind, reason: reason("Not read") });
+    m.apply(&TimelineDelta { hour: Some(hour + 1), spec: Some(spec.clone()), ..TimelineDelta::default() }).unwrap();
+    spec.gaps.last_mut().unwrap().last = Some(hour + 1);
+    m.apply(&TimelineDelta { hour: Some(hour + 2), spec: Some(spec), ..TimelineDelta::default() }).unwrap();
+    assert_eq!(crate::model::CLONES.with(std::cell::Cell::get), 0, "opening and closing a gap clones no part of the model");
+    let mut spec = m.spec.0.clone();
+    spec.gaps[3].last = Some(FIRST + 4_000);
+    assert!(m.apply(&TimelineDelta { spec: Some(spec), ..TimelineDelta::default() }).is_err(), "an edit to an earlier gap is still checked");
+}

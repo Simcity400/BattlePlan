@@ -1456,7 +1456,7 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     assert_eq!(l.hover.as_ref().and_then(|h| h.nearest.clone()), Some(RowKey::from("B")), "the selected line is still B");
     let hovering = ChartState { pinned: None, ..state };
     let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap(), None).unwrap();
-    assert_eq!(tip.note.as_deref(), Some("Game not running"), "a hovered gap still names the same gap: {tip:?}");
+    assert_eq!(tip.note.as_deref(), Some("No session was recorded. Game not running"), "a hovered gap still names the same gap, kind then text: {tip:?}");
 }
 
 #[test]
@@ -1625,7 +1625,7 @@ pub(crate) fn refused_models() -> Vec<(&'static str, Option<&'static str>, TimeC
     for r in good.looks.rows() {
         looks.looks.push(r.key.clone(), vec![r.cells[1].clone(), r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()]).unwrap();
     }
-    let gap = |first: i32, last: i32| vec![widget_core::model::Cell::Int(i64::from(first)), widget_core::model::Cell::Int(i64::from(last)), widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()))];
+    let gap = |first: i32, last: i32| vec![widget_core::model::Cell::Int(i64::from(first)), widget_core::model::Cell::Int(i64::from(last)), crate::Darkness::Gap.cell(), widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()))];
     let mut inside = good.clone();
     inside.gaps.append(RowKey::from("g"), gap(H1936 + 60, H1936 + 61)).unwrap();
     let mut backwards = good;
@@ -1662,7 +1662,7 @@ pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str,
     let plain = b.build().unwrap().into_model();
     let mut over = TimeChartDelta::default();
     let reason = widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()));
-    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), reason]}];
+    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), crate::Darkness::Gap.cell(), reason]}];
 
     let mut share = TimeChartDelta::default();
     let mut spec = plain.spec().clone();

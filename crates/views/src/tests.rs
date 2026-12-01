@@ -373,6 +373,10 @@ fn gaps_of(model: &widget_time_chart::TimeChartModel) -> Vec<(i32, Option<i32>, 
     model.gap_spans().into_iter().map(|g| (g.first, g.last, g.reason)).collect()
 }
 
+fn partly_held(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> bool {
+    matches!(model.answer(&RowKey::new(key), hour), Some(widget_time_chart::Answer::Held { partly: true, .. }))
+}
+
 fn held_flags(model: &widget_time_chart::TimeChartModel, key: &str, bucket: usize) -> u8 {
     model.series.line(&RowKey::new(key)).and_then(|l| l.history.prefix()).map(|p| p.sums[bucket].flags).unwrap()
 }
@@ -388,7 +392,7 @@ fn a_lower_country_id_appearing_during_play_has_the_same_colour_and_order_after_
     });
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
     let legend = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
-    assert_eq!(legend(&stepped), [("20".to_owned(), Paint::Series(0)), ("10".to_owned(), Paint::Series(1))], "the country present first keeps the first colour");
+    assert_eq!(legend(&stepped), [("10".to_owned(), Paint::Series(10)), ("20".to_owned(), Paint::Series(0))], "lines are in key order and each colour is its key's");
     assert_eq!(legend(&projected), legend(&stepped), "projecting the same slice gives each country the colour and place stepping gave it");
     assert_eq!(*stepped, *projected, "the stepped model is the projected one");
 }
@@ -452,8 +456,8 @@ fn a_mixed_bucket_ending_dark_can_resume_at_the_first_edge_hour() {
     let played = Played::open(&mut source, 0, 32, 4);
     let model = crate::series::chart(&look, &played.slice(32), 32).unwrap();
     assert_eq!(gaps_of(&model), [], "no hour the chart holds singly is dark, and the partly dark bucket is a summary");
-    assert_eq!(model.series.value_at(&RowKey::new("7"), 32).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(9))), "the score at 32 is shown");
-    assert_ne!(held_flags(&model, "7", 1) & flag::MISSING, 0, "the bucket 16..31 is partly not recorded");
+    assert_eq!(model.reading_at(&RowKey::new("7"), 32).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(9))), "the score at 32 is shown");
+    assert!(partly_held(&model, "7", 20), "the bucket 16..31 is partly not recorded");
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 32, 40, 4);
     assert!(*stepped == *projected);
 }
@@ -471,10 +475,8 @@ fn a_partly_blind_score_bucket_reports_unknown_coverage_for_a_present_country() 
     let look = score_look();
     let played = Played::open(&mut source, 0, 40, 4);
     let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
-    let flags = held_flags(&model, "7", 1);
-    assert_ne!(flags & flag::MISSING, 0, "the blind hours are not recorded for the country: {flags:#b}");
-    assert_eq!(flags & flag::ABSENT, 0, "the country was not seen absent in the blind hours: {flags:#b}");
-    assert_ne!(flags & flag::VALUE, 0);
+    assert!(partly_held(&model, "7", 21), "the blind hours are not recorded for the country: {:?}", model.answer(&RowKey::new("7"), 21));
+    assert_ne!(held_flags(&model, "7", 1) & flag::VALUE, 0, "and its score is held");
 }
 
 #[test]
@@ -541,8 +543,8 @@ fn recovery_at_the_open_bucket_boundary_projects_a_valid_score_chart() {
     let look = score_look();
     let played = Played::open(&mut source, 0, 16, 4);
     let model = crate::series::chart(&look, &played.slice(16), 16).unwrap();
-    assert_eq!(model.series.value_at(&RowKey::new("7"), 16).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "the recovered score at 16 is shown");
-    assert_ne!(held_flags(&model, "7", 0) & flag::MISSING, 0, "the bucket 0..15 keeps its uncertainty");
+    assert_eq!(model.reading_at(&RowKey::new("7"), 16).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "the recovered score at 16 is shown");
+    assert!(partly_held(&model, "7", 9), "the bucket 0..15 keeps its uncertainty");
     assert_eq!(gaps_of(&model), []);
 }
 
@@ -574,7 +576,7 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
     for shift in [0, 4] {
         let played = Played::open(&mut source, first, first, shift);
         let model = crate::series::chart(&look, &played.slice(first), first).unwrap();
-        assert_eq!(model.series.value_at(&RowKey::new("7"), first).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "shift {shift}: the score at the first representable hour is shown");
+        assert_eq!(model.reading_at(&RowKey::new("7"), first).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "shift {shift}: the score at the first representable hour is shown");
         assert_eq!(model.series.line(&RowKey::new("7")).map(|l| l.history.count()), Some(1), "shift {shift}: it reaches the chart once");
     }
     let mut out = dataset::stream_out::HistoryOut::new();
@@ -637,16 +639,16 @@ fn a_dark_hour_reads_not_known_for_every_line_in_projection_and_stepping() {
             }
         }
     });
-    let unknown = |m: &widget_time_chart::TimeChartModel, key: &str, hour: i32| matches!(m.value_at(&RowKey::new(key), hour), Some((_, Value::NotRecorded(_))));
+    let unknown = |m: &widget_time_chart::TimeChartModel, key: &str, hour: i32| matches!(m.reading_at(&RowKey::new(key), hour), Some((_, Value::NotRecorded(_))));
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 33, 45, shift);
         assert_eq!(*stepped, *projected, "shift {shift}");
         for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
             for (key, hour) in [("7", 20), ("7", 34), ("9", 20), ("9", 35)] {
-                assert!(unknown(m, key, hour), "shift {shift}, {how}: country {key} is not known at dark hour {hour}: {:?}", m.value_at(&RowKey::new(key), hour));
+                assert!(unknown(m, key, hour), "shift {shift}, {how}: country {key} is not known at dark hour {hour}: {:?}", m.reading_at(&RowKey::new(key), hour));
             }
             assert!(!unknown(m, "9", 38), "shift {shift}, {how}: a lit hour before its first score is not called unknown");
-            assert!(matches!(m.value_at(&RowKey::new("7"), 37), Some((_, v)) if v.measured() == Some(Fixed::integer(3))), "shift {shift}, {how}: lit again it reads its score");
+            assert!(matches!(m.reading_at(&RowKey::new("7"), 37), Some((_, v)) if v.measured() == Some(Fixed::integer(3))), "shift {shift}, {how}: lit again it reads its score");
         }
     }
 }
@@ -735,9 +737,9 @@ fn a_country_gone_before_darkness_is_absent_again_at_the_first_lit_hour() {
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 9, 14, 0);
     for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
         let key = RowKey::new("7");
-        assert!(is_unknown(m.value_at(&key, 10)) && is_unknown(m.value_at(&key, 11)), "{how}: the dark hours are not known");
-        assert!(is_absent(m.value_at(&key, 12)), "{how}: lit again with a listing that omits it, country 7 is absent: {:?}", m.value_at(&key, 12));
-        assert!(is_absent(m.value_at(&key, 14)), "{how}: and stays absent: {:?}", m.value_at(&key, 14));
+        assert!(is_unknown(m.reading_at(&key, 10)) && is_unknown(m.reading_at(&key, 11)), "{how}: the dark hours are not known");
+        assert!(is_absent(m.reading_at(&key, 12)), "{how}: lit again with a listing that omits it, country 7 is absent: {:?}", m.reading_at(&key, 12));
+        assert!(is_absent(m.reading_at(&key, 14)), "{how}: and stays absent: {:?}", m.reading_at(&key, 14));
     }
 }
 
@@ -758,8 +760,8 @@ fn a_country_first_seen_in_the_edge_preserves_absence_and_blindness_in_earlier_b
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
     for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
         let key = RowKey::new("9");
-        assert!(is_absent(m.value_at(&key, 5)), "{how}: country 9 is absent where the recording listed the countries without it: {:?}", m.value_at(&key, 5));
-        assert!(!is_absent(m.value_at(&key, 25)), "{how}: in the partly blind bucket it is not simply absent: {:?}", m.value_at(&key, 25));
+        assert!(is_absent(m.reading_at(&key, 5)), "{how}: country 9 is absent where the recording listed the countries without it: {:?}", m.answer(&key, 5));
+        assert!(partly_held(m, "9", 25), "{how}: in the partly blind bucket it is absent where recorded and not recorded at some hours: {:?}", m.answer(&key, 25));
     }
 }
 
