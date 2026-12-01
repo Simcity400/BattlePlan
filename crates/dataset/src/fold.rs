@@ -2,8 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use replay_columnar::manifest::Status;
-use replay_data::rows::TableId;
-use replay_recording::cells::TableReader;
+use replay_columnar::state::Kind;
+use replay_data::codec::invalid_static;
+use replay_data::rows::{Field, List, NativeValue, Opaque, TableId};
+use replay_recording::cells::{TableReader, list_column};
 use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Reason, Text, TextValue};
@@ -202,6 +204,36 @@ impl<'a> In<'a> {
         self.declared(column);
         let view = self.reader.view();
         view.text(column, slot).and_then(|id| view.string(id))
+    }
+
+    fn kind(&self, column: usize, wanted: impl Fn(Kind) -> bool, what: &str) {
+        self.declared(column);
+        let table = self.reader.table();
+        let kind = self.reader.kinds()[column];
+        assert!(wanted(kind), "a fold reads column {} of {table:?} as {what}, but it is {kind:?}", table.field_name(column).unwrap_or("past the table's fields"));
+    }
+
+    pub fn list(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
+        self.kind(column, list_column, "a list");
+        self.reader.view().list(column, slot)
+    }
+
+    pub fn opaque<T: NativeValue>(&self, column: usize, slot: u32) -> Option<std::io::Result<T>> {
+        self.kind(column, |kind| kind == Kind::Opaque, "an opaque value");
+        let bytes = self.reader.view().list(column, slot)?;
+        Some(T::from_field(Field::Opaque(Opaque::Encoded(bytes, self.reader.format()))))
+    }
+
+    pub fn u32s(&self, column: usize, slot: u32) -> Option<std::io::Result<Vec<u32>>> {
+        self.kind(column, |kind| kind == Kind::U32List, "a list of u32");
+        let bytes = self.reader.view().list(column, slot)?;
+        Some(if bytes.len() % 4 == 0 { List::<u32>::Encoded(bytes).to_vec() } else { Err(invalid_static("a list of u32 ends inside an item")) })
+    }
+
+    pub fn u64s(&self, column: usize, slot: u32) -> Option<std::io::Result<Vec<u64>>> {
+        self.kind(column, |kind| kind == Kind::U64List, "a list of u64");
+        let bytes = self.reader.view().list(column, slot)?;
+        Some(if bytes.len() % 8 == 0 { List::<u64>::Encoded(bytes).to_vec() } else { Err(invalid_static("a list of u64 ends inside an item")) })
     }
 }
 
