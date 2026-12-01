@@ -12,6 +12,12 @@ pub const LEVELS: [u32; 3] = [4, 8, 12];
 
 pub const RECORDED: u64 = u64::MAX;
 
+pub const VARIED: u8 = 0x80;
+
+pub fn differs(a: Option<&Arc<str>>, b: Option<&Arc<str>>) -> bool {
+    matches!((a, b), (Some(x), Some(y)) if x != y)
+}
+
 pub const SHARE_DECIMALS: u8 = 6;
 
 pub const SHARE_OVERFLOW: &str = "the share does not fit the stored integer";
@@ -66,6 +72,14 @@ impl Sum {
         self.flags & flag::VALUE != 0
     }
 
+    pub fn varied(&self) -> bool {
+        self.flags & VARIED != 0
+    }
+
+    pub fn vary(self, varied: bool) -> Sum {
+        if varied { Sum { flags: self.flags | VARIED, ..self } } else { self }
+    }
+
     pub fn then(self, b: Sum) -> Sum {
         if self.is_empty() {
             return b;
@@ -74,7 +88,7 @@ impl Sum {
             return self;
         }
         let (av, bv) = (self.has_value(), b.has_value());
-        let mut flags = (self.flags | b.flags) & flag::CONTENT;
+        let mut flags = (self.flags | b.flags) & (flag::CONTENT | VARIED);
         if !av || self.flags & flag::BREAK_BEFORE != 0 {
             flags |= flag::BREAK_BEFORE;
         }
@@ -102,10 +116,11 @@ impl Sum {
 
     pub fn summary_scaled(&self, decimals: u8) -> Summary {
         let f = |v: i64| widget_core::Fixed::from_i64(v, decimals).map_or(f32::NAN, widget_core::Fixed::plotted);
+        let flags = self.flags & !VARIED;
         if !self.has_value() {
-            return Summary { flags: self.flags, ..Summary::EMPTY };
+            return Summary { flags, ..Summary::EMPTY };
         }
-        Summary { first: f(self.first), last: f(self.last), min: f(self.min), max: f(self.max), partial_min: 0.0, partial_max: 0.0, flags: self.flags }
+        Summary { first: f(self.first), last: f(self.last), min: f(self.min), max: f(self.max), partial_min: 0.0, partial_max: 0.0, flags }
     }
 
     fn encode(&self, w: &mut Writer) {
@@ -304,6 +319,7 @@ struct KeyAcc {
     acc: [Sum; LEVELS.len()],
     changed: [bool; LEVELS.len()],
     reason: [Option<Arc<str>>; LEVELS.len()],
+    varied: [bool; LEVELS.len()],
 }
 
 pub struct LevelBuilder {
@@ -332,6 +348,7 @@ impl LevelBuilder {
                 acc.acc[l] = acc.acc[l].then(Sum::held(&acc.state));
             }
             acc.changed[l] = true;
+            acc.varied[l] |= hour != start && differs(acc.reason[l].as_ref(), next.missing().as_ref());
             if hour == start || acc.reason[l].is_none() {
                 acc.reason[l] = next.missing();
             }
@@ -380,7 +397,7 @@ impl LevelBuilder {
         let mut encoder = std::mem::take(held);
         let mut out = Vec::new();
         for (&key, acc) in &mut self.keys {
-            acc.acc[level] = acc.acc[level].then(Sum::held(&acc.state));
+            acc.acc[level] = acc.acc[level].then(Sum::held(&acc.state)).vary(acc.varied[level]);
             if acc.changed[level] {
                 let mut head = Vec::new();
                 let mut body = Writer::default();
@@ -401,6 +418,7 @@ impl LevelBuilder {
             }
             acc.acc[level] = Sum::EMPTY;
             acc.changed[level] = false;
+            acc.varied[level] = false;
             acc.reason[level] = acc.state.missing();
         }
         let (bytes, held) = self.entry(level, bucket);
@@ -534,7 +552,7 @@ impl LevelReader {
                 for (key, b) in now {
                     match before.get_mut(&key) {
                         Some(held) => {
-                            held.sum = held.sum.then(b.sum);
+                            held.sum = held.sum.then(b.sum).vary(differs(held.reason.as_ref(), b.reason.as_ref()));
                             held.end = b.end;
                             held.reason = held.reason.take().or(b.reason);
                         }

@@ -129,7 +129,7 @@ pub(crate) fn oracle(replay: &SeriesReplay) -> BTreeMap<u64, Held> {
 fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum>> {
     let mut decoder = Decoder::default();
     let mut replay = SeriesReplay::default();
-    let mut out: BTreeMap<(usize, i64), BTreeMap<u64, Sum>> = BTreeMap::new();
+    let mut out: BTreeMap<(usize, i64), BTreeMap<u64, (Sum, Option<Arc<str>>)>> = BTreeMap::new();
     let all: Vec<u64> = {
         let mut d = Decoder::default();
         let mut keys: Vec<u64> = stream.iter().flat_map(|(h, b)| d.hour(*h, b).unwrap()).filter_map(|r| match r {
@@ -149,15 +149,12 @@ fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum
             let at = out.entry((l, bucket_of(*hour, shift))).or_default();
             for &key in &all {
                 let held = state.get(&key).cloned().unwrap_or_default();
-                let sum = at.entry(key).or_insert(Sum::EMPTY);
-                *sum = sum.then(Sum::held(&held));
+                let (sum, first) = at.entry(key).or_insert((Sum::EMPTY, None));
+                *sum = crate::testing::summed(*sum, first, &held);
             }
         }
     }
-    for buckets in out.values_mut() {
-        buckets.retain(|_, s| s.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0);
-    }
-    out
+    out.into_iter().map(|(at, buckets)| (at, buckets.into_iter().map(|(k, (s, _))| (k, s)).filter(|(_, s)| s.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0).collect())).collect()
 }
 
 fn verified(name: &str, span: Span, entries: &[(i32, Vec<u8>)]) -> Result<(), TestCaseError> {
@@ -399,5 +396,25 @@ fn a_bucket_keeps_its_entering_missing_reason_across_chunk_cuts() {
         let got = chunked(0, &hours, cuts);
         assert_eq!(got[&(0, 0)][&1].reason.as_deref(), Some(WHY[0]), "cuts {cuts:?}: a bucket that begins missing keeps the reason it entered with");
         assert_eq!(got[&(0, 1)][&level::RECORDED].reason.as_deref(), Some(WHY[1]), "cuts {cuts:?}: a bucket that begins dark keeps the darkness's reason");
+    }
+}
+
+#[test]
+fn a_closed_dark_bucket_does_not_call_a_recorded_blind_stretch_a_session_gap() {
+    let mut hours: Vec<Hour> = (0..16).map(|i| Hour::Lit { fresh: false, ops: if i == 0 { vec![Op::Set(1, 3)] } else { Vec::new() } }).collect();
+    hours.extend((16..20).map(|_| Hour::Gap));
+    hours.extend((20..27).map(|_| Hour::Blind(0)));
+    hours.extend((27..48).map(|_| Hour::Gap));
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] });
+    hours.extend((49..56).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    hours.push(Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 1)] });
+    hours.extend((57..64).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    for cuts in [&[][..], &[24], &[36, 52]] {
+        let got = chunked(0, &hours, cuts);
+        let mixed = &got[&(0, 1)][&level::RECORDED];
+        assert!(mixed.sum.varied(), "cuts {cuts:?}: a gap, a blind recorded stretch and a gap in one bucket say their explanation varies: {mixed:?}");
+        assert!(!got[&(0, 2)][&level::RECORDED].sum.varied(), "cuts {cuts:?}: a bucket dark for one reason names it");
+        assert!(got[&(0, 3)][&1].sum.varied(), "cuts {cuts:?}: two missing reasons for one key in one bucket say so too");
+        assert_eq!(got[&(0, 3)][&1].sum.summary().flags & level::VARIED, 0, "the chart's summary is never handed the store's own flag");
     }
 }
