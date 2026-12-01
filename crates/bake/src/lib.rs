@@ -69,6 +69,7 @@ impl Skip {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Done {
     Baked,
+    Present,
     Skipped(Skip),
     Stopped,
 }
@@ -117,6 +118,49 @@ impl Work for Job {
     fn pass(&self) -> Pass {
         self.pass
     }
+}
+
+pub(crate) enum Planned {
+    Fold(Job),
+    Decided(Unit, Done),
+}
+
+impl Work for Planned {
+    fn pass(&self) -> Pass {
+        match self {
+            Planned::Fold(job) => job.pass,
+            Planned::Decided(unit, _) => unit.pass,
+        }
+    }
+}
+
+pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> Vec<Planned> {
+    let mut decided = Vec::new();
+    let mut folded = Vec::new();
+    for unit in units(opened, plan) {
+        let instance = &plan.instances[unit.instance];
+        let whole = registration_of(&plan.registered, instance).ok().filter(|r| frontier(cache, &opened.recording, *r, instance, unit.chunk, unit.pass) == Some(unit.chunk.last()));
+        match whole {
+            Some(_) if published => decided.push(Planned::Decided(unit, Done::Present)),
+            Some(registration) if scanned(cache, &opened.recording, registration, instance, unit.chunk, unit.pass) => decided.push(Planned::Decided(unit, Done::Baked)),
+            _ => folded.push(unit),
+        }
+    }
+    decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect()
+}
+
+fn through(frontier: timeline::Frontier, chunk: Span, pass: Pass) -> Option<i32> {
+    match pass {
+        Pass::Coarse => frontier.coarse_through,
+        Pass::Fine => (frontier.fine_through >= chunk.first()).then_some(frontier.fine_through),
+    }
+}
+
+fn scanned(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, pass: Pass) -> bool {
+    let chain = !registration.chain()
+        || cache.open(&dataset::cache_key(recording, instance, chunk), chunk, StateCodec).ok().flatten().is_some_and(|mut cursor| cursor.scan_chain().is_ok_and(|f| through(f, chunk, pass) == Some(chunk.last())));
+    let stream = registration.streams().is_none() || streams::verify_unit(cache, &streams::stream_keys(recording, instance, chunk), chunk).is_ok_and(|whole| whole.into_iter().all(|ok| ok));
+    chain && stream
 }
 
 pub(crate) fn jobs(units: &[Unit]) -> Vec<Job> {
@@ -238,7 +282,7 @@ pub(crate) fn combine(a: io::Result<Done>, b: io::Result<Done>) -> io::Result<Do
         Err(_) => 3,
         Ok(Done::Skipped(_)) => 2,
         Ok(Done::Stopped) => 1,
-        Ok(Done::Baked) => 0,
+        Ok(Done::Baked | Done::Present) => 0,
     };
     if rank(&a) >= rank(&b) { a } else { b }
 }
@@ -364,8 +408,12 @@ pub fn rebake_unit(opened: &Opened, cache: &Cache, registration: dataset::Regist
             for (_, k) in keys {
                 platform::refuse_overwriting(&opened.path, &cache.stream_path(k))?;
             }
-            if !registration.chain() && streams::rebuild_levels(cache, keys, chunk)? {
-                return Ok(Done::Baked);
+            if !registration.chain() {
+                match streams::rebuild_levels(cache, keys, chunk)? {
+                    streams::Levels::Rebuilt => return Ok(Done::Baked),
+                    streams::Levels::Held => return Ok(Done::Skipped(Skip::ReadersPresent)),
+                    streams::Levels::Unusable => {}
+                }
             }
         }
         if registration.chain() && !cache.discard(&key)? {
@@ -501,9 +549,13 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     }
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let publication = Publication::default();
-    let jobs = jobs(&units(opened, plan));
-    let run = |job: &Job, _: &mut ()| {
-        let outcomes = opened.source.in_scope(|| run_job(opened, cache, plan, job, stop));
+    let published = dataset::manifest_for(cache, &opened.recording).is_ok_and(|held| held.as_ref() == Some(&manifest));
+    let planned = plan_units(cache, opened, plan, published);
+    let run = |work: &Planned, _: &mut ()| {
+        let outcomes = match work {
+            Planned::Fold(job) => opened.source.in_scope(|| run_job(opened, cache, plan, job, stop)),
+            Planned::Decided(unit, done) => vec![(unit.clone(), Cost::default(), Ok(*done))],
+        };
         let keyed = outcomes
             .into_iter()
             .map(|outcome| {
@@ -513,20 +565,23 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
             .collect();
         publish_job(cache, &manifest, keyed, &publication)
     };
-    let through = |unit: &Unit| frontier(cache, opened, &plan.instances[unit.instance], unit.chunk, unit.pass);
-    let (mut report, ended) = run_units(&jobs, plan.workers, stop, progress, run, through);
+    let through = |unit: &Unit| {
+        let instance = &plan.instances[unit.instance];
+        registration_of(&plan.registered, instance).ok().and_then(|r| frontier(cache, &opened.recording, r, instance, unit.chunk, unit.pass))
+    };
+    let (mut report, ended) = run_units(&planned, plan.workers, stop, progress, run, through);
     report.finish(cache, opened, plan);
     Baked { report, ended }
 }
 
-pub fn frontier(cache: &Cache, opened: &Opened, instance: &Instance, chunk: Span, pass: Pass) -> Option<i32> {
-    let key = dataset::cache_key(&opened.recording, instance, chunk);
-    let Some(cursor) = cache.open(&key, chunk, StateCodec).ok().flatten() else {
-        return streams::stream_frontier(cache, &streams::stream_keys(&opened.recording, instance, chunk), chunk);
+pub fn frontier(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, pass: Pass) -> Option<i32> {
+    let chain = match registration.chain() {
+        true => through(cache.open(&dataset::cache_key(recording, instance, chunk), chunk, StateCodec).ok().flatten()?.frontier(), chunk, pass)?,
+        false => chunk.last(),
     };
-    let frontier = cursor.frontier();
-    match pass {
-        Pass::Coarse => frontier.coarse_through,
-        Pass::Fine => (frontier.fine_through >= chunk.first()).then_some(frontier.fine_through),
-    }
+    let stream = match registration.streams() {
+        Some(_) => streams::stream_frontier(cache, &streams::stream_keys(recording, instance, chunk), chunk)?,
+        None => chunk.last(),
+    };
+    Some(chain.min(stream))
 }

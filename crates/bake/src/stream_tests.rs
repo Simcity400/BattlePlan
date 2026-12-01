@@ -221,10 +221,10 @@ fn a_damaged_level_is_rebuilt_from_its_hour_file_without_folding_again() {
     let stored = read_back(&cache, &keys, chunk);
     damage(&cache.stream_path(&keys[2].1));
     assert_eq!(streams::verify_unit(&cache, &keys, chunk).unwrap(), vec![true, true, false, true], "the damaged level is found by its checksum");
-    assert!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), "a whole hour file rebuilds its levels");
+    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Rebuilt, "a whole hour file rebuilds its levels");
     assert_eq!(read_back(&cache, &keys, chunk), stored, "and the rebuilt levels are the ones the bake wrote");
     damage(&cache.stream_path(&keys[0].1));
-    assert!(!streams::rebuild_levels(&cache, &keys, chunk).unwrap(), "a damaged hour file cannot rebuild its levels: the unit is folded again");
+    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Unusable, "a damaged hour file cannot rebuild its levels: the unit is folded again");
 }
 
 #[test]
