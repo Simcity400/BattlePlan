@@ -6,7 +6,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app_state::bake::{Exit, Part, STOP_SECONDS};
+use app_state::bake::{Exit, Part, Wants, STOP_SECONDS};
+use app_state::layout::Placement;
 use app_state::Token;
 use platform::child::Tied;
 
@@ -22,13 +23,49 @@ pub struct Order {
     pub args: Vec<OsString>,
 }
 
-pub fn order(program: &Path, recording: &Path, branch: u64, from: Option<i32>, cache: &Path, content_cache: &Path, joins: &BTreeMap<u64, u64>) -> Order {
+fn read(placement: &Placement) -> Vec<dataset::Instance> {
+    let Some(view) = crate::catalogue::find(&placement.view) else { return Vec::new() };
+    crate::catalogue::options(view, &placement.options).ok().and_then(|options| view.sources(&options).ok()).unwrap_or_default()
+}
+
+fn default(instance: &dataset::Instance) -> bool {
+    instance.params == instance.descriptor.defaults()
+}
+
+pub fn wants<'a>(shown: impl IntoIterator<Item = &'a Placement>, elsewhere: impl IntoIterator<Item = &'a Placement>) -> Wants {
+    let mut wants = Wants::default();
+    for (placement, on_shown) in shown.into_iter().map(|placement| (placement, true)).chain(elsewhere.into_iter().map(|placement| (placement, false))) {
+        for instance in read(placement) {
+            let label = instance.to_string();
+            if on_shown && !wants.first.contains(&label) {
+                wants.first.push(label.clone());
+            }
+            if !default(&instance) {
+                wants.also.insert(label);
+            }
+        }
+    }
+    wants
+}
+
+pub fn planned(instance: &dataset::Instance) -> impl Fn(&Wants) -> bool + '_ {
+    let label = instance.to_string();
+    move |wants: &Wants| default(instance) || wants.also.contains(&label)
+}
+
+pub fn order(program: &Path, recording: &Path, branch: u64, from: Option<i32>, cache: &Path, content_cache: &Path, joins: &BTreeMap<u64, u64>, wants: &Wants) -> Order {
     let mut args: Vec<OsString> = vec![recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into()];
     if let Some(hour) = from {
         args.extend(["--from".into(), hour.to_string().into()]);
     }
     for (segment, parent) in joins {
         args.extend(["--join".into(), format!("{segment}:{parent}").into()]);
+    }
+    for first in &wants.first {
+        args.extend(["--first".into(), first.into()]);
+    }
+    for also in wants.also.iter().filter(|also| !wants.first.contains(also)) {
+        args.extend(["--also".into(), also.into()]);
     }
     Order { program: program.to_owned(), args }
 }
@@ -243,10 +280,43 @@ mod tests {
     fn the_bake_is_asked_for_the_shown_branch_into_the_app_s_own_cache() {
         let root = std::env::temp_dir();
         let (exe, recording, cache, content) = (root.join("bake.exe"), root.join("r.battleplan"), root.join("data"), root.join("viewer"));
-        let order = order(&exe, &recording, 7, Some(40), &cache, &content, &[(3, 2)].into());
+        let order = order(&exe, &recording, 7, Some(40), &cache, &content, &[(3, 2)].into(), &Wants::default());
         let args: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
         assert_eq!(order, Order { program: exe, args });
         let children = Children::new(Arc::new(|| {}));
         assert_eq!(start(token(1), &order, children.exits()).err().as_deref(), Some(NO_BAKER), "a missing baker is named, never silent");
+    }
+
+    fn placed(kind: &str, view: &str, id: u32, count_for: Option<&str>) -> Placement {
+        let view = app_state::layout::ViewRef { kind: kind.into(), view: view.into() };
+        let mut placement = crate::catalogue::build().placement(&view, app_state::layout::PlacementId(id), None).expect("the view is in the catalogue");
+        if let Some(choice) = count_for {
+            placement.options.insert("countFor".into(), app_state::layout::OptionValue::Choice(choice.into()));
+        }
+        placement
+    }
+
+    fn after(args: &[OsString], flag: &str) -> Vec<String> {
+        args.windows(2).filter(|pair| pair[0] == flag).map(|pair| pair[1].to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn the_bake_is_asked_for_every_default_and_each_placed_instance_with_the_shown_page_first() {
+        let shown = [placed("factories", "race", 1, None), placed("army-size", "race", 2, Some("host")), placed("army-size", "mix", 3, Some("host"))];
+        let elsewhere = [placed("army-size", "table", 4, None), placed("army-size", "lines", 5, None)];
+        let wants = wants(&shown, &elsewhere);
+        assert_eq!(wants.first, ["world.factories", "land.army?count=host"], "the shown page's instances, in placement order, each once");
+        assert_eq!(wants.also, BTreeSet::from(["land.army?count=host".to_owned()]), "only placed instances that no default run bakes are added");
+        let root = std::env::temp_dir();
+        let asked = order(&root.join("bake.exe"), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
+        assert_eq!(after(&asked.args, "--first"), wants.first, "the bake folds the shown page's instances over every chunk before the rest");
+        assert!(after(&asked.args, "--also").is_empty(), "an instance already shown first is not named twice");
+        assert!(after(&asked.args, "--dataset").is_empty(), "no instance is named alone, so the bake plans every default beside these and its run is full");
+
+        let elsewhere = [placed("army-size", "race", 6, Some("host"))];
+        let wants = self::wants(&shown[..1], &elsewhere);
+        assert_eq!((wants.first.clone(), wants.also.clone()), (vec!["world.factories".to_owned()], BTreeSet::from(["land.army?count=host".to_owned()])), "an instance placed on another page is baked too, after the shown page");
+        let asked = order(&root.join("bake.exe"), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
+        assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"]);
     }
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use playback_clock::Extent;
 
 use crate::app::{App, AppEvent, Location, Section};
-use crate::bake::{BakeEvent, Chain, Exit, Order, Part, Rebaked};
+use crate::bake::{BakeEvent, Chain, Exit, Order, Part, Rebaked, Wants};
 use crate::document::SaveEvent;
 use crate::export::{ExportConfig, ExportEvent, Progress, Target};
 use crate::files::{FilesEvent, ImageUse, Job};
@@ -277,7 +277,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         ]
         .map(AppEvent::Bake),
     );
-    events.push(AppEvent::Missing { role, revision: "abc".into(), branch: 1, from: Some(40) });
+    events.push(AppEvent::Missing { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
     events.push(AppEvent::Damaged { role, revision: "abc".into(), branch: 1, part });
     events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() }, ThemeEvent::Edit(theme), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
     let surfaces = [Surface::Chrome, Surface::Dashboard, Surface::Map(1), Surface::Widget(id), Surface::Text(Field::Search), Surface::Text(Field::Other(2))];
@@ -337,7 +337,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Update(UpdateEvent::ChannelChanged),
         AppEvent::Leaving(LeavingEvent::RestartFailed),
         AppEvent::Bake(BakeEvent::Held { held: BTreeSet::new(), leaving: true }),
-        AppEvent::Bake(BakeEvent::Missing(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None })),
+        AppEvent::Bake(BakeEvent::Missing(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None, wants: Wants::default() })),
         AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
         AppEvent::Bake(BakeEvent::Tick(1.0)),
     ]
