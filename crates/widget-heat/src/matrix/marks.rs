@@ -1,4 +1,4 @@
-use scene_marks::{Color, Key, Node, Paint, Point, Rect, RectStyle, Role};
+use scene_marks::{Color, Key, Node, Paint, Point, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Moving, Out};
@@ -156,7 +156,7 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     if let Some((r, colour)) = &p.stripe {
         out.b.rect(k("stripe"), *r, &RectStyle::fill(*colour));
     }
-    out.legacy_hit(MatrixTarget::Row(p.key.clone()), p.head);
+    out.area(MatrixTarget::Row(p.key.clone()), p.head);
     let row_node = Node::new(k("node"), Role::Row, p.head).name(p.spoken.0.clone()).value(p.spoken.1.clone(), p.spoken.2.clone());
     out.b.node_in(row_node, table_key());
     if let (Some(m), Some(clip)) = (&p.margin, c.margin) {
@@ -174,7 +174,7 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         if let Some(x) = m.tab {
             partial_tab(out, k("margin-tab"), x, f32::midpoint(p.y, p.y + g.ch), cx);
         }
-        out.legacy_hit(MatrixTarget::Margin(p.key.clone()), m.rect);
+        out.area(MatrixTarget::Margin(p.key.clone()), m.rect);
     }
     enter(out, "cells", c.cells);
     if p.divider {
@@ -184,17 +184,22 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     }
     for cell in &p.cells {
         let ck = Key::of(("heat-matrix", rk, "cell", &*cell.column));
-        if let Some(style) = cell_style(&cell.look, l, radius, cx) {
-            out.b.rect(ck, cell.rect, &style);
-        }
-        match cell.look {
-            CellLook::Hatch | CellLook::Ramp { hatch: true, .. } => out.b.hatch(ck.child("hatch"), cell.rect, &hatch(cx, radius)),
-            _ => {}
+        let target = MatrixTarget::Cell(p.key.clone(), cell.column.clone());
+        if matches!(cell.look, CellLook::Nothing) {
+            out.area(target, cell.rect);
+        } else {
+            out.owned(target, Reach::EXACT, |out| {
+                if let Some(style) = cell_style(&cell.look, l, radius, cx) {
+                    out.b.rect(ck, cell.rect, &style);
+                }
+                if matches!(cell.look, CellLook::Hatch | CellLook::Ramp { hatch: true, .. }) {
+                    out.b.hatch(ck.child("hatch"), cell.rect, &hatch(cx, radius));
+                }
+            });
         }
         if cell.own {
             out.b.rect(ck.child("own"), cell.rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(st.own_stroke, cx.ink(st.own_line)));
         }
-        out.legacy_hit(MatrixTarget::Cell(p.key.clone(), cell.column.clone()), cell.rect);
         let node = Node::new(ck.child("node"), Role::Cell, cell.rect).name(cell.name.clone()).value(cell.printed.clone(), cell.spoken.clone());
         out.b.node_in(node, table_key());
     }

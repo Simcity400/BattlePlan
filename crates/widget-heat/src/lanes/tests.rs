@@ -755,6 +755,23 @@ fn a_live_run_tile_is_picked_where_it_is_drawn_mid_tween() {
     assert!((hit.rect.x1 - posed_x1).abs() < 1e-3, "the hit is the tile as drawn: {} against {posed_x1}", hit.rect.x1);
 }
 
+#[test]
+fn the_exact_middle_of_a_gap_where_two_holes_meet_picks_a_hole() {
+    let kit = Kit::new();
+    let spec = Spec { lanes: vec![vec![(83, 27, 0, Value::Zero), (1, 5, 0, Value::Zero)]], hour: 119, categorical: false, diverging: false, gap: true, section: false, art: false };
+    let m = model_of(&spec);
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(800.0, 1200.0));
+    let g = d.layout.geo;
+    let gap = &m.spec.0.gaps[0];
+    let mid = f32::midpoint(g.x(gap.first), g.x(gap.last.min(m.hour) + 1));
+    let p = &d.layout.visible[0];
+    let tiles = p.done.iter().chain(&p.live);
+    assert_eq!(tiles.filter(|t| matches!(t.target, LaneTarget::Hole(..)) && (t.rect.from.x0 == mid || t.rect.from.x1 == mid)).count(), 2, "two holes meet exactly at the middle of the gap");
+    let y = g.rows_top - d.layout.scroll + p.track.centre().y;
+    let got = d.scene.hit(Point::new(mid, y)).and_then(|k| d.picture.target(k));
+    assert!(matches!(got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} where two holes meet");
+}
+
 fn holes_and_gaps(n: i32) -> Valid<LanesModel> {
     let s = jan_1936();
     let hour = s + 8 * n;

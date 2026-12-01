@@ -140,8 +140,8 @@ impl Family for HeatMatrix {
         out
     }
 
-    fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget, _: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 }
 
@@ -168,7 +168,8 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             let title = format!("{} → {}", rf.head.name.drawn, facts::column_head(model, ci).name.drawn);
             (title, rows, layout.cell_rect(model, target.row(), c)?)
         }
-        MatrixTarget::Row(_) | MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, target.row())?),
+        MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, target.row())?),
+        MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, target.row())?),
     };
     pending_name(model, i, &mut rows);
     Some(Tooltip { title, hour: Some(model.hour), rows, note: None, anchor })
