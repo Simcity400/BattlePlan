@@ -846,7 +846,7 @@ impl PowerSpending {
                 },
             }
         } else if matches!(cause, Some(PowerCause::WarJustification | PowerCause::JoinWar)) {
-            target.clone().unwrap_or_else(|| TextValue::NotRecorded(reason("Target country was not recorded")))
+            target.unwrap_or_else(|| TextValue::NotRecorded(reason("Target country was not recorded")))
         } else if cause == Some(PowerCause::Diplomacy) {
             let base = if component == Some(PowerDailyCostKind::Relation as u32) {
                 self.names.text("DIPLOMACY_IMPROVERELATION_TITLE")
@@ -861,7 +861,7 @@ impl PowerSpending {
             } else {
                 TextValue::NotRecorded(reason("Diplomatic action token is not identified"))
             };
-            append_target(base, target.clone())
+            append_target(base, target)
         } else {
             let base = match &token_res {
                 Ok(Some(tok)) => self.names.text(tok),
@@ -869,7 +869,7 @@ impl PowerSpending {
                 Err(why) => TextValue::NotRecorded(reason(why)),
             };
             if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
-                append_target(base, target.clone())
+                append_target(base, target)
             } else {
                 base
             }
