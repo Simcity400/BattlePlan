@@ -24,7 +24,7 @@ impl Light {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Out {
     encoder: Encoder,
     bytes: Vec<u8>,
@@ -129,7 +129,7 @@ impl SeriesOut {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct HistoryOut {
     before: Declared,
     said: Said,
@@ -162,7 +162,7 @@ impl HistoryOut {
     }
 
     pub fn absent(&mut self, key: u64) {
-        self.said.ended.insert(key);
+        self.said.absent.insert(key);
     }
 
     fn settle(&mut self) {

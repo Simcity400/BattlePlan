@@ -71,7 +71,7 @@ fn a_seed_starts_a_fresh_table_and_lists_what_is_held() {
 }
 
 fn runs_of(replay: &HistoryReplay) -> Vec<Run> {
-    replay.runs().copied().collect()
+    replay.shown(i32::MIN).runs
 }
 
 fn replayed(hours: &[(i32, Vec<u8>)]) -> HistoryReplay {
@@ -245,7 +245,7 @@ fn reopening_a_key_at_a_checkpoint_preserves_both_runs() {
         "a key closed and reopened at a checkpoint is two runs to a reader that reads through the seed"
     );
     let fresh = replayed(&hours[6..]);
-    assert_eq!(fresh.open().cloned().collect::<Vec<_>>(), continuous.open().cloned().collect::<Vec<_>>(), "and a reader starting at the seed agrees on what is open");
+    assert_eq!(fresh.shown(256), continuous.shown(256), "and a reader starting at the seed shows from it what the continuous reader shows");
 }
 
 #[test]
@@ -414,15 +414,16 @@ fn resuming_from_open_runs_preserves_recorded_start_order() {
         }
     });
     let mut through = replayed(&hours[..2]);
-    let mut resumed = HistoryReplay::resume(through.open().copied(), through.dark().cloned());
-    assert_eq!(runs_of(&resumed), runs_of(&through), "a replay resumed from its own open runs holds them in their recorded order");
+    let shown = through.shown(101);
+    let mut resumed = HistoryReplay::resume(shown.open.clone(), shown.dark.clone());
+    assert_eq!(resumed.shown(101), shown, "a replay resumed from what is shown from 101 shows the same");
     let mut decoder = Decoder::default();
     decoder.hour(100, &hours[0].1).unwrap();
     decoder.hour(101, &hours[1].1).unwrap();
     let records = decoder.hour(102, &hours[2].1).unwrap();
     through.hour(102, &records);
     resumed.hour(102, &records);
-    assert_eq!(runs_of(&resumed), runs_of(&through), "and the next hour's close lands on the same run");
+    assert_eq!(resumed.shown(101), through.shown(101), "and the next hour's close lands on the same run");
 }
 
 #[test]
@@ -449,7 +450,7 @@ fn a_reported_start_under_a_reused_id_agrees_at_warm_and_cold_seeds() {
 }
 
 #[test]
-fn a_dark_chunk_seed_preserves_a_witnessed_close() {
+fn a_dark_hour_ends_every_run_unseen_through_its_delta_and_its_seed() {
     let say = |out: &mut HistoryOut, hour: i32| {
         if hour < 100 {
             out.lit();
@@ -464,8 +465,8 @@ fn a_dark_chunk_seed_preserves_a_witnessed_close() {
     let seeded = history_stream(98..=100, &[100], say);
     let continuous = replayed(&deltas);
     let ends: Vec<(u64, Option<i32>, bool)> = runs_of(&continuous).iter().map(|r| (r.key, r.end, r.unseen)).collect();
-    assert_eq!(ends, vec![(7, Some(99), false), (8, Some(99), true)], "the deltas end 7 as witnessed and 8 unseen");
-    assert_eq!(runs_of(&replayed(&seeded)), runs_of(&continuous), "a chunk starting at 100 keeps the witnessed end in its seed");
+    assert_eq!(ends, vec![(7, Some(99), true), (8, Some(99), true)], "an hour whose input was not read sees no end: the deltas end 7 and 8 unseen");
+    assert_eq!(runs_of(&replayed(&seeded)), runs_of(&continuous), "and so does a chunk starting at 100");
 }
 
 #[test]
@@ -482,7 +483,7 @@ fn a_run_presented_after_visibility_recovers_reaches_the_hour_delta() {
     let deltas = replayed(&history_stream(99..=100, &[], say));
     let seeded = replayed(&history_stream(99..=100, &[100], say));
     assert_eq!(deltas.dark(), None, "the hour ends lit");
-    assert_eq!(deltas.open().map(|r| (r.key, r.start, r.held_before)).collect::<Vec<_>>(), vec![(7, 100, false)], "the run opened after the light returned reaches the delta");
+    assert_eq!(deltas.shown(100).open.iter().map(|r| (r.key, r.start, r.held_before)).collect::<Vec<_>>(), vec![(7, 100, false)], "the run opened after the light returned reaches the delta");
     assert_eq!(runs_of(&deltas), runs_of(&seeded), "and the delta says what the seed says");
 }
 
@@ -531,4 +532,43 @@ fn a_history_window_refuses_an_unmarked_segment_seed() {
     let read: Result<Vec<_>, _> = hours.iter().map(|(hour, bytes)| decoder.hour(*hour, bytes)).collect();
     let refused = read.expect_err("a history hour whose seed is neither lit nor dark does not read");
     assert!(refused.to_string().contains("neither lit nor dark"), "the reader names it: {refused}");
+}
+
+#[test]
+fn a_cold_seed_preserves_the_order_of_runs_started_in_two_earlier_hours() {
+    let say = |out: &mut HistoryOut, hour: i32| {
+        out.lit();
+        match hour {
+            254 => out.present(9, 2, 0, true),
+            255 => out.present(2, 1, 0, true),
+            _ => {}
+        }
+    };
+    let hours = history_stream(254..=256, &[256], say);
+    let continuous = replayed(&history_stream(254..=256, &[], say));
+    let cold = replayed(&hours[2..]);
+    assert_eq!(cold.shown(256), continuous.shown(256), "a reader starting at the seed of 256 shows from 256 what a reader from 254 shows");
+}
+
+#[test]
+fn a_second_complete_history_seed_cannot_publish_a_key_from_the_first() {
+    let mut encoder = crate::stream::Encoder::default();
+    let mut w = widget_core::model::Writer::default();
+    let open = |key| Record::Open { key, lane: 1, id: 0, known: false };
+    for record in [Record::Seed { absent: Arc::from("") }, Record::Sight { absent: Arc::from("") }, open(9), Record::Seed { absent: Arc::from("") }, Record::Sight { absent: Arc::from("") }, open(2)] {
+        encoder.encode(&mut w, &record);
+    }
+    let refused = Decoder::default().hour(300, &w.bytes).expect_err("an hour with two seeds does not read");
+    assert!(refused.to_string().contains("two seeds"), "the reader names it: {refused}");
+}
+
+#[test]
+fn a_history_seed_holding_a_close_is_refused_by_name() {
+    let mut encoder = crate::stream::Encoder::default();
+    let mut w = widget_core::model::Writer::default();
+    for record in [Record::Seed { absent: Arc::from("") }, Record::Close { key: 9 }, Record::Sight { absent: Arc::from("") }] {
+        encoder.encode(&mut w, &record);
+    }
+    let refused = Decoder::default().hour(300, &w.bytes).expect_err("a seed holding a close does not read");
+    assert!(refused.to_string().contains("holds a close"), "the reader names it: {refused}");
 }
