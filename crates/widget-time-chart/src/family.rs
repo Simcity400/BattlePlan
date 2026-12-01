@@ -175,7 +175,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
 fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
     match zoom {
         Zoom::Whole => Zoom::Whole,
-        Zoom::Window(a, z) if (first..=last).contains(&a) && z <= last => Zoom::Window(a, z),
+        Zoom::Window(a, z) if (first..=last).contains(&a) => Zoom::Window(a, z),
         Zoom::Window(a, z) => {
             let (first, last) = (i64::from(first), i64::from(last));
             let span = i64::from(z) - i64::from(a);
