@@ -62,6 +62,8 @@ pub trait Fold: Send {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool;
 
+    fn fault(&self) -> Option<&str>;
+
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
         None
     }
@@ -81,11 +83,16 @@ pub struct Hour<'a> {
     map: &'a [usize],
     before: &'a [Option<Status>],
     holders: Option<&'a Holders>,
+    fields: Option<&'a [Vec<usize>]>,
 }
 
 impl<'a> Hour<'a> {
     pub fn new(hour: i32, fresh: bool, readers: &'a [TableReader], map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, readers, map, before, holders: None }
+        Self { hour, fresh, readers, map, before, holders: None, fields: None }
+    }
+
+    pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
+        Self { fields: Some(fields), ..self }
     }
 
     pub fn lending(self, holders: &'a Holders) -> Self {
@@ -93,13 +100,13 @@ impl<'a> Hour<'a> {
     }
 
     pub fn holders(&self) -> &'a Holders {
-        self.holders.expect("a fold that reads who holds what is opened through fold::lent, and its hours lend the job's holders")
+        self.holders.expect("a fold reads who holds what only when its dataset declares the holder tables (fold::HOLDER_TABLES) and it is opened through fold::lent")
     }
 
     pub fn input(&self, at: usize) -> In<'a> {
         let shared = self.map[at];
         let reader = &self.readers[shared];
-        In { reader, whole: self.fresh || reader.changes().anew, moved: self.before[shared] != Some(reader.status()) }
+        In { reader, whole: self.fresh || reader.changes().anew, moved: self.before[shared] != Some(reader.status()), fields: self.fields.map(|fields| fields[at].as_slice()) }
     }
 }
 
@@ -108,12 +115,18 @@ pub struct In<'a> {
     reader: &'a TableReader,
     pub whole: bool,
     pub moved: bool,
+    fields: Option<&'a [usize]>,
 }
 
 impl<'a> In<'a> {
+    fn written(&self) -> impl Iterator<Item = &'a Vec<u32>> + use<'a> {
+        let fields = self.fields;
+        self.reader.changes().written.iter().zip(self.reader.columns()).filter(move |(_, field)| fields.is_none_or(|fields| fields.binary_search(field).is_ok())).map(|(slots, _)| slots)
+    }
+
     pub fn quiet(&self) -> bool {
         let changes = self.reader.changes();
-        !self.whole && changes.inserted.is_empty() && changes.deleted.is_empty() && changes.written.iter().all(Vec::is_empty)
+        !self.whole && changes.inserted.is_empty() && changes.deleted.is_empty() && self.written().all(Vec::is_empty)
     }
 
     pub fn view(&self) -> TableView<'a> {
@@ -122,6 +135,10 @@ impl<'a> In<'a> {
 
     pub fn complete(&self) -> bool {
         self.reader.status() == Status::Complete
+    }
+
+    pub fn readable(&self) -> bool {
+        matches!(self.reader.status(), Status::Complete | Status::Truncated { .. })
     }
 
     pub fn refusal(&self, table: TableId) -> String {
@@ -149,7 +166,7 @@ impl<'a> In<'a> {
     pub fn touched(&self) -> Vec<(u32, u128)> {
         let changes = self.reader.changes();
         let view = self.reader.view();
-        let mut slots: Vec<u32> = changes.inserted.iter().chain(changes.written.iter().flatten()).copied().collect();
+        let mut slots: Vec<u32> = changes.inserted.iter().chain(self.written().flatten()).copied().collect();
         slots.sort_unstable();
         slots.dedup();
         slots.into_iter().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
@@ -476,6 +493,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.fold.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.fold.fault()
     }
 
     fn series(&mut self) -> Option<&mut crate::stream_out::SeriesOut> {
