@@ -1745,3 +1745,20 @@ fn a_bad_score_record_in_a_short_prefix_survives_frontier_revalidation() {
     let found = ask(&mut store, &scores(), 500, Scope { trailing: None, px: 1_024, zoom: Some((0, 500)) });
     assert_eq!(damaged_chunk(&found), Some(early), "a decode error in the hours that arrived names its unit on the first request: {found:?}");
 }
+
+#[test]
+fn a_subjects_seed_without_coverage_cannot_publish_exact_empty_history() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("seed-unmarked", branch);
+    let good = history(branch, 5, &[]);
+    root.write(&pairs(), &good, branch.last(), true);
+    let early = dataset::chunks(branch)[0];
+    let mut bad = good;
+    let mut w = widget_core::model::Writer { bytes: Vec::new() };
+    dataset::stream::Encoder::default().encode(&mut w, &dataset::stream::Record::Seed { absent: Arc::from("") });
+    bad[0].1 = w.bytes;
+    rewrite_hours(&root, &pairs(), early, &bad);
+    let mut store = root.store();
+    let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None });
+    assert_eq!(damaged_chunk(&found), Some(early), "a seed with no lit or dark declaration is damage of its unit: {found:?}");
+}

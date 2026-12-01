@@ -52,6 +52,15 @@ pub(crate) fn reach(branch: Span, scope: Scope, hour: i32) -> (i32, i32) {
 
 type Streams = HashMap<(Instance, usize, Option<u32>), StreamCursor>;
 
+fn seed_refusal(hour: i32, first: i32, records: &[Record]) -> Option<String> {
+    let seeded = records.iter().any(|r| matches!(r, Record::Seed { .. }));
+    if (hour == first || segment_starts(hour)) && !seeded {
+        return Some(format!("the hour stream holds no seed at {hour}, where a read must start"));
+    }
+    let marked = records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_)));
+    (seeded && !marked).then(|| format!("the seed at hour {hour} declares neither lit nor dark, so it does not say what was recorded"))
+}
+
 fn before(from: i32) -> Result<i32, String> {
     from.checked_sub(1).ok_or_else(|| "nothing is stored before the first representable hour".to_owned())
 }
@@ -561,7 +570,7 @@ impl Store {
                     return;
                 }
                 match decoder.hour(hour, bytes) {
-                    Ok(records) if (hour == first || segment_starts(hour)) && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(format!("the hour stream holds no seed at {hour}, where a read must start")),
+                    Ok(records) if let Some(why) = seed_refusal(hour, first, &records) => failed = Err(why),
                     Ok(records) if records.is_empty() => {}
                     Ok(records) => gains.push((hour, Gain::History { hour, records })),
                     Err(e) => failed = Err(format!("the stream does not decode at hour {hour}: {e}")),
