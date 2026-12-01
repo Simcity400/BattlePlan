@@ -1180,3 +1180,11 @@ fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
     let decayed = Spring::settling_in(1e-37).step(Follower { position: 0.0, velocity: 0.0 }, 40.0, 1.0 / 60.0);
     assert_eq!(decayed, Follower { position: 40.0, velocity: 0.0 }, "a spring that has fully decayed is on its target");
 }
+
+#[test]
+fn accepted_radius_bounds_include_the_rounded_runtime_factor() {
+    let reference = 1.322_431_2e-36_f32;
+    let scaled = crate::appearance::scaled_radius(25.0, 18.0, reference);
+    assert!(scaled.is_finite(), "a radius the generator accepts resolves finite: {scaled}");
+    assert_eq!(crate::appearance::scaled_radius(7.0, 12.0, 8.0), 10.5);
+}

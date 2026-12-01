@@ -68,6 +68,7 @@ UNIT_WORDS = ("Opacity", "Ratio", "Ratios", "Curvature", "Count", "Ms")
 with localcontext(Context(prec=400)):
     ROUNDS_TO_ZERO = {"f32": Decimal(2) ** -150, "f64": Decimal(2) ** -1075}
     OVERFLOWS = {"f32": Decimal(2) ** 128 - Decimal(2) ** 103, "f64": Decimal(2) ** 1024 - Decimal(2) ** 970}
+F32_MAX = Fraction(2**24 - 1) * Fraction(2) ** 104
 WHOLE_MAX = {"u16": 2**16 - 1, "u32": 2**32 - 1}
 RENDERER_LIGHTS = 2
 BACKDROP = "backdrop"
@@ -1081,7 +1082,7 @@ class Gen:
         self.w(f"pub(crate) const RADIUS_SETTING: RadiusSetting = RadiusSetting {{ {self.setting_range(entry, where)}, kept: &[{kept}] }};")
         factor = as_f32(decimal(entry["max"], f"{where}.max")) / as_f32(decimal(entry["reference"], f"{where}.reference"))
         for r in self.t["radius"]:
-            if r["role"] not in entry["kept"] and as_f32(decimal(r["value"], f"radius.{r['role']}")) * factor >= OVERFLOWS["f32"]:
+            if r["role"] not in entry["kept"] and as_f32(decimal(r["value"], f"radius.{r['role']}")) * factor > F32_MAX:
                 fail(f"{where}: at max, {r['role']} scales by max / reference to a radius no f32 holds; a resolved radius stays finite over the whole range")
         entry, where = a["chartMotion"], "appearance.chartMotion"
         feel = {k: whole(entry[k], f"{where}.{k}", low=1) for k in ("snappyMs", "smoothMs", "cinematicMs")}

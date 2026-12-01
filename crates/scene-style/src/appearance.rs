@@ -60,8 +60,7 @@ impl Appearance {
         if self.radius == RADIUS_SETTING.reference {
             return base;
         }
-        let factor = self.radius / RADIUS_SETTING.reference;
-        base.map(|role, r| if RADIUS_SETTING.kept.contains(&role) { r } else { r * factor })
+        base.map(|role, r| if RADIUS_SETTING.kept.contains(&role) { r } else { scaled_radius(r, self.radius, RADIUS_SETTING.reference) })
     }
 
     pub(crate) fn blurs(&self, base: Blurs) -> Blurs {
@@ -74,6 +73,10 @@ impl Appearance {
     pub(crate) fn same_glass(&self, other: &Self) -> bool {
         FOLLOWS.iter().all(|follows| (follows.get)(self) == (follows.get)(other))
     }
+}
+
+pub(crate) fn scaled_radius(r: f32, radius: f32, reference: f32) -> f32 {
+    (f64::from(r) * f64::from(radius) / f64::from(reference)) as f32
 }
 
 impl Default for Appearance {
