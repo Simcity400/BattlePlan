@@ -127,7 +127,7 @@ fn a_key_without_a_row_and_every_key_in_the_dark_is_absent_as_a_function_of_the_
     assert_eq!(seen[1].get(&1), Some(&Held::Absent), "a row that is gone is no line at that hour");
     assert_eq!(seen[2].get(&2), Some(&Held::Missing(Arc::from("inputs were not complete"))), "a row whose value is not recorded is missing, with its reason");
     assert_eq!(seen[3].get(&2), Some(&Held::Absent), "while the table is not complete nothing says who is there");
-    assert_eq!(seen[3].get(&RECORDED), Some(&Held::Missing(Arc::from("Scores read only in part"))), "and the darkness keeps its reason for the chart's gap");
+    assert_eq!(seen[3].get(&RECORDED), Some(&Held::Dark(Dark::Blind(Arc::from("Scores read only in part")))), "and the darkness keeps its kind and its reason for the chart's gap");
 }
 
 static LEVELLED: crate::Descriptor = crate::Descriptor {

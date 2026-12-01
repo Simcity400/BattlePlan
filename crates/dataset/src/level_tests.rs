@@ -121,7 +121,7 @@ pub(crate) fn oracle(replay: &SeriesReplay) -> BTreeMap<u64, Held> {
         }
     }
     state.insert(level::RECORDED, match replay.dark() {
-        Some(dark) => Held::Missing(Arc::clone(dark.reason())),
+        Some(dark) => Held::Dark(dark.clone()),
         None => Held::Value(1),
     });
     state
@@ -130,7 +130,7 @@ pub(crate) fn oracle(replay: &SeriesReplay) -> BTreeMap<u64, Held> {
 fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum>> {
     let mut decoder = Decoder::default();
     let mut replay = SeriesReplay::default();
-    let mut out: BTreeMap<(usize, i64), BTreeMap<u64, (Sum, Option<crate::testing::Explain>)>> = BTreeMap::new();
+    let mut out: BTreeMap<(usize, i64), BTreeMap<u64, (Sum, Option<Held>)>> = BTreeMap::new();
     let all: Vec<u64> = {
         let mut d = Decoder::default();
         let mut keys: Vec<u64> = stream.iter().flat_map(|(h, b)| d.hour(*h, b).unwrap()).filter_map(|r| match r {
@@ -151,7 +151,7 @@ fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum
             for &key in &all {
                 let held = state.get(&key).cloned().unwrap_or_default();
                 let (sum, first) = at.entry(key).or_insert((Sum::EMPTY, None));
-                *sum = crate::testing::summed(*sum, first, &held, replay.dark().filter(|_| key == level::RECORDED));
+                *sum = crate::testing::summed(*sum, first, &held);
             }
         }
     }
@@ -230,11 +230,13 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> 
                 for (key, b) in got.get(&(l, bucket)).into_iter().flatten() {
                     let want = truth.get(key).cloned().unwrap_or_default();
                     prop_assert_eq!(&b.end, &want, "level {} bucket {} key {} built {}: the end state is the state at the bucket's last hour", shift, bucket, key, name);
-                    let reason = (begin..=end).find_map(|h| match states[&h].get(key) {
-                        Some(Held::Missing(why)) => Some(Arc::clone(why)),
+                    let first = (begin..=end).find_map(|h| states[&h].get(key).filter(|held| held.missing().is_some()).cloned());
+                    prop_assert_eq!(&b.reason, &first.as_ref().and_then(Held::missing).cloned(), "level {} bucket {} key {} built {} (cuts {:?}): the reason is the bucket's first missing reason", shift, bucket, key, name, starts);
+                    let dark = match first {
+                        Some(Held::Dark(dark)) => Some(dark),
                         _ => None,
-                    });
-                    prop_assert_eq!(&b.reason, &reason, "level {} bucket {} key {} built {} (cuts {:?}): the reason is the bucket's first missing reason", shift, bucket, key, name, starts);
+                    };
+                    prop_assert_eq!(&b.dark, &dark, "level {} bucket {} key {} built {} (cuts {:?}): a darkness names its kind and its text", shift, bucket, key, name, starts);
                 }
             }
         }

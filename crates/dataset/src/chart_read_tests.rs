@@ -82,7 +82,7 @@ pub(crate) fn memory(first: i32, plan: &[Hour], cuts: &[u16]) -> (Memory, Entrie
 fn direct(stream: &Entries, window: i32, last: i32, shift: u32) -> (BTreeMap<i64, BTreeMap<u64, Sum>>, BTreeMap<u64, Held>) {
     let mut decoder = Decoder::default();
     let mut replay = SeriesReplay::default();
-    let mut sums: BTreeMap<i64, BTreeMap<u64, (Sum, Option<crate::testing::Explain>)>> = BTreeMap::new();
+    let mut sums: BTreeMap<i64, BTreeMap<u64, (Sum, Option<Held>)>> = BTreeMap::new();
     let mut keys: BTreeSet<u64> = BTreeSet::from([RECORDED]);
     let mut scan = SeriesReplay::default();
     let mut d = Decoder::default();
@@ -99,7 +99,7 @@ fn direct(stream: &Entries, window: i32, last: i32, shift: u32) -> (BTreeMap<i64
             let at = sums.entry(bucket_of(*hour, shift)).or_default();
             for &key in &keys {
                 let (sum, first) = at.entry(key).or_insert((Sum::EMPTY, None));
-                *sum = crate::testing::summed(*sum, first, &state.get(&key).cloned().unwrap_or_default(), replay.dark().filter(|_| key == RECORDED));
+                *sum = crate::testing::summed(*sum, first, &state.get(&key).cloned().unwrap_or_default());
             }
         }
     }

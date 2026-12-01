@@ -281,8 +281,8 @@ fn lit(lines: &[(u64, Held)]) -> BTreeMap<u64, Held> {
     lines.iter().cloned().chain([(RECORDED, Held::Value(1))]).collect()
 }
 
-fn dark(why: &str) -> BTreeMap<u64, Held> {
-    [(RECORDED, Held::Missing(Arc::from(why)))].into_iter().collect()
+fn dark(dark: Dark) -> BTreeMap<u64, Held> {
+    [(RECORDED, Held::Dark(dark))].into_iter().collect()
 }
 
 fn missing(why: &str) -> Held {
@@ -305,8 +305,8 @@ fn the_game_score_series_says_why_a_total_is_missing_and_goes_dark_while_scores_
     assert_eq!(seen[0], lit(&[(100, Held::Value(20)), (101, Held::Value(21)), (102, Held::Value(22)), (103, Held::Value(23))]), "every country's total, keyed by its own id");
     assert_eq!(seen[1], lit(&[(100, not_recorded.clone()), (101, Held::Value(21)), (102, Held::Value(7)), (103, Held::Value(23))]), "a total not recorded says why, from the row's own reason");
     assert_eq!(seen[2], lit(&[(100, not_recorded.clone()), (102, Held::Value(7)), (103, Held::Value(23))]), "a country with no row is absent, not zero");
-    assert_eq!(seen[3], dark("Country game scores read only in part at this hour (1 rows not read)"), "a table read in part is dark for every key");
-    assert_eq!(seen[4], dark(drive::GAP), "an hour no session recorded is a gap");
+    assert_eq!(seen[3], dark(Dark::Blind(Arc::from("Country game scores read only in part at this hour (1 rows not read)"))), "a table read in part is dark for every key");
+    assert_eq!(seen[4], dark(Dark::Gap(Arc::from(drive::GAP))), "an hour no session recorded is a gap");
     assert_eq!(seen[5], lit(&[(100, not_recorded), (102, Held::Value(7)), (103, Held::Value(23))]), "the next recorded hour lists every key again");
 }
 
@@ -352,7 +352,7 @@ fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
     let (seen, _) = seen_of(&plan, factories, &defaults(factories));
     assert_eq!(seen[0], lit(&[(100, Held::Value(5)), (101, Held::Value(6)), (102, Held::Value(7)), (103, Held::Value(8))]), "the top-bar factory count per country id");
     assert_eq!(seen[1], lit(&[(100, Held::Value(5)), (101, Held::Value(9)), (102, Held::Value(7)), (103, Held::Value(8))]), "a changed count is set");
-    assert_eq!(seen[2], dark("Country factories not recorded at this hour"), "a table not recorded is dark");
+    assert_eq!(seen[2], dark(Dark::Blind(Arc::from("Country factories not recorded at this hour"))), "a table not recorded is dark");
 }
 
 struct Counted {
