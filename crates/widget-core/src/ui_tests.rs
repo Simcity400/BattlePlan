@@ -76,6 +76,37 @@ fn the_header_collapses_in_its_five_stages_as_it_narrows() {
 }
 
 #[test]
+fn the_view_switch_is_segments_for_two_or_three_views_a_menu_for_four_or_a_narrow_header_and_absent_for_one() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
+    let switch = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| matches!(p.control, FrameControl::View(_) | FrameControl::ViewMenu));
+    for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"]] {
+        let placed = switch(&with(choices), 900.0).expect("a switch for more than one view");
+        assert!(matches!(&placed.look, frame::Look::Segments(segs) if segs.len() == choices.len()), "{} views are segments: {placed:?}", choices.len());
+    }
+    let four = switch(&with(&["Race", "Lines", "Mix", "Table"]), 900.0).expect("a switch for four views");
+    assert_eq!(four.control, FrameControl::ViewMenu, "four views are one trigger opening a menu, however wide the header");
+    assert_eq!(four.name, "Army size view: Lines", "the trigger is named for the switch and the current view");
+    let three = with(&["Race", "Lines", "Mix"]);
+    let segments = switch(&three, 900.0).unwrap().rect.width();
+    let narrow = (360..900).rev().map(|w| w as f32).find(|w| switch(&three, *w).is_some_and(|p| p.control == FrameControl::ViewMenu)).expect("a narrow header folds the segments into the trigger");
+    let room = frame::layout(&three, narrow + 1.0, 300.0, true, &cx);
+    assert!(room.controls.iter().any(|p| matches!(p.control, FrameControl::View(_))), "the fold happens at the measured width where the segments stop fitting, {segments} px of segments");
+    assert!(switch(&with(&["Race"]), 900.0).is_none(), "a single view draws no switch");
+    let l = frame::layout(&three, 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&three, &l, None, true, &cx, &mut out);
+    let (build, _) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let nodes = scene.semantics();
+    let group = nodes.iter().position(|n| n.role == Role::Group && n.name == "Army size view").expect("the segments are one group named for the switch");
+    let members: Vec<(&str, bool)> = nodes.iter().filter(|n| n.parent.is_some_and(|p| p.0 as usize == group)).map(|n| (n.name.as_str(), n.value.as_ref().is_some_and(|v| v.spoken == "selected"))).collect();
+    assert_eq!(members, [("Race", false), ("Lines", true), ("Mix", false)], "each view is a button in the group, the current one selected");
+}
+
+#[test]
 fn time_chip_labels_name_the_hour_the_figures_belong_to() {
     let hour = 24 * 365 * 4 + 24 * 40;
     assert_eq!(TimeChip::Live { playing: false }.label(), "Live");
