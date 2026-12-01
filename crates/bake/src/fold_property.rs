@@ -710,3 +710,15 @@ fn an_unavailable_dictionary_preserves_the_battalion_total_and_withholds_its_gro
     assert!(army[2].table.column("part:unknown:infantry").is_some(), "the group comes back with the dictionary");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
+
+#[test]
+fn army_part_columns_follow_the_recorded_content_order() {
+    let plan = Plan { content: Some(dataset::testing::Content { renamed: 200, unknown: None }), ..Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new())])]) };
+    let army = states_of(&plan, ARMY);
+    let parts: Vec<(&str, Option<widget_core::model::Paint>)> = army[0].table.columns().iter().filter(|c| c.key.starts_with(dataset::army::PART)).map(|c| (&*c.key, c.paint)).collect();
+    assert_eq!(
+        parts,
+        [("part:group:armour", Some(widget_core::model::Paint::Series(1))), ("part:group:infantry", Some(widget_core::model::Paint::Series(0)))],
+        "parts are stored in key order, as the product has always shown them, and each is painted at its recorded content ordinal"
+    );
+}
