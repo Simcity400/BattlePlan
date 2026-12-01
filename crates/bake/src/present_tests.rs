@@ -365,3 +365,179 @@ fn a_dataset_whose_fold_fails_is_withheld_by_name_and_the_others_bake() {
     assert!(factories_at(chunks[0]).is_none_or(|through| through < 4_310), "nothing of the failed dataset from its failing hour on is stored");
     assert_eq!(factories_at(chunks[1]), None, "the failed dataset's later chunks are not attempted");
 }
+
+fn faulty(series: bool, open: fn(&dataset::Instance, &dataset::Facts) -> Box<dyn dataset::Fold>) -> &'static dataset::Dataset {
+    let factories = &dataset::factories::DATASET;
+    Box::leak(Box::new(dataset::Dataset { descriptor: factories.descriptor, inputs: factories.inputs, stored: factories.stored, seed: factories.seed, series, open }))
+}
+
+fn refusing() -> dataset::Registration {
+    let world = native_world::DATASETS[0];
+    dataset::Registration::Stream(Box::leak(Box::new(dataset::StreamDataset { descriptor: world.descriptor(), inputs: &[], kind: dataset::Kind::Series, seed: world.seed(), open: |_, _| Box::new(crate::test_fold::Refusing::new(4_310)) })))
+}
+
+fn armies() -> Vec<dataset::Instance> {
+    let army = &dataset::army::DATASET;
+    vec![army.descriptor.instance(army.descriptor.defaults()), army.descriptor.instance(army.descriptor.params([("count", "host")]).unwrap())]
+}
+
+fn baked_whole(campaign: &Campaign, instance: &dataset::Instance, chunks: &[Span], ended: &Ended) {
+    for chunk in chunks {
+        let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, *chunk), *chunk, dataset::StateCodec).unwrap();
+        let frontier = cursor.unwrap_or_else(|| panic!("{instance} {chunk:?} was never baked: {ended:?}")).frontier();
+        assert_eq!((frontier.fine_through, frontier.coarse_through), (chunk.last(), Some(chunk.last())), "{instance} {chunk:?} is baked whole");
+    }
+}
+
+#[test]
+fn a_one_hour_chunk_is_never_reported_whole_without_its_day() {
+    let campaign = campaign_over("one-hour-chunk", 4_300..4_321);
+    let chunks = dataset::chunks(campaign.opened.span);
+    assert_eq!(chunks.last().map(|c| (c.first(), c.last())), Some((4_320, 4_320)), "the last chunk is one hour long");
+    let plan = Plan { instances: armies(), from: None, through: None, workers: 1, coarse: true, fine: true, registered: crate::chains() };
+    let outcomes = Mutex::new(Vec::new());
+    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &|p: crate::Progress| outcomes.lock().unwrap().push((p.instance, p.chunk, p.done)), &AtomicBool::new(false));
+    let last = chunks[1];
+    for instance in &plan.instances {
+        let frontier = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, last), last, dataset::StateCodec).unwrap().map(|c| c.frontier());
+        let whole = frontier.is_some_and(|f| f.fine_through == last.last() && f.coarse_through == Some(last.last()));
+        let reported = outcomes.lock().unwrap().iter().any(|(i, chunk, done)| plan.instances[*i] == *instance && *chunk == last && matches!(done, Done::Baked | Done::Present));
+        assert!(whole || !reported, "{instance}: a one-hour chunk was reported whole with {frontier:?}: {:?}", baked.ended);
+    }
+    assert!(!matches!(baked.ended, Ended::Complete), "a run that left a one-hour chunk without its day ended complete");
+}
+
+#[test]
+fn a_combined_fold_fault_stops_its_series_at_the_same_hour() {
+    let campaign = campaign_over("combined-fault", 4_300..4_340);
+    let chunks = dataset::chunks(campaign.opened.span);
+    let mut instances = armies();
+    let factories = &dataset::factories::DATASET;
+    instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
+    let registered = vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(faulty(true, |_, _| Box::new(crate::test_fold::MistakenSeries::new(4_310))))];
+    let plan = Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered };
+    let done = run(&campaign, &plan);
+    let Ended::Withheld(failed) = &done.ended else { panic!("the faulting dataset is withheld, not {:?}", done.ended) };
+    assert_eq!(failed.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), [plan.instances[2].to_string()], "{failed:?}");
+    let recording = &campaign.opened.recording;
+    let chain = campaign.cache.open(&dataset::cache_key(recording, &plan.instances[2], chunks[0]), chunks[0], dataset::StateCodec).unwrap().map(|c| c.frontier().fine_through);
+    let series = campaign.cache.open_stream(&dataset::stream_key(recording, &plan.instances[2], chunks[0], dataset::Level::Hour), chunks[0]).unwrap().map(|c| c.frontier().fine_through);
+    assert!(chain.is_none_or(|t| t < 4_310) && series.is_none_or(|t| t < 4_310), "the chain stopped at {chain:?} and its series at {series:?}: neither may hold the faulting hour");
+    for instance in &plan.instances[..2] {
+        baked_whole(&campaign, instance, &chunks, &done.ended);
+    }
+}
+
+#[test]
+fn a_stream_refusal_allows_other_datasets_to_finish() {
+    let campaign = campaign_over("stream-refusal", 4_300..4_340);
+    let chunks = dataset::chunks(campaign.opened.span);
+    let world = native_world::DATASETS[0].descriptor();
+    let mut instances = armies();
+    instances.push(world.instance(world.defaults()));
+    let plan = Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET), refusing()] };
+    let done = run(&campaign, &plan);
+    let Ended::Withheld(failed) = &done.ended else { panic!("a stream's refusal withholds its dataset, not {:?}", done.ended) };
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].0 == plan.instances[2].to_string() && failed[0].1.contains("coverage"), "the refusing stream is named with its refusal: {failed:?}");
+    for instance in &plan.instances[..2] {
+        baked_whole(&campaign, instance, &chunks, &done.ended);
+    }
+}
+
+#[test]
+fn a_stream_fold_refusal_withholds_only_its_instance() {
+    let campaign = campaign_over("own-refusals", 4_300..4_340);
+    let chunks = dataset::chunks(campaign.opened.span);
+    let world = native_world::DATASETS[0].descriptor();
+    let factories = &dataset::factories::DATASET;
+    let mut instances = armies();
+    instances.push(world.instance(world.defaults()));
+    instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
+    let plan = Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET), refusing()] };
+    let done = run(&campaign, &plan);
+    let Ended::Withheld(failed) = &done.ended else { panic!("a refusal of one dataset's own withholds it, not {:?}", done.ended) };
+    let mut named: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
+    named.sort_unstable();
+    let mut expected = vec![plan.instances[2].to_string(), plan.instances[3].to_string()];
+    expected.sort_unstable();
+    assert_eq!(named, expected, "the refusing stream and the unregistered dataset are withheld, and only they: {failed:?}");
+    for instance in &plan.instances[..2] {
+        baked_whole(&campaign, instance, &chunks, &done.ended);
+    }
+}
+
+static FAULT_SEEN: AtomicBool = AtomicBool::new(false);
+
+struct Late(crate::test_fold::Mistaken);
+
+impl dataset::Fold for Late {
+    fn hour(&mut self, at: &dataset::Hour<'_>) {
+        if at.hour == 4_320 {
+            for _ in 0..50_000_000 {
+                if FAULT_SEEN.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        }
+        self.0.hour(at);
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.0.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.0.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.0.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        let fault = self.0.fault();
+        if fault.is_some() {
+            FAULT_SEEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        fault
+    }
+
+    fn shown(&self) -> &dataset::State {
+        self.0.shown()
+    }
+}
+
+#[test]
+fn a_later_chunk_finishing_after_its_instance_faults_is_withheld() {
+    let campaign = campaign_over("withheld-concurrent", 4_300..4_340);
+    let chunks = dataset::chunks(campaign.opened.span);
+    let factories = &dataset::factories::DATASET;
+    let mut instances = armies();
+    instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
+    let late = faulty(false, |_, _| Box::new(Late(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1))))));
+    let plan = Plan { instances, from: None, through: None, workers: 2, coarse: true, fine: true, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(late)] };
+    let outcomes = Mutex::new(Vec::new());
+    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &|p: crate::Progress| outcomes.lock().unwrap().push((p.instance, p.chunk, p.done)), &AtomicBool::new(false));
+    let Ended::Withheld(failed) = &baked.ended else { panic!("the faulting dataset is withheld, not {:?}", baked.ended) };
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let counted: Vec<_> = outcomes.lock().unwrap().iter().filter(|(i, ..)| *i == 2).cloned().collect();
+    assert!(counted.iter().all(|(_, _, done)| !matches!(done, Done::Baked | Done::Present)), "a unit of the withheld dataset was counted after it faulted: {counted:?}");
+    for instance in &plan.instances[..2] {
+        baked_whole(&campaign, instance, &chunks, &baked.ended);
+    }
+}
+
+#[test]
+fn recovery_scan_work_and_stream_bytes_appear_in_the_bake_report() {
+    let campaign = campaign("report-costs");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    std::fs::remove_file(dataset::manifest_path(&campaign.cache, &campaign.opened.recording)).unwrap();
+    let again = run(&campaign, &plan);
+    assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+    assert!(again.report.total().verify_ns > 0, "the scans that recovered the units were not charged: {:?}", again.report.total());
+    let score = plan.instances[3].to_string();
+    assert!(again.report.file_bytes.get(&score).is_some_and(|&bytes| bytes > 0), "a stream-only dataset's files were not counted: {:?}", again.report.file_bytes);
+}
