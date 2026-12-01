@@ -114,10 +114,11 @@ fn a_recording_moved_on_disk_is_repointed_from_the_library_listing() {
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
     let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name }];
     let effects = app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects();
-    let [AppEffect::Campaign(r, CampaignEffect::Check { token, revision, path: to })] = &effects[..] else { panic!("{effects:?}") };
-    assert_eq!((*r, revision.as_str(), to.as_path()), (role, recording.revision.as_str(), std::path::Path::new("moved/campaign-0.battleplan")), "the file there is checked for the revision the reader was opened at");
+    let [AppEffect::Campaign(r, CampaignEffect::Check { token, revision, paths })] = &effects[..] else { panic!("{effects:?}") };
+    assert_eq!((*r, revision.as_str()), (role, recording.revision.as_str()), "the files are checked for the revision the reader was opened at");
+    assert_eq!(paths, &[path(0), PathBuf::from("moved/campaign-0.battleplan")], "its own path first, then every other file of the campaign");
     assert_eq!(app.campaigns().slot(role).and_then(|slot| slot.path()), Some(&path(0)), "the slot keeps its file until the check says the moved one is the same revision");
-    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token })).effects();
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token, to: PathBuf::from("moved/campaign-0.battleplan") })).effects();
     assert!(matches!(&effects[..], [AppEffect::Campaign(r, CampaignEffect::Repoint { path, .. })] if *r == role && path.as_path() == std::path::Path::new("moved/campaign-0.battleplan")), "{effects:?}");
 }
 
@@ -147,6 +148,16 @@ fn listed(app: &mut App, paths: &[&str]) -> Vec<AppEffect> {
     app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects()
 }
 
+fn checks(effects: &[AppEffect]) -> Vec<(Role, Token, Vec<PathBuf>)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::Campaign(role, CampaignEffect::Check { token, paths, .. }) => Some((*role, *token, paths.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 fn bake_paths(effects: &[AppEffect]) -> Vec<(String, PathBuf)> {
     effects
         .iter()
@@ -164,7 +175,12 @@ fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
     let newer = revision_at(&mut app, "/recordings/one.battleplan", "new", 150);
     for order in [["/recordings/backup/one.battleplan", "/recordings/one.battleplan"], ["/recordings/one.battleplan", "/recordings/backup/one.battleplan"]] {
         let effects = listed(&mut app, &order);
-        assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(..))), "both files are still listed, so neither reader moves: {effects:?}");
+        let mut checks = checks(&effects);
+        checks.sort();
+        assert_eq!(checks.iter().map(|(role, _, paths)| (*role, paths.clone())).collect::<Vec<_>>(), vec![(older, vec![PathBuf::from("/recordings/backup/one.battleplan")]), (newer, vec![PathBuf::from("/recordings/one.battleplan")])], "each reader checks its own file and never the other's: {effects:?}");
+        for (role, token, paths) in checks {
+            assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token, to: paths[0].clone() })), Outcome::none(), "a file still holding its revision moves nothing");
+        }
     }
     assert_eq!(app.campaigns().slot(older).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/backup/one.battleplan")));
     assert_eq!(app.campaigns().slot(newer).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/one.battleplan")));
@@ -172,7 +188,7 @@ fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
     assert_eq!(baked[0], vec![("old".to_owned(), PathBuf::from("/recordings/backup/one.battleplan"))]);
     assert_eq!(baked[1], vec![("new".to_owned(), PathBuf::from("/recordings/one.battleplan"))], "each bake order names its own revision's file");
     let effects = listed(&mut app, &["/recordings/one.battleplan"]);
-    assert!(effects.iter().all(|effect| !matches!(effect, AppEffect::Campaign(..))), "the backup is gone and the only listed file is held by the other revision's reader, so it is not offered: {effects:?}");
+    assert!(checks(&effects).iter().all(|(role, _, paths)| *role != older || *paths == [PathBuf::from("/recordings/backup/one.battleplan")]), "the backup is gone and the only listed file is held by the other revision's reader, so it is not offered: {effects:?}");
 }
 
 #[test]
@@ -186,7 +202,7 @@ fn a_late_move_cannot_repoint_a_reused_role() {
     assert_eq!(reused, role, "the freed role is taken by the next campaign");
     let effects = listed(&mut app, &["/recordings/moved/b.battleplan"]);
     assert!(matches!(effects[..], [AppEffect::Campaign(_, CampaignEffect::Check { token, .. })] if token != late), "{effects:?}");
-    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: late })), Outcome::Ignored(Ignored::Stale), "the closed campaign's check is not this reader's");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: late, to: PathBuf::from("/recordings/moved/a.battleplan") })), Outcome::Ignored(Ignored::Stale), "the closed campaign's check is not this reader's");
     assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("moving"), "the reader's own check still waits");
     assert_eq!(app.campaigns().slot(role).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/b.battleplan")));
 }
@@ -1259,4 +1275,65 @@ fn toggling_overlays_preserves_saved_aircraft() {
     assert_eq!(camera.aircraft.as_deref(), Some("P"), "the camera reads the saved aircraft");
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(crate::map::Camera { overlays: !camera.overlays, ..camera })));
     assert_eq!(app.notes().value().of(&recording.id).and_then(|notes| notes.aircraft.as_deref()), Some("P"), "toggling overlays keeps the saved aircraft");
+}
+
+#[test]
+fn restoring_a_backup_at_the_old_path_cannot_feed_the_open_revision() {
+    let (one, archived) = (PathBuf::from("/recordings/one.battleplan"), PathBuf::from("/recordings/archive/one.battleplan"));
+    let mut app = start();
+    let role = revision_at(&mut app, "/recordings/one.battleplan", "archived", 150);
+    let effects = listed(&mut app, &["/recordings/archive/one.battleplan", "/recordings/one.battleplan"]);
+    let [(r, token, paths)] = &checks(&effects)[..] else { panic!("the file still listed at the slot's path is checked: {effects:?}") };
+    assert_eq!((*r, paths), (role, &vec![one.clone(), archived.clone()]), "the slot's own path first, then every other file of the campaign");
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token, to: archived.clone() })).effects();
+    assert!(matches!(&effects[..], [AppEffect::Campaign(_, CampaignEffect::Repoint { path, .. })] if *path == archived), "the restored file at the old path is another revision, so the reader follows the archived one: {effects:?}");
+    assert_eq!(bake_paths(&app.step(AppEvent::Missing { role, revision: "archived".into(), branch: 1, from: None }).effects()), vec![("archived".to_owned(), archived.clone())], "the bake is given the file that holds its revision");
+
+    let mut app = start();
+    let role = revision_at(&mut app, "/recordings/one.battleplan", "archived", 150);
+    let effects = listed(&mut app, &["/recordings/one.battleplan"]);
+    let [(_, token, _)] = checks(&effects)[..] else { panic!("{effects:?}") };
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::NotRepointed { token, why: "No file holds this revision.".into() })).applied());
+    assert_eq!(app.notices().about(&crate::notice::About::Fact(format!("moved {}", role.0))).map(|notice| notice.text.as_str()), Some("No file holds this revision."), "the user is told by name");
+    assert_eq!(bake_paths(&app.step(AppEvent::Missing { role, revision: "archived".into(), branch: 1, from: None }).effects()), Vec::new(), "no bake is given a file that holds another revision");
+    assert_eq!(app.campaigns().holding(&one), None, "the restored file is a different recording");
+    let (opened, _) = opening(&app.step(AppEvent::Load(one)).effects());
+    assert_ne!(opened, role, "and opens as one, beside the reader that keeps what it read");
+    let effects = listed(&mut app, &["/recordings/archive/one.battleplan", "/recordings/one.battleplan"]);
+    let [(_, token, paths)] = &checks(&effects)[..] else { panic!("{effects:?}") };
+    assert_eq!(paths, &vec![archived.clone()], "the file the other reader opened is not a candidate");
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token, to: archived })).applied());
+    assert!(app.notices().about(&crate::notice::About::Fact(format!("moved {}", role.0))).is_none(), "finding the revision again ends the notice");
+}
+
+#[test]
+fn relocation_checks_the_matching_revision_after_an_older_backup() {
+    let mut app = start();
+    let role = revision_at(&mut app, "/recordings/one.battleplan", "kept", 150);
+    let effects = listed(&mut app, &["/recordings/archive/a-backup.battleplan", "/recordings/moved/one.battleplan"]);
+    let [(r, token, paths)] = &checks(&effects)[..] else { panic!("{effects:?}") };
+    assert_eq!((*r, paths), (role, &["/recordings/one.battleplan", "/recordings/archive/a-backup.battleplan", "/recordings/moved/one.battleplan"].map(PathBuf::from).to_vec()), "every candidate of the campaign is checked, not the first");
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token, to: PathBuf::from("/recordings/moved/one.battleplan") })).effects();
+    assert!(matches!(&effects[..], [AppEffect::Campaign(_, CampaignEffect::Repoint { path, .. })] if path.as_path() == std::path::Path::new("/recordings/moved/one.battleplan")), "{effects:?}");
+}
+
+
+#[test]
+fn picking_from_a_pending_list_validates_the_paused_hours_holder() {
+    use crate::country::{Followed, HeaderEffect, HeaderEvent};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(130)));
+    let shown = app.sample().map(|sample| (sample.branch, sample.hour())).unwrap();
+    let picked = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "AAA".into(), slot: 7 })).effects();
+    let [AppEffect::Header(r, HeaderEffect::Resolve { token, slot: 7, branch, hour })] = picked[..] else { panic!("a pick is checked against the hour shown: {picked:?}") };
+    assert_eq!((r, (branch, hour)), (role, shown));
+    assert_eq!(app.followed(role), Followed::Player, "held, not committed, while the shown hour's list is read");
+    assert!(app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: Some("BBB".into()) })).applied());
+    assert_eq!(app.followed(role), Followed::Player, "the arriving list does not hold it, so the pick is dropped");
+    assert_eq!(app.notices().about(&crate::notice::About::Fact(format!("header country {}", role.0))).map(|notice| notice.text.clone()), Some(crate::country::not_chosen("AAA")), "and the user is told");
+    let picked = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "AAA".into(), slot: 7 })).effects();
+    let [AppEffect::Header(_, HeaderEffect::Resolve { token, .. })] = picked[..] else { panic!("{picked:?}") };
+    app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: Some("AAA".into()) }));
+    assert_eq!(app.followed(role), Followed::Country { tag: "AAA", slot: 7 }, "a pick the shown hour's list holds is committed");
 }
