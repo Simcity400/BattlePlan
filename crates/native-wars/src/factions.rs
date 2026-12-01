@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
+use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
@@ -9,11 +10,11 @@ use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Bound, Text, TextValue};
 
 pub const FACTION: ColumnSpec = ColumnSpec::new("faction", CellKind::Text, "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key");
-pub const FACTION_NAME: ColumnSpec = ColumnSpec::new("faction-name", CellKind::Text, "The faction's name: the name the game stored for it; a faction the game names only through its content template is shown by its recorded id, marked as not named").label("Faction");
+pub const FACTION_NAME: ColumnSpec = ColumnSpec::new("faction-name", CellKind::Text, "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why").label("Faction");
 
 pub static FACTIONS: Descriptor = Descriptor {
     name: "wars.factions",
-    version: 1,
+    version: 2,
     title: "Faction members",
     shape: Shape::Table,
     key: "The member country's TAG#slot; one row for every country a faction holds at the hour",
@@ -31,34 +32,41 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[1],
         Input { table: TableId::FactionMembers, columns: &["faction"], keyed: false },
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
-        Input { table: TableId::Factions, columns: &["name"], keyed: true },
+        Input { table: TableId::Factions, columns: &["name", "template_token"], keyed: true },
+        definitions::LEXICON,
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Factions::new(), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Factions::with(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const MEMBERS_AT: usize = 2;
 const LINKS_AT: usize = 3;
 const FACTIONS_AT: usize = 4;
-pub const UNNAMED: &str = "The game names this faction only through its content template, which the recording's facts do not hold, so it is shown by its id";
+const LEXICON_AT: usize = 5;
 const NO_ROW: &str = "Factions holds no row for this faction at this hour, so it is shown by its id";
 const NOT_TEXT: &str = "The faction's recorded name is not text";
+const NO_NAME: &str = "The game stored no name and no template for this faction";
+const EMPTY_TEMPLATE: &str = "The faction's template in the recording's content gives it no name";
 
 pub fn key(faction: u64) -> String {
     format!("faction#{faction}")
 }
 
-pub fn faction_name(faction: u64, stored: Option<&[u8]>, row: bool) -> TextValue {
+pub fn faction_name(faction: u64, stored: Option<&[u8]>, template: Option<Result<Option<String>, String>>) -> TextValue {
     let shown = |why: &str| match Text::new(format!("Faction {faction}")) {
         Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason(why)),
     };
-    match stored.filter(|name| !name.is_empty()) {
-        Some(name) => std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| shown(NOT_TEXT), TextValue::Known),
-        None if row => shown(UNNAMED),
+    if let Some(name) = stored.filter(|name| !name.is_empty()) {
+        return std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| shown(NOT_TEXT), TextValue::Known);
+    }
+    match template {
         None => shown(NO_ROW),
+        Some(Ok(None)) => shown(NO_NAME),
+        Some(Ok(Some(name))) => Text::new(name).map_or_else(|_| shown(EMPTY_TEMPLATE), TextValue::Known),
+        Some(Err(why)) => shown(&why),
     }
 }
 
@@ -86,27 +94,52 @@ pub fn link(links: &In<'_>, canonical: usize, raw: u32) -> Option<u32> {
 
 pub struct Factions {
     shown: Shown<u32>,
+    definitions: Arc<Definitions>,
+    lexicon: Lexicon,
+    named: HashMap<u64, TextValue>,
     faction: usize,
     canonical: usize,
     name: usize,
+    template: usize,
     refused: bool,
 }
 
-impl Default for Factions {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Factions {
-    pub fn new() -> Self {
+    pub fn with(definitions: Arc<Definitions>) -> Self {
         Self {
             shown: Shown::new(columns(&FACTIONS)),
+            definitions,
+            lexicon: Lexicon::default(),
+            named: HashMap::new(),
             faction: fold::column(TableId::FactionMembers, "faction"),
             canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
             name: fold::column(TableId::Factions, "name"),
+            template: fold::column(TableId::Factions, "template_token"),
             refused: false,
         }
+    }
+
+    fn named(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64) -> TextValue {
+        if let Some(name) = self.named.get(&faction) {
+            return name.clone();
+        }
+        let row = factions.find(u128::from(faction));
+        let stored = row.and_then(|at| factions.text(self.name, at));
+        let template = row.map(|at| match factions.number(self.template, at).and_then(|token| u32::try_from(token).ok()) {
+            None => Ok(None),
+            Some(token) => match self.lexicon.spelling(tokens, token) {
+                Ok(Some(spelling)) => match self.definitions.faction_template(spelling, &mut self.lexicon, tokens) {
+                    Ok(Some(name)) => Ok(Some(name)),
+                    Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
+                    Err(why) => Err(why),
+                },
+                Ok(None) => Err(format!("Faction template token {token} has no recorded spelling, so it is shown by its id")),
+                Err(why) => Err(why),
+            },
+        });
+        let name = faction_name(faction, stored, template);
+        self.named.insert(faction, name.clone());
+        name
     }
 
     fn refuse(&mut self, why: &str) {
@@ -120,7 +153,11 @@ impl Factions {
 impl Fold for Factions {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
-        let (members, links, factions) = (at.input(MEMBERS_AT), at.input(LINKS_AT), at.input(FACTIONS_AT));
+        let (members, links, factions, tokens) = (at.input(MEMBERS_AT), at.input(LINKS_AT), at.input(FACTIONS_AT), at.input(LEXICON_AT));
+        self.lexicon.hour(&tokens);
+        if !factions.quiet() || factions.moved || !tokens.quiet() || tokens.moved {
+            self.named.clear();
+        }
         let inputs = [(&members, TableId::FactionMembers), (&links, TableId::CountryLinks), (&factions, TableId::Factions)];
         if let Some((table, id)) = inputs.iter().find(|(table, _)| !table.complete()) {
             if !self.refused || inputs.iter().any(|(table, _)| table.moved) {
@@ -135,7 +172,7 @@ impl Fold for Factions {
             }
             return;
         }
-        let quiet = inputs.iter().all(|(table, _)| table.quiet() && !table.moved) && !held.whole() && !held.renamed() && held.changed().is_empty();
+        let quiet = inputs.iter().all(|(table, _)| table.quiet() && !table.moved) && tokens.quiet() && !tokens.moved && !held.whole() && !held.renamed() && held.changed().is_empty();
         if quiet && !self.refused {
             return;
         }
@@ -152,8 +189,7 @@ impl Fold for Factions {
                 continue;
             };
             let (slot, country) = country;
-            let named = factions.find(u128::from(faction));
-            let name = faction_name(faction, named.and_then(|at| factions.text(self.name, at)), named.is_some());
+            let name = self.named(&factions, &tokens, faction);
             let mut cells: Vec<Cell> = country.cells.to_vec();
             cells.extend([text(&key(faction)), Cell::Text(name)]);
             rows.insert(slot, (country.key.clone(), cells));
@@ -169,6 +205,8 @@ impl Fold for Factions {
     }
 
     fn gap(&mut self, why: &str) {
+        self.lexicon.forget();
+        self.named.clear();
         self.refuse(why);
     }
 
