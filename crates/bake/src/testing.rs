@@ -11,7 +11,8 @@ use dataset::stream::Decoder;
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, holder, recording, snapshot};
 use dataset::{Dataset, Fold, Instance, Kind, Level, Registration, State, StateCodec};
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TableId, TagHolderRow, TagNameRow};
+use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, Verification};
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CampaignRow, CountryFactoriesRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagHolderRow, TagNameRow};
 use timeline::{Cache, CacheKey, Quality, Span, StreamCursor, ViewKey};
 
 use crate::drive::{self, Feed, Finished, Folding, Lane, Readers};
@@ -20,8 +21,12 @@ use crate::verify::describe;
 use crate::{Cost, Done};
 
 pub use crate::plan::instances_of;
+pub use dashboard_players::products::campaign_clock::{CampaignClockParams, CampaignClockReply};
 pub use dataset::level::Held;
 pub use dataset::stream::Dark;
+pub use replay_data::identity::SessionStart;
+pub use replay_recording::command_packet;
+pub use replay_recording::control::ControlRecord;
 
 pub struct Chunking<'a> {
     pub cuts: &'a [i32],
@@ -767,6 +772,184 @@ pub fn countries_campaign(count: u32, hours: u32) -> Campaign {
     Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
 
+pub fn command_session(id: u64, frequency: u64) -> SessionStart {
+    SessionStart {
+        id,
+        process_id: 1,
+        process_start_time: 1,
+        qpc_frequency: frequency,
+        sample_boundary: SampleBoundary::EndOfHour,
+        capture_mode: CaptureMode::Full,
+        identity: Identity {
+            game_version: "synthetic".into(),
+            exe_hash: [1; 32],
+            exe_size: 1,
+            vanilla_hash: [2; 32],
+            dlc: vec![],
+            mods: vec![],
+            coverage_policy: 1,
+            language: "l_english".into(),
+            recorder_version: "test".into(),
+            collector_hash: [3; 32],
+            verification: Verification::Verified {
+                launcher: Roster::default(),
+                memory: Roster::default(),
+            },
+        },
+    }
+}
+
+pub fn command_span(from_qpc: u64, to_qpc: u64, hour: i32, paused: bool) -> command_packet::Span {
+    command_packet::Span { from_qpc, to_qpc, hour, paused, complete: true }
+}
+
+pub fn command_actor(id: u64, country: u32, tag: &str, name: &str, user: &[u8], at_qpc: u64) -> command_packet::Actor {
+    command_packet::Actor {
+        id,
+        player: i32::try_from(id).unwrap_or(i32::MAX),
+        country,
+        since_qpc: at_qpc,
+        at_qpc,
+        user: user.to_vec(),
+        name: name.as_bytes().to_vec(),
+        tag: tag.as_bytes().to_vec(),
+    }
+}
+
+pub fn command_packet(
+    branch: u64,
+    session: u64,
+    capture: u64,
+    world: u64,
+    ordinal: u64,
+    spans: Vec<command_packet::Span>,
+    extra: impl FnOnce(&mut command_packet::Batch),
+) -> ControlRecord {
+    let mut batch = command_packet::Batch {
+        kinds: vec![command_packet::Kind {
+            id: 1,
+            token: 1,
+            name: "synthetic order".into(),
+            category: command_packet::Category::Army,
+        }],
+        spans,
+        ..Default::default()
+    };
+    extra(&mut batch);
+    let from = batch.spans.first().map_or(0, |s| s.from_qpc);
+    let to = batch.spans.last().map_or(0, |s| s.to_qpc);
+    ControlRecord::PlayerCommands {
+        session,
+        packet: Box::new(command_packet::Packet::pack(branch, capture, world, ordinal, from, to, 0, &batch).unwrap()),
+    }
+}
+
+pub fn with_commands(
+    mut campaign: Campaign,
+    sessions: &[SessionStart],
+    controls: &[ControlRecord],
+    branch: u64,
+) -> Campaign {
+    let index = replay::campaign::commands::index_pieces(sessions, controls, &[], branch, || Ok(())).unwrap();
+    let commands = crate::commands::from_index(&campaign.recording, &campaign.stretches, &index);
+    campaign.facts.commands = Arc::new(commands);
+    campaign
+}
+
+pub fn with_command_pieces(
+    mut campaign: Campaign,
+    sessions: &[SessionStart],
+    controls: &[ControlRecord],
+    pieces: &[(u64, i32, i32)],
+    branch: u64,
+) -> Campaign {
+    let pieces: Vec<replay::campaign::timelines::Piece> = pieces
+        .iter()
+        .map(|&(segment, first_hour, last_hour)| replay::campaign::timelines::Piece {
+            segment,
+            first_hour,
+            last_hour,
+            declared: first_hour,
+        })
+        .collect();
+    let index = replay::campaign::commands::index_pieces(sessions, controls, &pieces, branch, || Ok(())).unwrap();
+    let commands = crate::commands::from_index(&campaign.recording, &campaign.stretches, &index);
+    campaign.facts.commands = Arc::new(commands);
+    campaign
+}
+
+pub fn command_campaign(
+    stretches: &[(i32, i32)],
+    mut links: impl FnMut(i32) -> Option<Vec<(u32, u32)>>,
+    sessions: &[SessionStart],
+    controls: &[ControlRecord],
+    branch: u64,
+) -> Campaign {
+    let first = stretches.iter().map(|s| s.0).min().expect("at least one stretch");
+    let last = stretches.iter().map(|s| s.1).max().expect("at least one stretch");
+    assert!(first >= 0 && first <= last, "synthetic stretches must be non-negative and ordered");
+    let units = u32::try_from(last + 1).unwrap().div_ceil(720).max(1);
+    let recorded = recording(units, |synthetic, ordinal| {
+        let hour = i32::try_from(ordinal).unwrap();
+        if let Some(rows) = links(hour) {
+            let rows: Vec<CountryLinkRow> = rows.into_iter().map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot }).collect();
+            snapshot(synthetic, TableId::CountryLinks, &rows);
+        }
+    });
+    let stretches: Vec<(u32, i32, i32)> = stretches.iter().map(|&(a, b)| (0, a, b)).collect();
+    let campaign = Campaign {
+        facts: dataset::Facts::default(),
+        recording: recorded,
+        stretches,
+        span: Span::new(first, last).unwrap(),
+        witnessed: BTreeMap::new(),
+    };
+    with_commands(campaign, sessions, controls, branch)
+}
+
+pub fn campaign_clock_oracle(
+    stretches: &[(i32, i32)],
+    sessions: &[SessionStart],
+    controls: &[ControlRecord],
+    branch: u64,
+    first_hour: i32,
+    last_hour: i32,
+) -> CampaignClockReply {
+    let max_hour = stretches.iter().map(|s| s.1).max().unwrap_or(0).max(last_hour).max(0);
+    let units = u32::try_from(max_hour + 1).unwrap().div_ceil(720).max(1);
+    let rec = recording(units, |synthetic, ordinal| {
+        let hour = i32::try_from(ordinal).unwrap();
+        if stretches.iter().any(|&(a, b)| a <= hour && hour <= b) {
+            snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"fold tests".to_vec() }]);
+        }
+    });
+    let mut bytes = Vec::new();
+    rec.extents().read_at(0, usize::try_from(rec.revision().length).unwrap(), &mut bytes).unwrap();
+    let mut replay = replay::campaign::Replay::open(bytes).unwrap();
+    for block in &mut replay.index {
+        block.branch = branch;
+    }
+    replay.sessions = sessions.to_vec();
+    replay.controls = controls.to_vec();
+    let cancelled = AtomicBool::new(false);
+    let source = dashboard_base::Source::from_replay(
+        dashboard_base::SourceKey { source_id: "oracle".into(), revision: "1".into() },
+        PathBuf::from("synthetic.battleplan"),
+        Arc::new(replay),
+        &cancelled,
+    )
+    .unwrap();
+    let index = replay::campaign::commands::index_branch(source.replay_ref(), branch, || Ok(())).unwrap();
+    let coverage = dashboard_players::products::campaign_clock::RecordedCoverage::for_branch(&source, branch, &cancelled).unwrap();
+    dashboard_players::products::campaign_clock::query(
+        &index,
+        &coverage,
+        &CampaignClockParams { branch_id: branch.to_string(), first_hour, last_hour },
+        &cancelled,
+    )
+    .unwrap()
+}
+
 #[cfg(test)]
 mod driver_tests {
     use std::collections::BTreeMap;
@@ -854,5 +1037,195 @@ mod driver_tests {
         let one = series(&single, registration, &instance);
         assert_eq!(one.at(0, 2), Held::Value(9));
         assert_eq!(one.at(0, 4), Held::Absent);
+    }
+
+    #[test]
+    fn commands_seam_drives_chain_states_and_series_folds() {
+        use std::sync::Arc;
+
+        use dataset::commands::{Commands, CountryKey};
+        use dataset::stream::Reading;
+        use dataset::stream_out::SeriesOut;
+        use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, Kind, Seed, Shape, Shown, State, Stored, Stream, StreamDataset};
+        use widget_core::model::{Cell, Column, RowKey};
+        use widget_core::{Fixed, Format, Value};
+
+        use super::{command_actor, command_campaign, command_packet, command_session, command_span, command_packet::{Event, Origin}};
+
+        static CHAIN_DESC: Descriptor = Descriptor {
+            name: "test.commands-chain",
+            version: 1,
+            title: "Test commands chain",
+            shape: Shape::Table,
+            key: "Holder slot",
+            cadence: Cadence::Hourly,
+            content: false,
+            params: &[],
+            columns: &[ColumnSpec::new("orders", CellKind::Value, "Orders in the hour").label("Orders")],
+            missing: "Commands were not recorded",
+        };
+
+        struct ChainFold {
+            commands: Arc<Commands>,
+            shown: Shown<u32>,
+        }
+
+        impl Fold for ChainFold {
+            fn hour(&mut self, at: &Hour<'_>) {
+                self.shown.clear();
+                if !self.commands.recorded() {
+                    self.shown.refuse(Some(Arc::from("Commands were not recorded")));
+                    return;
+                }
+                self.shown.refuse(None);
+                for entry in self.commands.countries(at.hour) {
+                    if let CountryKey::Placed { slot, .. } = entry.country {
+                        self.shown.set(
+                            slot,
+                            RowKey::new(format!("slot#{slot}")),
+                            vec![Cell::Value(Value::known(Fixed::from(i64::try_from(entry.counts.orders).unwrap_or(i64::MAX))))],
+                        );
+                    }
+                }
+            }
+
+            fn gap(&mut self, reason: &str) {
+                self.shown.clear();
+                self.shown.refuse(Some(Arc::from(reason)));
+            }
+
+            fn take(&mut self, out: &mut Vec<u8>) -> bool {
+                self.shown.take(out)
+            }
+
+            fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+                self.shown.take_day(out)
+            }
+
+            fn fault(&self) -> Option<&str> {
+                self.shown.fault()
+            }
+
+            fn shown(&self) -> &State {
+                self.shown.shown()
+            }
+        }
+
+        fn open_chain(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
+            Box::new(ChainFold {
+                commands: Arc::clone(&facts.commands),
+                shown: Shown::new(vec![Column::new("orders", "Orders").format(Format::Integer)]),
+            })
+        }
+
+        static CHAIN_DATASET: Dataset = Dataset {
+            descriptor: &CHAIN_DESC,
+            inputs: &[],
+            stored: Stored::Chain,
+            seed: Seed::HourBefore,
+            series: false,
+            open: open_chain,
+        };
+
+        static SERIES_DESC: Descriptor = Descriptor {
+            name: "test.commands-series",
+            version: 1,
+            title: "Test commands series",
+            shape: Shape::Series,
+            key: "Holder slot",
+            cadence: Cadence::Hourly,
+            content: false,
+            params: &[],
+            columns: &[],
+            missing: "Commands were not recorded",
+        };
+
+        struct SeriesFold {
+            commands: Arc<Commands>,
+            out: SeriesOut,
+        }
+
+        impl Stream for SeriesFold {
+            fn hour(&mut self, at: &Hour<'_>) {
+                self.out.begin(at.hour);
+                if !self.commands.recorded() {
+                    self.out.dark(Dark::Blind(Arc::from("Commands were not recorded")));
+                    return;
+                }
+                self.out.lit();
+                let mut present = Vec::new();
+                for entry in self.commands.countries(at.hour) {
+                    if let CountryKey::Placed { slot, .. } = entry.country {
+                        let key = u64::from(slot);
+                        present.push(key);
+                        self.out.set(key, Reading::Value(i64::try_from(entry.counts.orders).unwrap_or(i64::MAX)));
+                    }
+                }
+                let gone: Vec<u64> = self.out.keys().filter(|k| !present.contains(k)).collect();
+                for key in gone {
+                    self.out.gone(key);
+                }
+            }
+
+            fn gap(&mut self, hour: i32, reason: &str) {
+                self.out.begin(hour);
+                self.out.dark(Dark::Gap(Arc::from(reason)));
+            }
+
+            fn take(&mut self, out: &mut Vec<u8>) -> bool {
+                self.out.take(out)
+            }
+
+            fn seed(&mut self, out: &mut Vec<u8>) {
+                self.out.seed(out);
+            }
+        }
+
+        fn open_series(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
+            Box::new(SeriesFold { commands: Arc::clone(&facts.commands), out: SeriesOut::new("absent") })
+        }
+
+        static SERIES_DATASET: StreamDataset = StreamDataset {
+            descriptor: &SERIES_DESC,
+            inputs: &[],
+            seed: Seed::HourBefore,
+            kind: Kind::Series,
+            open: open_series,
+        };
+
+        let sessions = vec![command_session(7, 1)];
+        let controls = vec![command_packet(
+            4,
+            7,
+            1,
+            1,
+            0,
+            vec![command_span(0, 60, 0, false), command_span(60, 120, 1, false)],
+            |batch| {
+                batch.actors = vec![
+                    command_actor(1, 300, "KRR", "Vexil", b"vex", 0),
+                    command_actor(2, 400, "MNN", "Miral", b"mir", 0),
+                ];
+                batch.events = vec![
+                    Event { qpc: 10, hour: 0, actor: 1, player: 1, kind: 1, command_country: Some(300), origin: Origin::PlayerOrder, sequence: 1, paused: false },
+                    Event { qpc: 20, hour: 0, actor: 1, player: 1, kind: 1, command_country: Some(300), origin: Origin::PlayerOrder, sequence: 2, paused: false },
+                    Event { qpc: 80, hour: 1, actor: 1, player: 1, kind: 1, command_country: Some(300), origin: Origin::PlayerOrder, sequence: 3, paused: false },
+                ];
+            },
+        )];
+        let campaign = command_campaign(&[(0, 1)], |_| Some(vec![(300, 5)]), &sessions, &controls, 4);
+
+        let chain_inst = CHAIN_DESC.instance(CHAIN_DESC.defaults());
+        let decoded = states(&campaign, Registration::Chain(&CHAIN_DATASET), &chain_inst);
+        let row0 = decoded[&0].table.position(&RowKey::from("slot#5")).expect("slot 5 placed at hour 0");
+        assert_eq!(decoded[&0].table.cell(row0, 0), &Cell::Value(Value::known(Fixed::from(2))));
+        let row1 = decoded[&1].table.position(&RowKey::from("slot#5")).expect("slot 5 placed at hour 1");
+        assert_eq!(decoded[&1].table.cell(row1, 0), &Cell::Value(Value::known(Fixed::from(1))));
+
+        let series_inst = SERIES_DESC.instance(SERIES_DESC.defaults());
+        let stream = series(&campaign, Registration::Stream(&SERIES_DATASET), &series_inst);
+        assert_eq!(stream.at(0, 5), Held::Value(2));
+        assert_eq!(stream.at(1, 5), Held::Value(1));
+        assert_eq!(stream.at(0, 400), Held::Absent);
     }
 }
