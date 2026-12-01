@@ -160,7 +160,7 @@ fn item_6_an_hour_outside_the_branch_is_outside_the_recording() {
     let dir = std::env::temp_dir().join(format!("engine-outside-{}", std::process::id()));
     let cache = timeline::Cache::new(&dir, u64::MAX).unwrap();
     let recording = dataset::Recording { identity: vec![1, 2, 3], branch: 1, segments: vec![(1, 1_000, 4_999)], content: None };
-    let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap());
+    let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap(), crate::stream_tests::registered);
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests[0];

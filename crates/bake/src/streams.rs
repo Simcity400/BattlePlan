@@ -1,16 +1,14 @@
 use std::io;
 
 use dataset::level::{LEVELS, LevelBuilder};
-use dataset::{Instance, Level, Recording};
+use dataset::Level;
 use timeline::{Cache, CacheKey, Error, Span, StreamWriter};
 
 use crate::drive::{COMMIT_BYTES, Folding};
 use crate::meter::timed;
 use crate::{COMMIT_HOURS, Cost, Done, Skip};
 
-pub fn stream_keys(recording: &Recording, instance: &Instance, chunk: Span) -> Vec<(Level, CacheKey)> {
-    Level::all().map(|level| (level, dataset::stream_key(recording, instance, chunk, level))).collect()
-}
+pub use dataset::stream_keys;
 
 pub(crate) struct StreamLane {
     pub fold: usize,
@@ -229,19 +227,4 @@ pub(crate) fn rebuild_levels(cache: &Cache, keys: &[(Level, CacheKey)], chunk: S
         writer.close().map_err(io)?;
     }
     Ok(if verify_unit(cache, keys, chunk).map_err(io)?.into_iter().all(|ok| ok) { Levels::Rebuilt } else { Levels::Unusable })
-}
-
-pub fn stream_frontier(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Option<i32> {
-    let mut through = chunk.last();
-    for (level, key) in keys {
-        let span = level.span(chunk);
-        let cursor = cache.open_stream(key, span).ok()??;
-        let at = cursor.frontier().fine_through;
-        let hour = match level {
-            Level::Hour => at,
-            Level::Shift(shift) => i32::try_from(((i64::from(at) + 1) << shift) - 1).unwrap_or(i32::MAX).min(chunk.last()),
-        };
-        through = through.min(hour);
-    }
-    (through >= chunk.first()).then_some(through)
 }

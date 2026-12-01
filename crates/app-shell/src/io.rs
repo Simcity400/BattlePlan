@@ -83,7 +83,7 @@ impl Reader {
         let Some(manifest) = baked(&self.cache, &self.identity, branch, self.segments.get(&branch).map(Vec::as_slice))? else {
             return Ok(None);
         };
-        let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span)));
+        let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span, catalogue::dataset)));
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
     }
