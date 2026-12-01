@@ -365,11 +365,12 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     let accounted = |g: &NodeGeo, u: &Unaccounted| if matches!(u, Unaccounted::Some(_)) { g.known.min(g.solid) } else { g.solid };
     let then = c.then.filter(|(_, r)| glides(&read.figure, &r.entries[i].figure) && matches!(r.entries[i].unaccounted, Unaccounted::Some(_)) == matches!(read.unaccounted, Unaccounted::Some(_))).map(|(t, r)| (t.nodes[i], &r.entries[i].unaccounted));
     let bar_state = shown_of(&read.figure);
+    let solid = accounted(&g, &read.unaccounted);
+    let glide = then.filter(|_| read.figure.measured().is_some() && solid > 0.0).map(|(t, u)| (t, accounted(&t, u))).filter(|(_, s)| *s > 0.0);
     if read.figure.measured().is_some() {
-        let solid = accounted(&g, &read.unaccounted);
         if solid > 0.0 {
             let now = bar_rect(x, w, &g, solid);
-            let to = then.map(|(t, u)| (t, accounted(&t, u))).filter(|(_, s)| *s > 0.0).map_or(now, |(t, s)| bar_rect(x, w, &t, s));
+            let to = glide.map_or(now, |(t, s)| bar_rect(x, w, &t, s));
             pen.marks.push(Mark::Rect { rect: Tween::new(now, to), radius, ink });
         }
         if matches!(read.figure, Value::Partial { .. }) {
@@ -454,6 +455,16 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         g.slot.0 + g.slot.1,
     );
     let slot = if e.side == Side::Centre { Rect::new(x - st.label_gap, g.slot.0, x + w + st.label_gap, g.bar.0 + g.bar.1) } else { slot };
+    let column = |g: &NodeGeo| match e.side {
+        Side::Centre => Rect::new(slot.x0, g.bar.0, slot.x1, g.bar.0 + g.bar.1),
+        _ => Rect::new(x, g.slot.0, x + w, g.slot.0 + g.slot.1),
+    };
+    let names = match e.side {
+        Side::Left => Rect::new(slot.x0, slot.y0, x, slot.y1),
+        Side::Right => Rect::new(x + w, slot.y0, slot.x1, slot.y1),
+        Side::Centre => Rect::new(slot.x0, slot.y0, slot.x1, g.bar.0),
+    };
+    let hits = vec![Hit::Rect(Tween::new(column(&g), glide.map_or(column(&g), |(t, _)| column(&t)))), Hit::Rect(Tween::from(names))];
     if focused(c.state) == Some(&target) {
         pen.marks.push(Mark::Ring { rect: slot });
     }
@@ -467,7 +478,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         target,
         subject,
         marks: pen.marks,
-        hits: vec![Hit::Rect(slot)],
+        hits,
         sem: Sem { rect: slot, name: name.spoken, printed: figure_text(&printed), spoken },
         row: row_key,
         edge: false,
