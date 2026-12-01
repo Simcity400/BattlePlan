@@ -101,14 +101,14 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
 }
 
 pub enum BuiltProgram {
-    Bind(Bind),
+    Bind(Box<Bind>),
     PerHour(views::PerHour<BarsModel>),
 }
 
 impl BuiltProgram {
     pub fn of(view: &View, options: &Options) -> Self {
         match view.program {
-            Program::Bars(bind) => BuiltProgram::Bind(bind(options)),
+            Program::Bars(bind) => BuiltProgram::Bind(Box::new(bind(options))),
             Program::BarsAt(program) => BuiltProgram::PerHour(program),
             _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(NOT_BARS.to_owned())),
         }
