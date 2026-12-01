@@ -75,7 +75,8 @@ pub mod flag {
     pub const BREAK_BEFORE: u8 = ABSENT << 1;
     pub const BREAK_AFTER: u8 = BREAK_BEFORE << 1;
     pub const EXACT: u8 = BREAK_AFTER << 1;
-    pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT | EXACT;
+    pub const COARSE: u8 = EXACT << 1;
+    pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT | EXACT | COARSE;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -523,9 +524,17 @@ impl Prefix {
         if hi <= lo || hi <= self.start() || lo >= self.end() {
             return Summary::EMPTY;
         }
-        let i0 = usize::try_from((lo >> self.shift).max(self.first) - self.first).unwrap_or(0);
-        let i1 = usize::try_from(((hi - 1) >> self.shift).min(self.first + self.sums.len() as u64 - 1) - self.first).unwrap_or(0);
-        self.sums[i0..=i1].iter().fold(Summary::EMPTY, |s, b| s.then(*b))
+        let (lo, hi) = (lo.max(self.start()), hi.min(self.end()));
+        let unit = 1u64 << self.shift;
+        let (whole_lo, whole_hi) = (lo.div_ceil(unit), hi / unit);
+        let coarse = Summary { flags: flag::COARSE | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY };
+        if whole_lo >= whole_hi {
+            return coarse;
+        }
+        let head = if lo < whole_lo << self.shift { coarse } else { Summary::EMPTY };
+        let tail = if hi > whole_hi << self.shift { coarse } else { Summary::EMPTY };
+        let (i0, i1) = (usize::try_from(whole_lo - self.first).unwrap_or(0), usize::try_from(whole_hi - self.first).unwrap_or(0));
+        self.sums[i0..i1].iter().fold(head, |s, b| s.then(*b)).then(tail)
     }
 
     fn memory(&self) -> usize {
