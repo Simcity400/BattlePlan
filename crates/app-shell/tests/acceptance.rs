@@ -2719,3 +2719,15 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}", clicked["app"]["location"]);
     }
 }
+
+#[test]
+fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement() {
+    for seed in [1u64, 2, 3, 4] {
+        let run = Run::new(&format!("diagnostics-visits-{seed}"));
+        let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
+        let steps = script([vec![frames(1), json!("hold-pool"), go("Diagnostics"), frames(1), go("Folders"), frames(1), go("Diagnostics"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2)]]);
+        let end = run.play(steps, &[]);
+        let cache = &diagnostics_report(&end)["cache"];
+        assert_eq!(cache["visit"], 2, "seed {seed}: the shown measurement is the current visit's: {cache:#}");
+    }
+}
