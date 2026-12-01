@@ -213,6 +213,12 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 if shows < through {
                     return Err(format!("the level of 2^{unit_shift} hours shows through bucket {shows}, and the window needs bucket {through}: it is not stored that far yet"));
                 }
+                let needs = i64::from(chunks[chunk].last()).min(i64::from(edge_from) - 1);
+                if let Ok(needs) = i32::try_from(needs)
+                    && needs >= chunks[chunk].first()
+                {
+                    short(source.hours(chunk, needs, needs, &mut |_, _| cost.hour_entries += 1)?, needs)?;
+                }
             }
             reader.finish(|unit, parts| window.put(unit, parts, keys, &mut cost));
             let edge_chunk = crate::chunk_of(&chunks, edge_from).ok_or("the open bucket is outside the branch")?;
