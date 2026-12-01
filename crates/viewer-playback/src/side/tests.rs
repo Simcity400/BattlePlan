@@ -36,6 +36,142 @@ fn a_playing_seek_withholds_buildings_while_composition_holds_the_layers() {
 }
 
 #[test]
+fn a_missed_playing_window_withholds_raids_after_a_view_change_or_seek() {
+    use crate::overlay::RaidOverlaySource;
+    use viewer_foundation::perspective::Country;
+
+    let composes = Arc::new(Mutex::new(0));
+    let mut side = side("held raid overlay", Box::new(Sum::new(&composes)));
+    side.campaign_scripts = true;
+    side.products.lagging_scripts = true;
+    side.products.branch = Some(1);
+    side.products.ours = Some(7);
+    side.products.drawn_raid_source = Some(RaidOverlaySource {
+        branch: Some(1), seek: side.entry().playhead().epoch(), viewer: Some(7), schema: None,
+    });
+    (side.products.view.graphics.counters, side.products.view.graphics.raid_icons, side.products.view.sound) = (true, true, true);
+    let shown = side.products.view.clone();
+    let mut changed = shown.clone();
+    changed.perspective.country = Country::Tag("ENG".into());
+    let shared = Arc::clone(&side.shared);
+    let _held = super::lock(&shared.held);
+    assert!(side.window().is_none());
+    assert!(side.raids_drawable(&shown.perspective, true, true));
+    assert!(!side.raids_drawable(&shown.perspective, false, true));
+    assert!(!side.raids_drawable(&shown.perspective, true, false));
+    side.ask(changed.clone(), Head::Clock, None, None);
+    let country_matches = side.raids_drawable(&changed.perspective, true, true);
+    side.ask(shown.clone(), Head::Clock, None, None);
+    side.products.ours = Some(8);
+    let resolved_matches = side.raids_drawable(&shown.perspective, true, true);
+    side.products.ours = Some(7);
+    side.anchor(2, true, 1.0, true);
+    let seek_matches = side.raids_drawable(&shown.perspective, true, true);
+    assert_eq!((country_matches, resolved_matches, seek_matches), (false, false, false));
+}
+
+#[test]
+fn a_paused_picture_settles_when_the_scripts_worker_cannot_start() {
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+    use viewer_layers_political::scripts::{Held, NAME, Scripts};
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "refused Scripts worker"), quick()).unwrap();
+    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+    let triggers = Arc::new(assets.trigger_content.clone());
+    let policy = OrdersPolicy::MayLag;
+    let scripts = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy).fail_worker_start_for_test();
+    let mut view = View::default();
+    (view.graphics.counters, view.graphics.raid_icons) = (true, true);
+    let composes = Arc::new(Mutex::new(0));
+    let host = MapSide::with_orders_policy(entry, vec![Box::new(Sum::new(&composes)), Box::new(scripts)], view.clone(), policy).unwrap();
+    assert!(host.refusals().any(|(layer, why)| layer == NAME && why.contains("fixture refused the Scripts worker")));
+    let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
+    side.anchor(2, false, 0.0, true);
+    side.ask(view.clone(), Head::Still(2), None, None);
+    side.wait_window(|side| side.on_screen().is_some_and(|on| on.drawn == Some(2))).unwrap();
+    assert!(side.scripts_refused());
+    assert!(side.scripts_exact_at(2));
+    assert!(side.scripts_view_matches(&view));
+    assert!(side.scripts_overlay_matches(None));
+}
+
+#[test]
+fn a_scripts_schema_change_withholds_raids_and_keeps_the_overlay() {
+    use crate::overlay::RaidOverlaySource;
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+    use viewer_layers_political::scripts::{Held, Scripts};
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "overlay with a changing Scripts request"), quick()).unwrap();
+    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+    let triggers = Arc::new(assets.trigger_content.clone());
+    let policy = OrdersPolicy::MayLag;
+    let layer = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy);
+    let mut view = View::default();
+    (view.graphics.counters, view.graphics.raid_icons, view.sound) = (true, true, true);
+    let mut host = MapSide::with_orders_policy(entry, vec![Box::new(layer)], view.clone(), policy).unwrap();
+    let schema = |host: &MapSide| host.layer_parts().registered::<Scripts>().unwrap().schema();
+    let before = schema(&host);
+    assert!(before.is_some());
+    view.sound = false;
+    host.set_view(view.clone()).unwrap();
+    let after = schema(&host);
+    assert!(after.is_some() && before != after);
+
+    let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
+    let seek = side.entry().playhead().epoch();
+    let source = |schema| RaidOverlaySource { branch: Some(1), seek, viewer: Some(7), schema };
+    let before = source(before);
+    let after = source(after);
+    side.products.lagging_scripts = true;
+    side.products.branch = after.branch;
+    side.products.ours = after.viewer;
+    side.products.view = view.clone();
+    side.products.scripts_schema = after.schema.clone();
+    side.products.drawn_raid_source = Some(before);
+    side.products.retain_overlay_for(&after);
+    assert!(!side.products.overlay_withdrawn);
+    assert!(side.products.drawn_raid_source.is_some());
+    assert!(!side.raids_drawable(&view.perspective, true, false));
+
+    side.products.drawn_raid_source = Some(after);
+    assert!(side.raids_drawable(&view.perspective, true, false));
+}
+
+#[test]
+fn a_named_scripts_declaration_refusal_completes_an_exact_campaign_window() {
+    use replay_data::rows::TableId;
+    use viewer_layer_core::playhead_host::OrdersPolicy;
+    use viewer_layer_core::test_support::recorded::record;
+    use viewer_layers_political::scripts::{Held, Scripts};
+
+    let mut units = record("withheld Scripts schema", 8, |_, _| {});
+    Arc::make_mut(&mut units.kinds)[TableId::Countries.index()].clear();
+    let assets = Arc::new(viewer_raids::map::raids::test_support::unnamed_assets());
+    let triggers = Arc::new(assets.trigger_content.clone());
+    let policy = OrdersPolicy::MayLag;
+    let layer = Scripts::with(Held::new(assets, triggers, None, None), Vec::new()).for_first_picture(policy);
+    let mut view = View::default();
+    (view.graphics.counters, view.graphics.raid_icons) = (true, true);
+    let vision = viewer_layer_core::vision::Vision::new(Arc::new(viewer_layer_core::vision::Content::new(Err("no fog in the fixture".to_owned()))));
+    let mut host = MapSide::with_orders_policy(open(units, quick()).unwrap(), vec![Box::new(vision), Box::new(layer)], view.clone(), policy).unwrap();
+    host.set_overlay(Box::new(StubOverlay { pending_refusal: Arc::default(), refused: false, hour: None }));
+    assert!(host.vision_refused().is_some_and(|why| why.contains("Countries")));
+    let mut side = SideThread::new(host, Arc::new(|| {})).unwrap();
+    side.anchor(2, false, 0.0, true);
+    side.ask(view, Head::Stepped(2), None, None);
+    let mut window = side.stepped_window(2).unwrap();
+    assert!(window.side().refusals().any(|(layer, why)| layer == viewer_layers_political::scripts::NAME && why.contains("Countries")));
+    window.take(super::Wants { warnings: true, highlight: false });
+    drop(window);
+    assert!(side.scripts_refused());
+    assert!(side.scripts_exact_at(2));
+    assert!(side.scripts_overlay_matches(None));
+    assert!(!side.products().overlay_coming());
+}
+
+#[test]
 fn the_first_playing_repaint_withholds_buildings_for_the_previous_recorded_country() {
     use replay_columnar::manifest::Status;
     use replay_columnar::state::Cell;
@@ -407,7 +543,10 @@ struct StubOverlay {
 
 impl viewer_layer_core::playhead_host::Overlaying<crate::map_open::Products> for StubOverlay {
     fn ask(&mut self, _ask: crate::overlay::Ask) {}
-    fn ask_step(&mut self, side: viewer_layer_core::playhead_host::OverlayStep<'_>, _whole: bool, _lay: bool, _moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool {
+    fn ask_step(&mut self, mut side: viewer_layer_core::playhead_host::OverlayStep<'_>, whole: bool, _lay: bool, _moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool {
+        if side.layers.registered::<viewer_layer_core::vision::Vision>().is_some() && side.vision(whole).is_err() {
+            return false;
+        }
         self.hour = side.applied;
         true
     }

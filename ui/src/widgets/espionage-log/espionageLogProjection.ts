@@ -301,6 +301,7 @@ function buildEspionageRow(
 export const espionageLogProjection: TableProjection<EspionageLogProjectionOptions> = registerFamilyProjection({
   kind: 'espionage-log',
   family: 'table',
+  playback: () => true,
   project(readView, options): TableModel {
     const hour = readView.hour;
     const refused = readView.refused('main');
@@ -316,6 +317,7 @@ export const espionageLogProjection: TableProjection<EspionageLogProjectionOptio
     }
     const boundary = newIdentityBoundary();
     let nextProgressChange = Infinity;
+    const timers: unknown[] = [];
     const readAt = source.at ?? hour;
     const { slots, rows, windowOffset, totalRows, gapBefore } = projectPagedSlots(
       source,
@@ -323,6 +325,7 @@ export const espionageLogProjection: TableProjection<EspionageLogProjectionOptio
       readView.rowWindow,
       rawRow => {
         const built = buildEspionageRow(readView, rawRow, readAt, options.artwork, boundary);
+        timers.push([rawRow.key, rawRow.status, rawRow.startHour, rawRow.durationDays]);
         if (!source.frozen && built.nextChangeAt > hour && built.nextChangeAt < nextProgressChange) nextProgressChange = built.nextChangeAt;
         return built.row;
       },
@@ -355,6 +358,7 @@ export const espionageLogProjection: TableProjection<EspionageLogProjectionOptio
       ...(gapBefore?.length ? { gapBefore } : {}),
       nextChangeAt,
       rowTimeBoundaries: false,
+      fillPlayback: { structure: { fields: [source.frozen === true, timers] }, columns: ['progress'], withinReading: true },
       kindFilter: { key: 'types', noun: 'operations', allLabel: 'All operations', items: espionageTypeFilterItems(rawHead?.operationTypes ?? [], options.selected, Math.min(hour, source.at ?? hour)), selected: options.selected },
       titleSummary,
       ...(source.missing.length > 0 && titleSummary ? { titleSummaryPartial: 'Count from recorded hours' } : {}),

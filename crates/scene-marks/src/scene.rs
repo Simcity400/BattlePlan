@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, HitShape
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{Key, Point, Rect, Transform, Tween};
+use crate::{BandHit, Key, Point, Rect, Transform, Tween};
 
 pub(crate) const BLANK: u32 = 0;
 const UNPLACED: u32 = u32::MAX;
@@ -131,6 +131,14 @@ struct ItemState {
     nodes: Vec<BuiltNode>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Fading {
+    above: u32,
+    group: Option<Key>,
+    clip: Option<Rect>,
+    hit: BuiltHit,
+}
+
 #[derive(Clone, Debug)]
 pub struct Scene {
     pool: Vec<Record>,
@@ -139,6 +147,7 @@ pub struct Scene {
     seq: Vec<Key>,
     order: Vec<u32>,
     items: Vec<ItemState>,
+    fading: Vec<Fading>,
     present: usize,
     need: usize,
     slots: Vec<Option<SlotState>>,
@@ -152,6 +161,7 @@ pub struct Scene {
     fraction: f32,
     opacity: f32,
     generation: u64,
+    pick_epoch: u64,
     stats: ReconcileStats,
     faults: Vec<Fault>,
     resolved: std::cell::OnceCell<Resolved>,
@@ -231,6 +241,7 @@ impl Scene {
             seq: Vec::new(),
             order: Vec::new(),
             items: Vec::new(),
+            fading: Vec::new(),
             present: 0,
             need: 0,
             slots: vec![None],
@@ -244,6 +255,7 @@ impl Scene {
             fraction: 1.0,
             opacity: 1.0,
             generation: 0,
+            pick_epoch: 0,
             stats: ReconcileStats::default(),
             faults: Vec::new(),
             resolved: std::cell::OnceCell::new(),
@@ -309,6 +321,7 @@ impl Scene {
 
     fn apply(&mut self, build: &mut Build, fades: Fades) {
         self.generation += 1;
+        self.pick_epoch += 1;
         let generation = self.generation;
         let revived = self.reconcile_slots(build, fades);
         self.stats = ReconcileStats {
@@ -498,7 +511,57 @@ impl Scene {
             })
     }
 
+    fn leaving(&mut self, build: &Build, generation: u64) -> Vec<(Option<Key>, Fading)> {
+        let exiting = |slots: &[Option<SlotState>], slot: u16| slots[usize::from(slot)].as_ref().is_some_and(|s| s.exiting);
+        let old = std::mem::take(&mut self.fading);
+        if old.is_empty() && !self.slots.iter().flatten().any(|s| s.exiting) {
+            return Vec::new();
+        }
+        let doomed = |group: Option<Key>| group.is_some_and(|g| build.dropped.contains(&g));
+        let kept: KeyMap<()> = build.items.iter().filter(|it| it.kept).filter_map(|it| it.group.map(|(k, _)| (k, ()))).collect();
+        let mut anchor = None;
+        let mut out = Vec::new();
+        let mut old = old.into_iter().peekable();
+        for (i, it) in self.items.iter().enumerate() {
+            while let Some(f) = old.next_if(|f| f.above as usize <= i) {
+                if exiting(&self.slots, f.hit.slot) && !doomed(f.group) {
+                    out.push((anchor, f));
+                }
+            }
+            let group = it.group.map(|(k, _)| k);
+            let still = group.is_some_and(|g| kept.contains_key(&g));
+            for m in &it.marks {
+                if still || self.marks.get(m).is_some_and(|st| st.seen == generation) {
+                    anchor = Some(*m);
+                }
+            }
+            if still || doomed(group) {
+                continue;
+            }
+            for h in it.hits.iter().filter(|h| exiting(&self.slots, h.slot)) {
+                out.push((anchor, Fading { above: 0, group, clip: self.clip_rect(h.clip), hit: *h }));
+            }
+        }
+        out.extend(old.filter(|f| exiting(&self.slots, f.hit.slot) && !doomed(f.group)).map(|f| (anchor, f)));
+        out
+    }
+
+    fn settle_leaving(&mut self, leaving: Vec<(Option<Key>, Fading)>) {
+        if leaving.is_empty() {
+            return;
+        }
+        let mut above: KeyMap<u32> = KeyMap::default();
+        for (i, it) in self.items.iter().enumerate() {
+            for m in &it.marks {
+                above.insert(*m, i as u32 + 1);
+            }
+        }
+        self.fading = leaving.into_iter().map(|(anchor, f)| Fading { above: anchor.and_then(|k| above.get(&k).copied()).unwrap_or(0), ..f }).collect();
+        self.fading.sort_by_key(|f| f.above);
+    }
+
     fn restructure(&mut self, build: &mut Build, generation: u64) {
+        let leaving = self.leaving(build, generation);
         let mut old_items: KeyMap<ItemState> =
             std::mem::take(&mut self.items).into_iter().filter_map(|it| it.group.map(|(k, _)| (k, it))).collect();
         let ends = build.ends();
@@ -535,6 +598,7 @@ impl Scene {
         }
         drop(nodes);
         self.items = items;
+        self.settle_leaving(leaving);
         self.present = present.len();
 
         let mut anchors: KeyMap<Vec<Key>> = KeyMap::default();
@@ -818,6 +882,7 @@ impl Scene {
             return;
         }
         let slots = &self.slots;
+        self.fading.retain(|f| slots[usize::from(f.hit.slot)].is_some());
         let marks = &mut self.marks;
         let free = &mut self.free;
         let order = &mut self.order;
@@ -855,15 +920,19 @@ impl Scene {
 
     fn retire(&mut self, keys: &KeyMap<()>) {
         self.seq.retain(|k| !keys.contains_key(k));
+        let mut slots = Vec::new();
         for key in keys.keys() {
             if let Some(st) = self.marks.remove(key) {
+                slots.push(st.slot);
                 self.give_back(st);
             }
         }
+        self.fading.retain(|f| !slots.contains(&f.hit.slot));
     }
 
     pub fn advance(&mut self, dt: f32) {
         let mut any_dead = false;
+        let mut crossed = false;
         let mut moving = std::mem::take(&mut self.moving);
         moving.retain(|&i| {
             #[cfg(test)]
@@ -873,7 +942,9 @@ impl Scene {
                 st.queued = false;
                 return false;
             }
+            let before = st.fade >= 0.5;
             st.fade = (st.fade + st.rate * dt).clamp(0.0, 1.0);
+            crossed |= before != (st.fade >= 0.5);
             if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
                 st.rate = 0.0;
                 st.queued = false;
@@ -883,6 +954,7 @@ impl Scene {
             st.rate != 0.0
         });
         self.moving = moving;
+        self.pick_epoch += u64::from(crossed);
         if any_dead {
             self.release_dead_slots();
             let end = self.seq.iter().map(|k| &self.marks[k]).filter(|st| st.at != UNPLACED).map(|st| st.at + st.cap).max().unwrap_or(0);
@@ -907,8 +979,13 @@ impl Scene {
         if !same_transform(&st.base, &transform) {
             st.base = transform;
             self.dirty_slots.push(u32::from(idx));
+            self.pick_epoch += 1;
         }
         true
+    }
+
+    pub fn pick_epoch(&self) -> u64 {
+        self.pick_epoch
     }
 
     pub fn transform(&self, key: Key) -> Option<Transform> {
@@ -920,6 +997,7 @@ impl Scene {
         if self.fraction != fraction {
             self.fraction = fraction;
             self.widget_dirty = true;
+            self.pick_epoch += 1;
         }
     }
 
@@ -1033,21 +1111,73 @@ impl Scene {
     }
 
     pub fn pick(&self, point: Point) -> Option<Hit> {
-        self.items.iter().rev().flat_map(|it| it.hits.iter().rev()).find_map(|h| self.posed(h, point))
+        self.regions().find_map(|(h, clip)| self.posed(h, clip, point))
     }
 
-    pub fn extent(&self, key: Key) -> Option<Rect> {
-        self.items.iter().rev().flat_map(|it| it.hits.iter().rev()).filter(|h| h.key == key).find_map(|h| {
-            let rect = clipped(h.shape.extent(&self.slot_transform(h.slot), self.fraction), self.clip_rect(h.clip));
-            (!rect.is_empty()).then_some(rect)
+    fn regions(&self) -> impl Iterator<Item = (&BuiltHit, Option<Rect>)> + '_ {
+        (0..=self.items.len()).rev().flat_map(move |above| {
+            let (lo, hi) = (self.fading.partition_point(|f| (f.above as usize) < above), self.fading.partition_point(|f| (f.above as usize) <= above));
+            let leaving = self.fading[lo..hi].iter().rev().map(|f| (&f.hit, f.clip));
+            let own = above.checked_sub(1).map_or(&[][..], |i| &self.items[i].hits[..]);
+            leaving.chain(own.iter().rev().map(move |h| (h, self.clip_rect(h.clip))))
         })
     }
 
-    fn posed(&self, h: &BuiltHit, point: Point) -> Option<Hit> {
+    fn takes_input(&self, slot: u16) -> bool {
+        self.slots.get(usize::from(slot)).and_then(Option::as_ref).is_none_or(|s| s.fade >= 0.5)
+    }
+
+    pub fn extent(&self, key: Key) -> Option<Rect> {
+        self.regions().filter(|(h, _)| h.key == key).find_map(|(h, clip)| self.region_extent(h, clip))
+    }
+
+    pub fn hit_regions(&self) -> impl Iterator<Item = (Key, Option<Rect>)> + '_ {
+        self.regions().map(|(h, clip)| (h.key, self.region_extent(h, clip)))
+    }
+
+    fn region_extent(&self, h: &BuiltHit, clip: Option<Rect>) -> Option<Rect> {
+        if !self.takes_input(h.slot) {
+            return None;
+        }
+        let t = self.slot_transform(h.slot);
+        let rect = clipped(h.shape.extent(&t, self.fraction), clip);
+        (!rect.is_empty() && clip.is_none_or(|c| h.shape.meets(&t, self.fraction, c))).then_some(rect)
+    }
+
+    pub fn regions_at(&self, point: Point) -> impl Iterator<Item = (usize, Key, Rect)> + '_ {
+        self.regions().enumerate().filter_map(move |(i, (h, clip))| self.posed(h, clip, point).map(|hit| (i, hit.key, hit.rect)))
+    }
+
+    pub fn drawn_regions(&self, at: &[(f32, f32)]) -> Vec<Option<DrawnRegion>> {
+        self.order
+            .iter()
+            .filter(|&&i| i != BLANK)
+            .map(|&i| {
+                let r = &self.pool[i as usize];
+                let s = self.slot_record(usize::from(r.slot));
+                let clip = self.clip_rect(r.clip);
+                let (extent, mut points) = record_shape(r, &s, self.fraction, clip, at)?;
+                for p in &mut points {
+                    *p = p.filter(|&p| record_paints(r, &s, self.fraction, p));
+                }
+                let extent = clipped(extent, clip);
+                (s.opacity > 0.0 && !extent.is_empty()).then_some(DrawnRegion { extent, points })
+            })
+            .collect()
+    }
+
+    pub fn painted_over(&self, drawn: usize, point: Point) -> bool {
+        self.order.iter().filter(|&&i| i != BLANK).skip(drawn + 1).any(|&i| {
+            let r = &self.pool[i as usize];
+            let s = self.slot_record(usize::from(r.slot));
+            s.opacity > 0.0 && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && record_paints(r, &s, self.fraction, point)
+        })
+    }
+
+    fn posed(&self, h: &BuiltHit, clip: Option<Rect>, point: Point) -> Option<Hit> {
         #[cfg(test)]
         crate::work::add(&crate::work::HIT_TESTS, 1);
-        let clip = self.clip_rect(h.clip);
-        if clip.is_some_and(|c| !c.contains(point)) {
+        if !self.takes_input(h.slot) || clip.is_some_and(|c| !c.contains(point)) {
             return None;
         }
         let t = self.slot_transform(h.slot);
@@ -1062,7 +1192,7 @@ impl Scene {
     }
 
     pub fn hit_keys(&self) -> impl Iterator<Item = Key> + '_ {
-        self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key))
+        self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key)).chain(self.fading.iter().map(|f| f.hit.key))
     }
 
     pub fn semantics(&self) -> Vec<Node> {
@@ -1208,14 +1338,15 @@ impl HitShape {
     fn contains(&self, t: &Transform, f: f32, p: Point) -> bool {
         match *self {
             HitShape::Rect(r) => transform_rect(t, rect_at(r, f)).contains(p),
-            HitShape::Band(band) => band.posed(t).contains(p, f),
+            HitShape::Band(band) => band.posed(t, f).contains(p, f),
             HitShape::Sector { centre, radii, angles } => {
                 let (a0, a1) = angles_at(angles, f);
                 let span = (a1 - a0).abs();
                 let c = t.apply(centre);
                 let (dx, dy) = (p.x - c.x, p.y - c.y);
                 let r = dx.hypot(dy);
-                span > 0.0 && r >= radii.0 && r < radii.1 && (span >= std::f32::consts::TAU || (dy.atan2(dx) - a0.min(a1)).rem_euclid(std::f32::consts::TAU) < span)
+                let lo = a0.min(a1).rem_euclid(std::f32::consts::TAU);
+                span > 0.0 && r >= radii.0 && r < radii.1 && (span >= std::f32::consts::TAU || (dy.atan2(dx) - lo).rem_euclid(std::f32::consts::TAU) < span)
             }
         }
     }
@@ -1224,8 +1355,8 @@ impl HitShape {
         match *self {
             HitShape::Rect(r) => transform_rect(t, rect_at(r, f)),
             HitShape::Band(band) => {
-                let posed = band.posed(t);
-                let (y0, y1) = posed.edges.from.lerp(posed.edges.to, f).span();
+                let posed = band.posed(t, f);
+                let (y0, y1) = posed.edges.from.span();
                 Rect::new(posed.x.0.min(posed.x.1), y0, posed.x.0.max(posed.x.1), y1)
             }
             HitShape::Sector { centre, radii, angles } => {
@@ -1233,6 +1364,194 @@ impl HitShape {
                 arc_extent(t.apply(centre), radii, a0.min(a1), a0.max(a1))
             }
         }
+    }
+
+    fn meets(&self, t: &Transform, f: f32, clip: Rect) -> bool {
+        match *self {
+            HitShape::Rect(r) => !clipped(transform_rect(t, rect_at(r, f)), Some(clip)).is_empty(),
+            HitShape::Band(band) => band_meets(&band.posed(t, f), clip),
+            HitShape::Sector { centre, radii, angles } => {
+                let (a0, a1) = angles_at(angles, f);
+                sector_meets(t.apply(centre), radii, a0.min(a1), (a1 - a0).abs(), clip)
+            }
+        }
+    }
+}
+
+fn band_meets(band: &BandHit, clip: Rect) -> bool {
+    let (bx0, bx1) = (band.x.0.min(band.x.1), band.x.0.max(band.x.1));
+    let (ox0, ox1) = (bx0.max(clip.x0), bx1.min(clip.x1));
+    if !(ox0 < ox1) {
+        return false;
+    }
+    let ease = |x: f32| crate::builder::band_ease((x - band.x.0) / (band.x.1 - band.x.0), band.curvature).0;
+    let (ea, eb) = (ease(ox0), ease(ox1));
+    let e = band.edges.from;
+    let (upper, lower) = if e.a0 <= e.a1 && e.b0 <= e.b1 { ((e.a0, e.b0 - e.a0), (e.a1, e.b1 - e.a1)) } else { ((e.a1, e.b1 - e.a1), (e.a0, e.b0 - e.a0)) };
+    let above = (clip.y1 - upper.0, -upper.1);
+    let below = (lower.0 - clip.y0, lower.1);
+    let thick = (lower.0 - upper.0, lower.1 - upper.1);
+    affine_positive_somewhere((ea.min(eb), ea.max(eb)), &[above, below, thick])
+}
+
+fn affine_positive_somewhere(range: (f32, f32), terms: &[(f32, f32)]) -> bool {
+    let ((mut lo, mut lo_open), (mut hi, mut hi_open)) = ((range.0, false), (range.1, false));
+    for &(p, q) in terms {
+        if q == 0.0 {
+            if p <= 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let root = -p / q;
+        if q > 0.0 && root >= lo {
+            (lo, lo_open) = (root, true);
+        } else if q < 0.0 && root <= hi {
+            (hi, hi_open) = (root, true);
+        }
+    }
+    lo < hi || (lo == hi && !lo_open && !hi_open)
+}
+
+fn sector_meets(c: Point, radii: (f32, f32), lo: f32, span: f32, clip: Rect) -> bool {
+    use std::f32::consts::TAU;
+    let (r0, r1) = (radii.0.max(0.0), radii.1);
+    if !(r1 > r0 && span > 0.0 && clip.x0 < clip.x1 && clip.y0 < clip.y1) {
+        return false;
+    }
+    let near = Point::new((clip.x0 - c.x).max(0.0).max(c.x - clip.x1), (clip.y0 - c.y).max(0.0).max(c.y - clip.y1));
+    let far = Point::new((c.x - clip.x0).abs().max((clip.x1 - c.x).abs()), (c.y - clip.y0).abs().max((clip.y1 - c.y).abs()));
+    if near.x.hypot(near.y) > r1 || far.x.hypot(far.y) < r0 {
+        return false;
+    }
+    if span >= TAU {
+        return true;
+    }
+    let lo = lo.rem_euclid(TAU);
+    let hi = lo + span;
+    let within = |dx: f32, dy: f32| (dy.atan2(dx) - lo).rem_euclid(TAU) <= span;
+    let holds = |p: Point| p.x >= clip.x0 && p.x <= clip.x1 && p.y >= clip.y0 && p.y <= clip.y1;
+    let corners = [Point::new(clip.x0, clip.y0), Point::new(clip.x1, clip.y0), Point::new(clip.x1, clip.y1), Point::new(clip.x0, clip.y1)];
+    if corners.iter().any(|p| {
+        let (dx, dy) = (p.x - c.x, p.y - c.y);
+        let r = dx.hypot(dy);
+        r >= r0 && r <= r1 && within(dx, dy)
+    }) {
+        return true;
+    }
+    let at = |a: f32, r: f32| Point::new(c.x + r * a.cos(), c.y + r * a.sin());
+    for a in [lo, hi] {
+        let (p, q) = (at(a, r0), at(a, r1));
+        if holds(p) || holds(q) || segment_meets(p, q, clip) {
+            return true;
+        }
+    }
+    for r in [r0, r1].into_iter().filter(|r| *r > 0.0) {
+        for x in [clip.x0, clip.x1] {
+            let h = r * r - (x - c.x) * (x - c.x);
+            if h >= 0.0 && [h.sqrt(), -h.sqrt()].into_iter().any(|s| (clip.y0..=clip.y1).contains(&(c.y + s)) && within(x - c.x, s)) {
+                return true;
+            }
+        }
+        for y in [clip.y0, clip.y1] {
+            let h = r * r - (y - c.y) * (y - c.y);
+            if h >= 0.0 && [h.sqrt(), -h.sqrt()].into_iter().any(|s| (clip.x0..=clip.x1).contains(&(c.x + s)) && within(s, y - c.y)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segment_meets(p: Point, q: Point, clip: Rect) -> bool {
+    let (dx, dy) = (q.x - p.x, q.y - p.y);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (step, room) in [(-dx, p.x - clip.x0), (dx, clip.x1 - p.x), (-dy, p.y - clip.y0), (dy, clip.y1 - p.y)] {
+        if step == 0.0 {
+            if room < 0.0 {
+                return false;
+            }
+        } else {
+            let t = room / step;
+            if step < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    t0 <= t1
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct DrawnRegion {
+    pub extent: Rect,
+    pub points: Vec<Option<Point>>,
+}
+
+fn record_shape(r: &Record, s: &SlotRecord, fraction: f32, clip: Option<Rect>, at: &[(f32, f32)]) -> Option<(Rect, Vec<Option<Point>>)> {
+    use crate::record::{flag, kind};
+    let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
+    let xf = |x: f32, y: f32| Point::new(x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
+    let span = |p: Point, q: Point| Rect::new(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y));
+    let lo = a.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = a.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let (extent, place): (Rect, &dyn Fn(f32, f32) -> Point) = match r.kind {
+        kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
+            let shown = clipped(span(xf(a[0], a[1]), xf(a[2], a[3])), clip);
+            return Some((shown, at.iter().map(|&(u, v)| (!shown.is_empty()).then(|| Point::new(lerp(shown.x0, shown.x1, u), lerp(shown.y0, shown.y1, v)))).collect()));
+        }
+        kind::CAPSULE => (span(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]), &|u, _| xf(lerp(a[0], a[2], u), lerp(a[1], a[3], u))),
+        kind::TRAPEZOID => (span(xf(a[0], a[2].min(a[3]).min(r.b[0])), xf(a[1], a[2].max(a[3]).max(r.b[0]))), &|u, v| xf(lerp(a[0], a[1], u), lerp(lerp(a[2], a[3], u), r.b[0], v))),
+        kind::BAND => (span(xf(r.b[0], lo), xf(r.b[1], hi)), &|u, v| {
+            let e = crate::builder::band_ease(u, r.b[2]).0;
+            xf(lerp(r.b[0], r.b[1], u), lerp(lerp(a[0], a[2], e), lerp(a[1], a[3], e), v))
+        }),
+        kind::SECTOR => (arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3])), &|u, v| {
+            let c = xf(r.b[0], r.b[1]);
+            let (angle, radius) = (lerp(a[2].min(a[3]), a[2].max(a[3]), u), lerp(a[0], a[1], v));
+            Point::new(c.x + radius * angle.cos(), c.y + radius * angle.sin())
+        }),
+        _ => return None,
+    };
+    Some((extent, at.iter().map(|&(u, v)| Some(place(u, v)).filter(|p| clip.is_none_or(|c| c.contains(*p)))).collect()))
+}
+
+fn record_paints(r: &Record, s: &SlotRecord, fraction: f32, p: Point) -> bool {
+    use crate::record::{flag, kind};
+    let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
+    let xf = |x: f32, y: f32| Point::new(x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
+    let between = |v: f32, e0: f32, e1: f32| v >= e0.min(e1) && v < e0.max(e1);
+    let local = Point::new((p.x - s.translate[0]) / s.scale[0], (p.y - s.translate[1]) / s.scale[1]);
+    match r.kind {
+        kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
+            let (q0, q1) = (xf(a[0], a[1]), xf(a[2], a[3]));
+            between(p.x, q0.x, q1.x) && between(p.y, q0.y, q1.y)
+        }
+        kind::CAPSULE => {
+            let (q0, q1) = (xf(a[0], a[1]), xf(a[2], a[3]));
+            let (dx, dy) = (q1.x - q0.x, q1.y - q0.y);
+            let len = dx * dx + dy * dy;
+            let t = if len > 0.0 { (((p.x - q0.x) * dx + (p.y - q0.y) * dy) / len).clamp(0.0, 1.0) } else { 0.0 };
+            (p.x - q0.x - t * dx).hypot(p.y - q0.y - t * dy) <= r.b[0]
+        }
+        kind::TRAPEZOID => {
+            let u = (local.x - a[0]) / (a[1] - a[0]);
+            between(local.x, a[0], a[1]) && between(local.y, lerp(a[2], a[3], u), r.b[0])
+        }
+        kind::BAND => {
+            let u = (local.x - r.b[0]) / (r.b[1] - r.b[0]);
+            let e = crate::builder::band_ease(u, r.b[2]).0;
+            between(local.x, r.b[0], r.b[1]) && between(local.y, lerp(a[0], a[2], e), lerp(a[1], a[3], e))
+        }
+        kind::SECTOR => {
+            let c = xf(r.b[0], r.b[1]);
+            let (dx, dy) = (p.x - c.x, p.y - c.y);
+            let (lo, span) = (a[2].min(a[3]), (a[3] - a[2]).abs());
+            let radius = dx.hypot(dy);
+            span > 0.0 && radius >= a[0] && radius < a[1] && (span >= std::f32::consts::TAU || (dy.atan2(dx) - lo.rem_euclid(std::f32::consts::TAU)).rem_euclid(std::f32::consts::TAU) < span)
+        }
+        _ => false,
     }
 }
 
@@ -1249,6 +1568,9 @@ fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
     if hi - lo >= TAU {
         return Rect::new(c.x - r1, c.y - r1, c.x + r1, c.y + r1);
     }
+    let span = hi - lo;
+    let lo = lo.rem_euclid(TAU);
+    let hi = lo + span;
     let mut out = Rect::new(f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     let mut take = |a: f32, r: f32| {
         let (x, y) = (c.x + r * a.cos(), c.y + r * a.sin());
@@ -1258,10 +1580,13 @@ fn arc_extent(c: Point, radii: (f32, f32), lo: f32, hi: f32) -> Rect {
         take(a, r0.max(0.0));
         take(a, r1);
     }
-    let mut k = (lo / FRAC_PI_2).ceil();
-    while k * FRAC_PI_2 < hi {
-        take(k * FRAC_PI_2, r1);
-        k += 1.0;
+    let first = (lo / FRAC_PI_2).ceil() as i32;
+    for k in first..=first + 4 {
+        let a = k as f32 * FRAC_PI_2;
+        if a >= hi {
+            break;
+        }
+        take(a, r1);
     }
     out
 }

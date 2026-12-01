@@ -50,7 +50,10 @@ pub struct Pool<D: Send + 'static> {
     sent: u64,
     received: u64,
     failing: u32,
+    doing: Arc<Mutex<Vec<(u64, String)>>>,
 }
+
+pub const BACKGROUND: &str = "a background job";
 
 impl<D: Send + 'static> Pool<D> {
     pub fn new(threads: usize, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
@@ -79,16 +82,26 @@ impl<D: Send + 'static> Pool<D> {
                 }
             })?);
         }
-        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0 })
+        Ok(Self { jobs: Some(jobs), done, threads: spawned, sent: 0, received: 0, failing: 0, doing: Arc::default() })
     }
 
     pub fn run(&mut self, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
+        self.run_named(BACKGROUND.to_owned(), task, failed);
+    }
+
+    pub fn run_named(&mut self, name: String, task: impl FnOnce() -> D + Send + 'static, failed: impl FnOnce(String) -> D + Send + 'static) {
         let injected = self.failing > 0;
         self.failing = self.failing.saturating_sub(1);
-        let guarded = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || if injected { Err(INJECTED.to_owned()) } else { Ok(task()) })) {
-            Ok(Ok(done)) => done,
-            Ok(Err(why)) => failed(why),
-            Err(payload) => failed(panic_text(payload.as_ref())),
+        let (doing, id) = (Arc::clone(&self.doing), self.sent);
+        let guarded = move || {
+            doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
+            let done = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || if injected { Err(INJECTED.to_owned()) } else { Ok(task()) })) {
+                Ok(Ok(done)) => done,
+                Ok(Err(why)) => failed(why),
+                Err(payload) => failed(panic_text(payload.as_ref())),
+            };
+            doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(running, _)| *running != id);
+            done
         };
         if let Some(jobs) = &self.jobs
             && jobs.send(Box::new(guarded)).is_ok()
@@ -107,8 +120,22 @@ impl<D: Send + 'static> Pool<D> {
         out
     }
 
+    pub fn threads(&self) -> usize {
+        self.threads.len()
+    }
+
     pub fn in_flight(&self) -> u64 {
         self.sent - self.received
+    }
+
+    pub fn doing(&self) -> Vec<String> {
+        self.doing.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(_, name)| name.clone()).collect()
+    }
+
+    pub fn wait_until(&mut self, deadline: std::time::Instant) -> Option<D> {
+        let one = self.done.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok();
+        self.received += u64::from(one.is_some());
+        one
     }
 
     pub fn wait_one(&mut self) -> Option<D> {
@@ -122,9 +149,7 @@ impl<D: Send + 'static> Pool<D> {
 impl<D: Send + 'static> Drop for Pool<D> {
     fn drop(&mut self) {
         self.jobs = None;
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        self.threads.clear();
     }
 }
 

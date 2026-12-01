@@ -280,6 +280,54 @@ fn clicking_a_marker_seeks_to_its_hour_and_a_legend_entry_focuses_its_series() {
     assert!(dimmed.layout.line(&RowKey::from("GER")).unwrap().opacity < 1.0);
 }
 
+fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, size);
+    panel.set_body(widget_core::Body::Picture);
+    panel
+}
+
+#[test]
+fn clicking_an_icon_over_a_nearby_tick_seeks_to_the_icon() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut panel = chart_panel((800.0, 260.0));
+    panel.set_model(widget_core::model::Valid::new(crowded()).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    let (icon, tick) = (&l.markers[0], &l.markers[1]);
+    assert!(icon.icon.is_some() && tick.icon.is_none());
+    let at = Point::new(icon.hit.centre().x, l.marker_lane.centre().y);
+    let tick_x = icon.hit.centre().x + (tick.at - icon.at) * l.px_per_hour;
+    assert!((tick_x - at.x).abs() < f32::midpoint(tick.hit.width(), 0.0), "the tick's hit reaches under the icon's centre");
+    let _ = panel.pointer_move(&cx, at);
+    let mut intents = panel.press(&cx, at, widget_core::Button::Primary);
+    intents.extend(panel.release(&cx, at, widget_core::Button::Primary));
+    assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }], "the icon painted over the tick takes the click");
+}
+
+#[test]
+fn a_reading_change_during_a_plot_press_cannot_pin_a_different_hour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 24, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let at = panel.layout().unwrap().plot.centre();
+    let _ = panel.pointer_move(&cx, at);
+    let pressed = panel.state().hover.expect("an hour under the pointer");
+    let _ = panel.press(&cx, at, widget_core::Button::Primary);
+    panel.set_model(widget_core::model::Valid::new(b).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_ne!(panel.layout().unwrap().hour_at(at.x), pressed, "the window moved under the still pointer");
+    let _ = panel.release(&cx, at, widget_core::Button::Primary);
+    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: pressed, gap: None }), "the click pins the hour it pressed");
+}
+
 #[test]
 fn time_ticks_label_days_months_and_years_as_today() {
     let st = FamilyStyles::at(Scale::ONE).time_chart;
@@ -1430,6 +1478,59 @@ fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glid
     let x = l.plot.x0 + 100.0 * l.plot.width() / (l.window_next.1 - l.window_next.0);
     let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
     assert_eq!(panel.state().hover, Some(shown), "at fraction 1 the screen shows the next window");
+}
+
+#[test]
+fn an_hour_tooltip_points_at_the_column_the_screen_shows_during_a_glide() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    for f in [0.0, 0.5, 1.0] {
+        panel.pose(&cx, &Clock::still(f));
+        let _ = panel.pointer_move(&cx, Point::new(l.plot.x0 + 0.4 * l.plot.width(), l.plot.centre().y));
+        let hour = panel.state().hover.expect("an hour under the pointer");
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(f));
+        let at = (hour - l.origin) as f32;
+        let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
+        let drawn = l.plot.x0 + (at - w0) * l.plot.width() / (w1 - w0);
+        let anchor = panel.tooltip().expect("the hovered hour's tooltip").anchor;
+        assert!((anchor.x0 - drawn).abs() < 0.05, "at {f} the hour {hour} is drawn at x {drawn} and its tooltip points at {}", anchor.x0);
+        assert_eq!((anchor.y0, anchor.y1), (l.plot.y0, l.plot.y1));
+    }
+}
+
+#[test]
+fn a_resting_pointer_s_tooltip_names_the_hour_drawn_under_it_as_the_chart_glides() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    let x = l.plot.x0 + 0.4 * l.plot.width();
+    let _ = panel.pose(&cx, &Clock::still(0.0));
+    let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
+    panel.rebuild(&cx, Fades::NONE);
+    for f in [0.0, 0.5, 1.0] {
+        let _ = panel.pose(&cx, &Clock::still(f));
+        let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
+        let under = w0 + (x - l.plot.x0) * (w1 - w0) / l.plot.width();
+        let hour = l.origin + under.round() as i32;
+        let drawn = l.plot.x0 + (under.round() - w0) * l.plot.width() / (w1 - w0);
+        let tip = panel.tooltip().expect("the hour under the resting pointer");
+        assert_eq!(tip.hour, Some(hour), "at {f} the pointer rests over the hour {hour}");
+        assert!((tip.anchor.x0 - drawn).abs() < 0.05, "at {f} the hour {hour} is drawn at {drawn} and its tooltip points at {}", tip.anchor.x0);
+    }
 }
 
 #[test]

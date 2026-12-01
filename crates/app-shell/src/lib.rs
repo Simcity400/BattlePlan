@@ -14,6 +14,7 @@ pub mod io;
 pub mod lane;
 pub mod map;
 pub mod pool;
+pub mod publish;
 pub mod script;
 pub mod settings_page;
 pub mod shell;

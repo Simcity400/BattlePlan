@@ -89,8 +89,12 @@ impl Family for Timeline {
         layout.drawn()
     }
 
-    fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget, _: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &TimelineModel, layout: &TimelineLayout, target: &TimelineTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        let mut tip = tooltip(model, layout, target)?;
+        if let (Some(r), TimelineTarget::Run(..) | TimelineTarget::Gap(..)) = (posed, target) {
+            tip.anchor = Rect::new(r.x0, tip.anchor.y0, r.x1, tip.anchor.y1);
+        }
+        Some(tip)
     }
 }
 

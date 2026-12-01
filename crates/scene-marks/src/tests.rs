@@ -319,6 +319,100 @@ fn an_entering_row_fades_in_and_a_returning_row_revives() {
     assert_eq!(bytes(&shown.draw_list()), bytes(&scene.draw_list()));
 }
 
+fn layers(names: &[&str], grouped: bool) -> Build {
+    let mut b = SceneBuilder::new();
+    for &name in names {
+        let s = b.slot(Key::of(("layer", name)), Transform::IDENTITY);
+        b.set_slot(s);
+        let draw = |b: &mut SceneBuilder| {
+            b.rect(Key::of(("paint", name)), Rect::new(0.0, 0.0, 40.0, 20.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            b.hit(Key::of(("layer", name)), Rect::new(0.0, 0.0, 40.0, 20.0));
+        };
+        if grouped {
+            if b.group(Key::of(("group", name)), Stamp::fresh()) {
+                continue;
+            }
+            draw(&mut b);
+            b.end_group();
+        } else {
+            draw(&mut b);
+        }
+        b.set_slot(SlotId::NONE);
+    }
+    b.finish()
+}
+
+#[test]
+fn overlapping_rows_respect_visible_paint_order_during_entry_and_exit() {
+    let fades = Fades { enter: 0.2, exit: 0.2 };
+    let at = Point::new(20.0, 10.0);
+    let layer = |name: &str| Some(Key::of(("layer", name)));
+    for grouped in [false, true] {
+        let mut scene = Scene::new();
+        scene.reconcile(layers(&["b", "a"], grouped), Fades::NONE);
+        assert_eq!(scene.hit(at), layer("a"), "A is drawn over B, grouped {grouped}");
+        scene.reconcile(layers(&["b"], grouped), fades);
+        assert_eq!(scene.draw_list().last().map(|(_, s)| s.opacity), Some(1.0), "A is still drawn at full opacity");
+        assert_eq!(scene.hit(at), layer("a"), "an exiting row still painted over B keeps the click, grouped {grouped}");
+        assert_eq!(scene.extent(Key::of(("layer", "a"))), Some(Rect::new(0.0, 0.0, 40.0, 20.0)));
+        scene.advance(0.2);
+        assert_eq!(scene.hit(at), layer("b"), "once A is gone B takes the click, grouped {grouped}");
+        scene.reconcile(layers(&["b", "c"], grouped), fades);
+        assert_eq!(scene.draw_list().last().map(|(_, s)| s.opacity), Some(0.0), "C enters unpainted");
+        assert_eq!(scene.hit(at), layer("b"), "an entering row not yet painted lets the click through to B, grouped {grouped}");
+        scene.advance(0.2);
+        assert_eq!(scene.hit(at), layer("c"), "grouped {grouped}");
+    }
+}
+
+#[test]
+fn the_pick_epoch_moves_only_when_a_pick_at_a_resting_point_can_change() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
+    let mut scene = Scene::new();
+    scene.reconcile(layers(&["b", "a"], false), Fades::NONE);
+    let mut last = scene.pick_epoch();
+    let mut moved = |scene: &Scene, what: &str, want: bool| {
+        assert_eq!(scene.pick_epoch() != last, want, "{what}");
+        last = scene.pick_epoch();
+    };
+    scene.set_fraction(1.0);
+    scene.set_transform(Key::of(("layer", "a")), Transform::IDENTITY);
+    scene.advance(0.25);
+    moved(&scene, "the same fraction, the same transform and no fade", false);
+    scene.set_fraction(0.5);
+    moved(&scene, "a new fraction", true);
+    scene.set_transform(Key::of(("layer", "a")), Transform::translate(1.0, 0.0));
+    moved(&scene, "a slot that moved", true);
+    scene.reconcile(layers(&["b"], false), fades);
+    moved(&scene, "a reconcile", true);
+    scene.advance(0.0625);
+    moved(&scene, "a fade that stays above half", false);
+    scene.advance(0.125);
+    moved(&scene, "a fade that crosses half", true);
+    scene.advance(1.0);
+    moved(&scene, "a fade that ends below half", false);
+}
+
+#[test]
+fn a_fading_row_takes_input_while_it_is_at_least_half_painted() {
+    let fades = Fades { enter: 0.25, exit: 0.25 };
+    let at = Point::new(20.0, 10.0);
+    let (a, b, c) = (Key::of(("layer", "a")), Key::of(("layer", "b")), Key::of(("layer", "c")));
+    let mut scene = Scene::new();
+    scene.reconcile(layers(&["b", "a"], false), Fades::NONE);
+    scene.reconcile(layers(&["b"], false), fades);
+    scene.advance(0.125);
+    assert_eq!((scene.hit(at), scene.extent(a).is_some()), (Some(a), true), "half faded out, A still takes input");
+    scene.advance(0.0078125);
+    assert_eq!((scene.hit(at), scene.extent(a)), (Some(b), None), "past half faded out, A takes none");
+    scene.advance(1.0);
+    scene.reconcile(layers(&["b", "c"], false), fades);
+    scene.advance(0.1171875);
+    assert_eq!((scene.hit(at), scene.extent(c)), (Some(b), None), "short of half faded in, C takes none");
+    scene.advance(0.0078125);
+    assert_eq!((scene.hit(at), scene.extent(c).is_some()), (Some(c), true), "half faded in, C takes input");
+}
+
 fn clipped(b: &mut SceneBuilder, key: u32, y: f32, clip: Rect, colour: u32) {
     let s = b.slot(Key::of(("row", key)), Transform::translate(0.0, y));
     b.set_slot(s);
@@ -2638,6 +2732,21 @@ fn a_band_hit_is_its_true_extent_at_the_posed_fraction() {
 }
 
 #[test]
+fn a_band_translated_from_a_large_origin_hits_its_shaded_pixel() {
+    let far = 2f32.powi(24);
+    let flat = |top: f32, bottom: f32| BandEdges { a0: top, a1: bottom, b0: top, b1: bottom };
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let slot = b.slot(Key::of("far"), Transform::translate(0.0, -far));
+    b.set_slot(slot);
+    b.hit_band(Key::of("band hit"), (0.0, 10.0), Tween::new(flat(far, far + 2.0), flat(far + 2.0, far + 4.0)), 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    scene.set_fraction(0.5);
+    assert_eq!(scene.hit(Point::new(5.5, 0.5)), Some(Key::of("band hit")), "the shader mixes the edges to 0 and 4 before it translates them");
+    assert_eq!(scene.extent(Key::of("band hit")), Some(Rect::new(0.0, 0.0, 10.0, 4.0)));
+}
+
+#[test]
 fn band_ease_is_exact_when_straight_and_monotone_and_flat_ended_when_curved() {
     for k in 0..=20 {
         let u = k as f32 / 20.0;
@@ -2828,6 +2937,50 @@ fn a_sector_hit_is_its_true_extent_at_the_posed_fraction() {
     scene.set_fraction(1.0);
     assert_eq!(scene.hit(on(0.625, 60.0)), key);
     assert_eq!(scene.hit(on(0.875, 60.0)), None);
+}
+
+#[test]
+fn a_fully_clipped_sector_cannot_mask_another_extent_for_the_same_target() {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let (key, seen) = (Key::of("target"), Key::of("seen"));
+    let visible = Rect::new(100.0, 100.0, 140.0, 120.0);
+    let hidden: [(&str, Rect, &dyn Fn(&mut SceneBuilder)); 3] = [
+        ("a ring clipped inside its hole", Rect::new(45.0, 45.0, 55.0, 55.0), &|b| b.hit_sector(key, Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU))),
+        ("a slice clipped beside its first angle", Rect::new(77.0, 50.0, 80.0, 52.5), &|b| b.hit_sector(key, Point::new(50.0, 50.0), (20.0, 30.0), Tween::new((0.1, FRAC_PI_2 - 0.1), (0.1, FRAC_PI_2 - 0.1)))),
+        ("a sloping band clipped below its rise", Rect::new(0.0, 110.0, 30.0, 160.0), &|b| b.hit_band(key, (0.0, 100.0), BandEdges { a0: 60.0, a1: 70.0, b0: 160.0, b1: 170.0 }, 0.0)),
+    ];
+    for (what, clip, draw) in hidden {
+        let mut scene = Scene::new();
+        let mut b = SceneBuilder::new();
+        b.hit(key, visible);
+        let c = b.clip(clip);
+        b.set_clip(c);
+        draw(&mut b);
+        let c = b.clip(Rect::new(75.0, 40.0, 90.0, 60.0));
+        b.set_clip(c);
+        b.hit_sector(seen, Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU));
+        scene.reconcile_from(&mut b, Fades::NONE);
+        for f in [0.0, 0.5, 1.0] {
+            scene.set_fraction(f);
+            assert_eq!(scene.extent(key), Some(visible), "{what} has no extent, at {f}");
+            assert_eq!(scene.extent(seen), Some(Rect::new(75.0, 40.0, 80.0, 60.0)), "a ring that shows a sliver in its clip answers with its clipped bounds, at {f}");
+        }
+    }
+}
+
+#[test]
+fn sector_extent_terminates_for_large_finite_angles() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.hit_sector(Key::of("far slice"), Point::new(0.0, 0.0), (10.0, 20.0), (54_000_000.0, 54_000_004.0));
+    b.hit_sector(Key::of("many turns"), Point::new(100.0, 0.0), (10.0, 20.0), (-3.0e9, 5.0e9));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let far = scene.pick(Point::new(15.0, 0.0)).map(|h| h.key);
+    assert!(far.is_none() || far == Some(Key::of("far slice")), "a pick at a slice's angle ends: {far:?}");
+    let extent = scene.extent(Key::of("far slice")).expect("four radians of a ring have an extent");
+    assert!(extent.width() > 0.0 && extent.height() > 0.0 && Rect::new(-20.0, -20.0, 20.0, 20.0).inset(-0.01).contains(extent.centre()), "{extent:?}");
+    assert_eq!(scene.extent(Key::of("many turns")), Some(Rect::new(80.0, -20.0, 120.0, 20.0)), "more than a turn is the whole ring");
+    assert_eq!(scene.pick(Point::new(85.0, 0.0)).map(|h| h.key), Some(Key::of("many turns")));
 }
 
 #[test]
