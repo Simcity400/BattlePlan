@@ -99,7 +99,7 @@ pub struct CellOut {
     pub column: usize,
     pub pinned: bool,
     pub marks: Vec<Mark>,
-    pub hits: Vec<(TableTarget, Rect)>,
+    pub areas: Vec<(TableTarget, Rect)>,
     pub spoken: Option<Spoken>,
     pub art: Vec<(Field, Arc<str>)>,
 }
@@ -124,7 +124,7 @@ pub struct Placed {
     pub ghost: bool,
     pub marks: Vec<(u16, Mark)>,
     pub scrolled: Vec<(u16, Mark)>,
-    pub hits: Vec<(TableTarget, Rect)>,
+    pub areas: Vec<(TableTarget, Rect)>,
     pub outs: Vec<CellOut>,
     pub name: String,
     pub rank: u32,
@@ -806,7 +806,7 @@ struct Step<'a, 'b> {
 }
 
 fn same_drawing(a: &Placed, b: &Placed) -> bool {
-    a.height == b.height && a.ghost == b.ghost && a.marks == b.marks && a.scrolled == b.scrolled && a.hits == b.hits && a.name == b.name && a.hour == b.hour && a.level == b.level
+    a.height == b.height && a.ghost == b.ghost && a.marks == b.marks && a.scrolled == b.scrolled && a.areas == b.areas && a.name == b.name && a.hour == b.hour && a.level == b.level
 }
 
 fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line: usize, top: f32, height: f32, ghost: bool) -> Placed {
@@ -833,7 +833,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         ghost,
         marks: Vec::new(),
         scrolled: Vec::new(),
-        hits: Vec::new(),
+        areas: Vec::new(),
         outs: Vec::new(),
         name: String::new(),
         rank: 0,
@@ -967,7 +967,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.marks.push((ROW, Mark::Hatch { rect: band }));
             let text = cx.shape(&words, st.missing_font, Some((band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0)));
             p.marks.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
-            p.hits.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
+            p.areas.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
             p.name = words;
         }
         LineKind::Row => {}
@@ -1065,7 +1065,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     if r.focused && r.cell_focus.is_none() {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
-    p.hits.push((TableTarget::Row(l.key.clone()), band));
+    p.areas.push((TableTarget::Row(l.key.clone()), band));
     if r.unranked {
         let text = cx.shape(widget_core::format::NOT_APPLICABLE_LABEL, st.rank_font, None);
         let x = x0 + st.rank_width - f32::midpoint(st.cell_pad_x, 0.0) - text.width;
@@ -1144,7 +1144,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         paint: r.paint,
         cx,
         marks: Vec::new(),
-        hits: Vec::new(),
+        areas: Vec::new(),
     };
     if tree_cell {
         let lane = st.tree_indent;
@@ -1163,13 +1163,13 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
             };
             cc.marks.push(Mark::Line { from: a, to: b, width: w, colour: ink });
             cc.marks.push(Mark::Line { from: b, to: c2, width: w, colour: ink });
-            cc.hits.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, height)));
+            cc.areas.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, height)));
         }
         cc.indent = indent + lane;
     }
     let placed = cells::place(&mut cc);
-    let CellCx { marks, mut hits, .. } = cc;
-    hits.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
+    let CellCx { marks, mut areas, .. } = cc;
+    areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
     let spoken = placed.spoken.map(|s| Spoken { rect: cell_rect, ..s });
-    CellOut { column: c.column, pinned: c.pinned, marks, hits, spoken, art: placed.art }
+    CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, art: placed.art }
 }

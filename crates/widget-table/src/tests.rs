@@ -2026,9 +2026,9 @@ fn laid_out(l: &TableLayout) -> String {
     ];
     for p in &l.placed {
         out.push(format!("{:?} {:?}", (p.line, p.pane, p.kind, &p.key, p.row, p.top, p.height), (p.ghost, &p.name, p.rank, p.level, p.open, p.hour)));
-        out.push(format!("{:?} {:?} {:?}", p.marks, p.scrolled, p.hits));
+        out.push(format!("{:?} {:?} {:?}", p.marks, p.scrolled, p.areas));
         for o in &p.outs {
-            out.push(format!("{:?}", (o.column, o.pinned, &o.marks, &o.hits, &o.spoken)));
+            out.push(format!("{:?}", (o.column, o.pinned, &o.marks, &o.areas, &o.spoken)));
         }
     }
     out.join("\n")
@@ -2314,6 +2314,88 @@ fn the_wheel_starts_from_the_scroll_the_layout_shows() {
     p.wheel(&cx, Point::new(100.0, 100.0), Point::new(-10.0, 0.0));
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.layout().unwrap().scroll_x, shown - 10.0, "the first wheel left moves the columns");
+}
+
+#[test]
+fn table_scrolling_is_independent_of_rebuilds_between_wheel_events() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let scrolled = |between: bool| {
+        let mut p = table_panel();
+        p.set_model(widget_core::model::Valid::new(big(1500, 1, None)).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0));
+        if between {
+            p.rebuild(&cx, Fades::NONE);
+        }
+        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0));
+        p.rebuild(&cx, Fades::NONE);
+        p.layout().unwrap().scroll
+    };
+    assert_eq!((scrolled(false), scrolled(true)), (40.0, 40.0), "two wheel events scroll the same whether or not a rebuild ran between them");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..24).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let mut r = t.row("A").who(name, Who::named("Arvenia"));
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let wide = t.build().unwrap();
+    let across = |between: bool| {
+        let mut p = table_panel();
+        p.resize((400.0, 300.0));
+        p.set_model(wide.clone(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0));
+        if between {
+            p.rebuild(&cx, Fades::NONE);
+        }
+        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0));
+        p.rebuild(&cx, Fades::NONE);
+        p.layout().unwrap().scroll_x
+    };
+    assert_eq!((across(false), across(true)), (40.0, 40.0), "and so do two sideways wheel events");
+}
+
+#[test]
+fn a_removed_table_row_does_not_regain_its_pin_when_it_returns() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Down, 1);
+    press(&mut p, &cx, Nav::Pin, 1);
+    assert_eq!(p.state().list.pinned, Some(TableTarget::Row(RowKey::from("USA"))));
+    p.pointer_leave(&cx);
+    let without = scoreboard(10, &[("GER", "German Reich", known(293), known(120)), ("LUX", "Luxembourg", Value::Zero, known(1))]);
+    p.set_model(widget_core::model::Valid::new(without).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.pinned, None, "the rebuild that loses the row drops its pin");
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.pinned, None, "the row comes back unpinned");
+    assert_eq!(p.tooltip(), None);
+}
+
+#[test]
+fn pinning_the_focused_table_cell_keeps_its_column() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Down, 1);
+    press(&mut p, &cx, Nav::Home, 1);
+    press(&mut p, &cx, Nav::Right, 2);
+    let focused = p.tooltip().unwrap();
+    assert!(focused.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's figure is emphasised: {:?}", focused.rows);
+    press(&mut p, &cx, Nav::Pin, 1);
+    assert_eq!(p.tooltip(), Some(focused.clone()), "pinning keeps the cell the user selected");
+    press(&mut p, &cx, Nav::Left, 1);
+    assert_eq!(p.tooltip().map(|t| t.rows), Some(focused.rows), "the pin keeps its column while focus moves on");
 }
 
 fn dated(hour: i32, rows: &[(&str, i32, i64)], panes: bool) -> TableModel {

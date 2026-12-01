@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Key, Node, Point, Rect, RectStyle, Role, Tween};
+use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
@@ -186,10 +186,8 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
         n += 1;
         Key::of(("bars", rk, kind, n))
     };
-    for (target, axis, rect) in &p.hits {
-        if axis.is_none() {
-            out.legacy_hit(target.clone(), *rect);
-        }
+    for (target, rect) in &p.areas {
+        out.area(target.clone(), *rect);
     }
     let rect = Rect::new(l.body.x0, 0.0, l.body.x1, p.height);
     let role = if p.section { Role::Label } else { Role::ListItem };
@@ -204,43 +202,57 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
         let Some(key) = *key else { continue };
         let slot = out.b.select_slot(key);
         out.b.set_slot(slot);
-        for m in &p.marks {
-            match m {
-                Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
-                    let a = l.axes[ai];
-                    let half = match (*sign, a.sign > 0.0) {
-                        (Sign::Any, _) => None,
-                        (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_top + l.viewport)),
-                        (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_top + l.viewport)),
-                    };
-                    if let Some(h) = half {
-                        let c = out.b.clip(h);
-                        out.b.set_clip(c);
+        let mut rest = &p.marks[..];
+        while let Some((m, after)) = rest.split_first() {
+            let Mark::Own(Some(t)) = m else {
+                on_axis(l, ai, m, rows, &mut next_key, cx, out);
+                rest = after;
+                continue;
+            };
+            let end = after.iter().position(|m| matches!(m, Mark::Own(_))).unwrap_or(after.len());
+            let (run, tail) = after.split_at(end);
+            if run.iter().any(|m| m.axis() == Some(ai)) {
+                out.owned(t.clone(), Reach::EXACT, |out| {
+                    for m in run {
+                        on_axis(l, ai, m, rows, &mut next_key, cx, out);
                     }
-                    out.b.rect(next_key("bar"), *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
-                    if half.is_some() {
-                        let c = out.b.clip(rows);
-                        out.b.set_clip(c);
-                    }
-                }
-                Mark::Outline { axis, rect, colour, width, radius } if *axis == ai => {
-                    out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).stroke(*width, *colour));
-                }
-                Mark::Tick { axis, x, y0, y1, width, colour } if *axis == ai => {
-                    let ends = Tween::new((Point::new(x.from, *y0), Point::new(x.from, *y1)), (Point::new(x.to, *y0), Point::new(x.to, *y1)));
-                    out.b.line(next_key("tick"), ends, *width, *colour);
-                }
-                Mark::Hatch { axis: Some(x), rect } if *x == ai => {
-                    out.b.hatch(next_key("hatch"), *rect, &hatch(cx, cx.radius(scene_style::RadiusRole::Mark)));
-                }
-                Mark::Text { axis: Some(x), origin, text, ink } if *x == ai => out.b.text(next_key("label"), *origin, text, *ink),
-                _ => {}
+                });
+            }
+            rest = tail;
+        }
+    }
+}
+
+fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl FnMut(&'static str) -> Key, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+    match m {
+        Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
+            let a = l.axes[ai];
+            let half = match (*sign, a.sign > 0.0) {
+                (Sign::Any, _) => None,
+                (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_top + l.viewport)),
+                (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_top + l.viewport)),
+            };
+            if let Some(h) = half {
+                let c = out.b.clip(h);
+                out.b.set_clip(c);
+            }
+            out.b.rect(next_key("bar"), *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+            if half.is_some() {
+                let c = out.b.clip(rows);
+                out.b.set_clip(c);
             }
         }
-        for (target, axis, rect) in &p.hits {
-            if *axis == Some(ai) {
-                out.legacy_hit(target.clone(), *rect);
-            }
+        Mark::Outline { axis, rect, colour, width, radius } if *axis == ai => {
+            out.b.rect(next_key("outline"), *rect, &RectStyle::fill(scene_marks::Color::TRANSPARENT).radius(*radius).stroke(*width, *colour));
         }
+        Mark::Tick { axis, x, y0, y1, width, colour } if *axis == ai => {
+            let ends = Tween::new((Point::new(x.from, *y0), Point::new(x.from, *y1)), (Point::new(x.to, *y0), Point::new(x.to, *y1)));
+            out.b.line(next_key("tick"), ends, *width, *colour);
+        }
+        Mark::Hatch { axis: Some(x), rect } if *x == ai => {
+            out.b.hatch(next_key("hatch"), *rect, &hatch(cx, cx.radius(scene_style::RadiusRole::Mark)));
+        }
+        Mark::Text { axis: Some(x), origin, text, ink } if *x == ai => out.b.text(next_key("label"), *origin, text, *ink),
+        _ => {}
     }
 }

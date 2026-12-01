@@ -55,6 +55,10 @@ impl Family for TableFamily {
         rest.over.as_ref().map(|h| h.target.clone())
     }
 
+    fn settle(model: &TableModel, layout: &TableLayout, state: &TableState) -> TableState {
+        settled(model, layout, state)
+    }
+
     fn pointed(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
         let target = state.list.pointed(&layout.rows(model))?;
         let by_keys = state.list.pinned.is_none() && state.list.hover.is_none();
@@ -112,19 +116,13 @@ fn column_key(model: &TableModel, column: usize) -> Option<Arc<str>> {
     model.columns().get(column).map(|c| c.key.clone())
 }
 
-fn reconciled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableState {
-    let rows = l.rows(model);
+fn settled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableState {
     let mut s = state.clone();
-    for t in [&mut s.list.focus, &mut s.list.hover, &mut s.list.pinned] {
-        if t.as_ref().is_some_and(|t| rows.position(t).is_none()) {
-            *t = None;
-        }
-    }
+    s.list = state.list.settled(&l.rows(model));
     if s.cell.as_ref().is_some_and(|k| !l.fit.cols.iter().any(|c| model.columns()[c.column].key == *k)) {
         s.cell = None;
     }
-    s.list.scroll = l.scroll;
-    s.scroll_x = l.scroll_x;
+    s.scroll_x = s.scroll_x.clamp(0.0, l.max_scroll_x);
     s
 }
 
@@ -198,7 +196,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
 }
 
 pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
-    let mut s = reconciled(model, l, state);
+    let mut s = settled(model, l, state);
     let rows = l.rows(model);
     let mut intents = Vec::new();
     let columns = &l.fit.cols;
@@ -278,6 +276,9 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     {
         s.cell = Some(c);
         s.list.focus = Some(TableTarget::Row(k));
+    }
+    if let (Input::Key { nav: Nav::Pin, .. }, Some(TableTarget::Row(k)), Some(i)) = (input, &s.list.pinned, cell_at(&s)) {
+        s.list.pinned = Some(TableTarget::Cell(k.clone(), model.columns()[columns[i].column].key.clone()));
     }
     for e in events {
         match e {
