@@ -662,6 +662,7 @@ fn damage_found_after_publication_takes_the_variant_back() {
 
 fn publish_one(cache: &Cache, manifest: &dataset::Manifest, key: &CacheKey, span: Span, publication: &crate::Publication, done: Done) {
     publication.settle(cache, manifest, &[crate::Settled { key, chunk: span, done: Some(done), damaged: false, stream: false }]).unwrap();
+    publication.finish(cache, manifest).unwrap();
 }
 
 #[test]
