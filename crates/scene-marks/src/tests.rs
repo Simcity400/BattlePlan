@@ -1784,14 +1784,17 @@ fn a_clip_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
 #[test]
 fn two_rectangles_with_colliding_hashes_are_two_clips() {
     let (p, q) = (Rect::new(0.0, 1.0, 262_144.0, 10.0), Rect::new(0.0, -1.0, 262_144.5, 10.0));
-    assert_eq!(Key::of(crate::builder::clip_bits(p)), Key::of(crate::builder::clip_bits(q)), "the two share a 64-bit key");
-    let mut b = SceneBuilder::new();
-    let ids: Vec<ClipId> = (0..70_000).map(|i| b.clip(if i % 2 == 0 { p } else { q })).collect();
-    assert_ne!(ids[0], ids[1]);
-    assert!(ids.iter().step_by(2).all(|&id| id == ids[0]) && ids.iter().skip(1).step_by(2).all(|&id| id == ids[1]));
-    let build = b.finish();
-    assert_eq!(build.clips, [p, q]);
-    assert!(build.faults().is_empty());
+    let (first, second) = (Key::of(crate::builder::clip_bits(p)), Key::of(crate::builder::clip_bits(q)));
+    crate::key::with_key_remap(second, first, || {
+        assert_eq!(Key::of(crate::builder::clip_bits(p)), Key::of(crate::builder::clip_bits(q)), "the two share a 64-bit key");
+        let mut b = SceneBuilder::new();
+        let ids: Vec<ClipId> = (0..70_000).map(|i| b.clip(if i % 2 == 0 { p } else { q })).collect();
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids.iter().step_by(2).all(|&id| id == ids[0]) && ids.iter().skip(1).step_by(2).all(|&id| id == ids[1]));
+        let build = b.finish();
+        assert_eq!(build.clips, [p, q]);
+        assert!(build.faults().is_empty());
+    });
 }
 
 #[test]
