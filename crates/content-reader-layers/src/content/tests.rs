@@ -59,7 +59,7 @@ fn a_windows_mod_path_resolves_only_to_the_same_mod_installed_here() {
     }
     for folder in ["unparsed"].into_iter().chain(cfg!(unix).then_some("unreadable")) {
         let error = named(&format!("D:/Profiles/player/mod/{folder}"), "55").unwrap_err().to_string();
-        assert!(error.contains(&user.join("mod").join(folder).join("descriptor.mod").display().to_string()), "{folder}: {error}");
+        assert!(error.contains(&fs::canonicalize(user.join("mod").join(folder)).unwrap().join("descriptor.mod").display().to_string()), "{folder}: {error}");
     }
     fs::create_dir_all(workshop.join("97")).unwrap();
     fs::write(workshop.join("97/descriptor.mod"), "name=\"W\"\nremote_file_id=\"96\"\n").unwrap();

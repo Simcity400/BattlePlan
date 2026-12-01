@@ -136,6 +136,24 @@ fn areas(p: &crate::Placed) -> usize {
     p.marks.iter().filter(|m| matches!(m, Mark::Band { .. })).count()
 }
 
+fn inside(p: &crate::Placed) -> Vec<Point> {
+    p.marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Rect { rect: r, .. } | Mark::Hatch { rect: r } if r.from.width() > 1.0 && r.from.height() > 1.0 => Some(r.from.centre()),
+            Mark::Band { x, edges, curvature, .. } | Mark::BandHatch { x, edges, curvature } if edges.from.a1 - edges.from.a0 > 1.0 => {
+                let (top, bottom) = edges.from.at(0.5, *curvature);
+                Some(Point::new(f32::midpoint(x.0, x.1), f32::midpoint(top, bottom)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn band(p: &crate::Placed) -> ((f32, f32), scene_marks::Tween<scene_marks::BandEdges>, f32) {
+    p.marks.iter().find_map(|m| if let Mark::Band { x, edges, curvature, .. } = m { Some((*x, *edges, *curvature)) } else { None }).expect("a drawn band")
+}
+
 #[test]
 fn the_builder_refuses_what_it_cannot_draw_by_name() {
     let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
@@ -319,7 +337,8 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     assert_eq!(shown_as(&d.layout, "RAJ>USA", "amount"), Some(Shown::Missing));
     assert_eq!(areas(raj), 0, "no band is drawn for an amount that was not recorded");
     assert!(raj.marks.iter().any(|m| matches!(m, Mark::BandHatch { .. })), "the missing edge is a hatched band from end to end");
-    assert!(!raj.hits.is_empty(), "the missing edge stays a target");
+    let at = inside(raj)[0];
+    assert_eq!(d.scene.hit(Point::new(at.x, at.y + d.layout.offset())).and_then(|k| d.picture.target(k)), Some(Target::Body(ribbon("RAJ", "USA"))), "the missing edge stays a target where it is hatched");
     assert!(raj.sem.spoken.contains(UNREAD) || raj.sem.spoken.contains("Not recorded"), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
@@ -460,7 +479,7 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     let tip = Flow::tooltip(&m, &d.layout, &others, None).unwrap();
     assert_eq!(tip.rows.len(), folded + 1, "the total, then every folded member");
     assert!(tip.rows.iter().any(|r| r.label == "Country 39"));
-    let centre = p.hits[0].inside();
+    let centre = inside(p)[0];
     let at = Point::new(centre.x, centre.y + d.layout.offset());
     match d.scene.hit(at).and_then(|k| d.picture.target(k)) {
         Some(Target::Body(t)) => assert_eq!(t, others),
@@ -540,10 +559,8 @@ fn a_group_is_a_bipartite_flow_with_a_country_on_both_sides() {
     let m = group();
     let d = draw(&kit, &m, 846.0, 360.0);
     let back = placed(&d.layout, &ribbon("s:SPD", "r:ITA"));
-    match back.hits.first() {
-        Some(crate::Hit::Band { x, .. }) => assert!(x.0 < x.1, "a link back to a sender runs left to right"),
-        other => panic!("{other:?}"),
-    }
+    let (x, _, _) = band(back);
+    assert!(x.0 < x.1, "a link back to a sender runs left to right");
     assert!(back.sem.name.contains(" licenses to "), "{}", back.sem.name);
     assert!(d.layout.placed(&node("s:SPD")).is_some() && d.layout.placed(&node("r:SPD")).is_some());
 }
@@ -834,7 +851,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
 }
 
 fn summary(l: &FlowLayout) -> String {
-    l.links.iter().chain(&l.nodes).map(|p| format!("{} {:?} {:?} {:?}", p.subject, p.marks, p.hits, p.sem)).collect::<Vec<_>>().join("\n")
+    l.links.iter().chain(&l.nodes).map(|p| format!("{} {:?} {:?} {:?} {:?}", p.subject, p.marks, p.area, p.ring, p.sem)).collect::<Vec<_>>().join("\n")
 }
 
 fn no_targets(_: &FlowLayout) -> Vec<Rect> {
@@ -930,8 +947,7 @@ proptest! {
         let m = model_of(&g);
         let d = draw(&kit, &m, 900.0, 2400.0);
         for p in d.layout.links.iter().chain(&d.layout.nodes) {
-            for r in p.hits.iter().filter(|r| r.bounds().width() > 1.0 && r.bounds().height() > 1.0) {
-                let c = r.inside();
+            for c in inside(p) {
                 let got = d.scene.hit(Point::new(c.x, c.y + d.layout.offset())).and_then(|k| d.picture.target(k));
                 prop_assert_eq!(got, Some(Target::Body(p.target.clone())), "{} at {:?}", p.subject, c);
             }
@@ -965,9 +981,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let raj = {
         let l = probe.layout().unwrap();
         let p = l.placed(&ribbon("RAJ", "USA")).unwrap();
-        let c = p.hits[0].inside();
-        let b = probe.body_rect().map_or(0.0, |b| b.y0);
-        let _ = b;
+        let c = inside(p)[0];
         Point::new(c.x, c.y + l.offset())
     };
     let shown_in = |p: &Panel<Flow>, s: &str, f: &str| p.drawn().into_iter().find(|d| &*d.subject == s && d.fact == f).map(|d| d.shown);
@@ -1022,14 +1036,12 @@ fn split_preserves_unattributed_amount() {
     let kit = Kit::new();
     let d = draw(&kit, &m, 640.0, 300.0);
     let p = placed(&d.layout, &ribbon("A", "B"));
-    let whole = match p.hits.first() {
-        Some(crate::Hit::Band { edges, .. }) => edges.from,
-        other => panic!("{other:?}"),
-    };
-    let width = whole.a1 - whole.a0;
     let (solid, hatched) = band_widths(p);
     assert_eq!(solid.len(), 1, "only oil is attributed: {solid:?}");
     let oil = solid[0];
+    assert!((oil.a0 - oil.b0).abs() < 1e-3, "a sole ribbon runs straight: {oil:?}");
+    let width = p.sem.rect.height();
+    let whole = scene_marks::BandEdges { a0: oil.a0, a1: oil.a0 + width, b0: oil.b0, b1: oil.b0 + width };
     assert!(((oil.a1 - oil.a0) - width / 5.0).abs() < 1e-3, "oil takes a fifth of the ribbon: {} of {width}", oil.a1 - oil.a0);
     assert_eq!(hatched.len(), 1, "the rest is drawn as not attributed: {hatched:?}");
     let rest = hatched[0];
@@ -1134,7 +1146,7 @@ fn lower_bound_cannot_prove_excess() {
 #[test]
 fn unread_edge_contributes_no_solid_bar() {
     let solid = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Rect { rect, .. } = m { Some(rect.from) } else { None }).filter(|r| r.height() > 0.0 && r.width() > 0.0).collect::<Vec<_>>();
-    let hatched = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Hatch { rect } = m { Some(*rect) } else { None }).collect::<Vec<_>>();
+    let hatched = |p: &crate::Placed| p.marks.iter().filter_map(|m| if let Mark::Hatch { rect } = m { Some(rect.from) } else { None }).collect::<Vec<_>>();
     let kit = Kit::new();
     let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
     b.node("A", Side::Left, Who::named("Alpha")).total(known(100));
@@ -1154,9 +1166,9 @@ fn unread_edge_contributes_no_solid_bar() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 300.0);
     let hol = d.layout.links.iter().find(|p| p.target == ribbon("HOL", "USA")).unwrap();
-    let band = match hol.hits.first() {
-        Some(crate::Hit::Band { edges, .. }) => edges.from.b1 - edges.from.b0,
-        other => panic!("{other:?}"),
+    let band = {
+        let (_, edges, _) = band(hol);
+        edges.from.b1 - edges.from.b0
     };
     let usa = placed(&d.layout, &node("USA"));
     let tall: f32 = solid(usa).iter().map(Rect::height).sum();
@@ -1233,11 +1245,11 @@ fn a_split_ribbon_that_holds_its_paint_also_holds_its_hit() {
     let bands: Vec<_> = a.marks.iter().filter_map(|m| if let Mark::Band { edges, .. } = m { Some(*edges) } else { None }).collect();
     assert_eq!(bands.len(), 2, "both parts are drawn");
     assert!(bands.iter().all(|e| e.from == e.to), "the parts hold their starting edges");
-    let Some(crate::Hit::Band { x, curvature, .. }) = a.hits.first().copied() else { panic!("a band hit") };
+    let (x, _, curvature) = band(a);
     let mid = f32::midpoint(x.0, x.1);
     let (top, bottom) = bands[0].from.at(0.5, curvature);
     let (_, bottom) = (top, bottom.max(bands[1].from.at(0.5, curvature).1));
-    let Some(crate::Hit::Band { edges: b, .. }) = placed(l, &ribbon("B", "D")).hits.first().copied() else { panic!("a band hit") };
+    let (_, b, _) = band(placed(l, &ribbon("B", "D")));
     let b_top = mix(b.from.at(0.5, curvature).0, b.to.at(0.5, curvature).0, 0.75);
     let y = b_top - 2.0;
     assert!(y > top && y < bottom, "the probe lies inside A's painted parts and above B as drawn: {top} {y} {bottom}");
@@ -1252,7 +1264,7 @@ fn a_flow_ribbon_tooltip_follows_its_posed_band() {
     let l = p.layout().unwrap();
     let off = l.offset();
     let b = placed(l, &ribbon("B", "D"));
-    let Some(crate::Hit::Band { x, edges, curvature }) = b.hits.first().copied() else { panic!("a band hit") };
+    let (x, edges, curvature) = band(b);
     assert_ne!(edges.from, edges.to, "B's ribbon glides");
     let mid = f32::midpoint(x.0, x.1);
     let (t0, b0) = edges.from.at(0.5, curvature);
@@ -1265,4 +1277,107 @@ fn a_flow_ribbon_tooltip_follows_its_posed_band() {
     let tip = p.tooltip().unwrap();
     assert_eq!(tip.anchor, posed, "the tooltip points at the band as it is drawn");
     assert_ne!(tip.anchor, still, "and not at the band's starting place");
+}
+
+fn posed(r: scene_marks::Tween<Rect>, f: f32) -> Rect {
+    Rect::new(mix(r.from.x0, r.to.x0, f), mix(r.from.y0, r.to.y0, f), mix(r.from.x1, r.to.x1, f), mix(r.from.y1, r.to.y1, f))
+}
+
+fn hatches(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {
+    p.marks.iter().filter_map(|m| if let Mark::Hatch { rect } = m { Some(*rect) } else { None }).collect()
+}
+
+fn hatched_sources(a_total: i64, a_flow: i64, b_flow: i64) -> Valid<FlowModel> {
+    let mut x = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    x.node("A", Side::Left, Who::named("A")).total(known(a_total));
+    x.node("B", Side::Left, Who::named("B"));
+    x.node("C", Side::Right, Who::named("C"));
+    x.edge("A", "C", known(a_flow));
+    x.edge("B", "C", known(b_flow));
+    x.build().unwrap()
+}
+
+#[test]
+fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
+    let kit = Kit::new();
+    let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 80), 0.75);
+    let l = p.layout().unwrap();
+    let off = l.offset();
+    let hatch = hatches(placed(l, &node("A")));
+    assert_eq!(hatch.len(), 1, "A's unaccounted share is hatched");
+    let drawn = posed(hatch[0], 0.75).translate(0.0, off);
+    let b = posed(bar_of(l, &node("B")), 0.75).translate(0.0, off);
+    let y = f32::midpoint(drawn.y0, drawn.y1.min(b.y0));
+    assert!(y > drawn.y0 && y < drawn.y1 && y < b.y0, "the probe is on A's drawn hatch and above B's drawn bar: {drawn:?} {b:?}");
+    assert_eq!(p.over(Point::new(drawn.centre().x, y)), Some(Target::Body(node("A"))), "the hatch drawn under the pointer is A's");
+}
+
+#[test]
+fn a_gliding_flow_nodes_hatch_glides_with_its_bar() {
+    let kit = Kit::new();
+    let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 80), 0.75);
+    let l = p.layout().unwrap();
+    let bar = bar_of(l, &node("A"));
+    let hatch = hatches(placed(l, &node("A")));
+    assert_eq!(hatch.len(), 1, "A's unaccounted share is hatched");
+    assert!(bar.from != bar.to, "A's bar glides");
+    assert!((hatch[0].from.y0 - bar.from.y1).abs() < 1e-3 && (hatch[0].to.y0 - bar.to.y1).abs() < 1e-3, "the hatch starts where the bar ends, at both readings: {hatch:?} {bar:?}");
+}
+
+#[test]
+fn clicking_the_full_centre_node_name_targets_its_country() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = trade();
+    b.node("USA", Side::Centre, Who::named("Central Example Federation")).country(text("USA"));
+    b.node("HOL", Side::Left, Who::named("Netherlands"));
+    b.node("ENG", Side::Right, Who::named("England"));
+    b.edge("HOL", "USA", known(26));
+    b.edge("USA", "ENG", known(40));
+    let mut p = panel((846.0, 360.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let l = p.layout().unwrap();
+    let off = l.offset();
+    let (origin, name) = placed(l, &node("USA")).marks.iter().find_map(|m| if let Mark::Text { origin, text, .. } = m { Some((*origin, text.clone())) } else { None }).expect("the centre's name is drawn");
+    assert!(name.width >= 80.0 && !name.truncated, "the name is printed in full: {}", name.width);
+    let at = Point::new(origin.x + 2.0, origin.y - f32::midpoint(name.ascent, 0.0) + off);
+    assert_eq!(p.over(at), Some(Target::Body(node("USA"))), "the name's first glyph is the centre node's");
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    let intents = p.release(&cx, at, widget_core::Button::Primary);
+    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::ShowCountry { tag } if &**tag == "USA")), "a click on the name opens the country: {intents:?}");
+}
+
+fn sole_split(p: i64, q: i64) -> Valid<FlowModel> {
+    let mut x = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    x.part("p", text("P"), Some(Paint::Series(0)));
+    x.part("q", text("Q"), Some(Paint::Series(1)));
+    x.node("A", Side::Left, Who::named("A"));
+    x.node("B", Side::Right, Who::named("B"));
+    x.edge("A", "B", known(100)).part("p", known(p)).part("q", known(q));
+    x.build().unwrap()
+}
+
+#[test]
+fn a_growing_unattributed_share_paints_the_rest_of_the_pickable_ribbon() {
+    let kit = Kit::new();
+    let p = posed_panel(&kit, sole_split(50, 50), sole_split(20, 20), 0.75);
+    let l = p.layout().unwrap();
+    let off = l.offset();
+    let r = placed(l, &ribbon("A", "B"));
+    let bands: Vec<_> = r.marks.iter().filter_map(|m| if let Mark::Band { x, edges, curvature, .. } = m { Some((*x, *edges, *curvature)) } else { None }).collect();
+    assert_eq!(bands.len(), 2, "both parts are drawn");
+    let (x, _, k) = bands[0];
+    let across = |e: scene_marks::Tween<scene_marks::BandEdges>, f: f32| {
+        let ((t0, b0), (t1, b1)) = (e.from.at(0.5, k), e.to.at(0.5, k));
+        (mix(t0, t1, f), mix(b0, b1, f))
+    };
+    let (top, bottom) = (across(bands[0].1, 0.0).0, across(bands[1].1, 0.0).1);
+    let parts_end = across(bands[1].1, 0.75).1;
+    let y = mix(top, bottom, 0.75);
+    assert!(y > parts_end && y < bottom, "the probe lies inside the ribbon below its parts as drawn: {top} {parts_end} {y} {bottom}");
+    let hatched = r.marks.iter().any(|m| matches!(m, Mark::BandHatch { edges, .. } if { let (t, b) = across(*edges, 0.75); t <= y && y <= b }));
+    assert!(hatched, "the newly unattributed share is painted there");
+    assert_eq!(p.over(Point::new(f32::midpoint(x.0, x.1), y + off)), Some(Target::Body(ribbon("A", "B"))), "and the ribbon takes the pointer there");
 }

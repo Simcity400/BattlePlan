@@ -45,14 +45,16 @@ fn opened(slot: &mut Slot, at: &PathBuf) {
 fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
     Explore::<Slot> {
         seed: 0x5e55_1011,
-        cases: 384,
+        cases: 768,
         start: Slot::default,
         decode: |slot, choice, pick| {
             let opening = match slot.state() {
                 Campaign::Opening { path, .. } => path.clone(),
                 _ => path(pick),
             };
-            match choice % 10 {
+            match choice % 12 {
+                10 => CampaignEvent::Repointed { token: token(&slot.awaiting(), pick) },
+                11 => CampaignEvent::NotRepointed { token: token(&slot.awaiting(), pick), why: "The file there is another revision.".into() },
                 8 => CampaignEvent::ChooseJoin { segment: format!("s{}", pick % 3), parent: [None, Some("p1".to_owned()), Some("p9".to_owned())][pick as usize / 3 % 3].clone() },
                 9 => CampaignEvent::Rejoin(if pick % 2 == 0 { Joins::new() } else { Joins::from([("s1".to_owned(), "p1".to_owned())]) }),
                 0 => CampaignEvent::Open(path(pick)),
@@ -69,7 +71,7 @@ fn a_campaign_slot_keeps_its_invariants_and_never_sticks() {
             if let Campaign::Open { recording, branch, .. } = slot.state() {
                 assert!(recording.branch(*branch).is_some(), "an open campaign shows a branch it holds");
             }
-            assert_eq!(slot.awaiting().is_empty(), !matches!(slot.state(), Campaign::Opening { .. }));
+            assert_eq!(slot.awaiting().is_empty(), !matches!(slot.state(), Campaign::Opening { .. } | Campaign::Open { moving: Some(_), .. }));
         },
     }
     .run();
@@ -124,7 +126,14 @@ fn a_moved_recording_is_repointed_and_a_failed_one_retries_at_its_new_place() {
     slot.step(CampaignEvent::Open(path(0)));
     opened(&mut slot, &path(0));
     let moved = slot.step(CampaignEvent::Moved(path(1))).effects();
-    assert!(matches!(&moved[..], [CampaignEffect::Repoint { path: p, .. }] if *p == path(1)));
+    let [CampaignEffect::Check { token, .. }] = moved[..] else { panic!("{moved:?}") };
+    assert_eq!(slot.path(), Some(&path(0)), "the slot keeps its file while the moved one is checked");
+    let repointed = slot.step(CampaignEvent::Repointed { token }).effects();
+    assert!(matches!(&repointed[..], [CampaignEffect::Repoint { path: p, .. }] if *p == path(1)));
+    assert_eq!(slot.path(), Some(&path(1)));
+    let [CampaignEffect::Check { token, .. }] = slot.step(CampaignEvent::Moved(path(2))).effects()[..] else { panic!() };
+    assert!(slot.step(CampaignEvent::NotRepointed { token, why: "another revision".into() }).applied());
+    assert_eq!((slot.path(), slot.kind()), (Some(&path(1)), "open"), "a refused move leaves the reader on its file");
     let mut failed = Slot::default();
     failed.step(CampaignEvent::Open(path(0)));
     let Campaign::Opening { token, .. } = failed.state().clone() else { panic!() };

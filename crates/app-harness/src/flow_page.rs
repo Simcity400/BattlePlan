@@ -1,10 +1,10 @@
-use scene_marks::{Fades, Patch, Point};
+use scene_marks::{Fades, Patch};
 use scene_style::{Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::value::{Bound, Reason};
-use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Text, TextValue, TimeChip, Value};
+use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Target, Text, TextValue, TimeChip, Value};
 use widget_flow::{End, Flow, FlowBuilder, FlowModel, FlowTarget, Side, Who};
 
 use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, wave};
@@ -246,7 +246,7 @@ impl FlowLive {
         let mut rebuilt = self.panel.rebuild(cx, fades);
         if let Some(t) = hovered(self.shape)
             && self.panel.state().list.hover.as_ref() != Some(&t)
-            && let Some(at) = self.panel.layout().and_then(|l| l.placed(&t).and_then(|p| p.hits.first()).map(|r| Point::new(r.inside().x, r.inside().y + l.offset())))
+            && let Some(at) = self.panel.scene().owned_points().into_iter().map(|(at, _)| at).find(|at| self.panel.over(*at) == Some(Target::Body(t.clone())))
         {
             self.panel.pointer_move(cx, at);
             rebuilt |= self.panel.rebuild(cx, fades);

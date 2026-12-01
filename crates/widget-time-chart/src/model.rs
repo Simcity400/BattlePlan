@@ -334,18 +334,22 @@ impl TimeChartModel {
     }
 
     pub fn gap_spans(&self) -> Vec<GapSpan> {
+        self.gaps.rows().filter_map(|r| self.gap_span(r)).collect()
+    }
+
+    pub fn gap(&self, key: &RowKey) -> Option<GapSpan> {
+        self.gap_span(self.gaps.row(key)?)
+    }
+
+    fn gap_span(&self, r: &Row) -> Option<GapSpan> {
         let t = &self.gaps;
         let at = |k: &str| t.column(k).unwrap_or_default();
         let (first, last, kind, reason) = (at(col::FIRST), at(col::LAST), at(col::KIND), at(col::REASON));
-        t.rows()
-            .filter_map(|r| {
-                let first = i32::try_from(r.cells[first].int()?).ok()?;
-                let last = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
-                let kind = Darkness::of(&r.cells[kind])?;
-                let reason = r.cells[reason].text().and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
-                Some(GapSpan { key: r.key.clone(), first, last, kind, reason })
-            })
-            .collect()
+        let first = i32::try_from(r.cells[first].int()?).ok()?;
+        let last = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
+        let kind = Darkness::of(&r.cells[kind])?;
+        let reason = r.cells[reason].text().and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
+        Some(GapSpan { key: r.key.clone(), first, last, kind, reason })
     }
 
     pub fn marker_hours(&self) -> Vec<Marker> {

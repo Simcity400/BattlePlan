@@ -9,20 +9,31 @@ static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
-fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(), String> {
+fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
+    use app_state::settings::Folders;
     let config = chosen.config().map_err(|error| error.to_string())?;
+    let roots = vec![chosen.cache().map_err(|error| error.to_string())?, chosen.data().map_err(|error| error.to_string())?, config.clone()];
     let saved = app_shell::io::read::<app_state::settings::Settings>(&app_shell::io::Documents::under(&config).settings).ok().flatten().map(|settings| settings.folders).unwrap_or_default();
-    let session = app_state::settings::Folders { game: args.game.clone(), user: args.user.clone(), recordings: args.library.clone() };
-    let protection = app_shell::publish::Protection::of(Vec::new(), &saved, &session);
-    for folder in [chosen.cache(), chosen.data(), Ok(config)] {
-        app_shell::publish::data_inside(&folder.map_err(|error| error.to_string())?, &protection)?;
+    let session = Folders { game: args.game.clone(), user: args.user.clone(), recordings: args.library.clone() };
+    let holds = |folders: &Folders| {
+        let protection = app_shell::publish::Protection::of(Vec::new(), folders, &Folders::default());
+        roots.iter().find_map(|root| app_shell::publish::data_inside(root, &protection).err())
+    };
+    if let Some(why) = holds(&session) {
+        return Err(why);
     }
-    Ok(())
+    let aside = |path: Option<std::path::PathBuf>, alone: fn(std::path::PathBuf) -> Folders| path.filter(|path| holds(&alone(path.clone())).is_some());
+    let set_aside = Folders {
+        game: aside(saved.game, |game| Folders { game: Some(game), ..Folders::default() }),
+        user: aside(saved.user, |user| Folders { user: Some(user), ..Folders::default() }),
+        recordings: aside(saved.recordings, |recordings| Folders { recordings: Some(recordings), ..Folders::default() }),
+    };
+    Ok((roots, set_aside))
 }
 
-fn folders(args: &Args) -> Result<Folders, String> {
+fn folders(args: &Args) -> Result<(Folders, app_state::settings::Folders), String> {
     let chosen = args::folders(args);
-    disjoint(args, &chosen)?;
+    let (roots, set_aside) = disjoint(args, &chosen)?;
     app_shell::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
     shader_pipeline::cache::persist_in(entered);
@@ -31,16 +42,16 @@ fn folders(args: &Args) -> Result<Folders, String> {
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let baker = args.baker.clone().unwrap_or_else(|| app_shell::bake::beside(&exe));
-    Ok(Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), baker })
+    Ok((Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), baker, roots }, set_aside))
 }
 
-fn overrides(args: &Args) -> Overrides {
-    Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch: args.recording.clone() }
+fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {
+    Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch: args.recording.clone(), set_aside }
 }
 
 fn run(args: Args) -> Result<(), String> {
-    let folders = folders(&args)?;
-    let overrides = overrides(&args);
+    let (folders, set_aside) = folders(&args)?;
+    let overrides = overrides(&args, set_aside);
     let size = args.size.unwrap_or(DEFAULT_SIZE);
     viewer_runtime::parallel::name_shared_pool();
     if args.headless {
@@ -72,7 +83,7 @@ fn main() -> ExitCode {
     let parsed = match args::parse(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(why) => {
-            eprintln!("{why}");
+            eprintln!("battleplan: {why}");
             return ExitCode::from(2);
         }
     };

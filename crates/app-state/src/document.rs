@@ -107,7 +107,7 @@ pub enum SaveEvent<T> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SaveEffect<T> {
-    Write { token: Token, document: Stored<T> },
+    Write { token: Token, document: Box<Stored<T>> },
 }
 
 impl<T> Kind for SaveEvent<T> {
@@ -169,7 +169,7 @@ impl<T: Document> Persisted<T> {
 
     fn write(&mut self, value: T, disk: T) -> Outcome<SaveEffect<T>> {
         let token = self.mint.next();
-        let document = Stored(value.clone());
+        let document = Box::new(Stored(value.clone()));
         self.state = Save::Saving { writing: value.clone(), newest: value, token, disk };
         Outcome::one(SaveEffect::Write { token, document })
     }

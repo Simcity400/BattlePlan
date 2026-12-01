@@ -343,9 +343,9 @@ impl Dashboard {
         }
     }
 
-    pub fn repaired(&mut self, generation: u64, damage: &Damage) {
+    pub fn bake_ended(&mut self, generation: u64) {
         if let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) {
-            page.repaired(damage);
+            page.bake_ended();
         }
     }
 
