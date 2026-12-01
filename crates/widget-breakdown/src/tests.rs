@@ -270,7 +270,7 @@ fn a_lower_bound_whole_is_marked_hatches_the_ring_and_withholds_every_share_but_
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld), "{form:?}");
         assert!(reading(&m, &d.layout).iter().all(|(_, f, s)| f != "share" || *s == Shown::Withheld), "{form:?}: {:?}", reading(&m, &d.layout));
         let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("Repairs")), None).unwrap();
-        assert_eq!(tip.rows[0].value, TipValue::Exact("211".into()));
+        assert_eq!(tip.rows[0].value, TipValue::Figure("211 IC".into()), "the value keeps its unit");
         assert!(tip.rows.iter().any(|r| r.label == "Share" && matches!(&r.value, TipValue::NotApplicable(w) if w == crate::AT_LEAST)));
         let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("New ships")), None).unwrap();
         assert!(matches!(&tip.rows[0].value, TipValue::NotRecorded(w) if w == "New ships was not recorded."), "{:?}", tip.rows);
@@ -315,7 +315,7 @@ fn a_negative_part_is_marked_alone_and_the_widget_still_draws_its_other_parts() 
         assert_eq!(shown_of(&m, &d.layout, "lost", area), Some(Shown::Exact), "{form:?}: {r:?}");
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld));
         let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("returned")), None).unwrap();
-        assert!(matches!(&tip.rows[0].value, TipValue::Exact(e) if e.contains("13")), "{:?}", tip.rows);
+        assert!(matches!(&tip.rows[0].value, TipValue::Figure(e) if e.contains("13")), "{:?}", tip.rows);
         assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(w) if w == crate::BELOW_ZERO)));
     }
 }
@@ -977,9 +977,9 @@ fn the_whole_and_the_unaccounted_share_have_their_own_tooltips() {
     let m = unaccounted(Form::Ring);
     let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
     let whole = Breakdown::tooltip(&m, &d.layout, &Piece::Whole, None).unwrap();
-    assert_eq!(whole.rows[0].value, TipValue::Exact("12".into()));
+    assert_eq!(whole.rows[0].value, TipValue::Figure("12 states".into()));
     let rest = Breakdown::tooltip(&m, &d.layout, &Piece::Rest, None).unwrap();
-    assert!(matches!(&rest.rows[0].value, TipValue::Partial { exact, .. } if exact == "7"), "{:?}", rest.rows);
+    assert!(matches!(&rest.rows[0].value, TipValue::Partial { figure, .. } if figure == "7 states"), "{:?}", rest.rows);
     let p = spent(Form::Ring);
     let d = draw(&kit, &p, None, &BreakdownState::default(), WIDE);
     let whole = Breakdown::tooltip(&p, &d.layout, &Piece::Whole, None).unwrap();

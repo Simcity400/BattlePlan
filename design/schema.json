@@ -73,6 +73,8 @@
   "breakdown.fillInkLight": "colour",
   "heatMatrix.fillInkDark": "colour",
   "heatMatrix.fillInkLight": "colour",
+  "timeline.fillInkDark": "colour",
+  "timeline.fillInkLight": "colour",
   "table.rankMotion": "follower",
   "bars.rankMotion": "follower",
   "table.rowHeight": "density",
@@ -118,6 +120,7 @@
   "chrome.controlRadius": "radius",
   "chrome.chipRadius": "radius",
   "chrome.overlayRadius": "radius",
+  "chrome.tooltipRadius": "radius",
   "chrome.roundRadius": "radius",
   "chrome.guideStroke": "size",
   "chrome.focusStroke": "size",
@@ -335,7 +338,6 @@
    "behindBarBand",
    "tertiaryMark",
    "chevronMark",
-   "pointedMark",
    "controlBand",
    "controlHoverBand",
    "actionInk",
@@ -903,7 +905,7 @@
    "barHeight",
    "barRadius",
    "groupRuleHeight",
-   "topAxisHeight",
+   "axisHeight",
    "topPad",
    "labelWidth",
    "labelMin",
@@ -932,6 +934,8 @@
    "nameRise",
    "subDrop",
    "runLabelGap",
+   "insideMin",
+   "insideStepCount",
    "minRun",
    "eventSize",
    "leadingEdge",
@@ -950,6 +954,7 @@
    "nameFont",
    "subFont",
    "runLabel",
+   "insideFont",
    "tickFont",
    "outcomeFont",
    "headingFont",
@@ -970,6 +975,8 @@
    "playhead",
    "groupDivider",
    "tickGrid",
+   "fillInkDark",
+   "fillInkLight",
    "dateChipPlate",
    "dateChipInk",
    "leadingEdgeLine"
@@ -1119,7 +1126,7 @@
    "sectionRule",
    "itemDivider"
   ],
-  "chrome": ["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "modalWidth", "modalPadX", "modalPadY", "menuWidth", "popoverWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "noticeMaxWidth", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipRowGap", "scrollBarWidth", "transportMarkSize", "transportHeight", "transportBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dropOpacity", "guideOpacity", "scrimOpacity", "disabledOpacity", "controlRadius", "chipRadius", "overlayRadius", "roundRadius", "buttonFont", "fieldFont", "tabFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "dateFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayLine", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "scrimBand", "dropBand", "guideLine", "focusLine", "transportMark", "scrollTint"]
+  "chrome": ["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "modalWidth", "modalPadX", "modalPadY", "menuWidth", "popoverWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "noticeMaxWidth", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipSwatchRadius", "tooltipRowGap", "tooltipFlagWidth", "tooltipFlagHeight", "tooltipRowFlagWidth", "tooltipRowFlagHeight", "tooltipHeadGap", "tooltipValueGap", "tooltipMarkGap", "scrollBarWidth", "transportMarkSize", "transportHeight", "transportBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dropOpacity", "guideOpacity", "scrimOpacity", "disabledOpacity", "controlRadius", "chipRadius", "overlayRadius", "roundRadius", "tooltipRadius", "buttonFont", "fieldFont", "tabFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "tooltipValueFont", "dateFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayLine", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "scrimBand", "dropBand", "guideLine", "focusLine", "transportMark", "scrollTint"]
  },
  "followers": {
   "rank-follower": ["intervalCount", "minMs", "maxMs"],

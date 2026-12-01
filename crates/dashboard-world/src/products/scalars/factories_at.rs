@@ -2,9 +2,9 @@ use super::factory_mix::group_count;
 use super::{Named, branch, rows};
 use dashboard_base::datasets::Dataset;
 use dashboard_base::{Source, products::{LoadContext, at_hour::{At, AtHour, Read, field_columns}}};
-use dataset::catalogue::{FACTORIES, FACTORY_GROUPS};
+use dataset::catalogue::FACTORY_GROUPS;
 use dataset::rows::{CountryRows, count};
-use dataset::{Identities, Params, State};
+use dataset::{Descriptor, Identities, Params, State};
 use replay_data::rows::{TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use serde::{Deserialize, Serialize};
@@ -107,14 +107,13 @@ const NOT_WHOLE: &str = "A factory count does not fit a whole number the game sh
 
 impl Dataset for FactoriesByCountry {
     type Product = FactoriesAt;
-    const DESCRIPTOR: &'static dataset::Descriptor = &FACTORIES;
 
     fn params(branch: u64, _params: &Params) -> FactoriesAtParams {
         FactoriesAtParams { branch_id: branch.to_string() }
     }
 
-    fn state(reply: &FactoriesAtReply, identities: &Identities, hour: i32) -> State {
-        let mut rows = CountryRows::new(&FACTORIES, identities, hour);
+    fn state(descriptor: &'static Descriptor, reply: &FactoriesAtReply, identities: &Identities, hour: i32) -> State {
+        let mut rows = CountryRows::new(descriptor, identities, hour);
         if let Some(missing) = &reply.missing {
             return State::with_missing(rows.finish(), missing.as_str());
         }

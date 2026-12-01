@@ -1,10 +1,14 @@
 mod army_size;
 pub mod breakdown;
 pub mod common;
+pub mod flow;
 mod factories;
 pub mod history;
+pub mod lanes;
+pub mod matrix;
 mod lines;
 mod options;
+pub mod pairs;
 pub mod series;
 pub mod table;
 pub mod window;

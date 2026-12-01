@@ -290,7 +290,7 @@ pub fn others_label(m: &FlowModel, n: usize) -> String {
 }
 
 pub fn tip(label: &str, f: &Formatted) -> TipRow {
-    TipRow::new(label, TipValue::of(f))
+    TipRow::of(label, f)
 }
 
 pub fn said(label: &str, f: &Formatted) -> String {
