@@ -1089,3 +1089,38 @@ fn a_resized_chart_holds_its_last_displayed_resolution_while_the_next_hour_loads
     let (held, at) = page.hosted(0).shows().unwrap();
     assert_eq!((held.slice().unwrap().window.shift(), at), (fine.slice().unwrap().window.shift(), hour), "the picture held is the finer one last displayed, not the superseded coarse window");
 }
+
+#[test]
+fn hovering_after_a_fine_zoom_keeps_the_selected_window() {
+    let branch = Span::new(260_000, 260_000 + 3 * YEAR).unwrap();
+    let root = Root::new("zoom-hover", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 500.0, 300.0);
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    let centre = page.panel_of::<TimeChart>(0).unwrap().layout().unwrap().plot.centre();
+    let at = scene_marks::Point::new(centre.x + rect.x0, centre.y + rect.y0);
+    for _ in 0..60 {
+        if page.hosted(0).zoom().is_some_and(|(a, z)| z - a <= 400) {
+            break;
+        }
+        page.input(0, &kit.cx(), crate::page::Input::Wheel { at, delta: scene_marks::Point::new(0.0, -1.0) });
+    }
+    let zoom = page.hosted(0).zoom().expect("the chart is zoomed in");
+    assert!(zoom.1 - zoom.0 <= 400, "zoomed to hourly resolution: {zoom:?}");
+    drive(&mut page, &mut store, &kit, &clock);
+    drive(&mut page, &mut store, &kit, &clock);
+    let (content, _) = page.hosted(0).shows().unwrap();
+    assert_eq!(content.slice().unwrap().window.shift(), 0, "the zoom is read hour by hour");
+    let (source, projected) = (page.hosted(0).source(), page.hosted(0).work().projected);
+    page.input(0, &kit.cx(), crate::page::Input::Move(at));
+    drive(&mut page, &mut store, &kit, &clock);
+    page.input(0, &kit.cx(), crate::page::Input::Move(scene_marks::Point::new(at.x + 20.0, at.y)));
+    drive(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).zoom(), Some(zoom), "the zoom survives the hover");
+    assert_eq!(page.engine().scope(page.hosted(0).source()).and_then(|s| s.zoom), Some(zoom), "and so does the source's window");
+    assert_eq!((page.hosted(0).source(), page.hosted(0).work().projected), (source, projected), "nothing is read or projected again for a pointer move");
+}
