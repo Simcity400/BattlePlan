@@ -1965,7 +1965,7 @@ impl Shell {
             Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
             Done::Progressed { generation, role, revision, recording, branch, progress, baked } => {
                 self.progressing = false;
-                let whole = progress.iter().map(|(_, p)| p).fold(Progress::default(), |sum, p| Progress { hours_baked: sum.hours_baked + p.hours_baked, hours: sum.hours + p.hours, days_baked: sum.days_baked + p.days_baked, days: sum.days + p.days });
+                let whole = crate::dashboard::aggregate(&progress);
                 let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
                 self.dashboard.progressed(generation, progress);
                 if generation == self.dashboard.generation() {
