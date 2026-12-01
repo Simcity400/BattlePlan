@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
+use native_intelligence::operative_pairs::{self, PAIRS};
 use native_intelligence::operatives::{self, OPERATIVES};
-use native_intelligence::operatives_roster;
+use native_intelligence::{operatives_roster, who_spies_on_whom};
 use replay_data::rows::{CharacterOperativeRow, CharacterPortrait, CharacterPortraitRow, OperativeMembershipRow, PORTRAIT_LARGE, Recorded, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
@@ -220,6 +221,54 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
     bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "13951 bytes e1db1d9a4374f68b34bafd893e9f6d1fb66787877cf26138288b2c0ab1fd2f04");
 }
 
+fn pair_states() -> BTreeMap<i32, State> {
+    bake::testing::states(&campaign(), Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()))
+}
+
+#[test]
+fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
+    let states = pair_states();
+    let h0 = &states[&0];
+    assert_eq!(h0.missing, None);
+    let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["KRR#0>MNN#1", "KRR#0>PQQ#2", "MNN#1>?"], "home counter-intelligence, cooldowns, captives and an unnamed operation are no pair");
+    assert_eq!(h0.population.unplaced, 1);
+    assert_eq!(cell(h0, "KRR#0>MNN#1", "name"), &known("Korr Republic → Menn Directorate"));
+    assert_eq!(cell(h0, "KRR#0>MNN#1", "paint"), &Cell::Paint(Paint::Series(0)));
+    assert_eq!(cell(h0, "KRR#0>MNN#1", "art"), &Cell::Art(dataset::art::flag(["KRR"], "KRR")));
+    assert_eq!(cell(h0, "KRR#0>MNN#1", "operatives"), &number(2));
+    assert_eq!(cell(h0, "KRR#0>PQQ#2", "operatives"), &number(1));
+    assert!(matches!(cell(h0, "MNN#1>?", "name"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Menn Directorate → Target not known" && reason.as_str().contains("not recorded")));
+    assert_eq!(cell(h0, "MNN#1>?", "operatives"), &number(1));
+
+    assert!(states[&10].missing.is_some());
+    assert!(states[&12].missing.is_some());
+    assert_eq!(cell(&states[&15], "QRR#0>MNN#1", "name"), &known("Qorr Commonwealth → Menn Directorate"));
+    assert!(states[&21].missing.is_some());
+    assert_eq!(cell(&states[&23], "QRR#0>PQQ#2", "operatives"), &number(1));
+}
+
+#[test]
+fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
+    let states = pair_states();
+    let view = &who_spies_on_whom::PAIRS_VIEW;
+    let Program::Bars(bind) = view.program else { panic!("top pairs are bars") };
+    let options = view.options(Vec::new()).unwrap();
+    let model = widget_bars::project_population(&bind(&options), &states[&0].table, &widget_bars::Population::default(), 0).unwrap();
+    let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(order[0], "KRR#0>MNN#1");
+    assert_eq!(order.len(), 3);
+}
+
+#[test]
+fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
+    let campaign = campaign();
+    let registration = Registration::Chain(&operative_pairs::DATASET);
+    let instance = PAIRS.instance(PAIRS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "5558 bytes 04aeb03a279b90b7333d2d3e7766d902e3b5fe064bb31886fe484889809c4796");
+}
+
 #[test]
 fn a_mission_or_state_the_table_cannot_name_says_why() {
     let names = names();
@@ -227,4 +276,5 @@ fn a_mission_or_state_the_table_cannot_name_says_why() {
     assert!(matches!(operatives::mission(1, None, None, &names), TextValue::NotRecorded(why) if why.as_str().contains("kind")));
     assert!(matches!(operatives::mission(1, None, Some(1), &names), TextValue::NotApplicable(_)));
     assert!(matches!(operatives::state(7), TextValue::NotRecorded(why) if why.as_str().contains("assignment 7")));
+    assert!(matches!(operative_pairs::label(("Korr".into(), Some("no flag".into())), Ok(("Menn".into(), None))), TextValue::Partial { text, .. } if text.as_str() == "Korr → Menn"));
 }
