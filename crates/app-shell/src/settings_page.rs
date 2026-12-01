@@ -246,45 +246,50 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
         }
     }
     if let ThemeEditor::Editing { draft, .. } = app.theme() {
-        kit.overlay().show(ui, |ui| {
-            kit_ui::heading(ui, kit, &draft.name);
-            let field = |ui: &mut egui::Ui, key: &str, label: &str, value: &str| -> Option<String> {
-                let id = egui::Id::new(("theme", key));
-                let mut text = crate::arrange::drafted(ui, id, value.to_owned());
-                let response = kit_ui::field(ui, kit, &mut text, label, id);
-                crate::arrange::keep(ui, id, &text);
-                (response.lost_focus() && text != value).then_some(text)
-            };
-            kit_ui::group(ui, kit, THEME_NAME);
-            if let Some(name) = field(ui, "name", THEME_NAME, &draft.name) {
-                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
-            }
-            for (mode, values, refused) in [("dark", &draft.dark, &draft_refused.dark), ("light", &draft.light, &draft_refused.light)] {
-                if let Some(why) = refused {
-                    ui.label(kit.text(&format!("{DRAFT_REFUSED} ({mode}): {why}"), TypeRole::Body, kit.c.error_ink));
-                }
-                for key in crate::theme_file::KEYS {
-                    let label = format!("{key} ({mode})");
-                    kit_ui::group(ui, kit, &label);
-                    let value = values.get(key).cloned().unwrap_or_default();
-                    if let Some(text) = field(ui, &format!("{mode}.{key}"), &label, &value) {
-                        let mut next = draft.clone();
-                        let map = if mode == "dark" { &mut next.dark } else { &mut next.light };
-                        map.insert(key.to_owned(), text);
-                        acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(next))));
-                    }
-                }
-            }
-            ui.horizontal(|ui| {
-                if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_THEME).clicked() {
-                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Save)));
-                }
-                if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL_THEME).clicked() {
-                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Cancel)));
-                }
-            });
-        });
+        theme_editor(ui, kit, draft, draft_refused, acts);
     }
+}
+
+fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
+    use app_state::settings::ThemeEvent;
+    kit.overlay().show(ui, |ui| {
+        kit_ui::heading(ui, kit, &draft.name);
+        let field = |ui: &mut egui::Ui, key: &str, label: &str, value: &str| -> Option<String> {
+            let id = egui::Id::new(("theme", key));
+            let mut text = crate::arrange::drafted(ui, id, value.to_owned());
+            let response = kit_ui::field(ui, kit, &mut text, label, id);
+            crate::arrange::keep(ui, id, &text);
+            (response.lost_focus() && text != value).then_some(text)
+        };
+        kit_ui::group(ui, kit, THEME_NAME);
+        if let Some(name) = field(ui, "name", THEME_NAME, &draft.name) {
+            acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
+        }
+        for (mode, values, refused) in [("dark", &draft.dark, &draft_refused.dark), ("light", &draft.light, &draft_refused.light)] {
+            if let Some(why) = refused {
+                ui.label(kit.text(&format!("{DRAFT_REFUSED} ({mode}): {why}"), TypeRole::Body, kit.c.error_ink));
+            }
+            for key in crate::theme_file::KEYS {
+                let label = format!("{key} ({mode})");
+                kit_ui::group(ui, kit, &label);
+                let value = values.get(key).cloned().unwrap_or_default();
+                if let Some(text) = field(ui, &format!("{mode}.{key}"), &label, &value) {
+                    let mut next = draft.clone();
+                    let map = if mode == "dark" { &mut next.dark } else { &mut next.light };
+                    map.insert(key.to_owned(), text);
+                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(next))));
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_THEME).clicked() {
+                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Save)));
+            }
+            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL_THEME).clicked() {
+                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Cancel)));
+            }
+        });
+    });
 }
 
 fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
