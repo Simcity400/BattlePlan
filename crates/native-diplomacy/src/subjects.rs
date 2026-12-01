@@ -9,7 +9,7 @@ use replay_data::rows::TableId;
 
 pub static SUBJECTS: Descriptor = Descriptor {
     name: "diplomacy.subjects",
-    version: 2,
+    version: 3,
     title: "Subject relations",
     shape: Shape::History,
     key: "The overlord's and the subject's own country ids, as Subjects holds them; a run lasts while the recording holds the pair as a relation that is not cancelled and not past its recorded end, and a relation recorded with a new start is a run of its own",
@@ -89,25 +89,14 @@ impl Subjects {
     }
 
     fn hold(&mut self, key: u64, relation: Relation, hour: i32) {
-        match self.open.get(&key) {
-            Some(held) if held.start == relation.start && relation.active(hour) => {
-                if let Some(end) = held.ends() {
-                    self.ending.remove(&(end, key));
-                }
-            }
-            Some(_) => self.close(key),
-            None => {}
-        }
         if !relation.active(hour) {
+            self.close(key);
             return;
         }
-        if !self.open.contains_key(&key) {
-            if relation.start == i64::from(hour) {
-                self.out.began(key, overlord(key));
-            } else {
-                self.out.present(key, overlord(key));
-            }
+        if let Some(end) = self.open.get(&key).and_then(|held| held.ends()) {
+            self.ending.remove(&(end, key));
         }
+        self.out.present(key, overlord(key), relation.start);
         if let Some(end) = relation.ends() {
             self.ending.insert((end, key));
         }

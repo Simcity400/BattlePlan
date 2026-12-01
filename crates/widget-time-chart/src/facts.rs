@@ -62,7 +62,7 @@ pub fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>
     let p = s.line(key)?.history.last()?;
     let at = s.hour_of(u64::from(p.at));
     match model.gap_at(at) {
-        Some((first, why)) if !matches!(p.reading, widget_core::model::Reading::Gap { kind: widget_core::model::series::GapKind::NotRecorded, .. }) => Some(said(model, key, first.max(model.first()), Value::NotRecorded(why))),
+        Some((first, _, why)) if !matches!(p.reading, widget_core::model::Reading::Gap { kind: widget_core::model::series::GapKind::NotRecorded, .. }) => Some(said(model, key, first.max(model.first()), Value::NotRecorded(why))),
         _ => Some(said(model, key, at, s.value(&p.reading))),
     }
 }

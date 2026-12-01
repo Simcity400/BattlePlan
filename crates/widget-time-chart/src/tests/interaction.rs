@@ -39,7 +39,7 @@ fn a_click_pins_what_the_hover_showed() {
     let kit = Kit::new();
     let end = H1936 + 24 * 365 * 3;
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
-    b.gap(H1936 + 5000, Some(H1936 + 5000), "Game not running");
+    b.gap(H1936 + 5000, Some(H1936 + 5000), crate::Darkness::Gap, "Game not running");
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
     let mut panel = shown_panel(&kit, b.build().unwrap().into_model(), (600.0, 300.0));
     let l = panel.layout().unwrap().clone();

@@ -19,7 +19,7 @@ fn at_least(v: i64) -> Value {
 
 fn lines_with_a_gap() -> TimeChartModel {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Manpower", Format::Integer);
-    b.gap(H1936 + 70, Some(H1936 + 72), "Game not running");
+    b.gap(H1936 + 70, Some(H1936 + 72), crate::Darkness::Gap, "Game not running");
     b.line("A", who("Arvenia", 0)).readings([(H1936, known(10)), (H1936 + 20, at_least(30)), (H1936 + 40, Value::NotRecorded(reason("Country unread"))), (H1936 + 60, known(50)), (H1936 + 90, known(52))]);
     b.build().unwrap().into_model()
 }
@@ -90,7 +90,7 @@ fn every_state_the_reading_reports_changes_the_scene() {
     let gapped = |gap: bool| {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
         if gap {
-            b.gap(H1936 + 40, Some(H1936 + 45), "Game not running");
+            b.gap(H1936 + 40, Some(H1936 + 45), crate::Darkness::Gap, "Game not running");
         }
         b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 60, known(12))]);
         b.build().unwrap().into_model()
@@ -148,7 +148,7 @@ fn the_kit_holds_facts_two_identical_panels_could_both_get_wrong() {
         st.reading("A", &at_least(13));
     });
     let gap = after(&|st| {
-        st.gap_begins(H1936 + 101, "Game not running");
+        st.gap_begins(H1936 + 101, crate::Darkness::Gap, "Game not running");
     });
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
