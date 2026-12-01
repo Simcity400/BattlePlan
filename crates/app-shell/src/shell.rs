@@ -1080,9 +1080,9 @@ impl Shell {
         Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour }, reader))
     }
 
-    pub(crate) fn countries_shown(&self) -> Option<&(CountryScope, Arc<[crate::header::Country]>)> {
+    pub(crate) fn countries_shown(&self) -> Option<(&(CountryScope, Arc<[crate::header::Country]>), i32)> {
         let (scope, _) = self.country_scope()?;
-        read_for(self.countries.get(&scope.role), &scope)
+        read_for(self.countries.get(&scope.role), &scope).map(|stored| (stored, scope.hour))
     }
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
@@ -1100,7 +1100,7 @@ impl Shell {
                 move |why| Done::Countries { scope: failed, result: Err(why) },
             );
         }
-        let read = self.countries_shown().map(|(_, list)| Arc::clone(list));
+        let read = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let pending = read.is_none();
         let list = read.unwrap_or_else(|| Arc::from([]));
         let chosen = match self.app.followed(role) {
@@ -2092,10 +2092,11 @@ impl Shell {
                     _ if !current => {}
                     Ok(list) => {
                         self.countries_failed.remove(&scope.role);
-                        self.countries.insert(scope.role, (scope, list));
+                        answered(&mut self.countries, scope, Some(list));
                     }
                     Err(why) => {
-                        self.countries_failed.insert(scope.role, scope);
+                        self.countries_failed.insert(scope.role, scope.clone());
+                        answered(&mut self.countries, scope, None);
                         self.post(About::Fact(crate::header::HEADER.into()), why, Dismissal::ByUser);
                     }
                 }
@@ -2233,8 +2234,17 @@ pub fn cpu_now() -> u64 {
     if platform::meter::calibrated() { platform::meter::precise_thread_ns() } else { platform::meter::thread_cpu_ns() }
 }
 
+type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>;
+
+fn answered(read: &mut CountriesRead, scope: CountryScope, list: Option<Arc<[crate::header::Country]>>) {
+    match list {
+        Some(list) => drop(read.insert(scope.role, (scope, list))),
+        None => drop(read.remove(&scope.role)),
+    }
+}
+
 fn read_for<'a>(stored: Option<&'a (CountryScope, Arc<[crate::header::Country]>)>, scope: &CountryScope) -> Option<&'a (CountryScope, Arc<[crate::header::Country]>)> {
-    stored.filter(|(at, _)| at == scope)
+    stored.filter(|(at, _)| at.reader.ptr_eq(&scope.reader) && at.branch == scope.branch)
 }
 
 fn in_map_points(event: egui::Event, per_chrome_point: f32) -> egui::Event {
@@ -2292,15 +2302,36 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
 mod tests {
     use std::sync::Arc;
 
+    fn scope(hour: i32, branch: u64) -> super::CountryScope {
+        super::CountryScope { role: app_state::session::Role(0), reader: std::sync::Weak::new(), branch, hour }
+    }
+
+    fn list(tag: &str) -> Arc<[crate::header::Country]> {
+        Arc::from([crate::header::Country { tag: tag.into(), slot: 3, name: None, art: None }])
+    }
+
+    fn shown(read: &super::CountriesRead, at: &super::CountryScope) -> Option<(i32, String)> {
+        super::read_for(read.get(&at.role), at).map(|(scope, list)| (scope.hour, list[0].tag.clone()))
+    }
+
     #[test]
     fn a_failed_seek_never_offers_the_previous_hours_countries() {
-        let reader = std::sync::Weak::new();
-        let scope = |hour: i32| super::CountryScope { role: app_state::session::Role(0), reader: std::sync::Weak::clone(&reader), branch: 1, hour };
-        let list: Arc<[crate::header::Country]> = Arc::from([crate::header::Country { tag: "GER".into(), slot: 3, name: Some("German Reich".into()), art: None }]);
-        let stored = (scope(10), list);
-        assert!(super::read_for(Some(&stored), &scope(10)).is_some(), "the list is offered for the hour it was read for");
-        assert!(super::read_for(Some(&stored), &scope(40)).is_none(), "after a seek whose read failed or is pending, the previous hour's list is not offered");
-        assert!(super::read_for(Some(&stored), &super::CountryScope { branch: 2, ..scope(10) }).is_none(), "nor on another branch");
+        let mut read = super::CountriesRead::new();
+        super::answered(&mut read, scope(10, 1), Some(list("GER")));
+        assert_eq!(shown(&read, &scope(10, 1)), Some((10, "GER".into())), "the list is offered for the hour it was read for");
+        super::answered(&mut read, scope(40, 1), None);
+        assert_eq!(shown(&read, &scope(40, 1)), None, "after a seek whose read failed, the previous hour's list is not offered");
+        assert_eq!(shown(&read, &scope(10, 1)), None, "the failure withdraws it");
+    }
+
+    #[test]
+    fn the_header_keeps_its_last_list_for_the_same_reader_and_branch_while_the_next_hour_is_read() {
+        let mut read = super::CountriesRead::new();
+        super::answered(&mut read, scope(10, 1), Some(list("GER")));
+        assert_eq!(shown(&read, &scope(11, 1)), Some((10, "GER".into())), "while hour 11 is read, hour 10's list is kept and known as hour 10's");
+        super::answered(&mut read, scope(11, 1), Some(list("DDR")));
+        assert_eq!(shown(&read, &scope(11, 1)), Some((11, "DDR".into())), "the answer makes it hour 11's");
+        assert_eq!(shown(&read, &scope(11, 2)), None, "another branch withdraws it at once");
     }
 
     #[test]
