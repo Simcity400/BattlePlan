@@ -1059,12 +1059,12 @@ class Gen:
             offset = size(entry["blurOffset"], f"{where}.blurOffset", zero=True)
             self.w(f"pub(crate) const {const}: GlassSetting = GlassSetting {{ {self.setting_range(entry, where)}, blur_offset: {offset}, surfaces: &[{surfaces}] }};")
         glass = self.t["glass"]
-        users = [(f"glass.surfaces.{name}.blur", spec["blur"], claimed.get(name, "no setting")) for name, spec in glass["surfaces"].items()]
+        users = [(f"glass.surfaces.{name}.{key}", spec[key], claimed.get(name, "no setting")) for name, spec in glass["surfaces"].items() for key in ("blur", "tint", "flatTint")]
         users.append(("glass.backdrop.bakeBlur", glass["backdrop"]["bakeBlur"], "no setting"))
         for at, (where, role, owner) in enumerate(users):
             for other, other_role, other_owner in users[:at]:
                 if role == other_role and owner != other_owner:
-                    fail(f"{where}: {role} is the blur of {other} too, which follows {other_owner} while this follows {owner}; a blur role scaled by a setting has that one owner")
+                    fail(f"{where}: {role} is also {other}, which follows {other_owner} while this follows {owner}; a role a setting writes has that one owner")
         entry, where = a["radius"], "appearance.radius"
         kept = ", ".join(self.role("RadiusRole", r, f"{where}.kept") for r in entry["kept"])
         self.w(f"pub(crate) const RADIUS_SETTING: RadiusSetting = RadiusSetting {{ {self.setting_range(entry, where)}, kept: &[{kept}] }};")
