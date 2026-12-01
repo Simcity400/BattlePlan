@@ -127,7 +127,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let play = || -> Result<(), String> {
     for step in steps {
         match script::action(step)? {
-            Action::App(event) => app.push(event),
+            Action::App(event) => app.push(*event),
             Action::DownOn(label) => {
                 let at = shell.pressable(&label, shell.find(&label))?;
                 pointer = at;

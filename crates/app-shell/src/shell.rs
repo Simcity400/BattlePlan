@@ -142,7 +142,7 @@ impl Doc {
 }
 
 pub enum Done {
-    Opened { role: Role, token: Token, result: Result<(Recording, Reader), String> },
+    Opened { role: Role, token: Token, result: Result<Box<(Recording, Reader)>, String> },
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
@@ -266,6 +266,7 @@ pub struct Shell {
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
     unconfirmed: BTreeMap<Doc, String>,
+    drawn_zoom: f32,
     refusal_offered: Option<RecordingId>,
     timed_since: BTreeMap<app_state::layout::PlacementId, f64>,
     baking: Option<String>,
@@ -451,6 +452,7 @@ impl Shell {
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
             unconfirmed: BTreeMap::new(),
+            drawn_zoom: 1.0,
             refusal_offered: None,
             timed_since: BTreeMap::new(),
             baking: None,
@@ -946,6 +948,7 @@ impl Shell {
             draft_refused: &self.draft_refused,
         };
         let zoom = zoom(self.app.settings().value());
+        self.drawn_zoom = zoom;
         let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
         self.central = out.central;
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
@@ -967,7 +970,7 @@ impl Shell {
         }
         for act in out.acts {
             match act {
-                Act::App(event) => self.act(event),
+                Act::App(event) => self.act(*event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
                 Act::CopySnapshot => {
                     let mut current = crate::snapshot::snapshot(self);
@@ -1091,7 +1094,7 @@ impl Shell {
             self.countries_requests += 1;
             let cache = self.folders.content_cache.clone();
             let failed = scope.clone();
-            let asked = scope.clone();
+            let asked = scope;
             self.pool.run(
                 move || Done::Countries { result: reader.countries(branch, &cache).map(|countries| countries.at(hour).into()), scope: asked },
                 move |why| Done::Countries { scope: failed, result: Err(why) },
@@ -1650,8 +1653,8 @@ impl Shell {
         zoom(self.app.settings().value())
     }
 
-    pub fn chrome_scale(&self) -> f32 {
-        self.pixels_per_point
+    pub fn drawn_zoom(&self) -> f32 {
+        self.drawn_zoom
     }
 
     pub fn set_scratch(&mut self, folder: PathBuf) {
@@ -1859,7 +1862,7 @@ impl Shell {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
                     }));
-                    Done::Opened { role, token, result }
+                    Done::Opened { role, token, result: result.map(Box::new) }
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
@@ -1971,7 +1974,8 @@ impl Shell {
     fn reply(&mut self, done: Done) {
         let mut queue = VecDeque::new();
         match done {
-            Done::Opened { role, token, result: Ok((recording, reader)) } => {
+            Done::Opened { role, token, result: Ok(opened) } => {
+                let (recording, reader) = *opened;
                 let stale = self.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording }), &mut queue);
                 let open = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { .. }));
                 if stale.is_none() && open {

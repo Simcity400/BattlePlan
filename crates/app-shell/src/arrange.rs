@@ -64,11 +64,11 @@ pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {
 }
 
 fn pages(event: PagesEvent) -> Act {
-    Act::App(AppEvent::Pages(event))
+    Act::app(AppEvent::Pages(event))
 }
 
 fn frames(event: FramesEvent) -> Act {
-    Act::App(AppEvent::Frames(event))
+    Act::app(AppEvent::Frames(event))
 }
 
 pub fn toolbar(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -566,7 +566,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             }
         });
         if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, RESET_WIDGET).clicked() {
-            acts.push(Act::App(AppEvent::ResetWidget(id)));
+            acts.push(Act::app(AppEvent::ResetWidget(id)));
         }
         if editing(app).is_some() && kit_ui::button(ui, kit, Kind::Danger, Size::Small, REMOVE).clicked() {
             acts.push(pages(PagesEvent::Remove(id)));

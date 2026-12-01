@@ -13,7 +13,7 @@ pub enum Press {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Step {
-    App(AppEvent),
+    App(Box<AppEvent>),
     Frames { count: u32, dt: f64 },
     Settle,
     Shot(PathBuf),
@@ -66,6 +66,7 @@ pub fn up(at: egui::Pos2) -> Vec<egui::Event> {
 }
 
 pub enum Action {
+    App(Box<AppEvent>),
     DownOn(String),
     MoveBy { dx: f32, dy: f32 },
     UpHere,
@@ -75,7 +76,6 @@ pub enum Action {
     Damage(PathBuf),
     HoldWriter(PathBuf),
     Until { label: String, frames: u32 },
-    App(AppEvent),
     Input(Vec<egui::Event>),
     Press(String),
     RetryWidget(usize),
