@@ -4,11 +4,27 @@ use std::sync::Arc;
 
 use widget_core::{Bound, Reason, Text, TextValue};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arg<'a> {
+    Text(&'a str),
+    Int(i32),
+    Fixed5(i64),
+}
+
 pub trait NameSource: Send + Sync {
     fn lookup(&self, key: &str) -> Result<Option<String>, String>;
 
+    fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        if args.is_empty() {
+            return self.lookup(key);
+        }
+        Err(format!("These names cannot fill the template {key} with its arguments"))
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher);
 }
+
+const NO_FORMATTER: &str = "This name table holds finished names, not templates, so it cannot fill";
 
 #[derive(Clone)]
 enum Backing {
@@ -82,8 +98,20 @@ impl Names {
         }
     }
 
+    pub fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        match &self.backing {
+            Backing::Map(_) if !args.is_empty() => Err(format!("{NO_FORMATTER} {key} with its arguments")),
+            Backing::Map(_) | Backing::Unavailable(_) => self.get(key),
+            Backing::Source(source) => source.format(key, args),
+        }
+    }
+
     pub fn text(&self, key: &str) -> TextValue {
-        match self.get(key) {
+        self.text_with(key, &[])
+    }
+
+    pub fn text_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
+        match self.format(key, args) {
             Ok(Some(name)) => match Text::new(name.as_str()) {
                 Ok(text) => TextValue::Known(text),
                 Err(_) => missing(key, &format!("The recording holds an empty localised name for {key}")),
@@ -150,5 +178,50 @@ mod tests {
         names.insert("zz_carbine", "Zed Carbine Mk II");
         assert_ne!(before, digest_of(&names));
         assert_ne!(digest_of(&Names::default()), digest_of(&unavailable));
+    }
+
+    struct Templates;
+
+    impl NameSource for Templates {
+        fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+            Ok((key == "ZZ_HELD_BY").then(|| "Held by $WHO$".to_owned()))
+        }
+
+        fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+            let Some(template) = self.lookup(key)? else { return Ok(None) };
+            match args {
+                [("WHO", Arg::Text(who))] => Ok(Some(template.replace("$WHO$", who))),
+                _ => Err(format!("{key} takes WHO as text")),
+            }
+        }
+
+        fn digest(&self, _: &mut blake3::Hasher) {}
+    }
+
+    #[test]
+    fn a_name_with_arguments_is_whole_partial_with_the_reason_or_not_recorded() {
+        let names = Names::with_source(Arc::new(Templates));
+        assert_eq!(names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]), TextValue::Known(Text::new("Held by Quorl").unwrap()));
+        let refused = names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Int(3))]);
+        assert!(matches!(&refused, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZ_HELD_BY" && reason.as_str().contains("takes WHO")), "{refused:?}");
+        let absent = names.text_with("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]);
+        assert!(matches!(&absent, TextValue::Partial { reason, .. } if reason.as_str().contains("no localised name for ZZ_ABSENT")), "{absent:?}");
+        assert!(matches!(names.text_with("", &[("WHO", Arg::Text("Quorl"))]), TextValue::NotRecorded(_)));
+
+        let mut finished = Names::default();
+        finished.insert("ZZ_HELD_BY", "Held by $WHO$");
+        let unformatted = finished.text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]);
+        assert!(matches!(&unformatted, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZ_HELD_BY" && reason.as_str().contains("not templates")), "a finished name is never passed off as the filled template: {unformatted:?}");
+        assert_eq!(finished.text_with("ZZ_HELD_BY", &[]), finished.text("ZZ_HELD_BY"));
+
+        struct Plain;
+        impl NameSource for Plain {
+            fn lookup(&self, _: &str) -> Result<Option<String>, String> {
+                Ok(Some("Plain".to_owned()))
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        let plain = Names::with_source(Arc::new(Plain)).text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]);
+        assert!(matches!(&plain, TextValue::Partial { reason, .. } if reason.as_str().contains("cannot fill the template")), "a source without a formatter refuses by name: {plain:?}");
     }
 }

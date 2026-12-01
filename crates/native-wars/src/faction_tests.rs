@@ -93,6 +93,60 @@ pub fn names() -> Names {
     names
 }
 
+pub const GREY_TEMPLATE: u32 = 31;
+pub const BOUND_TOKEN: u32 = 41;
+
+struct Content;
+
+impl dataset::definitions::DefinitionSource for Content {
+    fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, template: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+        match template {
+            "zz_grey_template" => Ok(Some(format!("Grey Accord {}", token_of(b"ZZ_BOUND")?.ok_or("zz_bound is not spelled")?))),
+            _ => Ok(None),
+        }
+    }
+
+    fn faction_goal(&self, goal: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> {
+        let named = |name: Result<&str, &str>| Ok(Some(dataset::definitions::Goal { name: name.map(str::to_owned).map_err(str::to_owned), term: None }));
+        match goal {
+            "zz_goal_unity" => named(Ok("Unity of the Pact")),
+            "zz_goal_dawn" => named(Err("the name holds a scripted expression")),
+            "zz_goal_forge" => named(Ok("")),
+            _ => Ok(None),
+        }
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> {
+        Ok(None)
+    }
+
+    fn digest(&self, _: &mut dataset::definitions::Hasher) {}
+}
+
+pub fn definitions() -> dataset::definitions::Definitions {
+    dataset::definitions::Definitions::with_source(Arc::new(Content))
+}
+
 pub fn goal_progress(h: u32) -> i64 {
     i64::from(h) * 500
 }
@@ -132,12 +186,12 @@ pub fn campaign(variant: Variant) -> Campaign {
         snapshot(synthetic, TableId::TagNames, &tags);
         let links: Vec<CountryLinkRow> = (0..COUNT).map(|slot| CountryLinkRow { id: id(variant, slot, h), canonical_slot: slot }).collect();
         snapshot(synthetic, TableId::CountryLinks, &links);
-        snapshot(synthetic, TableId::Factions, &[FactionRow { id: GREY, ..Default::default() }, FactionRow { id: EMBER, name: b"Ember Pact".to_vec(), ..Default::default() }]);
+        snapshot(synthetic, TableId::Factions, &[FactionRow { id: GREY, template_token: Some(GREY_TEMPLATE), ..Default::default() }, FactionRow { id: EMBER, name: b"Ember Pact".to_vec(), ..Default::default() }]);
         let definitions: Vec<ResourceDefinitionRow> = (1..=3).map(|id| ResourceDefinitionRow { id, token: 10 + id, active: 1, factory_cost: 0 }).collect();
         snapshot(synthetic, TableId::ResourceDefinitions, &definitions);
         let spelled = |token: u32, literal: &str| LexicalTokenRow { token, literal: literal.as_bytes().to_vec() };
         let goal_tokens = (21..).zip(GOAL_TOKENS).map(|(token, literal)| spelled(token, literal));
-        let tokens: Vec<LexicalTokenRow> = [spelled(11, "zz_ore"), spelled(12, "zz_resin"), spelled(13, "zz_glass")].into_iter().chain(goal_tokens).collect();
+        let tokens: Vec<LexicalTokenRow> = [spelled(11, "zz_ore"), spelled(12, "zz_resin"), spelled(13, "zz_glass"), spelled(GREY_TEMPLATE, "zz_grey_template"), spelled(BOUND_TOKEN, "zz_bound")].into_iter().chain(goal_tokens).collect();
         snapshot(synthetic, TableId::LexicalTokens, &tokens);
         snapshot(synthetic, TableId::CountryFactories, &factories(variant, h));
         if !MISSING.contains(&h) {
@@ -149,7 +203,7 @@ pub fn campaign(variant: Variant) -> Campaign {
         }
     });
     let last = i32::try_from(HOURS).unwrap() - 1;
-    let facts = Facts { names: Arc::new(names()), ..Facts::default() };
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(definitions()), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
 
@@ -228,8 +282,13 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
     assert_eq!(text(cell(at(10), &member(0), "faction")), Some((ember, true)), "the member's faction, by the faction's key");
     assert_eq!(text(cell(at(10), &member(4), "faction")), Some((grey, true)));
     assert_eq!(text(cell(at(10), &member(1), "faction-name")), Some(("Ember Pact".to_owned(), true)), "the name the game stored for the faction");
-    assert_eq!(text(cell(at(10), &member(5), "faction-name")), Some((format!("Faction {GREY}"), false)), "a faction named through its template is shown by its id");
-    assert!(why(cell(at(10), &member(5), "faction-name")).is_some_and(|why| why.contains("content template")), "and says why");
+    assert_eq!(text(cell(at(10), &member(5), "faction-name")), Some((format!("Grey Accord {BOUND_TOKEN}"), true)), "a faction named through its template is named by the recorded template, its token arguments looked up by their spelling");
+    let mut unread = campaign(ORDINARY);
+    unread.facts.definitions = Arc::default();
+    let registration = Registration::Chain(&crate::factions::DATASET);
+    let unread = bake::testing::states(&unread, registration, &defaults(registration));
+    assert_eq!(text(cell(&unread[&10], &member(5), "faction-name")), Some((format!("Faction {GREY}"), false)), "without the recording's definitions a template-named faction is shown by its id");
+    assert!(why(cell(&unread[&10], &member(5), "faction-name")).is_some_and(|why| why.contains("not opened")), "and says why");
     assert!(at(10).population.refused.is_none());
     assert!(at(22).population.refused.as_ref().is_some_and(|why| why.as_str().starts_with("1 faction member is not shown")), "the unlinked member is counted, not dropped silently: {:?}", at(22).population);
     assert!(keys(at(35)).contains(&member(6).as_str()) && !keys(at(25)).contains(&member(6).as_str()), "a country that joins a faction gains its row");
@@ -244,7 +303,7 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
 fn faction_members_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::factions::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "members are keyed by their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 1, "7501 bytes 3a65f4eab44f91a901df0f907bd078368ba08b4136269564b6ee02f6ba9359ff");
+    pinned(registration, 2, "6241 bytes 3ade4239c3129d70a782942178f29157f6c251c9624e267d806792c7c1ec21e6");
 }
 
 pub fn pool_row(faction: u64, rest: &str) -> String {

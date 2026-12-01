@@ -256,6 +256,10 @@ fn missing_operands_stay_missing() {
         assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
     }
     assert_eq!(counts[4], Ok(0), "naval needs nothing that is missing");
+    let mut given_away: crate::factories::Reading = [Some(0); 17];
+    given_away[2] = Some(i64::MIN);
+    let counts = crate::factories::counts(&given_away);
+    assert_eq!((counts[1], counts[2]), (Err(crate::factories::Missing::NotWhole), Err(crate::factories::Missing::NotWhole)), "a count given away past what the game shows is not a figure");
     let (parts, why) = crate::army::split(Some(6), &[(0, None), (1, Some(2))], 2);
     assert_eq!(parts, [None, Some(2)], "a part whose battalions were not recorded is not recorded; the others stay known");
     assert!(why.is_some(), "and the row's composition says why");
