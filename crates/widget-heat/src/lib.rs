@@ -7,6 +7,24 @@ mod span;
 #[cfg(test)]
 mod kit_tests;
 
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        pub static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn add(counter: &'static LocalKey<Cell<usize>>, n: usize) {
+        counter.with(|c| c.set(c.get() + n));
+    }
+
+    pub fn take(counter: &'static LocalKey<Cell<usize>>) -> usize {
+        counter.with(|c| c.replace(0))
+    }
+}
+
 pub use lanes::family::HeatLanes;
 pub use lanes::layout::{LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, TileLook};
 pub use lanes::model::{Gap, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, Run, Tile};

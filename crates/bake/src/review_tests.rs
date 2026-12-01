@@ -363,7 +363,7 @@ fn item_r3_6_the_picture_check_sees_a_wrong_time_chip_or_progress_label() {
     let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
     let text = widget_core::testing::MonoMeasure { em: 0.55 };
     let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
-    let view = views::find("factories", "race").unwrap();
+    let view = catalogue::view("factories", "race").unwrap();
     let rect = scene_marks::Rect::new(0.0, 0.0, 520.0, 340.0);
     let broken: [fn(&mut widget_core::FrameContent); 2] = [|f| f.time = Some(TimeChip::Held { hour: 5 }), |f| f.summary = Some("Baked 50% hourly, 0% daily".into())];
     for (case, break_it) in broken.into_iter().enumerate() {
@@ -494,7 +494,7 @@ fn item_r4_3_a_stop_ends_verification_and_comparison_and_says_so() {
 fn item_r4_4_the_picture_check_expects_the_choose_body_when_no_country_is_chosen() {
     use widget_core::Body;
     use widget_core::body::Choice;
-    let view = views::find("factories", "country").unwrap();
+    let view = catalogue::view("factories", "country").unwrap();
     let options = view.options([("country".to_owned(), views::OptionValue::Country(None))]).unwrap();
     let mut direct = crate::pictures::reference(view, scene_marks::Rect::new(0.0, 0.0, 520.0, 340.0));
     let mut missing = State::default();
