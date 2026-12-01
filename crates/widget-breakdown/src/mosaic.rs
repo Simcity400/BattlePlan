@@ -164,7 +164,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                 picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
                 picture.push(Mark::Hatch { key: key.child("hatch"), rect: tw, radius: st.mosaic_radius });
                 shown_as(&mut picture, &none, "unaccounted", Shown::Missing);
-                hits.push((Piece::Rest, rect));
+                hits.push((Piece::Rest, tw));
                 if let Some(rest) = &c.whole.rest {
                     entries.push(Entry { piece: Piece::Rest, name: label(facts::REST), span: (0.0, 0.0), node: Some((rect, rest_spoken(c, rest))) });
                     labels(c, key, rect, facts::REST, &crate::layout::printed(rest, &c.model.spec.0.format).drawn, None, ink.secondary, false, &mut picture);
@@ -201,7 +201,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                 if let Split::Withheld(_) = it.split {
                     shown_as(&mut picture, &subject, "split", Shown::Withheld);
                 }
-                hits.push((piece.clone(), rect));
+                hits.push((piece.clone(), tw));
                 entries.push(Entry { piece: piece.clone(), name: c.model.rows.cell(p, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((rect, item_spoken(c, &it))) });
                 if group {
                     let inner = Rect::new(rect.x0 + st.mosaic_child_gap + st.mosaic_child_gap, rect.y0 + st.mosaic_group_header, rect.x1 - st.mosaic_child_gap - st.mosaic_child_gap, rect.y1 - st.mosaic_child_gap - st.mosaic_child_gap);
@@ -234,7 +234,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                         labels(c, kkey, cr, &facts::name_of(kit.name).drawn, &kv, Some(&kline), kon, false, &mut picture);
                         let ksub = c.subject(kid);
                         shown_as(&mut picture, &ksub, "tile", if kh { Shown::Partial } else { Shown::Exact });
-                        hits.push((kpiece.clone(), cr));
+                        hits.push((kpiece.clone(), Tween::from(cr)));
                         entries.push(Entry { piece: kpiece, name: c.model.rows.cell(kid, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((cr, item_spoken(c, &kit))) });
                     }
                     if rest && let Some(rr) = child_rects[kids.len()] {
