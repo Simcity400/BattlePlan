@@ -272,22 +272,22 @@ impl Source for Memory {
     }
 }
 
-pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: ABSENT, name: |key| format!("#{key}") };
+pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 pub(crate) const RUNS: views::history::Look = views::history::Look { lane: |lane| format!("Overlord #{lane}"), label: |key| format!("Pair #{key}") };
 
-pub(crate) fn chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    views::series::chart(&LOOK, slice, hour)
+pub(crate) fn chart(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    views::series::chart(&LOOK, &views::series::Lines::default(), slice, hour)
 }
 
-pub(crate) fn chart_step(_: &Options, model: &mut Valid<TimeChartModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
-    views::series::step(&LOOK, model, gains, hour)
+pub(crate) fn chart_step(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+    views::series::step(&LOOK, &views::series::Lines::default(), slice, model, gains, hour)
 }
 
-pub(crate) fn runs(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+pub(crate) fn runs(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
     views::history::timeline(&RUNS, slice, hour)
 }
 
-pub(crate) fn runs_step(_: &Options, model: &mut Valid<TimelineModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+pub(crate) fn runs_step(_: &Options, _: &views::Slice, _: &views::Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
     views::history::step(&RUNS, model, gains, hour)
 }
 
@@ -448,8 +448,8 @@ fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_w
     assert_eq!((chart_model.hour(), runs_model.hour), (hour, hour));
     let scope = |view: &'static View| crate::page::scope(view, &view.options(Vec::new()).unwrap(), &view.sources(&view.options(Vec::new()).unwrap()).unwrap()[0], rect).unwrap();
     let mut other = root.store();
-    let fresh_chart = chart(&Options::defaults(&[]), window(&ask(&mut other, &scores(), hour, scope(&CHART))).0, hour).unwrap();
-    let fresh_runs = runs(&Options::defaults(&[]), window(&ask(&mut other, &pairs(), hour, scope(&TIMELINE))).0, hour).unwrap();
+    let fresh_chart = chart(&Options::defaults(&[]), window(&ask(&mut other, &scores(), hour, scope(&CHART))).0, &views::Beside::NONE, hour).unwrap();
+    let fresh_runs = runs(&Options::defaults(&[]), window(&ask(&mut other, &pairs(), hour, scope(&TIMELINE))).0, &views::Beside::NONE, hour).unwrap();
     assert_eq!(chart_model.gap_spans(), fresh_chart.gap_spans(), "the chart's gaps are the window's recorded darkness");
     assert_eq!(chart_model.keys().len(), fresh_chart.keys().len());
     assert_eq!(**runs_model, *fresh_runs, "the timeline is its window projected at the hour");
@@ -488,10 +488,10 @@ fn a_stepped_chart_steps_in_place_with_at_most_one_clone_per_projection_and_read
     let (content, hour) = page.hosted(0).shows().unwrap();
     let model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
     assert_eq!(hour, 49_140);
-    assert_eq!(**model, *chart(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "the stepped model is its window projected at the hour, across the gaps");
+    assert_eq!(**model, *chart(&Options::defaults(&[]), content.slice().unwrap(), &views::Beside::NONE, hour).unwrap(), "the stepped model is its window projected at the hour, across the gaps");
     let (content, hour) = page.hosted(1).shows().unwrap();
     let runs_model = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
-    assert_eq!(**runs_model, *runs(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "and so is the stepped timeline");
+    assert_eq!(**runs_model, *runs(&Options::defaults(&[]), content.slice().unwrap(), &views::Beside::NONE, hour).unwrap(), "and so is the stepped timeline");
     clock = Clock { position: f64::from(40_000 + YEAR / 2), generation: 1, ..clock };
     drive(&mut page, &mut store, &kit, &clock);
     drive(&mut page, &mut store, &kit, &clock);
@@ -515,7 +515,7 @@ fn battalions(state: &dataset::State) -> Vec<(String, widget_core::Value)> {
     (0..t.len()).map(|i| (t.rows()[i].key.as_str().to_owned(), t.cell(i, column).value().cloned().unwrap())).collect()
 }
 
-fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_meter::MeterModel>, String> {
+fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_meter::MeterModel>, String> {
     let mut b = widget_meter::MeterBuilder::new(hour, "Battalions", Format::Integer);
     for (key, value) in battalions(state) {
         b.meter(&key, widget_meter::Who::named(&key), value, widget_core::Value::known(widget_core::Fixed::from(100)));
@@ -523,7 +523,7 @@ fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hou
     b.build().map_err(|e| e.to_string())
 }
 
-fn breakdown(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_breakdown::BreakdownModel>, String> {
+fn breakdown(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_breakdown::BreakdownModel>, String> {
     let mut b = widget_breakdown::BreakdownBuilder::ring(hour, "Battalions", Format::Integer);
     for (i, (key, value)) in battalions(state).into_iter().enumerate() {
         b.part(&key, widget_breakdown::Who::named(&key, widget_core::model::Paint::Series(u8::try_from(i).unwrap())), value);
@@ -531,7 +531,7 @@ fn breakdown(_: &Options, state: &dataset::State, _: &dataset::rows::Population,
     b.build().map_err(|e| e.to_string())
 }
 
-fn card(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_card::CardModel>, String> {
+fn card(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_card::CardModel>, String> {
     let mut b = widget_card::CardBuilder::new(hour, "Level", Format::Integer);
     for (key, value) in battalions(state) {
         b.hero(&key, &key, Format::Integer, value);
@@ -539,7 +539,7 @@ fn card(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour
     b.build().map_err(|e| e.to_string())
 }
 
-fn flow(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_flow::FlowModel>, String> {
+fn flow(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_flow::FlowModel>, String> {
     let mut b = widget_flow::FlowBuilder::bipartite(hour, "Battalions", Format::Integer);
     let rows = battalions(state);
     for (key, _) in &rows {
@@ -552,7 +552,7 @@ fn flow(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour
     b.build().map_err(|e| e.to_string())
 }
 
-fn matrix(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_heat::MatrixModel>, String> {
+fn matrix(_: &Options, state: &dataset::State, _: &dataset::rows::Population, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_heat::MatrixModel>, String> {
     let mut b = widget_heat::MatrixBuilder::new(hour, widget_heat::Scale::sequential(Format::Integer));
     let rows = battalions(state);
     for (key, _) in &rows {
@@ -567,7 +567,7 @@ fn matrix(_: &Options, state: &dataset::State, _: &dataset::rows::Population, ho
     b.build().map_err(|e| e.to_string())
 }
 
-fn lanes(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<widget_heat::LanesModel>, String> {
+fn lanes(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_heat::LanesModel>, String> {
     let timeline = views::history::timeline(&RUNS, slice, hour)?;
     let first = timeline.spec.0.first;
     let mut b = widget_heat::LanesBuilder::new(timeline.hour, (first, timeline.hour.max(first)), widget_heat::Scale::sequential(Format::Integer));
@@ -592,7 +592,7 @@ fn lanes(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<widget_he
     b.build().map_err(|e| e.to_string())
 }
 
-fn lanes_step(_: &Options, _: &mut Valid<widget_heat::LanesModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+fn lanes_step(_: &Options, _: &views::Slice, _: &views::Beside<'_>, _: &mut Valid<widget_heat::LanesModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
     Err("these lanes are projected for each hour".to_owned())
 }
 
@@ -628,7 +628,8 @@ struct Both {
 impl Read for Both {
     fn read(&mut self, instance: &Instance, request: &Request) -> crate::core::Delivery {
         if instance.descriptor.shape == Shape::Table {
-            return crate::core::Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_state(request.hour)) } };
+            let state = if instance.name() == dataset::countries::COUNTRIES.name { countries_state() } else { army_state(request.hour) };
+            return crate::core::Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state) } };
         }
         self.store.read(instance, request)
     }
@@ -637,6 +638,33 @@ impl Read for Both {
         self.store.progress(instance)
     }
 }
+
+fn countries_state() -> Arc<dataset::State> {
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Reason, TextValue};
+    let mut table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    for (slot, tag, name) in [(0, "AAA", "Alpha"), (1, "BBB", "Beta")] {
+        let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), Reason::new("no name").unwrap()));
+        table.push(RowKey::new(format!("{tag}#{slot}")), vec![text(name), Cell::Paint(Paint::Series(7)), Cell::Empty, text(tag)]).unwrap();
+    }
+    Arc::new(dataset::State::new(table))
+}
+
+fn labelled(options: &Options, slice: &views::Slice, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    views::series::chart(&LOOK, &views::series::Lines::of(options, beside), slice, hour)
+}
+
+fn labelled_step(options: &Options, slice: &views::Slice, beside: &views::Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+    views::series::step(&LOOK, &views::series::Lines::of(options, beside), slice, model, gains, hour)
+}
+
+static LABELLED: View = View {
+    view: "labelled",
+    reads: &[Reads { dataset: &SCORES, params: &[] }, views::series::LABELS],
+    options: views::series::OPTIONS,
+    program: Program::TimeChart(Stepping { project: labelled, step: labelled_step, trailing: |_| None }),
+    ..CHART
+};
 
 #[test]
 fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
@@ -649,7 +677,7 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     let rect = Rect::new(0.0, 0.0, 520.0, 300.0);
     let race = ::catalogue::view("army-size", "race").unwrap();
     let table = ::catalogue::view("army-size", "table").unwrap();
-    let all: Vec<&'static View> = vec![race, table, &METER, &BREAKDOWN, &CARD, &FLOW, &MATRIX, &CHART, &TIMELINE, &LANES];
+    let all: Vec<&'static View> = vec![race, table, &METER, &BREAKDOWN, &CARD, &FLOW, &MATRIX, &CHART, &TIMELINE, &LANES, &LABELLED];
     let mut page = page(&all.iter().map(|v| (*v, rect)).collect::<Vec<_>>(), branch);
     let mut clock = Clock { position: f64::from(branch.first() + 3_000), speed: 6.0, frame_rate: 60.0, playing: true, generation: 0 };
     for _ in 0..30 {
@@ -666,7 +694,10 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     assert!(page.panel_of::<widget_flow::Flow>(5).and_then(|p| p.model()).is_some());
     assert!(page.panel_of::<widget_heat::HeatMatrix>(6).and_then(|p| p.model()).is_some());
     assert!(page.panel_of::<widget_heat::HeatLanes>(9).and_then(|p| p.model()).is_some());
-    assert_eq!(page.engine().sources(), 3, "the per-hour views share one table source, and the timeline and the lanes share one history window");
+    let labelled = page.panel_of::<TimeChart>(10).and_then(|p| p.model()).expect("the labelled chart has a model");
+    let named = |key: &str| labelled.name(&widget_core::model::RowKey::from(key)).and_then(widget_core::TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!((named("0"), named("1"), named("4")), (Some("Alpha".to_owned()), Some("Beta".to_owned()), None), "the labels read is hosted beside the series at the playhead and names its lines; a slot it does not hold has no name");
+    assert_eq!(page.engine().sources(), 4, "the per-hour views share one table source, the timeline and the lanes share one history window, and the labels are one more table source");
 }
 
 fn scores_with_darkness(branch: Span, keys: u64, gaps: &[(i32, i32)], blind: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
@@ -780,7 +811,10 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
 }
 
 fn native_world_chart(shown: &Content, hour: i32) -> Valid<TimeChartModel> {
-    views::series::chart(&native_world::game_score::LOOK, shown.slice().unwrap(), hour).unwrap()
+    let game = ::catalogue::view("game-score", "lines").expect("the game score chart is listed");
+    let Program::TimeChart(stepping) = game.program else { panic!("the game score chart steps") };
+    let pending = [views::Side::Without(Arc::from(crate::hosted::UNSIDED))];
+    (stepping.project)(&game.options(Vec::new()).unwrap(), shown.slice().unwrap(), &views::Beside::new(game.beside(), &pending), hour).unwrap()
 }
 
 #[test]
@@ -925,10 +959,10 @@ fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
     let branch = Span::new(0, 1_000).unwrap();
     let placed = Page::new(vec![Placement { key: 0, view: &BOTH, options: BOTH.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }], branch);
     let refused = placed.err().expect("a view that reads two datasets is not hosted on the first");
-    assert_eq!(refused, views::ViewError::Reads { view: "test/both".to_owned(), datasets: vec!["test.scores", "test.pairs"] });
+    assert_eq!(refused, views::ViewError::Beside { view: "test/both".to_owned(), dataset: "test.pairs" });
     let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
     let again = page.arrange(vec![Placement { key: 0, view: &BOTH, options: BOTH.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }]);
-    assert!(matches!(again, Err(views::ViewError::Reads { .. })), "nor arranged onto a page: {again:?}");
+    assert!(matches!(again, Err(views::ViewError::Beside { .. })), "nor arranged onto a page: {again:?}");
 }
 
 #[test]
@@ -1184,7 +1218,7 @@ fn seeking_repeatedly_with_a_stalled_reader_bounds_the_store_work_before_the_lat
     assert_eq!(page.hosted(0).body(), &Body::Picture);
 }
 
-fn flagged_chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+fn flagged_chart(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let origin = slice.window.first.max(hour - 10);
     let mut b = widget_time_chart::TimeChartBuilder::lines(origin, hour, "Score", Format::Integer);
     for (slot, tag) in ["AAA", "BBB"].into_iter().enumerate() {
@@ -1194,7 +1228,7 @@ fn flagged_chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<T
     b.build().map_err(|e| e.to_string())
 }
 
-fn flagged_runs(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+fn flagged_runs(_: &Options, slice: &views::Slice, _: &views::Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
     let first = slice.window.first.max(hour - 10);
     let mut b = widget_timeline::TimelineBuilder::new(hour, first);
     let name = widget_core::TextValue::from_option(Some("CCC"), widget_core::Reason::new("no name").unwrap());
@@ -1203,11 +1237,11 @@ fn flagged_runs(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<Ti
     b.build().map_err(|e| e.to_string())
 }
 
-fn chart_unstepped(_: &Options, _: &mut Valid<TimeChartModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+fn chart_unstepped(_: &Options, _: &views::Slice, _: &views::Beside<'_>, _: &mut Valid<TimeChartModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
     Err("projected each hour".to_owned())
 }
 
-fn runs_unstepped(_: &Options, _: &mut Valid<TimelineModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+fn runs_unstepped(_: &Options, _: &views::Slice, _: &views::Beside<'_>, _: &mut Valid<TimelineModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
     Err("projected each hour".to_owned())
 }
 
