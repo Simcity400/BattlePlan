@@ -325,7 +325,7 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
     assert_eq!(model_a.rows().cell(row_a("KRR#0"), term_col).value().and_then(Value::measured), Some(Fixed::new(2500, 2).unwrap()));
     assert_eq!(model_a.rows().cell(row_a("KRR#0"), next_col).value().and_then(Value::measured), Some(Fixed::integer(i128::from(next))));
     assert_eq!(model_a.rows().cell(row_a("ZYY#4"), days_col).value().and_then(Value::measured), Some(Fixed::integer(75)));
-    assert_eq!(model_a.rows().cell(row_a("ZYY#4"), term_col).value(), Some(&Value::NotRecorded(cache_reason.clone())));
+    assert_eq!(model_a.rows().cell(row_a("ZYY#4"), term_col).value(), Some(&Value::NotRecorded(cache_reason)));
     assert_eq!(model_a.rows().cell(row_a("WQQ#5"), days_col).value(), Some(&Value::NotRecorded(missing_next.clone())));
     assert_eq!(model_a.rows().cell(row_a("WQQ#5"), term_col).value(), Some(&Value::NotRecorded(missing_next.clone())));
     assert_eq!(model_a.rows().cell(row_a("WQQ#5"), next_col).value(), Some(&Value::NotRecorded(missing_next)));
