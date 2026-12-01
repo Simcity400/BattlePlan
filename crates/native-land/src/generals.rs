@@ -1,0 +1,152 @@
+use std::collections::HashMap;
+
+use dataset::State;
+use views::common::COUNTRIES;
+use views::{Beside, Family, Options, Param, Population, Program, Read, View};
+use widget_core::model::{Cell, Table, Valid};
+use widget_core::{Direction, Format, Reason, Text, TextValue, Value};
+use widget_table::{Icon, TableBuilder, TableModel, Who};
+
+use crate::leaders::{LEADERS, PARENT};
+
+const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
+const MISSING: &str = "The dataset holds no commanders";
+const NO_TRAITS_NAMED: &str = "The trait has no name in the recording";
+
+fn reason(text: &str) -> Reason {
+    dataset::rows::reason(text)
+}
+
+fn withheld(population: &Population) -> Option<String> {
+    let why = population.refused.as_ref().map(|r| r.as_str().to_owned());
+    match (why, population.unplaced) {
+        (_, 0) => None,
+        (Some(why), 1) => Some(format!("{why} (1 commander).")),
+        (Some(why), n) => Some(format!("{why} ({n} commanders).")),
+        (None, n) => Some(format!("{n} commanders are not placed.")),
+    }
+}
+
+fn text(t: &Table, row: usize, column: usize) -> TextValue {
+    match t.cell(row, column) {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(ABSENT)),
+    }
+}
+
+fn value(t: &Table, row: usize, column: usize) -> Value {
+    t.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)))
+}
+
+fn tag_of(text: &TextValue) -> Option<&str> {
+    text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag))
+}
+
+fn icons(t: &Table, columns: &[usize; 3]) -> HashMap<String, Vec<Icon>> {
+    let [parent, name, art] = *columns;
+    let mut out: HashMap<String, Vec<Icon>> = HashMap::new();
+    for row in 0..t.len() {
+        let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
+        let Cell::Art(art) = t.cell(row, art) else { continue };
+        let named = match t.cell(row, name) {
+            Cell::Text(text) => text.text().cloned().or_else(|| Text::new(&*art.short).ok()),
+            _ => None,
+        };
+        let name = named.unwrap_or_else(|| Text::new(NO_TRAITS_NAMED).expect("fixed text"));
+        out.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name, count: None });
+    }
+    out
+}
+
+pub fn commanders(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+    let t = &state.table;
+    let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
+    let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
+    let (parent, name, art, rank, country, flag, traits) = (parent?, name?, art?, rank?, country?, flag?, traits?);
+    let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
+    let [won, lost] = ["won", "lost"].map(at);
+    let (won, lost) = (won?, lost?);
+    let absent = reason(ABSENT);
+    let mut b = TableBuilder::new(hour);
+    let who = b.who("commander", "Commander").pinned().id();
+    let flags = b.flags("country", "Country").id();
+    let mut skills = Vec::with_capacity(figures.len());
+    for c in figures {
+        let c = c?;
+        let spec = &t.columns()[c];
+        skills.push((c, b.figure(&spec.key, &spec.label, Format::Integer).absent(absent.clone()).id()));
+    }
+    let strip = b.icons("traits", "Traits").unsortable().id();
+    let won_col = b.figure("won", &t.columns()[won].label, Format::Integer).absent(absent.clone()).id();
+    let lost_col = b.figure("lost", &t.columns()[lost].label, Format::Integer).absent(absent.clone()).id();
+    let rate = b.win_rate("win-rate", "Win rate").id();
+    b.sort(skills[0].1, Direction::Descending);
+    if let Some(why) = withheld(population) {
+        b.warn(&why);
+    }
+    let chosen = options.countries(COUNTRIES.name);
+    let mut held = icons(t, &[parent, name, art]);
+    for row in 0..t.len() {
+        if !matches!(t.cell(row, parent), Cell::Empty) {
+            continue;
+        }
+        let tag = text(t, row, country);
+        let owner = tag_of(&tag).map(str::to_owned);
+        if !chosen.is_empty() && !owner.as_deref().is_some_and(|owner| chosen.iter().any(|c| &**c == owner)) {
+            continue;
+        }
+        let key = t.rows()[row].key.as_str();
+        let mut commander = Who::new(text(t, row, name));
+        if let Some(rank) = text(t, row, rank).text() {
+            commander = commander.note(rank.as_str());
+        }
+        let mut flagged = Who::new(tag);
+        if let Cell::Art(a) = t.cell(row, flag) {
+            flagged = flagged.art(a.clone());
+        }
+        let mut r = b.row(key).who(who, commander).flags(flags, vec![flagged]);
+        for &(c, id) in &skills {
+            r = r.value(id, value(t, row, c));
+        }
+        r = match t.cell(row, traits) {
+            Cell::Text(TextValue::NotRecorded(why)) => r.icons_missing(strip, why.clone()),
+            _ => r.icons(strip, held.remove(key).unwrap_or_default()),
+        };
+        let (w, l) = (value(t, row, won), value(t, row, lost));
+        r = r.value(won_col, w.clone()).value(lost_col, l.clone()).win_rate(rate, w, l);
+        if let Some(owner) = owner {
+            r.country(&owner);
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn generals(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    commanders(options, state, population, hour)
+}
+
+pub static LAND: View = View {
+    kind: "generals",
+    view: "land",
+    title: "Generals",
+    group: "Army",
+    label: "Generals",
+    family: Family::Table,
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("army"))] }],
+    options: &[COUNTRIES],
+    choose: None,
+    program: Program::Table(generals),
+};
+
+pub static NAVY: View = View {
+    kind: "generals",
+    view: "navy",
+    title: "Admirals",
+    group: "Naval",
+    label: "Admirals",
+    family: Family::Table,
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("navy"))] }],
+    options: &[COUNTRIES],
+    choose: None,
+    program: Program::Table(generals),
+};
