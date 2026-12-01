@@ -1453,3 +1453,56 @@ fn ring_picking_and_membership_do_not_scan_the_data() {
     let (small, large) = (cost(15), cost(1500));
     assert_eq!(large, small, "a move on a ring of 1,500 parts examines no more entries than on a ring of 15");
 }
+
+
+fn collapsed_segments() -> Valid<BreakdownModel> {
+    let mut b = BreakdownBuilder::parts(1, "Spent", Format::Integer);
+    b.whole(known(10));
+    b.part("P", who("Parent", 0), known(10));
+    b.child("P", "x", kid("x"), Tint::Of(0), known(6));
+    b.child("P", "y", kid("y"), Tint::Of(1), known(4));
+    b.build().unwrap()
+}
+
+const NARROW: (f32, f32) = (300.0, 260.0);
+
+fn narrow_panel(kit: &Kit, model: Valid<BreakdownModel>) -> Panel<Breakdown> {
+    let cx = kit.cx();
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, NARROW);
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(model, None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p
+}
+
+fn segment_at(p: &Panel<Breakdown>) -> (Point, Piece) {
+    let list = p.layout().unwrap().list.clone().expect("a parts list");
+    let row = list.rows.iter().find(|r| r.piece == Piece::Row(RowKey::from("P"))).expect("P's row");
+    let (piece, rect) = areas(&row.marks).find(|(piece, _)| **piece != row.piece).map(|(piece, rect)| (piece.clone(), rect)).expect("a collapsed part draws a segment");
+    (rect.translate(0.0, list.rect.y0 + row.top - list.scroll).centre(), piece)
+}
+
+#[test]
+fn a_resting_pointer_on_a_collapsed_parts_segment_settles_once() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = narrow_panel(&kit, collapsed_segments());
+    let (at, segment) = segment_at(&p);
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.state().list.hover, Some(segment.clone()), "the segment under the pointer is hovered");
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!(p.state().list.hover, Some(segment), "the hover survives its rebuild");
+    assert!(!p.rebuild(&cx, Fades::NONE), "a resting pointer does not make the panel rebuild again");
+}
+
+#[test]
+fn an_unchanged_step_after_resting_on_a_collapsed_parts_segment_keeps_every_group() {
+    let kit = Kit::new();
+    let (at, _) = segment_at(&narrow_panel(&kit, collapsed_segments()));
+    let refused = refused();
+    let check = kit_of(&kit, &summary, &refused, 0);
+    let steps = vec![step(collapsed_segments(), None, NARROW, vec![Poke::Move(at)])];
+    assert_eq!(widget_core::testing::kept_matches_full(&check, &steps).map(|_| ()), Ok(()));
+}
