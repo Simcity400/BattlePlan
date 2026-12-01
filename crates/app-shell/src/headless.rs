@@ -126,7 +126,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     };
     let play = || -> Result<(), String> {
     for step in steps {
-        match script::action(step)? {
+        let action = script::action(step)?;
+        script::allow(&action, shell.explicit_data())?;
+        match action {
             Action::App(event) => app.push(*event),
             Action::DownOn(label) => {
                 let at = shell.pressable(&label, shell.find(&label))?;
