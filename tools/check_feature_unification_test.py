@@ -18,7 +18,7 @@ import ci
 WINDOWS, LINUX = (cfg for _, cfg, _ in fu.PLATFORMS)
 
 
-def unify_manifest(platforms):
+def unify_manifests(platforms):
     kept = fu.UNIFY_DIR
     with tempfile.TemporaryDirectory() as folder:
         fu.UNIFY_DIR = Path(folder)
@@ -26,18 +26,15 @@ def unify_manifest(platforms):
             fu.write_unify(platforms)
         finally:
             fu.UNIFY_DIR = kept
-        return tomllib.loads((Path(folder) / 'Cargo.toml').read_text(encoding='utf-8'))
+        return {path.parent.relative_to(folder).as_posix(): tomllib.loads(path.read_text(encoding='utf-8'))
+                for path in Path(folder).rglob('Cargo.toml')} | {'build.rs': (Path(folder) / 'build.rs').exists()}
+
+
+def unify_manifest(platforms):
+    return unify_manifests(platforms)['.']
 
 
 class UnifyManifest(unittest.TestCase):
-    def test_a_version_in_both_tables_has_one_name_when_only_one_table_holds_a_second_version(self):
-        target = {('windows-sys', '0.61.2', 'target'): ['Win32'], ('windows-sys', '0.59.0', 'target'): ['Win32']}
-        host = {('windows-sys', '0.61.2', 'host'): ['Win32']}
-        manifest = unify_manifest({WINDOWS: (target, host)})['target'][WINDOWS]
-        named = lambda table: {key for key, spec in manifest[table].items() if spec['version'] == '0.61.2'}
-        self.assertEqual(named('dependencies'), named('build-dependencies'))
-        self.assertEqual(len(manifest['dependencies']), 2)
-
     def test_each_platform_builds_only_its_own_crates_and_shares_names_across_platforms(self):
         manifest = unify_manifest({
             WINDOWS: ({('windows-sys', '0.61.2', 'target'): ['Win32'], ('log', '0.4.0', 'target'): ['std']}, {}),
@@ -49,6 +46,23 @@ class UnifyManifest(unittest.TestCase):
         self.assertNotIn('windows-sys', linux)
         self.assertIn('libc', linux)
         self.assertTrue(set(windows).isdisjoint({key for key in linux if key.startswith('log')}))
+
+    def test_host_crates_are_gated_by_the_target_platform_not_the_host_that_builds(self):
+        written = unify_manifests({
+            WINDOWS: ({('log', '0.4.0', 'target'): ['std']}, {}),
+            LINUX: ({}, {('syn', '2.0.0', 'host'): ['visit-mut'], ('syn', '3.0.0', 'host'): []}),
+        })
+        unify = written['.']
+        self.assertFalse(written['build.rs'])
+        self.assertNotIn('build-dependencies', unify['target'][WINDOWS] | unify['target'][LINUX])
+        self.assertNotIn('test-unify-host-windows', unify['target'][WINDOWS]['dependencies'])
+        self.assertEqual(unify['target'][LINUX]['dependencies']['test-unify-host-linux'], {'path': 'host-linux'})
+        host = written['host-linux']
+        self.assertEqual(host['package']['name'], 'test-unify-host-linux')
+        self.assertTrue(host['lib']['proc-macro'])
+        self.assertNotIn('target', host)
+        self.assertEqual({spec['version']: spec['features'] for spec in host['dependencies'].values()},
+                         {'2.0.0': ['visit-mut'], '3.0.0': []})
 
 
 class MemberTables(unittest.TestCase):
