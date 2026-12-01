@@ -1,9 +1,8 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, Registration, State};
+use dataset::{Facts, Identities, Identity, Registration, State};
 use game_model::calendar::{GameDate, engine_hour};
 use game_model::elections::{NULL_ELECTION_HOUR, RESET_LAST_ELECTION, election_date};
 use native_politics::elections::{DATASET, ELECTIONS};
@@ -13,78 +12,6 @@ use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Direction, Fixed, Reason, Text, TextValue, Value};
-
-type Captured = Arc<Mutex<Vec<(i32, State)>>>;
-
-thread_local! {
-    static CAPTURE: RefCell<Option<Captured>> = const { RefCell::new(None) };
-}
-
-struct SpyFold {
-    inner: Box<dyn Fold>,
-    captured: Captured,
-    last_hour: Option<i32>,
-}
-
-impl Fold for SpyFold {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.inner.hour(at);
-        self.last_hour = Some(at.hour);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.inner.gap_at(hour, reason);
-        self.last_hour = Some(hour);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        if let Some(hour) = self.last_hour.take() {
-            self.captured.lock().unwrap().push((hour, self.inner.shown().clone()));
-        }
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-fn open_spy(instance: &Instance, facts: &Facts) -> Box<dyn Fold> {
-    let captured = CAPTURE.with(|slot| slot.borrow().clone()).expect("capture slot installed");
-    Box::new(SpyFold { inner: (DATASET.open)(instance, facts), captured, last_hour: None })
-}
-
-static SPY: Dataset = Dataset {
-    descriptor: DATASET.descriptor,
-    inputs: DATASET.inputs,
-    stored: DATASET.stored,
-    seed: DATASET.seed,
-    series: DATASET.series,
-    open: open_spy,
-};
-
-fn capture(campaign: &Campaign) -> BTreeMap<i32, State> {
-    let held: Captured = Arc::new(Mutex::new(Vec::new()));
-    CAPTURE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&held)));
-    let instance = ELECTIONS.instance(ELECTIONS.defaults());
-    let _ = bake::testing::stored_digest(campaign, Registration::Chain(&SPY), &instance, &[]);
-    CAPTURE.with(|slot| *slot.borrow_mut() = None);
-    let rows = held.lock().unwrap().clone();
-    rows.into_iter().collect()
-}
 
 fn base_hour() -> i32 {
     engine_hour(GameDate { year: 1936, month: 1, day: 1, hour: 1 }).unwrap()
@@ -227,7 +154,8 @@ fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
 #[test]
 fn politics_elections_covers_eligibility_cache_missing_refusal_gap_and_rekey() {
     let campaign = synthetic_elections_campaign();
-    let states = capture(&campaign);
+    let instance = ELECTIONS.instance(ELECTIONS.defaults());
+    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
     let last = base_hour();
     let expected_next = election_date(last, 48);
     let cached = cached_hour();
