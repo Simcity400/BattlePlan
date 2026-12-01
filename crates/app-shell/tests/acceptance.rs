@@ -1953,3 +1953,23 @@ fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
     let problems = site_problems(&styles);
     assert!(problems.iter().any(|p| p == "group_ink is drawn by chrome.rs sidebar on chrome, and its pairing does not declare that ground"), "{problems:#?}");
 }
+
+#[test]
+fn sidebar_fill_follows_the_configured_flat_chrome_recipe() {
+    use app_state::settings::Settings;
+    use scene_style::{GlassSurface, GlassTier, Mode};
+    for (mode, chrome_glass) in [(Mode::Dark, 40.0), (Mode::Dark, 100.0), (Mode::Light, 40.0)] {
+        let mut settings = Settings::default();
+        settings.appearance.chrome_glass = chrome_glass;
+        let styled = app_shell::style::styled(&app_shell::style::theme(&settings, mode).unwrap(), 1.0).unwrap();
+        let recipe = styled.tokens.glass(GlassTier::Flat, GlassSurface::Chrome).tint;
+        let drawn = egui::Color32::from_rgba_unmultiplied(recipe.srgb.r, recipe.srgb.g, recipe.srgb.b, scene_style::pack_alpha(recipe.alpha));
+        let style = app_shell::style::egui_style(&styled.tokens, &styled.styles, false);
+        assert_eq!((style.visuals.panel_fill, style.visuals.widgets.noninteractive.bg_fill), (drawn, drawn), "{mode:?} at chrome glass {chrome_glass}");
+    }
+    let source = include_str!("../src/style.rs");
+    let named: Vec<&str> = scene_style::ColourRole::ALL.iter().map(|role| role.name()).filter(|name| name.starts_with("glass-")).collect();
+    for role in scene_style::ColourRole::ALL.into_iter().filter(|role| named.contains(&role.name())) {
+        assert!(!source.contains(&format!("ColourRole::{role:?}")), "style.rs reads {role:?} directly instead of the glass recipe");
+    }
+}
