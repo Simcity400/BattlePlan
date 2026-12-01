@@ -38,11 +38,9 @@ engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-data = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-data = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
