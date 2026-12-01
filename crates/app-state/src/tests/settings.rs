@@ -24,6 +24,16 @@ fn settings_round_trip_and_refuse_an_unknown_version() {
 }
 
 #[test]
+fn a_settings_document_holding_a_dropped_appearance_field_restores_without_it() {
+    let value = Settings::default();
+    let text = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
+    let old = text.replacen("\"chart_motion\":", "\"country_colours\":\"Fixed\",\"chart_motion\":", 1);
+    assert_ne!(old, text);
+    let restored: crate::document::Stored<Settings> = serde_json::from_str(&old).unwrap();
+    assert_eq!(restored.0, value);
+}
+
+#[test]
 fn settings_writes_keep_the_newest_value_refuse_bad_ones_and_never_stick() {
     Explore::<Persisted<Settings>> {
         seed: 0x5e77_1495,
