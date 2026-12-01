@@ -21,6 +21,7 @@ pub struct Snapshot {
     pub location: Location,
     pub shown: Option<Shown>,
     pub campaigns: Vec<CampaignSlot>,
+    pub bakes: Vec<Bake>,
     pub library: Library,
     pub playback: Playback,
     pub header_countries: Vec<HeaderCountry>,
@@ -76,6 +77,18 @@ pub struct CampaignSlot {
     pub name: Option<String>,
     pub branch: Option<u64>,
     pub branches: Vec<BranchEntry>,
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Bake {
+    pub recording: RecordingId,
+    pub revision: String,
+    pub branch: u64,
+    pub joins: crate::session::Joins,
+    pub state: &'static str,
+    pub pid: Option<u32>,
+    pub code: Option<i32>,
     pub why: Option<String>,
 }
 
@@ -199,6 +212,8 @@ pub struct Input {
 #[serde(tag = "for")]
 pub enum Request {
     Campaign { role: Role },
+    Bake,
+    Rebuild,
     HeaderCountry { role: Role },
     Map { surface: MapSurface },
     Library,
@@ -257,6 +272,19 @@ impl App {
                     Campaign::Empty | Campaign::Opening { .. } => {}
                 }
                 entry
+            })
+            .collect();
+        let bakes = self
+            .bakes()
+            .launches()
+            .map(|(_, launch)| {
+                let (code, why) = match &launch.child {
+                    crate::bake::Child::Ended { exit, .. } => (exit.code, None),
+                    crate::bake::Child::Refused { why } => (None, Some(why.clone())),
+                    _ => (None, None),
+                };
+                let chain = &launch.order.chain;
+                Bake { recording: launch.order.recording.clone(), revision: chain.revision.clone(), branch: chain.branch, joins: chain.joins.clone(), state: launch.child.kind(), pid: launch.child.pid(), code, why }
             })
             .collect();
         let library = match self.library().state() {
@@ -355,6 +383,8 @@ impl App {
         for (surface, map) in self.maps() {
             each(map, Request::Map { surface }, &mut awaiting);
         }
+        awaiting.extend(self.bakes().awaiting().into_iter().map(|token| Awaited { request: Request::Bake, token }));
+        awaiting.extend(self.bakes().rebuilding().into_iter().map(|token| Awaited { request: Request::Rebuild, token }));
         each(self.library(), Request::Library, &mut awaiting);
         each(self.layouts(), Request::Layouts, &mut awaiting);
         each(self.settings(), Request::Settings, &mut awaiting);
@@ -366,6 +396,7 @@ impl App {
             location: self.location(),
             shown,
             campaigns,
+            bakes,
             library,
             playback,
             header_countries,

@@ -1,6 +1,6 @@
 use super::{Held, Scripts};
-use viewer_layer_core::layers::{Layer, Settling};
-use viewer_layer_core::playhead_host::{open, units::Units, views::{Need, Recording, Views, apart::Apart}};
+use viewer_layer_core::layers::{Layer, Settling, View};
+use viewer_layer_core::playhead_host::{OrdersPolicy, open, units::Units, views::{Need, Recording, Views, apart::Apart}};
 use dashboard_text::triggers::World;
 use content_reader_sound::music::{Music, Song, Track};
 use playhead::{
@@ -143,7 +143,7 @@ fn cell<'a>(field: Field<'a>, strings: &BTreeMap<Vec<u8>, u32>) -> Cell<'a> {
     }
 }
 
-fn record(name: &str, frame: &DecodedFrame) -> Units {
+fn record(name: &str, frame: &DecodedFrame, status_at: impl Fn(TableId, u32, Status) -> Status) -> Units {
     let kinds = replay_recording::schema::schema().unwrap();
     let mut strings = BTreeMap::new();
     for view in &frame.tables {
@@ -173,7 +173,7 @@ fn record(name: &str, frame: &DecodedFrame) -> Units {
                 TableView::Unavailable { reason } => Status::Unavailable { reason: strings[reason.as_bytes()] },
                 TableView::NotRecorded { .. } => Status::NotRecorded,
             };
-            store.status(table.index(), status, true, Some(at as i32), true).unwrap();
+            store.status(table.index(), status_at(table, at, status), true, Some(at as i32), true).unwrap();
             if at == 0
                 && let TableView::Complete(rows) | TableView::Truncated { rows, .. } = view
             {
@@ -200,8 +200,12 @@ fn hourly_steps() -> Settings {
 }
 
 fn music() -> Arc<viewer_audio::Content> {
+    music_with(&["base=1", "base=7 modifier={has_war_with=ENG factor=2}"])
+}
+
+fn music_with(chances: &[&str]) -> Arc<viewer_audio::Content> {
     let mut music = Music::default();
-    for (index, body) in ["base=1", "base=7 modifier={has_war_with=ENG factor=2}"].into_iter().enumerate() {
+    for (index, body) in chances.iter().enumerate() {
         music.tracks.push(Track { name: format!("t{index}"), path: format!("music/t{index}.ogg"), volume: 1.0, source: String::new() });
         music.songs.push(Song { track: index, station: "on".into(), chance: content_reader_parser::parser::parse(body.as_bytes()).unwrap().items, source: String::new() });
     }
@@ -227,12 +231,16 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        Self::recorded(name, &fixture(), |_, _, status| status)
+    }
+
+    fn recorded(name: &str, frame: &DecodedFrame, status_at: impl Fn(TableId, u32, Status) -> Status) -> Self {
         let tables = content_reader_script::test_game::enter();
         let mut raids = test_support::unnamed_assets();
         test_support::set_counts(&mut raids);
         let raids = Arc::new(raids);
         let triggers = Arc::new(raids.trigger_content.clone());
-        let entry = open(record(name, &fixture()), hourly_steps()).unwrap();
+        let entry = open(record(name, frame, status_at), hourly_steps()).unwrap();
         entry.set_capture(CaptureMode::Full);
         entry.playhead().seek(1);
         let mut fed = Apart::new(&entry, RECORDING.branch).unwrap();
@@ -275,9 +283,13 @@ fn today(fixture: &Fixture, hour: Hour, ours: u32) -> (String, String) {
 }
 
 fn read_by(fixture: &Fixture, ours: u32) -> Vec<TableId> {
+    read_from(fixture, &self::fixture(), ours)
+}
+
+fn read_from(fixture: &Fixture, source: &DecodedFrame, ours: u32) -> Vec<TableId> {
     let mut found: Vec<TableId> = Vec::new();
     loop {
-        let mut frame = self::fixture();
+        let mut frame = source.clone();
         for table in TableId::ALL.into_iter().filter(|table| !found.contains(table)) {
             frame.tables[table.index()] = replay_frame::frame::not_declared(table);
         }
@@ -294,6 +306,51 @@ fn read_by(fixture: &Fixture, ours: u32) -> Vec<TableId> {
             return found;
         }
         found.extend(missed);
+    }
+}
+
+#[test]
+fn consecutive_worker_products_name_the_missing_script_variables_at_their_own_hours() {
+    use replay_data::rows::{ScriptVariableNameRow, ScriptVariableValueRow, ScriptVariablesRow};
+
+    let mut frame = self::fixture();
+    test_support::put::<tables::ScriptVariableValues>(&mut frame, vec![ScriptVariableValueRow { scope_kind: 1, scope_id: 10, var_id: 1, value_raw: 1 }]);
+    test_support::put::<tables::ScriptVariableNames>(&mut frame, vec![ScriptVariableNameRow { id: 1, name: b"bp_fixture_var".to_vec() }]);
+    test_support::put::<tables::ScriptVariables>(&mut frame, vec![ScriptVariablesRow { scope_kind: 1, scope_id: 10, ..Default::default() }]);
+    test_support::put::<tables::RaidTargetStatuses>(&mut frame, vec![test_support::status(0, 4)]);
+    let mut fixture = Fixture::recorded("missing script variables", &frame, |table, hour, status| {
+        if table == TableId::ScriptVariableValues && hour >= 2 { Status::NotRecorded } else { status }
+    });
+    fixture.tables = content_reader_script::test_game::with(|game| {
+        game.trigger("has_variable", 0, content_reader_script::trigger_keys::Reader::Assign, 0)
+    });
+    fixture.audio = music_with(&["base=7 modifier={has_variable=var:bp_fixture_var factor=2}"]);
+    Arc::get_mut(&mut fixture.raids).unwrap().catalog.types[0].show_target = test_support::parse("has_variable = var:bp_fixture_var");
+    let ours = super::ours(&frame, &perspective::Choice::default()).unwrap();
+    let needs: Vec<_> = read_from(&fixture, &frame, ours).into_iter().filter(|&table| table != TableId::ScriptVariableValues).map(Need::every).collect();
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    scripts.ensure_open();
+    for hour in 1..=3 {
+        fixture.hour = hour;
+        scripts.applied = Some(hour);
+        scripts.ask_rows();
+        fixture.posted();
+        if hour == 2 {
+            scripts.offer(true);
+            scripts.first_picture_shown(&View::default());
+        }
+        asked(&mut scripts, Settling::Whole).unwrap();
+        assert!(scripts.made_at(hour), "the worker answered for hour {hour}");
+        let (at, chances) = scripts.music_at().unwrap();
+        let icons = scripts.raids(RECORDING.branch, ours).unwrap();
+        assert_eq!(icons.built_for, Some((RECORDING.branch, hour, ours)));
+        if hour == 1 {
+            assert_eq!((at, chances.weights.as_slice()), (hour, &[Some(14.0)][..]));
+        } else {
+            assert_eq!((at, chances.weights.as_slice()), (hour, &[None][..]));
+            assert!(chances.refusals.iter().any(|why| why.contains("ScriptVariableValues")), "{:?}", chances.refusals);
+            assert!(icons.report.reasons.keys().any(|why| why.contains("ScriptVariableValues")), "{:?}", icons.report);
+        }
     }
 }
 
@@ -325,6 +382,303 @@ fn published(scripts: &Scripts, ours: u32, hour: Hour) -> Option<(String, String
     let icons = scripts.raids(RECORDING.branch, ours).filter(|icons| icons.built_for.is_some_and(|(_, at, _)| at == hour) && icons.report.cycle_complete())?;
     let (_, music) = scripts.music_at().filter(|(at, _)| *at == hour)?;
     Some((format!("{:?} {:?}", icons.icons, icons.report), format!("{:?} {:?}", music.weights, music.refusals)))
+}
+
+fn live_reply(fixture: &mut Fixture, scripts: &mut Scripts) {
+    scripts.ensure_open();
+    scripts.applied = Some(fixture.hour);
+    scripts.ask_rows();
+    fixture.posted();
+    scripts.offer(false);
+    let done = scripts.open.as_ref().unwrap().done.recv().unwrap();
+    assert!(done.product.is_some(), "fixture must declare the worker's inputs");
+    scripts.take(done);
+}
+
+#[test]
+fn a_rate_limited_reply_never_certifies_a_stopped_scripts_picture() {
+    let mut fixture = Fixture::new("rate-limited scripts");
+    let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+    let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    scripts.first_picture_shown(&View::default());
+    scripts.asked_at = Some(Duration::ZERO);
+    live_reply(&mut fixture, &mut scripts);
+    assert!(scripts.product().unwrap().complete);
+    assert!(scripts.music_at().is_none());
+    assert!(!scripts.made_at(fixture.hour));
+    asked(&mut scripts, Settling::Whole).unwrap();
+    assert!(scripts.made_at(fixture.hour));
+    assert_eq!(scripts.music_at().unwrap().0, fixture.hour);
+}
+
+#[test]
+fn scripts_readiness_expires_on_view_schema_and_seek_but_keeps_camera_changes() {
+    let mut fixture = Fixture::new("scripts identity");
+    let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+    let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    scripts.first_picture_shown(&View::default());
+    live_reply(&mut fixture, &mut scripts);
+    let hour = fixture.hour;
+    assert!(scripts.made_at(hour));
+    let view = View::default();
+    let mut changed = View { camera_height: 7.0, ..view.clone() };
+    assert!(Scripts::same_request(&view, &changed));
+    assert!(scripts.made_at(hour));
+    changed.sound = !view.sound;
+    assert!(!Scripts::same_request(&view, &changed));
+    let mut hidden = View { sound: false, ..view.clone() };
+    hidden.graphics.raid_icons = true;
+    hidden.graphics.counters = false;
+    let mut other_country = hidden.clone();
+    other_country.graphics.raid_icons = false;
+    other_country.perspective.country = perspective::Country::Tag("ENG".into());
+    assert!(Scripts::same_request(&hidden, &other_country));
+    let stamp = scripts.schema().unwrap();
+    let open = scripts.open.as_ref().unwrap();
+    open.reader.declare_only_needs(&[Need::every(TableId::Countries)]);
+    assert!(!stamp.current());
+    assert!(!scripts.made_at(hour));
+    let mut fixture = Fixture::new("scripts seek identity");
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    scripts.first_picture_shown(&view);
+    live_reply(&mut fixture, &mut scripts);
+    assert!(scripts.made_at(hour));
+    fixture.views.entry().playhead().seek(hour);
+    assert!(!scripts.made_at(hour));
+    assert!(scripts.raids(RECORDING.branch, ours).is_none());
+}
+
+#[test]
+fn a_hidden_scripts_layer_and_an_empty_music_library_finish_an_exact_picture() {
+    let mut fixture = Fixture::new("empty scripts");
+    fixture.audio = music_with(&[]);
+    let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+    let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    scripts.first_picture_shown(&View::default());
+    scripts.shown = (false, true);
+    let hour = fixture.hour;
+    scripts.ensure_open();
+    scripts.ask_rows();
+    fixture.posted();
+    asked(&mut scripts, Settling::Whole).unwrap();
+    assert!(scripts.music_at().is_none());
+    assert!(scripts.made_at(hour));
+
+    scripts.shown = (false, false);
+    drop(scripts.close());
+    assert!(scripts.made_at(hour));
+    assert_eq!(scripts.published(), super::Published::Current);
+}
+
+#[test]
+fn a_campaign_worker_raid_refusal_keeps_the_resolved_viewing_country() {
+    let fixture = Fixture::new("scripts refusal");
+    let mut frame = self::fixture();
+    frame.tables[TableId::States.index()] = TableView::Unavailable { reason: "state rows withheld for this hour".into() }.into();
+    let choice = perspective::Choice { country: perspective::Country::Tag("ENG".into()), ..Default::default() };
+    let viewer = super::ours(&frame, &choice).unwrap();
+    assert_ne!(viewer, 0);
+    let job = super::Job {
+        frame: Arc::new(frame), choice, content: fixture.content(), raids: true, music: false,
+        whole: true, request: super::Request { revision: 0, seek: 0, schema: 0, shown: (true, false) },
+        viewer: None, campaign: true, independent: false,
+    };
+    let mut worker = super::Evaluating::default();
+    let product = worker.evaluate(&job, &mut Vec::new()).unwrap();
+    let icons = product.raids.unwrap();
+    assert!(icons.drawable_at(RECORDING.branch, job.frame.hour, viewer));
+    assert!(icons.report.warnings().iter().any(|why| why.contains("state rows withheld")));
+    assert!(product.complete);
+}
+
+#[test]
+fn a_bounded_scripts_worker_can_hold_a_publication_until_the_first_campaign_picture() {
+    use std::sync::mpsc;
+    use viewer_layer_core::layers::Upstream;
+
+    for policy in [OrdersPolicy::Bounded, OrdersPolicy::MayLag] {
+        let mut frame = self::fixture();
+        test_support::put::<tables::RaidTargetStatuses>(&mut frame, (0..101).map(|ordinal| test_support::status(ordinal, 3)).collect());
+        let mut fixture = Fixture::recorded("held scripts", &frame, |_, _, status| status);
+        let ours = super::ours(&frame, &perspective::Choice::default()).unwrap();
+        let needs: Vec<_> = read_from(&fixture, &frame, ours).into_iter().map(Need::every).collect();
+        let mut scripts = fixture.scripts(&needs).for_first_picture(policy);
+        assert!(!scripts.lags_while_playing());
+        scripts.ensure_open();
+        scripts.ask_rows();
+        fixture.posted();
+        scripts.offer(true);
+        let done = scripts.open.as_ref().unwrap().done.recv().unwrap();
+        scripts.take(done);
+        let first = fixture.hour;
+        assert!(scripts.made_at(first));
+
+        let (send, done) = viewer_runtime::landed::channel();
+        let (jobs, receive) = mpsc::channel();
+        let open = scripts.open.as_mut().unwrap();
+        (open.jobs, open.done) = (jobs, done);
+        fixture.step();
+        scripts.applied = Some(fixture.hour);
+        scripts.ask_rows();
+        fixture.posted();
+        let mirrors = viewer_layer_core::playhead_host::mirror::Mirrors::default();
+        let upstream = Upstream::new(&[]);
+        scripts.clock.step(super::MUSIC_RATE.interval());
+        scripts.offer(false);
+        let job = loop {
+            if let super::Work::Evaluate(job) = receive.recv().unwrap() {
+                break job;
+            }
+        };
+        assert!(!job.independent);
+        assert!(scripts.open.as_ref().unwrap().busy);
+        let bounded = Settling::step().behind_bound(u32::MAX, scripts.behind_bound());
+        assert!(bounded.waits());
+
+        let before = scripts.epoch;
+        let waited = scripts.stats().waited;
+        assert!(!scripts.first_picture_shown(&View::default()));
+        assert_eq!(scripts.lags_while_playing(), policy.may_lag());
+        assert_eq!(scripts.epoch, before);
+        if policy.may_lag() {
+            scripts.join(&mirrors, &upstream, Settling::step()).unwrap();
+            assert!(scripts.open.as_ref().unwrap().busy);
+            assert_eq!(scripts.stats().waited, waited);
+        }
+
+        let mut worker = super::Evaluating::default();
+        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new())).expect("the bounded worker's rows cover its result");
+        assert!(!product.complete && product.music_evaluated);
+        assert_eq!(product.raids.as_ref().unwrap().report.cycle, (100, 101));
+        send.send(super::Done { product: Some(product), missed: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
+        scripts.join(&mirrors, &upstream, Settling::step()).unwrap();
+        let icons = scripts.raids(RECORDING.branch, ours).unwrap();
+        let at = if policy.may_lag() { first } else { fixture.hour };
+        assert!(icons.drawable_at(RECORDING.branch, at, ours), "the late bounded batch may replace raids only on a bounded side");
+
+        scripts.offer(true);
+        let job = loop {
+            if let super::Work::Evaluate(job) = receive.recv().unwrap() {
+                break job;
+            }
+        };
+        let product = engine_executable::executable_tables::scope(Some(fixture.tables), || worker.evaluate(&job, &mut Vec::new())).unwrap();
+        send.send(super::Done { product: Some(product), missed: Vec::new(), ns: 0, request: job.request, independent: job.independent }).ok().unwrap();
+        scripts.join(&mirrors, &upstream, bounded).unwrap();
+        assert_eq!(scripts.stats().waited, waited + 1);
+        assert_eq!(scripts.product().unwrap().hour, fixture.hour);
+        drop(send);
+    }
+}
+
+#[test]
+fn a_pre_handoff_scripts_reply_notifies_an_exact_request_and_keeps_its_product() {
+    use std::sync::mpsc;
+
+    let mut fixture = Fixture::new("pre-handoff Scripts reply");
+    let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+    let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    let hour = fixture.hour;
+    scripts.ensure_open();
+    scripts.ask_rows();
+    fixture.posted();
+    let (woke, progress) = mpsc::channel();
+    fixture.views.set_on_publish(Arc::new(move || { let _ = woke.send(()); }));
+    scripts.offer(true);
+    scripts.first_picture_shown(&View::default());
+    let done = scripts.open.as_ref().unwrap().done.recv().unwrap();
+    progress.recv().unwrap();
+    scripts.take(done);
+    assert!(scripts.made_at(hour));
+    let before = scripts.schema().unwrap();
+    let count = scripts.stats().evaluations.values().sum::<u64>();
+    asked(&mut scripts, Settling::Whole).unwrap();
+    assert!(scripts.made_at(hour));
+    assert_eq!(scripts.schema().unwrap(), before);
+    assert_eq!(scripts.stats().evaluations.values().sum::<u64>(), count);
+}
+
+#[test]
+fn losing_the_resolved_viewer_withholds_music_until_the_current_refusal_finishes() {
+    use viewer_layer_core::{layers::Upstream, vision};
+
+    let mut fixture = Fixture::new("Scripts without a resolved viewer");
+    let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+    let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    scripts.first_picture_shown(&View::default());
+    scripts.set_viewer(Some(Some(ours)));
+    live_reply(&mut fixture, &mut scripts);
+    let hour = fixture.hour;
+    assert!(scripts.made_at(hour));
+    assert!(scripts.landed_music().is_some());
+
+    let vision = vision::Vision::new(Arc::new(vision::Content::new(Err("no fog in the fixture".to_owned()))));
+    let layers: Vec<Box<dyn Layer>> = vec![Box::new(vision)];
+    let upstream = Upstream::new(&layers);
+    scripts.resolve_viewer(&upstream);
+    assert!(!scripts.made_at(hour));
+    assert!(scripts.landed_music().is_none());
+    scripts.settle_with(&Default::default(), &upstream, Settling::Whole).unwrap();
+    assert!(scripts.made_at(hour));
+    assert!(scripts.landed_music().is_none());
+    let report = &scripts.product().unwrap().raids.as_ref().unwrap().report;
+    assert!(report.warnings().iter().any(|warning| warning.contains("did not resolve a viewing country")));
+}
+
+#[test]
+fn the_bounded_campaign_worker_replies_again_when_the_requested_music_changes() {
+    use viewer_layer_core::layers::Inputs;
+
+    let mut fixture = Fixture::new("Scripts settings before first presentation");
+    let ours = super::ours(&self::fixture(), &perspective::Choice::default()).unwrap();
+    let needs: Vec<_> = read_by(&fixture, ours).into_iter().map(Need::every).collect();
+    let mut scripts = fixture.scripts(&needs).for_first_picture(OrdersPolicy::MayLag);
+    scripts.ensure_open();
+    scripts.ask_rows();
+    fixture.posted();
+    scripts.offer(true);
+    asked(&mut scripts, Settling::Whole).unwrap();
+    let hour = fixture.hour;
+    assert!(scripts.made_at(hour));
+    assert!(scripts.open.as_ref().unwrap().handed_whole);
+
+    let mut view = View { sound: false, ..View::default() };
+    (view.graphics.counters, view.graphics.raid_icons) = (true, true);
+    let mut inputs = Inputs::new(fixture.views.entry().kinds(), super::NAME);
+    scripts.inputs(&view, &mut inputs).unwrap();
+    assert!(!scripts.made_at(hour));
+    assert!(!scripts.lags_while_playing());
+    asked(&mut scripts, Settling::Whole).unwrap();
+    assert!(scripts.made_at(hour));
+    assert!(scripts.raids(RECORDING.branch, ours).is_some());
+    assert!(scripts.music_at().is_none());
+}
+
+#[test]
+fn a_failed_campaign_worker_keeps_naming_its_refusal_before_first_presentation() {
+    let fixture = Fixture::new("Scripts worker failed on this seek");
+    let mut frame = self::fixture();
+    let choice = perspective::Choice { country: perspective::Country::Tag("ENG".into()), ..Default::default() };
+    let viewer = super::ours(&frame, &choice).unwrap();
+    frame.hour = 1;
+    let mut job = super::Job {
+        frame: Arc::new(frame), choice, content: fixture.content(), raids: true, music: false,
+        whole: true, request: super::Request { revision: 0, seek: 4, schema: 0, shown: (true, false) },
+        viewer: Some(Some(viewer)), campaign: true, independent: false,
+    };
+    let mut worker = super::Evaluating::default();
+    worker.failed(&job);
+    Arc::get_mut(&mut job.frame).unwrap().hour = 2;
+    let product = worker.evaluate(&job, &mut Vec::new()).unwrap();
+    let icons = product.raids.unwrap();
+    assert!(icons.drawable_at(RECORDING.branch, 2, viewer));
+    assert!(icons.report.warnings().iter().any(|why| why.contains("worker failed during this seek")));
+    assert!(product.complete);
 }
 
 #[test]
