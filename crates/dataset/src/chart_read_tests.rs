@@ -82,7 +82,7 @@ pub(crate) fn memory(first: i32, plan: &[Hour], cuts: &[u16]) -> (Memory, Entrie
 fn direct(stream: &Entries, window: i32, last: i32, shift: u32) -> (BTreeMap<i64, BTreeMap<u64, Sum>>, BTreeMap<u64, Held>) {
     let mut decoder = Decoder::default();
     let mut replay = SeriesReplay::default();
-    let mut sums: BTreeMap<i64, BTreeMap<u64, (Sum, Option<std::sync::Arc<str>>)>> = BTreeMap::new();
+    let mut sums: BTreeMap<i64, BTreeMap<u64, (Sum, Option<Held>)>> = BTreeMap::new();
     let mut keys: BTreeSet<u64> = BTreeSet::from([RECORDED]);
     let mut scan = SeriesReplay::default();
     let mut d = Decoder::default();
@@ -417,4 +417,32 @@ fn retrying_a_failed_hour_containing_a_seed_restores_the_previous_reason_ids() {
     let retried = edge.append(&mut source, 99);
     assert_eq!((hours_gained(&retried.gains), retried.failed), (vec![99], None), "and the retry gains it");
     assert_eq!(edge.population.state.get(&2), Some(&Held::Missing(std::sync::Arc::from("the total was not recorded"))), "with the reason an earlier hour defined: the failed seed left the reason table as it was");
+}
+
+#[test]
+fn an_interior_seed_without_visibility_cannot_certify_coverage() {
+    let mut plan = vec![Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3)] }];
+    plan.extend((1..300).map(|_| Hour::Blind(0)));
+    let (mut source, stream) = memory(0, &plan, &[]);
+    let at = stream.iter().position(|(h, _)| *h == 256).unwrap();
+    let mut header = widget_core::model::Writer::default();
+    header.u8(0);
+    header.str(crate::level_tests::ABSENT);
+    source.hours[0][at].1 = header.bytes.clone();
+    let mut tampered = stream.clone();
+    tampered[at].1 = header.bytes;
+    let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a seed that says nothing about what is lit cannot be baked");
+    assert!(refused.to_string().contains("neither lit nor dark"), "the builder names it: {refused}");
+    let read = chart_read::read(&mut source, None, 256, 256, 0);
+    assert!(read.as_ref().is_err_and(|e| e.contains("neither lit nor dark")), "a read starting there says so rather than report recorded coverage: {:?}", read.map(|r| r.edge.population.state));
+}
+
+#[test]
+fn a_closed_chunk_frontier_probe_counts_its_hour_bytes() {
+    let plan: Vec<Hour> = (0..20).map(|i| Hour::Lit { fresh: false, ops: vec![Op::Set(1, (i % 5) as u8)] }).collect();
+    let (mut source, _) = memory(4_315, &plan, &[5]);
+    let served = |source: &Memory, hours: &[i32]| -> u64 { source.hours.iter().flatten().filter(|(h, _)| hours.contains(h)).map(|(_, b)| b.len() as u64).sum() };
+    let read = chart_read::read(&mut source, None, 4_315, 4_320, 4).unwrap();
+    assert!(served(&source, &[4_319]) > 0, "hour 4319 has a payload");
+    assert_eq!(read.cost.hour_bytes, served(&source, &[4_319, 4_320]), "the read counts the bytes of every hour it was served: the probe of 4319 and the edge's 4320");
 }

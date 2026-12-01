@@ -69,7 +69,35 @@ pub mod col {
     pub const DETAIL: &str = "detail";
     pub const FIRST: &str = "first";
     pub const LAST: &str = "last";
+    pub const KIND: &str = "kind";
     pub const REASON: &str = "reason";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Darkness {
+    Gap,
+    Blind,
+    Varies,
+}
+
+impl Darkness {
+    const ALL: &[Darkness] = &[Darkness::Gap, Darkness::Blind, Darkness::Varies];
+
+    fn cell(self) -> Cell {
+        Cell::Int(Darkness::ALL.iter().position(|&d| d == self).map_or(0, |i| i as i64))
+    }
+
+    fn of(cell: &Cell) -> Option<Darkness> {
+        cell.int().and_then(|i| usize::try_from(i).ok()).and_then(|i| Darkness::ALL.get(i).copied())
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Darkness::Gap => "No session was recorded",
+            Darkness::Blind => "Recorded, but not read in full",
+            Darkness::Varies => "Coverage varies within these hours",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +119,7 @@ fn marker_columns() -> Vec<Column> {
 }
 
 fn gap_columns() -> Vec<Column> {
-    [col::FIRST, col::LAST, col::REASON].into_iter().map(|k| Column::new(k, k)).collect()
+    [col::FIRST, col::LAST, col::KIND, col::REASON].into_iter().map(|k| Column::new(k, k)).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +151,7 @@ pub struct GapSpan {
     pub key: RowKey,
     pub first: i32,
     pub last: Option<i32>,
+    pub kind: Darkness,
     pub reason: String,
 }
 
@@ -163,15 +192,16 @@ impl TimeChartModel {
             .unwrap_or(Role::Primary)
     }
 
-    pub fn gap_at(&self, hour: i32) -> Option<(i32, Reason)> {
+    pub fn gap_at(&self, hour: i32) -> Option<(i32, Darkness, Reason)> {
         let t = &self.gaps;
         let at = |k: &str| t.column(k).unwrap_or_default();
-        let (first, last, reason) = (at(col::FIRST), at(col::LAST), at(col::REASON));
+        let (first, last, kind, reason) = (at(col::FIRST), at(col::LAST), at(col::KIND), at(col::REASON));
         t.rows().rev().find_map(|r| {
             let from = i32::try_from(r.cells[first].int()?).ok()?;
             let until = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
             let inside = from <= hour && until.is_none_or(|l| hour <= l);
-            inside.then(|| r.cells[reason].text().and_then(TextValue::text).and_then(|t| Reason::new(t.as_str()).ok())).flatten().map(|why| (from, why))
+            let dark = Darkness::of(&r.cells[kind])?;
+            inside.then(|| r.cells[reason].text().and_then(TextValue::text).and_then(|t| Reason::new(t.as_str()).ok())).flatten().map(|why| (from, dark, why))
         })
     }
 
@@ -181,7 +211,7 @@ impl TimeChartModel {
             return read;
         }
         match self.gap_at(hour) {
-            Some((first, why)) => Some((first.max(self.first()), Value::NotRecorded(why))),
+            Some((first, _, why)) => Some((first.max(self.first()), Value::NotRecorded(why))),
             None => read,
         }
     }
@@ -189,13 +219,14 @@ impl TimeChartModel {
     pub fn gap_spans(&self) -> Vec<GapSpan> {
         let t = &self.gaps;
         let at = |k: &str| t.column(k).unwrap_or_default();
-        let (first, last, reason) = (at(col::FIRST), at(col::LAST), at(col::REASON));
+        let (first, last, kind, reason) = (at(col::FIRST), at(col::LAST), at(col::KIND), at(col::REASON));
         t.rows()
             .filter_map(|r| {
                 let first = i32::try_from(r.cells[first].int()?).ok()?;
                 let last = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
+                let kind = Darkness::of(&r.cells[kind])?;
                 let reason = r.cells[reason].text().and_then(TextValue::text).map_or_else(String::new, |t| t.as_str().to_owned());
-                Some(GapSpan { key: r.key.clone(), first, last, reason })
+                Some(GapSpan { key: r.key.clone(), first, last, kind, reason })
             })
             .collect()
     }
@@ -391,7 +422,7 @@ impl Who {
 
 const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE];
 const MARKER_KEYS: &[&str] = &[col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
-const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::REASON];
+const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::KIND, col::REASON];
 
 fn same_columns(have: &[Column], want: &[&str]) -> bool {
     have.len() == want.len() && have.iter().zip(want).all(|(a, b)| &*a.key == *b)
@@ -405,7 +436,8 @@ pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Seri
     if !same_columns(markers.columns(), MARKER_KEYS) || markers.rows().any(|r| r.cells.len() != MARKER_KEYS.len() || r.cells[0].int().is_none()) {
         return Err(BuildError::Schema("markers"));
     }
-    if !same_columns(gaps.columns(), GAP_KEYS) || gaps.rows().any(|r| r.cells.len() != GAP_KEYS.len()) {
+    let kind = gaps.column(col::KIND).unwrap_or_default();
+    if !same_columns(gaps.columns(), GAP_KEYS) || gaps.rows().any(|r| r.cells.len() != GAP_KEYS.len() || Darkness::of(&r.cells[kind]).is_none()) {
         return Err(BuildError::Schema("gaps"));
     }
     if *format == Format::Share {
@@ -488,7 +520,7 @@ pub struct TimeChartBuilder {
     lines: Vec<(RowKey, Vec<(i32, Value)>)>,
     windows: std::collections::HashMap<usize, Window>,
     markers: Log,
-    gaps: Vec<(i32, Option<i32>, Reason)>,
+    gaps: Vec<(i32, Option<i32>, Darkness, Reason)>,
     error: Option<BuildError>,
 }
 
@@ -673,9 +705,9 @@ impl TimeChartBuilder {
         LineMut { b: self, line }
     }
 
-    pub fn gap(&mut self, first: i32, last: Option<i32>, reason: &str) -> &mut Self {
+    pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: &str) -> &mut Self {
         match Reason::new(reason) {
-            Ok(r) => self.gaps.push((first, last, r)),
+            Ok(r) => self.gaps.push((first, last, kind, r)),
             Err(_) => self.fail(BuildError::BlankText),
         }
         self
@@ -704,8 +736,8 @@ impl TimeChartBuilder {
         }
         let mut series = Series::new(self.origin, self.hour).map_err(BuildError::Series)?;
         let mut gaps = Log::new(gap_columns());
-        for (first, last, reason) in &self.gaps {
-            let cells = vec![Cell::Int(i64::from(*first)), last.map_or(Cell::Empty, |l| Cell::Int(i64::from(l))), Cell::Text(TextValue::Known(Text::new(reason.as_str()).map_err(|_| BuildError::BlankText)?))];
+        for (first, last, kind, reason) in &self.gaps {
+            let cells = vec![Cell::Int(i64::from(*first)), last.map_or(Cell::Empty, |l| Cell::Int(i64::from(l))), kind.cell(), Cell::Text(TextValue::Known(Text::new(reason.as_str()).map_err(|_| BuildError::BlankText)?))];
             gaps.append(gap_key(*first), cells).map_err(|_| BuildError::DuplicateKey(gap_key(*first)))?;
         }
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
@@ -721,7 +753,7 @@ impl TimeChartBuilder {
             if let Some(w) = readings.windows(1 + 1).find(|w| w[0].0 == w[1].0) {
                 return Err(BuildError::TwoReadingsAtOneHour { key, hour: w[0].0 });
             }
-            for (first, _, reason) in &self.gaps {
+            for (first, _, _, reason) in &self.gaps {
                 if *first <= self.hour && readings.first().is_some_and(|(h, _)| h < first) && !readings.iter().any(|(h, _)| h == first) {
                     all.push((*first, li, Value::NotRecorded(reason.clone())));
                 }
@@ -761,14 +793,14 @@ impl ChartStep<'_> {
         self
     }
 
-    pub fn gap_begins(&mut self, hour: i32, reason: &str) -> &mut Self {
+    pub fn gap_begins(&mut self, hour: i32, kind: Darkness, reason: &str) -> &mut Self {
         let Ok(r) = Reason::new(reason) else {
             self.error.get_or_insert(BuildError::BlankText);
             return self;
         };
         let log = self.gaps.get_or_insert_with(|| self.model.gaps.clone());
         let key = gap_key(hour);
-        let cells = vec![Cell::Int(i64::from(hour)), Cell::Empty, Cell::Text(TextValue::Known(Text::new(r.as_str()).expect("checked reason")))];
+        let cells = vec![Cell::Int(i64::from(hour)), Cell::Empty, kind.cell(), Cell::Text(TextValue::Known(Text::new(r.as_str()).expect("checked reason")))];
         if log.append(key.clone(), cells).is_err() {
             self.error.get_or_insert(BuildError::DuplicateKey(key));
         }

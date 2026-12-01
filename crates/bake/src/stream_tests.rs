@@ -281,8 +281,8 @@ fn lit(lines: &[(u64, Held)]) -> BTreeMap<u64, Held> {
     lines.iter().cloned().chain([(RECORDED, Held::Value(1))]).collect()
 }
 
-fn dark(why: &str) -> BTreeMap<u64, Held> {
-    [(RECORDED, Held::Missing(Arc::from(why)))].into_iter().collect()
+fn dark(dark: Dark) -> BTreeMap<u64, Held> {
+    [(RECORDED, Held::Dark(dark))].into_iter().collect()
 }
 
 fn missing(why: &str) -> Held {
@@ -305,8 +305,8 @@ fn the_game_score_series_says_why_a_total_is_missing_and_goes_dark_while_scores_
     assert_eq!(seen[0], lit(&[(100, Held::Value(20)), (101, Held::Value(21)), (102, Held::Value(22)), (103, Held::Value(23))]), "every country's total, keyed by its own id");
     assert_eq!(seen[1], lit(&[(100, not_recorded.clone()), (101, Held::Value(21)), (102, Held::Value(7)), (103, Held::Value(23))]), "a total not recorded says why, from the row's own reason");
     assert_eq!(seen[2], lit(&[(100, not_recorded.clone()), (102, Held::Value(7)), (103, Held::Value(23))]), "a country with no row is absent, not zero");
-    assert_eq!(seen[3], dark("Country game scores read only in part at this hour (1 rows not read)"), "a table read in part is dark for every key");
-    assert_eq!(seen[4], dark(drive::GAP), "an hour no session recorded is a gap");
+    assert_eq!(seen[3], dark(Dark::Blind(Arc::from("Country game scores read only in part at this hour (1 rows not read)"))), "a table read in part is dark for every key");
+    assert_eq!(seen[4], dark(Dark::Gap(Arc::from(drive::GAP))), "an hour no session recorded is a gap");
     assert_eq!(seen[5], lit(&[(100, not_recorded), (102, Held::Value(7)), (103, Held::Value(23))]), "the next recorded hour lists every key again");
 }
 
@@ -326,9 +326,9 @@ fn the_subjects_history_opens_and_closes_a_run_per_pair_and_a_gap_ends_runs_unse
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, held_before: true, end: Some(first + 1), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, held_before: false, end: Some(first + 2), unseen: true },
-            Run { key: pair(101, 102), lane: 101, start: first + 4, held_before: true, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 1), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 2), unseen: true },
+            Run { key: pair(101, 102), lane: 101, start: first + 4, id: Some(i64::from(first + 1)), held_before: true, end: None, unseen: false },
         ],
         "a pair held when first seen began then or earlier, one that appears began that hour, and a gap ends what was open unseen"
     );
@@ -352,7 +352,7 @@ fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
     let (seen, _) = seen_of(&plan, factories, &defaults(factories));
     assert_eq!(seen[0], lit(&[(100, Held::Value(5)), (101, Held::Value(6)), (102, Held::Value(7)), (103, Held::Value(8))]), "the top-bar factory count per country id");
     assert_eq!(seen[1], lit(&[(100, Held::Value(5)), (101, Held::Value(9)), (102, Held::Value(7)), (103, Held::Value(8))]), "a changed count is set");
-    assert_eq!(seen[2], dark("Country factories not recorded at this hour"), "a table not recorded is dark");
+    assert_eq!(seen[2], dark(Dark::Blind(Arc::from("Country factories not recorded at this hour"))), "a table not recorded is dark");
 }
 
 struct Counted {
@@ -459,10 +459,10 @@ fn a_subject_run_ends_at_its_recorded_expiry_even_when_the_row_stays() {
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, held_before: true, end: Some(first + 3), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, held_before: false, end: Some(first + 3), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 2, held_before: false, end: Some(first + 4), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 5, held_before: false, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 3), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 3), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 2, id: Some(i64::from(first + 2)), held_before: false, end: Some(first + 4), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 5, id: Some(i64::from(first + 5)), held_before: false, end: None, unseen: false },
         ],
         "a relation is open through the hour before its recorded end, closes when cancelled though its row stays, and a renewed relation is a run of its own"
     );
@@ -649,29 +649,25 @@ impl Stream for Scaled {
     }
 }
 
-fn bake_one(cache: &Cache, chunk: Span, stream: Scaled) -> io::Result<Done> {
+fn versioned(name: &str, chunk: Span, version: u32) -> Vec<(Level, CacheKey)> {
+    Level::all().map(|level| (level, CacheKey::new(b"recording".to_vec(), 1, ViewKey::new(name).param("chunk", chunk.first().to_string()).param("level", format!("{level:?}")), version))).collect()
+}
+
+fn bake_one(cache: &Cache, chunk: Span, version: u32, stream: Scaled, stop_at: Option<i32>) -> io::Result<Done> {
     let stop = AtomicBool::new(false);
-    let mut lanes = [StreamLane::new(0, keys("scaled", chunk), chunk)];
+    let mut lanes = [StreamLane::new(0, versioned("scaled", chunk, version), chunk)];
     lanes[0].commit = 4;
     let mut folds = [Folding::Stream(Box::new(stream))];
-    drive::produce(cache, chunk, &mut Vec::<Lane>::new(), &mut lanes, &mut folds, &mut Hours { stop: None }, &stop);
+    drive::produce(cache, chunk, &mut Vec::<Lane>::new(), &mut lanes, &mut folds, &mut Hours { stop: stop_at.map(|at| (&stop, at)) }, &stop);
     match streams::finish(cache, chunk, &mut lanes[0]) {
         streams::Finished::Done(done) => done,
         streams::Finished::Rebuild => Err(io::Error::other("rebuild")),
     }
 }
 
-#[test]
-fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
-    let chunk = Span::new(0, 47).unwrap();
-    let root = crate::test_fold::temp_dir("stream-refused-resume");
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let refused = bake_one(&cache, chunk, Scaled::new(2, Some(30))).expect_err("the refused unit does not bake").to_string();
-    assert!(refused.contains("coverage"), "the unit ends with the refusal's own text: {refused}");
-    assert!(keys("scaled", chunk).iter().all(|(level, key)| cache.open_stream(key, level.span(chunk)).map_or(true, |c| c.is_none())), "nothing of the refused unit can be read");
-    assert_eq!(bake_one(&cache, chunk, Scaled::new(3, None)).unwrap(), Done::Baked, "a corrected fold bakes the unit");
-    let mut fresh = Scaled::new(3, None);
-    let hours: Vec<(i32, Vec<u8>)> = (chunk.first()..=chunk.last())
+fn scaled_hours(chunk: Span, factor: i64) -> Vec<(i32, Vec<u8>)> {
+    let mut fresh = Scaled::new(factor, None);
+    (chunk.first()..=chunk.last())
         .map(|hour| {
             fresh.hour(&Hour::new(hour, false, &[], &[], &[]));
             let mut bytes = Vec::new();
@@ -683,11 +679,61 @@ fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
             }
             (hour, bytes)
         })
-        .collect();
-    let stored = read_back(&cache, &keys("scaled", chunk), chunk);
-    assert_eq!(stored[0], hours, "the corrected unit holds only the corrected fold's hours");
-    let levels = dataset::level::build(chunk, &hours).unwrap();
+        .collect()
+}
+
+fn holds_only(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span, hours: &[(i32, Vec<u8>)], what: &str) {
+    let stored = read_back(cache, keys, chunk);
+    assert_eq!(stored[0], hours, "{what}: the unit holds only the corrected fold's hours");
+    let levels = dataset::level::build(chunk, hours).unwrap();
     for (l, &shift) in LEVELS.iter().enumerate() {
-        assert_eq!(stored[l + 1], levels[l], "and its level of 2^{shift} hours summarises them");
+        assert_eq!(stored[l + 1], levels[l], "{what}: its level of 2^{shift} hours summarises them");
     }
+}
+
+#[test]
+fn a_refused_stream_hour_cannot_survive_into_a_successful_resume() {
+    let chunk = Span::new(0, 47).unwrap();
+    let root = crate::test_fold::temp_dir("stream-refused-resume");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let refused = bake_one(&cache, chunk, 1, Scaled::new(2, Some(30)), None).expect_err("the refused unit does not bake").to_string();
+    assert!(refused.contains("coverage"), "the unit ends with the refusal's own text: {refused}");
+    assert!(versioned("scaled", chunk, 1).iter().all(|(level, key)| cache.open_stream(key, level.span(chunk)).map_or(true, |c| c.is_none())), "nothing of the refused unit can be read");
+    assert_eq!(bake_one(&cache, chunk, 2, Scaled::new(3, None), None).unwrap(), Done::Baked, "the corrected fold, a new version of its dataset, bakes the unit");
+    holds_only(&cache, &versioned("scaled", chunk, 2), chunk, &scaled_hours(chunk, 3), "the corrected version");
+}
+
+#[test]
+fn a_held_hour_prefix_cannot_certify_levels_from_a_corrected_fold() {
+    let chunk = Span::new(0, 47).unwrap();
+    let root = crate::test_fold::temp_dir("stream-held-prefix");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let old = versioned("scaled", chunk, 1);
+    assert_eq!(bake_one(&cache, chunk, 1, Scaled::new(2, Some(30)), Some(20)).unwrap(), Done::Stopped, "a stopped bake leaves a committed prefix");
+    let held = cache.open_stream(&old[0].1, chunk).unwrap().expect("the old hour prefix is stored");
+    let refused = bake_one(&cache, chunk, 1, Scaled::new(2, Some(30)), None).expect_err("the resumed old fold is refused at hour 30").to_string();
+    assert!(refused.contains("reader holds"), "a held prefix is said to be held, not removed: {refused}");
+    assert_eq!(bake_one(&cache, chunk, 2, Scaled::new(3, None), None).unwrap(), Done::Baked, "the corrected fold bakes under its raised version");
+    holds_only(&cache, &versioned("scaled", chunk, 2), chunk, &scaled_hours(chunk, 3), "the new key");
+    assert_ne!(cache.stream_path(&old[0].1), cache.stream_path(&versioned("scaled", chunk, 2)[0].1), "the old and new versions are different files");
+    drop(held);
+}
+
+#[test]
+fn a_backdated_subject_renewal_survives_a_cold_stretch_boundary() {
+    let first_run = RunPlan::new(vec![HourPlan::recorded(Vec::new()); 6]);
+    let mut renewed = vec![HourPlan::recorded(vec![Op::SubjectRenew { overlord: 0, subject: 1, back: 3 }])];
+    renewed.extend(vec![HourPlan::recorded(Vec::new()); 5]);
+    let campaign = Plan::new(vec![first_run, RunPlan::new(renewed)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let boundary = campaign.span.first() + 6;
+    let chunks = [Span::new(campaign.span.first(), boundary - 1).unwrap(), Span::new(boundary, campaign.span.last()).unwrap()];
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let chunked: Vec<(i32, Vec<u8>)> = chunks.iter().flat_map(|&chunk| stream_hours(&campaign, registration, &instance, chunk)).collect();
+    let (_, read_through) = viewed(registration, &chunked);
+    let pair = (100u64 << 32) | 101;
+    let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end, r.held_before)).collect::<Vec<_>>();
+    assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1), true), (boundary, None, true)], "a continuous fold closes the relation renewed with an earlier start and lists its successor as held before");
+    assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the boundary reads through to the same two runs");
 }
