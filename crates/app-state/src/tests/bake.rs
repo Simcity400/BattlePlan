@@ -191,7 +191,7 @@ fn holds(bakes: &Bakes) {
         if matches!(launch.child, Child::Running { .. } | Child::Starting { .. }) {
             assert!(bakes.wants(&launch.order.chain), "{token:?} runs for a chain nothing wants: {bakes:?}");
         }
-        if launch.child.live() || launch.child.in_flight() {
+        if launch.child.live() || launch.child.holds_files() {
             assert!(live.insert(launch.order.chain.clone()), "two launches occupy one chain: {bakes:?}");
         }
         assert_ne!(launch.child, Child::Gone, "a gone child is still listed");
@@ -199,7 +199,7 @@ fn holds(bakes: &Bakes) {
     let mut acting = BTreeSet::new();
     for rebuild in bakes.rebuilds().iter().filter(|rebuild| rebuild.now != crate::bake::Try::Waiting) {
         assert!(acting.insert(rebuild.chain.clone()), "two discards act on one chain: {bakes:?}");
-        assert!(!bakes.launches().any(|(_, launch)| launch.order.chain == rebuild.chain && launch.child.in_flight()), "a discard acts beside a child of its chain: {bakes:?}");
+        assert!(!bakes.launches().any(|(_, launch)| launch.order.chain == rebuild.chain && launch.child.holds_files()), "a discard acts beside a child of its chain: {bakes:?}");
     }
 }
 
@@ -598,4 +598,32 @@ fn repairing_a_damaged_unit_discards_the_variant_that_failed_and_the_bake_child_
     let [(again, ref order)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!("once the unit is gone the ordinary bake writes it again") };
     assert_ne!(again, child);
     assert_eq!((order.chain.revision.as_str(), order.path.as_path()), ("a1", std::path::Path::new("/r/a.battleplan")));
+}
+
+#[test]
+fn a_held_units_retry_waits_for_a_child_that_came_back_and_discards_after_it_exits() {
+    let rebakes = |outcome: Outcome<BakeEffect>| outcome.effects().into_iter().filter_map(|effect| match effect { BakeEffect::Rebake { token, .. } => Some(token), _ => None }).collect::<Vec<Token>>();
+    let mut bakes = Bakes::default();
+    let held = || BakeEvent::Held { held: BTreeSet::from([holding(0)]), leaving: false };
+    bakes.step(held());
+    let [BakeEffect::Spawn { token: child, .. }] = bakes.step(BakeEvent::Missing(order(0, 0))).effects()[..] else { panic!() };
+    bakes.step(BakeEvent::Held { held: BTreeSet::new(), leaving: false });
+    bakes.step(held());
+    bakes.step(BakeEvent::Tick(STOP_SECONDS));
+    assert_eq!(bakes.launches().map(|(_, launch)| launch.child.kind()).collect::<Vec<_>>(), ["unanswered"], "a child whose spawn reply never came may still start");
+    let mut asked = rebakes(bakes.step(BakeEvent::Damaged { chain: chain(0, 0), role: Role(0), part: part(0) }));
+    if let [discard] = asked[..] {
+        bakes.step(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Held("readers present".into()) });
+        asked.clear();
+    }
+    assert!(asked.is_empty());
+    let started = bakes.step(BakeEvent::Started { token: child, pid: PID }).effects();
+    assert!(started.contains(&BakeEffect::Stop { token: child }), "the late child is stopped: {started:?}");
+    for _ in 0..4 {
+        assert!(rebakes(bakes.step(BakeEvent::Tick(1.0))).is_empty(), "no discard while the child is stopping: {bakes:?}");
+    }
+    let tries = bakes.rebuilds()[0].tries;
+    let exited = rebakes(bakes.step(BakeEvent::Exited { token: child, exit: Exit { code: None } }));
+    assert_eq!(exited.len(), 1, "the discard runs once the child has gone: {bakes:?}");
+    assert_eq!(bakes.rebuilds()[0].tries, tries, "waiting spent no try");
 }
