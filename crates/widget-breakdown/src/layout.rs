@@ -120,6 +120,7 @@ pub struct BreakdownLayout {
     pub whole_rect: Rect,
     pub list: Option<ListArea>,
     pub entries: Vec<Entry>,
+    pub unlisted: Vec<(Piece, usize)>,
     pub ring: Option<RingGeo>,
     pub open: Vec<RowKey>,
     pub expandable: Vec<RowKey>,
@@ -171,7 +172,7 @@ impl Rows<Piece> for EntryRows<'_> {
     }
 
     fn position(&self, target: &Piece) -> Option<usize> {
-        self.layout.entries.iter().position(|e| &e.piece == target)
+        self.layout.entries.iter().position(|e| &e.piece == target).or_else(|| self.layout.unlisted.iter().find(|(p, _)| p == target).map(|(_, i)| *i))
     }
 
     fn span(&self, index: usize) -> (f32, f32) {

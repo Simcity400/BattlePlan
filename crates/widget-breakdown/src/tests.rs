@@ -1187,3 +1187,29 @@ fn every_painted_ring_remainder_resolves_to_its_owner() {
     let _ = p.pointer_move(&cx, on_ring(&ring, 0.75, ring.outer.0 - kit.styles.breakdown.ring_gap * 0.5));
     assert_eq!(p.state().list.hover, Some(Piece::Rest), "the unaccounted remainder paints across the gap between the rings, and owns it");
 }
+
+#[test]
+fn a_visible_child_slice_can_be_hovered_with_its_legend_parent_collapsed() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+    b.whole(known(20)).names_in_ring(false);
+    b.part("P", who("First", 0), known(10));
+    b.child("P", "a", kid("Alder"), Tint::Of(0), known(6));
+    b.child("P", "b", kid("Birch"), Tint::Of(1), known(4));
+    b.part("Q", who("Second", 1), known(10));
+    b.child("Q", "c", kid("Cedar"), Tint::Of(0), known(6));
+    b.child("Q", "d", kid("Dogwood"), Tint::Of(1), known(4));
+    let mut p = ring_panel(&kit, b.build().unwrap());
+    let l = p.layout().unwrap();
+    assert_eq!(l.open, vec![RowKey::from("P")], "the first parent's legend row is open, the second's collapsed");
+    let ring = l.ring.clone().expect("a ring");
+    let cedar = Piece::Row(RowKey::from(child_key("Q", "c").as_str()));
+    let s = ring.slices.iter().find(|s| s.piece == cedar).expect("Cedar's slice is drawn");
+    let mid = f32::midpoint(s.a0, s.a1) + std::f32::consts::FRAC_PI_2;
+    let at = on_ring(&ring, mid / std::f32::consts::TAU, f32::midpoint(ring.outer.0, ring.outer.1));
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.tooltip().map(|t| t.title).as_deref(), Some("Cedar"), "the painted child shows its own tooltip with its parent's legend row collapsed");
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.hover, Some(cedar), "settling keeps the hover on the painted child");
+}
