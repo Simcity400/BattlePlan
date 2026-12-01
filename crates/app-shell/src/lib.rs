@@ -1,12 +1,12 @@
 pub mod access;
 pub mod args;
 pub mod arrange;
+pub mod art;
 pub mod bake;
 pub mod catalogue;
 pub mod chrome;
 pub mod components;
 pub mod dashboard;
-pub mod flags;
 pub mod header;
 pub mod headless;
 pub mod input;

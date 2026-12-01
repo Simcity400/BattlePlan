@@ -1,17 +1,17 @@
 {
  "frame": {
-  "headerHeight": 36,
-  "headerPadLeft": 12,
+  "headerHeight": 38,
+  "headerPadLeft": 10,
   "headerPadRight": 6,
-  "iconSize": 14,
+  "iconSize": 16,
   "titleGap": 8,
-  "controlHeight": 22,
+  "controlHeight": 24,
   "controlGap": 4,
   "menuWidth": 24,
   "hitTarget": 32,
   "titleKeepRatio": 0.7,
-  "bodyPadX": 12,
-  "bodyPadTop": 2,
+  "bodyPadX": 10,
+  "bodyPadTop": 1,
   "bodyPadBottom": 10,
   "stateIconDisc": 28,
   "stateMaxWidth": 360,
@@ -23,7 +23,7 @@
   "summaryFont": "type-label",
   "summaryInk": "text-secondary",
   "panelRadius": "radius-panel",
-  "liveDotSize": 6,
+  "liveDotSize": 7,
   "spinnerSize": 10,
   "spinnerStroke": 1.5,
   "chevronSize": 4,
@@ -55,10 +55,10 @@
   "subtitleInk": "text-tertiary",
   "chipBand": "fill-control",
   "chipHoverBand": "fill-control-hover",
-  "chipSelectedBand": "accent-soft",
+  "chipSelectedBand": "fill-control-selected",
   "chipInk": {
    "role": "text-secondary",
-   "on": ["chipBand", "chipHoverBand"]
+   "on": ["panel", "chipBand", "chipHoverBand"]
   },
   "chipHeldInk": {
    "role": "text-primary",
@@ -69,7 +69,7 @@
    "on": ["chipBand", "chipBand+chipHoverBand"]
   },
   "viewSelectedInk": {
-   "role": "accent-ink",
+   "role": "text-primary",
    "on": ["chipBand+chipSelectedBand"]
   },
   "gripMark": "text-tertiary",
@@ -97,7 +97,7 @@
    "on": ["panel", "statePlate"]
   },
   "stateQuietTitleInk": {
-   "role": "text-secondary",
+   "role": "text-primary",
    "on": ["panel", "statePlate"]
   },
   "stateDetailInk": {
@@ -156,7 +156,7 @@
   "ink": "text-secondary"
  },
  "missing": {
-  "stubWidth": 56,
+  "stubWidth": 10,
   "stubHeight": 10,
   "stubRadius": "radius-mark",
   "gap": 6,
@@ -173,15 +173,15 @@
    "normal": 36,
    "comfortable": 44
   },
-  "columnHeadHeight": 28,
-  "cellPadX": 10,
+  "columnHeadHeight": 40,
+  "cellPadX": 6,
   "rankWidth": 26,
   "flagW": 20,
   "flagH": 13,
   "flagGap": 8,
-  "nameFont": "type-body",
-  "figureFont": "type-data",
-  "headFont": "type-label",
+  "nameFont": "type-body-strong",
+  "figureFont": "type-figure",
+  "headFont": "type-body-strong",
   "divider": "hairline",
   "headRule": "hairline-strong",
   "hoverBand": "row-hover",
@@ -193,7 +193,7 @@
    "comfortable": 26
   },
   "behindBarMaxWidth": 64,
-  "behindBarOpacity": 0.22,
+  "behindBarOpacity": 0.25,
   "behindBarRadius": "radius-mark",
   "partialTabW": 4,
   "partialTabH": 10,
@@ -211,7 +211,7 @@
   "liveEndGap": 9,
   "endNoteHeight": 44,
   "warningHeight": 24,
-  "rowMarginX": 6,
+  "rowMarginX": 1,
   "sortArrowWidth": 16,
   "chevronSize": 4,
   "textMinWidth": 128,
@@ -250,8 +250,6 @@
   "flagsGap": 6,
   "markerWidth": 28,
   "markerSize": 6,
-  "missingChipW": 44,
-  "missingChipH": 18,
   "overscanRowsCount": 4,
   "paneGutter": 28,
   "paneTitleHeight": 26,
@@ -1389,10 +1387,10 @@
   "noticePadY": 10,
   "noticeGap": 10,
   "noticeMaxWidth": 520,
-  "tooltipPadX": 9,
-  "tooltipPadY": 6,
-  "tooltipMaxWidth": 340,
-  "tooltipOffset": 12,
+  "tooltipPadX": 12,
+  "tooltipPadY": 8,
+  "tooltipMaxWidth": 320,
+  "tooltipOffset": 14,
   "tooltipSwatchSize": 8,
   "tooltipRowGap": 2,
   "scrollBarWidth": 4,
@@ -1420,8 +1418,8 @@
   "tabFont": "type-ui",
   "headingFont": "type-title",
   "groupFont": "type-label",
-  "tooltipFont": "type-label",
-  "tooltipTitleFont": "type-title",
+  "tooltipFont": "type-body",
+  "tooltipTitleFont": "type-body-strong",
   "dateFont": "type-figure-large",
   "buttonBand": "fill-control",
   "buttonHoverBand": "fill-control-hover",

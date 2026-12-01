@@ -36,13 +36,10 @@ def first(table):
 
 
 PENDING = [
-    "bars.measureMark",
     "bars.needMark",
-    "bars.negativeInk",
     "bars.rankInk",
     "meter.thresholdTick",
     "table.accentInk",
-    "table.measureMark",
     "table.missingInk",
     "table.negativeInk",
     "table.pointedMark",
@@ -269,7 +266,7 @@ class Design(unittest.TestCase):
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
         self.assertEqual([e["pairing"] for e in tokens["gate"]["pending"]], PENDING)
-        self.assertEqual(len(PENDING), 16)
+        self.assertEqual(len(PENDING), 13)
         self.assertTrue(all(e["reason"].strip() for e in tokens["gate"]["pending"]))
 
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):
