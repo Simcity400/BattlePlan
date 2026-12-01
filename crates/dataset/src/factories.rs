@@ -35,7 +35,7 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 6,
+    version: 7,
     title: "Factories by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour",
@@ -223,7 +223,7 @@ impl Factories {
         (u32::try_from(count).unwrap_or(u32::MAX), holding.unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
-    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u16>) {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, figures: &HashMap<u32, u16>, reselected: &BTreeSet<u32>) {
         let reading = holders.holding().ids_of_slot(slot).find_map(|id| Some((id, self.readings.get(&id)?)));
         let (Some((id, reading)), Some(country)) = (reading, holders.country(slot)) else {
             self.shown.remove(slot);
@@ -239,7 +239,7 @@ impl Factories {
             cells.extend(reading.iter().map(cell));
             self.shown.set(slot, country.key.clone(), cells);
         } else {
-            let mask = figures.get(&id).copied().unwrap_or(EVERY);
+            let mask = if reselected.contains(&slot) { EVERY } else { figures.get(&id).copied().unwrap_or(EVERY) };
             for (at, value) in reading.iter().enumerate().filter(|&(at, _)| mask & (1 << at) != 0) {
                 self.shown.set_cell(slot, FIGURES + at, cell(value));
             }
@@ -266,6 +266,7 @@ impl Fold for Factories {
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         let mut figures: HashMap<u32, u16> = HashMap::new();
+        let mut reselected: BTreeSet<u32> = BTreeSet::new();
         let mut changed_ids: Vec<u32> = Vec::new();
         let mut gone_ids: Vec<u32> = Vec::new();
         let mut counted = holding.version() != self.seen;
@@ -280,6 +281,7 @@ impl Fold for Factories {
                 counted |= self.readings.remove(&id).is_some();
                 gone_ids.push(id);
                 touched.extend(holding.slots_of_id(id));
+                reselected.extend(holding.slots_of_id(id));
             }
             for (slot, key) in table.touched() {
                 let id = key as u32;
@@ -289,6 +291,7 @@ impl Fold for Factories {
                     Some(old) => moved(&old, &counts),
                     None => {
                         counted = true;
+                        reselected.extend(holding.slots_of_id(id));
                         EVERY
                     }
                 };
@@ -327,7 +330,7 @@ impl Fold for Factories {
         }
         touched.extend(rekeyed);
         for slot in touched {
-            self.row(slot, all || rekeyed.contains(&slot), held, &figures);
+            self.row(slot, all || rekeyed.contains(&slot), held, &figures, &reselected);
         }
     }
 
@@ -359,6 +362,10 @@ impl Fold for Factories {
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
     }
 
     fn shown(&self) -> &State {
