@@ -196,3 +196,69 @@ fn a_reader_blocking_level_repair_preserves_the_verified_hour_file() {
     assert_eq!(hour.frontier().fine_through, span.last());
     drop(held);
 }
+
+fn catalogued() -> Plan {
+    let instances = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
+    Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered: catalogue::datasets().collect() }
+}
+
+fn rewrite(cache: &Cache, key: &timeline::CacheKey, span: Span) -> i32 {
+    let mut hours = Vec::new();
+    let mut cursor = cache.open_stream(key, span).unwrap().expect("a stored stream");
+    cursor.each_hour(span.first(), span.last(), |hour, bytes| hours.push((hour, bytes.to_vec()))).unwrap();
+    drop(cursor);
+    let at = hours.len() - 1;
+    let changed = hours[at].0;
+    hours[at].1 = if hours[at].1 == hours[0].1 { Vec::new() } else { hours[0].1.clone() };
+    assert!(cache.discard_stream(key).unwrap());
+    let mut writer = cache.stream_writer(key, span, &hours[0].1).unwrap();
+    for (hour, bytes) in &hours[1..] {
+        writer.append_hour(*hour, bytes).unwrap();
+    }
+    writer.close().unwrap();
+    changed
+}
+
+#[test]
+fn catalogued_streams_are_verified_and_a_changed_score_fails_cache_comparison() {
+    let campaign = campaign("compare-streams");
+    let plan = catalogued();
+    let other_root = campaign._root.0.join("other");
+    let other = Cache::new(&other_root, u64::MAX).unwrap();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let baked = crate::bake(&campaign.opened, &other, &plan, &|_| {}, &AtomicBool::new(false));
+    assert!(matches!(baked.ended, Ended::Complete), "{:?}", baked.ended);
+    let reference = crate::other_cache_root(&other_root);
+    let never = AtomicBool::new(false);
+    for instance in &plan.instances {
+        let v = crate::compare(&campaign.opened, &campaign.cache, &reference, instance, &never).unwrap();
+        assert!(v.compared > 0 && v.first_difference.is_none(), "{instance}: two caches of one bake compare equal and compare something: {v:?}");
+    }
+    let score = plan.instances.iter().find(|i| i.name() == "world.score").expect("the score is catalogued");
+    let span = chunk(&campaign);
+    let changed = rewrite(&other, &crate::stream_keys(&campaign.opened.recording, score, span)[0].1, span);
+    let v = crate::compare(&campaign.opened, &campaign.cache, &reference, score, &never).unwrap();
+    let (hour, why) = v.first_difference.expect("caches that differ in a score's hour do not compare equal");
+    assert_eq!(hour, changed, "the first differing hour is named: {why}");
+    assert!(why.contains("world.score") && why.contains("hour stream") && why.contains(&span.first().to_string()), "the difference names the dataset, the chunk and the level: {why}");
+}
+
+#[test]
+fn a_default_bake_verifies_every_catalogued_dataset_and_names_a_changed_level() {
+    let campaign = campaign("verify-streams");
+    let plan = catalogued();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let never = AtomicBool::new(false);
+    for instance in &plan.instances {
+        let v = crate::verify(&campaign.opened, &campaign.cache, instance, &never).unwrap_or_else(|e| panic!("{instance} cannot be verified: {e}"));
+        assert!(v.compared > 0 && v.first_difference.is_none(), "{instance}: a healthy bake verifies and verifies something: {v:?}");
+    }
+    let score = plan.instances.iter().find(|i| i.name() == "world.score").expect("the score is catalogued");
+    let span = chunk(&campaign);
+    let keys = crate::stream_keys(&campaign.opened.recording, score, span);
+    let changed = rewrite(&campaign.cache, &keys[1].1, keys[1].0.span(span));
+    let v = crate::verify(&campaign.opened, &campaign.cache, score, &never).unwrap();
+    let (hour, why) = v.first_difference.expect("a level that is not the hour stream's levels does not verify");
+    assert_eq!(hour, changed << 4, "the first hour of the differing bucket is named: {why}");
+    assert!(why.contains("world.score") && why.contains("level of 16 hours"), "the difference names the dataset and the level: {why}");
+}
