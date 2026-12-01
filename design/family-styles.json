@@ -463,20 +463,20 @@
   "padTop": 6,
   "rowHeight": {
    "compact": 20,
-   "normal": 26,
+   "normal": 24,
    "comfortable": 30
   },
   "barHeight": {
    "compact": 10,
-   "normal": 14,
-   "comfortable": 14
+   "normal": 12,
+   "comfortable": 12
   },
   "barRadius": "radius-mark",
   "rankWidth": 20,
   "flagW": 20,
   "flagH": 13,
   "flagGap": 8,
-  "nameWidth": 96,
+  "nameWidth": 92,
   "valueGap": 6,
   "valueSlot": 56,
   "baseline": "axis",
@@ -490,7 +490,7 @@
   },
   "rankMotion": "rank-follower",
   "axisMotion": "motion-axis",
-  "padBottom": 6,
+  "padBottom": 1,
   "captionHeight": 22,
   "axisHeight": 20,
   "axisMinHeight": 140,
@@ -518,7 +518,7 @@
   "readoutPartGap": 4,
   "readoutShortfallGap": 8,
   "readoutPad": 6,
-  "targetTick": 2,
+  "targetTick": 1,
   "targetOverhang": 2,
   "needFillOpacity": 0.16,
   "shareNarrowBelow": 380,
@@ -529,7 +529,7 @@
   "shareNameMax": 170,
   "shareNameRatio": 0.26,
   "shareReadout": 96,
-  "segmentGap": 1.5,
+  "segmentGap": 1,
   "segmentLabelMin": 34,
   "segmentLabelPad": 6,
   "stackedRowHeight": 28,
@@ -626,7 +626,7 @@
   "rowRule": "hairline",
   "grid": "grid",
   "netBaseline": "axis",
-  "pairedDivider": "hairline-strong"
+  "pairedDivider": "axis"
  },
  "breakdown": {
   "ringRadiusMax": 132,
