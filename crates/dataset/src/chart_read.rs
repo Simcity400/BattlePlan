@@ -133,13 +133,14 @@ impl Window {
                     .into_iter()
                     .map(|(key, mut pieces)| {
                         pieces.sort_by_key(|(i, _)| *i);
-                        let (mut sum, mut reason, mut end, mut next) = (Sum::EMPTY, None, Held::Absent, from);
+                        let (mut sum, mut reason, mut dark, mut end, mut next) = (Sum::EMPTY, None, None, Held::Absent, from);
                         for (i, b) in pieces {
                             if i > next {
                                 sum = sum.then(Sum::held(&Held::Absent));
                             }
-                            sum = sum.then(b.sum).vary(crate::level::differs(reason.as_ref(), b.reason.as_ref()));
+                            sum = sum.then(b.sum).vary(crate::level::unlike((reason.as_ref(), dark.as_ref()), (b.reason.as_ref(), b.dark.as_ref())));
                             reason = reason.or(b.reason);
+                            dark = dark.or(b.dark);
                             end = b.end;
                             next = i + 1;
                         }
@@ -147,7 +148,7 @@ impl Window {
                             sum = sum.then(Sum::held(&Held::Absent));
                             end = Held::Absent;
                         }
-                        (key, Bucket { sum, end, reason })
+                        (key, Bucket { sum, end, reason, dark })
                     })
                     .collect()
             })
@@ -274,7 +275,8 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                         Ok(records) if let Some(why) = (hour == from || segment_starts(hour)).then(|| unseeded(&records, hour)).flatten() => failed = Err(why),
                         Ok(records) => {
                             population.hour(hour, &records);
-                            let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h) })).collect();
+                            let dark = population.replay().dark().cloned();
+                            let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h), dark: dark.clone().filter(|_| *k == RECORDED) })).collect();
                             window.put(i64::from(hour), parts, keys, &mut cost);
                         }
                         Err(e) => failed = Err(e.to_string()),
