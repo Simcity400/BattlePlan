@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
-use dataset::level::{Held, RECORDED, bucket_start};
+use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_core::model::series::{Summary, flag};
 use widget_core::model::{Cell, Paint, Row, RowKey, TableDelta, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
@@ -23,6 +23,7 @@ pub struct Look {
 const NOT_SERIES: &str = "This chart reads a series window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 const NO_NAME: &str = "The recording holds no name for this series.";
+pub const VARIES: &str = "The recording gives more than one reason in these hours; a finer read shows each.";
 
 pub fn line_key(key: u64) -> String {
     key.to_string()
@@ -30,6 +31,10 @@ pub fn line_key(key: u64) -> String {
 
 fn reason(text: &str) -> widget_core::Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
+}
+
+fn said(why: &Arc<str>) -> Arc<str> {
+    if why.trim().is_empty() { Arc::from(UNREASONED) } else { Arc::clone(why) }
 }
 
 const UNSCALED: &str = "The stored value does not fit the chart's number at this scale.";
@@ -46,8 +51,29 @@ fn paint(index: usize) -> Paint {
     Paint::Series(u8::try_from(index % 20).unwrap_or(0))
 }
 
+const BREAKS: u8 = flag::BREAK_BEFORE | flag::BREAK_AFTER;
+
 fn dark_only(sum: &Summary) -> bool {
     sum.flags & flag::VALUE == 0 && sum.flags & flag::MISSING != 0
+}
+
+fn band_reason(coverage: &Bucket) -> Arc<str> {
+    let first = coverage.reason.as_ref().map_or_else(|| Arc::from(UNREASONED), said);
+    match &coverage.end {
+        Held::Missing(end) if said(end) != first => Arc::from(VARIES),
+        _ => first,
+    }
+}
+
+fn held(coverage: Option<&Bucket>, own: Option<&Bucket>, decimals: u8) -> Summary {
+    let mut sum = own.map_or(Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY }, |b| b.sum.summary_scaled(decimals));
+    let Some(lit) = coverage.map(|c| c.sum.flags) else { return sum };
+    if lit & flag::MISSING == 0 {
+        return sum;
+    }
+    let seen_absent = lit & flag::VALUE != 0 && sum.flags & (flag::VALUE | flag::MISSING) == 0;
+    sum.flags = (sum.flags & !flag::ABSENT) | flag::MISSING | if seen_absent { flag::ABSENT } else { 0 };
+    sum
 }
 
 fn read_of(slice: &Slice) -> Result<&Read, String> {
@@ -65,8 +91,28 @@ fn edge(read: &Read) -> i32 {
     i32::try_from(bucket_start(read.first + read.closed.len() as i64, read.shift)).unwrap_or(i32::MAX)
 }
 
-pub fn gaps(read: &Read, gains: &[(i32, Gain)]) -> Vec<(i32, Option<i32>, Arc<str>)> {
-    let mut out: Vec<(i32, Option<i32>, Arc<str>)> = Vec::new();
+type Band = (i32, Option<i32>, Arc<str>);
+
+fn coverage_changes(bands: &mut Vec<Band>, hour: i32, held: &Held) {
+    let open = bands.last_mut().filter(|g| g.1.is_none());
+    match (held, open) {
+        (Held::Missing(why), None) => bands.push((hour, None, said(why))),
+        (Held::Missing(why), Some(g)) if g.2 == said(why) => {}
+        (Held::Missing(why), Some(g)) if g.0 == hour => g.2 = said(why),
+        (Held::Missing(why), Some(g)) => {
+            g.1 = Some(hour - 1);
+            bands.push((hour, None, said(why)));
+        }
+        (Held::Value(_) | Held::Absent, Some(g)) if g.0 == hour => {
+            bands.pop();
+        }
+        (Held::Value(_) | Held::Absent, Some(g)) => g.1 = Some(hour - 1),
+        (Held::Value(_) | Held::Absent, None) => {}
+    }
+}
+
+pub fn gaps(read: &Read, gains: &[(i32, Gain)]) -> Vec<Band> {
+    let mut out: Vec<Band> = Vec::new();
     let span = |i: usize| {
         let at = read.first + i as i64;
         (i32::try_from(bucket_start(at, read.shift)).unwrap_or(i32::MIN), i32::try_from(bucket_start(at + 1, read.shift) - 1).unwrap_or(i32::MAX))
@@ -74,33 +120,33 @@ pub fn gaps(read: &Read, gains: &[(i32, Gain)]) -> Vec<(i32, Option<i32>, Arc<st
     for (i, bucket) in read.closed.iter().enumerate() {
         let Some(b) = bucket.get(&RECORDED).filter(|b| dark_only(&b.sum.summary())) else { continue };
         let (first, last) = span(i);
+        let why = band_reason(b);
         match out.last_mut() {
-            Some((_, Some(end), _)) if *end + 1 == first => *end = last,
-            _ => out.push((first, Some(last), b.reason.clone().unwrap_or_else(|| Arc::from(UNREASONED)))),
+            Some((_, Some(end), r)) if *end + 1 == first && *r == why => *end = last,
+            _ => out.push((first, Some(last), why)),
         }
     }
     let at = edge(read);
     if let Some(Held::Missing(why)) = read.entered.get(&RECORDED) {
+        let why = said(why);
         match out.last_mut() {
-            Some((_, end @ Some(_), _)) if end.is_some_and(|e| e + 1 == at) => *end = None,
-            _ => out.push((at, None, Arc::clone(why))),
+            Some((_, end @ Some(_), r)) if end.is_some_and(|e| e + 1 == at) && *r == why => *end = None,
+            _ => out.push((at, None, why)),
         }
     }
     for (_, gain) in gains {
         let Gain::Series(chart_read::Gain::Hour { hour, changes }) = gain else { continue };
-        let Some((_, held)) = changes.iter().find(|(k, _)| *k == RECORDED) else { continue };
-        let open = out.last().is_some_and(|g| g.1.is_none());
-        match held {
-            Held::Missing(why) if !open => out.push((*hour, None, Arc::clone(why))),
-            Held::Value(_) | Held::Absent if open => {
-                if let Some(g) = out.last_mut() {
-                    g.1 = Some(hour - 1);
-                }
-            }
-            _ => {}
+        if let Some((_, held)) = changes.iter().find(|(k, _)| *k == RECORDED) {
+            coverage_changes(&mut out, *hour, held);
         }
     }
     out
+}
+
+fn meet(order: &mut Vec<u64>, seen: &mut HashSet<u64>, key: u64) {
+    if key != RECORDED && seen.insert(key) {
+        order.push(key);
+    }
 }
 
 pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
@@ -109,21 +155,24 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     let origin = origin(read);
     let hour = hour.min(slice.through);
     let edge = edge(read);
-    let (gains, spans) = slice.window.gains(i32::MIN, hour, |g| (g.to_vec(), gaps(read, g)));
+    let (gains, spans) = slice.window.gains(None, hour, |g| (g.to_vec(), gaps(read, g)));
+    let mut order: Vec<u64> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    for bucket in &read.closed {
+        bucket.keys().for_each(|&k| meet(&mut order, &mut seen, k));
+    }
+    read.entered.keys().for_each(|&k| meet(&mut order, &mut seen, k));
+    let held_keys = order.len();
     let mut changed: BTreeMap<u64, Vec<(i32, Value)>> = BTreeMap::new();
     for (_, gain) in &gains {
         if let Gain::Series(chart_read::Gain::Hour { hour, changes }) = gain {
             for (key, held) in changes.iter().filter(|(k, _)| *k != RECORDED) {
+                meet(&mut order, &mut seen, *key);
                 changed.entry(*key).or_default().push((*hour, value(look, held)));
             }
         }
     }
     let hourly = if shift == 0 { read.hourly() } else { None };
-    let mut keys: BTreeSet<u64> = read.entered.keys().copied().chain(changed.keys().copied()).collect();
-    for bucket in &read.closed {
-        keys.extend(bucket.keys().copied());
-    }
-    keys.remove(&RECORDED);
     let mut b = TimeChartBuilder::lines(origin, hour.max(origin), look.measure, look.format.clone());
     if look.step {
         b.step();
@@ -131,7 +180,7 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     for (first, last, why) in &spans {
         b.gap(*first, *last, why);
     }
-    for (index, key) in keys.into_iter().enumerate() {
+    for (index, key) in order.into_iter().enumerate() {
         let mut readings = changed.remove(&key).unwrap_or_default();
         let who = Who::named(&(look.name)(key), paint(index));
         let line_key = line_key(key);
@@ -141,26 +190,40 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
             b.line(&line_key, who).readings(before);
             continue;
         }
-        if read.closed.is_empty() {
+        if read.closed.is_empty() || index >= held_keys {
             if let Some(held) = read.entered.get(&key).filter(|_| readings.first().is_none_or(|(at, _)| *at > origin)) {
                 readings.insert(0, (origin, value(look, held)));
             }
             b.line(&line_key, who).readings(readings);
             continue;
         }
-        let sums: Vec<Summary> = read.closed.iter().map(|m| m.get(&key).map_or(Summary::EMPTY, |b| b.sum.summary_scaled(look.decimals))).collect();
+        let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&RECORDED), m.get(&key), look.decimals)).collect();
         let enter = read.entered.get(&key).map(|held| (edge - 1, value(look, held)));
         b.line(&line_key, who).window(shift, origin, sums, enter).readings(readings);
     }
     b.build().map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static KEY_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn probe<T>(cost: u64, found: T) -> T {
+    #[cfg(test)]
+    KEY_PROBES.with(|p| p.set(p.get() + cost));
+    #[cfg(not(test))]
+    let _ = cost;
+    found
+}
+
 pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let base = model.hour();
     let mut fresh: Vec<u64> = Vec::new();
+    let mut met: HashSet<u64> = HashSet::new();
     let delta = {
         let mut s = model.step(hour).map_err(|e| e.to_string())?;
-        let mut open = model.gap_spans().last().is_some_and(|g| g.last.is_none());
+        let mut bands: Vec<Band> = model.gap_spans().last().filter(|g| g.last.is_none()).map(|g| (g.first, None, Arc::from(g.reason.as_str()))).into_iter().collect();
         for (_, gain) in gains {
             let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
             if *at <= base || *at > hour {
@@ -168,21 +231,21 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
             }
             for (key, held) in changes {
                 if *key == RECORDED {
-                    match held {
-                        Held::Missing(why) if !open => {
-                            s.gap_begins(*at, why);
-                            open = true;
-                        }
-                        Held::Value(_) | Held::Absent if open => {
+                    let before = bands.last().cloned();
+                    coverage_changes(&mut bands, *at, held);
+                    let now = bands.last().cloned();
+                    if before != now {
+                        if before.is_some_and(|b| b.1.is_none()) {
                             s.gap_ends(at - 1);
-                            open = false;
                         }
-                        _ => {}
+                        if let Some((first, None, why)) = now.filter(|n| n.0 == *at) {
+                            s.gap_begins(first, &why);
+                        }
                     }
                     continue;
                 }
                 let line = line_key(*key);
-                if model.series.line(&RowKey::new(line.clone())).is_none() && !fresh.contains(key) {
+                if model.series.line(&RowKey::new(line.clone())).is_none() && probe(1, met.insert(*key)) {
                     fresh.push(*key);
                 }
                 s.reading_at(&line, *at, &value(look, held));
