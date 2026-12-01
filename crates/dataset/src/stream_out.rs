@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use widget_core::model::Writer;
@@ -106,7 +106,7 @@ impl SeriesOut {
 
     pub fn gone(&mut self, key: u64) {
         if self.held.remove(&key).is_some() {
-            self.out.push(&Record::Set { key, reading: Reading::Missing(Arc::clone(&self.absent)) });
+            self.out.push(&Record::Gone { key });
         }
     }
 
@@ -140,6 +140,7 @@ struct Opened {
 pub struct HistoryOut {
     light: Light,
     open: BTreeMap<u64, Opened>,
+    closed: BTreeSet<u64>,
     hour: i32,
     listing: bool,
     out: Out,
@@ -153,13 +154,14 @@ impl Default for HistoryOut {
 
 impl HistoryOut {
     pub fn new() -> Self {
-        Self { light: Light::Never, open: BTreeMap::new(), hour: i32::MIN, listing: false, out: Out::default() }
+        Self { light: Light::Never, open: BTreeMap::new(), closed: BTreeSet::new(), hour: i32::MIN, listing: false, out: Out::default() }
     }
 
     pub fn begin(&mut self, hour: i32, fresh: bool) {
         self.out.begin(hour);
         self.hour = hour;
         self.listing = fresh;
+        self.closed.clear();
     }
 
     pub fn dark(&mut self, dark: Dark) {
@@ -192,6 +194,7 @@ impl HistoryOut {
 
     pub fn absent(&mut self, key: u64) {
         if self.open.remove(&key).is_some() {
+            self.closed.insert(key);
             self.out.push(&Record::Close { key });
         }
     }
@@ -212,7 +215,8 @@ impl HistoryOut {
         self.out.checkpoint = false;
         let mark = self.light.mark(&Arc::from(""));
         let hour = self.hour;
-        let listing: Vec<Record> = self.open.iter().map(|(&key, o)| Record::Open { key, lane: o.lane, known: o.known && o.hour == hour }).collect();
+        let reopened = self.open.keys().filter(|key| self.closed.contains(key)).map(|&key| Record::Close { key });
+        let listing: Vec<Record> = reopened.chain(self.open.iter().map(|(&key, o)| Record::Open { key, lane: o.lane, known: o.known && o.hour == hour })).collect();
         self.out.seed(out, &Arc::from(""), mark.into_iter().chain(listing));
     }
 }

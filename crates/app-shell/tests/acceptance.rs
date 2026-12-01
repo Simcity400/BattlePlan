@@ -1903,3 +1903,64 @@ fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes
     let after = diagnostics_report(&run.snapshot("again.json"))["cache"]["bytes"].as_u64().unwrap();
     assert!(after >= before + (1 << 20), "the size is measured again, not kept: {before} then {after}");
 }
+
+#[test]
+fn the_appearance_page_offers_no_control_whose_value_nothing_reads() {
+    use app_shell::style;
+    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme, Settings};
+    use scene_style::Mode;
+    enum Reads {
+        Output(fn(&Settings) -> String),
+        Source(&'static str, &'static str),
+    }
+    let dark: fn(&Settings) -> String = |s| format!("{:?}", style::theme(s, Mode::Dark).and_then(|theme| style::styled(&theme, 1.0)).map(|styled| styled.tokens));
+    let light: fn(&Settings) -> String = |s| format!("{:?}", style::theme(s, Mode::Light).and_then(|theme| style::styled(&theme, 1.0)).map(|styled| styled.tokens));
+    let controls: [(&str, fn(&mut Settings), &str, Reads); 10] = [
+        ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "style::theme, Mode::Dark", Reads::Output(dark)),
+        ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "style::theme, Mode::Light", Reads::Output(light)),
+        ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "style::theme_mode", Reads::Output(|s| format!("{:?}", style::theme_mode(s, true)))),
+        ("Motion", |s| s.appearance.motion = Motion::Reduced, "style::reduced", Reads::Output(|s| style::reduced(s).to_string())),
+        ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "style::theme, the tokens' motion and followers", Reads::Output(dark)),
+        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Thirty, "the shell's frame_rate, into the dashboard clock", Reads::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Contrast", |s| s.appearance.contrast = 75.0, "style::theme, the theme inputs", Reads::Output(dark)),
+        ("Glass", |s| s.appearance.glass = 92.0, "style::theme, the panel and overlay glass", Reads::Output(dark)),
+        ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "style::theme, the chrome glass", Reads::Output(dark)),
+        ("Corner radius", |s| s.appearance.radius = 12.0, "style::theme, the radii", Reads::Output(dark)),
+    ];
+
+    let run = Run::new("appearance-controls");
+    let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
+    let tree = end["accessibility"].as_array().unwrap();
+    let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
+    let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
+    let page = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page opens with its themes");
+    let mut offered = Vec::new();
+    for (at, node) in tree.iter().enumerate().skip(page).take_while(|&(at, _)| depth(at) >= depth(page)) {
+        match role(at) {
+            "Slider" => offered.push(node["label"].as_str().unwrap().to_owned()),
+            "Label" => {
+                let track = (at + 1..tree.len()).find(|&next| role(next) != "TextRun").filter(|&next| depth(next) == depth(at) && role(next) == "GenericContainer");
+                let Some(track) = track else { continue };
+                let inside = (track + 1..tree.len()).take_while(|&next| depth(next) > depth(at));
+                if inside.into_iter().any(|next| role(next) == "Button") {
+                    offered.push(node["value"].as_str().unwrap().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    let listed: Vec<&str> = controls.iter().map(|(label, ..)| *label).collect();
+    assert_eq!(offered, listed, "every control the Appearance page offers is listed with what reads it");
+
+    let mut base = Settings::default();
+    base.themes = vec![app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), dark: [("canvas".to_owned(), "#101820".to_owned())].into(), light: [("canvas".to_owned(), "#e8e4dc".to_owned())].into() }];
+    for (label, change, reader, reads) in &controls {
+        let mut changed = base.clone();
+        change(&mut changed);
+        assert_ne!(changed, base, "{label}: the change is a change");
+        match reads {
+            Reads::Output(read) => assert_ne!(read(&changed), read(&base), "{label} is read by {reader}, and changing it changes what that gives"),
+            Reads::Source(source, read) => assert!(source.contains(read), "{label} is read by {reader}"),
+        }
+    }
+}
