@@ -11,6 +11,7 @@ pub struct Job<D> {
     pub label: String,
     pub run: Box<dyn FnOnce() -> D + Send>,
     pub failed: Box<dyn FnOnce(String) -> D + Send>,
+    pub stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

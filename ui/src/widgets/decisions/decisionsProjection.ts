@@ -320,6 +320,7 @@ function validateDecisionsTail(raw: unknown, readAt?: number): TailReply<ScriptP
 export const decisionsProjection: TableProjection<DecisionsProjectionOptions> = registerFamilyProjection({
   kind: 'decisions',
   family: 'table',
+  playback: () => true,
   validateTail: validateDecisionsTail,
   project(readView, options): TableModel {
     const hour = readView.hour;
@@ -337,6 +338,7 @@ export const decisionsProjection: TableProjection<DecisionsProjectionOptions> = 
     const boundary = newIdentityBoundary();
     const asOf = source.at ?? hour;
     let nextTimerChange = Infinity;
+    const timers: unknown[] = [];
     const { slots, rows, windowOffset, totalRows, gapBefore } = projectPagedSlots(
       source,
       asOf,
@@ -348,6 +350,7 @@ export const decisionsProjection: TableProjection<DecisionsProjectionOptions> = 
         const effective = recorded ? { ...resolved, status: recorded } : resolved;
         const live = typeof rawRow.live === 'boolean' ? rawRow.live : effective.status === 'active';
         const built = buildDecisionRow(readView, effective, live, options.artwork, boundary, options.hover ?? []);
+        timers.push([effective.card.occurrence.id, effective.status, live, effective.timer?.from ?? null, effective.timer?.days ?? null]);
         if (asOf === hour && built.nextChangeAt > hour && built.nextChangeAt < nextTimerChange) nextTimerChange = built.nextChangeAt;
         return built.row;
       },
@@ -376,6 +379,7 @@ export const decisionsProjection: TableProjection<DecisionsProjectionOptions> = 
       ...(gapBefore?.length ? { gapBefore } : {}),
       nextChangeAt: Math.min(boundary.next, nextTimerChange),
       rowTimeBoundaries: false,
+      fillPlayback: { structure: { fields: [asOf === hour, timers] }, columns: ['timer'], withinReading: true },
       titleSummary,
       ...(source.missing.length > 0 && titleSummary ? { titleSummaryPartial: 'Count from recorded hours' } : {}),
       ...(warnings.length ? { warnings } : {}),

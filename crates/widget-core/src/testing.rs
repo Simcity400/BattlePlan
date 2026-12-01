@@ -211,6 +211,93 @@ fn probes(r: Rect) -> Vec<Point> {
     vec![c, Point::new(r.x0 + ix, c.y), Point::new(r.x1 - ix, c.y), Point::new(c.x, r.y0 + iy), Point::new(c.x, r.y1 - iy)]
 }
 
+fn inside(mark: Rect, hit: Rect) -> bool {
+    let slack = f32::midpoint(0.0, 1.0);
+    mark.x0 >= hit.x0 - slack && mark.y0 >= hit.y0 - slack && mark.x1 <= hit.x1 + slack && mark.y1 <= hit.y1 + slack
+}
+
+fn probe_points() -> Vec<(f32, f32)> {
+    let half = f32::midpoint(0.0, 1.0);
+    let near = half * half * half;
+    vec![(half, half), (near, half), (1.0 - near, half), (half, near), (half, 1.0 - near)]
+}
+
+struct Held {
+    mark: usize,
+    drawn: Rect,
+    holders: Vec<(usize, scene_marks::Key, Rect, Vec<usize>)>,
+    spans: Vec<scene_marks::Key>,
+}
+
+fn overlap(a: Rect, b: Rect) -> f32 {
+    let (w, h) = ((a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0), (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0));
+    let shared = w * h;
+    shared / (a.width() * a.height() + b.width() * b.height() - shared)
+}
+
+fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
+    let scene = p.scene();
+    let mut held = Vec::new();
+    for (mark, drawn) in scene.drawn_regions(&probe_points()).into_iter().enumerate() {
+        let Some(drawn) = drawn else { continue };
+        let fit = |hit: Rect| if inside(drawn.extent, hit) { overlap(drawn.extent, hit) } else { 0.0 };
+        let best = |under: &[Vec<(usize, scene_marks::Key, Rect)>]| under.iter().filter_map(|regions| regions.first()).map(|&(_, _, hit)| fit(hit)).fold(0.0, f32::max);
+        let all: Vec<Vec<(usize, scene_marks::Key, Rect)>> = drawn.points.iter().map(|at| at.map_or_else(Vec::new, |at| scene.regions_at(at).collect())).collect();
+        if best(&all) <= f32::midpoint(0.0, 1.0) {
+            continue;
+        }
+        let under: Vec<Vec<(usize, scene_marks::Key, Rect)>> = drawn.points.iter().zip(all).map(|(at, regions)| if at.is_some_and(|at| scene.painted_over(mark, at)) { Vec::new() } else { regions }).collect();
+        let best = best(&under);
+        if best <= f32::midpoint(0.0, 1.0) {
+            continue;
+        }
+        let mut holders: Vec<(usize, scene_marks::Key, Rect, Vec<usize>)> = Vec::new();
+        for (point, regions) in under.iter().enumerate() {
+            for &(region, key, hit) in regions.iter().filter(|&&(_, _, hit)| fit(hit) >= best) {
+                match holders.iter_mut().find(|h| h.0 == region) {
+                    Some(h) => h.3.push(point),
+                    None => holders.push((region, key, hit, vec![point])),
+                }
+            }
+        }
+        let spans = under.iter().filter_map(|regions| regions.first().map(|r| r.1)).collect();
+        held.push(Held { mark, drawn: drawn.extent, holders, spans });
+    }
+    held
+}
+
+fn followed<F: Family>(p: &Panel<F>, held: &[Held]) -> Result<(), String> {
+    let scene = p.scene();
+    let marks = scene.drawn_regions(&probe_points());
+    for h in held {
+        let Some(Some(now)) = marks.get(h.mark) else { continue };
+        if now.extent == h.drawn {
+            continue;
+        }
+        let keeps = |key: scene_marks::Key, points: &[usize]| {
+            points.iter().all(|&i| {
+                now.points.get(i).copied().flatten().is_none_or(|at| {
+                    let mut under = scene.regions_at(at);
+                    let top = under.next();
+                    top.is_some_and(|(_, k, _)| k == key || h.spans.contains(&k)) || under.any(|(_, k, _)| k == key) || scene.painted_over(h.mark, at)
+                })
+            })
+        };
+        if h.holders.iter().any(|(_, key, _, points)| keeps(*key, points)) {
+            continue;
+        }
+        let Some((region, key, hit, _)) = h.holders.first() else { continue };
+        let at = scene.hit_regions().nth(*region).and_then(|(_, r)| r);
+        return Err(format!(
+            "the mark drawn at {:?} was held by the hit for {:?} at {hit:?} at the start of the tween (a hit picked at a point the mark paints, fitting it best); it has moved to {:?} and that hit, now at {at:?}, no longer holds the points of the mark it held, so what is under the pointer is not what is on the screen",
+            h.drawn,
+            p.picture().target(*key),
+            now.extent
+        ));
+    }
+    Ok(())
+}
+
 fn same<T: PartialEq + std::fmt::Debug>(what: &str, a: &T, b: &T) -> Result<(), String> {
     if a == b { Ok(()) } else { Err(format!("{what} differ: kept {a:?}, rebuilt {b:?}")) }
 }
@@ -405,15 +492,25 @@ where
             self.hits_agree().map_err(fail)?;
         }
         let between = f32::midpoint(f32::midpoint(0.0, 1.0), 1.0);
+        self.kept.pose(&kcx, &Clock::still(0.0));
+        self.full.pose(&fcx, &Clock::still(0.0));
+        let held = (holdings(&self.kept), holdings(&self.full));
         self.kept.pose(&kcx, &Clock::still(between));
         self.full.pose(&fcx, &Clock::still(between));
         self.hits_agree().map_err(|e| format!("{what}, posed at {between}: {e}"))?;
+        followed(&self.kept, &held.0).map_err(|e| format!("{what}, posed at {between}, kept panel: {e}"))?;
+        followed(&self.full, &held.1).map_err(|e| format!("{what}, posed at {between}, rebuilt panel: {e}"))?;
         same(&format!("{what}: tooltips posed at {between}"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: layouts"), &self.kept.layout().map(self.kit.layout), &self.full.layout().map(self.kit.layout))?;
         same(&format!("{what}: state"), self.kept.state(), self.full.state())?;
         same(&format!("{what}: tooltips"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: what is drawn"), &self.kept.drawn(), &self.full.drawn())?;
-        same(&format!("{what}: bodies"), self.kept.body(), self.full.body())
+        same(&format!("{what}: bodies"), self.kept.body(), self.full.body())?;
+        self.rebuild();
+        let (kcx, fcx) = (self.kcx(), self.fcx());
+        self.kept.pose(&kcx, &Clock::still(between));
+        self.full.pose(&fcx, &Clock::still(between));
+        Ok(())
     }
 
     fn hits_agree(&self) -> Result<(), String> {

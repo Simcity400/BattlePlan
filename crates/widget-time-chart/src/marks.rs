@@ -172,11 +172,18 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     match slots.times.at(l.x_origin as u64) {
         Some(time) => {
             out.b.select_slot(time);
+            if let Some(h) = &l.hover {
+                let x = h.at - l.x_origin;
+                out.hit(ChartTarget::Hour(h.hour), Rect::new(x, plot.y0, x + l.px_per_hour.recip(), plot.y1));
+            }
             let (a, z) = (l.window.0.min(l.window_next.0), l.window.1.max(l.window_next.1));
             out.hit(ChartTarget::Plot, Rect::new(a - l.x_origin - 1.0, plot.y0, z - l.x_origin + 1.0, plot.y1));
             out.still();
         }
         None => {
+            if let Some(h) = &l.hover {
+                out.hit(ChartTarget::Hour(h.hour), Rect::new(h.px, plot.y0, h.px + 1.0, plot.y1));
+            }
             out.hit(ChartTarget::Plot, plot);
         }
     }
@@ -308,7 +315,7 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
         art(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx);
     }
     out.b.select_slot(lane_slot);
-    for m in &l.markers {
+    for m in l.markers.iter().filter(|m| m.icon.is_none()).chain(l.markers.iter().filter(|m| m.icon.is_some())) {
         let half = f32::midpoint(m.hit.width(), 0.0) / l.px_per_hour.max(f32::MIN_POSITIVE);
         let x = m.at - l.x_origin;
         out.hit(ChartTarget::Marker(m.key.clone()), Rect::new(x - half, m.hit.y0, x + half, m.hit.y1));

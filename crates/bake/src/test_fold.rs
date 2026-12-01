@@ -155,14 +155,33 @@ pub(crate) fn temp_dir(name: &str) -> TempDir {
     TempDir(std::env::temp_dir().join(format!("bake-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Look {
+    Touched,
+    Holders,
+    Number(replay_data::rows::TableId, &'static str),
+    Text,
+}
+
 pub(crate) struct Touches {
     shown: Shown<u32>,
-    peek: bool,
+    look: Look,
 }
 
 impl Fold for Touches {
     fn hour(&mut self, at: &Hour<'_>) {
-        let touched = if self.peek { usize::from(at.holders().country(0).is_some()) } else { at.input(0).touched().len() };
+        let touched = match self.look {
+            Look::Touched => at.input(0).touched().len(),
+            Look::Holders => usize::from(at.holders().country(0).is_some()),
+            Look::Number(table, name) => {
+                let input = at.input(0);
+                input.rows().into_iter().filter(|&(slot, _)| input.number(dataset::fold::column(table, name), slot).is_some()).count()
+            }
+            Look::Text => {
+                let input = at.input(0);
+                input.rows().into_iter().filter(|&(slot, _)| input.text(dataset::fold::column(replay_data::rows::TableId::TagHolders, "tag"), slot).is_some()).count()
+            }
+        };
         let count = number(i64::try_from(touched).unwrap_or(i64::MAX));
         if self.shown.has(1) {
             self.shown.set_cell(1, 0, count);
@@ -192,8 +211,12 @@ impl Fold for Touches {
     }
 }
 
-fn touches(peek: bool) -> Box<dyn Fold> {
-    Box::new(Touches { shown: Shown::new(vec![Column::new("touched", "touched")]), peek })
+fn looking(look: Look) -> Touches {
+    Touches { shown: Shown::new(vec![Column::new("touched", "touched")]), look }
+}
+
+fn touches(look: Look) -> Box<dyn Fold> {
+    Box::new(looking(look))
 }
 
 pub(crate) static MILITARY: dataset::Dataset = dataset::Dataset {
@@ -202,7 +225,7 @@ pub(crate) static MILITARY: dataset::Dataset = dataset::Dataset {
     stored: dataset::Stored::Chain,
     seed: dataset::Seed::HourBefore,
     series: false,
-    open: |_, _| touches(false),
+    open: |_, _| touches(Look::Touched),
 };
 
 pub(crate) static NAVAL: dataset::Dataset = dataset::Dataset {
@@ -211,7 +234,7 @@ pub(crate) static NAVAL: dataset::Dataset = dataset::Dataset {
     stored: dataset::Stored::Chain,
     seed: dataset::Seed::HourBefore,
     series: false,
-    open: |_, _| touches(false),
+    open: |_, _| touches(Look::Touched),
 };
 
 pub(crate) static PEEKS: dataset::Dataset = dataset::Dataset {
@@ -220,17 +243,104 @@ pub(crate) static PEEKS: dataset::Dataset = dataset::Dataset {
     stored: dataset::Stored::Chain,
     seed: dataset::Seed::HourBefore,
     series: false,
-    open: |_, _| touches(true),
+    open: |_, _| touches(Look::Holders),
+};
+
+pub(crate) static PARTIAL_HOLDERS: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[
+        dataset::fold::Input { table: replay_data::rows::TableId::TagHolders, columns: &[], keyed: false },
+        dataset::fold::Input { table: replay_data::rows::TableId::TagNames, columns: &[], keyed: true },
+    ],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, facts| dataset::fold::lent(looking(Look::Holders), facts, PARTIAL_HOLDERS.inputs),
+};
+
+pub(crate) static READS_NAVAL: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(Look::Number(replay_data::rows::TableId::CountryFactories, "naval_total_raw")),
+};
+
+pub(crate) static READS_TAG: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::TagHolders, columns: &[], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(Look::Text),
+};
+
+pub(crate) static RUN_START: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::RunStart,
+    series: false,
+    open: |_, _| touches(Look::Touched),
+};
+
+pub(crate) struct DayFault {
+    shown: Shown<u32>,
+    days: u32,
+}
+
+pub(crate) const DAY_FAULT: &str = "the second day could not be taken";
+
+impl Fold for DayFault {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if self.shown.has(1) {
+            self.shown.set_cell(1, 0, number(i64::from(at.hour)));
+        } else {
+            self.shown.set(1, key(1), vec![number(i64::from(at.hour))]);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.days += 1;
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        (self.days >= 2).then_some(DAY_FAULT)
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+pub(crate) static FAULTS_AT_DAY: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| Box::new(DayFault { shown: Shown::new(vec![Column::new("count", "count")]), days: 0 }),
 };
 
 pub(crate) struct Churning {
     pub(crate) shown: std::sync::Arc<std::sync::Mutex<Shown<u32>>>,
+    pub(crate) days: std::sync::Arc<std::sync::atomic::AtomicU32>,
     out: dataset::stream_out::SeriesOut,
 }
 
 impl Churning {
     pub(crate) fn new() -> Self {
-        Self { shown: std::sync::Arc::new(std::sync::Mutex::new(Shown::new(vec![Column::new("count", "count")]))), out: dataset::stream_out::SeriesOut::new("no row") }
+        Self { shown: std::sync::Arc::new(std::sync::Mutex::new(Shown::new(vec![Column::new("count", "count")]))), days: std::sync::Arc::default(), out: dataset::stream_out::SeriesOut::new("no row") }
     }
 }
 
@@ -256,6 +366,7 @@ impl Fold for Churning {
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.days.fetch_add(1, Ordering::Relaxed);
         self.shown.lock().unwrap().take_day(out)
     }
 

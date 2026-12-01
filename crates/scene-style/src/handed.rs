@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::gate::{GateDesign, Pairing, PairingInk};
+use crate::gate::{GateDesign, Ground, Pairing, PairingInk};
 use crate::palette::RampKind;
 use crate::theme::{Anchor, Derivation, Floor, FloorOn, Input, Keep, ModeDesign, Rule, Source};
 use crate::*;
@@ -10,6 +10,7 @@ enum Expect {
     Hold,
     Equal,
     Named,
+    Refused,
     Refuse { text: bool },
 }
 
@@ -133,6 +134,7 @@ fn parse(text: &str) -> Handed {
     let (mut label, mut expect, mut modes) = (String::new(), None, [blank(), blank()]);
     let (mut keep_rule, mut neutral, mut range) = (Keep::Fixed, 0.0, (0.0, 0.0));
     let (mut panel, mut lights, mut bands, mut pairings, mut pending) = (None, Vec::new(), [(0.0, 0.0); 2], Vec::new(), Vec::new());
+    let mut glass: [Option<(ColourRole, ColourRole)>; GlassSurface::COUNT] = [None; GlassSurface::COUNT];
     for line in text.lines().filter(|l| !l.is_empty()) {
         let t: Vec<&str> = line.split(' ').collect();
         match t[0] {
@@ -142,6 +144,7 @@ fn parse(text: &str) -> Handed {
                     ("hold", _) => Expect::Hold,
                     ("equal", _) => Expect::Equal,
                     ("named", _) => Expect::Named,
+                    ("refused", _) => Expect::Refused,
                     ("refuse", Some(class)) => Expect::Refuse { text: class == "text" },
                     _ => panic!("{line}: not an expectation"),
                 })
@@ -168,14 +171,18 @@ fn parse(text: &str) -> Handed {
             "source" => modes[mode_of(t[1])].sources[role(t[2]) as usize] = Some(source(&t[3..])),
             "gate" => panel = Some((role(t[1]), role(t[2]), role(t[3]), number(t[4]), number(t[5]), number(t[6]), number(t[7]), number(t[8]), number(t[9]))),
             "lights" => lights = t[1..].iter().map(|n| role(n)).collect(),
+            "glass" => glass[surface(t[1]) as usize] = Some((role(t[2]), role(t[3]))),
             "band" => bands[mode_of(t[1])] = (number(t[2]), number(t[3])),
             "pending" => pending.push((leak(t[1]), number(t[2]))),
             "pairing" => {
-                let on: Vec<(GlassSurface, &'static [(ColourRole, f32)])> = t[5..]
+                let on: Vec<(Ground, &'static [(ColourRole, f32)])> = t[5..]
                     .iter()
                     .map(|stack| {
                         let mut layers = stack.split('+');
-                        let ground = layers.next().and_then(|name| GlassSurface::ALL.into_iter().find(|g| g.name() == name)).expect("a stack opens with its glass surface");
+                        let ground = match layers.next().expect("a stack opens with its ground") {
+                            "backdrop" => Ground::Backdrop,
+                            name => Ground::Glass(surface(name)),
+                        };
                         let bands = layers.map(|layer| layer.split_once('@').map(|(r, o)| (role(r), number(o))).expect("role@opacity")).collect::<Vec<_>>();
                         (ground, &*Box::leak(bands.into_boxed_slice()))
                     })
@@ -186,12 +193,11 @@ fn parse(text: &str) -> Handed {
             other => panic!("{other}: not a record of a handed design"),
         }
     }
-    let (canvas, tint, flat_tint, saturation, text, marks, cvd_target, normal_floor, chroma_floor) = panel.expect("a gate record");
+    let (canvas, _, _, saturation, text, marks, cvd_target, normal_floor, chroma_floor) = panel.expect("a gate record");
     let gate = GateDesign {
         canvas,
         lights: Box::leak(lights.into_boxed_slice()),
-        tint,
-        flat_tint,
+        glass: glass.map(|tints| tints.expect("a glass record for every glass surface")),
         saturation,
         text,
         marks,
@@ -207,6 +213,10 @@ fn parse(text: &str) -> Handed {
         std::array::from_fn(|r| s[r].unwrap_or_else(|| panic!("{label}: {} has no source", ColourRole::ALL[r].name())))
     });
     Handed { expect: expect.unwrap_or_else(|| panic!("{label}: no expectation")), label, modes, sources, keep: keep_rule, neutral, range, gate }
+}
+
+fn surface(name: &str) -> GlassSurface {
+    GlassSurface::ALL.into_iter().find(|g| g.name() == name).unwrap_or_else(|| panic!("{name} is not a glass surface"))
 }
 
 fn least((lo, _): (f64, f64)) -> f32 {
@@ -272,14 +282,15 @@ fn draws_what_the_gate_passed(label: &str, theme: &Theme, gate: &GateDesign, inp
         });
         let luma = 0.2126 * backdrop[0] + 0.7152 * backdrop[1] + 0.0722 * backdrop[2];
         let saturated = backdrop.map(|v| (luma + (v - luma) * f64::from(gate.saturation)).clamp(0.0, 1.0));
-        let panels = |ground: GlassSurface| {
-            let (tint, flat) = match ground {
-                GlassSurface::Panel => (colour(gate.tint), colour(gate.flat_tint)),
-                other => (colour(other.spec().tint), colour(other.spec().flat_tint)),
-            };
-            [over(encoded(tint.srgb), packed(tint.alpha), saturated), over(encoded(flat.srgb), packed(flat.alpha), backdrop)]
+        let panels = |ground: Ground| match ground {
+            Ground::Glass(surface) => {
+                let (tint, flat) = gate.glass[surface as usize];
+                let (tint, flat) = (colour(tint), colour(flat));
+                vec![over(encoded(tint.srgb), packed(tint.alpha), saturated), over(encoded(flat.srgb), packed(flat.alpha), backdrop)]
+            }
+            Ground::Backdrop => vec![backdrop],
         };
-        let check = |name: &str, ink: Colour, (ground, stack): (GlassSurface, &[(ColourRole, f32)]), floor: f64| {
+        let check = |name: &str, ink: Colour, (ground, stack): (Ground, &[(ColourRole, f32)]), floor: f64| {
             for panel in panels(ground) {
                 let under = stack.iter().fold(panel, |acc, &(band, opacity)| {
                     let b = colour(band);
@@ -291,7 +302,7 @@ fn draws_what_the_gate_passed(label: &str, theme: &Theme, gate: &GateDesign, inp
             }
         };
         for (slot, &c) in theme.series().colours().iter().enumerate() {
-            check(&format!("series slot {}", slot + 1), c, (GlassSurface::Panel, &[]), gate.marks);
+            check(&format!("series slot {}", slot + 1), c, (Ground::PANEL, &[]), gate.marks);
         }
         for p in gate.pairings {
             let floor = gate.pending.iter().find(|(n, _)| *n == p.name).map_or(if p.text { gate.text } else { gate.marks }, |&(_, at)| at);
@@ -342,6 +353,13 @@ fn holds(label: &str, views: &[ModeDesign; 2], expect: Expect, base: Option<&Der
                     _ => false,
                 };
                 assert!(by_name, "{label} {inputs:?}: refused as {refused}, not by the name of a transparent {} among {unseen:?}", if text { "ink" } else { "mark" });
+            }
+            (Expect::Refused, result) => {
+                if inputs.contrast != view.reference.contrast {
+                    continue;
+                }
+                let refused = result.as_ref().err().unwrap_or_else(|| panic!("{label} {inputs:?}: passed where the handed design draws below its floor"));
+                assert!(named(view.gate, view.series.len(), refused), "{label} {inputs:?}: refused as {refused}, not by a pairing's name");
             }
             (_, Ok(theme)) => {
                 draws_what_the_gate_passed(label, theme, view.gate, inputs);

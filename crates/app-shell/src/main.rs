@@ -9,8 +9,22 @@ static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
+fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(), String> {
+    let config = chosen.config().map_err(|error| error.to_string())?;
+    let saved = app_shell::io::read::<app_state::settings::Settings>(&app_shell::io::Documents::under(&config).settings).ok().flatten().map(|settings| settings.folders).unwrap_or_default();
+    let session = app_state::settings::Folders { game: args.game.clone(), user: args.user.clone(), recordings: args.library.clone() };
+    let protection = app_shell::publish::Protection::of(Vec::new(), &saved, &session);
+    for folder in [chosen.cache(), chosen.data(), Ok(config)] {
+        app_shell::publish::data_inside(&folder.map_err(|error| error.to_string())?, &protection)?;
+    }
+    Ok(())
+}
+
 fn folders(args: &Args) -> Result<Folders, String> {
-    let entered = platform::enter(args::folders(args)).map_err(|error| error.to_string())?;
+    let chosen = args::folders(args);
+    disjoint(args, &chosen)?;
+    app_shell::io::hold_instance(&chosen.cache().map_err(|error| error.to_string())?)?;
+    let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
     shader_pipeline::cache::persist_in(entered);
     let data = entered.cache().map_err(|error| error.to_string())?;
     let config = entered.config().map_err(|error| error.to_string())?;

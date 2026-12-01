@@ -21,7 +21,6 @@ pub(crate) struct StreamLane {
     since: i32,
     pub commit: i32,
     bytes: Vec<u8>,
-    scratch: Vec<u8>,
 }
 
 fn skip_of(error: &Error) -> Option<Skip> {
@@ -36,7 +35,7 @@ fn skip_of(error: &Error) -> Option<Skip> {
 impl StreamLane {
     pub(crate) fn new(fold: usize, keys: Vec<(Level, CacheKey)>, chunk: Span) -> Self {
         let writers = keys.iter().map(|_| None).collect();
-        Self { fold, keys, writers, builder: LevelBuilder::new(chunk), refused: None, done: None, cost: Cost::default(), since: 0, commit: COMMIT_HOURS, bytes: Vec::new(), scratch: Vec::new() }
+        Self { fold, keys, writers, builder: LevelBuilder::new(chunk), refused: None, done: None, cost: Cost::default(), since: 0, commit: COMMIT_HOURS, bytes: Vec::new() }
     }
 
     pub(crate) fn complete(&self) -> bool {
@@ -70,14 +69,12 @@ impl StreamLane {
         Ok(())
     }
 
-    pub(crate) fn take(&mut self, chunk: Span, hour: i32, fold: &mut Folding) -> Option<String> {
-        self.bytes.clear();
-        self.scratch.clear();
+    pub(crate) fn take(&mut self, chunk: Span, hour: i32, series: &mut Vec<u8>, fold: &mut Folding) -> Option<String> {
         if hour == chunk.first() {
-            fold.stream_take(&mut self.scratch);
+            self.bytes.clear();
             fold.stream_seed(&mut self.bytes);
         } else {
-            fold.stream_take(&mut self.bytes);
+            std::mem::swap(&mut self.bytes, series);
         }
         let refusal = self.builder.hour(hour, &self.bytes).err()?;
         let why = format!("the levels refuse hour {hour} of the stream: {refusal}");

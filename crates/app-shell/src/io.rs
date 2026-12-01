@@ -36,7 +36,7 @@ pub enum Rebuilt {
 
 pub struct Reader {
     pub id: RecordingId,
-    path: PathBuf,
+    path: std::sync::RwLock<PathBuf>,
     identity: Vec<u8>,
     cache: timeline::Cache,
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
@@ -44,11 +44,20 @@ pub struct Reader {
     pub choices: std::collections::BTreeMap<u64, u64>,
     segments: HashMap<u64, Segments>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
+    variants: Mutex<HashMap<u64, String>>,
 }
 
 impl Reader {
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> PathBuf {
+        self.path.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn variant(&self, branch: u64) -> Option<String> {
+        self.variants.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned()
+    }
+
+    pub fn repoint(&self, path: PathBuf) {
+        *self.path.write().unwrap_or_else(PoisonError::into_inner) = path;
     }
 
     pub fn countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
@@ -59,7 +68,7 @@ impl Reader {
             return countries.clone();
         }
         let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-        let countries = bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}")).and_then(crate::header::Countries::read).map(Arc::new);
+        let countries = bake::open_with(&self.path(), &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}")).and_then(crate::header::Countries::read).map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }
@@ -72,7 +81,7 @@ impl Reader {
                 Some(opened) => Arc::clone(opened),
                 None => {
                     let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-                    let opened = Arc::new(bake::open_with(&self.path, &inputs).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
+                    let opened = Arc::new(bake::open_with(&self.path(), &inputs).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
                     *held = Some(Arc::clone(&opened));
                     opened
                 }
@@ -95,6 +104,11 @@ impl Reader {
         let Some(manifest) = baked(&self.cache, &self.identity, branch, self.segments.get(&branch).map(Vec::as_slice))? else {
             return Ok(None);
         };
+        let variant = match &manifest.recording.content {
+            Some((key, label)) => format!("{label} ({}), the most recently written variant for this history", key.iter().take(6).map(|byte| format!("{byte:02x}")).collect::<String>()),
+            None => "the variant that reads no installed content".to_owned(),
+        };
+        self.variants.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, variant);
         let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span, catalogue::dataset)));
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
@@ -102,36 +116,30 @@ impl Reader {
 }
 
 pub const STOPPED: &str = "the rebuild was stopped";
+pub const IN_USE: &str = "Another BattlePlan is already using this data folder, so this one is closing";
+
+static INSTANCE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+pub fn hold_instance(data: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(data).map_err(|error| format!("Couldn’t prepare the data folder {}: {error}", data.display()))?;
+    let path = data.join("instance.lock");
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| format!("Couldn’t open {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = INSTANCE.set(file);
+            Ok(())
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!("{IN_USE}: {}", data.display())),
+        Err(std::fs::TryLockError::Error(error)) => Err(format!("Couldn’t lock {}: {error}", path.display())),
+    }
+}
 pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Guard {
-    pub open: Vec<PathBuf>,
-    pub recordings: Option<PathBuf>,
-    pub game: Option<PathBuf>,
-    pub user: Option<PathBuf>,
-}
-
-fn resolved(path: &Path) -> PathBuf {
-    if let Ok(found) = std::fs::canonicalize(path) {
-        return found;
-    }
-    match (path.parent().and_then(|parent| std::fs::canonicalize(parent).ok()), path.file_name()) {
-        (Some(parent), Some(name)) => parent.join(name),
-        _ => std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
-    }
-}
+pub struct Guard(pub crate::publish::Protection);
 
 impl Guard {
     pub fn check(&self, destination: &Path) -> Result<(), String> {
-        let at = resolved(destination);
-        let inside = |folder: &Option<PathBuf>| folder.as_deref().is_some_and(|folder| at.starts_with(resolved(folder)));
-        let recording = at.extension().is_some_and(|ext| ext == "battleplan");
-        let open = self.open.iter().any(|open| resolved(open) == at);
-        let existing = at.is_file() && replay_files::recording_files::is_recording(&at);
-        if open || existing || (recording && inside(&self.recordings)) || inside(&self.game) || inside(&self.user) {
-            return Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
-        }
-        Ok(())
+        crate::publish::judge(&self.0, destination)
     }
 }
 
@@ -193,12 +201,28 @@ pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance
     Ok(path)
 }
 
+pub const MOVED_ELSEWHERE: &str = "The recording seems to have moved, but the file there is a different recording, so BattlePlan did not follow it:";
+pub const CHANGED_WHILE_OPENING: &str = "The recording changed on disk while it was being opened, so it was not opened; open it again";
+
+fn revision_of(path: &Path) -> Option<(same_file::Handle, u64, Option<std::time::SystemTime>)> {
+    let handle = same_file::Handle::from_path(path).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((handle, meta.len(), meta.modified().ok()))
+}
+
 pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    open_watched(path, cache, joins, || {})
+}
+
+pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins, between: impl FnOnce()) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
+    let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+    between();
+    let read = (|| -> Result<(Recording, Reader), String> {
     let revision = dashboard_core::protocol::replay_revision(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let key = dashboard_base::SourceKey { source_id: "battleplan".into(), revision };
     let mut choices = std::collections::BTreeMap::new();
@@ -246,8 +270,13 @@ pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Res
     notices.extend(metadata.build_warnings.iter().map(|warning| Notice::UnrecognisedBuild { version: warning.clone() }));
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
-    let recording = Recording { id: id.clone(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: path.to_owned(), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default() }))
+    let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
+    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default(), variants: Mutex::default() }))
+    })();
+    if revision_of(path).as_ref() != Some(&before) {
+        return Err(CHANGED_WHILE_OPENING.to_owned());
+    }
+    read
 }
 
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
@@ -287,18 +316,15 @@ fn hidden(_: &std::fs::DirEntry) -> bool {
     false
 }
 
-pub fn write<T: Document>(guard: &Guard, path: &Path, document: &Stored<T>) -> Result<(), String> {
+pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, document: &Stored<T>, stopped: &AtomicBool) -> Result<(), String> {
     off_frame();
-    let failed = |error: io::Error| format!("Couldn’t save the {}: {error}", T::NAME);
-    guard.check(path).map_err(|why| format!("Couldn’t save the {}: {why}", T::NAME))?;
+    let failed = |why: String| format!("Couldn’t save the {}: {why}", T::NAME);
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(failed)?;
+        crate::publish::judge(&published.now(), path).map_err(failed)?;
+        std::fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
     }
     let lock = path.with_extension("lock");
-    replay_settings::exit::EXIT
-        .under_lock(&lock, replay_settings::exit::What::Change, |receipt| receipt.replace(path, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)))
-        .map(drop)
-        .map_err(failed)
+    crate::publish::publish(published, path, Some(&lock), stopped, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)).map_err(failed)
 }
 
 pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {

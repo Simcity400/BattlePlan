@@ -202,6 +202,7 @@ fn job(cache: &Cache, campaign: &Campaign, chunk: Span, kill: Option<i32>, commi
     for (lane, (_, instance)) in lanes.iter_mut().zip(&units) {
         match drive::finish(cache, chunk, lane) {
             Finished::Done(Ok(Done::Baked)) => {}
+            Finished::Done(Ok(Done::Skipped(crate::Skip::DayUnheld))) if chunk.first() == chunk.last() => {}
             Finished::Done(other) => return Err(TestCaseError::fail(format!("{instance} {}..{} ended {other:?}", chunk.first(), chunk.last()))),
             Finished::Rebuild => return Err(TestCaseError::fail(format!("{instance} {}..{} was found damaged", chunk.first(), chunk.last()))),
         }
@@ -382,10 +383,12 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
             same("(b) daily against hourly", &instance, hour, &state, &states[usize::try_from(hour - campaign.span.first()).unwrap()])?;
         }
         if dataset.descriptor.name == dataset::army::ARMY.name {
-            for &hour in &campaign.unread {
+            for (&hour, spelled) in &campaign.witnessed {
                 let state = &states[usize::try_from(hour - campaign.span.first()).unwrap()];
-                if let Some(named) = state.table.columns().iter().find(|c| c.key.starts_with(dataset::army::PART) && !c.key.starts_with("part:unknown:Unresolved sub-unit token")) {
-                    return Err(TestCaseError::fail(format!("(e) {instance} at hour {hour} assigns battalions to {} while the token dictionary is not readable", named.key)));
+                let spelling = |key: &str| key.strip_prefix("part:group:").or_else(|| key.strip_prefix("part:unknown:")).map(str::to_owned);
+                let named = state.table.columns().iter().filter(|c| c.key.starts_with(dataset::army::PART) && !c.key.starts_with("part:unknown:Unresolved sub-unit token")).find(|c| spelling(&c.key).is_none_or(|s| !spelled.contains(s.as_str())));
+                if let Some(named) = named {
+                    return Err(TestCaseError::fail(format!("(e) {instance} at hour {hour} assigns battalions to {} while the token dictionary witnesses only {spelled:?}", named.key)));
                 }
             }
         }
@@ -595,7 +598,7 @@ fn countries(count: u32, hours: u32) -> Campaign {
         snapshot(synthetic, TableId::ArmyMix, &mix);
     });
     let last = i32::try_from(hours).unwrap() - 1;
-    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), unread: std::collections::BTreeSet::new() }
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), witnessed: std::collections::BTreeMap::new() }
 }
 
 struct Hashing(std::rc::Rc<std::cell::RefCell<(blake3::Hasher, u64)>>);
@@ -756,7 +759,7 @@ fn factories_campaign(hours: u32) -> Campaign {
         snapshot(synthetic, TableId::CountryFactories, &rows);
     });
     let last = i32::try_from(hours).unwrap() - 1;
-    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), unread: std::collections::BTreeSet::new() }
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), witnessed: std::collections::BTreeMap::new() }
 }
 
 #[test]
@@ -784,6 +787,35 @@ fn an_undeclared_holder_read_is_refused_in_every_job_composition() {
         assert!(why.contains("declares"), "{composition}: refused by name: {why}");
     }
     assert_eq!(alone, beside, "the same refusal in every composition");
+}
+
+#[test]
+fn partial_holder_declarations_and_undeclared_values_cannot_observe_a_neighbour() {
+    let held = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); 2])]).write();
+    let factories = factories_campaign(6);
+    let cases: [(&str, &Campaign, &'static Dataset, &'static Dataset); 3] = [
+        ("the holder tables declared with no columns, beside army", &held, &crate::test_fold::PARTIAL_HOLDERS, &dataset::army::DATASET),
+        ("military declared and naval read, beside a fold declaring naval", &factories, &crate::test_fold::READS_NAVAL, &crate::test_fold::NAVAL),
+        ("a holder's tag read undeclared, beside army", &held, &crate::test_fold::READS_TAG, &dataset::army::DATASET),
+    ];
+    for (case, campaign, fold, neighbour) in cases {
+        let alone = refusal(|| drop(job_states(campaign, &[fold], campaign.hours())));
+        let beside = refusal(|| drop(job_states(campaign, &[fold, neighbour], campaign.hours())));
+        assert!(alone.contains("declare"), "{case}: refused by name alone: {alone}");
+        assert_eq!(alone, beside, "{case}: the same refusal beside a neighbour that declares what the fold did not");
+    }
+}
+
+#[test]
+fn run_start_warmup_drains_day_history_at_day_boundaries() {
+    let campaign = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); 300])]).write();
+    let churning = crate::test_fold::Churning::new();
+    let shown = std::sync::Arc::clone(&churning.shown);
+    let mut folds = [Folding::Chain(Box::new(churning))];
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[&crate::test_fold::RUN_START], &campaign.facts);
+    feed.hour(campaign.span.last(), &mut folds, &mut [Cost::default()]).unwrap();
+    let records = shown.lock().unwrap().day_records();
+    assert!(records <= 48, "a row came and went every hour of a 300-hour warm-up and the day still holds {records} records");
 }
 
 #[test]
@@ -835,6 +867,23 @@ fn an_unavailable_dictionary_preserves_the_battalion_total_and_withholds_its_gro
     assert!(army[1].table.column("part:unknown:infantry").is_none(), "no battalion is assigned to a group whose spelling is not witnessed");
     assert_eq!(cell(&army[1], "AAA#0", "part:unknown:Unresolved sub-unit token 0"), &known(3), "the raw token keeps its battalions, unresolved by name");
     assert!(army[2].table.column("part:unknown:infantry").is_some(), "the group comes back with the dictionary");
+    check(&plan, &[], (false, 0, 0)).unwrap();
+}
+
+#[test]
+fn truncated_dictionary_groups_only_the_tokens_witnessed_this_hour() {
+    let truncated = || HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, Coverage::Truncated);
+    let plan = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()), truncated(), truncated(), HourPlan::recorded(Vec::new())])]);
+    let army = states_of(&plan, ARMY);
+    let known = |n: i64| Cell::Value(Value::known(widget_core::Fixed::from(n)));
+    assert_eq!(cell(&army[1], "AAA#0", "battalions"), &known(10), "the total stays known");
+    assert!(army[1].table.column("part:unknown:infantry").is_none(), "hour 1 witnesses only token 1, so token 0's battalions are named by no group");
+    assert_eq!(cell(&army[1], "AAA#0", "part:unknown:Unresolved sub-unit token 0"), &known(3), "token 0 keeps its battalions, unresolved by name");
+    assert_eq!(cell(&army[1], "BBB#1", "part:unknown:armour"), &known(3), "token 1 is witnessed at hour 1");
+    assert!(army[2].table.column("part:unknown:armour").is_none(), "hour 2 is read only in part with the same count, but witnesses token 0 instead");
+    assert_eq!(cell(&army[2], "BBB#1", "part:unknown:Unresolved sub-unit token 1"), &known(3), "token 1 is unresolved at hour 2");
+    assert_eq!(cell(&army[2], "AAA#0", "part:unknown:infantry"), &known(3), "token 0 is witnessed at hour 2");
+    assert!(army[3].table.column("part:unknown:infantry").is_some() && army[3].table.column("part:unknown:armour").is_some(), "both groups come back with the whole dictionary");
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
