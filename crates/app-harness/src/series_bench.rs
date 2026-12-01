@@ -135,7 +135,7 @@ fn project(read: &Read, last: i32, stacked: bool) -> Valid<TimeChartModel> {
         }
         let sums: Vec<Summary> = read.closed.iter().map(|m| m.get(&key).map_or(Summary::EMPTY, |b| b.sum.summary())).collect();
         let enter = read.entered.get(&key).map(|h| (read.edge.from - 1, held_value(h)));
-        b.line(&format!("{key}"), who).window(shift, origin, sums, enter).readings(readings);
+        b.line(&format!("{key}"), who).window(shift, origin, sums, None, enter).readings(readings);
     }
     b.build().expect("a windowed chart")
 }
