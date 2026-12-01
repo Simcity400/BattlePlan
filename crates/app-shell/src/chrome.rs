@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use app_state::app::{App, AppEvent, Location};
 use app_state::layout::{PageId, ViewRef};
@@ -61,7 +62,7 @@ pub struct HeaderShown {
     pub role: Role,
     pub chosen: Option<crate::header::Country>,
     pub flag: Option<Result<egui::TextureId, String>>,
-    pub list: Vec<crate::header::Country>,
+    pub list: Arc<[crate::header::Country]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

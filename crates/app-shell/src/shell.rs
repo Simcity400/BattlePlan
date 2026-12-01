@@ -142,7 +142,7 @@ pub enum Done {
     Flags(crate::flags::Done),
     CacheSize { bytes: u64 },
     Header { role: Role, event: app_state::country::HeaderEvent },
-    Countries { role: Role, hour: i32, result: Result<Vec<crate::header::Country>, String> },
+    Countries { role: Role, hour: i32, result: Result<Arc<[crate::header::Country]>, String> },
     HeaderFlag { tag: String, result: Result<dashboard_base::flags::Image, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
@@ -251,7 +251,7 @@ pub struct Shell {
     measuring: bool,
     pub(crate) copied: Option<String>,
     draft_refused: [Option<String>; 2],
-    pub(crate) countries: BTreeMap<Role, (i32, Vec<crate::header::Country>)>,
+    pub(crate) countries: BTreeMap<Role, (i32, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, i32>,
     countries_asked: Option<(Role, i32)>,
     pub(crate) countries_requests: u64,
@@ -900,11 +900,11 @@ impl Shell {
             self.countries_requests += 1;
             let cache = self.folders.content_cache.clone();
             self.pool.run(
-                move || Done::Countries { role, hour, result: reader.countries(branch, &cache).map(|countries| countries.at(hour)) },
+                move || Done::Countries { role, hour, result: reader.countries(branch, &cache).map(|countries| countries.at(hour).into()) },
                 move |why| Done::Countries { role, hour, result: Err(why) },
             );
         }
-        let list = self.countries.get(&role).map(|(_, list)| list.clone()).unwrap_or_default();
+        let list = self.countries.get(&role).map(|(_, list)| Arc::clone(list)).unwrap_or_else(|| Arc::from([]));
         let chosen = match self.app.followed(role) {
             app_state::country::Followed::Player => None,
             app_state::country::Followed::Country { tag, slot } => Some((tag.to_owned(), slot)),
