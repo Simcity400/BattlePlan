@@ -338,7 +338,7 @@ fn edges_against_the_hours(cache: &Cache, campaign: &Campaign, instance: &Instan
 
 fn seeded_every_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<(i32, Vec<u8>)> {
     let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration]);
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration], &campaign.facts);
     let mut costs = [Cost::default()];
     let mut scratch = Vec::new();
     campaign
