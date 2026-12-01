@@ -117,9 +117,12 @@ pub(crate) fn holds(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>
             let e = band_ease(u, r.b[2]).0;
             let y = |v: f32| xf(0.0, v).y;
             let (y0, y1) = grown(y(lerp(a[0], a[2], e)), y(lerp(a[1], a[3], e)), reach.at_least);
-            p.x >= lo - reach.pad && p.x <= hi + reach.pad && p.y >= y0 - reach.pad && p.y <= y1 + reach.pad
+            hi > lo && y1 > y0 && p.x >= lo - reach.pad && p.x <= hi + reach.pad && p.y >= y0 - reach.pad && p.y <= y1 + reach.pad
         }
         kind::SECTOR => {
+            if !(a.iter().all(|v| v.is_finite()) && a[1] > a[0]) {
+                return false;
+            }
             let c = xf(r.b[0], r.b[1]);
             let (r0, r1) = grown(a[0], a[1], reach.at_least);
             let half = (a[3] - a[2]).abs() * 0.5;
@@ -160,7 +163,12 @@ pub(crate) fn extent(r: &Record, t: &Transform, fraction: f32, text: Option<Rect
             let ys = a.map(|v| xf(0.0, v).y);
             Rect::new(xa.min(xb), ys.iter().copied().fold(f32::INFINITY, f32::min), xa.max(xb), ys.iter().copied().fold(f32::NEG_INFINITY, f32::max))
         }
-        kind::SECTOR => crate::scene::arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3])),
+        kind::SECTOR => {
+            if !(a.iter().all(|v| v.is_finite()) && a[1] > a[0]) {
+                return None;
+            }
+            crate::scene::arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3]))
+        }
         _ => return None,
     };
     let finite = [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite());
@@ -220,6 +228,9 @@ fn bounds_at(r: &Record, t: &Transform, a: [f32; 4], text: Option<Rect>, reach: 
             Rect::new(x0 - reach.pad, ya0.min(yb0) - reach.pad, x1 + reach.pad, ya1.max(yb1) + reach.pad)
         }
         kind::SECTOR => {
+            if !(a.iter().all(|v| v.is_finite()) && a[1] > a[0]) {
+                return None;
+            }
             let (r0, r1) = grown(a[0], a[1], reach.at_least);
             sector_bounds(xf(r.b[0], r.b[1]), r0, r1, a[2].min(a[3]), a[2].max(a[3]), reach.pad)?
         }
@@ -237,6 +248,10 @@ pub(crate) fn bounds(r: &Record, t: &Transform, fraction: Option<f32>, text: Opt
         return bounds_at(r, t, posed(r, f), text, reach);
     }
     if r.kind == kind::SECTOR {
+        let valid = |v: [f32; 4]| v.iter().all(|x| x.is_finite()) && v[1] > v[0];
+        if !(valid(r.f) && valid(r.a)) {
+            return None;
+        }
         let c = t.apply(Point::new(r.b[0], r.b[1]));
         let (r0a, r1a) = grown(r.f[0], r.f[1], reach.at_least);
         let (r0b, r1b) = grown(r.a[0], r.a[1], reach.at_least);

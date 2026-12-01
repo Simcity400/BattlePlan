@@ -334,10 +334,6 @@ impl<T: Hash + Clone> Out<T> {
         key
     }
 
-    pub fn legacy_hit(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
-        self.hit_any(Target::Body(target), rect)
-    }
-
     pub fn owned(&mut self, target: T, reach: Reach, draw: impl FnOnce(&mut Self)) -> Key {
         let target = Target::Body(target);
         let key = hit_key(&target);
@@ -349,13 +345,6 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn area(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
         self.hit_any(Target::Body(target), rect)
-    }
-
-    pub fn legacy_hit_sector(&mut self, target: T, centre: Point, radii: (f32, f32), angles: impl Into<Tween<(f32, f32)>>) -> Key {
-        let target = Target::Body(target);
-        let key = hit_key(&target);
-        self.b.legacy_hit_sector(key, centre, radii, angles);
-        self.claim(key, target)
     }
 
     pub(crate) fn hit_frame(&mut self, control: FrameControl, rect: Rect) -> Key {

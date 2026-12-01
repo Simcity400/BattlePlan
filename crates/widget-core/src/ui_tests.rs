@@ -737,7 +737,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
     ]
 }
 
-const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "legacy_hit", "legacy_hit_sector", "owned", "area", "still"];
+const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "owned", "area", "still"];
 
 #[test]
 fn every_declaration_through_out_survives_a_kept_group() {
