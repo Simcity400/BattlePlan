@@ -1113,7 +1113,8 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
 #[test]
 fn chrome_group_ink_report_follows_sidebar_glass() {
     let at = |chrome_glass: f32| Theme::dark().with_appearance(&Appearance { glass: 100.0, chrome_glass, ..Appearance::REFERENCE });
-    let group = |theme: &Theme| *theme.gate_report().text.iter().find(|ink| ink.name == "chrome.groupInk").expect("chrome.groupInk is reported");
+    let on_chrome = GATE.pairings.iter().find(|p| p.ink == PairingInk::Role(ColourRole::TextSecondary) && p.on == [(GlassSurface::Chrome, &[] as &[_])]).expect("secondary text is drawn on the chrome").name;
+    let group = |theme: &Theme| *theme.gate_report().text.iter().find(|ink| ink.name == on_chrome).expect("the chrome ink is reported");
     let (solid, glazed) = (at(100.0), at(40.0));
     assert!(glazed.appearance().chrome_glass < 100.0, "chrome glass moves: {:?}", glazed.appearance());
     let sidebar = solid.colour().get(ColourRole::GlassChromeFlat);
