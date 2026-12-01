@@ -641,3 +641,19 @@ fn a_fold_sees_the_same_touched_rows_beside_a_fold_reading_other_columns() {
     }
     assert_eq!(cell(&alone[3], "T1#1", "touched"), &Cell::Value(Value::Zero), "a naval-only write touches no military row");
 }
+
+fn refusal(job: impl FnOnce()) -> String {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).expect_err("an undeclared holder read is refused");
+    caught.downcast_ref::<String>().cloned().or_else(|| caught.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default()
+}
+
+#[test]
+fn an_undeclared_holder_read_is_refused_in_every_job_composition() {
+    let campaign = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); 2])]).write();
+    let alone = refusal(|| drop(job_states(&campaign, &[&crate::test_fold::PEEKS], campaign.hours())));
+    let beside = refusal(|| drop(job_states(&campaign, &[&crate::test_fold::PEEKS, &dataset::army::DATASET], campaign.hours())));
+    for (composition, why) in [("alone", &alone), ("beside army", &beside)] {
+        assert!(why.contains("declares"), "{composition}: refused by name: {why}");
+    }
+    assert_eq!(alone, beside, "the same refusal in every composition");
+}

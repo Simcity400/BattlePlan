@@ -100,7 +100,7 @@ impl<'a> Hour<'a> {
     }
 
     pub fn holders(&self) -> &'a Holders {
-        self.holders.expect("a fold that reads who holds what is opened through fold::lent, and its hours lend the job's holders")
+        self.holders.expect("a fold reads who holds what only when its dataset declares the holder tables (fold::HOLDER_TABLES) and it is opened through fold::lent")
     }
 
     pub fn input(&self, at: usize) -> In<'a> {
