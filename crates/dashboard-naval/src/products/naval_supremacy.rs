@@ -26,7 +26,7 @@ mod playback;
 pub use playback::panel;
 
 const DAY: i32 = 24;
-const SCALE: i32 = 100_000;
+use game_model::naval_supremacy::{SCALE, mission_ships_for_ledger, ranked_regions};
 
 const COLUMNS: [usize; 7] = [FRIENDLY, ENEMY, RATIO_FRIENDLY, RATIO_ENEMY, OWN, CONTROL_REFUSAL, SHARE_REFUSAL];
 const FRIENDLY: usize = 0;
@@ -408,11 +408,7 @@ fn ship_counts(frame: &DecodedFrame, viewer_slot: u32, inputs: &mut ShipInputs) 
     let mut seen_regions = BTreeSet::new();
     for row in ledgers.iter().filter(|row| inputs.regions.contains(&row.region)) {
         seen_regions.insert(row.region);
-        let count = row
-            .task_forces
-            .iter()
-            .filter(|&&tf| tf != 0)
-            .fold(0_i32, |sum, tf| sum.wrapping_add(tf_ships.get(tf).copied().unwrap_or(0)));
+        let count = mission_ships_for_ledger(&row.task_forces, &tf_ships);
         by_owner_region.insert((row.owner, row.region), count);
     }
     let slot_to_raw: HashMap<u32, u32> = countries.iter().map(|c| (c.canonical_slot, c.id)).collect();
@@ -666,16 +662,7 @@ fn control(source: &Source, load: &LoadContext, query: &Query<'_>, sea: &SeaCont
 }
 
 fn ranked(at_hour: impl Iterator<Item = (u32, Option<i128>)>) -> Result<Vec<u32>, String> {
-    let mut order: Vec<(u32, i128)> = Vec::new();
-    for (id, score) in at_hour {
-        match score {
-            None => return Err("A region's naval scores are not recorded on this day".to_owned()),
-            Some(score) if score > 0 => order.push((id, score)),
-            Some(_) => {}
-        }
-    }
-    order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    Ok(order.into_iter().map(|(id, _)| id).collect())
+    ranked_regions(at_hour).map_err(str::to_owned)
 }
 
 fn activity_on(runs: &[SupremacyRun], day: u32) -> Option<i128> {
