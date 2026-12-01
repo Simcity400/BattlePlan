@@ -199,8 +199,13 @@ impl HistoryReplay {
                     if let Some(seen) = &mut listed {
                         seen.insert(*key);
                     }
-                    if self.open.contains_key(key) {
-                        continue;
+                    match self.open.get(key) {
+                        Some(&at) if *known && self.runs[at].start < hour => {
+                            self.close(*key, hour - 1, false);
+                            f(HistoryEvent::Closed(at), &self.runs);
+                        }
+                        Some(_) => continue,
+                        None => {}
                     }
                     self.runs.push(Run { key: *key, lane: *lane, start: hour, held_before: !known, end: None, unseen: false });
                     self.open.insert(*key, self.runs.len() - 1);
