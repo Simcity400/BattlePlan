@@ -1,5 +1,5 @@
 use crate::colour::{self, Colour, Rgb, Srgb8, decode, luminance_encoded, quantise};
-use crate::generated::{ColourRole, ColourRoles};
+use crate::generated::{ColourRole, ColourRoles, GlassSurface};
 use crate::palette::{Vision, distance};
 use crate::theme::{Mode, ThemeError};
 
@@ -51,11 +51,19 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub fn of(design: &GateDesign, get: impl Fn(ColourRole) -> Colour) -> Self {
+        Self::on(design, GlassSurface::Panel, get)
+    }
+
+    pub fn on(design: &GateDesign, ground: GlassSurface, get: impl Fn(ColourRole) -> Colour) -> Self {
+        let (tint, flat_tint) = match ground {
+            GlassSurface::Panel => (design.tint, design.flat_tint),
+            other => (other.spec().tint, other.spec().flat_tint),
+        };
         Self {
             canvas: get(design.canvas),
             lights: design.lights.iter().map(|&role| get(role)).collect(),
-            tint: get(design.tint),
-            flat_tint: get(design.flat_tint),
+            tint: get(tint),
+            flat_tint: get(flat_tint),
             saturation: design.saturation,
         }
     }
@@ -185,9 +193,27 @@ impl Layered {
     }
 }
 
-fn measure(surfaces: &PanelSurfaces, ink: &Ink) -> [f64; 3] {
-    ink.on.iter().fold([f64::MAX; 3], |acc, bands| {
-        let l = surfaces.under(bands);
+pub(crate) struct Grounds([Option<PanelSurfaces>; GlassSurface::COUNT]);
+
+impl Grounds {
+    pub fn over(panels: &[Panel; GlassSurface::COUNT], used: impl IntoIterator<Item = GlassSurface>) -> Result<Self, ThemeError> {
+        let mut grounds = [None; GlassSurface::COUNT];
+        for ground in used {
+            if grounds[ground as usize].is_none() {
+                grounds[ground as usize] = Some(PanelSurfaces::over(&panels[ground as usize])?);
+            }
+        }
+        Ok(Self(grounds))
+    }
+
+    pub fn get(&self, ground: GlassSurface) -> &PanelSurfaces {
+        self.0[ground as usize].as_ref().expect("every ground a pairing names is measured")
+    }
+}
+
+fn measure(grounds: &Grounds, ink: &Ink) -> [f64; 3] {
+    ink.on.iter().fold([f64::MAX; 3], |acc, (ground, bands)| {
+        let l = grounds.get(*ground).under(bands);
         let w = [&l.every[..], &l.unsaturated, &l.calm].map(|spans| Against::new(spans).worst(ink.colour));
         [acc[0].min(w[0]), acc[1].min(w[1]), acc[2].min(w[2])]
     })
@@ -285,7 +311,7 @@ pub(crate) struct Pairing {
     pub name: &'static str,
     pub ink: PairingInk,
     pub text: bool,
-    pub on: &'static [&'static [(ColourRole, f32)]],
+    pub on: &'static [(GlassSurface, &'static [(ColourRole, f32)])],
     pub opacity: f32,
 }
 
@@ -293,18 +319,18 @@ pub(crate) struct Pairing {
 pub(crate) struct Ink {
     pub name: &'static str,
     pub colour: Colour,
-    pub on: Vec<Vec<Colour>>,
+    pub on: Vec<(GlassSurface, Vec<Colour>)>,
 }
 
 impl Ink {
     pub fn on_panel(name: &'static str, colour: Colour) -> Self {
-        Self { name, colour, on: vec![Vec::new()] }
+        Self { name, colour, on: vec![(GlassSurface::Panel, Vec::new())] }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gate<'a> {
-    pub panel: Panel,
+    pub grounds: [Panel; GlassSurface::COUNT],
     pub text: Vec<Ink>,
     pub text_floor: f64,
     pub marks: Vec<Ink>,
@@ -315,13 +341,17 @@ pub(crate) struct Gate<'a> {
 }
 
 impl<'a> Gate<'a> {
+    pub fn panel(&self) -> &Panel {
+        &self.grounds[GlassSurface::Panel as usize]
+    }
+
     pub fn of(design: &GateDesign, colours: &ColourRoles, series: &'a [Colour], mode: Mode) -> Self {
         let faded = |role: ColourRole, opacity: f32| {
             let c = colours.get(role);
             c.with_alpha(c.alpha * opacity)
         };
         let inks = |p: &Pairing| -> Vec<Ink> {
-            let on: Vec<Vec<Colour>> = p.on.iter().map(|bands| bands.iter().map(|&(role, opacity)| faded(role, opacity)).collect()).collect();
+            let on: Vec<(GlassSurface, Vec<Colour>)> = p.on.iter().map(|&(ground, bands)| (ground, bands.iter().map(|&(role, opacity)| faded(role, opacity)).collect())).collect();
             let colours: Vec<Colour> = match p.ink {
                 PairingInk::Role(role) => vec![faded(role, p.opacity)],
                 PairingInk::Series => series.iter().map(|c| c.with_alpha(c.alpha * p.opacity)).collect(),
@@ -329,7 +359,7 @@ impl<'a> Gate<'a> {
             colours.into_iter().map(|colour| Ink { name: p.name, colour, on: on.clone() }).collect()
         };
         Self {
-            panel: Panel::of(design, |role| colours.get(role)),
+            grounds: GlassSurface::ALL.map(|ground| Panel::on(design, ground, |role| colours.get(role))),
             text: design.pairings.iter().filter(|p| p.text).flat_map(inks).collect(),
             text_floor: design.text,
             marks: design.pairings.iter().filter(|p| !p.text).flat_map(inks).collect(),
@@ -342,10 +372,12 @@ impl<'a> Gate<'a> {
 }
 
 pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
-    let surfaces = PanelSurfaces::over(&gate.panel)?;
+    let used = gate.text.iter().chain(&gate.marks).flat_map(|ink| ink.on.iter().map(|&(ground, _)| ground));
+    let grounds = Grounds::over(&gate.grounds, std::iter::once(GlassSurface::Panel).chain(used))?;
+    let surfaces = *grounds.get(GlassSurface::Panel);
     for ink in gate.text.iter().chain(&gate.marks) {
         in_range(|| ink.name.to_owned(), ink.colour)?;
-        for band in ink.on.iter().flatten() {
+        for band in ink.on.iter().flat_map(|(_, bands)| bands) {
             in_range(|| format!("a surface under {}", ink.name), *band)?;
         }
     }
@@ -363,7 +395,7 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
     };
     let mut text = Vec::with_capacity(gate.text.len());
     for ink in &gate.text {
-        let [w, unsaturated, calm] = measure(&surfaces, ink);
+        let [w, unsaturated, calm] = measure(&grounds, ink);
         if held(ink.name, w, gate.text_floor)? {
             continue;
         }
@@ -376,7 +408,7 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
     let slots = gate.series.iter().enumerate().map(|(slot, &c)| (WeakestMark::Slot(slot), Ink::on_panel("", c)));
     let pairings = gate.marks.iter().map(|ink| (WeakestMark::Pairing(ink.name), ink.clone()));
     for (mark, ink) in slots.chain(pairings) {
-        let [w, unsaturated, calm] = measure(&surfaces, &ink);
+        let [w, unsaturated, calm] = measure(&grounds, &ink);
         if let WeakestMark::Pairing(name) = mark
             && held(name, w, gate.mark_floor)?
         {

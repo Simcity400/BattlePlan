@@ -99,7 +99,7 @@ fn literal(srgb: &str, alpha: f32, keep: Keep, fade: bool, floor: Option<Floor>)
 }
 
 fn text_pairing(name: &'static str, role: ColourRole) -> &'static [Pairing] {
-    Box::leak(Box::new([Pairing { name, ink: PairingInk::Role(role), text: true, on: &[&[]], opacity: 1.0 }]))
+    Box::leak(Box::new([Pairing { name, ink: PairingInk::Role(role), text: true, on: &[(GlassSurface::Panel, &[])], opacity: 1.0 }]))
 }
 
 fn labels<const N: usize>() -> [ColourRole; N] {
@@ -174,7 +174,7 @@ impl Approved {
 
     fn gate<'a>(&self, series: &'a [Colour]) -> Gate<'a> {
         Gate {
-            panel: self.panel(),
+            grounds: std::array::from_fn(|_| self.panel()),
             text: ["primary", "secondary", "tertiary"].into_iter().zip(self.inks).map(|(name, ink)| Ink::on_panel(name, Colour::opaque(hex(ink)))).collect(),
             text_floor: 4.5,
             marks: Vec::new(),
@@ -193,7 +193,7 @@ fn white_panel() -> Panel {
 
 fn white_gate(series: &[Colour]) -> Gate<'_> {
     Gate {
-        panel: white_panel(),
+        grounds: std::array::from_fn(|_| white_panel()),
         text: Vec::new(),
         text_floor: 4.5,
         marks: Vec::new(),
@@ -304,7 +304,7 @@ fn the_gate_measures_a_translucent_ink_as_drawn_over_the_panel() {
     gate.text[2].colour = ink.with_alpha(0.6);
     let refused = crate::gate::check(&gate).unwrap_err();
     assert!(matches!(refused, ThemeError::TextBelowGate { name, .. } if name == tertiary), "{refused}");
-    let calm = [[PanelSurfaces::over(&gate.panel).unwrap().calm; 2]];
+    let calm = [[PanelSurfaces::over(gate.panel()).unwrap().calm; 2]];
     let on_calm = Against::new(&calm);
     let solved = crate::theme::solve_lightness(ink.srgb, 0.6, on_calm, gate.text_floor, true).unwrap();
     assert!(on_calm.worst(Colour::new(solved, 0.6)) >= gate.text_floor);
@@ -455,7 +455,7 @@ fn no_ink_measures_below_the_gate_bound_at_any_coverage() {
 fn the_gate_refuses_a_measure_fill_that_cannot_be_seen() {
     let series = APPROVED_LIGHT.series();
     let gate = white_gate(&series);
-    let (clears, short) = greys_at_the_floor(&gate.panel, gate.mark_floor);
+    let (clears, short) = greys_at_the_floor(gate.panel(), gate.mark_floor);
     let measure = "measure";
     let with_mark = |ink: Srgb8| crate::gate::check(&Gate { marks: vec![Ink::on_panel(measure, Colour::opaque(ink))], ..gate.clone() });
     assert!(with_mark(clears).is_ok());
@@ -473,10 +473,10 @@ fn an_ink_is_measured_on_every_surface_it_is_drawn_on() {
     let band = with("#000000", 0.3);
     let on_panel = Gate { text: vec![Ink::on_panel("label", grey)], ..gate.clone() };
     assert!(crate::gate::check(&on_panel).is_ok());
-    let on_band = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![Vec::new(), vec![band]] }], ..gate.clone() };
+    let on_band = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![(GlassSurface::Panel, Vec::new()), (GlassSurface::Panel, vec![band])] }], ..gate.clone() };
     let refused = crate::gate::check(&on_band).unwrap_err();
     assert!(matches!(refused, ThemeError::TextBelowGate { name: "label", .. }), "{refused}");
-    let stacked = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![vec![with("#ffffff", 0.5), band]] }], ..gate };
+    let stacked = Gate { text: vec![Ink { name: "label", colour: grey, on: vec![(GlassSurface::Panel, vec![with("#ffffff", 0.5), band])] }], ..gate };
     let Err(ThemeError::TextBelowGate { ratio, .. }) = crate::gate::check(&stacked) else { panic!("refused on the stack") };
     let under = crate::colour::over_encoded(hex("#000000").encoded(), f64::from(pack_alpha(0.3)) / 255.0, hex("#ffffff").encoded());
     let by_hand = crate::colour::ratio_encoded(grey.srgb.encoded(), under);
@@ -486,14 +486,14 @@ fn an_ink_is_measured_on_every_surface_it_is_drawn_on() {
 #[test]
 fn a_pairing_is_drawn_at_its_opacity_on_its_surfaces_at_theirs() {
     let [ink, band] = labels();
-    let on: &'static [&'static [(ColourRole, f32)]] = Box::leak(Box::new([&[] as &[_], Box::leak(Box::new([(band, 0.5)]))]));
+    let on: &'static [(GlassSurface, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(GlassSurface::Panel, &[] as &[_]), (GlassSurface::Panel, Box::leak(Box::new([(band, 0.5)])))]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.ink", ink: PairingInk::Role(ink), text: true, on, opacity: 0.25 }]));
     let design = GateDesign { pairings, ..Design::new(Mode::Dark).gate };
     let colours = ColourRoles::from_array(ColourRole::ALL.map(|r| Colour::new(hex("#808080"), if r == band { 0.8 } else { 1.0 })));
     let gate = Gate::of(&design, &colours, &[], Mode::Dark);
     assert_eq!(gate.text.len(), 1);
     assert_eq!((gate.text[0].name, gate.text[0].colour.alpha), ("fixture.ink", 0.25));
-    assert_eq!(gate.text[0].on.iter().map(|s| s.iter().map(|c| c.alpha).collect::<Vec<_>>()).collect::<Vec<_>>(), vec![vec![], vec![0.8 * 0.5]]);
+    assert_eq!(gate.text[0].on.iter().map(|(_, s)| s.iter().map(|c| c.alpha).collect::<Vec<_>>()).collect::<Vec<_>>(), vec![vec![], vec![0.8 * 0.5]]);
 }
 
 #[test]
@@ -542,7 +542,7 @@ fn a_fill_just_under_the_mark_floor_is_refused_however_close() {
     let series = APPROVED_LIGHT.series();
     let gate = white_gate(&series);
     let ink = hex("#5e1264");
-    let clears = |alpha: f32| bound(&gate.panel, Colour::new(ink, alpha)) >= gate.mark_floor;
+    let clears = |alpha: f32| bound(gate.panel(), Colour::new(ink, alpha)) >= gate.mark_floor;
     let (mut short, mut enough) = (0.0_f32, 1.0_f32);
     assert!(!clears(short) && clears(enough));
     loop {
@@ -552,8 +552,8 @@ fn a_fill_just_under_the_mark_floor_is_refused_however_close() {
         }
         if clears(mid) { enough = mid } else { short = mid }
     }
-    assert!(crate::gate::fill_contrast(&gate.panel, gate.mark_floor, Colour::new(ink, enough)).is_ok());
-    let refused = crate::gate::fill_contrast(&gate.panel, gate.mark_floor, Colour::new(ink, short)).unwrap_err();
+    assert!(crate::gate::fill_contrast(gate.panel(), gate.mark_floor, Colour::new(ink, enough)).is_ok());
+    let refused = crate::gate::fill_contrast(gate.panel(), gate.mark_floor, Colour::new(ink, short)).unwrap_err();
     assert!(matches!(refused, ThemeError::FillBelowGate { .. }), "{refused}");
     let refused = crate::gate::check(&Gate { marks: vec![Ink::on_panel("measure", Colour::new(ink, short))], ..gate.clone() }).unwrap_err();
     assert!(matches!(refused, ThemeError::MarkRoleBelowGate { name: "measure", .. }), "{refused}");
@@ -563,7 +563,7 @@ fn a_fill_just_under_the_mark_floor_is_refused_however_close() {
 fn every_ink_the_gate_is_given_is_measured_and_named() {
     let series = APPROVED_LIGHT.series();
     let base = APPROVED_LIGHT.gate(&series);
-    let unseen = Colour::opaque(crate::colour::quantise(PanelSurfaces::over(&base.panel).unwrap().calm.map(crate::colour::decode)));
+    let unseen = Colour::opaque(crate::colour::quantise(PanelSurfaces::over(base.panel()).unwrap().calm.map(crate::colour::decode)));
     let marks: Vec<_> = ["first", "second", "third"].into_iter().map(|name| Ink::on_panel(name, Colour::opaque(hex("#000000")))).collect();
     let base = Gate { marks, ..base };
     assert!(crate::gate::check(&base).is_ok());
@@ -588,16 +588,16 @@ fn the_report_names_the_weakest_mark_whether_a_role_or_a_slot() {
     let series = APPROVED_LIGHT.series();
     let gate = white_gate(&series);
     let report = |marks: Vec<Ink>| crate::gate::check(&Gate { marks, ..gate.clone() }).unwrap().marks;
-    let slot_8 = bound(&gate.panel, series[7]);
+    let slot_8 = bound(gate.panel(), series[7]);
     let plain = report(Vec::new());
     assert_eq!((plain.worst, plain.weakest), (slot_8 as f32, WeakestMark::Slot(7)));
-    let (faint, _) = greys_at_the_floor(&gate.panel, gate.mark_floor);
+    let (faint, _) = greys_at_the_floor(gate.panel(), gate.mark_floor);
     let faint = Colour::opaque(faint);
-    assert!(bound(&gate.panel, faint) < slot_8, "the grey at the floor is not below slot 8");
+    assert!(bound(gate.panel(), faint) < slot_8, "the grey at the floor is not below slot 8");
     let named = report(vec![Ink::on_panel("first", faint)]);
-    assert_eq!((named.worst, named.weakest), (bound(&gate.panel, faint) as f32, WeakestMark::Pairing("first")));
+    assert_eq!((named.worst, named.weakest), (bound(gate.panel(), faint) as f32, WeakestMark::Pairing("first")));
     let (stronger, weaker) = (Colour::opaque(hex("#e66d84")), Colour::opaque(hex("#a09626")));
-    let (a, b) = (bound(&gate.panel, stronger), bound(&gate.panel, weaker));
+    let (a, b) = (bound(gate.panel(), stronger), bound(gate.panel(), weaker));
     assert!(b < a && a as f32 == b as f32 && b >= gate.mark_floor, "{a} {b}: two fills a hair apart that round to the same figure");
     let marks = vec![Ink::on_panel("first", stronger), Ink::on_panel("second", weaker)];
     assert_eq!(crate::gate::check(&Gate { marks, ..gate }).unwrap().marks.weakest, WeakestMark::Pairing("second"));
@@ -611,7 +611,7 @@ fn a_family_checks_a_fill_it_derives_against_the_mark_floor() {
             Ok(ratio) | Err(ThemeError::FillBelowGate { ratio, .. }) => ratio,
             Err(other) => panic!("{other}"),
         };
-        for p in GATE.pairings.iter().filter(|p| !p.text && !GATE.pending.iter().any(|(n, _)| *n == p.name) && p.on == [&[] as &[_]] && p.opacity == 1.0) {
+        for p in GATE.pairings.iter().filter(|p| !p.text && !GATE.pending.iter().any(|(n, _)| *n == p.name) && p.on == [(GlassSurface::Panel, &[] as &[_])] && p.opacity == 1.0) {
             let PairingInk::Role(role) = p.ink else { continue };
             let fill = theme.colour().get(role);
             assert!(theme.mark_contrast(fill).is_ok(), "{mode:?} {}", p.name);
@@ -639,7 +639,9 @@ fn a_fill_whose_alpha_is_not_a_proportion_is_refused_by_name() {
 fn a_translucent_canvas_is_refused_by_name() {
     let series = APPROVED_DARK.series();
     let mut gate = APPROVED_DARK.gate(&series);
-    gate.panel.canvas = gate.panel.canvas.with_alpha(0.0);
+    for panel in &mut gate.grounds {
+        panel.canvas = panel.canvas.with_alpha(0.0);
+    }
     let refused = crate::gate::check(&gate).unwrap_err();
     assert!(matches!(refused, ThemeError::CanvasTranslucent { .. }), "{refused}");
 }
@@ -707,7 +709,7 @@ fn at_lower_contrast_a_text_role_clears_the_surfaces_its_aliases_are_drawn_on() 
     design.set(alias, Source::Role { role: ink, alpha: None });
     design.set(faint, Source::Role { role: alias, alpha: Some(0.9) });
     design.set(band, literal("#5a5f66", 1.0, Keep::Fixed, false, None));
-    let on: &'static [&'static [(ColourRole, f32)]] = Box::leak(Box::new([&[] as &[_], Box::leak(Box::new([(band, 1.0)]))]));
+    let on: &'static [(GlassSurface, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(GlassSurface::Panel, &[] as &[_]), (GlassSurface::Panel, Box::leak(Box::new([(band, 1.0)])))]));
     let pairing = |name, role| Pairing { name, ink: PairingInk::Role(role), text: true, on, opacity: 1.0 };
     design.gate.pairings = Box::leak(Box::new([pairing("fixture.aliasInk", alias), pairing("fixture.faintInk", faint)]));
     let theme = design.derive(ThemeInputs { contrast: least(design.range), ..design.reference }).unwrap();
@@ -1106,4 +1108,17 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
     let spring = |t: &Tokens| t.motion.axis.spring().unwrap().omega;
     assert!(spring(&snappy) > spring(&smooth) && spring(&smooth) > spring(&cinematic), "the axis spring settles in its scaled time");
     assert_eq!(Tokens { motion: smooth.motion, followers: smooth.followers, appearance: smooth.appearance, ..cinematic }, smooth, "chart motion changes nothing else");
+}
+
+#[test]
+fn chrome_group_ink_report_follows_sidebar_glass() {
+    let at = |chrome_glass: f32| Theme::dark().with_appearance(&Appearance { glass: 100.0, chrome_glass, ..Appearance::REFERENCE });
+    let group = |theme: &Theme| *theme.gate_report().text.iter().find(|ink| ink.name == "chrome.groupInk").expect("chrome.groupInk is reported");
+    let (solid, glazed) = (at(100.0), at(40.0));
+    assert!(glazed.appearance().chrome_glass < 100.0, "chrome glass moves: {:?}", glazed.appearance());
+    let sidebar = solid.colour().get(ColourRole::GlassChromeFlat);
+    assert_eq!(sidebar.alpha, 1.0);
+    let opaque = contrast_ratio(solid.colour().get(ColourRole::TextSecondary).srgb, sidebar.srgb);
+    assert!((group(&solid).worst - opaque).abs() < 0.01, "on the opaque sidebar it measures {} against {opaque}", group(&solid).worst);
+    assert_ne!(group(&solid).worst, group(&glazed).worst, "the report follows the sidebar's glass");
 }
