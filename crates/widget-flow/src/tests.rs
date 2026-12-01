@@ -1162,3 +1162,61 @@ fn unread_edge_contributes_no_solid_bar() {
     let tall: f32 = solid(usa).iter().map(Rect::height).sum();
     assert!((tall - band).abs() < 1e-3, "the centre's solid bar is as tall as the measured flows ({band}), not the unread stub too: {tall}");
 }
+
+fn two_links(a: Value, b: Value, split: Option<(Value, Value)>) -> Valid<FlowModel> {
+    let mut x = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    if split.is_some() {
+        x.part("p", text("P"), Some(Paint::Series(0)));
+        x.part("q", text("Q"), Some(Paint::Series(1)));
+    }
+    for k in ["A", "B"] {
+        x.node(k, Side::Left, Who::named(k)).country(text(k));
+    }
+    x.node("C", Side::Right, Who::named("C"));
+    x.node("D", Side::Right, Who::named("D"));
+    let e = x.edge("A", "C", a);
+    if let Some((p, q)) = split {
+        e.part("p", p).part("q", q);
+    }
+    x.edge("B", "D", b);
+    x.build().unwrap()
+}
+
+fn posed_panel(kit: &Kit, now: Valid<FlowModel>, next: Valid<FlowModel>, fraction: f32) -> Panel<Flow> {
+    let cx = kit.cx();
+    let mut p = panel((640.0, 260.0));
+    p.set_model(now, Some(next));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(fraction));
+    p
+}
+
+fn mix(a: f32, b: f32, f: f32) -> f32 {
+    a + (b - a) * f
+}
+
+fn bar_of(l: &FlowLayout, t: &FlowTarget) -> scene_marks::Tween<Rect> {
+    placed(l, t).marks.iter().find_map(|m| if let Mark::Rect { rect, .. } = m { Some(*rect) } else { None }).expect("a drawn bar")
+}
+
+#[test]
+fn clicking_a_gliding_flow_node_opens_the_country_drawn_there() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = posed_panel(&kit, two_links(known(60), known(40), None), two_links(known(20), known(80), None), 0.75);
+    let l = p.layout().unwrap();
+    let off = l.offset();
+    let bar = bar_of(l, &node("B"));
+    assert_ne!(bar.from, bar.to, "B's bar glides");
+    let top = mix(bar.from.y0, bar.to.y0, 0.75) + off;
+    let a_slot = placed(l, &node("A")).sem.rect.translate(0.0, off);
+    let y = f32::midpoint(top, a_slot.y1.min(top + 10.0));
+    assert!(y > top && y < a_slot.y1, "the probe is on B's drawn bar and inside A's starting row: {top} {a_slot:?}");
+    let at = Point::new(bar.from.centre().x, y);
+    let label = placed(l, &node("A")).sem.rect.translate(0.0, off);
+    assert_eq!(p.over(at), Some(Target::Body(node("B"))), "the bar drawn under the pointer is B's");
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    let intents = p.release(&cx, at, widget_core::Button::Primary);
+    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::ShowCountry { tag } if &**tag == "B")), "a click on B's bar opens B: {intents:?}");
+    assert_eq!(p.over(Point::new(label.x0 + 2.0, label.centre().y)), Some(Target::Body(node("A"))), "A's label is painted where it started, and is A's");
+}
