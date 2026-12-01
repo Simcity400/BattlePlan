@@ -292,6 +292,7 @@ fn item_r3_4_each_skip_is_reported_with_its_reason_and_survives_a_later_failure(
         1,
         &AtomicBool::new(false),
         &progress,
+        &crate::Withheld::default(),
         |u: &Unit, _: &mut ()| match u.instance {
             0 => vec![(u.clone(), crate::Cost::default(), Ok(crate::Done::Skipped(Skip::InUse)))],
             _ => vec![(u.clone(), crate::Cost::default(), Err(std::io::Error::other("the second unit fails")))],
@@ -984,6 +985,7 @@ fn a_run_that_skipped_a_unit_does_not_end_complete() {
         1,
         &AtomicBool::new(false),
         &|_| {},
+        &crate::Withheld::default(),
         |u: &Unit, _: &mut ()| {
             let done = if u.instance == 0 { Done::Baked } else { Done::Skipped(Skip::WriterBusy) };
             vec![(u.clone(), crate::Cost::default(), Ok(done))]
