@@ -45,13 +45,18 @@ pub fn units(opened: &Opened, plan: &Plan) -> Vec<Unit> {
     units_of(opened.span, plan)
 }
 
+pub fn requested(span: Span, through: Option<i32>) -> Option<Span> {
+    let chunks: Vec<Span> = dataset::chunks(span).into_iter().filter(|c| through.is_none_or(|t| c.first() <= t)).collect();
+    Span::new(chunks.first()?.first(), chunks.last()?.last())
+}
+
 pub fn units_of(span: Span, plan: &Plan) -> Vec<Unit> {
-    let chunks: Vec<Span> = dataset::chunks(span).into_iter().filter(|c| plan.through.is_none_or(|t| c.first() <= t)).collect();
+    let chunks = requested(span, plan.through).map_or_else(Vec::new, dataset::chunks);
     let start = plan.from.and_then(|hour| dataset::chunk_of(&chunks, hour)).unwrap_or(0);
     let order = outward(chunks.len(), start);
     let mut out = Vec::new();
     for &chunk in &order {
-        for (instance, held) in plan.instances.iter().enumerate() {
+        for (instance, held) in plan.instances.iter().enumerate().filter(|(at, held)| !plan.instances[..*at].contains(held)) {
             out.push(Unit { instance, chunk: chunks[chunk], label: held.to_string() });
         }
     }

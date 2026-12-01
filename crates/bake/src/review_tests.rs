@@ -662,6 +662,7 @@ fn damage_found_after_publication_takes_the_variant_back() {
 
 fn publish_one(cache: &Cache, manifest: &dataset::Manifest, key: &CacheKey, span: Span, publication: &crate::Publication, done: Done) {
     publication.settle(cache, manifest, &[crate::Settled { key, chunk: span, done: Some(done), damaged: false, stream: false }]).unwrap();
+    publication.finish(cache, manifest).unwrap();
 }
 
 #[test]
@@ -1049,4 +1050,99 @@ fn verification_and_comparison_fail_when_a_requested_unit_is_missing_or_short() 
     assert!(verified.not_exact > 0, "a chain stored through its first hour alone verified as whole: {verified:?}");
     let compared = crate::verify::compare_in(&recording, span, &cache, &crate::verify::other_cache_root(&theirs), &instance, &never).unwrap();
     assert!(compared.equal <= 1, "two chains stored through their first hour alone counted their fallback positions as equal: {compared:?}");
+}
+
+#[test]
+fn discard_between_chain_and_stream_settlement_cannot_report_baked() {
+    let root = dir("settle-read");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let key = dataset::cache_key(&recording, &instance, span);
+    let mut lanes = [Lane::new(key.clone())];
+    lanes[0].fold = Some(0);
+    let mut streams = [crate::streams::StreamLane::new(0, dataset::stream_keys(&recording, &instance, span), span)];
+    let mut folds = [drive::Folding::Chain(Box::new(crate::test_fold::MistakenSeries::new(i32::MAX)))];
+    drive::produce(&cache, span, &mut lanes, &mut streams, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
+    assert!(matches!(drive::finish(&cache, span, &mut lanes[0]), Finished::Done(Ok(Done::Baked))), "the chain scans and its writer closes");
+    assert!(cache.discard(&key).unwrap(), "a discard the app asked for earlier removes the closed chain while the streams are still being written");
+    let [mut chain] = lanes;
+    chain.done = Some(Ok(Done::Baked));
+    let [stream] = streams;
+    let mut unit = crate::UnitLanes { chain: Some(chain), stream: Some(stream) };
+    let done = match crate::finish_unit(&cache, span, &mut unit) {
+        crate::Settles::Done(_, done) => done,
+        crate::Settles::Rebuild(_) => panic!("a removed chain is not damage to rebuild"),
+    };
+    assert!(!matches!(done, Ok(Done::Baked)), "a unit whose chain was gone at settlement was reported baked");
+}
+
+#[test]
+fn compare_rejects_a_missing_daily_frontier_on_either_side() {
+    let root = dir("compare-days");
+    let (mine, theirs) = (root.0.join("mine"), root.0.join("theirs"));
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let key = dataset::cache_key(&recording, &instance, span);
+    for (side, days) in [(&mine, true), (&theirs, false)] {
+        let cache = Cache::new(side, u64::MAX).unwrap();
+        let Ok(Ok(mut writer)) = acquire(&cache, &key, span, || named("hour 0")) else { panic!("a fresh timeline gets a writer") };
+        for hour in 1..=47 {
+            if days && span.day_end(span.day_of(hour)) == hour {
+                writer.append_day(span.day_of(hour), None).unwrap();
+            }
+            writer.append_hour(hour, None).unwrap();
+        }
+        writer.close().unwrap();
+    }
+    let cache = Cache::new(&mine, u64::MAX).unwrap();
+    let compared = crate::verify::compare_chains(&recording, span, &cache, &crate::verify::other_cache_root(&theirs), &instance, &AtomicBool::new(false)).unwrap();
+    assert!(compared.not_exact > 0, "the other cache's chain has every hour and no day, and compared equal: {compared:?}");
+}
+
+#[test]
+fn a_busy_stream_still_validates_hours_before_its_chain_writes() {
+    let root = dir("busy-validates");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let key = dataset::cache_key(&recording, &instance, span);
+    let keys = dataset::stream_keys(&recording, &instance, span);
+    let held = cache.stream_writer(&keys[0].1, span, &[]).unwrap();
+    let mut lanes = [Lane::new(key.clone())];
+    lanes[0].fold = Some(0);
+    let mut streams = [crate::streams::StreamLane::new(0, keys, span)];
+    let mut folds = [drive::Folding::Chain(Box::new(crate::test_fold::RefusingSeries::new(40)))];
+    drive::produce(&cache, span, &mut lanes, &mut streams, &mut folds, &mut Hours { stop: None }, &AtomicBool::new(false));
+    let why = match drive::finish(&cache, span, &mut lanes[0]) {
+        Finished::Done(done) => done.expect_err("the chain of a fold whose series is refused is never baked").to_string(),
+        Finished::Rebuild => panic!("a refusal is not damage to rebuild"),
+    };
+    assert!(why.contains("coverage") && why.contains("hour 40"), "the chain ends with its series' refusal: {why}");
+    let through = cache.open(&key, span, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
+    assert!(through.is_none_or(|through| through < 40), "the chain stored hours from the refused hour on, through {through:?}");
+    drop(held);
+}
+
+#[test]
+fn a_worker_paused_before_counting_cannot_count_after_withholding() {
+    let withheld = crate::Withheld::default();
+    let seen = std::sync::Mutex::new(Vec::new());
+    let (_, ended) = crate::run_units(
+        &[unit()],
+        1,
+        &AtomicBool::new(false),
+        &|p: crate::Progress| seen.lock().unwrap().push(p.done),
+        &withheld,
+        |u: &Unit, _: &mut ()| {
+            withheld.add(u, "the fold set a cell it could not place (noticed at hour 40)");
+            vec![(u.clone(), crate::Cost::default(), Ok(Done::Baked))]
+        },
+        |_| None,
+    );
+    assert!(seen.lock().unwrap().is_empty(), "a unit of an instance withheld before it was counted was reported: {:?}", seen.lock().unwrap());
+    assert!(matches!(ended, Ended::Withheld(_)), "{ended:?}");
 }
