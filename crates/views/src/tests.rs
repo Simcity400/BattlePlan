@@ -1305,3 +1305,100 @@ fn a_countrys_parts_are_drawn_in_the_parts_form_named_by_a_labels_table_and_a_pa
     let gains = played.extend(&mut source, 20);
     assert!(step(&score_look(), &share, &played.slice(20), &mut model, &gains, 20).is_err_and(|why| why.contains("projected again")), "a part with its own role is never stepped in as a primary line");
 }
+
+static REGIONS: dataset::Descriptor = dataset::Descriptor {
+    name: "test.regions",
+    version: 1,
+    title: "Invented regions",
+    shape: dataset::Shape::Table,
+    key: "#region",
+    columns: &[dataset::NAME, dataset::PAINT, dataset::ART],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "none",
+};
+
+fn share_scale() -> widget_heat::Scale {
+    widget_heat::Scale::sequential(widget_core::Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100))
+}
+
+const SHARE_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook { tiles: crate::lanes::Tiles::Level(share_scale), decimals: 0, names: &REGIONS };
+const WEATHER_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook {
+    tiles: crate::lanes::Tiles::Category(&[crate::lanes::Code { value: 10, key: "calm", label: "Calm" }, crate::lanes::Code { value: 30, key: "storm", label: "Storm" }]),
+    decimals: 0,
+    names: &REGIONS,
+};
+
+fn regions() -> Hours {
+    series_hours(0, 95, |hour, out| {
+        if (48..64).contains(&hour) {
+            out.dark(dataset::stream::Dark::Gap(Arc::from("No session was recorded in these hours")));
+            return;
+        }
+        out.lit();
+        out.set(11, Stored::Value(match hour {
+            ..40 => 30,
+            80.. => 90,
+            _ => 70,
+        }));
+        if hour <= 20 {
+            out.set(12, Stored::Missing(Arc::from("Control of this region was not recorded")));
+        } else {
+            out.set(12, Stored::Value(50));
+        }
+        if hour >= 50 {
+            out.set(13, Stored::Value(10));
+        }
+    })
+}
+
+fn runs_of(model: &widget_heat::LanesModel) -> Vec<(String, i32, Option<i32>, widget_heat::Tile)> {
+    model.runs.rows().filter_map(|r| r.cells.first()).map(|run| (run.lane.as_str().to_owned(), run.start, run.end, run.tile.clone())).collect()
+}
+
+#[test]
+fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_they_project() {
+    use crate::lanes::{lanes, step};
+    use widget_heat::Tile;
+    let mut source = regions();
+    let mut played = Played::open(&mut source, 0, 70, 4);
+    let reads = [crate::Read { dataset: &REGIONS, params: &[] }];
+    let sides = [crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 1), ("#12", Some("Saltmere"), 2)]))];
+    let beside = crate::Beside::new(&reads, &sides);
+    let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
+    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70).unwrap();
+    let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), match &r.cells[0] {
+        Cell::Text(t) => t.text().map(|t| t.as_str().to_owned()),
+        _ => None,
+    })).collect();
+    assert_eq!(heads, [("11".to_owned(), Some("Northern Reach".to_owned())), ("12".to_owned(), Some("Saltmere".to_owned())), ("13".to_owned(), None)], "one lane per key, named by the labels table read beside; a key it does not hold is unnamed");
+    assert!(matches!(&model.lanes.rows()[2].cells[0], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("test.regions holds no name")), "an unnamed lane says why");
+    let gaps: Vec<(i32, i32, String)> = model.spec.0.gaps.iter().map(|g| (g.first, g.last, g.reason.as_str().to_owned())).collect();
+    assert_eq!(gaps, [(48, 63, "No session was recorded in these hours".to_owned())], "the hours no session recorded are the lanes' gap");
+    let runs = runs_of(&model);
+    assert!(runs.iter().all(|(_, start, end, _)| *start > 63 || end.is_some_and(|e| e < 48)), "no run fills the gap: {runs:?}");
+    let lane = |runs: &[(String, i32, Option<i32>, Tile)], key: &str| runs.iter().filter(|r| r.0 == key).map(|r| (r.1, r.2, r.3.clone())).collect::<Vec<_>>();
+    assert_eq!(lane(&runs, "11"), [(0, Some(31), level(30)), (32, Some(47), level(70)), (64, None, level(70))], "a bucket's tile is its last value; the gap splits the run");
+    let twelve = lane(&runs, "12");
+    assert!(matches!(&twelve[0], (0, Some(15), Tile::Level(Value::NotRecorded(why))) if why.as_str() == "Control of this region was not recorded"), "a value not recorded is a missing tile with its reason, never zero: {twelve:?}");
+    assert_eq!(twelve[1..], [(16, Some(47), level(50)), (64, None, level(50))]);
+    assert_eq!(lane(&runs, "13"), [(64, None, level(10))], "a key with no row before the gap has no run there");
+    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70).unwrap();
+    let gains = played.extend(&mut source, 90);
+    step(&SHARE_LANES, &played.slice(90), &mut stepped, &gains, 90).unwrap();
+    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90).unwrap();
+    assert_eq!(*stepped, *projected, "stepping the lanes forward equals projecting them");
+    let mut dark = Played::open(&mut source, 0, 55, 4);
+    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55).unwrap();
+    let gains = dark.extend(&mut source, 60);
+    step(&SHARE_LANES, &dark.slice(60), &mut inside, &gains, 60).unwrap();
+    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
+    let gains = dark.extend(&mut source, 70);
+    assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70).is_err_and(|why| why.contains("projected again")), "the end of a gap is projected, not stepped");
+    assert_eq!(lane(&runs_of(&projected), "11")[2..], [(64, Some(79), level(70)), (80, None, level(90))]);
+    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90).unwrap();
+    let weather = runs_of(&weather);
+    assert_eq!(lane(&weather, "11")[0], (0, Some(31), Tile::Category(Arc::from("storm"))), "a code is its category");
+    assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("code 70")), "a code the lanes do not name is missing with the code, never another category");
+}
