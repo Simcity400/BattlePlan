@@ -1,8 +1,8 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Color, Key, Point, Rect, RectStyle, ShapedText, Tween};
-use scene_style::TypeRole;
+use scene_marks::{Color, Corners, Key, Point, Rect, RectStyle, ShapedText, Tween};
+use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::{art, unshown};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::Cell;
@@ -40,10 +40,19 @@ pub struct Columns {
     pub note: f32,
     pub height: f32,
     pub sub: bool,
+    pub tab: bool,
 }
 
 pub fn figure_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.meter;
+    let t = facts.value.text();
+    if t.look.is_missing() {
+        let m = &cx.styles.missing;
+        if t.look == Look::NotApplicable {
+            return cx.text.width(&t.drawn, &cx.ty(m.not_applicable_font));
+        }
+        return m.stub_width + m.gap + cx.text.width(&t.drawn, &cx.ty(m.words_font));
+    }
     let p = facts.printed();
     let mut w = cx.text.width(&p.drawn, &cx.ty(st.figure_font));
     if p.bound {
@@ -54,6 +63,10 @@ pub fn figure_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
 
 impl Columns {
     pub fn fit(presence: Presence, widest_figure: f32, width: f32, spec: &MeterSpec, cx: &Ctx<'_>) -> Self {
+        Self::fit_tab(presence, widest_figure, true, width, spec, cx)
+    }
+
+    pub fn fit_tab(presence: Presence, widest_figure: f32, reserve_tab: bool, width: f32, spec: &MeterSpec, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.meter;
         let tab = &cx.styles.table;
         let media = match (presence.media, spec.media) {
@@ -63,18 +76,23 @@ impl Columns {
         };
         let pair = if presence.pair { st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + media.0 } else { 0.0 };
         let note = if presence.note && width >= st.note_min_width { st.note_width } else { 0.0 };
-        let figure = st.figure_width.max(widest_figure.ceil()) + st.partial_tab_gap + tab.partial_tab_w;
+        let tab_room = if reserve_tab { st.partial_tab_gap + tab.partial_tab_w } else { 0.0 };
+        let figure = st.figure_width.max(widest_figure.ceil()) + tab_room;
         let media_room = if media.0 > 0.0 { media.0 + st.media_gap } else { 0.0 };
         let note_room = if note > 0.0 { note + st.note_gap } else { 0.0 };
-        let room = width - media_room - pair - st.name_gap - st.figure_gap - figure - note_room - st.track_min;
-        let name = (width * st.name_ratio).clamp(st.name_width, st.name_max).min(room).max(0.0);
+        let inner = (width - st.pad_x - st.pad_x).max(0.0);
+        let room = inner - media_room - pair - st.name_gap - st.figure_gap - figure - note_room;
+        let min_name = (inner * st.name_ratio).clamp(st.name_width, st.name_max);
+        let desired_track = (inner * st.track_ratio).round().clamp(st.track_min, st.track_max);
+        let max_name = (room - st.track_min).max(0.0);
+        let name = (room - desired_track).max(min_name).min(max_name).max(0.0);
         let sub = presence.sub && spec.height == crate::model::Height::Regular;
         let height = match spec.height {
             crate::model::Height::Compact => st.compact_row_height,
             crate::model::Height::Regular if sub => st.sub_row_height,
             crate::model::Height::Regular => st.row_height,
         };
-        Columns { media, pair, name, figure, note, height, sub }
+        Columns { media, pair, name, figure, note, height, sub, tab: reserve_tab }
     }
 }
 
@@ -233,28 +251,25 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         x += columns.pair + st.media_gap;
     }
     let lines = columns.sub && facts.sub.is_some();
-    let line = |up: bool| {
-        let ty = cx.ty(st.name_font);
-        let half = f32::midpoint(ty.line_height, 0.0);
-        if lines { if up { -half } else { half } } else { 0.0 }
-    };
+    let (name_dy, sub_dy) = if lines { (-st.name_rise, st.sub_drop) } else { (0.0, 0.0) };
     let named = facts.pair.or(facts.name);
     if let Some(n) = named {
         let field = if facts.pair.is_some() { Field::Pair } else { Field::Name };
-        let _ = pen.words((x, columns.name, line(true)), n, "Name", (st.name_font, cx.ink(st.name_ink)), field);
+        let _ = pen.words((x, columns.name, name_dy), n, "Name", (st.name_font, cx.ink(st.name_ink)), field);
     }
     if lines && let Some(s) = facts.sub {
-        let _ = pen.words((x, columns.name, line(false)), s, "Detail", (st.sub_font, cx.ink(st.sub_ink)), Field::Sub);
+        let _ = pen.words((x, columns.name, sub_dy), s, "Detail", (st.sub_font, cx.ink(st.sub_ink)), Field::Sub);
     }
     let note_x0 = x1 - columns.note;
     let figure_x1 = if columns.note > 0.0 { note_x0 - st.note_gap } else { x1 };
     let figure_x0 = figure_x1 - columns.figure;
-    let text_x1 = figure_x1 - st.partial_tab_gap - tab.partial_tab_w;
+    let text_x1 = if columns.tab { figure_x1 - st.partial_tab_gap - tab.partial_tab_w } else { figure_x1 };
     let track_x0 = x + columns.name + st.name_gap;
     let track_x1 = (figure_x0 - st.figure_gap).max(track_x0);
     let ty = (mid - f32::midpoint(st.track_height, 0.0)).round();
     let track = Rect::new(track_x0, ty, track_x1, ty + st.track_height);
     let radius = st.track_radius.min(f32::midpoint(st.track_height, 0.0));
+    let missing_radius = cx.radius(RadiusRole::Mark).min(f32::midpoint(st.track_height, 0.0));
     let width = track.width();
     let along = |f: f64| track_x0 + width * f as f32;
 
@@ -270,7 +285,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             pen.text(sx, 0.0, text, ink);
         }
         if value_look != Look::NotApplicable && width > 0.0 {
-            pen.marks.push(Mark::Hatch { rect: Tween::from(track), radius });
+            pen.marks.push(Mark::Hatch { rect: Tween::from(track), radius: missing_radius });
             pen.shows(Field::Fill, Shown::Missing);
         }
     } else {
@@ -358,11 +373,12 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_
     let st = &cx.styles.meter;
     let mut pen = Pen { cx, height, marks: Vec::new() };
     let (x0, x1) = span;
-    let dy = f32::midpoint(height - st.section_height, 0.0);
+    let top_gap = (height - st.section_height - st.section_after).max(0.0);
+    let dy = f32::midpoint(top_gap, -st.section_after);
     let mut right = x1;
     if let Some(c) = h.caption {
         let f = text_of(c, "Caption");
-        let t = cx.shape(&f.drawn, st.section_font, Some((x1 - x0).max(0.0)));
+        let t = cx.shape(&f.drawn, st.caption_font, Some((x1 - x0).max(0.0)));
         right -= t.width;
         pen.text(right, dy, t, cx.ink(if f.look.is_missing() { st.missing_ink } else { st.caption_ink }));
         if matches!(f.look, Look::Partial | Look::AtLeast) {
@@ -377,7 +393,7 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_
         x = pen.words((x, right - x, dy), title, "Title", (st.section_font, cx.ink(st.section_ink)), Field::Title) + st.name_gap;
     }
     if let Some(c) = h.count {
-        let _ = pen.words((x, right - x, dy), c, "Count", (st.section_font, cx.ink(st.caption_ink)), Field::Count);
+        let _ = pen.words((x, right - x, dy), c, "Count", (st.caption_font, cx.ink(st.caption_ink)), Field::Count);
     }
     let name = h.title.map(|t| name_of(t).spoken).unwrap_or_default();
     Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new() }
@@ -387,8 +403,8 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, cx: &Ctx<'_>
     for (n, m) in row.marks.iter().enumerate() {
         let k = key.child(n);
         match m {
-            Mark::Track { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
-            Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
+            Mark::Track { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT)),
+            Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT)),
             Mark::Hatch { rect, radius } => out.b.hatch(k, *rect, &hatch(cx, *radius)),
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),

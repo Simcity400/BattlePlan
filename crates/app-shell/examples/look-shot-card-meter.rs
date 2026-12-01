@@ -12,7 +12,8 @@ use widget_card::{ArtShape, Card, CardBuilder, CardModel};
 use widget_core::art::ArtAtlas;
 use widget_core::body::Subject;
 use widget_core::value::Reason;
-use widget_core::{Art, Body, Clock, Ctx, Format, FrameContent, Nav, NumberFormat, Panel, Percent, Text, TextValue, TimeChip};
+use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Nav, NumberFormat, Panel, Percent, Text, TextValue, TimeChip, Value};
+use widget_meter::{MeterBuilder, MeterModel, Meters, Who as MeterWho};
 
 const USAGE: &str = "usage: look-shot-card-meter <spec.json> <out folder>";
 
@@ -43,6 +44,8 @@ struct Spec {
     old: Option<PathBuf>,
     #[serde(default)]
     card: Option<CardSpecJson>,
+    #[serde(default)]
+    meter: Option<MeterSpecJson>,
     states: Vec<State>,
 }
 
@@ -84,6 +87,39 @@ struct CardRowJson {
     missing_name: bool,
     #[serde(default)]
     missing_art: bool,
+}
+
+#[derive(Deserialize)]
+struct MeterSpecJson {
+    label: String,
+    #[serde(default)]
+    note_label: Option<String>,
+    #[serde(default)]
+    pictures: bool,
+    rows: Vec<MeterRowJson>,
+}
+
+#[derive(Deserialize)]
+struct MeterRowJson {
+    key: String,
+    #[serde(default)]
+    section: Option<String>,
+    #[serde(default)]
+    count: Option<String>,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
+    badge: Option<u32>,
+    #[serde(default)]
+    thousandths: Option<i64>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    missing_progress: bool,
+    #[serde(default)]
+    missing_note: Option<String>,
 }
 
 fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> [u8; 3] {
@@ -395,6 +431,107 @@ fn shoot_card(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     Ok(shot)
 }
 
+fn meter_model(spec: &Spec, cfg: &MeterSpecJson, missing: bool, empty: bool) -> Result<widget_core::model::Valid<MeterModel>, String> {
+    let mut b = MeterBuilder::new(spec.hour, &cfg.label, Format::Number(NumberFormat::new(0).percent(Percent::Fraction)));
+    if cfg.pictures {
+        b.pictures();
+    }
+    if let Some(nl) = &cfg.note_label {
+        b.note_label(nl);
+    }
+    if !empty {
+        for r in &cfg.rows {
+            if let Some(sec) = &r.section {
+                let s = b.section(&r.key, known_text(sec)?);
+                if let Some(c) = &r.count {
+                    let _ = s.count(known_text(c)?);
+                }
+                continue;
+            }
+            let mut who = MeterWho::new(known_text(&r.name)?);
+            if let Some(badge) = r.badge {
+                let short: String = r.name.chars().take(3).collect();
+                who = who.art(Art::new(format!("badge:{badge}"), short));
+            }
+            let unread = missing && r.missing_progress;
+            let val = if unread {
+                Value::NotRecorded(reason("Progress was not recorded at this hour."))
+            } else {
+                let t = r.thousandths.unwrap_or(0);
+                Value::known(Fixed::new(i128::from(t), 3).map_err(|e| format!("{e:?}"))?)
+            };
+            let max = Value::known(Fixed::integer(1));
+            let mut row = b.meter(&r.key, who, val, max);
+            if let Some(sub) = &r.sub {
+                row = row.sub(known_text(sub)?);
+            }
+            let note = if unread { r.missing_note.as_deref() } else { r.note.as_deref() };
+            if let Some(n) = note {
+                let _ = row.note(known_text(n)?);
+            }
+        }
+    }
+    b.build().map_err(|e| format!("{e:?}"))
+}
+
+fn shoot_meter(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &State) -> Result<Shot, String> {
+    let cfg = spec.meter.as_ref().ok_or_else(|| "missing meter section in spec".to_owned())?;
+    let scale = Scale::new(1.0).map_err(|e| format!("{e:?}"))?;
+    let tokens = Tokens::resolve(Theme::built_in(mode), scale);
+    let styles = FamilyStyles::at(scale);
+    let cx = Ctx::new(&tokens, &styles, text.as_ref(), app_harness::ctx_revision(mode, 1.0)).with_art(&Atlas);
+    let size = (spec.size.0 as f32, spec.size.1 as f32);
+    let subject = Subject { subject: "these meters".into(), things: "meters".into(), loading_label: None, pinned: true };
+    let mut panel: Panel<Meters> = Panel::new(frame(spec), subject, size);
+    let built = meter_model(spec, cfg, state.missing, state.empty)?;
+    panel.set_body(if state.empty { Body::Empty { reason: widget_core::body::EmptyReason::Nothing { message: None, partial: false } } } else { Body::Picture });
+    panel.set_model(built, None);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.0));
+    let pointer = state.hover.and_then(|i| {
+        let l = panel.layout()?;
+        let r = l.row_rect(i);
+        let x = match state.hover_x {
+            Some(f) => r.x0 + r.width() * f,
+            None => r.x0 + r.width() * 0.56,
+        };
+        Some(Point::new(x, r.centre().y))
+    });
+    if let Some(at) = pointer {
+        panel.pointer_move(&cx, at);
+    }
+    if let Some(row) = state.pin {
+        panel.focus(&cx, true);
+        panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
+        for _ in 0..row {
+            panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
+        }
+        panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
+    }
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.0));
+    let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
+    let look = app_harness::family_page::look(&tokens);
+    off.renderer.set_backdrop(look.backdrop);
+    off.renderer.set_tier(GlassTier::Full);
+    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    for i in 0..8u32 {
+        off.renderer.set_art(&gpu.queue, ArtId(BADGE_BASE + i), &format!("badge {i}"), 32, 32, &badge_pixels(i, 32, 32)).map_err(|e| format!("{e:?}"))?;
+    }
+    if let Some(icon) = &spec.icon {
+        let path = if mode == Mode::Dark { icon.replace("{theme}", "dark") } else { icon.replace("{theme}", "light") };
+        let (w, h, px) = icon_pixels(Path::new(&path))?;
+        off.renderer.set_art(&gpu.queue, ArtId(ICON), "icon", w, h, &px).map_err(|e| format!("{e:?}"))?;
+    }
+    let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page }).map_err(|e| format!("{e:?}"))?;
+    off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
+    let mut shot = off.shot(gpu);
+    if let Some(tip) = panel.tooltip() {
+        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+    }
+    Ok(shot)
+}
+
 fn run(spec_path: &Path, out: &Path) -> Result<(), String> {
     let bytes = std::fs::read(spec_path).map_err(|e| format!("{}: {e}", spec_path.display()))?;
     let spec: Spec = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
@@ -405,6 +542,7 @@ fn run(spec_path: &Path, out: &Path) -> Result<(), String> {
         for state in &spec.states {
             let shot = match spec.kind.as_str() {
                 "card" => shoot_card(&gpu, &text, &spec, mode, state)?,
+                "meter" => shoot_meter(&gpu, &text, &spec, mode, state)?,
                 other => return Err(format!("unknown kind: {other}")),
             };
             let name = format!("{}_{theme}_{}", spec.name, state.name);
