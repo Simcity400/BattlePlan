@@ -73,6 +73,11 @@
    "role": "text-primary",
    "on": ["chipBand+chipSelectedBand"]
   },
+  "viewMenuInk": {
+   "role": "text-primary",
+   "on": ["chipBand", "chipHoverBand"]
+  },
+  "viewMenuRadius": "radius-round",
   "gripMark": "text-tertiary",
   "menuMark": "text-tertiary",
   "menuHoverMark": {

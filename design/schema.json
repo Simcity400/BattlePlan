@@ -55,6 +55,7 @@
  },
  "explicit": {
   "frame.panelRadius": "radius",
+  "frame.viewMenuRadius": "radius",
   "legend.swatchRadius": "radius",
   "missing.stubRadius": "radius",
   "table.behindBarRadius": "radius",
@@ -193,6 +194,8 @@
    "chipHeldInk",
    "viewInk",
    "viewSelectedInk",
+   "viewMenuInk",
+   "viewMenuRadius",
    "gripMark",
    "menuMark",
    "menuHoverMark",
