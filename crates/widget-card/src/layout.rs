@@ -62,6 +62,7 @@ pub struct Geo {
     pub state: Option<(f32, f32)>,
     pub gutter: (f32, f32),
     pub span: (f32, f32),
+    pub meter_room: f32,
     pub meter_figure: f32,
     pub item_meter_figure: f32,
 }
@@ -77,9 +78,10 @@ pub fn art_size(shape: ArtShape, cx: &Ctx<'_>) -> (f32, f32) {
 }
 
 impl Geo {
-    pub fn of(spec: &CardSpec, body: Rect, figures: (f32, f32), cx: &Ctx<'_>) -> Self {
+    pub fn of(spec: &CardSpec, body: Rect, has: (bool, bool), figures: (f32, f32), cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.card;
-        let (x0, x1) = (body.x0, body.x1);
+        let x0 = (body.x0 + st.pad_x).min(body.x1);
+        let x1 = (body.x1 - st.pad_x).max(x0);
         let compact = body.width() < st.compact_below && spec.place;
         let item_height = match spec.art {
             Some(ArtShape::Icon) => st.item_short_height,
@@ -111,8 +113,8 @@ impl Geo {
             fits.then_some(at)
         };
         let state = give(spec.state, if compact { st.state_width.min(st.state_narrow) } else { st.state_width });
-        let figure = give(!compact, st.figure_width);
-        let meter_w = if compact { 0.0 } else { st.item_meter_width.min(right - title_x - st.title_min - st.gap).max(0.0) };
+        let figure = give(!compact && has.0, st.figure_width);
+        let meter_w = if compact || !has.1 { 0.0 } else { st.item_meter_width.min(right - title_x - st.title_min - st.gap).max(0.0) };
         let meter = (meter_w > 0.0).then(|| {
             let at = (right - meter_w, right);
             right = at.0 - st.gap;
@@ -126,7 +128,8 @@ impl Geo {
         });
         let gutter = (x0, if spec.gutter { (x0 + st.gutter_width).min(x1) } else { x0 });
         let span = (if spec.gutter { (x0 + st.gutter_width + st.gutter_gap).min(x1) } else { x0 }, x1);
-        Geo { compact, item_height, date, flag, art, title: (title_x, title_w), place, meter, figure, state, gutter, span, meter_figure: figures.0, item_meter_figure: figures.1 }
+        let meter_room = if spec.gutter { (body.width() - st.gutter_width - st.gutter_gap).max(0.0) } else { body.width() };
+        Geo { compact, item_height, date, flag, art, title: (title_x, title_w), place, meter, figure, state, gutter, span, meter_room, meter_figure: figures.0, item_meter_figure: figures.1 }
     }
 }
 
@@ -138,6 +141,7 @@ pub struct Placed {
     pub top: f32,
     pub height: f32,
     pub focused: bool,
+    pub hovered: bool,
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
@@ -151,6 +155,7 @@ pub struct PlacedHero {
     pub key: Arc<str>,
     pub rect: Rect,
     pub focused: bool,
+    pub hovered: bool,
     pub drawn: HeroDrawn,
     pub ids: Ids,
     pub stamp: Stamp,
@@ -330,16 +335,18 @@ fn widest(facts: &[(usize, RowFacts<'_>)], kind: RowKind, base: f32, cx: &Ctx<'_
 fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.card;
     let spec = &model.spec.0;
-    let flag = crate::facts::flag_of(&model.head).filter(|_| body.width() >= st.flag_column);
-    let x0 = body.x0 + if flag.is_some() { st.flag_column } else { 0.0 };
+    let left = (body.x0 + st.pad_x).min(body.x1);
+    let right = (body.x1 - st.pad_x).max(left);
+    let flag = crate::facts::flag_of(&model.head).filter(|_| right - left >= st.flag_column);
+    let x0 = left + if flag.is_some() { st.flag_column } else { 0.0 };
     let n = spec.heroes.len();
-    let avail = (body.x1 - x0).max(0.0);
+    let avail = (right - x0).max(0.0);
     let per = if n == 0 { 1 } else { ((avail / st.hero_min_width).floor() as usize).clamp(1, n) };
     let column = avail / per as f32;
     let lines = n.div_ceil(per);
     let height = if n == 0 && flag.is_none() { 0.0 } else { (lines.max(1) as f32 * st.hero_height).max(st.flag_top + st.flag_h) };
     let before = prior.map(|p| &p.head);
-    let flag_rect = Rect::from_size(body.x0, st.flag_top, st.flag_w, st.flag_h);
+    let flag_rect = Rect::from_size(left, st.flag_top, st.flag_w, st.flag_h);
     let (flag, flag_marks, flag_stamp) = match flag {
         Some(a) => {
             let kept = before.and_then(|b| b.flag.as_ref().filter(|(r, held)| *r == flag_rect && held == a).map(|_| (b.flag_marks.clone(), b.flag_stamp)));
@@ -355,16 +362,18 @@ fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&
         .map(|(k, h)| {
             let (line, slot) = (k / per, k % per);
             let x = (x0 + slot as f32 * column).round();
-            let rect = Rect::new(x, line as f32 * st.hero_height, (x + column).round().min(body.x1), (line + 1) as f32 * st.hero_height);
-            let focused = state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Hero(f)) if *f == h.key);
+            let rect = Rect::new(x, line as f32 * st.hero_height, (x + column).round().min(right), (line + 1) as f32 * st.hero_height);
+            let focused = (state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Hero(f)) if *f == h.key))
+                || matches!(&state.list.pinned, Some(CardTarget::Hero(f)) if *f == h.key);
+            let hovered = matches!(&state.list.hover, Some(CardTarget::Hero(f)) if *f == h.key);
             let then = crate::model::then_key(&h.key);
             let reused = prior.and_then(|p| {
                 let b = p.head.heroes.iter().find(|b| b.key == h.key)?;
-                let same = b.rect == rect && b.focused == focused && p.model.head.get(&h.key) == model.head.get(&h.key) && p.model.head.get(&then) == model.head.get(&then);
+                let same = b.rect == rect && b.focused == focused && b.hovered == hovered && p.model.head.get(&h.key) == model.head.get(&h.key) && p.model.head.get(&then) == model.head.get(&then);
                 same.then(|| (b.drawn.clone(), b.stamp))
             });
             let (drawn, stamp) = reused.unwrap_or_else(|| (draw::hero(&hero(spec, &model.head, h), rect, cx), Stamp::fresh()));
-            PlacedHero { key: h.key.clone(), rect, focused, drawn, ids: Ids::hero(&h.key), stamp }
+            PlacedHero { key: h.key.clone(), rect, focused, hovered, drawn, ids: Ids::hero(&h.key), stamp }
         })
         .collect();
     Head { height, flag, flag_marks, flag_stamp, heroes }
@@ -380,7 +389,8 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let meter_cols = widget_meter::Cols::of(&model.meters.rows);
     let head = head_layout(model, body, state, prior.as_ref(), cx);
     let head_top = st.pad_top;
-    let base_geo = Geo::of(&model.spec.0, body, (st.meter_figure, st.item_meter_figure), cx);
+    let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| kind(t, &cols, i) == RowKind::Item && !matches!(t.cell(i, c), Cell::Empty)));
+    let base_geo = Geo::of(&model.spec.0, body, (has_item(cols.figure), has_item(cols.meter)), (st.meter_figure, st.item_meter_figure), cx);
     let mut tops = Vec::with_capacity(t.len());
     let mut y = head_top + head.height;
     for i in 0..t.len() {
@@ -412,7 +422,9 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         let key = &t.rows()[i].key;
         let (top, height) = tops[i];
         let row_kind = kind(t, &cols, i);
-        let focused = state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key);
+        let focused = (state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key))
+            || matches!(&state.list.pinned, Some(CardTarget::Row(k)) if k == key);
+        let hovered = matches!(&state.list.hover, Some(CardTarget::Row(k)) if k == key);
         let mk = meter_key(t, &cols, i);
         let reused = before.and_then(|(pm, pn)| {
             let j = kept.iter().position(|p| &p.key == key)?;
@@ -420,7 +432,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let was = at(&pm.rows, p.index, key)?;
             let pk = meter_key(&pm.rows, &cols, was.1);
             let meter_same = pk == mk && unchanged(meter_at(Some(model), mk), meter_at(Some(pm), pk), None) && unchanged(meter_at(next, mk), meter_at(pn, pk), None);
-            let context = meter_same && p.height == height && p.kind == row_kind && p.focused == focused;
+            let context = meter_same && p.height == height && p.kind == row_kind && p.focused == focused && p.hovered == hovered;
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -440,7 +452,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             RowFacts::Item(item) => item.date.and_then(|d| d.hour()),
             _ => None,
         };
-        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, top, height, focused, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, top, height, focused, hovered, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, extent, scroll, visible }
 }
