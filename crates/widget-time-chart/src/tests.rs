@@ -280,6 +280,33 @@ fn clicking_a_marker_seeks_to_its_hour_and_a_legend_entry_focuses_its_series() {
     assert!(dimmed.layout.line(&RowKey::from("GER")).unwrap().opacity < 1.0);
 }
 
+fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, size);
+    panel.set_body(widget_core::Body::Picture);
+    panel
+}
+
+#[test]
+fn clicking_an_icon_over_a_nearby_tick_seeks_to_the_icon() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut panel = chart_panel((800.0, 260.0));
+    panel.set_model(widget_core::model::Valid::new(crowded()).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    let (icon, tick) = (&l.markers[0], &l.markers[1]);
+    assert!(icon.icon.is_some() && tick.icon.is_none());
+    let at = Point::new(icon.hit.centre().x, l.marker_lane.centre().y);
+    let tick_x = icon.hit.centre().x + (tick.at - icon.at) * l.px_per_hour;
+    assert!((tick_x - at.x).abs() < f32::midpoint(tick.hit.width(), 0.0), "the tick's hit reaches under the icon's centre");
+    let _ = panel.pointer_move(&cx, at);
+    let mut intents = panel.press(&cx, at, widget_core::Button::Primary);
+    intents.extend(panel.release(&cx, at, widget_core::Button::Primary));
+    assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }], "the icon painted over the tick takes the click");
+}
+
 #[test]
 fn time_ticks_label_days_months_and_years_as_today() {
     let st = FamilyStyles::at(Scale::ONE).time_chart;
