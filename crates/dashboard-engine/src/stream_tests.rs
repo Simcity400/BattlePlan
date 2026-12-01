@@ -1762,3 +1762,42 @@ fn a_subjects_seed_without_coverage_cannot_publish_exact_empty_history() {
     let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None });
     assert_eq!(damaged_chunk(&found), Some(early), "a seed with no lit or dark declaration is damage of its unit: {found:?}");
 }
+
+#[test]
+fn a_report_withholding_revokes_an_already_exact_paused_picture() {
+    let branch = Span::new(480_000, 480_000 + YEAR).unwrap();
+    let root = Root::new("revoke-exact", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.first() + 3_000, true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.first() + 2_000), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the paused prefix first displays its exact score");
+    assert_eq!(page.hosted(0).frame().time, Some(widget_core::TimeChip::Live { playing: false }));
+
+    let mut flight = self::page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    flight.progress(&mut store);
+    let in_flight = flight.frame(&clock).requests;
+    assert_eq!(in_flight.len(), 1);
+    let exact_reply = store.read(&scores(), &in_flight[0]);
+    assert!(matches!(exact_reply.found, Found::Reading { quality: Quality::Exact, .. }));
+
+    let reason = "the fold refused hour 483001 of the scores";
+    report(&root, &[(scores(), dataset::Reported::Withheld(reason.to_owned()))]);
+
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    let Body::Failed { failure, .. } = page.hosted(0).body() else {
+        panic!("the withholding revokes the already exact paused picture: {:?}", page.hosted(0).body());
+    };
+    assert!(failure.detail.contains(reason), "{}", failure.detail);
+
+    flight.progress(&mut store);
+    assert!(flight.deliver(exact_reply));
+    flight.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    settle_paused(&mut flight, &mut store, &kit, &clock);
+    let Body::Failed { failure: flight_failure, .. } = flight.hosted(0).body() else {
+        panic!("an in-flight exact reply does not survive a report change: {:?}", flight.hosted(0).body());
+    };
+    assert!(flight_failure.detail.contains(reason), "{}", flight_failure.detail);
+}
