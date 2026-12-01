@@ -154,3 +154,62 @@ pub(crate) fn temp_dir(name: &str) -> TempDir {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     TempDir(std::env::temp_dir().join(format!("bake-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
 }
+
+pub(crate) struct Touches {
+    shown: Shown<u32>,
+    peek: bool,
+}
+
+impl Fold for Touches {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let touched = if self.peek { usize::from(at.holders().country(0).is_some()) } else { at.input(0).touched().len() };
+        let count = number(i64::try_from(touched).unwrap_or(i64::MAX));
+        if self.shown.has(1) {
+            self.shown.set_cell(1, 0, count);
+        } else {
+            self.shown.set(1, key(1), vec![count]);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+fn touches(peek: bool) -> Box<dyn Fold> {
+    Box::new(Touches { shown: Shown::new(vec![Column::new("touched", "touched")]), peek })
+}
+
+pub(crate) static MILITARY: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(false),
+};
+
+pub(crate) static NAVAL: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["naval_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(false),
+};
