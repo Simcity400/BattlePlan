@@ -108,7 +108,7 @@ pub enum Found {
     Nothing,
     Outside,
     Failed(String),
-    Damaged { chunk: timeline::Span, why: String },
+    Damaged { chunk: timeline::Span, why: String, bake: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,31 +132,23 @@ impl Damage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mend {
-    Reported,
-    Mended,
-    Settled,
-}
-
 #[derive(Clone, Debug)]
 struct Broken {
     damage: Damage,
     why: String,
-    mend: Mend,
+    bake: u64,
+    settled: bool,
+    asking: bool,
 }
 
 impl Broken {
     fn blocks(&self, source: &Source, extent: Option<timeline::Span>, hour: i32) -> bool {
-        self.mend != Mend::Mended && self.damage.blocks(source, extent, hour)
+        !self.asking && self.damage.blocks(source, extent, hour)
     }
 
     fn failure(&self) -> widget_core::body::Failure {
         let named = self.damage.named();
-        let detail = match self.mend {
-            Mend::Settled => format!("{named} It was baked again and reads with the same damage ({}), so it is not baked again until you retry.", self.why),
-            Mend::Reported | Mend::Mended => named.clone(),
-        };
+        let detail = if self.settled { format!("{named} It was baked again and reads with the same damage ({}), so it is not baked again until you retry.", self.why) } else { named.clone() };
         widget_core::body::Failure { reason: Some(named), detail }
     }
 }
@@ -605,7 +597,7 @@ impl Engine {
         let at = self.index(source).unwrap_or_else(|| panic!("source {source} is not live"));
         let instance = self.sources[at].instance.clone();
         let settled = self.broken.len();
-        self.broken.retain(|b| !(b.mend == Mend::Settled && b.damage.instance == instance));
+        self.broken.retain(|b| !(b.settled && b.damage.instance == instance));
         let unsettled = self.broken.len() != settled;
         let source = &mut self.sources[at];
         let mut cleared = false;
@@ -622,13 +614,24 @@ impl Engine {
     }
 
     pub fn repaired(&mut self, damage: &Damage) {
-        for broken in self.broken.iter_mut().filter(|b| b.damage == *damage) {
-            broken.mend = Mend::Mended;
+        self.ask_again(|d| d == damage);
+    }
+
+    pub fn bake_ended(&mut self) {
+        self.ask_again(|_| true);
+    }
+
+    fn ask_again(&mut self, chosen: impl Fn(&Damage) -> bool) {
+        for broken in self.broken.iter_mut().filter(|b| chosen(&b.damage)) {
+            broken.asking = true;
         }
-        for source in self.sources.iter_mut().filter(|s| s.instance == damage.instance) {
+        for source in &mut self.sources {
+            if !self.broken.iter().any(|b| b.damage.instance == source.instance && chosen(&b.damage)) {
+                continue;
+            }
             source.asked.clear();
             source.read = None;
-            for a in source.answers.iter_mut().filter(|a| matches!(&a.answer, Answer::Damaged(d) if d == damage)) {
+            for a in source.answers.iter_mut().filter(|a| matches!(&a.answer, Answer::Damaged(d) if chosen(d))) {
                 a.answer = Answer::Retried;
             }
         }
@@ -654,25 +657,28 @@ impl Engine {
         source.late = source.late.max(self.shown - asked.shown);
         let answer = match found {
             Found::Reading { shows, quality, content } => {
-                self.broken.retain(|b| !(b.mend == Mend::Mended && b.damage.blocks(source, extent, request.hour)));
+                self.broken.retain(|b| !(b.asking && b.damage.blocks(source, extent, request.hour) && shows >= b.damage.chunk.first()));
                 Answer::Reading(Reading { hour: request.hour, shows, quality, content, generation })
             }
             Found::Nothing => Answer::Nothing,
             Found::Outside => Answer::Outside,
             Found::Failed(why) => Answer::Failed(why),
-            Found::Damaged { chunk, why } => {
+            Found::Damaged { chunk, why, bake } => {
                 let damage = Damage { instance: source.instance.clone(), chunk };
                 match self.broken.iter_mut().find(|b| b.damage == damage) {
                     None => {
-                        self.broken.push(Broken { damage: damage.clone(), why, mend: Mend::Reported });
+                        self.broken.push(Broken { damage: damage.clone(), why, bake, settled: false, asking: false });
                         self.reports.push(damage.clone());
                     }
-                    Some(b) if b.mend == Mend::Mended && b.why == why => b.mend = Mend::Settled,
-                    Some(b) if b.mend == Mend::Mended => {
-                        *b = Broken { damage: damage.clone(), why, mend: Mend::Reported };
+                    Some(b) if b.why != why => {
+                        *b = Broken { damage: damage.clone(), why, bake: bake.max(b.bake), settled: false, asking: false };
                         self.reports.push(damage.clone());
                     }
-                    Some(_) => {}
+                    Some(b) => {
+                        b.settled |= bake > b.bake;
+                        b.bake = b.bake.max(bake);
+                        b.asking = false;
+                    }
                 }
                 if damage.blocks(source, extent, request.hour) {
                     return Delivered::Taken(settled(source, &self.broken, extent, cadence, generation));

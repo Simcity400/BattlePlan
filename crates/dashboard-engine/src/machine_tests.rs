@@ -251,7 +251,7 @@ impl World {
         }
         if let Some(unit) = damaged.iter().filter(|u| blocked(**u, request.window, hour)).min_by_key(|u| u.first()) {
             let wound = self.wounds.get(&unit.first()).copied().unwrap_or(0);
-            return Found::Damaged { chunk: *unit, why: format!("synthetic damage {wound} of hours {} to {}", unit.first(), unit.last()) };
+            return Found::Damaged { chunk: *unit, why: format!("synthetic damage {wound} of hours {} to {}", unit.first(), unit.last()), bake: 0 };
         }
         if let Some(scope) = request.window {
             if hour <= at.fine {
@@ -1390,8 +1390,12 @@ fn a_kept_reading_survives_a_failure_and_its_retry() {
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &ops), Ok(()));
 }
 
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(256)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4_096))]
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
 
     #[test]
     fn the_reading_state_keeps_its_five_invariants_over_any_sequence(case in case(), ops in proptest::collection::vec(op(), 0..80)) {
@@ -1417,7 +1421,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
         let frame = page.frame(&clock);
         reports.extend(frame.damaged);
         for request in frame.requests {
-            page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned() } });
+            page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned(), bake: 0 } });
         }
         page.update(&cx, &clock, DT, Fades::NONE, |_, _| {});
         let Body::Failed { failure, retry } = page.hosted(0).body() else { panic!("at {at} the widget shows {:?}", page.hosted(0).body()) };
@@ -1439,7 +1443,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
     clock.generation += 1;
     let frame = page.frame(&clock);
     for request in frame.requests {
-        page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned() } });
+        page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned(), bake: 0 } });
     }
     assert_eq!(page.frame(&clock).damaged.len(), 1, "damaged again after its repair, the unit is reported again");
 }

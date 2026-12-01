@@ -666,7 +666,7 @@ fn a_repair_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_an
     let unit = timeline::Span::new(4_320, 4_487).unwrap();
     let first = clock(4_319.25, 15.0, true, 0);
     for request in page.frame(&first).requests {
-        let found = if request.hour == 4_320 { Found::Damaged { chunk: unit, why: CHECKSUM.to_owned() } } else { exact(&request).found };
+        let found = if request.hour == 4_320 { Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } } else { exact(&request).found };
         page.deliver(Delivery { request, found });
     }
     page.update(&kit.cx(), &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -694,7 +694,7 @@ fn a_damaged_unit_is_reported_once_per_generation_even_across_its_widgets_remova
     let damage = |page: &mut Page| {
         let frame = page.frame(&paused);
         for request in frame.requests {
-            page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned() } });
+            page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
         }
         frame.damaged.len() + page.frame(&paused).damaged.len()
     };
@@ -892,7 +892,7 @@ fn repair_covers_reads_already_in_flight() {
     let playing = clock(100.25, 15.0, true, 0);
     let asked = page.requests(&playing);
     assert_eq!(asked.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101]);
-    page.deliver(Delivery { request: asked[0], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned() } });
+    page.deliver(Delivery { request: asked[0], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
     page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     let later = clock(100.5, 15.0, true, 0);
     let frame = page.frame(&later);
@@ -901,7 +901,7 @@ fn repair_covers_reads_already_in_flight() {
     for request in page.requests(&later) {
         page.deliver(exact(&request));
     }
-    assert!(!page.deliver(Delivery { request: asked[1], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned() } }), "a read made before the repair does not land after it");
+    assert!(!page.deliver(Delivery { request: asked[1], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } }), "a read made before the repair does not land after it");
     let at = clock(101.0, 0.0, false, 0);
     for request in page.requests(&at) {
         page.deliver(exact(&request));
@@ -966,7 +966,7 @@ fn repair_after_source_replacement() {
     let unit = timeline::Span::new(0, 167).unwrap();
     let paused = clock(12.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned() } });
+        page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
     }
     page.arrange(Vec::new()).unwrap();
     page.arrange(vec![placement("army-size", "race", rect)]).unwrap();

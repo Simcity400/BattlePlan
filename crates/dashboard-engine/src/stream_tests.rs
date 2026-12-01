@@ -1347,7 +1347,7 @@ fn a_subjects_unit_without_its_initial_seed_cannot_be_shown_as_exact_empty_histo
     let good = history(branch, 5, &[]);
     root.write(&pairs(), &good, branch.last(), true);
     let early = dataset::chunks(branch)[0];
-    let mut bad = good.clone();
+    let mut bad = good;
     assert!(!bad[0].1.is_empty(), "the first entry seeds the relations open at the chunk's start");
     bad[0].1.clear();
     rewrite_hours(&root, &pairs(), early, &bad);
@@ -1471,13 +1471,13 @@ fn a_paused_unit_rebuilt_into_identical_bad_bytes_stops_requesting_repairs() {
     frames(&mut page, &mut store, &mut reports);
     assert_eq!(reports.len(), 1, "the damage is reported once");
     std::fs::write(&path, &bad).unwrap();
-    store.repaired(&reports[0]);
-    page.repaired(&reports[0]);
+    store.bake_ended();
+    page.bake_ended();
     frames(&mut page, &mut store, &mut reports);
-    assert_eq!(reports.len(), 1, "a rebuild that reads the same damage again asks for no further repair");
+    assert_eq!(reports.len(), 1, "a bake that writes the same damage again asks for no further repair");
     let named = dataset::Failure::Damaged { instance: scores(), chunk: early }.to_string();
     let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("the widget shows {:?}", page.hosted(0).body()) };
-    assert!(failure.detail.contains(&named), "the settled failure names the unit: {}", failure.detail);
+    assert!(failure.detail.contains(&named) && failure.detail.contains("baked again"), "the settled failure names the unit and says it was baked again: {}", failure.detail);
     assert!(page.retry(0), "the user's retry asks for the unit again");
     frames(&mut page, &mut store, &mut reports);
     assert_eq!(reports.len(), 2, "and reports it once more");
