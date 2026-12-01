@@ -385,3 +385,143 @@ fn a_witnessed_same_id_reopen_survives_a_cold_chunk_start() {
     assert_eq!(runs(&continuous), vec![(1, 4_314, Some(4_319)), (2, 4_320, None)], "the continuous fold ends the witnessed run and starts its successor on the new lane");
     assert_eq!(runs(&read), runs(&continuous), "a writer starting cold at the reopen says the same");
 }
+
+fn history_stream(hours: std::ops::RangeInclusive<i32>, seeds: &[i32], mut say: impl FnMut(&mut HistoryOut, i32)) -> Vec<(i32, Vec<u8>)> {
+    let mut out = HistoryOut::new();
+    let first = *hours.start();
+    hours
+        .map(|hour| {
+            out.begin(hour);
+            say(&mut out, hour);
+            history_hour(&mut out, hour, hour == first || seeds.contains(&hour))
+        })
+        .collect()
+}
+
+#[test]
+fn resuming_from_open_runs_preserves_recorded_start_order() {
+    let hours = history_stream(100..=102, &[], |out, hour| {
+        out.lit();
+        match hour {
+            100 => out.present(9, 1, 0, true),
+            101 => out.present(2, 1, 0, true),
+            _ => out.absent(9),
+        }
+    });
+    let continuous = replayed(&hours[..2]);
+    let mut resumed = HistoryReplay::resume(continuous.open().cloned().collect(), continuous.dark().cloned());
+    assert_eq!(resumed.runs, continuous.runs, "a replay resumed from its own open runs holds them in their recorded order");
+    let mut decoder = Decoder::default();
+    decoder.hour(100, &hours[0].1).unwrap();
+    decoder.hour(101, &hours[1].1).unwrap();
+    let records = decoder.hour(102, &hours[2].1).unwrap();
+    let mut through = continuous.clone();
+    through.hour(102, &records, |_, _| {});
+    resumed.hour(102, &records, |_, _| {});
+    assert_eq!(resumed.runs, through.runs, "and the next hour's close lands on the same run");
+}
+
+#[test]
+fn a_reported_start_under_a_reused_id_agrees_at_warm_and_cold_seeds() {
+    for (lane, began) in [(1, true), (2, false)] {
+        let warm = history_stream(250..=256, &[], |out, hour| {
+            out.lit();
+            match hour {
+                250 => out.present(7, 1, 0, false),
+                256 => out.present(7, lane, 0, began),
+                _ => {}
+            }
+        });
+        let mut cold = HistoryOut::new();
+        cold.begin(256);
+        cold.lit();
+        cold.present(7, lane, 0, began);
+        let (_, seed) = history_hour(&mut cold, 256, true);
+        assert_eq!(warm[6].1, seed, "lane {lane}, began {began}: the seed a warm writer takes at 256 is the seed a writer starting there writes");
+        let mut through = warm[..6].to_vec();
+        through.push((256, seed));
+        assert_eq!(replayed(&through).runs, replayed(&warm).runs, "lane {lane}, began {began}: a reader carrying the run reads the cold seed as the warm one");
+    }
+}
+
+#[test]
+fn a_dark_chunk_seed_preserves_a_witnessed_close() {
+    let say = |out: &mut HistoryOut, hour: i32| {
+        if hour < 100 {
+            out.lit();
+            out.present(7, 1, 0, false);
+            out.present(8, 1, 0, false);
+        } else {
+            out.absent(7);
+            out.dark(Dark::Blind(Arc::from("the remaining relations cannot be read")));
+        }
+    };
+    let deltas = history_stream(98..=100, &[], say);
+    let seeded = history_stream(98..=100, &[100], say);
+    let continuous = replayed(&deltas);
+    let ends: Vec<(u64, Option<i32>, bool)> = continuous.runs.iter().map(|r| (r.key, r.end, r.unseen)).collect();
+    assert_eq!(ends, vec![(7, Some(99), false), (8, Some(99), true)], "the deltas end 7 as witnessed and 8 unseen");
+    assert_eq!(replayed(&seeded).runs, continuous.runs, "a chunk starting at 100 keeps the witnessed end in its seed");
+}
+
+#[test]
+fn a_run_presented_after_visibility_recovers_reaches_the_hour_delta() {
+    let say = |out: &mut HistoryOut, hour: i32| {
+        if hour == 99 {
+            out.lit();
+        } else {
+            out.dark(Dark::Blind(Arc::from("the first input failed")));
+            out.lit();
+            out.present(7, 1, 20, true);
+        }
+    };
+    let deltas = replayed(&history_stream(99..=100, &[], say));
+    let seeded = replayed(&history_stream(99..=100, &[100], say));
+    assert_eq!(deltas.dark(), None, "the hour ends lit");
+    assert_eq!(deltas.open().map(|r| (r.key, r.start, r.held_before)).collect::<Vec<_>>(), vec![(7, 100, false)], "the run opened after the light returned reaches the delta");
+    assert_eq!(deltas.runs, seeded.runs, "and the delta says what the seed says");
+}
+
+#[test]
+fn an_open_callback_sees_omitted_seed_keys_already_closed() {
+    let say = |out: &mut HistoryOut, hour: i32| {
+        out.lit();
+        if hour == 99 {
+            out.present(9, 1, 0, false);
+        } else {
+            out.absent(9);
+            out.present(2, 1, 0, true);
+        }
+    };
+    for seeds in [&[][..], &[100]] {
+        let hours = history_stream(99..=100, seeds, say);
+        let mut decoder = Decoder::default();
+        let mut replay = HistoryReplay::default();
+        replay.hour(99, &decoder.hour(99, &hours[0].1).unwrap(), |_, _| {});
+        let mut open_at_open = Vec::new();
+        replay.hour(100, &decoder.hour(100, &hours[1].1).unwrap(), |event, runs| {
+            if let crate::stream_replay::HistoryEvent::Opened(_) = event {
+                open_at_open.push(runs.iter().filter(|r| r.end.is_none()).count());
+            }
+        });
+        assert_eq!(open_at_open, vec![1], "seeds {seeds:?}: when 2 opens, 9 has already closed");
+    }
+}
+
+#[test]
+fn a_history_window_refuses_an_unmarked_segment_seed() {
+    let mut hours = history_stream(250..=258, &[], |out, hour| {
+        out.lit();
+        if hour == 250 {
+            out.present(7, 1, 0, false);
+        }
+    });
+    let mut bare = widget_core::model::Writer::default();
+    bare.u8(0);
+    bare.str("");
+    hours[6].1 = bare.bytes;
+    let mut decoder = Decoder::default();
+    let read: Result<Vec<_>, _> = hours.iter().map(|(hour, bytes)| decoder.hour(*hour, bytes)).collect();
+    let refused = read.expect_err("a history hour whose seed is neither lit nor dark does not read");
+    assert!(refused.to_string().contains("neither lit nor dark"), "the reader names it: {refused}");
+}
