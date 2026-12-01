@@ -986,15 +986,17 @@ fn page_tabs_add_rename_and_delete_a_page_through_the_pages_machine() {
         vec![json!({ "press": PAGE_MENU }), frames(2), json!({ "press": DELETE_PAGE }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DELETE }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
+    let defaults: Vec<String> = app_shell::catalogue::build().pages.iter().map(|page| page.label.clone()).collect();
+    let labels = |pages: &Value| pages.as_array().unwrap().iter().map(|p| p["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let added = run.snapshot("added.json");
-    let labels: Vec<&str> = added["app"]["pages"].as_array().unwrap().iter().map(|p| p["label"].as_str().unwrap()).collect();
-    assert_eq!(labels.len(), 2, "{labels:?}");
-    assert!(labels.contains(&"Logistics"), "{labels:?}");
+    let mut expected = defaults.clone();
+    expected.push("Logistics".to_owned());
+    assert_eq!(labels(&added["app"]["pages"]), expected, "the new page joins the default pages");
     assert!(find(&added, "Logistics").is_some(), "the new tab is drawn");
     let asking = run.snapshot("asking.json");
     assert!(find(&asking, "Delete “Logistics”?").is_some(), "deleting asks first");
-    assert_eq!(end["app"]["pages"].as_array().unwrap().len(), 1);
-    assert_eq!(written_pages(&run)["pages"].as_array().unwrap().len(), 1, "the deletion is saved");
+    assert_eq!(labels(&end["app"]["pages"]), defaults, "only the new page is deleted");
+    assert_eq!(labels(&written_pages(&run)["pages"]), defaults, "the deletion is saved");
 }
 
 #[test]
@@ -2036,8 +2038,9 @@ fn a_refused_custom_theme_falls_back_to_the_built_in_one_with_the_appearance_kep
 fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let run = Run::new("press-outside");
     let recording = run.recording("campaign");
+    pages_file(&run, &stacked());
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
-    let below = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["shown"][1].as_f64().unwrap() > 800.0 - 20.0).expect("at the default size a widget starts below the window");
+    let below = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["shown"][1].as_f64().unwrap() > 800.0 - 20.0).expect("at the default size a widget of the stacked page starts below the window");
     let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "press": app_shell::arrange::EDIT }), frames(3), json!({ "press": label })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
@@ -2046,39 +2049,64 @@ fn a_press_on_a_control_outside_the_window_fails_by_name() {
 }
 
 #[test]
-fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_family() {
+fn every_widget_on_every_default_page_hovers_presses_and_opens_its_popover_whatever_its_family() {
     let run = Run::new("every-family");
     let recording = run.recording("campaign");
     let baked = run.baked(&recording);
+    let catalogue = app_shell::catalogue::build();
     let tall = json!({ "resize": [1280, 1500] });
-    let probe = run.play(script([opened(&recording), vec![tall.clone(), frames(2), json!("settle"), frames(2)]]), &[]);
-    let widgets: Vec<(u64, String, f64, f64)> = probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
-        let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        (w["placement"].as_u64().unwrap(), w["name"].as_str().unwrap().to_owned(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
-    }).collect();
-    assert!(widgets.len() >= 8, "every placed widget is shown in a tall window: {}", widgets.len());
+    let visit = |label: &str| vec![json!({ "press": label }), frames(2), json!("settle"), frames(2)];
+    let mut probing = vec![opened(&recording), vec![tall.clone(), frames(2), json!("settle"), frames(2)]];
+    for (at, page) in catalogue.pages.iter().enumerate() {
+        probing.push(visit(&page.label));
+        probing.push(vec![json!({ "snapshot": run.path(&format!("page{at}.json")) })]);
+    }
+    run.play(script(probing), &[]);
+    let mut pages: Vec<Vec<(u64, String, f64, f64)>> = Vec::new();
+    let mut visited: Vec<String> = Vec::new();
+    for (at, page) in catalogue.pages.iter().enumerate() {
+        let probe = run.snapshot(&format!("page{at}.json"));
+        assert_eq!(probe["app"]["page"]["id"], page.id.0.as_str(), "pressing “{}” shows its page", page.label);
+        let drawn = probe["dashboard"]["widgets"].as_array().unwrap();
+        assert!(drawn.len() == page.views.len() && drawn.iter().all(|w| w["hidden"] == false), "every placed widget of {} is shown in a tall window: {drawn:#?}", page.label);
+        visited.extend(probe["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| w["view"].as_str().unwrap().to_owned()));
+        pages.push(drawn.iter().map(|w| {
+            let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            (w["placement"].as_u64().unwrap(), w["name"].as_str().unwrap().to_owned(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+        }).collect());
+    }
+    let missing: Vec<&str> = catalogue.views.iter().map(|entry| entry.view.view.as_str()).filter(|view| !visited.iter().any(|seen| seen == view)).collect();
+    assert!(missing.is_empty(), "the default pages together hold every view of the catalogue: {missing:?} missing");
     let mut steps = vec![opened(&recording), vec![tall, frames(2), json!("settle"), frames(2)]];
-    for (placement, _, x, y) in &widgets {
-        steps.push(vec![
-            json!({ "move": { "x": x, "y": y } }), frames(2),
-            json!({ "click": { "x": x, "y": y } }), frames(1),
-            json!({ "key": { "name": "F10", "shift": true } }), frames(2), json!({ "snapshot": run.path(&format!("open{placement}.json")) }),
-            json!({ "key": { "name": "Escape" } }), frames(2),
-        ]);
+    for (at, (page, widgets)) in catalogue.pages.iter().zip(&pages).enumerate() {
+        steps.push(visit(&page.label));
+        for (placement, _, x, y) in widgets {
+            steps.push(vec![
+                json!({ "move": { "x": x, "y": y } }), frames(2),
+                json!({ "click": { "x": x, "y": y } }), frames(1),
+                json!({ "key": { "name": "F10", "shift": true } }), frames(2), json!({ "snapshot": run.path(&format!("open{at}-{placement}.json")) }),
+                json!({ "key": { "name": "Escape" } }), frames(2),
+            ]);
+        }
+        steps.push(vec![json!({ "snapshot": run.path(&format!("done{at}.json")) })]);
     }
     let end = run.play(script(steps), &[]);
-    for (placement, name, ..) in &widgets {
-        let open = run.snapshot(&format!("open{placement}.json"));
-        assert_eq!(open["popover"].as_u64(), Some(*placement), "{name} opened its own popover");
-        assert!(find(&open, &format!("{name} · {}", app_shell::arrange::popover_name(app_state::frame::Popover::Settings))).is_some(), "and the popover names it: {name}");
-    }
     let released: Vec<u64> = end["releases"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
-    assert!(widgets.iter().all(|(placement, ..)| released.contains(placement)), "each press reached its widget: {released:?}");
-    assert!(end["popover"].is_null(), "Escape closed the last popover");
-    if baked {
-        assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["body"] == "picture" || w["body"] == "choose"), "every widget drew its data: {:#}", end["dashboard"]["widgets"]);
+    for (at, (page, widgets)) in catalogue.pages.iter().zip(&pages).enumerate() {
+        for (placement, name, ..) in widgets {
+            let open = run.snapshot(&format!("open{at}-{placement}.json"));
+            assert_eq!(open["popover"].as_u64(), Some(*placement), "{name} on {} opened its own popover", page.label);
+            assert!(find(&open, &format!("{name} · {}", app_shell::arrange::popover_name(app_state::frame::Popover::Settings))).is_some(), "and the popover names it: {name}");
+            assert!(released.contains(placement), "the press on {name} reached its widget: {released:?}");
+        }
+        let done = run.snapshot(&format!("done{at}.json"));
+        assert!(done["popover"].is_null(), "Escape closed the last popover on {}", page.label);
+        let drawn = done["dashboard"]["widgets"].as_array().unwrap();
+        if baked {
+            assert!(drawn.iter().all(|w| w["body"] == "picture" || w["body"] == "choose"), "every widget of {} drew its data: {drawn:#?}", page.label);
+        }
+        assert!(drawn.iter().all(|w| w["faults"].as_array().is_none_or(Vec::is_empty)), "no widget of {} faulted: {drawn:#?}", page.label);
     }
-    assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].as_array().is_none_or(Vec::is_empty)), "no widget faulted: {:#}", end["dashboard"]["widgets"]);
 }
 
 fn own_copy(run: &Run, recording: &str) -> PathBuf {
