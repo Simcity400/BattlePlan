@@ -293,7 +293,7 @@ fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyle
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
         let out = ctx.run_ui(raw, |ui| {
             let c = ui.ctx().clone();
-            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor);
+            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|_| None);
         });
         textures.append(out.textures_delta);
         last = Some((ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point));

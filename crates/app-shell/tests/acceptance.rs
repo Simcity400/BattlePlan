@@ -1178,11 +1178,12 @@ fn a_view_changes_through_the_popover() {
     fixture::install(&run);
     let catalogue = app_shell::catalogue::build();
     let (current, other) = (fixture::entry(&catalogue, 0), fixture::entry(&catalogue, 1));
-    assert_eq!(current.category, other.category, "the fixture's first two views share a group");
+    assert_eq!(current.view.kind, other.view.kind, "the fixture's first two views are views of one widget");
+    let label = app_shell::catalogue::view_label(app_shell::catalogue::find(&other.view).unwrap());
     let placement = 1;
     let probe = run.play(script([opened(&recording)]), &[]);
     assert_eq!(entry(&probe, placement)["view"], current.view.view.as_str(), "{:#}", entry(&probe, placement));
-    let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": app_shell::arrange::view_name(other) }), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label }), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     assert_eq!(entry(&end, placement)["view"], other.view.view.as_str(), "{:#}", entry(&end, placement));
 }
@@ -1219,6 +1220,74 @@ fn the_picker_lists_every_view_grouped_and_searchable_and_adds_the_chosen_one() 
     assert_eq!(end["app"]["page"]["widgets"].as_array().unwrap().len(), before + 1, "the chosen view was added");
     let picked = |snapshot: &Value| snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().filter(|w| w["kind"] == pick.view.kind.as_str() && w["view"] == pick.view.view.as_str()).count();
     assert_eq!(picked(&end), picked(&all) + 1, "the chosen view is the one added");
+}
+
+fn switch_of<'a>(snapshot: &'a Value, placement: u64, label: &str) -> Vec<(&'a str, bool, [f64; 4])> {
+    let nodes = widget(snapshot, placement)["semantics"].as_array().unwrap();
+    let Some(group) = nodes.iter().position(|node| node["role"] == "Group" && node["name"] == label) else { return Vec::new() };
+    nodes[group + 1..]
+        .iter()
+        .take_while(|node| node["role"] == "Button" && node["name"].as_str().is_some_and(|name| !name.contains(':')))
+        .map(|node| {
+            let shown: Vec<f64> = node["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            (node["name"].as_str().unwrap(), node["value"] == "selected", [shown[0], shown[1], shown[2], shown[3]])
+        })
+        .collect()
+}
+
+#[test]
+fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
+    use app_shell::arrange::*;
+    let mut document = fixture::document();
+    document.pages[0].layouts[0].placements.truncate(1);
+    let fresh_run = |name: &str| {
+        let run = Run::new(name);
+        let recording = run.recording("campaign");
+        pages_file(&run, &document);
+        (run, recording)
+    };
+    let (run, recording) = fresh_run("view-switch");
+    let catalogue = app_shell::catalogue::build();
+    let unavailable = app_shell::catalogue::unavailable();
+    let usable = |entry: &&app_state::layout::ViewEntry| !unavailable.contains_key(&entry.view);
+    let segmented = catalogue.views.iter().filter(usable).find(|entry| (2..=3).contains(&app_shell::catalogue::kin(&entry.view.kind).len()) && app_shell::catalogue::kin(&entry.view.kind).iter().all(|view| !unavailable.contains_key(&app_shell::catalogue::view_ref(view)))).expect("a widget with two or three views the dashboard can host");
+    let single = catalogue.views.iter().filter(usable).find(|entry| app_shell::catalogue::kin(&entry.view.kind).len() == 1).expect("a widget with one view the dashboard can host");
+    let before = [1];
+    let labels: Vec<String> = app_shell::arrange::own_views(&segmented.view.kind).into_iter().map(|(_, label)| label).collect();
+    let current = app_shell::catalogue::view_label(app_shell::catalogue::find(&segmented.view).unwrap());
+    let other = labels.iter().find(|label| *label != current).unwrap().clone();
+    let select_all = json!({ "key": { "name": "A", "ctrl": true } });
+    let add = |entry: &app_state::layout::ViewEntry| vec![json!({ "press": FIND_VIEW }), frames(1), select_all.clone(), json!({ "text": view_name(entry) }), frames(2), json!({ "press": view_name(entry) }), frames(1), json!({ "press": ADD }), frames(2)];
+    let steps = |recording: &str| vec![
+        opened(recording),
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2)],
+        add(segmented),
+        add(single),
+        vec![json!({ "press": CLOSE_PICKER }), frames(2), json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all.clone(), json!({ "text": "Switched" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
+    ];
+    let added = run.play(script(steps(&recording)), &[]);
+    assert_eq!(added["app"]["page"]["state"], "viewing", "the layout was saved: {:?}", notices(&added));
+    let fresh: Vec<u64> = added["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| w["placement"].as_u64().unwrap()).filter(|id| !before.contains(id)).collect();
+    assert_eq!(fresh.len(), 2, "both views were added: {:#}", added["app"]["page"]["widgets"]);
+    let on = |id: &&u64, wanted: &app_state::layout::ViewEntry| entry(&added, **id)["kind"] == wanted.view.kind.as_str() && entry(&added, **id)["view"] == wanted.view.view.as_str();
+    let tile = *fresh.iter().find(|id| on(id, segmented)).expect("the tile sits on the view its entry named");
+    let lone = *fresh.iter().find(|id| on(id, single)).expect("the single-view tile was added");
+    let label = format!("{} view", widget(&added, tile)["title"].as_str().unwrap());
+    let drawn = switch_of(&added, tile, &label);
+    assert_eq!(drawn.iter().map(|(name, ..)| (*name).to_owned()).collect::<Vec<_>>(), labels, "the switch names each of the widget's views by its own label: {:#}", widget(&added, tile)["semantics"]);
+    assert_eq!(drawn.iter().filter(|(_, selected, _)| *selected).map(|(name, ..)| *name).collect::<Vec<_>>(), [current], "the added view is the selected one");
+    let lone_title = widget(&added, lone)["title"].as_str().unwrap().to_owned();
+    assert!(widget(&added, lone)["semantics"].as_array().unwrap().iter().all(|node| !node["name"].as_str().unwrap_or("").starts_with(&format!("{lone_title} view"))), "a single-view tile draws no switch: {:#}", widget(&added, lone)["semantics"]);
+    let menu = format!("{} view: ", widget(&added, 1)["title"].as_str().unwrap());
+    assert!(widget(&added, 1)["semantics"].as_array().unwrap().iter().any(|node| node["role"] == "Button" && node["name"].as_str().is_some_and(|name| name.starts_with(&menu))), "a widget with four views shows one trigger named for its current view: {:#}", widget(&added, 1)["semantics"]);
+    let (_, _, at) = *drawn.iter().find(|(name, ..)| *name == other).unwrap();
+    let (again, recording) = fresh_run("view-switch-again");
+    let mut clicked = steps(&recording);
+    clicked.push(vec![json!({ "click": { "x": (at[0] + at[2]) / 2.0, "y": (at[1] + at[3]) / 2.0 } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
+    let flipped = again.play(script(clicked), &[]);
+    let other_view = app_shell::arrange::own_views(&segmented.view.kind).into_iter().find(|(_, label)| *label == other).unwrap().0;
+    assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "the switch changed the tile's view: {:#}", entry(&flipped, tile));
+    assert_eq!(switch_of(&flipped, tile, &label).iter().filter(|(_, selected, _)| *selected).map(|(name, ..)| *name).collect::<Vec<_>>(), [other.as_str()], "and the switch shows the other view selected");
 }
 
 #[test]
