@@ -1057,3 +1057,30 @@ fn a_cell_the_fold_could_not_place_fails_its_unit_by_name() {
         assert!(through.is_none_or(|through| through < at), "{named}: nothing from hour {at} on is stored, through {through:?}");
     }
 }
+
+#[test]
+fn verification_reports_a_fault_first_raised_by_the_day_take() {
+    use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
+    dashboard_base::test_fixtures::game::enter();
+    let root = dir("verify-day-fault");
+    std::fs::create_dir_all(&root.0).unwrap();
+    let country = |hour: i32| NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: i64::from(hour % 5) };
+    let frames = (100..148).map(|hour| named_frame(hour, &[country(hour)])).collect();
+    let names = ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n");
+    let (path, _) = recording_with_facts_frames(&root.0, &[names], frames, true);
+    let opened = crate::open_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
+    let cache = Cache::new(root.0.join("cache"), u64::MAX).unwrap();
+    let chunk = dataset::chunks(opened.span)[0];
+    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("day-fault"), 1);
+    let stop = AtomicBool::new(false);
+    let mut lanes = [Lane::new(key.clone())];
+    drive::produce_chains(&cache, chunk, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
+    assert!(matches!(drive::finish(&cache, chunk, &mut lanes[0]), Finished::Done(Ok(Done::Baked))));
+    let mut cursor = cache.open(&key, chunk, dataset::StateCodec).unwrap().unwrap();
+    let dataset = &crate::test_fold::FAULTS_AT_DAY;
+    let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
+    let verified = opened.source.in_scope(|| crate::verify::against_fresh(&opened, dataset, &instance, chunk, &mut cursor, &stop, &mut crate::verify::Verified::default()));
+    let why = verified.expect_err("a fold whose day take faults fails its verification").to_string();
+    let day_end = chunk.day_end(0);
+    assert!(why.contains(crate::test_fold::DAY_FAULT) && why.contains(&format!("hour {day_end}")), "the fault is named with the day's last hour, {day_end}: {why}");
+}
