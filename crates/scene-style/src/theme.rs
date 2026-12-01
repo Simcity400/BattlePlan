@@ -5,7 +5,7 @@ use crate::appearance::{Appearance, glaze};
 use crate::colour::{Colour, Oklch, Srgb8};
 use crate::gate::{self, Against, Gate, GateDesign, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
-    COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, LIGHT_INPUTS,
+    COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, GlassSurface, LIGHT_INPUTS,
     NEUTRAL_CHROMA_MIN, RESOLVE_ORDER, SEQUENTIAL, SEQUENTIAL_KEEP, SERIES,
 };
 use crate::palette::{Palette, Ramp, RampKind, Vision};
@@ -538,17 +538,18 @@ impl<'a> Derivation<'a> {
                 on: FloorTarget::Role(on),
             });
         }
-        let surfaces = PanelSurfaces::over(&Panel::of(self.design.gate, |r| colours[r as usize]))?;
-        let mut measured: Vec<(f32, Vec<Colour>)> = vec![(alpha, Vec::new())];
+        let panels = GlassSurface::ALL.map(|ground| Panel::on(self.design.gate, ground, |r| colours[r as usize]));
+        let mut measured: Vec<(f32, GlassSurface, Vec<Colour>)> = vec![(alpha, GlassSurface::Panel, Vec::new())];
         for p in self.design.gate.pairings.iter().filter(|p| p.text) {
             let PairingInk::Role(ink) = p.ink else { continue };
             let Some(drawn) = self.drawn_as(ink, role, alpha) else { continue };
-            for bands in p.on {
+            for &(ground, bands) in p.on {
                 let bands = bands.iter().map(|&(r, o)| colours[r as usize].with_alpha(colours[r as usize].alpha * o)).collect();
-                measured.push((drawn * p.opacity, bands));
+                measured.push((drawn * p.opacity, ground, bands));
             }
         }
-        let layered: Vec<(f32, gate::Layered)> = measured.iter().map(|(a, bands)| (*a, surfaces.under(bands))).collect();
+        let grounds = gate::Grounds::over(&panels, measured.iter().map(|&(_, ground, _)| ground))?;
+        let layered: Vec<(f32, gate::Layered)> = measured.iter().map(|(a, ground, bands)| (*a, grounds.get(*ground).under(bands))).collect();
         let worst = |c: Srgb8| layered.iter().map(|(a, l)| l.all().worst(Colour::new(c, *a))).fold(f64::MAX, f64::min);
         solve_by(start, worst, self.design.gate.text, self.inputs.mode == Mode::Dark).ok_or(ThemeError::FloorUnreachable {
             role,

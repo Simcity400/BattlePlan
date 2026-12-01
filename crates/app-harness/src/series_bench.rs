@@ -195,7 +195,9 @@ fn kib(b: usize) -> f64 {
 }
 
 fn step_once(model: &mut Valid<TimeChartModel>, edge: &mut chart_read::Edge, source: &mut Memory, hour: i32) -> u64 {
-    let (gains, _) = edge.append(source, hour).expect("an hour appends");
+    let appended = edge.append(source, hour);
+    assert_eq!(appended.failed, None, "an hour appends");
+    let gains = appended.gains;
     let mut st = model.step(hour).expect("a step");
     for g in &gains {
         if let Gain::Hour { hour, changes } = g {
