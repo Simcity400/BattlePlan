@@ -418,11 +418,14 @@ pub fn rebake_unit(opened: &Opened, cache: &Cache, registration: dataset::Regist
             platform::refuse_overwriting(&opened.path, &cache.path(&key))?;
             timeline_unit(cache, &key, chunk)?;
         }
+        let chain_damaged = registration.chain() && chain_damaged(cache, &key, chunk);
+        let mut stream_damaged = Vec::new();
         if let Some(keys) = &keys {
-            for (_, k) in keys {
+            for (level, k) in keys {
                 platform::refuse_overwriting(&opened.path, &cache.stream_path(k))?;
+                stream_damaged.push(stream_damaged_at(cache, k, level.span(chunk)));
             }
-            if !registration.chain() {
+            if !chain_damaged && !stream_damaged[0] && stream_damaged.iter().any(|&damaged| damaged) {
                 match streams::rebuild_levels(cache, keys, chunk)? {
                     streams::Levels::Rebuilt => return Ok(Done::Baked),
                     streams::Levels::Held => return Ok(Done::Skipped(Skip::ReadersPresent)),
@@ -430,13 +433,13 @@ pub fn rebake_unit(opened: &Opened, cache: &Cache, registration: dataset::Regist
                 }
             }
         }
-        if registration.chain() && !cache.discard(&key)? {
+        if chain_damaged && !cache.discard(&key)? {
             return Ok(Done::Skipped(Skip::ReadersPresent));
         }
-        if let Some(keys) = &keys
-            && !streams::discard(cache, keys)?
-        {
-            return Ok(Done::Skipped(Skip::ReadersPresent));
+        for ((_, k), _) in keys.iter().flatten().zip(&stream_damaged).filter(|(_, damaged)| **damaged) {
+            if !cache.discard_stream(k)? {
+                return Ok(Done::Skipped(Skip::ReadersPresent));
+            }
         }
         rebuild_unit(opened, cache, registration, instance, chunk, stop).1
     })?;
@@ -454,6 +457,25 @@ pub(crate) fn rebake_with<'a>(input: &Path, cache: &Cache, key: &timeline::Cache
         return Ok(Done::Skipped(Skip::ReadersPresent));
     }
     drive::rebuild(cache, key, chunk, stop, make).1
+}
+
+fn chain_damaged(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> bool {
+    let damage = |error: &timeline::Error| matches!(error, timeline::Error::Corrupt(_) | timeline::Error::Codec(_) | timeline::Error::WrongDelta { .. });
+    match timeline::Cursor::open(&cache.path(key), key, chunk, StateCodec) {
+        Ok(mut cursor) => cursor.scan_chain().is_err_and(|error| damage(&error)),
+        Err(error) => damage(&error),
+    }
+}
+
+fn stream_damaged_at(cache: &Cache, key: &timeline::CacheKey, span: Span) -> bool {
+    let damage = |error: &timeline::Error| matches!(error, timeline::Error::Corrupt(_) | timeline::Error::Codec(_));
+    match timeline::StreamCursor::open(&cache.stream_path(key), key, span) {
+        Ok(mut cursor) => match cursor.verify() {
+            Ok(found) => found.is_some(),
+            Err(error) => damage(&error),
+        },
+        Err(error) => damage(&error),
+    }
 }
 
 fn timeline_unit(cache: &Cache, key: &timeline::CacheKey, chunk: Span) -> io::Result<()> {
