@@ -353,3 +353,25 @@ fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
     assert_eq!(seen[1], lit(&[(100, Held::Value(5)), (101, Held::Value(9)), (102, Held::Value(7)), (103, Held::Value(8))]), "a changed count is set");
     assert_eq!(seen[2], dark("Country factories not recorded at this hour"), "a table not recorded is dark");
 }
+
+#[test]
+fn extending_a_chunk_inside_its_last_bucket_rebuilds_that_bucket() {
+    let registration = native_world::DATASETS[0];
+    let instance = registration.descriptor().instance(registration.descriptor().defaults());
+    let recording = crate::open::recording(vec![7; 8], 1, &[(1, 0, 4_319)], None);
+    let (short, full) = (Span::new(0, 4_318).unwrap(), Span::new(0, 4_319).unwrap());
+    let root = crate::test_fold::temp_dir("stream-extended");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    for chunk in [short, full] {
+        let stop = AtomicBool::new(false);
+        let mut stream = [StreamLane::new(0, streams::stream_keys(&recording, &instance, chunk), chunk)];
+        let mut folds = [Folding::Stream(Box::new(Ramp::new()))];
+        drive::produce(&cache, chunk, &mut Vec::<Lane>::new(), &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
+        assert!(matches!(streams::finish(&cache, chunk, &mut stream[0]), streams::Finished::Done(Ok(Done::Baked))), "hours {}..{} bake", chunk.first(), chunk.last());
+    }
+    let stored = read_back(&cache, &streams::stream_keys(&recording, &instance, full), full);
+    let levels = dataset::level::build(full, &expected(full)).unwrap();
+    for (l, &shift) in LEVELS.iter().enumerate() {
+        assert_eq!(stored[l + 1], levels[l], "the level of 2^{shift} hours summarises the hours of the chunk it belongs to, not a shorter bake's");
+    }
+}
