@@ -334,6 +334,16 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", radius({"reference": 0.5, "min": 0}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_the_decimal_immediately_below_the_f32_overflow_midpoint_is_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            below = 2**128 - 2**103 - 1
+            self.edit(root, "tokens.json", lambda t: t["appearance"]["chromeGlass"].update(max=below))
+            code, out = run(root, "generate")
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"max: {below}.0", (root / design.OUTPUT).read_text(encoding="utf-8"))
+            self.refused(root, "tokens.json", lambda t: t["appearance"]["chromeGlass"].update(max=below + 1), "appearance.chromeGlass", "too large")
+
     def test_glass_reference_and_max_must_be_distinct_as_f32(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)

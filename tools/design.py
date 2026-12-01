@@ -148,7 +148,7 @@ def is_number(value):
 
 def real(value, where, ty="f32"):
     d = decimal(value, where)
-    if abs(d) >= OVERFLOWS[ty]:
+    if d.copy_abs() >= OVERFLOWS[ty]:
         fail(f"{where}: {value} is too large for an {ty}")
     text = format(d, "f")
     if "." in text:
