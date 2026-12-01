@@ -1522,3 +1522,37 @@ fn stalled_playback_skips_passed_and_released_serials_before_reading_the_store()
     drop(other);
     assert!(dropped.iter().all(|r| !other_wanted.wants(r)), "a dropped page's queued reads are skipped");
 }
+
+#[test]
+fn a_withheld_instance_answers_its_widgets_with_the_bakes_reason_and_recovers_when_a_later_bake_succeeds() {
+    let branch = Span::new(400_000, 400_000 + 2 * YEAR).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("withheld", branch);
+    root.write(&scores(), &hours, branch.first() + 3_000, true);
+    let manifest = dataset::Manifest { recording: root.recording.clone(), span: branch };
+    let reason = "the fold refused hour 403001 of the scores";
+    dataset::write_report(&root.cache, &manifest, &[(scores().to_string(), dataset::Reported::Withheld(reason.to_owned())), (pairs().to_string(), dataset::Reported::Whole)]).unwrap();
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("a withheld dataset is a named failure, not a wait: {:?}", page.hosted(0).body()) };
+    assert!(failure.detail.contains(reason) && failure.detail.contains(&scores().to_string()), "the failure names the dataset and the bake's reason: {}", failure.detail);
+    root.discard(&scores());
+    root.write(&scores(), &hours, branch.last(), true);
+    dataset::write_report(&root.cache, &manifest, &[(scores().to_string(), dataset::Reported::Whole), (pairs().to_string(), dataset::Reported::Whole)]).unwrap();
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "a later report without the line clears it and the bake's files are read");
+}
+
+#[test]
+fn two_stores_of_one_file_with_different_content_give_their_own_recordings() {
+    let branch = Span::new(0, 1_000).unwrap();
+    let root = Root::new("variants", branch);
+    let variant = |label: &str, byte: u8| Recording { content: Some(([byte; 32], label.to_owned())), ..root.recording.clone() };
+    let (english, german) = (variant("english", 1), variant("german", 2));
+    let a = Store::new(root.cache.clone(), english.clone(), branch, registered);
+    let b = Store::new(root.cache.clone(), german.clone(), branch, registered);
+    assert_eq!((a.recording(), b.recording()), (&english, &german), "each store says the variant it was opened with");
+}
