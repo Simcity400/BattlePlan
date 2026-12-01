@@ -8,7 +8,8 @@ use widget_core::model::series::{History, Summary, flag};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::{Fact, Formatted, Shown, TextValue, Value};
 
-use crate::model::{Form, Interpolation, TimeChartModel};
+use crate::model::{Answer, Form, Interpolation, TimeChartModel};
+use widget_core::value::Reason;
 
 pub fn formatted(v: &Value, model: &TimeChartModel) -> Formatted {
     printed(v, &model.spec().format)
@@ -44,36 +45,67 @@ pub fn qualified(shown: Shown) -> bool {
 pub struct Said<'a> {
     pub name: Formatted,
     pub at: i32,
-    pub value: Fact<'a>,
+    pub span: Option<(i32, i32)>,
+    pub label: &'a str,
+    pub text: Formatted,
+    pub measured: Option<widget_core::Fixed>,
 }
 
-fn said<'a>(model: &'a TimeChartModel, key: &RowKey, at: i32, value: Value) -> Said<'a> {
-    let spec = model.spec();
-    Said { name: name_of(model.name(key)), at, value: Fact::new(&spec.measure, Cow::Owned(value), &spec.format) }
+
+fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::Fixed, widget_core::Fixed)>, partly: bool) -> Option<Formatted> {
+    use crate::family::{NONE_HELD, NONE_MIXED, NONE_RECORDED, PART_ABSENT, PART_PARTIAL, PART_UNRECORDED, PARTLY_ABSENT, PARTLY_MISSING, PLOTTED};
+    use widget_core::format::Look;
+    if sum.flags == 0 {
+        return None;
+    }
+    let (missing, absent) = (sum.is_missing(), sum.is_absent());
+    if sum.has_value() {
+        let printed = |f: widget_core::Fixed| formatted(&Value::known(f), model).exact;
+        let (lo, hi, recorded) = match exact {
+            Some((lo, hi)) => (lo, hi, true),
+            None => (widget_core::Fixed::from_f64(f64::from(sum.drawn_min())).ok()?, widget_core::Fixed::from_f64(f64::from(sum.drawn_max())).ok()?, false),
+        };
+        let range = if lo == hi { printed(lo) } else { format!("{} – {}", printed(lo), printed(hi)) };
+        let qualified: Vec<&str> = [(partly || missing, PART_UNRECORDED), (!partly && absent, PART_ABSENT), (sum.is_partial(), PART_PARTIAL), (!recorded, PLOTTED)].into_iter().filter_map(|(on, t)| on.then_some(t)).collect();
+        let why = (!qualified.is_empty()).then(|| qualified.join(" "));
+        let spoken = why.as_ref().map_or_else(|| range.clone(), |w| format!("{range}, {w}"));
+        let look = if why.is_some() { Look::Partial } else { Look::Figure };
+        return Some(Formatted { look, drawn: range.clone(), exact: range, spoken, reason: why.as_deref().and_then(|w| Reason::new(w).ok()) });
+    }
+    let (look, text) = match (partly, missing, absent) {
+        (true, true, _) => (Look::NotRecorded, PARTLY_MISSING),
+        (true, false, _) => (Look::NotRecorded, PARTLY_ABSENT),
+        (false, true, true) => (Look::NotRecorded, NONE_MIXED),
+        (false, true, false) => (Look::NotRecorded, NONE_RECORDED),
+        (false, false, _) => (Look::NotApplicable, NONE_HELD),
+    };
+    Some(Formatted { look, drawn: text.to_owned(), exact: text.to_owned(), spoken: text.to_owned(), reason: Reason::new(text).ok() })
 }
 
 pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option<Said<'a>> {
-    let (at, value) = model.reading_at(key, hour)?;
-    Some(said(model, key, at, value))
+    let spec = model.spec();
+    let value = |value: &Value| printed(value, &spec.format);
+    let (at, span, text, measured) = match model.answer(key, hour)? {
+        Answer::At { hour, value: v } => (hour, None, value(&v), v.measured()),
+        Answer::Listed { hour, value: v } => (hour, None, value(&v), None),
+        Answer::Absent { since, reason } => (since, None, value(&Value::NotApplicable(reason)), None),
+        Answer::Dark { first, kind, reason } => (first, None, value(&Value::NotRecorded(Reason::new(format!("{}. {}", kind.words(), reason.as_str())).unwrap_or(reason))), None),
+        Answer::Held { first, last, sum, exact, partly } => (first, Some((first, last)), held_text(model, &sum, exact, partly)?, None),
+    };
+    Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured })
 }
 
 pub fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>> {
-    let s = &model.series;
-    let p = s.line(key)?.history.last()?;
-    let at = s.hour_of(u64::from(p.at));
-    match model.gap_at(at) {
-        Some((first, _, why)) if !matches!(p.reading, widget_core::model::Reading::Gap { kind: widget_core::model::series::GapKind::NotRecorded, .. }) => Some(said(model, key, first.max(model.first()), Value::NotRecorded(why))),
-        _ => Some(said(model, key, at, s.value(&p.reading))),
-    }
+    said_at(model, key, model.hour())
 }
 
 impl Said<'_> {
     pub fn shown(&self) -> Shown {
-        Shown::of(self.value.text().look)
+        Shown::of(self.text.look)
     }
 
     pub fn tip(&self) -> TipValue {
-        TipValue::of(self.value.text())
+        TipValue::of(&self.text)
     }
 
     pub fn row(&self) -> TipRow {
@@ -81,12 +113,12 @@ impl Said<'_> {
     }
 
     pub fn spoken(&self) -> String {
-        format!("{}, {}: {}", self.name.spoken, format_date_time(self.at), self.value.text().spoken)
+        let when = self.span.map_or_else(|| format_date_time(self.at), |(a, z)| widget_core::date::format_date_range(a, z));
+        format!("{}, {when}: {}", self.name.spoken, self.text.spoken)
     }
 
     pub fn node(&self) -> (String, String) {
-        let t = self.value.text();
-        (t.drawn.clone(), t.spoken.clone())
+        (self.text.drawn.clone(), self.text.spoken.clone())
     }
 }
 
@@ -253,18 +285,17 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
 pub fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
     let s = &model.series;
     let none = vec![None; s.lines().len()];
-    let Some(head) = s.covered().checked_sub(1) else { return none };
-    if model.gap_at(model.hour()).is_some() {
-        return none;
+    let mut values: Vec<Option<f64>> = Vec::with_capacity(s.lines().len());
+    for line in s.lines() {
+        match model.answer(&line.key, model.hour()) {
+            Some(Answer::At { value: Value::Partial { .. }, .. }) => return none,
+            Some(Answer::At { value, .. }) => values.push(value.measured().map(|m| f64::from(m.plotted()))),
+            Some(Answer::Absent { .. }) | None => values.push(None),
+            Some(Answer::Listed { .. } | Answer::Dark { .. } | Answer::Held { .. }) => return none,
+        }
     }
-    let readings: Vec<Option<widget_core::model::Reading>> = s.lines().iter().map(|l| l.history.at(head).map(|p| p.reading)).collect();
-    let unknown = readings.iter().flatten().any(|r| match r {
-        widget_core::model::Reading::Value { bound, .. } => bound.is_some(),
-        widget_core::model::Reading::Gap { kind, .. } => *kind != widget_core::model::series::GapKind::NotApplicable,
-    });
-    let values: Vec<Option<f64>> = readings.iter().map(|r| r.and_then(|r| r.drawn()).map(f64::from)).collect();
     let share = model.spec().form == Form::Share;
-    if unknown || (share && values.iter().flatten().any(|v| *v < 0.0)) {
+    if share && values.iter().flatten().any(|v| *v < 0.0) {
         return none;
     }
     let total: f64 = if share { values.iter().flatten().sum() } else { 1.0 };
