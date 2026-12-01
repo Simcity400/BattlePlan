@@ -58,7 +58,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "dashboard": { "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
         "bakes": bakes,
-        "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1, "waiting": app.bakes().waiting(), "children": shell.children.held() },
+        "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1, "waiting": app.bakes().waiting(), "children": shell.children.held(), "bakesEnded": shell.bakes_ended },
         "failedSeen": shell.dashboard.failed,
         "flags": { "loaded": shell.flags.loaded, "placeholders": shell.flags.placeholders, "cpuNs": shell.flags.cpu_ns, "reasons": shell.flags.reasons },
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),

@@ -28,6 +28,11 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     Ok(RecordingId(campaign.iter().map(|byte| format!("{byte:02x}")).collect()))
 }
 
+pub fn revision(path: &Path) -> io::Result<String> {
+    off_frame();
+    Ok(blake3::hash(&dataset::recording_identity(path)?).to_hex().to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rebuilt {
     Done,
@@ -40,7 +45,7 @@ pub struct Reader {
     identity: Vec<u8>,
     cache: timeline::Cache,
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
-    opened: Mutex<Option<Arc<bake::Opened>>>,
+    shown_as: Mutex<HashMap<u64, dataset::Recording>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
     segments: HashMap<u64, Segments>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
@@ -73,23 +78,16 @@ impl Reader {
         countries
     }
 
-    pub fn rebake(&self, branch: u64, content_cache: &Path, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
+    pub fn discard(&self, branch: u64, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
         off_frame();
-        let opened = {
-            let mut held = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
-            match held.as_ref().filter(|opened| opened.branch == branch) {
-                Some(opened) => Arc::clone(opened),
-                None => {
-                    let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-                    let opened = Arc::new(bake::open_with(&self.path(), &inputs).map_err(|error| format!("Couldn’t reopen the recording to rebuild damaged data: {error}"))?);
-                    *held = Some(Arc::clone(&opened));
-                    opened
-                }
-            }
-        };
-        let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
+        let failed = |why: &str| format!("Couldn’t discard a damaged part of {instance}: {why}");
         let registration = catalogue::dataset(instance.name()).ok_or_else(|| failed("no dataset of that name is registered"))?;
-        match dataset::discard_unit(&self.cache, &opened.recording, registration, instance, chunk).map_err(|error| failed(&error.to_string()))? {
+        let store = self.stores.lock().unwrap_or_else(PoisonError::into_inner).remove(&branch);
+        let recording = match store {
+            Some(store) => store.lock().unwrap_or_else(PoisonError::into_inner).recording().clone(),
+            None => self.shown_as.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned().ok_or_else(|| failed("nothing of this history was read"))?,
+        };
+        match dataset::discard_unit(&self.cache, &recording, registration, instance, chunk).map_err(|error| failed(&error.to_string()))? {
             true => Ok(Rebuilt::Done),
             false => Ok(Rebuilt::Held(bake::Skip::ReadersPresent.reason())),
         }
@@ -101,11 +99,20 @@ impl Reader {
         if let Some(store) = stores.get(&branch) {
             return Ok(Some(Arc::clone(store)));
         }
-        let Some(manifest) = baked(&self.cache, &self.identity, branch, self.segments.get(&branch).map(Vec::as_slice))? else {
+        let manifests = match self.segments.get(&branch) {
+            Some(segments) => dataset::chain_manifests(&self.cache, &self.identity, branch, segments)?,
+            None => Vec::new(),
+        };
+        let mut shown_as = self.shown_as.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = shown_as.get(&branch).and_then(|shown| manifests.iter().find(|manifest| manifest.recording == *shown));
+        let which = if kept.is_some() { "the variant this history was first shown with" } else { "the most recently written variant for this history" };
+        let Some(manifest) = kept.or(manifests.first()).cloned() else {
             return Ok(None);
         };
+        shown_as.insert(branch, manifest.recording.clone());
+        drop(shown_as);
         let variant = match &manifest.recording.content {
-            Some((key, label)) => format!("{label} ({}), the most recently written variant for this history", key.iter().take(6).map(|byte| format!("{byte:02x}")).collect::<String>()),
+            Some((key, label)) => format!("{label} ({}), {which}", key.iter().take(6).map(|byte| format!("{byte:02x}")).collect::<String>()),
             None => "the variant that reads no installed content".to_owned(),
         };
         self.variants.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, variant);
@@ -271,7 +278,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
-    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), opened: Mutex::default(), choices, segments, countries: Mutex::default(), variants: Mutex::default() }))
+    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, segments, countries: Mutex::default(), variants: Mutex::default() }))
     })();
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
@@ -400,6 +407,45 @@ mod manifest_tests {
         assert!(baked(&cache, &identity, 4, Some(&now)).unwrap().is_none(), "a bake made under another parent is not this branch's bake: nothing is baked");
         assert!(baked(&cache, &identity, 4, Some(&old_parent)).unwrap().is_some(), "under the choice it was made with, it is");
         assert!(baked(&cache, &identity, 4, None).unwrap().is_none(), "a branch whose chain is unknown has nothing baked");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_discard_removes_the_stores_own_variant_and_the_store_reopens_on_it() {
+        let folder = std::env::temp_dir().join(format!("battleplan-variant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
+        let identity = b"campaign".to_vec();
+        let segments: Segments = vec![(1, 0, 719)];
+        let span = timeline::Span::new(0, 719).unwrap();
+        let variant = |byte: u8| dataset::Recording { identity: identity.clone(), branch: 4, segments: segments.clone(), content: Some(([byte; 32], "english".into())) };
+        let (shown, newer) = (variant(1), variant(2));
+        let descriptor = dataset::all().find(|descriptor| catalogue::dataset(descriptor.name).is_some() && descriptor.params(std::iter::empty()).is_ok()).expect("a registered dataset without parameters");
+        let instance = descriptor.instance(descriptor.params(std::iter::empty()).unwrap());
+        let registration = catalogue::dataset(instance.name()).unwrap();
+        let chunk = *dataset::chunks(span).first().unwrap();
+        let files = |recording: &dataset::Recording| {
+            let keys = dataset::unit_keys(recording, registration, &instance, chunk);
+            keys.chain.iter().map(|key| cache.path(key)).chain(keys.streams.iter().map(|(_, key)| cache.stream_path(key))).collect::<Vec<_>>()
+        };
+        for path in files(&shown).iter().chain(&files(&newer)) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"unit").unwrap();
+        }
+        dataset::write_manifest(&cache, &dataset::Manifest { recording: shown.clone(), span }).unwrap();
+        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), segments: HashMap::from([(4, segments.clone())]), countries: Mutex::default(), variants: Mutex::default() };
+        let store = reader.store(4).unwrap().expect("the shown variant is baked");
+        assert_eq!(*store.lock().unwrap().recording(), shown);
+        let later = dataset::Manifest { recording: newer.clone(), span };
+        dataset::write_manifest(&cache, &later).unwrap();
+        std::fs::File::options().write(true).open(dataset::manifest_path(&cache, &later)).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000)).unwrap();
+        assert_eq!(dataset::chain_manifests(&cache, &identity, 4, &segments).unwrap()[0].recording, newer, "the other variant is now the most recently written");
+        drop(store);
+        assert_eq!(reader.discard(4, &instance, chunk), Ok(Rebuilt::Done));
+        assert!(files(&shown).iter().all(|path| !path.exists()), "the variant the store read is discarded");
+        assert!(files(&newer).iter().all(|path| path.exists()), "the other variant is left alone");
+        let reopened = reader.store(4).unwrap().expect("the store reopens");
+        assert_eq!(*reopened.lock().unwrap().recording(), shown, "on the variant it was shown with, not the most recently written");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

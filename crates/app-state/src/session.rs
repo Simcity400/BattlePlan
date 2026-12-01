@@ -100,8 +100,14 @@ impl Recording {
 pub enum Campaign {
     Empty,
     Opening { path: PathBuf, joins: Joins, token: Token, branch: Option<u64> },
-    Open { recording: Recording, branch: u64, joins: Joins },
+    Open { recording: Recording, branch: u64, joins: Joins, moving: Option<Moving> },
     Failed { path: PathBuf, joins: Joins, why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moving {
+    pub token: Token,
+    pub to: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,12 +129,15 @@ pub enum CampaignEvent {
     Moved(PathBuf),
     Opened { token: Token, recording: Recording },
     NotOpened { token: Token, why: String },
+    Repointed { token: Token },
+    NotRepointed { token: Token, why: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CampaignEffect {
     Open { token: Token, path: PathBuf, joins: Joins },
     Release { recording: RecordingId },
+    Check { token: Token, revision: String, path: PathBuf },
     Repoint { recording: RecordingId, path: PathBuf },
 }
 
@@ -144,6 +153,8 @@ impl Kind for CampaignEvent {
             CampaignEvent::Moved(_) => "moved",
             CampaignEvent::Opened { .. } => "opened",
             CampaignEvent::NotOpened { .. } => "not-opened",
+            CampaignEvent::Repointed { .. } => "repointed",
+            CampaignEvent::NotRepointed { .. } => "not-repointed",
         }
     }
 }
@@ -151,7 +162,7 @@ impl Kind for CampaignEvent {
 impl Event for CampaignEvent {
     fn reply(&self) -> Option<Token> {
         match self {
-            CampaignEvent::Opened { token, .. } | CampaignEvent::NotOpened { token, .. } => Some(*token),
+            CampaignEvent::Opened { token, .. } | CampaignEvent::NotOpened { token, .. } | CampaignEvent::Repointed { token } | CampaignEvent::NotRepointed { token, .. } => Some(*token),
             _ => None,
         }
     }
@@ -162,6 +173,7 @@ impl Kind for CampaignEffect {
         match self {
             CampaignEffect::Open { .. } => "open",
             CampaignEffect::Release { .. } => "release",
+            CampaignEffect::Check { .. } => "check",
             CampaignEffect::Repoint { .. } => "repoint",
         }
     }
@@ -216,7 +228,7 @@ impl Slot {
     }
 
     fn reopen(&mut self, joins: Joins) -> Outcome<CampaignEffect> {
-        let Campaign::Open { recording, branch, joins: held } = &self.state else { return Outcome::Ignored(Ignored::NotNow) };
+        let Campaign::Open { recording, branch, joins: held, .. } = &self.state else { return Outcome::Ignored(Ignored::NotNow) };
         if *held == joins {
             return Outcome::Ignored(Ignored::Unchanged);
         }
@@ -244,7 +256,15 @@ impl Machine for Slot {
         "open", "choose-branch" => "open";
         "open", "choose-join" => "opening" ["release", "open"];
         "open", "rejoin" => "opening" ["release", "open"];
-        "open", "moved" => "open" ["repoint"];
+        "open", "moved" => "moving" ["check"];
+        "moving", "moved" => "moving" ["check"];
+        "moving", "repointed" => "open" ["repoint"];
+        "moving", "not-repointed" => "open";
+        "moving", "open" => "opening" ["release", "open"];
+        "moving", "close" => "empty" ["release"];
+        "moving", "choose-branch" => "moving";
+        "moving", "choose-join" => "opening" ["release", "open"];
+        "moving", "rejoin" => "opening" ["release", "open"];
         "failed", "moved" => "failed";
     };
     const RESTING: &'static [&'static str] = &["empty", "open", "failed"];
@@ -281,7 +301,7 @@ impl Machine for Slot {
                 let joins = joins.clone();
                 self.state = match (recording.check(), branch) {
                     (Err(why), _) => Campaign::Failed { path: path.clone(), joins, why },
-                    (Ok(()), Some(branch)) => Campaign::Open { recording, branch, joins },
+                    (Ok(()), Some(branch)) => Campaign::Open { recording, branch, joins, moving: None },
                     (Ok(()), None) => Campaign::Failed { path: path.clone(), joins, why: NO_HOURS.into() },
                 };
                 Outcome::none()
@@ -290,15 +310,16 @@ impl Machine for Slot {
                 self.state = Campaign::Failed { path: path.clone(), joins: joins.clone(), why };
                 Outcome::none()
             }
-            (Campaign::Open { recording, branch, joins }, CampaignEvent::ChooseBranch(chosen)) => {
+            (Campaign::Open { recording, branch, .. }, CampaignEvent::ChooseBranch(chosen)) => {
                 if *branch == chosen {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 if recording.branch(chosen).is_none() {
                     return Outcome::refuse(NO_HISTORY);
                 }
-                let (recording, joins) = (recording.clone(), joins.clone());
-                self.state = Campaign::Open { recording, branch: chosen, joins };
+                if let Campaign::Open { branch, .. } = &mut self.state {
+                    *branch = chosen;
+                }
                 Outcome::none()
             }
             (Campaign::Open { recording, joins, .. }, CampaignEvent::ChooseJoin { segment, parent }) => {
@@ -312,15 +333,27 @@ impl Machine for Slot {
                 self.reopen(next)
             }
             (Campaign::Open { .. }, CampaignEvent::Rejoin(joins)) => self.reopen(joins),
-            (Campaign::Open { recording, branch, joins }, CampaignEvent::Moved(path)) => {
-                if recording.path == path {
+            (Campaign::Open { recording, moving, .. }, CampaignEvent::Moved(path)) => {
+                if recording.path == path || moving.as_ref().is_some_and(|moving| moving.to == path) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                let (mut recording, branch, joins) = (recording.clone(), *branch, joins.clone());
-                recording.path = path.clone();
-                let repoint = CampaignEffect::Repoint { recording: recording.id.clone(), path };
-                self.state = Campaign::Open { recording, branch, joins };
-                Outcome::one(repoint)
+                let (token, revision) = (self.mint.next(), recording.revision.clone());
+                if let Campaign::Open { moving, .. } = &mut self.state {
+                    *moving = Some(Moving { token, to: path.clone() });
+                }
+                Outcome::one(CampaignEffect::Check { token, revision, path })
+            }
+            (Campaign::Open { .. }, CampaignEvent::Repointed { .. }) => {
+                let Campaign::Open { recording, moving, .. } = &mut self.state else { return Outcome::Ignored(Ignored::NotNow) };
+                let Some(Moving { to, .. }) = moving.take() else { return Outcome::Ignored(Ignored::Stale) };
+                recording.path = to.clone();
+                Outcome::one(CampaignEffect::Repoint { recording: recording.id.clone(), path: to })
+            }
+            (Campaign::Open { .. }, CampaignEvent::NotRepointed { .. }) => {
+                if let Campaign::Open { moving, .. } = &mut self.state {
+                    *moving = None;
+                }
+                Outcome::none()
             }
             (Campaign::Failed { path: old, joins, why }, CampaignEvent::Moved(path)) => {
                 if *old == path {
@@ -338,14 +371,15 @@ impl Machine for Slot {
         match self.state {
             Campaign::Empty => "empty",
             Campaign::Opening { .. } => "opening",
-            Campaign::Open { .. } => "open",
+            Campaign::Open { moving: None, .. } => "open",
+            Campaign::Open { moving: Some(_), .. } => "moving",
             Campaign::Failed { .. } => "failed",
         }
     }
 
     fn awaiting(&self) -> Vec<Token> {
         match &self.state {
-            Campaign::Opening { token, .. } => vec![*token],
+            Campaign::Opening { token, .. } | Campaign::Open { moving: Some(Moving { token, .. }), .. } => vec![*token],
             _ => Vec::new(),
         }
     }
