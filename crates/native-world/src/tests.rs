@@ -154,7 +154,7 @@ fn game_scores_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinn
     let registration = Registration::Chain(&crate::game_scores::DATASET);
     rekeyed_by_holder_slot(registration);
     assert_ne!(stored(registration, Variant { stray: false, ..ORDINARY }), stored(registration, ORDINARY), "a score whose id no slot holds is counted as not placed, so the table can say its ranking is incomplete");
-    pinned(registration, 1, "28835 bytes fb97b6c2b2f84c16171548a0f44fa4e0e0e47ff37bc7f6043cbe6f6382dbf1bd");
+    pinned(registration, 1, "28926 bytes c8181043d623e79a8ae8b2acfa17b3db831dd69f1cf57323006ea7a0bf4467fa");
 }
 
 fn not_recorded(cell: &Cell) -> Option<String> {
