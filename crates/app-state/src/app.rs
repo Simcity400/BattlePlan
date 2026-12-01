@@ -187,7 +187,7 @@ pub struct App {
     grid: GridMetrics,
 }
 
-type Shown = Option<(RecordingId, u64)>;
+type Shown = Option<(RecordingId, String, u64)>;
 
 impl App {
     pub fn new(start: Start) -> (App, Vec<AppEffect>) {
@@ -399,7 +399,7 @@ impl App {
     }
 
     fn shown(&self) -> Shown {
-        self.campaigns.shown().map(|(recording, branch)| (recording.id.clone(), branch.id))
+        self.campaigns.shown().map(|(recording, branch)| (recording.id.clone(), recording.revision.clone(), branch.id))
     }
 
     pub fn step(&mut self, event: AppEvent) -> Outcome<AppEffect> {
@@ -458,7 +458,14 @@ impl App {
             AppEvent::Campaign(_, CampaignEvent::ChooseJoin { .. } | CampaignEvent::Rejoin(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Campaign(role, event) => {
                 let opened = matches!(event, CampaignEvent::Opened { .. });
+                let refused = match &event {
+                    CampaignEvent::NotRepointed { why, .. } => Some(why.clone()),
+                    _ => None,
+                };
                 let outcome = self.campaigns.step(role, event).map(|effect| AppEffect::Campaign(role, effect));
+                if let Some(why) = refused.filter(|_| outcome.applied()) {
+                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(format!("moved {}", role.0)), text: why, dismissal: crate::notice::Dismissal::ByUser }));
+                }
                 if !(opened && outcome.applied()) {
                     return outcome;
                 }
@@ -796,11 +803,14 @@ impl App {
     }
 
     fn relocate(&mut self) -> Vec<AppEffect> {
+        let entries = self.library.entries();
         let moves: Vec<(Role, PathBuf)> = self
             .campaigns
             .roles()
             .filter_map(|(role, slot)| match slot.state() {
-                Campaign::Open { recording, .. } => self.library.entries().iter().find(|entry| entry.id == recording.id && entry.path != recording.path).map(|entry| (role, entry.path.clone())),
+                Campaign::Open { recording, .. } if !entries.iter().any(|entry| entry.path == recording.path) => {
+                    entries.iter().find(|entry| entry.id == recording.id && self.campaigns.holding(&entry.path).is_none()).map(|entry| (role, entry.path.clone()))
+                }
                 _ => None,
             })
             .collect();

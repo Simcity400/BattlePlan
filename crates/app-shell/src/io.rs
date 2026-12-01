@@ -28,6 +28,11 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     Ok(RecordingId(campaign.iter().map(|byte| format!("{byte:02x}")).collect()))
 }
 
+pub fn revision(path: &Path) -> io::Result<String> {
+    off_frame();
+    Ok(blake3::hash(&dataset::recording_identity(path)?).to_hex().to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rebuilt {
     Done,

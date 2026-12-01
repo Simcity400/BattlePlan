@@ -147,7 +147,7 @@ pub enum Done {
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
-    Repointed { role: Role, path: PathBuf, result: Result<(), String> },
+    Moved { role: Role, event: CampaignEvent },
     HeaderFlag { art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
@@ -1669,7 +1669,7 @@ impl Shell {
 
     fn bake_of(&self, role: Role) -> Option<&app_state::bake::Launch> {
         match self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
-            Some(Campaign::Open { recording, branch, joins }) => self.app.bakes().of(&app_state::bake::Chain { revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
+            Some(Campaign::Open { recording, branch, joins, .. }) => self.app.bakes().of(&app_state::bake::Chain { revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
             _ => None,
         }
     }
@@ -1796,20 +1796,24 @@ impl Shell {
                 if self.readers.remove(&role).is_some() {
                     self.counts.readers_released += 1;
                 }
-                if self.dashboard.shown().is_some_and(|key| key.recording == recording) {
+                if self.dashboard.shown().is_some_and(|key| key.role == role && key.recording == recording) {
                     self.dashboard.clear(&mut self.renderer);
                 }
             }
-            AppEffect::Campaign(role, CampaignEffect::Repoint { recording, path }) => {
-                let moved = path.clone();
+            AppEffect::Campaign(role, CampaignEffect::Check { token, revision, path }) => {
                 self.pool.run(move || {
-                    let result = match io::recording_id(&path) {
-                        Ok(found) if found == recording => Ok(()),
-                        Ok(_) => Err(format!("{} {}", io::MOVED_ELSEWHERE, path.display())),
-                        Err(error) => Err(format!("Couldn’t follow the moved recording to {}: {error}", path.display())),
+                    let event = match io::revision(&path) {
+                        Ok(found) if found == revision => CampaignEvent::Repointed { token },
+                        Ok(_) => CampaignEvent::NotRepointed { token, why: format!("{} {}", io::MOVED_ELSEWHERE, path.display()) },
+                        Err(error) => CampaignEvent::NotRepointed { token, why: format!("Couldn’t follow the moved recording to {}: {error}", path.display()) },
                     };
-                    Done::Repointed { role, path, result }
-                }, move |why| Done::Repointed { role, path: moved, result: Err(why) });
+                    Done::Moved { role, event }
+                }, move |why| Done::Moved { role, event: CampaignEvent::NotRepointed { token, why } });
+            }
+            AppEffect::Campaign(role, CampaignEffect::Repoint { path, .. }) => {
+                if let Some(reader) = self.readers.get(&role) {
+                    reader.repoint(path);
+                }
             }
             AppEffect::Bake(effect) => self.bake(effect, queue),
             AppEffect::Header(role, HeaderEffect::Resolve { token, slot, branch, hour }) => match self.readers.get(&role).map(Arc::clone) {
@@ -2014,14 +2018,7 @@ impl Shell {
                 self.header_flags.insert(art, shown);
                 self.redraw = true;
             }
-            Done::Repointed { role, path, result } => match result {
-                Ok(()) => {
-                    if let Some(reader) = self.readers.get(&role) {
-                        reader.repoint(path);
-                    }
-                }
-                Err(why) => self.post(About::Fact(format!("moved {}", role.0)), why, Dismissal::ByUser),
-            },
+            Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::Panicked { job, why, then } => {
                 self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
                 self.reply(*then);
