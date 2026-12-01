@@ -258,7 +258,7 @@ impl Series {
             return Err(SeriesError::Backwards { hour });
         }
         let delta = SeriesDelta { hour: (hour != self.hour).then_some(hour), ..SeriesDelta::default() };
-        Ok(SeriesStep { base: self, hour, delta, at: HashMap::new(), raw: Vec::new(), fresh: Vec::new() })
+        Ok(SeriesStep { base: self, hour, delta, at: HashMap::new(), raw: Vec::new(), fresh: Vec::new(), fresh_at: HashMap::new() })
     }
 
     pub fn encode_keyframe(&self, w: &mut Writer, sink: &mut dyn FnMut(&Arc<Block>)) {
@@ -333,6 +333,17 @@ impl Series {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn probe<T>(found: T) -> T {
+    #[cfg(test)]
+    PROBES.with(|p| p.set(p.get() + 1));
+    found
+}
+
 pub struct SeriesStep<'a> {
     base: &'a Series,
     hour: i32,
@@ -340,6 +351,7 @@ pub struct SeriesStep<'a> {
     at: HashMap<RowKey, i32>,
     raw: Vec<(usize, i32, RowKey, Value)>,
     fresh: Vec<RowKey>,
+    fresh_at: HashMap<RowKey, usize>,
 }
 
 impl SeriesStep<'_> {
@@ -359,10 +371,14 @@ impl SeriesStep<'_> {
         let line = match self.base.position(key) {
             Some(i) => i,
             None => {
-                let i = self.fresh.iter().position(|k| k == key).unwrap_or_else(|| {
-                    self.fresh.push(key.clone());
-                    self.fresh.len() - 1
-                });
+                let i = match probe(self.fresh_at.get(key)) {
+                    Some(&i) => i,
+                    None => {
+                        self.fresh.push(key.clone());
+                        self.fresh_at.insert(key.clone(), self.fresh.len() - 1);
+                        self.fresh.len() - 1
+                    }
+                };
                 self.base.lines.len() + i
             }
         };
