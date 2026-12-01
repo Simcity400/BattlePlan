@@ -55,6 +55,7 @@ from decimal import Context, Decimal, InvalidOperation, localcontext
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENS = Path("design") / "tokens.json"
@@ -778,7 +779,7 @@ class Gen:
             ink = "Ink::Series" if role is None else f"Ink::Role({self.role('ColourRole', role, name)})"
             on = ", ".join(f"({'Ground::Backdrop' if ground == BACKDROP else f'Ground::Glass(GlassSurface::{pascal(ground)})'}, &[" + ", ".join(f"({self.role('ColourRole', band, name)}, {o})" for band, o in layers) + "])" for ground, layers in stacks)
             self.w(f"        Pairing {{ name: {json.dumps(name)}, ink: {ink}, text: {'true' if cls == 'text' else 'false'}, on: &[{on}], opacity: {opacity} }},")
-            surfaces = ["+".join([ground, *(f"{band}@{o}" for band, o in layers)]) for ground, layers in stacks]
+            surfaces = ["+".join([quote(ground, safe=""), *(f"{band}@{o}" for band, o in layers)]) for ground, layers in stacks]
             self.d("pairing", name, role or "series", cls, opacity, *surfaces)
         self.w("    ],")
         self.w(f"    pending: &[{', '.join(f'({json.dumps(n)}, {at})' for n, _, at in self.pending)}],")
@@ -791,10 +792,8 @@ class Gen:
         )
         self.d("lights", *backdrop["lights"])
         for name, spec in glass["surfaces"].items():
-            self.d("glass", name, spec["tint"], spec["flatTint"])
-        self.d("surfaces", *glass["surfaces"])
-        for key in ("glass", "chromeGlass"):
-            self.d("owner", key, *self.t["appearance"][key]["surfaces"])
+            self.d("glass", quote(name, safe=""), spec["tint"], spec["flatTint"])
+        self.d("surfaces", *(quote(name, safe="") for name in glass["surfaces"]))
         for m in MODES:
             self.d("band", m, *(real(v, "gate.lightnessBand", "f64") for v in g["lightnessBand"][m]))
         for n, _, at in self.pending:
