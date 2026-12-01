@@ -385,7 +385,7 @@ impl Plan {
             groups.parts.insert((*literal).to_owned(), crate::army::Part { key: key.clone(), label: format!("{literal} group") });
             groups.order.insert(key, ordinal);
         }
-        crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(groups), names: std::sync::Arc::new(crate::Names::default()) }
+        crate::Facts { identities: std::sync::Arc::new(identities), groups: std::sync::Arc::new(groups), names: std::sync::Arc::new(crate::Names::default()), ..crate::Facts::default() }
     }
 }
 
