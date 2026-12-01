@@ -308,7 +308,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 43]; 2] = [
         Source::Input { input: Input::Accent, alpha: None },
         Source::Literal { srgb: Srgb8::new(34, 197, 94), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(251, 65, 74), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(251, 65, 74), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 107, 114), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(254, 154, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(34, 197, 94), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(254, 154, 0), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Warning)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
@@ -556,7 +556,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.stackFillOpacity", ink: Ink::Series, text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 0.88 },
         Pairing { name: "focusRing.colour", ink: Ink::Role(ColourRole::FocusRing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
     ],
-    pending: &[("bars.needMark", 1.17), ("bars.rankInk", 4.13), ("meter.thresholdTick", 1.25), ("table.accentInk", 4.48), ("table.missingInk", 4.13), ("table.negativeInk", 3.41), ("table.pointedMark", 2.32), ("table.positiveInk", 3.35), ("table.rankInk", 4.13), ("table.secondaryInk", 4.37), ("table.tertiaryInk", 3.12), ("timeChart.secondaryOpacity", 2.04), ("timeChart.stackFillOpacity", 2.96)],
+    pending: &[("bars.needMark", 1.17), ("bars.rankInk", 4.13), ("meter.thresholdTick", 1.25), ("table.accentInk", 4.48), ("table.missingInk", 4.13), ("table.negativeInk", 3.48), ("table.pointedMark", 2.32), ("table.positiveInk", 3.35), ("table.rankInk", 4.13), ("table.secondaryInk", 4.37), ("table.tertiaryInk", 3.12), ("timeChart.secondaryOpacity", 2.04), ("timeChart.stackFillOpacity", 2.96)],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
