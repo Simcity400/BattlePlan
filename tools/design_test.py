@@ -325,6 +325,15 @@ class Design(unittest.TestCase):
             for field in ("rank_follower.interval_count", "axis_follower.grow_ratio", "axis_follower.shrink_ratio"):
                 self.assertIn(f": self.{field}", scaled)
 
+    def test_follower_field_named_ms_scales_at_every_chart_motion_choice(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.edit(root, "schema.json", lambda c: c["followers"]["rank-follower"].append("ms"))
+            self.edit(root, "tokens.json", lambda t: next(f for f in t["followers"] if f["role"] == "rank-follower").update(ms=2))
+            self.assertEqual(run(root, "generate")[0], 0)
+            self.assertIn("ms: ms(self.rank_follower.ms)", (root / design.OUTPUT).read_text(encoding="utf-8"))
+            self.refused(root, "tokens.json", lambda t: t["appearance"]["chartMotion"].update(smoothMs=1000), "appearance.chartMotion.snappyMs", "followers.rank-follower.ms from 2 ms to 0 ms")
+
     def test_accepted_radius_ranges_produce_finite_radii_at_scale_one(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)

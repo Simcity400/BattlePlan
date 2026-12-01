@@ -1031,7 +1031,8 @@ class Gen:
         self.w("        Self {")
         for e in entries:
             role = snake(e["role"])
-            body = ", ".join(f"{name}: ms(self.{role}.{name})" if name.endswith("_ms") else f"{name}: self.{role}.{name}" for name, _, _, _ in bodies[e["role"]])
+            durations = {snake(k) for k in declared[e["role"]] if self.kind_of(f"followers.{e['role']}", k) == "ms"}
+            body = ", ".join(f"{name}: ms(self.{role}.{name})" if name in durations else f"{name}: self.{role}.{name}" for name, _, _, _ in bodies[e["role"]])
             self.w(f"            {role}: {pascal(e['role'])} {{ {body} }},")
         self.w("        }")
         self.w("    }")
@@ -1089,7 +1090,7 @@ class Gen:
         roles = ", ".join(self.role("MotionRole", r, f"{where}.roles") for r in entry["roles"])
         motions = {m["role"]: m["ms"] for m in self.t["motion"]}
         scaled = [(f"motion.{r}", motions[r]) for r in entry["roles"]]
-        scaled += [(f"followers.{f['role']}.{k}", v) for f in self.t["followers"] for k, v in f.items() if k.endswith("Ms")]
+        scaled += [(f"followers.{f['role']}.{k}", v) for f in self.t["followers"] for k, v in f.items() if k not in ("role", "use") and self.kind_of(f"followers.{f['role']}", k) == "ms"]
         smooth = int(feel["smoothMs"])
         for key in ("snappyMs", "cinematicMs"):
             for name, value in scaled:
