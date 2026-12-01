@@ -1625,64 +1625,125 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
 
 #[test]
 fn the_appearance_page_offers_no_control_whose_value_nothing_reads() {
-    use app_shell::style;
-    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme, Settings};
-    use scene_style::Mode;
-    enum Reads {
-        Output(fn(&Settings) -> String),
-        Source(&'static str, &'static str),
-    }
-    let dark: fn(&Settings) -> String = |s| format!("{:?}", style::theme(s, Mode::Dark).and_then(|theme| style::styled(&theme, 1.0)).map(|styled| styled.tokens));
-    let light: fn(&Settings) -> String = |s| format!("{:?}", style::theme(s, Mode::Light).and_then(|theme| style::styled(&theme, 1.0)).map(|styled| styled.tokens));
-    let controls: [(&str, fn(&mut Settings), &str, Reads); 10] = [
-        ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "style::theme, Mode::Dark", Reads::Output(dark)),
-        ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "style::theme, Mode::Light", Reads::Output(light)),
-        ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "style::theme_mode", Reads::Output(|s| format!("{:?}", style::theme_mode(s, true)))),
-        ("Motion", |s| s.appearance.motion = Motion::Reduced, "style::reduced", Reads::Output(|s| style::reduced(s).to_string())),
-        ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "style::theme, the tokens' motion and followers", Reads::Output(dark)),
-        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Thirty, "the shell's frame_rate, into the dashboard clock", Reads::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
-        ("Contrast", |s| s.appearance.contrast = 75.0, "style::theme, the theme inputs", Reads::Output(dark)),
-        ("Glass", |s| s.appearance.glass = 92.0, "style::theme, the panel and overlay glass", Reads::Output(dark)),
-        ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "style::theme, the chrome glass", Reads::Output(dark)),
-        ("Corner radius", |s| s.appearance.radius = 12.0, "style::theme, the radii", Reads::Output(dark)),
-    ];
-
+    use app_state::settings::Settings;
     let run = Run::new("appearance-controls");
     let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
-    let tree = end["accessibility"].as_array().unwrap();
-    let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
-    let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
-    let page = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page opens with its themes");
-    let mut offered = Vec::new();
-    for (at, node) in tree.iter().enumerate().skip(page).take_while(|&(at, _)| depth(at) >= depth(page)) {
-        match role(at) {
-            "Slider" => offered.push(node["label"].as_str().unwrap().to_owned()),
-            "Label" => {
-                let track = (at + 1..tree.len()).find(|&next| role(next) != "TextRun").filter(|&next| depth(next) == depth(at) && role(next) == "GenericContainer");
-                let Some(track) = track else { continue };
-                let inside = (track + 1..tree.len()).take_while(|&next| depth(next) > depth(at));
-                if inside.into_iter().any(|next| role(next) == "Button") {
-                    offered.push(node["value"].as_str().unwrap().to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    let listed: Vec<&str> = controls.iter().map(|(label, ..)| *label).collect();
-    assert_eq!(offered, listed, "every control the Appearance page offers is listed with what reads it");
+    let offered = appearance_controls(end["accessibility"].as_array().unwrap());
+    let listed: Vec<&str> = APPEARANCE_CONTROLS.iter().map(|(label, ..)| *label).collect();
+    assert_eq!(offered, listed, "every control the Appearance page offers is listed with what it drives");
 
     let mut base = Settings::default();
-    base.themes = vec![app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), dark: [("canvas".to_owned(), "#101820".to_owned())].into(), light: [("canvas".to_owned(), "#e8e4dc".to_owned())].into() }];
-    for (label, change, reader, reads) in &controls {
+    base.themes = vec![probe_theme()];
+    for (label, change, drives, read) in APPEARANCE_CONTROLS {
         let mut changed = base.clone();
         change(&mut changed);
         assert_ne!(changed, base, "{label}: the change is a change");
-        match reads {
-            Reads::Output(read) => assert_ne!(read(&changed), read(&base), "{label} is read by {reader}, and changing it changes what that gives"),
-            Reads::Source(source, read) => assert!(source.contains(read), "{label} is read by {reader}"),
+        match read {
+            Driven::By(read) => {
+                let (was, now) = (read(&base), read(&changed));
+                assert!(was.is_some() && now.is_some(), "{label}: both settings resolve");
+                assert_ne!(was, now, "{label} drives {drives}, and changing it changes that");
+            }
+            Driven::Source(source, read) => assert!(source.contains(read), "{label} drives {drives}"),
         }
     }
 }
+
+#[test]
+fn appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion() {
+    use app_state::settings::{ChartMotion, Settings};
+    let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
+    let tree = vec![
+        node(7, "Label", None, Some("Themes")),
+        node(8, "TextRun", None, Some("Themes")),
+        node(7, "Slider", Some("Glass"), None),
+        node(7, "SpinButton", None, Some("78.0")),
+        node(7, "CheckBox", Some("Large header flag"), None),
+        node(7, "Button", Some("Something new"), None),
+    ];
+    assert_eq!(appearance_controls(&tree), ["Glass", "Large header flag", "Something new"], "a checkbox and a stray button are controls the table must name");
+
+    let tokens = |settings: &Settings| app_shell::style::styled(&app_shell::style::theme(settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap().tokens;
+    let plain = tokens(&Settings::default());
+    let mut cinematic = Settings::default();
+    cinematic.appearance.chart_motion = ChartMotion::Cinematic;
+    let scaled = tokens(&cinematic);
+    let inert = scene_style::Tokens { appearance: scaled.appearance, ..plain.clone() };
+    assert_ne!(chart_motion_drives(&scaled), chart_motion_drives(&plain), "chart motion drives the chart durations and followers");
+    assert_eq!(chart_motion_drives(&inert), chart_motion_drives(&plain), "a choice that only echoes itself in the tokens drives nothing");
+}
+
+enum Driven {
+    By(fn(&app_state::settings::Settings) -> Option<String>),
+    Source(&'static str, &'static str),
+}
+
+fn probe_theme() -> app_state::settings::Theme {
+    app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), dark: [("glow".to_owned(), "#ff8800".to_owned())].into(), light: [("glow".to_owned(), "#ff8800".to_owned())].into() }
+}
+
+fn tokens_of(settings: &app_state::settings::Settings, mode: scene_style::Mode) -> Option<scene_style::Tokens> {
+    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.tokens)
+}
+
+fn chart_motion_drives(tokens: &scene_style::Tokens) -> String {
+    format!("{:?} {:?}", tokens.motion, tokens.followers)
+}
+
+fn glass_drives(tokens: &scene_style::Tokens, surfaces: &[scene_style::GlassSurface]) -> String {
+    use scene_style::GlassTier;
+    surfaces.iter().map(|&surface| [GlassTier::Full, GlassTier::Flat].map(|tier| tokens.glass(tier, surface)).map(|g| format!("{:?} {}", g.tint, g.blur)).join(" ")).collect::<Vec<_>>().join(" | ")
+}
+
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 10] = {
+    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme};
+    use scene_style::{GlassSurface, Mode};
+    [
+        ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "the dark theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
+        ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "the light theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Light).map(|t| *t.inputs()))))),
+        ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
+        ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s).to_string()))),
+        ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
+        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Thirty, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Contrast", |s| s.appearance.contrast = 75.0, "the theme's colours", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.colour)))),
+        ("Glass", |s| s.appearance.glass = 92.0, "the panel and overlay glass tints and blurs", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Panel, GlassSurface::Overlay])))),
+        ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
+        ("Corner radius", |s| s.appearance.radius = 12.0, "the radii", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.radius)))),
+    ]
+};
+
+const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
+
+fn appearance_controls(tree: &[Value]) -> Vec<String> {
+    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, STORE_IMAGE};
+    let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
+    let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
+    let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
+    let page = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page opens with its themes");
+    let mut offered = Vec::new();
+    let mut grouped = std::collections::BTreeSet::new();
+    for at in (page..tree.len()).take_while(|&at| at == page || depth(at) >= depth(page)) {
+        match role(at) {
+            r if VALUE_ROLES.contains(&r) => offered.push(name(at)),
+            "SpinButton" if role(at - 1) == "Slider" => {}
+            "SpinButton" => offered.push(name(at)),
+            "Label" => {
+                let track = (at + 1..tree.len()).find(|&next| role(next) != "TextRun").filter(|&next| depth(next) == depth(at) && role(next) == "GenericContainer");
+                let Some(track) = track else { continue };
+                let tabs: Vec<usize> = (track + 1..tree.len()).take_while(|&next| depth(next) > depth(at)).filter(|&next| role(next) == "Button").collect();
+                if !tabs.is_empty() {
+                    offered.push(name(at));
+                    grouped.extend(tabs);
+                }
+            }
+            "Button" if !grouped.contains(&at) && !action(&name(at)) => offered.push(name(at)),
+            _ => {}
+        }
+    }
+    offered
+}
+
 
 const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
 const CHROME: &str = "chrome";
