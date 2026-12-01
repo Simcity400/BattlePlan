@@ -786,6 +786,9 @@ class Gen:
         self.d("lights", *backdrop["lights"])
         for name, spec in glass["surfaces"].items():
             self.d("glass", name, spec["tint"], spec["flatTint"])
+        self.d("surfaces", *glass["surfaces"])
+        for key in ("glass", "chromeGlass"):
+            self.d("owner", key, *self.t["appearance"][key]["surfaces"])
         for m in MODES:
             self.d("band", m, *(real(v, "gate.lightnessBand", "f64") for v in g["lightnessBand"][m]))
         for n, _, at in self.pending:
