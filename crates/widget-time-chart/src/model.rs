@@ -73,32 +73,7 @@ pub mod col {
     pub const REASON: &str = "reason";
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Darkness {
-    Gap,
-    Blind,
-    Varies,
-}
-
-impl Darkness {
-    const ALL: &[Darkness] = &[Darkness::Gap, Darkness::Blind, Darkness::Varies];
-
-    fn cell(self) -> Cell {
-        Cell::Int(Darkness::ALL.iter().position(|&d| d == self).map_or(0, |i| i as i64))
-    }
-
-    fn of(cell: &Cell) -> Option<Darkness> {
-        cell.int().and_then(|i| usize::try_from(i).ok()).and_then(|i| Darkness::ALL.get(i).copied())
-    }
-
-    pub fn words(self) -> &'static str {
-        match self {
-            Darkness::Gap => "No session was recorded",
-            Darkness::Blind => "Recorded, but not read in full",
-            Darkness::Varies => "Coverage varies within these hours",
-        }
-    }
-}
+pub use widget_core::model::Darkness;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cols {
@@ -267,6 +242,7 @@ impl Model for TimeChartModel {
         let base = i64::from(self.hour());
         let retroactive = !d.gaps.cells.is_empty() || d.gaps.appended.iter().any(|r| r.cells.first().and_then(Cell::int).is_none_or(|h| h <= base));
         if d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some() || retroactive {
+            counted(0, 1);
             let mut next = self.clone();
             next.change(d).map_err(|e| widget_core::model::Refusal::new(e.to_string()))?;
             return next.check();
@@ -346,6 +322,21 @@ impl BuildError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VALIDATION: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn counted(bands: u64, clones: u64) {
+    #[cfg(test)]
+    VALIDATION.with(|v| {
+        let (b, c) = v.get();
+        v.set((b + bands, c + clones));
+    });
+    #[cfg(not(test))]
+    let _ = (bands, clones);
+}
+
 fn changed<'a, T: Model + Clone>(now: &'a T, delta: &T::Delta) -> Result<std::borrow::Cow<'a, T>, widget_core::model::Refusal>
 where
     T::Delta: Default + PartialEq,
@@ -353,6 +344,7 @@ where
     if *delta == T::Delta::default() {
         return Ok(std::borrow::Cow::Borrowed(now));
     }
+    counted(0, 1);
     let mut next = now.clone();
     next.change(delta).map_err(|e| widget_core::model::Refusal::new(e.to_string()))?;
     Ok(std::borrow::Cow::Owned(next))
@@ -446,6 +438,7 @@ pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Seri
     let hour_of = |c: &Cell| c.int().and_then(|v| i32::try_from(v).ok());
     let mut spans: Vec<(i32, Option<i32>)> = Vec::with_capacity(gaps.len());
     for r in gaps.rows() {
+        counted(1, 0);
         let first = hour_of(&r.cells[0]).ok_or(BuildError::Schema("gaps"))?;
         let last = match &r.cells[1] {
             Cell::Empty => None,

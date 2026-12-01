@@ -2356,3 +2356,63 @@ fn hovering_before_the_first_recorded_hour_finds_nothing() {
     assert_eq!(row.hour, Some(first), "the held bucket is labelled from the first recorded hour");
     assert!(tip.note.as_deref().is_some_and(|n| n.starts_with(&widget_core::date::format_date_range(first, H1936 + 15))), "{:?}", tip.note);
 }
+
+#[test]
+fn a_mixed_held_contributor_cannot_make_the_other_series_an_exact_full_share() {
+    use widget_core::model::series::{GapKind, Reading, Summary};
+    let kit = Kit::new();
+    let mixed = Summary::held(Some(&Reading::Value { units: 5, scale: 0, bound: None, reason: 0 })).then(Summary::held(Some(&Reading::Gap { kind: GapKind::NotRecorded, reason: 0 })));
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 15, "Factories", Format::Integer);
+    b.line("A", who("A", 0)).window(4, H1936, vec![mixed], None, None);
+    b.line("B", who("B", 1)).reading(H1936, known(10));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let columns: Vec<_> = TimeChart::drawn(&m, &d.layout).into_iter().filter(|x| x.fact == "column").map(|x| x.shown).collect();
+    assert!(!columns.contains(&widget_core::Shown::Exact), "a column with a contributor not known in part is never an exact share: {columns:?}");
+    assert!(columns.contains(&widget_core::Shown::Missing), "it says what is not known: {columns:?}");
+}
+
+#[test]
+fn gap_steps_on_1500_lines_validate_only_changed_gaps_without_cloning_the_model() {
+    let start = H1936;
+    let mut b = TimeChartBuilder::lines(start, start + 1_000, "Score", Format::Integer);
+    for band in 0..100 {
+        b.gap(start + 10 + band * 9, Some(start + 12 + band * 9), crate::Darkness::Gap, "the recorder was not attached");
+    }
+    for i in 0..1_500u32 {
+        b.line(&format!("{i}"), who(&format!("Country {i}"), 0)).readings([(start, known(i64::from(i)))]);
+    }
+    let mut m = b.build().unwrap();
+    crate::model::VALIDATION.with(|v| v.set((0, 0)));
+    let absent = Value::NotApplicable(reason("no row for this country at this hour"));
+    let mut s = m.step(start + 1_001).unwrap();
+    s.gap_begins(start + 1_001, crate::Darkness::Gap, "the recorder was not attached");
+    for i in 0..1_500u32 {
+        s.reading(&format!("{i}"), &absent);
+    }
+    let opened = s.finish().unwrap();
+    m.apply(&opened).unwrap();
+    let mut s = m.step(start + 1_003).unwrap();
+    s.gap_ends(start + 1_002);
+    let closed = s.finish().unwrap();
+    m.apply(&closed).unwrap();
+    let (bands, clones) = crate::model::VALIDATION.with(std::cell::Cell::get);
+    assert_eq!(clones, 0, "opening and closing a gap clones no part of the model");
+    assert!(bands <= 4, "opening and closing one gap visits {bands} bands, with 100 earlier bands");
+}
+
+#[test]
+fn seeking_inside_a_zoom_keeps_its_requested_endpoints_across_the_next_input() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936 + 100, H1936 + 150, "Score", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936 + 100, known(5)), (H1936 + 140, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let zoom = Some(crate::Zoom::Window(H1936 + 100, H1936 + 200));
+    let state = ChartState { zoom, ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 600.0, 240.0);
+    let settled = crate::family::settle(&m, &d.layout, &state);
+    assert_eq!(settled.zoom, zoom, "a seek inside the zoom keeps the requested endpoints");
+    let mid = Point::new(f32::midpoint(d.layout.plot.x0, d.layout.plot.x1), f32::midpoint(d.layout.plot.y0, d.layout.plot.y1));
+    let (moved, _) = TimeChart::reduce(&m, &d.layout, &settled, &Input::Move { at: mid, over: None }, &kit.cx());
+    assert_eq!(moved.zoom, zoom, "and the next input keeps them");
+}
