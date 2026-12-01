@@ -1563,3 +1563,79 @@ fn the_kit_fails_a_family_whose_settled_state_settles_again_to_another() {
     let e = settles_kept::<false>().expect_err("a settle that moves the state again on a second pass is caught");
     assert!(e.starts_with("step 1: settling the kept panel again changes its state"), "{e}");
 }
+
+struct Colliding;
+
+impl Family for Colliding {
+    type Model = Count;
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &Count, _: Option<&Count>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(mode: &Count, body: &Rect, _: &(), cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let rect = Rect::new(body.x0 + 10.0, body.y0 + 10.0, body.x0 + 110.0, body.y0 + 60.0);
+        let style = scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent));
+        out.group(scene_marks::Key::of(("colliding", "picture")), scene_marks::Stamp::fresh(), |out| {
+            let mark_a = scene_marks::Key::of(("colliding", "mark", 0u32));
+            let mark_b = if mode.0 == 2 { mark_a } else { scene_marks::Key::of(("colliding", "mark", 1u32)) };
+            let node_a = scene_marks::Key::of(("colliding", "node", 0u32));
+            let node_b = if mode.0 == 1 { node_a } else { scene_marks::Key::of(("colliding", "node", 1u32)) };
+            out.owned(0, scene_marks::Reach::EXACT, |out| out.b.rect(mark_a, rect, &style));
+            out.owned(1, scene_marks::Reach::EXACT, |out| out.b.rect(mark_b, rect.translate(120.0, 0.0), &style));
+            out.node(scene_marks::Node::new(node_a, Role::ListItem, rect).name("first"));
+            out.node(scene_marks::Node::new(node_b, Role::ListItem, rect.translate(120.0, 0.0)).name("second"));
+        });
+    }
+
+    fn reduce(_: &Count, _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &Count, _: &Rect) -> Vec<Drawn> {
+        one_reading("colliding")
+    }
+}
+
+#[test]
+fn a_key_collision_becomes_a_named_widget_fault_instead_of_silently_losing_hits() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Colliding> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Picture);
+    for (mode, expected_kind, expected_name) in [
+        (1u8, scene_marks::FaultKind::DuplicateNode, "duplicate node key"),
+        (2u8, scene_marks::FaultKind::DuplicateMark, "duplicate mark key"),
+    ] {
+        panel.set_model(crate::model::Valid::new(Count(mode, 0)).unwrap(), None);
+        panel.rebuild(&cx, Fades::NONE);
+        assert!(matches!(panel.body(), Body::Failed { retry: Retry::Render, .. }), "expected named widget failure for mode {mode}, got {:?}", panel.body());
+        if let Body::Failed { failure, retry } = panel.body() {
+            assert_eq!(*retry, Retry::Render);
+            assert!(failure.detail.contains(expected_name), "detail should name {expected_name}: {}", failure.detail);
+            assert!(failure.reason.as_deref().is_some_and(|r| r.contains(expected_name)), "reason should name {expected_name}: {:?}", failure.reason);
+        }
+        assert!(panel.scene().faults().iter().any(|f| f.kind == expected_kind), "scene faults preserved: {}", panel.scene().faults());
+        assert!(panel.semantics().iter().any(|n| n.role == Role::Alert), "widget renders an alert node");
+        assert!(panel.scene().hit_keys().any(|k| panel.picture().target(k) == Some(Target::Action(Action::Retry(Retry::Render)))), "retry action is pickable");
+    }
+    panel.set_model(crate::model::Valid::new(Count(0, 0)).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.body(), &Body::Picture, "clean rebuild recovers from the fault");
+    assert!(panel.scene().faults().is_empty(), "clean rebuild clears scene faults");
+    assert!(!panel.scene().owned_points().is_empty(), "clean rebuild restores owned hits");
+}
