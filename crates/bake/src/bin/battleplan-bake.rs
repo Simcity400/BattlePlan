@@ -93,6 +93,7 @@ fn skips(total: &bake::Cost) {
         (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
         (total.readers_present, "must be rebuilt but are open in a reader; close the app's view of them and bake again"),
         (total.corrupt, "were found corrupt again after a rebuild in this run and were removed"),
+        (total.unsettled, "lost a file to another process before they could be read whole, and were not counted baked"),
         (total.damaged, "were found damaged or unusable but are open in a reader, so they were kept and this variant was not published"),
     ] {
         if count > 0 {
@@ -152,7 +153,7 @@ fn run() -> io::Result<i32> {
             let (name, first, last) = (&plan.instances[p.instance], p.chunk.first(), p.chunk.last());
             match p.done {
                 Done::Baked => eprintln!("{name} {first}..{last} through {:?}", p.through),
-                Done::Skipped(skip) => eprintln!("{name} {first}..{last} skipped: {}", skip.reason()),
+                Done::Skipped(skip) => eprintln!("{name} {first}..{last} skipped: {}", skip.described()),
                 Done::Present => eprintln!("{name} {first}..{last} present"),
                 Done::Stopped => eprintln!("{name} {first}..{last} stopped through {:?}", p.through),
             }
@@ -181,11 +182,12 @@ fn run() -> io::Result<i32> {
             }
         }
     };
+    let checked = bake::requested(opened.span, plan.through).ok_or_else(|| io::Error::other("--through asks for no chunk of this branch"))?;
     let mut differed = false;
     let mut verified = Vec::new();
     if args.iter().any(|a| a == "--verify") {
         for instance in &plan.instances {
-            let v = bake::verify(&opened, &cache, instance, &STOP)?;
+            let v = bake::verify(&opened, &cache, instance, checked, &STOP)?;
             if v.stopped {
                 return Ok(interrupted_check());
             }
@@ -200,7 +202,7 @@ fn run() -> io::Result<i32> {
     if let Some(other) = value(&args, "--compare") {
         let other = bake::other_cache_root(&PathBuf::from(other));
         for instance in &plan.instances {
-            let v = bake::compare(&opened, &cache, &other, instance, &STOP)?;
+            let v = bake::compare(&opened, &cache, &other, instance, checked, &STOP)?;
             if v.stopped {
                 return Ok(interrupted_check());
             }
@@ -224,7 +226,7 @@ fn run() -> io::Result<i32> {
     let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|(name, c)| json!({
         "dataset": name, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
-        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "rebuilt": c.rebuilt, "damaged": c.damaged,
+        "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "unsettled": c.unsettled, "rebuilt": c.rebuilt, "damaged": c.damaged,
         "readMs": c.read_ns as f64 / 1e6, "foldMs": c.fold_ns as f64 / 1e6, "storeMs": c.store_ns as f64 / 1e6, "verifyMs": c.verify_ns as f64 / 1e6,
     })).collect();
     let out = json!({
