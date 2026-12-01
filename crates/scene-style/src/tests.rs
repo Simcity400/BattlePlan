@@ -1031,7 +1031,22 @@ fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
     for surface in GlassSurface::ALL {
         let glass = recipe(&solid, surface);
         assert_eq!((glass.tint.alpha, glass.blur), (1.0, 0.0), "{surface:?} is solid at the top of the range");
+        assert_eq!(solid.glass(GlassTier::Flat, surface).tint.alpha, 1.0, "{surface:?}'s flat tint is opaque at its solid end");
     }
+}
+
+#[test]
+fn a_flat_tint_changed_in_the_design_changes_what_chrome_glass_is_held_at() {
+    let live = ModeDesign::live(Mode::Dark);
+    let mut glass = GATE.glass;
+    glass[GlassSurface::Chrome as usize].1 = ColourRole::GlassHighlight;
+    let gate = GateDesign { glass, ..GATE };
+    let view = ModeDesign { gate: &gate, ..live };
+    let solid = Appearance { chrome_glass: 100.0, ..Appearance::REFERENCE };
+    assert_eq!(Theme::dark().with_appearance(&solid).appearance().chrome_glass, 100.0, "the shipped design reaches solid chrome");
+    let theme = Theme::derive(view.reference, &view).expect("the edited design derives at its reference");
+    let held = theme.with_appearance_in(&view, &solid).appearance().chrome_glass;
+    assert!(held < 100.0, "with the highlight as its flat tint, solid chrome would draw an opaque highlight under its inks; chrome glass is held at {held}");
 }
 
 #[test]
