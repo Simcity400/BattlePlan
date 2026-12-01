@@ -29,6 +29,7 @@ fn facts_with_no_folders_are_the_recordings_own() {
         identities: std::sync::Arc::new(dashboard_world::datasets::identities(source, &installed, without.branch)),
         groups: std::sync::Arc::new(dashboard_land::products::army::groups(source, &installed)),
         names: std::sync::Arc::new(dashboard_base::content::names(source, installed.content.as_ref())),
+        definitions: std::sync::Arc::new(dashboard_base::content::definitions(source, installed.content.as_ref())),
     });
     let language = dashboard_base::content::recorded_language(source.replay_ref());
     assert!(without.recording.content.is_some(), "a bake with no game folder keys the recording's facts");

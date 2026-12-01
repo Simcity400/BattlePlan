@@ -1,23 +1,24 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::definitions::{self, Definitions, Goal, Lexicon};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::model::Column;
-use widget_core::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
 use crate::factions::{FACTION, key, text};
 
-pub const GOAL: ColumnSpec = ColumnSpec::new(dataset::NAME.key, CellKind::Text, "The goal's name: the recording's localised name for the goal's token; a token the recording does not localise is shown, marked as not named").label("Goal");
+pub const GOAL: ColumnSpec = ColumnSpec::new(dataset::NAME.key, CellKind::Text, "The goal's name, as its definition in the recording's content gives it; a goal the content does not define, or whose name its definition cannot give, is shown by its token, marked as not named, with why").label("Goal");
 pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "How far the held goal has come, in percent; the recording holds thousandths of a percent. A goal in the faction's completed or cancelled lists, or one with no progress measure, has none").label("Progress").unit("%").decimals(3);
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "The goal's state: in progress, completing, cancelling, completed or cancelled").label("State");
 
 pub static FACTION_GOALS: Descriptor = Descriptor {
     name: "wars.faction-goals",
-    version: 1,
+    version: 2,
     title: "Faction goals",
     shape: Shape::Table,
     key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists; one set of rows for every faction the recording holds goals for at the hour",
@@ -32,7 +33,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &FACTION_GOALS,
     inputs: &[
         Input { table: TableId::FactionGoalEntries, columns: &["token", "status", "progress_raw"], keyed: false },
-        Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+        definitions::LEXICON,
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -46,6 +47,7 @@ pub const DONE: &str = "A completed goal holds no progress";
 pub const DROPPED: &str = "A cancelled goal holds no progress";
 const NO_TOKEN: &str = "The recording names no definition for this goal";
 const NO_SPELLING: &str = "The goal's token has no recorded spelling";
+const NO_NAME: &str = "The goal's definition in the recording's content gives it no name";
 const UNSCALED: &str = "The recorded progress does not fit a number the table can show";
 
 pub fn state(kind: u8, status: Option<i64>) -> Result<&'static str, String> {
@@ -76,11 +78,12 @@ const LISTS: [&str; 3] = ["held", "completed", "cancelled"];
 
 pub struct FactionGoals {
     shown: Shown<u128>,
-    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    lexicon: Lexicon,
+    named: HashMap<u32, TextValue>,
     token: usize,
     status: usize,
     progress: usize,
-    literal: usize,
     refused: bool,
 }
 
@@ -89,26 +92,37 @@ impl FactionGoals {
         let goals = TableId::FactionGoalEntries;
         Self {
             shown: Shown::new(FACTION_GOALS.columns.iter().map(|c| if c.kind == CellKind::Value { Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(1).percent(Percent::Points))) } else { Column::new(c.key, c.label) }).collect()),
-            names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
+            lexicon: Lexicon::default(),
+            named: HashMap::new(),
             token: fold::column(goals, "token"),
             status: fold::column(goals, "status"),
             progress: fold::column(goals, "progress_raw"),
-            literal: fold::column(TableId::LexicalTokens, "literal"),
             refused: false,
         }
     }
 
-    fn name(&self, tokens: &In<'_>, token: Option<i64>) -> TextValue {
+    fn name(&mut self, tokens: &In<'_>, token: Option<i64>) -> TextValue {
         let Some(token) = token.and_then(|token| u32::try_from(token).ok()) else {
             return TextValue::NotRecorded(reason(NO_TOKEN));
         };
-        if !tokens.complete() {
-            return TextValue::NotRecorded(reason(&tokens.refusal(TableId::LexicalTokens)));
+        if let Some(name) = self.named.get(&token) {
+            return name.clone();
         }
-        match tokens.find(u128::from(token)).and_then(|at| tokens.text(self.literal, at)).and_then(|spelled| std::str::from_utf8(spelled).ok()) {
-            Some(spelling) => self.names.text(spelling),
-            None => TextValue::NotRecorded(reason(NO_SPELLING)),
-        }
+        let spelling = match self.lexicon.spelling(tokens, token) {
+            Ok(Some(spelling)) => spelling,
+            Ok(None) => return TextValue::NotRecorded(reason(NO_SPELLING)),
+            Err(why) => return TextValue::NotRecorded(reason(&why)),
+        };
+        let unnamed = |why: &str| Text::new(spelling).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: Bound::Partial });
+        let name = match self.definitions.faction_goal(spelling, &mut self.lexicon, tokens) {
+            Ok(Some(Goal { name: Ok(name), .. })) => Text::new(name).map_or_else(|_| unnamed(NO_NAME), TextValue::Known),
+            Ok(Some(Goal { name: Err(why), .. })) => unnamed(&why),
+            Ok(None) => unnamed(&format!("Faction goal {spelling} is not in the recording's content")),
+            Err(why) => unnamed(&why),
+        };
+        self.named.insert(token, name.clone());
+        name
     }
 
     fn refuse(&mut self, why: &str) {
@@ -122,6 +136,10 @@ impl FactionGoals {
 impl Fold for FactionGoals {
     fn hour(&mut self, at: &Hour<'_>) {
         let (goals, tokens) = (at.input(0), at.input(1));
+        self.lexicon.hour(&tokens);
+        if !tokens.quiet() || tokens.moved {
+            self.named.clear();
+        }
         if !goals.complete() {
             if !self.refused || goals.moved {
                 self.refuse(&format!("Faction goals are not known at this hour: {}", goals.refusal(TableId::FactionGoalEntries)));
@@ -157,6 +175,8 @@ impl Fold for FactionGoals {
     }
 
     fn gap(&mut self, why: &str) {
+        self.lexicon.forget();
+        self.named.clear();
         self.refuse(why);
     }
 
