@@ -1146,11 +1146,12 @@ fn a_passing_joint_glass_request_is_preserved() {
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
     let design = GateDesign { pairings, pending: &[], ..GATE };
+    let view = ModeDesign { gate: &design, ..ModeDesign::live(Mode::Dark) };
     let at = |glass: f32, chrome_glass: f32| Appearance { glass, chrome_glass, ..Appearance::REFERENCE };
-    let passes = |appearance: Appearance| glaze(&design, base.colour(), base.series(), Mode::Dark, &appearance).is_some_and(|g| g.appearance == appearance);
+    let passes = |appearance: Appearance| glaze(&view, base.colour(), base.series(), &appearance).is_some_and(|g| g.appearance == appearance);
     assert!(!passes(at(95.0, Appearance::REFERENCE.chrome_glass)), "the fixture fails with chrome glass at its reference");
     let wanted = at(95.0, 100.0);
-    let fitted = glaze(&design, base.colour(), base.series(), Mode::Dark, &wanted).expect("the request passes");
+    let fitted = glaze(&view, base.colour(), base.series(), &wanted).expect("the request passes");
     assert_eq!((fitted.appearance.glass, fitted.appearance.chrome_glass), (95.0, 100.0), "a request that passes jointly comes back as asked");
 }
 
