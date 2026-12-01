@@ -1076,7 +1076,7 @@ impl Shell {
             let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| *request).collect());
             self.pool.run(move || {
                 let deliveries = match reader.store(branch) {
-                    Ok(Some(store)) => io::deliver(&store, &asks.asks),
+                    Ok(Some(store)) => io::deliver(&store, &asks.asks, &asks.wanted),
                     Ok(None) => asks.asks.iter().map(|(_, request)| Delivery { request: *request, found: dashboard_engine::Found::Nothing }).collect(),
                     Err(why) => asks.asks.iter().map(|(_, request)| Delivery { request: *request, found: dashboard_engine::Found::Failed(why.to_string()) }).collect(),
                 };

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use app_state::document::{Document, Stored};
 use app_state::library::Entry;
 use app_state::session::{Branch, Evidence, Join, JoinChoice, Notice, Recording, RecordingId};
-use dashboard_engine::{Delivery, Progress, Read, Request, Store};
+use dashboard_engine::{Delivery, Progress, Read, Request, Store, Wanted};
 use dataset::Instance;
 use playback_clock::Extent;
 
@@ -312,10 +312,13 @@ pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {
     }
 }
 
-pub fn deliver(store: &Mutex<Store>, asks: &[(Instance, Request)]) -> Vec<Delivery> {
+pub fn deliver(store: &Mutex<Store>, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
     off_frame();
+    if !asks.iter().any(|(_, request)| wanted.wants(request)) {
+        return Vec::new();
+    }
     let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    asks.iter().map(|(instance, request)| store.read(instance, request)).collect()
+    asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(instance, request)| store.read(instance, request)).collect()
 }
 
 pub fn progress(store: &Mutex<Store>, instances: &[Instance]) -> Vec<Progress> {
