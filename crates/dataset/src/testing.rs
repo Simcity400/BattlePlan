@@ -449,9 +449,7 @@ pub fn stored_buckets(entries: &[(i32, Vec<u8>)]) -> Result<Buckets, String> {
     Ok(out)
 }
 
-pub type Explain = (Option<bool>, std::sync::Arc<str>);
-
-pub type HourState = (i32, BTreeMap<u64, crate::level::Held>, Option<crate::stream::Dark>);
+pub type HourState = (i32, BTreeMap<u64, crate::level::Held>);
 
 pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<HourState>, String> {
     let mut decoder = crate::stream::Decoder::default();
@@ -461,19 +459,20 @@ pub fn hour_states(hours: &[(i32, Vec<u8>)]) -> Result<Vec<HourState>, String> {
         .map(|(hour, bytes)| {
             let records = decoder.hour(*hour, bytes).map_err(|e| format!("hour {hour} does not decode: {e}"))?;
             population.hour(*hour, &records);
-            Ok((*hour, population.state.iter().filter(|(_, h)| **h != crate::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect(), population.replay().dark().cloned()))
+            Ok((*hour, population.state.iter().filter(|(_, h)| **h != crate::level::Held::Absent).map(|(k, h)| (*k, h.clone())).collect()))
         })
         .collect()
 }
 
-pub fn summed(sum: crate::level::Sum, first: &mut Option<Explain>, held: &crate::level::Held, dark: Option<&crate::stream::Dark>) -> crate::level::Sum {
+pub fn summed(sum: crate::level::Sum, first: &mut Option<crate::level::Held>, held: &crate::level::Held) -> crate::level::Sum {
     let sum = sum.then(crate::level::Sum::held(held));
-    let crate::level::Held::Missing(why) = held else { return sum };
-    let now: Explain = (dark.map(|d| matches!(d, crate::stream::Dark::Blind(_))), std::sync::Arc::clone(why));
+    if held.missing().is_none() {
+        return sum;
+    }
     match first {
-        Some(was) => sum.vary(*was != now),
+        Some(was) => sum.vary(was != held),
         None => {
-            *first = Some(now);
+            *first = Some(held.clone());
             sum
         }
     }
@@ -481,16 +480,19 @@ pub fn summed(sum: crate::level::Sum, first: &mut Option<Explain>, held: &crate:
 
 pub fn bucketed(states: &[HourState], shift: u32) -> Buckets {
     use crate::level::{Bucket, Held, Sum, bucket_of};
-    let keys: BTreeSet<u64> = states.iter().flat_map(|(_, s, _)| s.keys().copied()).collect();
-    let mut out: BTreeMap<i64, BTreeMap<u64, (Bucket, Option<Explain>)>> = BTreeMap::new();
-    for (hour, state, dark) in states {
+    let keys: BTreeSet<u64> = states.iter().flat_map(|(_, s)| s.keys().copied()).collect();
+    let mut out: BTreeMap<i64, BTreeMap<u64, (Bucket, Option<Held>)>> = BTreeMap::new();
+    for (hour, state) in states {
         let at = out.entry(bucket_of(*hour, shift)).or_default();
         for &key in &keys {
             let held = state.get(&key).cloned().unwrap_or_default();
             let (b, first) = at.entry(key).or_insert((Bucket { sum: Sum::EMPTY, end: Held::Absent, reason: None, dark: None }, None));
-            b.sum = summed(b.sum, first, &held, dark.as_ref().filter(|_| key == crate::level::RECORDED));
-            b.reason = first.as_ref().map(|(_, why)| std::sync::Arc::clone(why));
-            b.dark = first.as_ref().and_then(|(kind, why)| kind.map(|blind| if blind { crate::stream::Dark::Blind(std::sync::Arc::clone(why)) } else { crate::stream::Dark::Gap(std::sync::Arc::clone(why)) }));
+            b.sum = summed(b.sum, first, &held);
+            b.reason = first.as_ref().and_then(Held::missing).cloned();
+            b.dark = match first {
+                Some(Held::Dark(dark)) => Some(dark.clone()),
+                _ => None,
+            };
             b.end = held;
         }
     }

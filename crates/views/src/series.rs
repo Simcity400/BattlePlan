@@ -6,7 +6,8 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_core::model::series::{Exact, Summary, flag};
 use widget_core::model::{Cell, Paint, Row, RowKey, TableDelta, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
-use widget_time_chart::{TimeChartBuilder, TimeChartModel, Who};
+use dataset::stream::Dark;
+use widget_time_chart::{Darkness, TimeChartBuilder, TimeChartModel, Who};
 
 use crate::window::{Base, Gain, Slice};
 
@@ -43,6 +44,7 @@ pub fn value(look: &Look, held: &Held) -> Value {
     match held {
         Held::Value(v) => Fixed::new(i128::from(*v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
         Held::Missing(why) => Value::NotRecorded(reason(why)),
+        Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
         Held::Absent => Value::NotApplicable(reason(look.absent)),
     }
 }
@@ -57,13 +59,22 @@ fn dark_only(sum: &Summary) -> bool {
     sum.flags & flag::VALUE == 0 && sum.flags & flag::MISSING != 0
 }
 
-fn band_reason(coverage: &Bucket) -> Arc<str> {
+fn explained(dark: &Dark) -> (Darkness, Arc<str>) {
+    let kind = match dark {
+        Dark::Gap(_) => Darkness::Gap,
+        Dark::Blind(_) => Darkness::Blind,
+    };
+    (kind, said(dark.reason()))
+}
+
+fn band_of(coverage: &Bucket) -> (Darkness, Arc<str>) {
+    let varies = (Darkness::Varies, Arc::from(VARIES));
     if coverage.sum.varied() {
-        return Arc::from(VARIES);
+        return varies;
     }
-    let first = coverage.reason.as_ref().map_or_else(|| Arc::from(UNREASONED), said);
+    let Some(first) = coverage.dark.as_ref().map(explained) else { return varies };
     match &coverage.end {
-        Held::Missing(end) if said(end) != first => Arc::from(VARIES),
+        Held::Dark(end) if explained(end) != first => varies,
         _ => first,
     }
 }
@@ -94,23 +105,27 @@ fn edge(read: &Read) -> i32 {
     i32::try_from(bucket_start(read.first + read.closed.len() as i64, read.shift)).unwrap_or(i32::MAX)
 }
 
-type Band = (i32, Option<i32>, Arc<str>);
+type Band = (i32, Option<i32>, Darkness, Arc<str>);
 
 fn coverage_changes(bands: &mut Vec<Band>, hour: i32, held: &Held) {
     let open = bands.last_mut().filter(|g| g.1.is_none());
-    match (held, open) {
-        (Held::Missing(why), None) => bands.push((hour, None, said(why))),
-        (Held::Missing(why), Some(g)) if g.2 == said(why) => {}
-        (Held::Missing(why), Some(g)) if g.0 == hour => g.2 = said(why),
-        (Held::Missing(why), Some(g)) => {
+    let now = match held {
+        Held::Dark(dark) => Some(explained(dark)),
+        Held::Missing(_) | Held::Value(_) | Held::Absent => None,
+    };
+    match (now, open) {
+        (Some((kind, why)), None) => bands.push((hour, None, kind, why)),
+        (Some((kind, why)), Some(g)) if g.2 == kind && g.3 == why => {}
+        (Some((kind, why)), Some(g)) if g.0 == hour => (g.2, g.3) = (kind, why),
+        (Some((kind, why)), Some(g)) => {
             g.1 = Some(hour - 1);
-            bands.push((hour, None, said(why)));
+            bands.push((hour, None, kind, why));
         }
-        (Held::Value(_) | Held::Absent, Some(g)) if g.0 == hour => {
+        (None, Some(g)) if g.0 == hour => {
             bands.pop();
         }
-        (Held::Value(_) | Held::Absent, Some(g)) => g.1 = Some(hour - 1),
-        (Held::Value(_) | Held::Absent, None) => {}
+        (None, Some(g)) => g.1 = Some(hour - 1),
+        (None, None) => {}
     }
 }
 
@@ -123,18 +138,18 @@ pub fn gaps(read: &Read, first: i32, gains: &[(i32, Gain)]) -> Vec<Band> {
     for (i, bucket) in read.closed.iter().enumerate() {
         let Some(b) = bucket.get(&RECORDED).filter(|b| dark_only(&b.sum.summary())) else { continue };
         let (first, last) = span(i);
-        let why = band_reason(b);
+        let (kind, why) = band_of(b);
         match out.last_mut() {
-            Some((_, Some(end), r)) if *end + 1 == first && *r == why => *end = last,
-            _ => out.push((first, Some(last), why)),
+            Some((_, Some(end), k, r)) if *end + 1 == first && *k == kind && *r == why => *end = last,
+            _ => out.push((first, Some(last), kind, why)),
         }
     }
     let at = edge(read).max(first);
-    if let Some(Held::Missing(why)) = read.entered.get(&RECORDED) {
-        let why = said(why);
+    if let Some(Held::Dark(dark)) = read.entered.get(&RECORDED) {
+        let (kind, why) = explained(dark);
         match out.last_mut() {
-            Some((_, end @ Some(_), r)) if end.is_some_and(|e| e + 1 == at) && *r == why => *end = None,
-            _ => out.push((at, None, why)),
+            Some((_, end @ Some(_), k, r)) if end.is_some_and(|e| e + 1 == at) && *k == kind && *r == why => *end = None,
+            _ => out.push((at, None, kind, why)),
         }
     }
     for (_, gain) in gains {
@@ -184,8 +199,8 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     if first > origin {
         b.first(first);
     }
-    for (first, last, why) in &spans {
-        b.gap(*first, *last, why);
+    for (first, last, kind, why) in &spans {
+        b.gap(*first, *last, *kind, why);
     }
     for (index, key) in order.into_iter().enumerate() {
         let mut readings = changed.remove(&key).unwrap_or_default();
@@ -231,7 +246,7 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
     let mut met: HashSet<u64> = HashSet::new();
     let delta = {
         let mut s = model.step(hour).map_err(|e| e.to_string())?;
-        let mut bands: Vec<Band> = model.gap_spans().last().filter(|g| g.last.is_none()).map(|g| (g.first, None, Arc::from(g.reason.as_str()))).into_iter().collect();
+        let mut bands: Vec<Band> = model.gap_spans().last().filter(|g| g.last.is_none()).map(|g| (g.first, None, g.kind, Arc::from(g.reason.as_str()))).into_iter().collect();
         for (_, gain) in gains {
             let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
             if *at <= base || *at > hour {
@@ -246,8 +261,8 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
                         if before.is_some_and(|b| b.1.is_none()) {
                             s.gap_ends(at - 1);
                         }
-                        if let Some((first, None, why)) = now.filter(|n| n.0 == *at) {
-                            s.gap_begins(first, &why);
+                        if let Some((first, None, kind, why)) = now.filter(|n| n.0 == *at) {
+                            s.gap_begins(first, kind, &why);
                         }
                     }
                     continue;

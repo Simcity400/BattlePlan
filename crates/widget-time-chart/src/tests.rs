@@ -143,7 +143,7 @@ fn crowded() -> TimeChartModel {
     b.line("ENG", who("United Kingdom", 1)).readings([(h0, known(20)), (play, known(51))]);
     b.marker("m1", h0 + 50 * 24, "Early").art(Art::new("icon:1", "E"));
     b.marker("m2", h0 + 52 * 24, "Crowded").art(Art::new("icon:2", "C"));
-    b.gap(h0 + 200 * 24, Some(h0 + 210 * 24), "Game not running");
+    b.gap(h0 + 200 * 24, Some(h0 + 210 * 24), crate::Darkness::Gap, "Game not running");
     b.build().unwrap().into_model()
 }
 
@@ -169,7 +169,7 @@ fn readings_are_unrepresentable_in_the_future_inside_a_gap_or_twice_an_hour() {
     b.line("A", who("A", 0)).reading(H1936 + 11, known(1));
     assert!(matches!(b.build(), Err(crate::BuildError::Series(widget_core::model::SeriesError::Future { .. }))));
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
-    b.gap(H1936 + 2, Some(H1936 + 4), "Game not running");
+    b.gap(H1936 + 2, Some(H1936 + 4), crate::Darkness::Gap, "Game not running");
     b.line("A", who("A", 0)).reading(H1936 + 3, known(1));
     assert!(matches!(b.build(), Err(crate::BuildError::ReadingInGap { .. })));
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
@@ -186,7 +186,7 @@ fn a_single_unread_hour_keeps_a_visible_hittable_band() {
     let kit = Kit::new();
     let end = H1936 + 24 * 365 * 3;
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
-    b.gap(H1936 + 5000, Some(H1936 + 5000), "Game not running");
+    b.gap(H1936 + 5000, Some(H1936 + 5000), crate::Darkness::Gap, "Game not running");
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
     let g = &d.layout.gaps[0];
@@ -652,15 +652,15 @@ fn a_share_with_a_partial_contributor_is_drawn_as_unknown_not_normalised() {
 fn a_step_refuses_a_reading_inside_a_gap_it_or_the_model_declares() {
     let m = chart(2, H1936, H1936 + 100, 1, None);
     let mut st = m.step(H1936 + 105).unwrap();
-    st.gap_begins(H1936 + 102, "Game not running");
+    st.gap_begins(H1936 + 102, crate::Darkness::Gap, "Game not running");
     st.reading_at("C00", H1936 + 103, &known(1));
     assert!(matches!(st.finish(), Err(crate::BuildError::ReadingInGap { hour, .. }) if hour == H1936 + 103));
     let mut st = m.step(H1936 + 105).unwrap();
-    st.gap_begins(H1936 + 102, "Game not running").gap_ends(H1936 + 103);
+    st.gap_begins(H1936 + 102, crate::Darkness::Gap, "Game not running").gap_ends(H1936 + 103);
     st.reading_at("C00", H1936 + 104, &known(1));
     assert!(st.finish().is_ok(), "a reading after the gap ends is accepted");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
-    b.gap(H1936 + 5, None, "Game not running");
+    b.gap(H1936 + 5, None, crate::Darkness::Gap, "Game not running");
     b.line("A", who("A", 0)).reading(H1936, known(1));
     let open = b.build().unwrap().into_model();
     let mut st = open.step(H1936 + 12).unwrap();
@@ -771,7 +771,7 @@ fn a_hovered_gap_band_names_its_reason_and_never_a_neighbour_s_number() {
     let kit = Kit::new();
     let end = H1936 + 24 * 365 * 3;
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
-    b.gap(H1936 + 5000, Some(H1936 + 5000), "Game not running");
+    b.gap(H1936 + 5000, Some(H1936 + 5000), crate::Darkness::Gap, "Game not running");
     b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 5001, known(6))]);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
@@ -1047,7 +1047,7 @@ impl Script {
             b.trailing_days(d);
         }
         for &(first, last) in &self.gaps {
-            b.gap(first, last, "Game not running");
+            b.gap(first, last, crate::Darkness::Gap, "Game not running");
         }
         for (i, k) in self.keys.iter().enumerate() {
             b.line(k, who(&format!("Line {k}"), i as u8)).readings(self.readings.iter().filter(|r| &r.1 == k).map(|r| (r.0, r.2.clone())));
@@ -1173,7 +1173,7 @@ fn advance(script: &mut Script, model: &TimeChartModel, edit: &Edit, k: usize) -
     let mut st = model.step(to).unwrap();
     match edit {
         Edit::GapBegin if !script.open() => {
-            st.gap_begins(to, "Game not running");
+            st.gap_begins(to, crate::Darkness::Gap, "Game not running");
             script.gaps.push((to, None));
         }
         Edit::GapEnd if script.open() => {
@@ -1391,7 +1391,7 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     let build = |order: &[&str], gaps: &[(i32, &str)]| {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
         for &(first, reason) in gaps {
-            b.gap(H1936 + first, Some(H1936 + first + 2), reason);
+            b.gap(H1936 + first, Some(H1936 + first + 2), crate::Darkness::Gap, reason);
         }
         for (i, k) in order.iter().enumerate() {
             b.line(k, who(&format!("Line {k}"), i as u8)).readings([(H1936, known(10 + i as i64)), (H1936 + 90, known(20 + i as i64))]);
@@ -1478,7 +1478,7 @@ fn a_reason_changed_in_place_is_spoken_anew() {
 fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build() {
     let base = |hour: i32| {
         let mut b = TimeChartBuilder::lines(H1936, hour, "V", Format::Integer);
-        b.gap(H1936 + 12, Some(H1936 + 13), "Game not running");
+        b.gap(H1936 + 12, Some(H1936 + 13), crate::Darkness::Gap, "Game not running");
         b.line("A", who("A", 0)).reading(H1936, known(5));
         b.build().unwrap().into_model()
     };
@@ -1492,7 +1492,7 @@ fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build(
     let m = b.build().unwrap().into_model();
     let mut st = m.step(H1936 + 14).unwrap();
     st.reading_at("B", H1936 + 11, &known(1));
-    st.gap_begins(H1936 + 12, "Game not running");
+    st.gap_begins(H1936 + 12, crate::Darkness::Gap, "Game not running");
     let mut n = m.clone();
     n.change(&st.finish().unwrap()).unwrap();
     assert!(matches!(n.series.value_at(&RowKey::from("B"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "a line born earlier in the same step is broken too");
@@ -1501,12 +1501,12 @@ fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build(
 #[test]
 fn a_gap_that_ends_before_it_starts_is_refused_on_both_paths() {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Integer);
-    b.gap(H1936 + 10, Some(H1936 + 9), "Game not running");
+    b.gap(H1936 + 10, Some(H1936 + 9), crate::Darkness::Gap, "Game not running");
     b.line("A", who("A", 0)).reading(H1936, known(5));
     assert!(matches!(b.build(), Err(crate::BuildError::GapEndsBeforeStart { .. })));
     let m = chart(1, H1936, H1936 + 10, 1, None);
     let mut st = m.step(H1936 + 14).unwrap();
-    st.gap_begins(H1936 + 12, "Game not running").gap_ends(H1936 + 11);
+    st.gap_begins(H1936 + 12, crate::Darkness::Gap, "Game not running").gap_ends(H1936 + 11);
     assert!(matches!(st.finish(), Err(crate::BuildError::GapEndsBeforeStart { .. })));
 }
 
@@ -1549,7 +1549,7 @@ fn reading_of(units: i64) -> widget_core::model::Reading {
 
 pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str, TimeChartModel, TimeChartDelta)> {
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
-    b.gap(H1936 + 90, None, "Game not running");
+    b.gap(H1936 + 90, None, crate::Darkness::Gap, "Game not running");
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 50, known(12))]);
     let open = b.build().unwrap().into_model();
     let mut inside = TimeChartDelta::default();
@@ -1719,10 +1719,10 @@ fn stepped_by(m: &TimeChartModel, (k, values, gap): &(i32, Vec<Option<G>>, u8)) 
     let mut st = m.step(to).unwrap();
     match gap {
         1 => {
-            st.gap_begins(m.hour() + 1, "Game not running");
+            st.gap_begins(m.hour() + 1, crate::Darkness::Gap, "Game not running");
         }
         2 if *k >= 3 => {
-            st.gap_begins(m.hour() + 1, "Game not running").gap_ends(to - 1);
+            st.gap_begins(m.hour() + 1, crate::Darkness::Gap, "Game not running").gap_ends(to - 1);
         }
         _ => {}
     }
@@ -1871,7 +1871,7 @@ fn the_lead_never_glides_through_hours_the_next_reading_skips() {
         b.line("A", who("A", 0)).reading(H1936 + 10, known(10));
         let m = b.build().unwrap().into_model();
         let mut st = m.step(H1936 + 13).unwrap();
-        st.gap_begins(H1936 + 11, "Game not running").gap_ends(H1936 + 12);
+        st.gap_begins(H1936 + 11, crate::Darkness::Gap, "Game not running").gap_ends(H1936 + 12);
         st.reading("A", &known(20));
         let mut n = m.clone();
         n.change(&st.finish().unwrap()).unwrap();
@@ -2068,7 +2068,7 @@ pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> Tim
         b.step();
     }
     for g in full.gap_spans() {
-        b.gap(g.first, g.last, &g.reason);
+        b.gap(g.first, g.last, g.kind, &g.reason);
     }
     for (i, line) in s.lines().iter().enumerate() {
         let mut sums = Vec::new();
@@ -2085,7 +2085,7 @@ pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> Tim
 fn gappy_years(n: usize) -> TimeChartModel {
     let (start, end) = (H1936, H1936 + 3 * 8_760);
     let mut b = TimeChartBuilder::lines(start, end, "Divisions", Format::Integer);
-    b.gap(start + 9_000, Some(start + 9_200), "No session was recorded at these hours");
+    b.gap(start + 9_000, Some(start + 9_200), crate::Darkness::Gap, "No session was recorded at these hours");
     for e in 0..n {
         let mut line = b.line(&format!("C{e:02}"), who(&format!("Country {e}"), (e % 20) as u8));
         let mut h = start;

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use timeline::Span;
 
@@ -92,9 +91,9 @@ fn wanted(keys: Option<&BTreeSet<u64>>, key: u64) -> bool {
     key == RECORDED || keys.is_none_or(|k| k.contains(&key))
 }
 
-fn reason_of(held: &Held) -> Option<Arc<str>> {
+fn dark_of(held: &Held) -> Option<crate::stream::Dark> {
     match held {
-        Held::Missing(why) => Some(Arc::clone(why)),
+        Held::Dark(dark) => Some(dark.clone()),
         _ => None,
     }
 }
@@ -275,8 +274,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                         Ok(records) if let Some(why) = (hour == from || segment_starts(hour)).then(|| unseeded(&records, hour)).flatten() => failed = Err(why),
                         Ok(records) => {
                             population.hour(hour, &records);
-                            let dark = population.replay().dark().cloned();
-                            let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h), dark: dark.clone().filter(|_| *k == RECORDED) })).collect();
+                            let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: h.missing().cloned(), dark: dark_of(h) })).collect();
                             window.put(i64::from(hour), parts, keys, &mut cost);
                         }
                         Err(e) => failed = Err(e.to_string()),

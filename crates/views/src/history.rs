@@ -137,7 +137,7 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
             Some(Run { key, lane, start, id: None, held_before: false, end: None, unseen: false })
         })
         .collect();
-    let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| Arc::from(g.reason.as_str()));
+    let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| dataset::stream::Dark::Gap(Arc::from(g.reason.as_str())));
     let mut r = HistoryReplay::resume(open, dark);
     let mut gaps = model.spec.0.gaps.clone();
     let mut touched: Vec<usize> = Vec::new();

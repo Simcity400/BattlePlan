@@ -20,12 +20,12 @@ pub struct SeriesReplay {
 }
 
 impl SeriesReplay {
-    pub fn resume(lines: BTreeMap<u64, (Reading, i32)>, gap: Option<Arc<str>>) -> Self {
-        Self { light: gap.map_or(Light::Lit, |why| Light::Dark(Dark::Gap(why))), absent: None, lines }
+    pub fn resume(lines: BTreeMap<u64, (Reading, i32)>, dark: Option<Dark>) -> Self {
+        Self { light: dark.map_or(Light::Lit, Light::Dark), absent: None, lines }
     }
 
-    pub fn resume_with(lines: BTreeMap<u64, (Reading, i32)>, gap: Option<Arc<str>>, absent: Option<Arc<str>>) -> Self {
-        Self { absent, ..Self::resume(lines, gap) }
+    pub fn resume_with(lines: BTreeMap<u64, (Reading, i32)>, dark: Option<Dark>, absent: Option<Arc<str>>) -> Self {
+        Self { absent, ..Self::resume(lines, dark) }
     }
 
     pub fn absent(&self) -> Option<&Arc<str>> {
@@ -137,8 +137,8 @@ pub struct HistoryReplay {
 }
 
 impl HistoryReplay {
-    pub fn resume(open: Vec<Run>, dark: Option<Arc<str>>) -> Self {
-        let mut replay = Self { light: dark.map_or(Light::Lit, |why| Light::Dark(Dark::Gap(why))), open: BTreeMap::new(), runs: Vec::new() };
+    pub fn resume(open: Vec<Run>, dark: Option<Dark>) -> Self {
+        let mut replay = Self { light: dark.map_or(Light::Lit, Light::Dark), open: BTreeMap::new(), runs: Vec::new() };
         for run in open {
             replay.open.insert(run.key, replay.runs.len());
             replay.runs.push(run);
