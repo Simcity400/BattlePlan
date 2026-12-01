@@ -358,6 +358,13 @@ impl Dashboard {
         }
     }
 
+    pub fn unplanned(&mut self, generation: u64, reasons: Vec<(Instance, Option<std::sync::Arc<str>>)>) {
+        let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return };
+        for (instance, why) in reasons {
+            page.set_waiting(&instance, why);
+        }
+    }
+
     pub fn bake_ended(&mut self, generation: u64) {
         if let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) {
             page.bake_ended();

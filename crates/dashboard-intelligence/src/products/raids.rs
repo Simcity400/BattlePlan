@@ -93,10 +93,6 @@ pub fn province_of(scope: &RaidScope) -> Option<u32> {
     }
 }
 
-fn finite(raw: i64) -> bool {
-    (raw as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub phase: i32,
@@ -137,7 +133,7 @@ pub fn pieces(steps: &[lanes::Step], last: i32, splits: &[i32]) -> Vec<Piece> {
                     phase,
                     outcome,
                     raider: number(PARENT_SLOT).map(|slot| slot as u32),
-                    launched: phase == native::PHASE_IN_PROGRESS || number(TRAVELLED).is_some_and(|distance| distance != 0 && finite(distance)),
+                    launched: game_model::raids::launched(phase, number(TRAVELLED)),
                     preparation: number(PREPARATION).filter(|_| phase == native::PHASE_PREPARING).map(|hours| hours as i32),
                     native_end: number(END_HOUR).filter(|_| ended && recorded & RaidRow::END_HOUR_RECORDED != 0).map(|hour| hour as i32),
                     completion: if ended && recorded & RaidRow::COMPLETION_COUNTRY_RECORDED != 0 {
@@ -189,7 +185,7 @@ impl Identity {
 }
 
 fn successful(outcome: i32) -> bool {
-    matches!(outcome, native::OUTCOME_SUCCESS | native::OUTCOME_CRITICAL_SUCCESS)
+    game_model::raids::successful(outcome)
 }
 
 fn prepare(runs: &mut Vec<RaidPreparationRun>, first: i32, last: i32, value: i32) {
