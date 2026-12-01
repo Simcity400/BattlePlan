@@ -399,6 +399,14 @@ impl<F: Family> Panel<F> {
         (again != self.state).then(|| (self.state.clone(), again))
     }
 
+    pub(crate) fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
+    pub(crate) fn picked_epoch(&self) -> u64 {
+        self.picked
+    }
+
     pub fn drawn(&self) -> Vec<crate::fact::Drawn> {
         let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));
         d.sort();
