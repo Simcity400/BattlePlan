@@ -320,12 +320,15 @@ fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recor
     use crate::country::{Followed, HeaderEffect, HeaderEvent};
     let mut app = start();
     let role = open(&mut app, 0);
-    app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
+    let picked = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 })).effects();
+    let [AppEffect::Header(_, HeaderEffect::Resolve { token: asked, .. })] = picked[..] else { panic!("{picked:?}") };
     let moved = app.step(AppEvent::Playback(PlaybackEvent::Seek(120))).effects();
-    let Some(token) = moved.iter().find_map(|e| match e {
+    assert!(!moved.iter().any(|e| matches!(e, AppEffect::Header(..))), "a pick is answered for the hour it was made at, even after the hour moves: {moved:?}");
+    let confirmed = app.step(AppEvent::Header(role, HeaderEvent::Resolved { token: asked, holder: Some("GER".into()) })).effects();
+    let Some(token) = confirmed.iter().find_map(|e| match e {
         AppEffect::Header(r, HeaderEffect::Resolve { token, slot: 3, hour: 120, .. }) if *r == role => Some(*token),
         _ => None,
-    }) else { panic!("{moved:?}") };
+    }) else { panic!("{confirmed:?}") };
     app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None }));
     assert_eq!(app.followed(role), Followed::Gone { tag: "GER" });
     assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Reset)), Outcome::Ignored(Ignored::NotNow));
@@ -810,12 +813,9 @@ fn closing_a_campaign_invalidates_its_header_request() {
     use crate::country::{Followed, HeaderEffect, HeaderEvent};
     let mut app = start();
     let role = open(&mut app, 0);
-    app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
-    let moved = app.step(AppEvent::Playback(PlaybackEvent::Seek(120))).effects();
-    let Some(token) = moved.iter().find_map(|e| match e {
-        AppEffect::Header(_, HeaderEffect::Resolve { token, .. }) => Some(*token),
-        _ => None,
-    }) else { panic!("{moved:?}") };
+    let picked = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 })).effects();
+    let [AppEffect::Header(_, HeaderEffect::Resolve { token, .. })] = picked[..] else { panic!("{picked:?}") };
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(120)));
     app.step(AppEvent::Campaign(role, CampaignEvent::Close));
     assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None })), Outcome::Ignored(Ignored::Stale), "the closed recording's answer is stale");
     assert_eq!(app.followed(role), Followed::Player);

@@ -750,10 +750,11 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let declared = look.missing.is_some() || look.partial.is_some();
     let tab = if declared { st.partial_tab_w + st.bar_gap } else { 0.0 };
     let text = cx.shape(&label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
-    let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.secondary_ink) };
-    let x = if c.end { x1 - text.width - if sorted.is_some() { arrow } else { 0.0 } } else { x0 };
+    let ink = cx.ink(st.primary_ink);
+    let lead = if sorted.is_some() { arrow } else { 0.0 };
+    let x = if c.end { x1 - text.width } else { x0 + lead };
     let hatch = declared.then(|| {
-        let hx = if c.end { x - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
+        let hx = if c.end { x - lead - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
         let mid = f32::midpoint(h.y0, h.y1);
         Rect::from_size(hx, (mid - f32::midpoint(st.partial_tab_h, 0.0)).round(), st.partial_tab_w, st.partial_tab_h)
     });
@@ -1048,7 +1049,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     p.open = r.open;
     p.name = cells::name_of(&info.name).spoken;
     let band = Rect::new(x0, 0.0, x1, height);
-    if r.followed || r.pinned {
+    if r.followed {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.selected_band }));
     } else if r.hovered {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
@@ -1062,7 +1063,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     if info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.head_rule }));
     }
-    if r.focused && r.cell_focus.is_none() {
+    if (r.focused && r.cell_focus.is_none()) || (r.pinned && !r.focused) {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
     p.areas.push((TableTarget::Row(l.key.clone()), band));

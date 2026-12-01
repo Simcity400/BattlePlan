@@ -60,7 +60,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "bakes": bakes,
         "rebakes": { "asked": shell.rebakes.0, "done": shell.rebakes.1, "waiting": app.bakes().waiting(), "children": shell.children.held(), "bakesEnded": shell.bakes_ended },
         "failedSeen": shell.dashboard.failed,
-        "flags": { "loaded": shell.flags.loaded, "placeholders": shell.flags.placeholders, "cpuNs": shell.flags.cpu_ns, "reasons": shell.flags.reasons },
+        "flags": { "loaded": shell.art.loaded, "placeholders": shell.art.placeholders, "cpuNs": shell.art.cpu_ns, "reasons": shell.art.reasons },
         "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
         "keysGiven": shell.keys_given(),

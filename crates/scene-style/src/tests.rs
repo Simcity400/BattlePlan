@@ -1157,7 +1157,7 @@ fn positive_rank_settling_time_survives_chart_motion_scaling() {
 fn a_passing_joint_glass_request_is_preserved() {
     use crate::appearance::glaze;
     let base = Theme::dark();
-    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::GlassOverlayFlat, 1.0), (ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.14)];
+    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
     let design = GateDesign { pairings, pending: &[], ..GATE };

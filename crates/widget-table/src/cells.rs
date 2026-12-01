@@ -120,18 +120,16 @@ impl CellCx<'_, '_> {
         left + self.text_at(left, t, ink)
     }
 
-    fn hatch_chip(&mut self, end: bool, left: f32, right: f32) -> f32 {
-        let st = &self.cx.styles.table;
-        let w = st.missing_chip_w.min((right - left).max(0.0));
-        let h = st.missing_chip_h.min(self.height);
-        let x = if end { right - w } else { left };
-        let r = Rect::from_size(x, (self.mid() - f32::midpoint(h, 0.0)).round(), w, h);
-        self.marks.push(Mark::Hatch { rect: r });
-        let dash = self.shape(widget_core::format::NOT_APPLICABLE_LABEL, st.missing_font, None);
-        let dx = r.centre().x - f32::midpoint(dash.width, 0.0);
-        let ink = self.ink(st.missing_ink);
-        self.text_at(dx, dash, ink);
-        x
+    fn hatch_chip(&mut self, f: &Formatted, end: bool, left: f32, right: f32) -> f32 {
+        let stub = widget_core::paint::missing_stub(Rect::new(left, 0.0, right, self.height), f, end, self.cx);
+        if let Some(r) = stub.hatch {
+            self.marks.push(Mark::Hatch { rect: r });
+        }
+        if let Some((x, words, _)) = stub.words {
+            let ink = self.ink(self.cx.styles.table.missing_ink);
+            self.text_at(x, words, ink);
+        }
+        stub.extent.x0
     }
 
     fn missing(&mut self, field: Field, f: &Formatted, end: bool, left: f32, right: f32) -> f32 {
@@ -140,7 +138,7 @@ impl CellCx<'_, '_> {
         let need = match f.look {
             Look::NotApplicable => self.shape(&f.drawn, st.figure_font, None).width,
             Look::Pending => self.cx.styles.frame.skeleton_figure_width,
-            _ => st.missing_chip_w,
+            _ => self.cx.styles.missing.stub_width,
         };
         if right - left < need {
             return self.missing_in_cell(f);
@@ -163,7 +161,7 @@ impl CellCx<'_, '_> {
                 self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(self.cx.styles.table.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
                 x
             }
-            _ => self.hatch_chip(end, left, right),
+            _ => self.hatch_chip(f, end, left, right),
         }
     }
 
@@ -429,7 +427,11 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         if behind <= cc.height {
             let later = cc.later(n, f.bar.is_some());
             let y = (cc.mid() - f32::midpoint(behind, 0.0)).round();
-            let colour = f.paint.or(cc.paint).map_or(cc.ink(st.behind_bar_band), |p| p.resolve(cc.cx.tokens)).with_alpha(st.behind_bar_opacity);
+            let colour = if cc.sorted {
+                f.paint.or(cc.paint).map_or(cc.ink(st.behind_bar_band), |p| p.resolve(cc.cx.tokens)).with_alpha(st.behind_bar_opacity)
+            } else {
+                cc.ink(st.track_ground)
+            };
             let anchor = right + f32::midpoint(st.cell_pad_x, 0.0);
             let span = st.behind_bar_max_width.min((anchor - cc.cell_x0).max(0.0));
             let r = |f: f32| Rect::new(anchor - span * f, y, anchor, y + behind);

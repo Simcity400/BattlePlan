@@ -158,7 +158,7 @@ pub enum Done {
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
-    Flags(crate::flags::Done),
+    Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
@@ -278,7 +278,7 @@ pub struct Shell {
     pub(crate) rebakes: (u64, u64),
     pub(crate) bakes_ended: u64,
     pub(crate) intents: Vec<String>,
-    pub(crate) flags: crate::flags::Art,
+    pub(crate) art: crate::art::Art,
     cache: Option<CacheMeasure>,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
@@ -467,7 +467,7 @@ impl Shell {
             rebakes: (0, 0),
             bakes_ended: 0,
             intents: Vec::new(),
-            flags: crate::flags::Art::default(),
+            art: crate::art::Art::default(),
             cache: None,
             diagnostics_shown: false,
             diagnostics_visit: 0,
@@ -1022,33 +1022,33 @@ impl Shell {
         out.platform
     }
 
-    fn flag_pass(&mut self, reader: &Arc<Reader>) {
+    fn art_pass(&mut self, reader: &Arc<Reader>) {
         let folders = self.app.folders();
-        let set = crate::flags::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
-        if let Some(set) = self.flags.show(Some(set)) {
-            let (token, choices, cache, guard, revision) = (self.flags.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision());
+        let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
+        if let Some(set) = self.art.show(Some(set)) {
+            let (token, choices, cache, guard, revision) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision());
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
-                    (Some(game), Some(user), None) => crate::flags::read(&set.recording, &choices, game, user, &cache),
-                    (_, _, None) => Err(crate::flags::NO_GAME_FOLDER.to_owned()),
+                    (Some(game), Some(user), None) => crate::art::read(&set.recording, &choices, game, user, &cache),
+                    (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
                 };
-                Done::Flags(crate::flags::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-            }, move |why| Done::Flags(crate::flags::Done::Read { token, result: Err(why), cpu_ns: 0 }));
+                Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+            }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
         }
-        let wanted = self.flags.wanted(self.dashboard.wanted_art());
+        let wanted = self.art.wanted(self.dashboard.wanted_art());
         let queue = self.gpu.queue().clone();
-        self.flags.register(&mut self.renderer, &queue);
-        if let Some(flags) = self.flags.flags() {
-            let token = self.flags.token();
+        self.art.register(&mut self.renderer, &queue);
+        if let Some(loader) = self.art.loader() {
+            let token = self.art.token();
             for handle in wanted {
-                let (flags, failed) = (Arc::clone(&flags), Arc::clone(&handle));
+                let (loader, failed) = (Arc::clone(&loader), Arc::clone(&handle));
                 self.pool.run(move || {
                     let started = platform::meter::thread_cpu_ns();
-                    let result = flags.load(&handle, crate::flags::FLAG_EDGE);
-                    Done::Flags(crate::flags::Done::Loaded { token, handle, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-                }, move |why| Done::Flags(crate::flags::Done::Loaded { token, handle: failed, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
+                    let result = crate::art::dispatch(&*loader, &handle);
+                    Done::Art(crate::art::Done::Loaded { token, handle, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+                }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, result: Err(dashboard_base::flags::Unavailable { reason: why }), cpu_ns: 0 }));
             }
         }
     }
@@ -1106,7 +1106,7 @@ impl Shell {
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
         let (scope, reader) = self.country_scope()?;
-        self.flag_pass(&reader);
+        self.art_pass(&reader);
         let (role, branch, hour) = (scope.role, scope.branch, scope.hour);
         let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == scope) || self.countries_failed.get(&role) == Some(&scope);
         if !fresh && self.countries_asked.is_none() {
@@ -1130,19 +1130,19 @@ impl Shell {
         }
         .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, art: None }));
         let mut flag = None;
-        let source = self.flags.token();
+        let source = self.art.token();
         self.header_flags.retain(|(from, _), _| *from == source);
         if let Some(country) = chosen.as_ref().filter(|_| !pending) {
-            match (country.art.as_ref().and_then(|art| self.header_flags.get(&(source, Arc::clone(art)))), self.flags.flags(), &country.art) {
+            match (country.art.as_ref().and_then(|art| self.header_flags.get(&(source, Arc::clone(art)))), self.art.loader(), &country.art) {
                 (Some(Ok(texture)), ..) => flag = Some(Ok(texture.id())),
                 (Some(Err(why)), ..) => flag = Some(Err(why.clone())),
-                (None, Some(flags), Some(art)) => {
+                (None, Some(loader), Some(art)) => {
                     let art = Arc::clone(art);
-                    self.header_flags.insert((source, Arc::clone(&art)), Err(crate::flags::NO_GAME_FOLDER.to_owned()));
+                    self.header_flags.insert((source, Arc::clone(&art)), Err(crate::art::NO_GAME_FOLDER.to_owned()));
                     let failed = Arc::clone(&art);
-                    self.pool.run(move || Done::HeaderFlag { source, result: flags.load(&art, crate::flags::FLAG_EDGE).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderFlag { source, art: failed, result: Err(why) });
+                    self.pool.run(move || Done::HeaderFlag { source, result: crate::art::dispatch(&*loader, &art).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderFlag { source, art: failed, result: Err(why) });
                 }
-                (None, None, _) => flag = Some(Err(crate::flags::NO_GAME_FOLDER.to_owned())),
+                (None, None, _) => flag = Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
                 (None, Some(_), None) => flag = Some(Err(crate::header::NO_FLAG.to_owned())),
             }
         }
@@ -1343,7 +1343,7 @@ impl Shell {
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.flags);
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
@@ -2153,7 +2153,7 @@ impl Shell {
                 }
                 self.redraw = true;
             }
-            Done::HeaderFlag { source, .. } if source != self.flags.token() => {}
+            Done::HeaderFlag { source, .. } if source != self.art.token() => {}
             Done::HeaderFlag { source, art, result } => {
                 let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {source} {art}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
                 self.header_flags.insert((source, art), shown);
@@ -2165,9 +2165,9 @@ impl Shell {
                 self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
                 self.reply(*then);
             }
-            Done::Flags(done) => {
+            Done::Art(done) => {
                 let queue = self.gpu.queue().clone();
-                if let Some(why) = self.flags.reply(done, &mut self.renderer, &queue) {
+                if let Some(why) = self.art.reply(done, &mut self.renderer, &queue) {
                     self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
                 }
                 self.redraw = true;
