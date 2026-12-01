@@ -88,7 +88,7 @@ impl StreamLane {
             self.bytes = bytes;
             appended?;
         }
-        self.builder.hour(hour, &self.bytes).map_err(|_| Error::Corrupt("the hour stream handed to the levels does not decode"))?;
+        self.builder.hour(hour, &self.bytes).map_err(|e| Error::Io(io::Error::other(format!("the levels refuse hour {hour} of the stream: {e}"))))?;
         for (l, &shift) in LEVELS.iter().enumerate() {
             let at = l + 1;
             let span = Level::Shift(shift).span(chunk);

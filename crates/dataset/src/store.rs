@@ -90,7 +90,7 @@ pub fn recording_identity_with(length: u64, mut read: impl FnMut(u64, &mut [u8])
 pub fn cache_key(recording: &Recording, instance: &Instance, chunk: Span) -> CacheKey {
     let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string());
     for (name, value) in instance.params.iter() {
-        view = view.param(name, value);
+        view = view.param(format!("{DATASET_PARAM}{name}"), value);
     }
     let key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
     match (&recording.content, instance.descriptor.content) {
@@ -118,6 +118,8 @@ impl Level {
     }
 }
 
+const DATASET_PARAM: &str = "param.";
+
 pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level: Level) -> CacheKey {
     let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string()).param(
         "level",
@@ -127,7 +129,7 @@ pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level
         },
     );
     for (name, value) in instance.params.iter() {
-        view = view.param(name, value);
+        view = view.param(format!("{DATASET_PARAM}{name}"), value);
     }
     let key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
     match (&recording.content, instance.descriptor.content) {

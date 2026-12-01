@@ -378,7 +378,7 @@ impl Store {
             add(cost, read.cost);
             let gains = tagged(std::mem::take(&mut read.gains), shift);
             let edge = read.edge.clone();
-            let through = edge.through;
+            let through = edge.through.unwrap_or(edge.from.saturating_sub(1));
             let window = Window::new(Base::Series(read), first, through, gains);
             return Ok(Some((Held { window: Arc::downgrade(&window), generation: 0, first, shift, edge: Some(edge), decoder: Decoder::default() }, window)));
         }
@@ -428,9 +428,12 @@ impl Store {
         }
         let (gains, shows) = match held.edge.as_mut() {
             Some(edge) if series => {
-                let (gains, spent) = edge.append(files, hour)?;
-                add(cost, spent);
-                (tagged(gains, held.shift), edge.through)
+                let appended = edge.append(files, hour);
+                add(cost, appended.cost);
+                if let Some(why) = appended.failed {
+                    return Err(why);
+                }
+                (tagged(appended.gains, held.shift), edge.through.unwrap_or(edge.from.saturating_sub(1)))
             }
             _ => Self::records(files, &mut held.decoder, through + 1, hour, cost)?,
         };
@@ -469,3 +472,4 @@ impl Read for Store {
         Progress { hours_baked: hourly, hours, days_baked: daily, days }
     }
 }
+
