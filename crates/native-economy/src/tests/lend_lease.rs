@@ -18,8 +18,9 @@ fn key(country: u32, id: u64) -> String {
     (u128::from(country) << 64 | u128::from(id)).to_string()
 }
 
-#[allow(clippy::too_many_arguments, reason = "an agreement row is written whole in each fixture")]
-fn agreement(country: u32, id: u64, receiver: u32, since: i32, last: i32, monthly: &[(u64, i64)], percentage: &[(u64, i64)], once: &[(u64, i64)], delivered: &[(u64, i64)], sunk: &[(u64, i64)]) -> LendLeaseAgreementRow {
+type Pools<'a> = [&'a [(u64, i64)]; 5];
+
+fn agreement(country: u32, id: u64, receiver: u32, since: i32, last: i32, [monthly, percentage, once, delivered, sunk]: Pools<'_>) -> LendLeaseAgreementRow {
     LendLeaseAgreementRow {
         country,
         id,
@@ -50,11 +51,11 @@ fn campaign() -> Campaign {
                 LendLeaseAgreementRow {
                     fuel_daily_raw: 3 * FUEL,
                     fuel_sent_raw: FUEL / 2,
-                    ..agreement(KRR, 0x30, MNN, 100, last, &[(SUFFIXED, 2_000_000)], &[], &[], &[(SUFFIXED, delivered), (SUFFIXED, 50_000)], &[(SUFFIXED, 100_000)])
+                    ..agreement(KRR, 0x30, MNN, 100, last, [&[(SUFFIXED, 2_000_000)], &[], &[], &[(SUFFIXED, delivered), (SUFFIXED, 50_000)], &[(SUFFIXED, 100_000)]])
                 },
-                agreement(MNN, 0x31, UNLINKED, 50, 0, &[], &[(ORIGIN, 12_500)], &[(OWN_NAME, 700_000)], &[], &[]),
-                agreement(PQQ, 0x32, KRR, 60, 0, &[], &[], &[], &[], &[]),
-                agreement(KRR, 0x33, PQQ, 70, 0, &[], &[], &[], &[(NO_TOKEN, 100_000)], &[]),
+                agreement(MNN, 0x31, UNLINKED, 50, 0, [&[], &[(ORIGIN, 12_500)], &[(OWN_NAME, 700_000)], &[], &[]]),
+                agreement(PQQ, 0x32, KRR, 60, 0, [&[]; 5]),
+                agreement(KRR, 0x33, PQQ, 70, 0, [&[], &[], &[], &[(NO_TOKEN, 100_000)], &[]]),
             ];
             snapshot(synthetic, TableId::LendLeaseAgreements, &rows);
         }
