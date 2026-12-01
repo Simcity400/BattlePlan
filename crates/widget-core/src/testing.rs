@@ -231,7 +231,7 @@ fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
         for (mark, drawn) in marks.iter().enumerate() {
             if let Some(drawn) = *drawn
                 && inside(drawn, hit)
-                && hit.inset(f32::midpoint(0.0, 1.0)).contains(drawn.centre())
+                && drawn.width() * drawn.height() >= f32::midpoint(0.0, hit.width() * hit.height())
             {
                 held.push(Held { region, mark, hit, drawn });
             }
