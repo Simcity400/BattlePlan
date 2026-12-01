@@ -305,6 +305,15 @@ class Design(unittest.TestCase):
             self.edit(root, "schema.json", lambda c: c["families"]["frame"].append("chrome"))
             self.refused(root, "family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["chrome"]}, chrome="accent-soft"), "frame.titleInk.on", "'chrome' names both a glass surface and a key of frame")
 
+    def test_positive_rank_settling_time_survives_chart_motion_scaling(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            chart = lambda change: lambda t: t["appearance"]["chartMotion"].update(change)
+            self.refused(root, "tokens.json", chart({"smoothMs": 72001}), "appearance.chartMotion.snappyMs", "to 0 ms")
+            self.refused(root, "tokens.json", chart({"smoothMs": 200001, "snappyMs": 200001}), "appearance.chartMotion.cinematicMs", "to 0 ms")
+            self.edit(root, "tokens.json", chart({"snappyMs": 45}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
         tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))
         schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
