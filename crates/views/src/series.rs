@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
@@ -49,8 +49,27 @@ pub fn value(look: &Look, held: &Held) -> Value {
     }
 }
 
-fn paint(index: usize) -> Paint {
-    Paint::Series(u8::try_from(index % 20).unwrap_or(0))
+const PALETTE: u8 = 20;
+
+pub fn paints(keys: &[u64]) -> Vec<Paint> {
+    let size = usize::from(PALETTE);
+    let mut taken = vec![false; size];
+    let mut used = 0;
+    keys.iter()
+        .map(|&key| {
+            if used == size {
+                taken.fill(false);
+                used = 0;
+            }
+            let mut slot = usize::try_from(key % u64::from(PALETTE)).unwrap_or(0);
+            while taken[slot] {
+                slot = (slot + 1) % size;
+            }
+            taken[slot] = true;
+            used += 1;
+            Paint::Series(u8::try_from(slot).unwrap_or(0))
+        })
+        .collect()
 }
 
 const BREAKS: u8 = flag::BREAK_BEFORE | flag::BREAK_AFTER;
@@ -79,15 +98,12 @@ fn band_of(coverage: &Bucket) -> (Darkness, Arc<str>) {
     }
 }
 
-fn held(coverage: Option<&Bucket>, own: Option<&Bucket>, decimals: u8) -> Summary {
-    let mut sum = own.map_or(Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY }, |b| b.sum.summary_scaled(decimals));
-    let Some(lit) = coverage.map(|c| c.sum.flags) else { return sum };
-    if lit & flag::MISSING == 0 {
-        return sum;
-    }
-    let seen_absent = lit & flag::VALUE != 0 && sum.flags & (flag::VALUE | flag::MISSING) == 0;
-    sum.flags = (sum.flags & !flag::ABSENT) | flag::MISSING | if seen_absent { flag::ABSENT } else { 0 };
-    sum
+fn held(own: Option<&Bucket>, decimals: u8) -> Summary {
+    own.map_or(Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY }, |b| b.sum.summary_scaled(decimals))
+}
+
+fn partly(coverage: Option<&Bucket>) -> bool {
+    coverage.is_some_and(|c| c.sum.flags & flag::VALUE != 0 && c.sum.flags & flag::MISSING != 0)
 }
 
 fn read_of(slice: &Slice) -> Result<&Read, String> {
@@ -161,12 +177,6 @@ pub fn gaps(read: &Read, first: i32, gains: &[(i32, Gain)]) -> Vec<Band> {
     out
 }
 
-fn meet(order: &mut Vec<u64>, seen: &mut HashSet<u64>, key: u64) {
-    if key != RECORDED && seen.insert(key) {
-        order.push(key);
-    }
-}
-
 pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let read = read_of(slice)?;
     let shift = read.shift;
@@ -175,22 +185,21 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     let edge = edge(read);
     let first = slice.window.first.max(origin);
     let (gains, spans) = slice.window.gains(None, hour, |g| (g.to_vec(), gaps(read, first, g)));
-    let mut order: Vec<u64> = Vec::new();
-    let mut seen: HashSet<u64> = HashSet::new();
+    let mut stored: BTreeSet<u64> = read.entered.keys().copied().collect();
     for bucket in &read.closed {
-        bucket.keys().for_each(|&k| meet(&mut order, &mut seen, k));
+        stored.extend(bucket.keys().copied());
     }
-    read.entered.keys().for_each(|&k| meet(&mut order, &mut seen, k));
-    let held_keys = order.len();
+    stored.remove(&RECORDED);
     let mut changed: BTreeMap<u64, Vec<(i32, Value)>> = BTreeMap::new();
     for (_, gain) in &gains {
         if let Gain::Series(chart_read::Gain::Hour { hour, changes }) = gain {
             for (key, held) in changes.iter().filter(|(k, _)| *k != RECORDED) {
-                meet(&mut order, &mut seen, *key);
                 changed.entry(*key).or_default().push((*hour, value(look, held)));
             }
         }
     }
+    let keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().collect::<BTreeSet<u64>>().into_iter().collect();
+    let colours = paints(&keys);
     let hourly = if shift == 0 { read.hourly() } else { None };
     let mut b = TimeChartBuilder::lines(origin, hour.max(origin), look.measure, look.format.clone());
     if look.step {
@@ -202,9 +211,14 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
     }
-    for (index, key) in order.into_iter().enumerate() {
+    for (i, _) in read.closed.iter().enumerate().filter(|(_, m)| partly(m.get(&RECORDED))) {
+        let at = read.first + i as i64;
+        let (a, z) = (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX));
+        b.partly(a, z);
+    }
+    for (key, colour) in keys.into_iter().zip(colours) {
         let mut readings = changed.remove(&key).unwrap_or_default();
-        let who = Who::named(&(look.name)(key), paint(index));
+        let who = Who::named(&(look.name)(key), colour);
         let line_key = line_key(key);
         if let Some(hourly) = hourly.as_ref().filter(|_| !read.closed.is_empty()) {
             let mut before: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value(look, held))).collect()).unwrap_or_default();
@@ -212,14 +226,14 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
             b.line(&line_key, who).readings(before);
             continue;
         }
-        if read.closed.is_empty() || index >= held_keys {
+        if read.closed.is_empty() || !stored.contains(&key) {
             if let Some(held) = read.entered.get(&key).filter(|_| readings.first().is_none_or(|(at, _)| *at > origin)) {
                 readings.insert(0, (origin, value(look, held)));
             }
             b.line(&line_key, who).readings(readings);
             continue;
         }
-        let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&RECORDED), m.get(&key), look.decimals)).collect();
+        let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&key), look.decimals)).collect();
         let exact = Exact::new(look.decimals, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| (b.sum.min, b.sum.max))).collect());
         let enter = read.entered.get(&key).map(|held| (edge - 1, value(look, held)));
         b.line(&line_key, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
@@ -274,19 +288,40 @@ pub fn step(look: &Look, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)
                 s.reading_at(&line, *at, &value(look, held));
             }
         }
+        fresh.sort_unstable();
+        let mut looks = TableDelta::default();
+        if !fresh.is_empty() {
+            let held: Vec<u64> = model.looks.rows().iter().filter_map(|r| r.key.as_str().parse().ok()).collect();
+            let behind = fresh.first().is_some_and(|f| held.last().is_some_and(|h| f < h));
+            let mut all: Vec<u64> = Vec::with_capacity(held.len() + fresh.len());
+            let (mut i, mut j) = (0, 0);
+            while i < held.len() || j < fresh.len() {
+                if j < fresh.len() && (i == held.len() || fresh[j] < held[i]) {
+                    if behind {
+                        looks.moves.push((RowKey::new(line_key(fresh[j])), u32::try_from(all.len()).unwrap_or(u32::MAX)));
+                    }
+                    all.push(fresh[j]);
+                    j += 1;
+                } else {
+                    all.push(held[i]);
+                    i += 1;
+                }
+            }
+            let paint_column = u32::try_from(widget_time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
+            for (&key, colour) in all.iter().zip(paints(&all)) {
+                let row = RowKey::new(line_key(key));
+                if fresh.binary_search(&key).is_ok() {
+                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(TextValue::from_option(Some((look.name)(key).as_str()), reason(NO_NAME))), Cell::Paint(colour), Cell::Empty, Cell::Int(0)] });
+                } else if model.paint(&row) != colour {
+                    looks.cells.push((row, paint_column, Cell::Paint(colour)));
+                }
+            }
+            if behind {
+                s.order(all.iter().map(|&k| RowKey::new(line_key(k))).collect());
+            }
+        }
         let mut delta = s.finish().map_err(|e| e.to_string())?;
-        let count = model.looks.len();
-        delta.looks = TableDelta {
-            inserted: fresh
-                .iter()
-                .enumerate()
-                .map(|(i, &key)| Row {
-                    key: RowKey::new(line_key(key)),
-                    cells: vec![Cell::Text(TextValue::from_option(Some((look.name)(key).as_str()), reason(NO_NAME))), Cell::Paint(paint(count + i)), Cell::Empty, Cell::Int(0)],
-                })
-                .collect(),
-            ..TableDelta::default()
-        };
+        delta.looks = looks;
         delta
     };
     model.apply(&delta).map_err(|e| e.to_string())

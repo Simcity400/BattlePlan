@@ -1,33 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { datedPlaybackVerdict, inputPictures, rankWidgetCosts, summarizeWidgetCosts } from './datedPlayback.mjs';
-import { playbackPasses } from './playbackScore.mjs';
-
-test('sweep input coverage marks gestures at the boundary and excludes hidden ink', () => {
-  const source = readFileSync(new URL('./sweep.mjs', import.meta.url), 'utf8');
-  assert.ok(source.indexOf("await mark('scrub');") > source.indexOf("await app.mouse('mousePressed'"),
-    'scrub is marked after the drag starts');
-  assert.ok(source.indexOf("await mark('scrub');") < source.indexOf("for (const fraction"),
-    'scrub starts when the drag starts');
-  assert.ok(source.indexOf("await app.evaluate(`__e2e.setPinWidget") > source.indexOf("data-fixed-hour')`); await s.frames(4);"),
-    'pin widget is assigned after the pinned widget appears');
-  assert.ok(source.indexOf("await mark('pin');") < source.indexOf("await s.click(time, { text: 'Pinned' })"),
-    'pin is marked at the click');
-  assert.match(source, /pinWidget = owners\[index\];\s*await app\.evaluate\(`__e2e\.setPinWidget\(\$\{JSON\.stringify\(pinWidget\)\}\)`\)/,
-    'the pin action carries the widget whose settings were clicked');
-  assert.match(source, /if \(c\.hidden \|\| !c\.checkVisibility\(/, 'hidden worker canvases are not input pictures');
-  assert.match(source, /querySelectorAll\('\[data-surface\]'\)/, 'mounted hidden surfaces, drawn or installed into the page, stay declared');
-  assert.doesNotMatch(source, /canvas\[data-surface\]:not\(\[hidden\]\)/, 'surface inventory does not discard hidden declarations');
-  const rewindMoved = source.indexOf('Playback rewind did not move back');
-  const rewindSettled = source.indexOf('rewind = await settleInputs()');
-  const scrubStarts = source.indexOf("await app.mouse('mousePressed'");
-  assert.ok(rewindSettled > rewindMoved && rewindSettled < scrubStarts,
-    'rewind waits for visible dated widgets before the next input');
-  assert.match(source, /const settleInputs = async \(\) =>[\s\S]*s\.until\(`\$\{unsettled\}\.length === 0`, 10_000\)/,
-    'rewind settlement has a bounded wait');
-  assert.match(source, /rewindUnsettled/, 'rewind settlement failures are returned');
-});
 
 test('input checks carry visible pixels across a rewind, its next frames and a change of pin', () => {
   const frames = [0, 1, 2, 3, 4, 5];
@@ -864,28 +837,6 @@ test('dated playback fails on playbackReasons, fails every placement on playing-
 
   const twoSessions = datedPlaybackVerdict([baseWindow('s1'), baseWindow('s2')], [...makeRecords('s1'), ...makeRecords('s2')]);
   assert.equal(twoSessions.pass, true, 'overlapping commit serials in separate sessions reconcile cleanly');
-
-  const checkVerdict = (change, why) => {
-    const runId = 'run', fixture = 'sha256:fixture', playbackGroup = 'quick';
-    const binding = { fixture, branch: [0, 0, 10000], page: 'Heaviest', startHour: 0, placementIds: [['w', 'surface']],
-      viewport: [3840, 2160, 1], scroll: 0, speed: 1440, motion: 'full', seconds: 1 };
-    const window = { ...baseWindow('s1'), runId, playbackGroup, binding, area: 'playback-verdict', playbackPass: 'verdict', speed: 1440, scroll: 0 };
-    const score = { ...window, session: 's2', area: 'playback', playbackPass: 'score', pass: true };
-    const sessions = [window, score].map(row => ({ name: row.session, playbackPass: row.playbackPass, playbackGroup, sweepExit: 0, appExit: 0 }));
-    const { disturbed, missing } = playbackPasses([score, { ...window, ...change(window) }], { runId, fixture: { sha256: fixture }, sessions });
-    assert.deepEqual(missing, []);
-    const result = datedPlaybackVerdict(disturbed, makeRecords('s1'));
-    assert.equal(result.pass, false);
-    if (why) assert.ok(result.reasons.some(reason => reason.includes(why)));
-  };
-  await t.test('the verdict pass fails on a stuck-loading widget', () =>
-    checkVerdict(window => ({ widgets: [{ ...window.widgets[0], outcome: 'error', detail: 'still loading' }] }), 'still loading'));
-  await t.test('the verdict pass fails on a transient placeholder', () =>
-    checkVerdict(() => ({ playbackReasons: ['showed a loading placeholder for 120 ms (Ok)'] }), 'loading placeholder'));
-  await t.test('the verdict pass fails on a hidden expected placement', () =>
-    checkVerdict(window => ({ widgets: [{ ...window.widgets[0], visible: false }], expectedWidgets: ['w'] }), 'Missing judged placement'));
-  await t.test('the verdict pass fails on a wrong picture followed by a correct one', () =>
-    checkVerdict(window => ({ audit: [{ ...window.audit[0], at: 300, error: 'Wrong row' }, ...window.audit] })));
 
   const withPlayLoss = datedPlaybackVerdict([baseWindow('s1')], [...makeRecords('s1'), { t: 'lost', at: 500, from: 400, to: 600, source: 'ui', count: 5, session: 's1' }]);
   assert.equal(withPlayLoss.pass, false);

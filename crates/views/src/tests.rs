@@ -373,6 +373,10 @@ fn gaps_of(model: &widget_time_chart::TimeChartModel) -> Vec<(i32, Option<i32>, 
     model.gap_spans().into_iter().map(|g| (g.first, g.last, g.reason)).collect()
 }
 
+fn partly_held(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> bool {
+    matches!(model.answer(&RowKey::new(key), hour), Some(widget_time_chart::Answer::Held { partly: true, .. }))
+}
+
 fn held_flags(model: &widget_time_chart::TimeChartModel, key: &str, bucket: usize) -> u8 {
     model.series.line(&RowKey::new(key)).and_then(|l| l.history.prefix()).map(|p| p.sums[bucket].flags).unwrap()
 }
@@ -388,7 +392,7 @@ fn a_lower_country_id_appearing_during_play_has_the_same_colour_and_order_after_
     });
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
     let legend = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
-    assert_eq!(legend(&stepped), [("20".to_owned(), Paint::Series(0)), ("10".to_owned(), Paint::Series(1))], "the country present first keeps the first colour");
+    assert_eq!(legend(&stepped), [("10".to_owned(), Paint::Series(10)), ("20".to_owned(), Paint::Series(0))], "lines are in key order and each colour is its key's");
     assert_eq!(legend(&projected), legend(&stepped), "projecting the same slice gives each country the colour and place stepping gave it");
     assert_eq!(*stepped, *projected, "the stepped model is the projected one");
 }
@@ -452,8 +456,8 @@ fn a_mixed_bucket_ending_dark_can_resume_at_the_first_edge_hour() {
     let played = Played::open(&mut source, 0, 32, 4);
     let model = crate::series::chart(&look, &played.slice(32), 32).unwrap();
     assert_eq!(gaps_of(&model), [], "no hour the chart holds singly is dark, and the partly dark bucket is a summary");
-    assert_eq!(model.series.value_at(&RowKey::new("7"), 32).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(9))), "the score at 32 is shown");
-    assert_ne!(held_flags(&model, "7", 1) & flag::MISSING, 0, "the bucket 16..31 is partly not recorded");
+    assert_eq!(model.reading_at(&RowKey::new("7"), 32).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(9))), "the score at 32 is shown");
+    assert!(partly_held(&model, "7", 20), "the bucket 16..31 is partly not recorded");
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 32, 40, 4);
     assert!(*stepped == *projected);
 }
@@ -471,10 +475,8 @@ fn a_partly_blind_score_bucket_reports_unknown_coverage_for_a_present_country() 
     let look = score_look();
     let played = Played::open(&mut source, 0, 40, 4);
     let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
-    let flags = held_flags(&model, "7", 1);
-    assert_ne!(flags & flag::MISSING, 0, "the blind hours are not recorded for the country: {flags:#b}");
-    assert_eq!(flags & flag::ABSENT, 0, "the country was not seen absent in the blind hours: {flags:#b}");
-    assert_ne!(flags & flag::VALUE, 0);
+    assert!(partly_held(&model, "7", 21), "the blind hours are not recorded for the country: {:?}", model.answer(&RowKey::new("7"), 21));
+    assert_ne!(held_flags(&model, "7", 1) & flag::VALUE, 0, "and its score is held");
 }
 
 #[test]
@@ -504,12 +506,12 @@ fn gaps_ending_before_a_trailing_timeline_do_not_reappear_at_its_start() {
     let dark = |hour: i32| matches!(hour, 10..=11 | 20..=21 | 95..=104);
     let gains: Vec<(i32, crate::window::Gain)> = (0..=120)
         .map(|hour| {
-            out.begin(hour, hour == 0);
+            out.begin(hour);
             if dark(hour) {
                 out.dark(Dark::Gap(Arc::from("the recorder was not attached")));
             } else {
                 out.lit();
-                out.present(1, 1, 0);
+                out.present(1, 1, 0, false);
             }
             let mut bytes = Vec::new();
             if hour == 0 {
@@ -541,8 +543,8 @@ fn recovery_at_the_open_bucket_boundary_projects_a_valid_score_chart() {
     let look = score_look();
     let played = Played::open(&mut source, 0, 16, 4);
     let model = crate::series::chart(&look, &played.slice(16), 16).unwrap();
-    assert_eq!(model.series.value_at(&RowKey::new("7"), 16).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "the recovered score at 16 is shown");
-    assert_ne!(held_flags(&model, "7", 0) & flag::MISSING, 0, "the bucket 0..15 keeps its uncertainty");
+    assert_eq!(model.reading_at(&RowKey::new("7"), 16).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "the recovered score at 16 is shown");
+    assert!(partly_held(&model, "7", 9), "the bucket 0..15 keeps its uncertainty");
     assert_eq!(gaps_of(&model), []);
 }
 
@@ -574,13 +576,13 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
     for shift in [0, 4] {
         let played = Played::open(&mut source, first, first, shift);
         let model = crate::series::chart(&look, &played.slice(first), first).unwrap();
-        assert_eq!(model.series.value_at(&RowKey::new("7"), first).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "shift {shift}: the score at the first representable hour is shown");
+        assert_eq!(model.reading_at(&RowKey::new("7"), first).map(|(_, v)| v.measured()), Some(Some(Fixed::integer(3))), "shift {shift}: the score at the first representable hour is shown");
         assert_eq!(model.series.line(&RowKey::new("7")).map(|l| l.history.count()), Some(1), "shift {shift}: it reaches the chart once");
     }
     let mut out = dataset::stream_out::HistoryOut::new();
-    out.begin(first, true);
+    out.begin(first);
     out.lit();
-    out.present(1, 1, 0);
+    out.present(1, 1, 0, false);
     let mut bytes = Vec::new();
     out.take(&mut Vec::new());
     out.seed(&mut bytes);
@@ -637,16 +639,16 @@ fn a_dark_hour_reads_not_known_for_every_line_in_projection_and_stepping() {
             }
         }
     });
-    let unknown = |m: &widget_time_chart::TimeChartModel, key: &str, hour: i32| matches!(m.value_at(&RowKey::new(key), hour), Some((_, Value::NotRecorded(_))));
+    let unknown = |m: &widget_time_chart::TimeChartModel, key: &str, hour: i32| matches!(m.reading_at(&RowKey::new(key), hour), Some((_, Value::NotRecorded(_))));
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 33, 45, shift);
         assert_eq!(*stepped, *projected, "shift {shift}");
         for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
             for (key, hour) in [("7", 20), ("7", 34), ("9", 20), ("9", 35)] {
-                assert!(unknown(m, key, hour), "shift {shift}, {how}: country {key} is not known at dark hour {hour}: {:?}", m.value_at(&RowKey::new(key), hour));
+                assert!(unknown(m, key, hour), "shift {shift}, {how}: country {key} is not known at dark hour {hour}: {:?}", m.reading_at(&RowKey::new(key), hour));
             }
             assert!(!unknown(m, "9", 38), "shift {shift}, {how}: a lit hour before its first score is not called unknown");
-            assert!(matches!(m.value_at(&RowKey::new("7"), 37), Some((_, v)) if v.measured() == Some(Fixed::integer(3))), "shift {shift}, {how}: lit again it reads its score");
+            assert!(matches!(m.reading_at(&RowKey::new("7"), 37), Some((_, v)) if v.measured() == Some(Fixed::integer(3))), "shift {shift}, {how}: lit again it reads its score");
         }
     }
 }
@@ -668,9 +670,9 @@ fn a_varied_dark_bucket_names_no_single_reason_at_every_level_and_when_combined(
     let varies = crate::series::VARIES.to_owned();
     let gap_text = "the recorder was not attached".to_owned();
     for (shift, last, want) in [
-        (4, 100, vec![(32, Some(47), varies.clone()), (48, Some(63), gap_text.clone())]),
+        (4, 100, vec![(32, Some(47), varies.clone()), (48, Some(63), gap_text)]),
         (5, 100, vec![(32, Some(63), varies.clone())]),
-        (8, 600, vec![(256, Some(511), varies.clone())]),
+        (8, 600, vec![(256, Some(511), varies)]),
     ] {
         let played = Played::open(&mut source, 0, last, shift);
         let model = crate::series::chart(&look, &played.slice(last), last).unwrap();
@@ -706,4 +708,195 @@ fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
     let dark: Vec<_> = kinds(&held).into_iter().filter(|g| g.0 >= 64).collect();
     assert_eq!(dark, [(64, Some(79), Darkness::Gap), (80, Some(95), Darkness::Blind)], "closed wholly dark buckets with one text and two kinds stay two bands");
     assert_eq!(held.gap_at(85).map(|(_, kind, _)| kind), Some(Darkness::Blind), "the model says which kind explains an hour");
+}
+
+fn is_absent(v: Option<(i32, Value)>) -> bool {
+    matches!(v, Some((_, Value::NotApplicable(_))))
+}
+
+fn is_unknown(v: Option<(i32, Value)>) -> bool {
+    matches!(v, Some((_, Value::NotRecorded(_))))
+}
+
+#[test]
+fn a_country_gone_before_darkness_is_absent_again_at_the_first_lit_hour() {
+    use dataset::stream::Dark;
+    let mut source = series_hours(0, 31, |hour, out| {
+        if (10..=11).contains(&hour) {
+            out.dark(Dark::Gap(Arc::from("the recorder was not attached")));
+            return;
+        }
+        out.lit();
+        out.set(5, Stored::Value(2));
+        if hour < 8 {
+            out.set(7, Stored::Value(3));
+        } else {
+            out.gone(7);
+        }
+    });
+    let (stepped, projected) = stepped_and_projected(&mut source, 0, 9, 14, 0);
+    for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
+        let key = RowKey::new("7");
+        assert!(is_unknown(m.reading_at(&key, 10)) && is_unknown(m.reading_at(&key, 11)), "{how}: the dark hours are not known");
+        assert!(is_absent(m.reading_at(&key, 12)), "{how}: lit again with a listing that omits it, country 7 is absent: {:?}", m.reading_at(&key, 12));
+        assert!(is_absent(m.reading_at(&key, 14)), "{how}: and stays absent: {:?}", m.reading_at(&key, 14));
+    }
+}
+
+#[test]
+fn a_country_first_seen_in_the_edge_preserves_absence_and_blindness_in_earlier_buckets() {
+    use dataset::stream::Dark;
+    let mut source = series_hours(0, 63, |hour, out| {
+        if (20..=22).contains(&hour) {
+            out.dark(Dark::Blind(Arc::from("the score input was not read")));
+            return;
+        }
+        out.lit();
+        out.set(7, Stored::Value(3));
+        if hour >= 40 {
+            out.set(9, Stored::Value(4));
+        }
+    });
+    let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
+    for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
+        let key = RowKey::new("9");
+        assert!(is_absent(m.reading_at(&key, 5)), "{how}: country 9 is absent where the recording listed the countries without it: {:?}", m.answer(&key, 5));
+        assert!(partly_held(m, "9", 25), "{how}: in the partly blind bucket it is absent where recorded and not recorded at some hours: {:?}", m.answer(&key, 25));
+    }
+}
+
+#[test]
+fn reopening_after_two_first_appearances_in_one_bucket_preserves_country_colours() {
+    let mut source = series_hours(0, 2_200, |hour, out| {
+        out.lit();
+        out.set(1, Stored::Value(1));
+        if hour >= 2_082 {
+            out.set(20, Stored::Value(5));
+        }
+        if hour >= 2_087 {
+            out.set(10, Stored::Value(7));
+        }
+    });
+    let look = score_look();
+    let mut played = Played::open(&mut source, 0, 2_080, 4);
+    let mut stepped = crate::series::chart(&look, &played.slice(2_080), 2_080).unwrap();
+    let gains = played.extend(&mut source, 2_100);
+    crate::series::step(&look, &mut stepped, &gains, 2_100).unwrap();
+    let reopened = Played::open(&mut source, 0, 2_100, 4);
+    let fresh = crate::series::chart(&look, &reopened.slice(2_100), 2_100).unwrap();
+    let legend = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
+    assert_eq!(legend(&fresh), legend(&stepped), "a fresh read of the same hour gives each country the colour and place playback gave it");
+}
+
+#[test]
+fn a_history_resumed_inside_a_blindness_draws_one_band_of_its_kind() {
+    use dataset::stream::Dark;
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let gains: Vec<(i32, crate::window::Gain)> = (0..=300)
+        .map(|hour| {
+            out.begin(hour);
+            if (240..=270).contains(&hour) {
+                out.dark(Dark::Blind(Arc::from("the subjects table was not read")));
+            } else {
+                out.lit();
+                out.present(1, 1, 0, false);
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, crate::window::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 0, 300, gains.clone());
+    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
+    let mut model = crate::history::timeline(&look, &crate::window::Slice { window: std::sync::Arc::clone(&window), through: 250 }, 250).unwrap();
+    crate::history::step(&look, &mut model, &gains, 290).unwrap();
+    let projected = crate::history::timeline(&look, &crate::window::Slice { window, through: 290 }, 290).unwrap();
+    for (how, m) in [("stepped", &model), ("projected", &projected)] {
+        let gaps: Vec<(i32, Option<i32>)> = m.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
+        assert_eq!(gaps, [(240, Some(270))], "{how}: a blindness crossing the seed at 256 is one band");
+        assert!(m.spec.0.gaps.iter().all(|g| g.kind == widget_core::model::Darkness::Blind), "{how}: of its kind: {:?}", m.spec.0.gaps);
+    }
+}
+
+fn slots_of(model: &widget_time_chart::TimeChartModel) -> Vec<(String, Paint)> {
+    model.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), model.paint(&r.key))).collect()
+}
+
+#[test]
+fn line_colours_are_distinct_for_the_lines_present_and_a_function_of_their_keys() {
+    let keys: [u64; 10] = [3, 23, 43, 7, 27, 100, 120, 5, 65, 85];
+    let mut source = series_hours(0, 63, |_, out| {
+        out.lit();
+        for key in keys {
+            out.set(key, Stored::Value(1));
+        }
+    });
+    let look = score_look();
+    let played = Played::open(&mut source, 0, 40, 4);
+    let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
+    let slots = slots_of(&model);
+    let distinct: std::collections::HashSet<Paint> = slots.iter().map(|(_, p)| *p).collect();
+    assert_eq!(distinct.len(), 10, "ten arbitrary keys get ten different slots: {slots:?}");
+    let added = |extra: &[(u64, i32)]| {
+        let mut source = series_hours(0, 63, |hour, out| {
+            out.lit();
+            for key in [3u64, 8, 23, 50] {
+                out.set(key, Stored::Value(1));
+            }
+            for &(key, from) in extra {
+                if hour >= from {
+                    out.set(key, Stored::Value(2));
+                }
+            }
+        });
+        let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
+        assert_eq!(slots_of(&stepped), slots_of(&projected), "a step gives the colours a projection gives");
+        slots_of(&stepped).into_iter().collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = added(&[]);
+    let quiet = added(&[(1, 40)]);
+    for key in ["3", "8", "23", "50"] {
+        assert_eq!(quiet[key], before[key], "a line with key 1 collides with none, so country {key} keeps its colour");
+    }
+    let colliding = added(&[(4, 40)]);
+    for key in ["3", "8", "50"] {
+        assert_eq!(colliding[key], before[key], "country {key} does not collide with key 4 and keeps its colour");
+    }
+    assert_ne!(colliding["23"], before["23"], "country 23 held the slot key 4 takes, and moves to the next free one");
+}
+
+#[test]
+fn a_run_held_before_the_window_stepped_across_a_seed_is_one_run() {
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let gains: Vec<(i32, crate::window::Gain)> = (0..=300)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            out.present(1, 1, -500, false);
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, crate::window::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let window = crate::window::Window::new(crate::window::Base::History { from: 0 }, 100, 300, gains.clone());
+    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
+    let mut stepped = crate::history::timeline(&look, &crate::window::Slice { window: Arc::clone(&window), through: 250 }, 250).unwrap();
+    crate::history::step(&look, &mut stepped, &gains, 290).unwrap();
+    let projected = crate::history::timeline(&look, &crate::window::Slice { window, through: 290 }, 290).unwrap();
+    for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
+        assert_eq!(m.runs.len(), 1, "{how}: the run held before the window is one run across the seed at 256");
+    }
+    assert_eq!(*stepped, *projected);
 }

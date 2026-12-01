@@ -67,7 +67,7 @@ fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
 #[test]
 fn a_view_no_batch_lists_is_not_found_by_name() {
     assert!(view(UNLISTED.kind, UNLISTED.view).is_none(), "nothing registers a view but its batch's line");
-    assert!(views().all(|v| !std::ptr::eq(v, &UNLISTED)));
+    assert!(views().all(|v| !std::ptr::eq(v, &raw const UNLISTED)));
 }
 
 fn leaves(root: &Path) -> Vec<String> {

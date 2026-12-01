@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use bake::{Done, Ended, Pass, Plan, Progress};
+use bake::{Done, Ended, Plan, Progress};
 use dataset::Instance;
 use serde_json::json;
 
@@ -10,9 +10,9 @@ use serde_json::json;
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... \
-[--from HOUR] [--through HOUR] [--workers N] [--daily-only | --hourly-only] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
+[--from HOUR] [--through HOUR] [--workers N] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
 
-exit status: 0 done; 1 failed, or a dataset failed and was withheld (the others baked); 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, which wins over 3";
+exit status: 0 done; 1 failed, or a dataset failed and was withheld (the others baked); 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, or a unit it was asked to check is missing, short or damaged in either cache, which wins over 3";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -141,8 +141,6 @@ fn run() -> io::Result<i32> {
         from: parse(&args, "--from")?,
         through: parse(&args, "--through")?,
         workers: parse(&args, "--workers")?.unwrap_or(1),
-        coarse: !args.iter().any(|a| a == "--hourly-only"),
-        fine: !args.iter().any(|a| a == "--daily-only"),
         registered: catalogue::datasets().collect(),
     };
     let mut withheld = false;
@@ -151,13 +149,12 @@ fn run() -> io::Result<i32> {
     } else {
         let (baked_units, present_units) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         let progress = |p: Progress| {
-            let pass = if p.pass == Pass::Coarse { "daily" } else { "hourly" };
             let (name, first, last) = (&plan.instances[p.instance], p.chunk.first(), p.chunk.last());
             match p.done {
-                Done::Baked => eprintln!("{name} {pass} {first}..{last} through {:?}", p.through),
-                Done::Skipped(skip) => eprintln!("{name} {pass} {first}..{last} skipped: {}", skip.reason()),
-                Done::Present => eprintln!("{name} {pass} {first}..{last} present"),
-                Done::Stopped => eprintln!("{name} {pass} {first}..{last} stopped through {:?}", p.through),
+                Done::Baked => eprintln!("{name} {first}..{last} through {:?}", p.through),
+                Done::Skipped(skip) => eprintln!("{name} {first}..{last} skipped: {}", skip.reason()),
+                Done::Present => eprintln!("{name} {first}..{last} present"),
+                Done::Stopped => eprintln!("{name} {first}..{last} stopped through {:?}", p.through),
             }
             match p.done {
                 Done::Baked => baked_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -192,7 +189,10 @@ fn run() -> io::Result<i32> {
             if v.stopped {
                 return Ok(interrupted_check());
             }
-            differed |= v.first_difference.is_some();
+            if !v.passed() {
+                eprintln!("battleplan-bake: --verify: {instance}: {}", v.failures());
+                differed = true;
+            }
             verified.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "notExact": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference }));
         }
     }
@@ -204,7 +204,10 @@ fn run() -> io::Result<i32> {
             if v.stopped {
                 return Ok(interrupted_check());
             }
-            differed |= v.first_difference.is_some();
+            if !v.passed() {
+                eprintln!("battleplan-bake: --compare: {instance}: {}", v.failures());
+                differed = true;
+            }
             compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference }));
         }
     }
@@ -219,8 +222,8 @@ fn run() -> io::Result<i32> {
     }
     let hours = dataset::hours(opened.span);
     let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
-    let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|((name, pass), c)| json!({
-        "dataset": name, "pass": pass, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
+    let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|(name, c)| json!({
+        "dataset": name, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
         "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "rebuilt": c.rebuilt, "damaged": c.damaged,
         "readMs": c.read_ns as f64 / 1e6, "foldMs": c.fold_ns as f64 / 1e6, "storeMs": c.store_ns as f64 / 1e6, "verifyMs": c.verify_ns as f64 / 1e6,
     })).collect();

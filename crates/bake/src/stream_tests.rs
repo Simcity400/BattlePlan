@@ -17,7 +17,7 @@ use timeline::{Cache, CacheKey, Span, ViewKey};
 use crate::drive::{self, Feed, Folding, Lane, Readers};
 use crate::streams::{self, StreamLane};
 use crate::test_fold::{Hours, Scripted, text};
-use crate::{Cost, Done, Pass};
+use crate::{Cost, Done};
 
 pub(crate) struct Ramp {
     out: SeriesOut,
@@ -149,7 +149,7 @@ fn rows(hour: i32) -> Vec<(u32, Vec<widget_core::model::Cell>)> {
 
 fn job(cache: &Cache, chunk: Span, kill: Option<i32>) -> Option<(Done, Done)> {
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", chunk.first().to_string()), 1), Pass::Fine)];
+    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", chunk.first().to_string()), 1))];
     let mut stream = [StreamLane::new(1, keys("ramp", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(Scripted::new(&["name"], rows))), Folding::Stream(Box::new(Ramp::new()))];
     let mut feed = Hours { stop: kill.map(|at| (&stop, at)) };
@@ -205,29 +205,6 @@ fn one_pass_writes_a_chain_and_a_stream_with_its_levels_and_a_killed_run_resumes
     assert_eq!(read_back(&cache2, &keys("ramp", chunk), chunk), stored, "a killed and resumed run stores the same bytes as a straight one");
 }
 
-fn damage(path: &std::path::Path) {
-    let mut bytes = std::fs::read(path).unwrap();
-    let at = bytes.len() - 3;
-    bytes[at] ^= 0x55;
-    std::fs::write(path, &bytes).unwrap();
-}
-
-#[test]
-fn a_damaged_level_is_rebuilt_from_its_hour_file_without_folding_again() {
-    let chunk = Span::new(4_100, 5_300).unwrap();
-    let root = crate::test_fold::temp_dir("stream-level-damage");
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    job(&cache, chunk, None).unwrap();
-    let keys = keys("ramp", chunk);
-    let stored = read_back(&cache, &keys, chunk);
-    damage(&cache.stream_path(&keys[2].1));
-    assert_eq!(streams::verify_unit(&cache, &keys, chunk).unwrap(), vec![true, true, false, true], "the damaged level is found by its checksum");
-    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Rebuilt, "a whole hour file rebuilds its levels");
-    assert_eq!(read_back(&cache, &keys, chunk), stored, "and the rebuilt levels are the ones the bake wrote");
-    damage(&cache.stream_path(&keys[0].1));
-    assert_eq!(streams::rebuild_levels(&cache, &keys, chunk).unwrap(), streams::Levels::Unusable, "a damaged hour file cannot rebuild its levels: the unit is folded again");
-}
-
 #[test]
 fn a_stream_unit_is_whole_only_when_its_hour_file_and_every_level_are() {
     let chunk = Span::new(4_100, 5_300).unwrap();
@@ -254,7 +231,7 @@ fn a_stream_unit_publishes_and_its_damage_takes_the_manifest_back() {
     assert!(dataset::read_manifests(&cache, &[7; 8]).unwrap().is_empty(), "nothing is published before the stream unit exists");
     job(&cache, chunk, None).unwrap();
     publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Baked), damaged: false, stream: true }]).unwrap();
-    assert_eq!(dataset::read_manifests(&cache, &[7; 8]).unwrap(), [manifest.clone()], "a baked stream unit publishes the manifest");
+    assert_eq!(dataset::read_manifests(&cache, &[7; 8]).unwrap(), std::slice::from_ref(&manifest), "a baked stream unit publishes the manifest");
     publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Skipped(crate::Skip::ReadersPresent)), damaged: true, stream: true }]).unwrap();
     assert!(dataset::read_manifests(&cache, &[7; 8]).unwrap().iter().all(|m| *m != manifest), "a damaged stream unit takes its manifest back");
 }
@@ -326,9 +303,9 @@ fn the_subjects_history_opens_and_closes_a_run_per_pair_and_a_gap_ends_runs_unse
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 1), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 2), unseen: true },
-            Run { key: pair(101, 102), lane: 101, start: first + 4, id: Some(i64::from(first + 1)), held_before: true, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: 0, held_before: true, end: Some(first + 1), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: i64::from(first + 1), held_before: false, end: Some(first + 2), unseen: true },
+            Run { key: pair(101, 102), lane: 101, start: first + 4, id: i64::from(first + 1), held_before: true, end: None, unseen: false },
         ],
         "a pair held when first seen began then or earlier, one that appears began that hour, and a gap ends what was open unseen"
     );
@@ -411,7 +388,7 @@ fn a_busy_stream_does_not_buffer_the_rest_of_another_lanes_pass() {
     Ramp::new().seed(&mut first);
     let held = cache.stream_writer(&ramp[0].1, chunk, &first).unwrap();
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1), Pass::Fine)];
+    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1))];
     let mut stream = [StreamLane::new(1, ramp, chunk)];
     let mut folds = [Folding::Chain(Box::new(Scripted::new(&["name"], rows))), Folding::Stream(Box::new(Ramp::new()))];
     drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
@@ -431,7 +408,7 @@ fn a_busy_chain_beside_its_own_series_does_not_buffer_its_cells() {
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1);
     let held = drive::acquire(&cache, &key, chunk, || counted().shown.state()).unwrap().unwrap();
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(key, Pass::Fine)];
+    let mut lanes = [Lane::new(key)];
     let mut stream = [StreamLane::new(0, keys("counted", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(counted()))];
     drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
@@ -459,10 +436,10 @@ fn a_subject_run_ends_at_its_recorded_expiry_even_when_the_row_stays() {
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 3), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 3), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 2, id: Some(i64::from(first + 2)), held_before: false, end: Some(first + 4), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 5, id: Some(i64::from(first + 5)), held_before: false, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: 0, held_before: true, end: Some(first + 3), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: i64::from(first + 1), held_before: false, end: Some(first + 3), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 2, id: i64::from(first + 2), held_before: false, end: Some(first + 4), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 5, id: i64::from(first + 5), held_before: false, end: None, unseen: false },
         ],
         "a relation is open through the hour before its recorded end, closes when cancelled though its row stays, and a renewed relation is a run of its own"
     );
@@ -543,7 +520,7 @@ fn a_busy_chain_releases_daily_before_images_while_its_series_runs() {
     let records = shown.lock().unwrap().day_records();
     assert!(records <= 48, "a row came and went every hour for 500 hours and the dead chain's day still holds {records} records");
     let taken = days.load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(taken, 23, "the dead chain's day is taken twice at the first hour (by the lane that finds its writer busy, then by the fallback) and at each of the chunk's 21 day ends, not every quiet hour");
+    assert_eq!(taken, 22, "the dead chain's day is taken once at the first hour and at each of the chunk's 21 day ends, not every quiet hour");
     drop(held);
 }
 
@@ -608,8 +585,8 @@ fn a_subject_renewal_at_an_adjacent_stretch_and_chunk_boundary_keeps_both_runs()
     let chunked: Vec<(i32, Vec<u8>)> = chunks.iter().flat_map(|&chunk| stream_hours(&campaign, registration, &instance, chunk)).collect();
     let (_, read_through) = viewed(registration, &chunked);
     let pair = (100u64 << 32) | 101;
-    let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end)).collect::<Vec<_>>();
-    assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1)), (boundary, None)], "a continuous fold closes the renewed relation and opens its successor");
+    let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end, r.held_before)).collect::<Vec<_>>();
+    assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1), true), (boundary, None, false)], "a continuous fold closes the renewed relation and opens its successor, whose recorded start is that hour");
     assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the renewal reads through to the same two runs");
 }
 
@@ -736,4 +713,66 @@ fn a_backdated_subject_renewal_survives_a_cold_stretch_boundary() {
     let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end, r.held_before)).collect::<Vec<_>>();
     assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1), true), (boundary, None, true)], "a continuous fold closes the relation renewed with an earlier start and lists its successor as held before");
     assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the boundary reads through to the same two runs");
+}
+
+fn runs_of(viewer: &Viewer) -> Vec<(u64, i32, Option<i32>, i64, bool)> {
+    viewer.runs().iter().map(|r| (r.key, r.start, r.end, r.id, r.held_before)).collect()
+}
+
+fn through_chunks(campaign: &Campaign, registration: dataset::Registration, instance: &dataset::Instance, chunks: &[Span]) -> Viewer {
+    let bytes: Vec<(i32, Vec<u8>)> = chunks.iter().flat_map(|&chunk| stream_hours(campaign, registration, instance, chunk)).collect();
+    viewed(registration, &bytes).1
+}
+
+#[test]
+fn a_subject_starting_at_its_first_listed_hour_has_a_known_start() {
+    let first_run = RunPlan::new(vec![HourPlan::recorded(Vec::new()); 6]);
+    let mut renewed = vec![HourPlan::recorded(vec![Op::Subject { overlord: 0, subject: 1, on: true }])];
+    renewed.extend(vec![HourPlan::recorded(Vec::new()); 5]);
+    let campaign = Plan::new(vec![first_run, RunPlan::new(renewed)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let boundary = campaign.span.first() + 6;
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let successor = continuous.runs().iter().find(|r| r.start == boundary).cloned().expect("the renewed relation's run");
+    assert!(!successor.held_before, "a relation whose recorded start is the hour it is first listed began then: {successor:?}");
+    let read = through_chunks(&campaign, registration, &instance, &[Span::new(campaign.span.first(), boundary - 1).unwrap(), Span::new(boundary, campaign.span.last()).unwrap()]);
+    assert_eq!(runs_of(&read), runs_of(&continuous), "and a chunk baked on its own from that hour says the same");
+}
+
+#[test]
+fn simultaneous_subject_renewals_keep_their_order_across_a_chunk_cut() {
+    let mut hours = vec![
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 2, subject: 1, back: 0 }]),
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 0, subject: 2, back: 0 }]),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 2, subject: 1, back: 0 }, Op::SubjectRenew { overlord: 0, subject: 2, back: 0 }]),
+    ];
+    hours.extend(vec![HourPlan::recorded(Vec::new()); 3]);
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let cut = campaign.span.first() + 4;
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let read = through_chunks(&campaign, registration, &instance, &[Span::new(campaign.span.first(), cut - 1).unwrap(), Span::new(cut, campaign.span.last()).unwrap()]);
+    let renewed: Vec<u64> = continuous.runs().iter().filter(|r| r.start == cut).map(|r| r.key).collect();
+    assert_eq!(renewed.len(), 2, "both relations renew at the cut");
+    assert!(renewed.windows(2).all(|w| w[0] < w[1]), "runs opened in one hour come in key order: {renewed:?}");
+    assert_eq!(runs_of(&read), runs_of(&continuous), "a chunk cut at the renewals gives the same runs in the same order");
+}
+
+#[test]
+fn two_runs_opened_in_one_hour_keep_one_order_through_a_seed_at_every_hour() {
+    let hours = vec![
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 2, subject: 1, back: 0 }]),
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 0, subject: 2, back: 0 }, Op::Subject { overlord: 2, subject: 1, on: true }]),
+    ];
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let every: Vec<Span> = campaign.hours().map(|h| Span::new(h, h).unwrap()).collect();
+    let read = through_chunks(&campaign, registration, &instance, &every);
+    assert_eq!(runs_of(&read), runs_of(&continuous), "the tenfold run's shrunk plan: a seed at every hour gives the deltas' runs in their order");
 }

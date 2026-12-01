@@ -68,6 +68,7 @@ UNIT_WORDS = ("Opacity", "Ratio", "Ratios", "Curvature", "Count", "Ms")
 with localcontext(Context(prec=400)):
     ROUNDS_TO_ZERO = {"f32": Decimal(2) ** -150, "f64": Decimal(2) ** -1075}
     OVERFLOWS = {"f32": Decimal(2) ** 128 - Decimal(2) ** 103, "f64": Decimal(2) ** 1024 - Decimal(2) ** 970}
+F32_MAX = Fraction(2**24 - 1) * Fraction(2) ** 104
 WHOLE_MAX = {"u16": 2**16 - 1, "u32": 2**32 - 1}
 RENDERER_LIGHTS = 2
 BACKDROP = "backdrop"
@@ -355,6 +356,10 @@ class Gen:
             return None
         return kind.partition(":")[2] or "decoration"
 
+    def glass_tints(self):
+        owned = [*self.t["appearance"]["glass"]["surfaces"], *self.t["appearance"]["chromeGlass"]["surfaces"]]
+        return {self.t["glass"]["surfaces"][name][key] for name in owned if name in self.t["glass"]["surfaces"] for key in ("tint", "flatTint")}
+
     def binding(self, where, value):
         if isinstance(value, str):
             return value, ["panel"], None
@@ -629,6 +634,8 @@ class Gen:
                         self.d("source", mode, role, "ramp", name, n - 1)
                         self.sources[mode][role] = ("ramp", 1.0)
                     elif name in deps and step is None:
+                        if alpha is None and name in self.glass_tints():
+                            fail(f"{where}: {value!r}: a colour may not alias a glass tint: appearance settings rewrite the tint and would not follow")
                         depend(role, [name])
                         src = f"Source::Role {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)} }}"
                         self.d("source", mode, role, "role", name, token)
@@ -785,6 +792,9 @@ class Gen:
         self.d("lights", *backdrop["lights"])
         for name, spec in glass["surfaces"].items():
             self.d("glass", name, spec["tint"], spec["flatTint"])
+        self.d("surfaces", *glass["surfaces"])
+        for key in ("glass", "chromeGlass"):
+            self.d("owner", key, *self.t["appearance"][key]["surfaces"])
         for m in MODES:
             self.d("band", m, *(real(v, "gate.lightnessBand", "f64") for v in g["lightnessBand"][m]))
         for n, _, at in self.pending:
@@ -1030,7 +1040,8 @@ class Gen:
         self.w("        Self {")
         for e in entries:
             role = snake(e["role"])
-            body = ", ".join(f"{name}: ms(self.{role}.{name})" if name.endswith("_ms") else f"{name}: self.{role}.{name}" for name, _, _, _ in bodies[e["role"]])
+            durations = {snake(k) for k in declared[e["role"]] if self.kind_of(f"followers.{e['role']}", k) == "ms"}
+            body = ", ".join(f"{name}: ms(self.{role}.{name})" if name in durations else f"{name}: self.{role}.{name}" for name, _, _, _ in bodies[e["role"]])
             self.w(f"            {role}: {pascal(e['role'])} {{ {body} }},")
         self.w("        }")
         self.w("    }")
@@ -1081,14 +1092,14 @@ class Gen:
         self.w(f"pub(crate) const RADIUS_SETTING: RadiusSetting = RadiusSetting {{ {self.setting_range(entry, where)}, kept: &[{kept}] }};")
         factor = as_f32(decimal(entry["max"], f"{where}.max")) / as_f32(decimal(entry["reference"], f"{where}.reference"))
         for r in self.t["radius"]:
-            if r["role"] not in entry["kept"] and as_f32(decimal(r["value"], f"radius.{r['role']}")) * factor >= OVERFLOWS["f32"]:
+            if r["role"] not in entry["kept"] and as_f32(decimal(r["value"], f"radius.{r['role']}")) * factor > F32_MAX:
                 fail(f"{where}: at max, {r['role']} scales by max / reference to a radius no f32 holds; a resolved radius stays finite over the whole range")
         entry, where = a["chartMotion"], "appearance.chartMotion"
         feel = {k: whole(entry[k], f"{where}.{k}", low=1) for k in ("snappyMs", "smoothMs", "cinematicMs")}
         roles = ", ".join(self.role("MotionRole", r, f"{where}.roles") for r in entry["roles"])
         motions = {m["role"]: m["ms"] for m in self.t["motion"]}
         scaled = [(f"motion.{r}", motions[r]) for r in entry["roles"]]
-        scaled += [(f"followers.{f['role']}.{k}", v) for f in self.t["followers"] for k, v in f.items() if k.endswith("Ms")]
+        scaled += [(f"followers.{f['role']}.{k}", v) for f in self.t["followers"] for k, v in f.items() if k not in ("role", "use") and self.kind_of(f"followers.{f['role']}", k) == "ms"]
         smooth = int(feel["smoothMs"])
         for key in ("snappyMs", "cinematicMs"):
             for name, value in scaled:

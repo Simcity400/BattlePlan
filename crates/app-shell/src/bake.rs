@@ -239,7 +239,7 @@ mod tests {
         let (exe, recording, cache, content) = (root.join("bake.exe"), root.join("r.battleplan"), root.join("data"), root.join("viewer"));
         let order = order(&exe, &recording, 7, Some(40), &cache, &content, &[(3, 2)].into());
         let args: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
-        assert_eq!(order, Order { program: exe.clone(), args });
+        assert_eq!(order, Order { program: exe, args });
         let children = Children::new(Arc::new(|| {}));
         assert_eq!(start(token(1), &order, children.exits()).err().as_deref(), Some(NO_BAKER), "a missing baker is named, never silent");
     }

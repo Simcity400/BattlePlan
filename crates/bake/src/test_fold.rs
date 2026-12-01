@@ -386,3 +386,82 @@ impl Fold for Churning {
         self.shown.lock().unwrap().state()
     }
 }
+
+pub(crate) struct MistakenSeries {
+    chain: Mistaken,
+    out: dataset::stream_out::SeriesOut,
+}
+
+impl MistakenSeries {
+    pub(crate) fn new(at: i32) -> Self {
+        Self { chain: Mistaken::new(at, |s| s.set_cell(9, 0, number(1))), out: dataset::stream_out::SeriesOut::new("no row") }
+    }
+}
+
+impl Fold for MistakenSeries {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.out.lit();
+        self.out.set(1, dataset::stream::Reading::Value(i64::from(at.hour)));
+        self.chain.hour(at);
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.chain.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.chain.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.chain.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.chain.fault()
+    }
+
+    fn series(&mut self) -> Option<&mut dataset::stream_out::SeriesOut> {
+        Some(&mut self.out)
+    }
+
+    fn shown(&self) -> &State {
+        self.chain.shown()
+    }
+}
+
+pub(crate) struct Refusing {
+    out: dataset::stream_out::SeriesOut,
+    at: i32,
+}
+
+impl Refusing {
+    pub(crate) fn new(at: i32) -> Self {
+        Self { out: dataset::stream_out::SeriesOut::new("no row"), at }
+    }
+}
+
+impl dataset::Stream for Refusing {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.out.lit();
+        self.out.set(1, dataset::stream::Reading::Value(1));
+        if at.hour == self.at {
+            self.out.set(dataset::level::RECORDED, dataset::stream::Reading::Value(9));
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.out.dark(dataset::stream::Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}

@@ -151,6 +151,7 @@ impl Encoder {
 pub struct Decoder {
     table: Vec<Arc<str>>,
     absent: Option<usize>,
+    undo: Option<(usize, Option<usize>, Option<Vec<Arc<str>>>)>,
 }
 
 impl Decoder {
@@ -179,14 +180,21 @@ impl Decoder {
         let (defined, absent) = (self.table.len(), self.absent);
         let mut cleared = segment_starts(hour).then(|| self.clear());
         let records = self.records(bytes, &mut cleared);
+        self.undo = Some((defined, absent, cleared.map(|(table, _)| table)));
         if records.is_err() {
-            if let Some((table, _)) = cleared {
+            self.rewind();
+        }
+        records
+    }
+
+    pub fn rewind(&mut self) {
+        if let Some((defined, absent, cleared)) = self.undo.take() {
+            if let Some(table) = cleared {
                 self.table = table;
             }
             self.table.truncate(defined);
             self.absent = absent;
         }
-        records
     }
 
     fn clear(&mut self) -> (Vec<Arc<str>>, Option<usize>) {
@@ -233,6 +241,19 @@ impl Decoder {
         }
         Ok(out)
     }
+}
+
+pub fn seeds_marked(records: &[Record]) -> bool {
+    let mut unmarked = false;
+    for record in records {
+        match record {
+            Record::Seed { .. } if unmarked => return false,
+            Record::Seed { .. } => unmarked = true,
+            Record::Sight { .. } | Record::Dark(_) => unmarked = false,
+            _ => {}
+        }
+    }
+    !unmarked
 }
 
 pub trait Stream: Send {
