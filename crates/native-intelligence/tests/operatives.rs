@@ -1,0 +1,230 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{Facts, Identities, Identity, Names, Registration, State};
+use native_intelligence::operatives::{self, OPERATIVES};
+use native_intelligence::operatives_roster;
+use replay_data::rows::{CharacterOperativeRow, CharacterPortrait, CharacterPortraitRow, OperativeMembershipRow, PORTRAIT_LARGE, Recorded, TableId, TagHolderRow, TagNameRow};
+use timeline::Span;
+use views::{Beside, OptionValue, Population, Program};
+use widget_core::model::{Cell, Paint, RowKey};
+use widget_core::{Direction, Fixed, Text, TextValue, Value};
+
+const MISSION: u32 = 3;
+const OPERATION: u32 = 4;
+
+fn identities() -> Identities {
+    let mut identities = Identities::default();
+    identities.known(0, 1_000);
+    for (tag, name, index) in [("KRR", "Korr Republic", 0), ("QRR", "Qorr Commonwealth", 1), ("MNN", "Menn Directorate", 2), ("PQQ", "Peqq Freeholds", 3)] {
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+    }
+    identities
+}
+
+fn names() -> Names {
+    let mut names = Names::default();
+    names.insert("OPERATIVE_MISSION_BUILD_INTEL_NETWORK_TITLE", "Weave the Web");
+    names.insert("OPERATIVE_HARMED_IN_MISSION", "Lying Low");
+    names.insert("ZZ_OPERATIVE_KEY", "Quill Marrow");
+    names
+}
+
+struct Op {
+    id: u64,
+    roster: u32,
+    kind: u8,
+    owner: u32,
+    assignment: u32,
+    skill: Option<i32>,
+    variant: Option<u32>,
+    target: Recorded<Option<u32>>,
+    operation: Recorded<Option<u64>>,
+    name: &'static [u8],
+    cooldown: Option<u32>,
+}
+
+impl Op {
+    fn row(&self) -> OperativeMembershipRow {
+        OperativeMembershipRow {
+            id: self.id,
+            owner_country: self.owner,
+            roster_country: self.roster,
+            roster_kind: self.kind,
+            assignment: self.assignment,
+            skill: self.skill,
+            action_variant: self.variant,
+            target_country: self.target.clone(),
+            operation: self.operation.clone(),
+            name: Recorded::Value(self.name.to_vec()),
+            cooldown_kind: Recorded::Value(self.cooldown),
+            ..Default::default()
+        }
+    }
+}
+
+fn op(id: u64, roster: u32, assignment: u32, name: &'static [u8]) -> Op {
+    Op { id, roster, kind: 0, owner: roster, assignment, skill: Some(1), variant: None, target: Recorded::Value(None), operation: Recorded::Value(None), name, cooldown: None }
+}
+
+fn members(hour: u32) -> Vec<OperativeMembershipRow> {
+    let ops = [
+        Op { skill: Some(if hour >= 6 { 4 } else { 3 }), variant: Some(1), target: Recorded::Value(Some(101)), ..op(1, 100, MISSION, b"Ash Vole") },
+        Op { skill: None, target: Recorded::NotRecorded, ..op(2, 100, 0, b"") },
+        Op { skill: Some(2), operation: Recorded::Value(Some(55)), target: Recorded::Value(Some(102)), ..op(3, 100, OPERATION, b"ZZ_OPERATIVE_KEY") },
+        Op { cooldown: Some(2), target: Recorded::Value(Some(999)), ..op(4, 101, 1, b"Fen Dusk") },
+        op(5, 100, 5, b"Gone Wren"),
+        Op { variant: Some(1), target: Recorded::Value(Some(101)), ..op(6, 777, MISSION, b"Lost Kite") },
+        Op { kind: 1, ..op(7, 100, MISSION, b"Spare Moth") },
+        Op { variant: Some(3), target: Recorded::Value(Some(101)), ..op(8, 101, MISSION, b"Home Owl") },
+        Op { variant: Some(2), target: Recorded::NotRecorded, ..op(9, 101, MISSION, b"Blind Hare") },
+        Op { skill: Some(5), variant: Some(1), target: Recorded::Value(Some(101)), ..op(10, 100, MISSION, b"Pale Lynx") },
+        Op { operation: Recorded::Value(None), target: Recorded::Value(Some(100)), ..op(11, 101, OPERATION, b"Idle Newt") },
+    ];
+    let mut rows: Vec<OperativeMembershipRow> = ops.iter().map(Op::row).collect();
+    rows.sort_by_key(|r| (u128::from(r.id) << 40) | (u128::from(r.roster_country) << 8) | u128::from(r.roster_kind));
+    rows
+}
+
+fn campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        let names = vec![TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"PQQ".to_vec() }, TagNameRow { number: 3, tag: b"QRR".to_vec() }];
+        snapshot(synthetic, TableId::TagNames, &names);
+        if hour != 12 {
+            let slot0 = if hour >= 15 { holder("QRR", 3, 0, 100) } else { holder("KRR", 0, 0, 100) };
+            let holders: Vec<TagHolderRow> = vec![slot0, holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)];
+            snapshot(synthetic, TableId::TagHolders, &holders);
+        }
+        if hour != 10 {
+            snapshot(synthetic, TableId::OperativeMemberships, &members(hour));
+        }
+        if hour != 5 {
+            let characters = vec![
+                CharacterOperativeRow { character: 50, reference: 1, resolved: true, category: 3, ..Default::default() },
+                CharacterOperativeRow { character: 51, reference: 3, resolved: true, category: 2, ..Default::default() },
+            ];
+            snapshot(synthetic, TableId::CharacterOperatives, &characters);
+        }
+        let portraits = vec![CharacterPortraitRow {
+            character: 50,
+            portraits: vec![CharacterPortrait { category: 4, size: PORTRAIT_LARGE, is_set: 1, kind: 1, identity: b"gfx/zz_spy.png".to_vec() }],
+        }];
+        snapshot(synthetic, TableId::CharacterPortraits, &portraits);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key} in {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    state.table.cell(row, state.table.column(col).unwrap())
+}
+
+fn known(s: &str) -> Cell {
+    Cell::Text(TextValue::Known(Text::new(s).unwrap()))
+}
+
+fn number(n: i64) -> Cell {
+    Cell::Value(Value::known(Fixed::from(n)))
+}
+
+fn says(cell: &Cell, words: &str) -> bool {
+    match cell {
+        Cell::Text(TextValue::NotRecorded(why) | TextValue::NotApplicable(why)) | Cell::Value(Value::NotRecorded(why)) => why.as_str().contains(words),
+        Cell::Text(TextValue::Partial { reason, .. }) => reason.as_str().contains(words),
+        _ => false,
+    }
+}
+
+fn operative_states() -> BTreeMap<i32, State> {
+    bake::testing::states(&campaign(), Registration::Chain(&operatives::DATASET), &OPERATIVES.instance(OPERATIVES.defaults()))
+}
+
+#[test]
+fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_and_state() {
+    let states = operative_states();
+    let h0 = &states[&0];
+    assert_eq!(h0.missing, None);
+    let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["KRR#0/1", "KRR#0/2", "KRR#0/3", "MNN#1/4", "MNN#1/8", "MNN#1/9", "KRR#0/10", "MNN#1/11"]);
+    assert_eq!(h0.population.unplaced, 1, "the operative whose roster country no slot holds");
+
+    assert_eq!(cell(h0, "KRR#0/1", "name"), &known("Ash Vole"));
+    assert_eq!(cell(h0, "KRR#0/1", "art"), &Cell::Art(dataset::art::portrait(1, "gfx/zz_spy.png", "OP")));
+    assert_eq!(cell(h0, "KRR#0/1", "skill"), &number(3));
+    assert_eq!(cell(h0, "KRR#0/1", "mission"), &known("Weave the Web"));
+    assert_eq!(cell(h0, "KRR#0/1", "target"), &known("Menn Directorate"));
+    assert_eq!(cell(h0, "KRR#0/1", "target-art"), &Cell::Art(dataset::art::flag(["MNN"], "MNN")));
+    assert_eq!(cell(h0, "KRR#0/1", "state"), &known("On mission"));
+
+    assert_eq!(cell(h0, "KRR#0/2", "name"), &known("Unnamed operative"));
+    assert!(says(cell(h0, "KRR#0/2", "skill"), "skill was not recorded"));
+    assert!(says(cell(h0, "KRR#0/2", "mission"), "OPERATIVE_CAPTURED_BY"));
+    assert_eq!(cell(h0, "KRR#0/2", "state"), &known("Captured"));
+
+    assert_eq!(cell(h0, "KRR#0/3", "name"), &known("Quill Marrow"), "a stored key is localised through the recording's names");
+    assert_eq!(cell(h0, "KRR#0/3", "art"), &Cell::Empty, "a character of another category links no portrait");
+    assert!(says(cell(h0, "KRR#0/3", "mission"), "definition"));
+    assert_eq!(cell(h0, "KRR#0/3", "target"), &known("Peqq Freeholds"));
+    assert_eq!(cell(h0, "KRR#0/3", "state"), &known("In operation"));
+
+    assert_eq!(cell(h0, "MNN#1/4", "mission"), &known("Lying Low"));
+    assert!(says(cell(h0, "MNN#1/4", "target"), "No slot holds"));
+    assert_eq!(cell(h0, "MNN#1/4", "state"), &known("Cooling down"));
+    assert!(matches!(cell(h0, "MNN#1/9", "mission"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "OPERATIVE_MISSION_QUIET_INTEL_NETWORK_TITLE"));
+
+    let h5 = &states[&5];
+    assert_eq!(h5.missing, None, "characters not recorded do not refuse the hour");
+    assert_eq!(cell(h5, "KRR#0/1", "art"), &Cell::Empty);
+    assert_eq!(cell(&states[&6], "KRR#0/1", "skill"), &number(4));
+    assert_eq!(cell(&states[&6], "KRR#0/1", "art"), &Cell::Art(dataset::art::portrait(1, "gfx/zz_spy.png", "OP")));
+
+    assert!(states[&10].missing.as_deref().is_some_and(|why| why.contains("Operatives are not known")), "{:?}", states[&10].missing);
+    assert_eq!(states[&10].table.len(), 0);
+    assert!(states[&12].missing.is_some());
+    let h15 = &states[&15];
+    assert_eq!(h15.missing, None);
+    assert!(h15.table.position(&RowKey::from("KRR#0/1")).is_none());
+    assert_eq!(cell(h15, "QRR#0/1", "name"), &known("Ash Vole"));
+    assert!(states[&21].missing.is_some());
+    assert_eq!(cell(&states[&23], "QRR#0/10", "skill"), &number(5));
+}
+
+#[test]
+fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
+    let states = operative_states();
+    let view = &operatives_roster::DEFAULT;
+    let Program::Table(program) = view.program else { panic!("the roster is a table") };
+    let unbound = view.options(Vec::new()).unwrap();
+    assert!(view.unbound(&unbound).is_some());
+    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
+    let model = program(&options, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["item", "skill", "mission", "target", "state"]);
+    let mut rows: Vec<&str> = (0..model.len()).map(|i| model.rows().key(i).as_str()).collect();
+    rows.sort_unstable();
+    assert_eq!(rows, ["KRR#0/1", "KRR#0/10", "KRR#0/2", "KRR#0/3"]);
+    let skill = model.column("skill").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(skill).unwrap(), Direction::Descending)));
+    let other = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
+    assert_eq!(program(&other, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap().len(), 4);
+}
+
+#[test]
+fn operatives_are_a_function_of_the_recording_and_pinned() {
+    let campaign = campaign();
+    let registration = Registration::Chain(&operatives::DATASET);
+    let instance = OPERATIVES.instance(OPERATIVES.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "13951 bytes e1db1d9a4374f68b34bafd893e9f6d1fb66787877cf26138288b2c0ab1fd2f04");
+}
+
+#[test]
+fn a_mission_or_state_the_table_cannot_name_says_why() {
+    let names = names();
+    assert!(matches!(operatives::mission(MISSION, Some(9), None, &names), TextValue::NotRecorded(why) if why.as_str().contains("mission 9")));
+    assert!(matches!(operatives::mission(1, None, None, &names), TextValue::NotRecorded(why) if why.as_str().contains("kind")));
+    assert!(matches!(operatives::mission(1, None, Some(1), &names), TextValue::NotApplicable(_)));
+    assert!(matches!(operatives::state(7), TextValue::NotRecorded(why) if why.as_str().contains("assignment 7")));
+}
