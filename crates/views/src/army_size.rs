@@ -6,7 +6,7 @@ use widget_core::{Direction, Reason, TextValue, Value};
 use widget_table::{TableBuilder, TableModel, Who};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders, countries};
-use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, register};
+use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
 
 const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
@@ -14,7 +14,7 @@ const COUNT_FOR: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
 const OPTIONS: &[OptionSpec] = &[COUNT_FOR, TOP, FOLLOW, COUNTRIES];
-const READS: &[Read] = &[Read { dataset: "land.army", params: &[("count", Param::Option("countFor"))] }];
+const READS: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Option("countFor"))] }];
 
 pub static RACE: View = View {
     kind: "army-size",
@@ -28,7 +28,6 @@ pub static RACE: View = View {
     choose: None,
     program: Program::Bars(|o| Bind { ranks: true, ..countries(Bind::race("battalions"), o) }),
 };
-register!(RACE);
 
 pub static MIX: View = View {
     kind: "army-size",
@@ -42,7 +41,6 @@ pub static MIX: View = View {
     choose: None,
     program: Program::Bars(|o| countries(Bind::shares("battalions", Parts::Prefix("part:".into())), o)),
 };
-register!(MIX);
 
 const NO_TOTALS: &str = "The dataset holds no battalion totals";
 const NO_NAME: &str = "The recording holds no name for this country.";
@@ -129,4 +127,3 @@ pub static TABLE: View = View {
     choose: None,
     program: Program::Table(army_table),
 };
-register!(TABLE);
