@@ -116,13 +116,7 @@ pub(crate) fn oracle(replay: &SeriesReplay) -> BTreeMap<u64, Held> {
     let mut state: BTreeMap<u64, Held> = BTreeMap::new();
     if replay.dark().is_none() {
         for (&key, (reading, _)) in &replay.lines {
-            let held = match reading {
-                Reading::Missing(why) if replay.absent() == Some(why) => Held::Absent,
-                reading => Held::of(reading),
-            };
-            if held != Held::Absent {
-                state.insert(key, held);
-            }
+            state.insert(key, Held::of(reading));
         }
     }
     state.insert(level::RECORDED, match replay.dark() {

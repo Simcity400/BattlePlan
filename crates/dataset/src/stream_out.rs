@@ -106,7 +106,7 @@ impl SeriesOut {
 
     pub fn gone(&mut self, key: u64) {
         if self.held.remove(&key).is_some() {
-            self.out.push(&Record::Set { key, reading: Reading::Missing(Arc::clone(&self.absent)) });
+            self.out.push(&Record::Gone { key });
         }
     }
 

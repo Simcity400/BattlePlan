@@ -221,20 +221,19 @@ impl Population {
         Self { replay: SeriesReplay::resume_with(lines, gap, absent), state }
     }
 
-    fn held(&self, reading: &Reading) -> Held {
+    fn held(&self, reading: Option<&Reading>) -> Held {
         match reading {
-            _ if self.replay.dark().is_some() => Held::Absent,
-            Reading::Missing(why) if self.replay.absent() == Some(why) => Held::Absent,
-            reading => Held::of(reading),
+            Some(reading) if self.replay.dark().is_none() => Held::of(reading),
+            _ => Held::Absent,
         }
     }
 
     pub fn hour(&mut self, hour: i32, records: &[Record]) -> Vec<(u64, Held)> {
-        let mut events: Vec<(u64, Reading)> = Vec::new();
-        self.replay.hour(hour, records, |event| {
-            if let SeriesEvent::Reading { key, reading, .. } = event {
-                events.push((key, reading.clone()));
-            }
+        let mut events: Vec<(u64, Option<Reading>)> = Vec::new();
+        self.replay.hour(hour, records, |event| match event {
+            SeriesEvent::Reading { key, reading, .. } => events.push((key, Some(reading.clone()))),
+            SeriesEvent::Gone { key, .. } => events.push((key, None)),
+            SeriesEvent::GapBegins { .. } | SeriesEvent::GapEnds { .. } => {}
         });
         let mut changes: BTreeMap<u64, Held> = BTreeMap::new();
         if self.replay.dark().is_some() {
@@ -246,17 +245,10 @@ impl Population {
         }
         if records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Seed { .. })) {
             let keys: std::collections::BTreeSet<u64> = self.state.keys().chain(self.replay.lines.keys()).copied().filter(|k| *k != RECORDED).collect();
-            events = keys.into_iter().map(|k| (k, self.replay.lines.get(&k).map_or_else(|| Reading::Missing(Arc::from("")), |(r, _)| r.clone()))).collect();
-            let absent: Vec<u64> = events.iter().filter(|(k, _)| !self.replay.lines.contains_key(k)).map(|(k, _)| *k).collect();
-            events.retain(|(k, _)| self.replay.lines.contains_key(k));
-            for key in absent {
-                if self.state.get(&key).is_some_and(|h| *h != Held::Absent) {
-                    changes.insert(key, Held::Absent);
-                }
-            }
+            events = keys.into_iter().map(|k| (k, self.replay.lines.get(&k).map(|(r, _)| r.clone()))).collect();
         }
         for (key, reading) in events {
-            let next = self.held(&reading);
+            let next = self.held(reading.as_ref());
             if self.state.get(&key).cloned().unwrap_or_default() == next {
                 changes.remove(&key);
             } else {
@@ -389,7 +381,7 @@ impl LevelBuilder {
 
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<(), CodecError> {
         let records = self.decoder.hour(hour, bytes)?;
-        if records.iter().any(|r| matches!(r, Record::Set { key: RECORDED, .. })) {
+        if records.iter().any(|r| matches!(r, Record::Set { key: RECORDED, .. } | Record::Gone { key: RECORDED })) {
             return Err(refused(format!("hour {hour} sets series key {RECORDED}, which the levels hold as the recording's coverage")));
         }
         if hour == self.chunk.first() && !records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_))) {
