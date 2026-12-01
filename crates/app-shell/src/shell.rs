@@ -448,6 +448,9 @@ impl Shell {
             shell.execute(effect, &mut queue);
         }
         shell.drain(queue);
+        if let app_state::settings::BackdropKind::Image(name) = &shell.app.settings().value().appearance.backdrop.kind {
+            shell.check_backdrop(name.clone());
+        }
         Ok(shell)
     }
 
@@ -702,11 +705,7 @@ impl Shell {
         };
         if self.look.appearance.backdrop != look.appearance.backdrop {
             match &look.appearance.backdrop.kind {
-                app_state::settings::BackdropKind::Image(name) => {
-                    let (data, name) = (self.folders.data.clone(), name.clone());
-                    let failed = name.clone();
-                    self.pool.run(move || Done::Backdrop { result: crate::theme_file::image_state(&data, &name), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
-                }
+                app_state::settings::BackdropKind::Image(name) => self.check_backdrop(name.clone()),
                 _ => self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into()),
             }
         }
@@ -1486,6 +1485,15 @@ impl Shell {
         io::Guard(self.protection())
     }
 
+    fn largest_image(&self) -> u32 {
+        self.gpu.device().limits().max_texture_dimension_2d
+    }
+
+    fn check_backdrop(&mut self, name: String) {
+        let (data, largest, failed) = (self.folders.data.clone(), self.largest_image(), name.clone());
+        self.pool.run(move || Done::Backdrop { result: crate::theme_file::image_state(&data, &name, largest), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
+    }
+
     fn protection(&self) -> crate::publish::Protection {
         crate::publish::Protection::of(self.readers.values().map(|reader| reader.path().to_owned()).collect(), &self.app.settings().value().folders, self.app.session())
     }
@@ -1700,8 +1708,8 @@ impl Shell {
                 }));
             }
             AppEffect::Files(FilesEffect::Store { token, from }) => {
-                let (data, source) = (self.folders.data.clone(), from.clone());
-                self.file_job(token, from, "store", Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped) {
+                let (data, source, largest) = (self.folders.data.clone(), from.clone(), self.largest_image());
+                self.file_job(token, from, "store", Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped, largest) {
                     Ok(image) => FilesEvent::Stored { token, image },
                     Err(why) => FilesEvent::NotDone { token, why },
                 }));
@@ -1771,6 +1779,13 @@ impl Shell {
             }
             Done::Filed { destination, event } => {
                 self.lane.done(&destination);
+                let event = match event {
+                    FilesEvent::Imported { token, theme } => match self.app.settings().value().themes.iter().find(|saved| saved.id == theme.id) {
+                        Some(saved) => FilesEvent::NotDone { token, why: format!("{} “{}”; edit that one, or change the file and import it again.", crate::theme_file::ALREADY_SAVED, saved.name) },
+                        None => FilesEvent::Imported { token, theme },
+                    },
+                    other => other,
+                };
                 self.step(AppEvent::Files(event), &mut queue);
                 self.pump();
             }
