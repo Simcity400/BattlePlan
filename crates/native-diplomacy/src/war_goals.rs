@@ -1,0 +1,678 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
+
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::rows::{Population, count, reason};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use game_model::wargoals::justification_paused;
+use replay_data::rows::{CountryWargoalRow, TableId, WargoalJustificationRow};
+use widget_core::model::{Cell, Column, RowKey};
+use widget_core::{Bound, Fixed, Format, Reason, Text, TextValue, Value};
+
+pub const HELD: &str = "held";
+pub const NAME: &str = "name";
+pub const TARGET: &str = "target";
+pub const TARGET_ART: &str = "target-art";
+pub const PLACE: &str = "place";
+pub const EXPIRES: &str = "expires";
+pub const AVAILABLE: &str = "available";
+pub const AT_WAR: &str = "at-war";
+pub const PROGRESS: &str = "progress";
+pub const COST: &str = "cost";
+pub const COMPLETION: &str = "completion";
+pub const PAUSED: &str = "paused";
+
+const POINTS: u8 = 5;
+
+pub static WAR_GOALS: Descriptor = Descriptor {
+    name: "diplomacy.war-goals",
+    version: 1,
+    title: "War goals",
+    shape: Shape::Table,
+    key: "The owning country's TAG#slot, then justify/ordinal for a war goal it is justifying or goal/ordinal for one it holds, the ordinal as the recording lists it",
+    columns: &[
+        ColumnSpec::new(HELD, CellKind::Value, "1 for a war goal the country holds, 0 for one it is justifying").label("Held"),
+        ColumnSpec::new(NAME, CellKind::Text, "The war goal's kind, localised through the recording's names; partial with the kind's key where the localised name formats the actor's and target's names, which the recording's names cannot do yet, or where the names hold none; not recorded naming why").label("Kind"),
+        ColumnSpec::new(TARGET, CellKind::Text, "The target country's name from who holds each tag; not recorded where no slot holds the target at the hour").label("Target"),
+        ColumnSpec::new(TARGET_ART, CellKind::Art, "The target country's recorded flag chain; empty where no slot holds the target"),
+        ColumnSpec::new(PLACE, CellKind::Text, "The states the goal claims, then the countries it would liberate or puppet, joined with a dot; a state the recording names only through its content template is shown by its id, partial; empty where the goal lists none").label("Targets"),
+        ColumnSpec::new(EXPIRES, CellKind::Value, "A held goal's expiry as a game hour; not recorded where the recording saves no expiry date; empty for a justification").label("Expires"),
+        ColumnSpec::new(AVAILABLE, CellKind::Value, "1 where the held goal is listed among the country's unused war goals, else 0; empty for a justification").label("Unused"),
+        ColumnSpec::new(AT_WAR, CellKind::Value, "1 where the goal's actor owns a live war relation with its target, else 0; not recorded naming why while WarOwnedRelations is not complete; empty for a justification").label("At war"),
+        ColumnSpec::new(PROGRESS, CellKind::Value, "A justification's progress in political power points as recorded; empty for a held goal").label("Progress").unit("points").decimals(5),
+        ColumnSpec::new(COST, CellKind::Value, "A justification's total cost in political power points as recorded; empty for a held goal").label("Cost").unit("points").decimals(5),
+        ColumnSpec::new(COMPLETION, CellKind::Value, "A justification's completion as a game hour: its recorded end, or where none is recorded the hour its remaining cost at its daily cost would complete; empty for a held goal").label("Completes"),
+        ColumnSpec::new(PAUSED, CellKind::Value, "1 where a justification paying daily lacks the political power to pay, 0 where it pays or pays upfront; not recorded where the country's political power is not; empty for a held goal").label("Paused"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "The hour is refused, naming why, while who holds each tag, CountryWargoals, WargoalJustifications or WargoalTargets is not complete; a goal whose owning country no slot holds is counted as not placed; at war is not recorded while WarOwnedRelations is not complete, paused while Countries is not, kinds while LexicalTokens is not, and state names while States is not",
+};
+
+const GOALS: usize = 2;
+const JUSTIFICATIONS: usize = 3;
+const TARGETS: usize = 4;
+const WARS: usize = 5;
+const COUNTRIES: usize = 6;
+const TOKENS: usize = 7;
+const STATES: usize = 8;
+
+const GOAL_FIELDS: [&str; 5] = ["handle", "actor", "recipient", "goal_type", "expires"];
+const JUSTIFICATION_FIELDS: [&str; 9] = ["actor", "recipient", "goal_type", "total_cost_raw", "daily_cost_raw", "progress_raw", "start", "end", "pay_upfront"];
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &WAR_GOALS,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::CountryWargoals, columns: &GOAL_FIELDS, keyed: false },
+        Input { table: TableId::WargoalJustifications, columns: &JUSTIFICATION_FIELDS, keyed: false },
+        Input { table: TableId::WargoalTargets, columns: &["value"], keyed: false },
+        Input { table: TableId::WarOwnedRelations, columns: &["first_country", "second_country", "retired"], keyed: false },
+        Input { table: TableId::Countries, columns: &["political_power_raw"], keyed: true },
+        Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+        Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
+    ],
+    stored: Stored::Chain,
+    seed: Seed::HourBefore,
+    series: false,
+    open: |_, facts| fold::lent(WarGoals::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+};
+
+pub const UNPLACED: &str = "Some war goals are not shown because no slot holds their owning country at this hour";
+pub const TARGET_UNHELD: &str = "No slot holds the target country at this hour";
+pub const KIND_NOT_RECORDED: &str = "The war goal's kind was not recorded at this hour";
+pub const KIND_UNSPELLED: &str = "The recording holds no spelling for this war goal's kind";
+pub const KIND_FORMATTED: &str = "The war goal's localised name formats the actor's and target's names, which the recording's names cannot format yet, so its kind is shown by its key";
+pub const STATE_UNNAMED: &str = "The recording names this state only through its content template, which the recording's facts do not hold, so it is shown by its id";
+pub const STATE_UNREAD: &str = "States holds no row for this state at this hour";
+pub const STATE_NOT_TEXT: &str = "The state's recorded name is not text";
+pub const TARGETS_INCOMPLETE: &str = "The war goal's target list is incomplete at this hour";
+pub const NO_EXPIRY: &str = "The war goal's expiry was not recorded";
+pub const POWER_NOT_RECORDED: &str = "The country's political power is not recorded at this hour";
+pub const ROW_NOT_RECORDED: &str = "This war goal's row is not fully recorded at this hour";
+
+pub fn table_columns() -> Vec<Column> {
+    WAR_GOALS
+        .columns
+        .iter()
+        .map(|c| match c.kind {
+            CellKind::Value if c.decimals > 0 => Column::new(c.key, c.label).format(Format::Decimal1),
+            CellKind::Value => Column::new(c.key, c.label).format(Format::Integer),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+type Key = (u32, u8, u32);
+
+#[derive(Clone, Copy)]
+struct Fields {
+    goal: [usize; 5],
+    justification: [usize; 9],
+    value: usize,
+    war: [usize; 3],
+    power: usize,
+    literal: usize,
+    state: [usize; 2],
+}
+
+impl Fields {
+    fn new() -> Self {
+        let of = |table: TableId, names: &[&str]| -> Vec<usize> { names.iter().map(|name| fold::column(table, name)).collect() };
+        let goal = of(TableId::CountryWargoals, &GOAL_FIELDS);
+        let justification = of(TableId::WargoalJustifications, &JUSTIFICATION_FIELDS);
+        let war = of(TableId::WarOwnedRelations, &["first_country", "second_country", "retired"]);
+        let state = of(TableId::States, &["custom_name", "owner_name"]);
+        Self {
+            goal: [goal[0], goal[1], goal[2], goal[3], goal[4]],
+            justification: std::array::from_fn(|i| justification[i]),
+            value: fold::column(TableId::WargoalTargets, "value"),
+            war: [war[0], war[1], war[2]],
+            power: fold::column(TableId::Countries, "political_power_raw"),
+            literal: fold::column(TableId::LexicalTokens, "literal"),
+            state: [state[0], state[1]],
+        }
+    }
+}
+
+struct Goal {
+    country: u32,
+    ordinal: u32,
+    handle: i64,
+    actor: u32,
+    recipient: u32,
+    goal_type: Option<i64>,
+    expires: i32,
+}
+
+struct Justification {
+    country: u32,
+    ordinal: u32,
+    goal_type: Option<i64>,
+    row: WargoalJustificationRow,
+}
+
+pub struct WarGoals {
+    shown: Shown<Key>,
+    fields: Fields,
+    names: Arc<Names>,
+    keys: BTreeSet<Key>,
+    refused: Option<String>,
+    seen: u64,
+    unended: bool,
+}
+
+fn id(raw: Option<i64>) -> Option<u32> {
+    raw.and_then(|raw| u32::try_from(raw).ok())
+}
+
+fn points(raw: i64) -> Cell {
+    Fixed::new(i128::from(raw), POINTS).map_or_else(|_| Cell::Value(Value::NotRecorded(reason(ROW_NOT_RECORDED))), |fixed| Cell::Value(Value::known(fixed)))
+}
+
+fn flag(answer: bool) -> Cell {
+    count(Some(i64::from(answer)), None, None)
+}
+
+fn partial(text: &str, why: &str) -> TextValue {
+    match Text::new(text) {
+        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
+        Err(_) => TextValue::NotRecorded(reason(why)),
+    }
+}
+
+fn joined(parts: Vec<TextValue>) -> Cell {
+    if parts.is_empty() {
+        return Cell::Empty;
+    }
+    let mut text = String::new();
+    let mut why: Option<Reason> = None;
+    for part in parts {
+        if !text.is_empty() {
+            text.push_str(" · ");
+        }
+        match part {
+            TextValue::Known(shown) => text.push_str(shown.as_str()),
+            TextValue::Partial { text: shown, reason, .. } => {
+                text.push_str(shown.as_str());
+                why.get_or_insert(reason);
+            }
+            TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                text.push_str("not recorded");
+                why.get_or_insert(reason);
+            }
+        }
+    }
+    let shown = match (why, Text::new(text.as_str())) {
+        (None, Ok(known)) => TextValue::Known(known),
+        (Some(why), Ok(text)) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
+        (why, Err(_)) => TextValue::NotRecorded(why.unwrap_or_else(|| reason(ROW_NOT_RECORDED))),
+    };
+    Cell::Text(shown)
+}
+
+struct Hourly<'a> {
+    holders: &'a Holders,
+    targets: BTreeMap<(u32, u8, u32), Vec<(u32, i64)>>,
+    wars: Result<HashSet<(u32, u32, u32)>, String>,
+    countries: In<'a>,
+    tokens: In<'a>,
+    states: In<'a>,
+}
+
+impl Hourly<'_> {
+    fn slots(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
+        self.holders.holding().slots_of_id(id).filter(|&slot| self.holders.country(slot).is_some())
+    }
+
+    fn slot(&self, id: u32) -> Option<u32> {
+        self.slots(id).next()
+    }
+
+    fn country_name(&self, id: u32) -> TextValue {
+        match self.slot(id).and_then(|slot| self.holders.country(slot)) {
+            Some(country) => match &country.cells[0] {
+                Cell::Text(name) => name.clone(),
+                _ => TextValue::NotRecorded(reason(TARGET_UNHELD)),
+            },
+            None => TextValue::NotRecorded(reason(TARGET_UNHELD)),
+        }
+    }
+
+    fn target(&self, id: u32) -> (Cell, Cell) {
+        match self.slot(id).and_then(|slot| self.holders.country(slot)) {
+            Some(country) => (country.cells[0].clone(), country.cells[2].clone()),
+            None => (Cell::Text(TextValue::NotRecorded(reason(TARGET_UNHELD))), Cell::Empty),
+        }
+    }
+
+    fn values(&self, country: u32, kind: u8, goal: u32) -> Option<Vec<i64>> {
+        let Some(listed) = self.targets.get(&(country, kind, goal)) else { return Some(Vec::new()) };
+        listed.iter().enumerate().all(|(at, &(ordinal, _))| u32::try_from(at).is_ok_and(|at| at == ordinal)).then(|| listed.iter().map(|&(_, value)| value).collect())
+    }
+
+    fn state_name(&self, fields: &Fields, state: u32) -> TextValue {
+        let shown = format!("State {state}");
+        if !self.states.complete() {
+            return partial(&shown, &self.states.refusal(TableId::States));
+        }
+        let Some(at) = self.states.find(u128::from(state)) else { return partial(&shown, STATE_UNREAD) };
+        match fields.state.iter().filter_map(|&column| self.states.text(column, at)).find(|name| !name.is_empty()) {
+            Some(name) => std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| partial(&shown, STATE_NOT_TEXT), TextValue::Known),
+            None => partial(&shown, STATE_UNNAMED),
+        }
+    }
+
+    fn place(&self, fields: &Fields, country: u32, states: u8, goal: u32, countries: &[(u8, &str)]) -> Cell {
+        let Some(claimed) = self.values(country, states, goal) else { return Cell::Text(TextValue::NotRecorded(reason(TARGETS_INCOMPLETE))) };
+        let mut parts: Vec<TextValue> = claimed.into_iter().map(|state| self.state_name(fields, u32::try_from(state).unwrap_or(u32::MAX))).collect();
+        for &(kind, verb) in countries {
+            let Some(listed) = self.values(country, kind, goal) else { return Cell::Text(TextValue::NotRecorded(reason(TARGETS_INCOMPLETE))) };
+            for raw in listed {
+                let name = self.country_name(u32::try_from(raw).unwrap_or(u32::MAX));
+                parts.push(match name {
+                    TextValue::Known(text) => TextValue::from_option(Some(&format!("{verb} {}", text.as_str())), reason(TARGET_UNHELD)),
+                    TextValue::Partial { text, reason, bound } => Text::new(format!("{verb} {}", text.as_str())).map_or(TextValue::NotRecorded(reason.clone()), |text| TextValue::Partial { text, reason, bound }),
+                    other => other,
+                });
+            }
+        }
+        joined(parts)
+    }
+
+    fn kind(&self, fields: &Fields, names: &Names, token: Option<i64>) -> TextValue {
+        if !self.tokens.complete() {
+            return TextValue::NotRecorded(reason(&format!("The war goal's kind is not known at this hour: {}", self.tokens.refusal(TableId::LexicalTokens))));
+        }
+        let Some(token) = token.and_then(|token| u32::try_from(token).ok()) else { return TextValue::NotRecorded(reason(KIND_NOT_RECORDED)) };
+        let Some(literal) = self.tokens.find(u128::from(token)).and_then(|at| self.tokens.text(fields.literal, at)).and_then(|literal| std::str::from_utf8(literal).ok()).filter(|literal| !literal.is_empty()) else {
+            return TextValue::NotRecorded(reason(KIND_UNSPELLED));
+        };
+        match names.get(literal) {
+            Ok(Some(text)) if text.contains('$') => partial(literal, KIND_FORMATTED),
+            _ => names.text(literal),
+        }
+    }
+
+    fn at_war(&self, actor: u32, recipient: u32) -> Cell {
+        match &self.wars {
+            Ok(live) => {
+                let answer = self.slot(actor).zip(self.slot(recipient)).is_some_and(|(actor, recipient)| live.contains(&(actor, actor, recipient)) || live.contains(&(actor, recipient, actor)));
+                flag(answer)
+            }
+            Err(why) => Cell::Value(Value::NotRecorded(reason(why))),
+        }
+    }
+
+    fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, String> {
+        if !self.countries.complete() {
+            return Err(self.countries.refusal(TableId::Countries));
+        }
+        Ok(self.countries.find(u128::from(country)).and_then(|at| self.countries.number(fields.power, at)))
+    }
+}
+
+impl WarGoals {
+    pub fn new(names: Arc<Names>) -> Self {
+        Self { shown: Shown::new(table_columns()), fields: Fields::new(), names, keys: BTreeSet::new(), refused: None, seen: u64::MAX, unended: false }
+    }
+
+    fn refuse(&mut self, why: String) {
+        if self.refused.as_deref() == Some(why.as_str()) {
+            return;
+        }
+        self.shown.clear();
+        self.keys.clear();
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why.as_str())));
+        self.refused = Some(why);
+    }
+
+    fn goals(&self, rows: &In<'_>) -> Option<Vec<Goal>> {
+        let [handle, actor, recipient, goal_type, expires] = self.fields.goal;
+        rows.rows()
+            .into_iter()
+            .map(|(at, key)| {
+                Some(Goal {
+                    country: (key >> 32) as u32,
+                    ordinal: key as u32,
+                    handle: rows.number(handle, at)?,
+                    actor: id(rows.number(actor, at))?,
+                    recipient: id(rows.number(recipient, at))?,
+                    goal_type: rows.number(goal_type, at),
+                    expires: i32::try_from(rows.number(expires, at)?).ok()?,
+                })
+            })
+            .collect()
+    }
+
+    fn justifications(&self, rows: &In<'_>) -> Option<Vec<Justification>> {
+        let [actor, recipient, goal_type, total, daily, progress, start, end, upfront] = self.fields.justification;
+        rows.rows()
+            .into_iter()
+            .map(|(at, key)| {
+                let number = |column| rows.number(column, at);
+                let hour = |column| number(column).and_then(|raw| i32::try_from(raw).ok());
+                Some(Justification {
+                    country: (key >> 32) as u32,
+                    ordinal: key as u32,
+                    goal_type: number(goal_type),
+                    row: WargoalJustificationRow {
+                        country: (key >> 32) as u32,
+                        ordinal: key as u32,
+                        actor: id(number(actor))?,
+                        recipient: id(number(recipient))?,
+                        goal_type: 0,
+                        total_cost_raw: number(total)?,
+                        daily_cost_raw: number(daily)?,
+                        progress_raw: number(progress)?,
+                        start: hour(start)?,
+                        end: hour(end)?,
+                        pay_upfront: u8::try_from(number(upfront)?).ok()?,
+                        threat_raw: 0,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    fn wars(&self, rows: &In<'_>, holders: &Holders) -> Result<HashSet<(u32, u32, u32)>, String> {
+        if !rows.complete() {
+            return Err(format!("Whether the two countries are at war is not known at this hour: {}", rows.refusal(TableId::WarOwnedRelations)));
+        }
+        let [first, second, retired] = self.fields.war;
+        let slot = |raw: Option<i64>| id(raw).and_then(|id| holders.holding().slots_of_id(id).find(|&slot| holders.country(slot).is_some()));
+        let mut live = HashSet::new();
+        for (at, key) in rows.rows() {
+            if rows.number(retired, at) != Some(0) {
+                continue;
+            }
+            if let (Some(owner), Some(a), Some(b)) = (slot(Some((key >> 32) as i64)), slot(rows.number(first, at)), slot(rows.number(second, at))) {
+                live.insert((owner, a, b));
+            }
+        }
+        Ok(live)
+    }
+
+    fn targets(&self, rows: &In<'_>) -> BTreeMap<(u32, u8, u32), Vec<(u32, i64)>> {
+        let mut out: BTreeMap<(u32, u8, u32), Vec<(u32, i64)>> = BTreeMap::new();
+        for (at, key) in rows.rows() {
+            let Some(value) = rows.number(self.fields.value, at) else { continue };
+            out.entry(((key >> 72) as u32, (key >> 64) as u8, (key >> 32) as u32)).or_default().push((key as u32, value));
+        }
+        for listed in out.values_mut() {
+            listed.sort_unstable();
+        }
+        out
+    }
+}
+
+impl Fold for WarGoals {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let holders = at.holders();
+        let holding = holders.holding();
+        let inputs: Vec<In<'_>> = (GOALS..=STATES).map(|i| at.input(i)).collect();
+        if let Some(why) = holding.refused() {
+            self.refuse(why.to_owned());
+            return;
+        }
+        for (i, table) in [(GOALS, TableId::CountryWargoals), (JUSTIFICATIONS, TableId::WargoalJustifications), (TARGETS, TableId::WargoalTargets)] {
+            let rows = &inputs[i - GOALS];
+            if !rows.complete() {
+                self.refuse(format!("War goals are not known at this hour: {}", rows.refusal(table)));
+                return;
+            }
+        }
+        let changed = self.refused.is_some() || self.unended || holding.version() != self.seen || holders.whole() || holders.renamed() || inputs.iter().any(|rows| !rows.quiet() || rows.moved);
+        self.seen = holding.version();
+        if !changed {
+            return;
+        }
+        let (Some(goals), Some(justifications)) = (self.goals(&inputs[0]), self.justifications(&inputs[1])) else {
+            self.refuse(ROW_NOT_RECORDED.to_owned());
+            return;
+        };
+        if self.refused.take().is_some() {
+            self.shown.refuse(None);
+        }
+        let hourly = Hourly {
+            holders,
+            targets: self.targets(&inputs[TARGETS - GOALS]),
+            wars: self.wars(&inputs[WARS - GOALS], holders),
+            countries: inputs[COUNTRIES - GOALS],
+            tokens: inputs[TOKENS - GOALS],
+            states: inputs[STATES - GOALS],
+        };
+        let fields = self.fields;
+        let mut next: BTreeSet<Key> = BTreeSet::new();
+        let mut unplaced: u32 = 0;
+        for goal in &goals {
+            let owners: Vec<u32> = hourly.slots(goal.country).collect();
+            if owners.is_empty() {
+                unplaced = unplaced.saturating_add(1);
+                continue;
+            }
+            let unused = hourly.values(goal.country, 3, 0).unwrap_or_default();
+            let (target, art) = hourly.target(goal.recipient);
+            let expires = CountryWargoalRow { expires: goal.expires, ..CountryWargoalRow::default() }.serialized_expiry();
+            let cells = vec![
+                count(Some(1), None, None),
+                Cell::Text(hourly.kind(&fields, &self.names, goal.goal_type)),
+                target,
+                art,
+                hourly.place(&fields, goal.country, 0, goal.ordinal, &[(1, "Liberate"), (2, "Puppet")]),
+                count(expires.map(i64::from), Some(NO_EXPIRY), None),
+                flag(unused.contains(&goal.handle)),
+                hourly.at_war(goal.actor, goal.recipient),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+            ];
+            for owner in owners {
+                let Some(country) = holders.country(owner) else { continue };
+                let key = (owner, 1, goal.ordinal);
+                next.insert(key);
+                self.shown.set(key, RowKey::new(format!("{}/goal/{}", country.key.as_str(), goal.ordinal)), cells.clone());
+            }
+        }
+        for justification in &justifications {
+            let owners: Vec<u32> = hourly.slots(justification.country).collect();
+            if owners.is_empty() {
+                unplaced = unplaced.saturating_add(1);
+                continue;
+            }
+            let row = &justification.row;
+            let (target, art) = hourly.target(row.recipient);
+            let paused = match hourly.power(&fields, justification.country) {
+                Ok(power) => count(justification_paused(row.pay_upfront != 0, row.daily_cost_raw, power).map(i64::from), Some(POWER_NOT_RECORDED), None),
+                Err(why) => match justification_paused(row.pay_upfront != 0, row.daily_cost_raw, None) {
+                    Some(answer) => flag(answer),
+                    None => Cell::Value(Value::NotRecorded(reason(&format!("{POWER_NOT_RECORDED}: {why}")))),
+                },
+            };
+            let cells = vec![
+                count(Some(0), None, None),
+                Cell::Text(hourly.kind(&fields, &self.names, justification.goal_type)),
+                target,
+                art,
+                hourly.place(&fields, justification.country, 4, justification.ordinal, &[]),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                points(row.progress_raw),
+                points(row.total_cost_raw),
+                count(Some(i64::from(row.completion_hour(at.hour))), None, None),
+                paused,
+            ];
+            for owner in owners {
+                let Some(country) = holders.country(owner) else { continue };
+                let key = (owner, 0, justification.ordinal);
+                next.insert(key);
+                self.shown.set(key, RowKey::new(format!("{}/justify/{}", country.key.as_str(), justification.ordinal)), cells.clone());
+            }
+        }
+        self.unended = justifications.iter().any(|j| j.row.end == WargoalJustificationRow::INVALID_HOUR);
+        for &old in self.keys.difference(&next) {
+            self.shown.remove(old);
+        }
+        self.keys = next;
+        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason(UNPLACED)));
+        self.shown.populate(Population { refused, unplaced, breakdown: None });
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.seen = u64::MAX;
+        self.unended = false;
+        self.refused = None;
+        self.refuse(why.to_owned());
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::make_campaign;
+    use crate::test_support::capture_states;
+    use dataset::testing::{holder, snapshot};
+    use dataset::{Facts, Identities, Identity};
+    use replay_data::rows::{CountryRow, LexicalTokenRow, StateRow, TagNameRow, WarOwnedRelationRow, WargoalTargetRow};
+
+    pub const EXPIRY: i32 = 43_830_000;
+
+    fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
+        let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key:?} in {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+        state.table.cell(row, state.table.column(column).unwrap_or_else(|| panic!("missing column {column:?}")))
+    }
+
+    fn number(state: &State, key: &str, column: &str) -> Option<i128> {
+        cell(state, key, column).value().and_then(Value::exact).map(Fixed::trunc)
+    }
+
+    fn shown(state: &State, key: &str, column: &str) -> Option<String> {
+        cell(state, key, column).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+    }
+
+    fn why(state: &State, key: &str, column: &str) -> String {
+        let found = cell(state, key, column);
+        match found {
+            Cell::Value(value) => value.reason().map(|r| r.as_str().to_owned()),
+            Cell::Text(TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason)) => Some(reason.as_str().to_owned()),
+            _ => None,
+        }
+        .unwrap_or_else(|| panic!("{key} {column} has no reason: {found:?}"))
+    }
+
+    pub(crate) fn campaign() -> dataset::testing::Campaign {
+        let mut names = Names::default();
+        names.insert("syn_claim", "Claim Land");
+        names.insert("syn_bind", "$ACTOR$ binds $TARGET$");
+        let mut identities = Identities::default();
+        identities.known(0, 1_000);
+        for (tag, name, index) in [("KQA", "Qarn Union", 0), ("KQB", "Bexmark", 1), ("KQC", "Zedland", 2), ("KQD", "Dovrin Isles", 3)] {
+            identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+        }
+        make_campaign!(Facts { names: Arc::new(names), identities: Arc::new(identities), ..Facts::default() }, 7, vec![(0, 0, 4), (0, 6, 6)], |s, h| {
+            let tags = ["KQA", "KQB", "KQC", "KQD"];
+            snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
+            let held: Vec<_> = tags.iter().zip(0u32..).filter(|&(_, slot)| h != 6 || slot != 2).map(|(t, slot)| holder(t, slot + 1, slot, 100 + slot)).collect();
+            snapshot(s, TableId::TagHolders, &held);
+            snapshot(s, TableId::LexicalTokens, &[7u32, 8, 9].iter().zip(["syn_claim", "syn_bind", "syn_unnamed"]).map(|(&token, l)| LexicalTokenRow { token, literal: l.as_bytes().to_vec() }).collect::<Vec<_>>());
+            snapshot(s, TableId::States, &[StateRow { id: 11, custom_name: b"Upper Varn".to_vec(), ..StateRow::default() }, StateRow { id: 12, ..StateRow::default() }]);
+            if h != 2 {
+                let goals = [
+                    CountryWargoalRow { country: 100, ordinal: 0, handle: 900, actor: 100, recipient: 101, goal_type: 7, name_token: 0, expires: EXPIRY },
+                    CountryWargoalRow { country: 100, ordinal: 1, handle: 901, actor: 100, recipient: 102, goal_type: 8, name_token: 0, expires: 0 },
+                    CountryWargoalRow { country: 555, ordinal: 0, handle: 902, actor: 555, recipient: 100, goal_type: 7, name_token: 0, expires: 0 },
+                ];
+                snapshot(s, TableId::CountryWargoals, &goals);
+            }
+            let target = |kind, goal, ordinal, value| WargoalTargetRow { country: 100, kind, goal, ordinal, value };
+            snapshot(s, TableId::WargoalTargets, &[target(0, 0, 0, 11), target(0, 0, 1, 12), target(1, 1, 0, 103), target(3, 0, 0, 900)]);
+            let justification = WargoalJustificationRow {
+                country: 101,
+                ordinal: 0,
+                actor: 101,
+                recipient: 100,
+                goal_type: 9,
+                total_cost_raw: 5_000_000,
+                daily_cost_raw: 100_000,
+                progress_raw: 1_000_000,
+                start: 0,
+                end: WargoalJustificationRow::INVALID_HOUR,
+                pay_upfront: 0,
+                threat_raw: 0,
+            };
+            snapshot(s, TableId::WargoalJustifications, &[justification]);
+            let power = if h == 0 { 50_000 } else { 200_000 };
+            snapshot(s, TableId::Countries, &[CountryRow { id: 101, canonical_slot: 1, tag: b"KQB".to_vec(), political_power_raw: Some(power), ..CountryRow::default() }]);
+            if h != 4 {
+                snapshot(s, TableId::WarOwnedRelations, &[WarOwnedRelationRow { owner: 100, ordinal: 0, first_country: 100, second_country: 102, retired: 0, ..WarOwnedRelationRow::default() }]);
+            }
+        })
+    }
+
+    #[test]
+    fn war_goals_record_kinds_targets_states_war_justification_progress_refusals_and_gaps() {
+        let campaign = campaign();
+        let instance = WAR_GOALS.instance(WAR_GOALS.defaults());
+        let states = capture_states(&campaign, &DATASET, &instance);
+
+        let first = &states[0];
+        assert_eq!(first.missing, None);
+        assert_eq!(number(first, "KQA#0/goal/0", HELD), Some(1));
+        assert_eq!(shown(first, "KQA#0/goal/0", NAME).as_deref(), Some("Claim Land"));
+        assert!(matches!(cell(first, "KQA#0/goal/0", TARGET_ART), Cell::Art(_)), "a held target has its flag");
+        assert_eq!(shown(first, "KQA#0/goal/0", PLACE).as_deref(), Some("Upper Varn · State 12"));
+        assert_eq!(why(first, "KQA#0/goal/0", PLACE), STATE_UNNAMED, "a state named only by its template is partial");
+        assert_eq!(number(first, "KQA#0/goal/0", EXPIRES), Some(i128::from(EXPIRY)));
+        assert_eq!(number(first, "KQA#0/goal/0", AVAILABLE), Some(1), "a goal listed as unused is available");
+        assert_eq!(number(first, "KQA#0/goal/0", AT_WAR), Some(0));
+        assert_eq!(shown(first, "KQA#0/goal/1", NAME).as_deref(), Some("syn_bind"));
+        assert_eq!(why(first, "KQA#0/goal/1", NAME), KIND_FORMATTED, "a localised name that formats countries is shown by its key");
+        assert_eq!(shown(first, "KQA#0/goal/0", TARGET).as_deref(), Some("Bexmark"));
+        assert_eq!(shown(first, "KQA#0/goal/1", PLACE).as_deref(), Some("Liberate Dovrin Isles"), "liberated countries are named");
+        assert_eq!(number(first, "KQA#0/goal/1", AT_WAR), Some(1), "a live war relation owned by the actor against the target");
+        assert_eq!(number(first, "KQA#0/goal/1", AVAILABLE), Some(0));
+        assert_eq!(why(first, "KQA#0/goal/1", EXPIRES), NO_EXPIRY);
+        assert_eq!(number(first, "KQB#1/justify/0", HELD), Some(0));
+        assert_eq!(shown(first, "KQB#1/justify/0", NAME).as_deref(), Some("syn_unnamed"));
+        assert_eq!(number(first, "KQB#1/justify/0", PROGRESS), Some(10));
+        assert_eq!(number(first, "KQB#1/justify/0", COST), Some(50));
+        assert_eq!(number(first, "KQB#1/justify/0", COMPLETION), Some(40 * 24), "no recorded end: the remaining cost at the daily cost");
+        assert_eq!(number(first, "KQB#1/justify/0", PAUSED), Some(1), "too little political power to pay the daily cost");
+        assert_eq!(first.population.unplaced, 1, "a goal whose owner no slot holds is counted");
+        assert_eq!(first.population.refused.as_ref().map(Reason::as_str), Some(UNPLACED));
+
+        assert_eq!(number(&states[1], "KQB#1/justify/0", PAUSED), Some(0));
+        assert_eq!(number(&states[1], "KQB#1/justify/0", COMPLETION), Some(1 + 40 * 24), "a completion without a recorded end follows the hour");
+        assert!(states[2].missing.as_deref().is_some_and(|m| m.starts_with("War goals are not known at this hour")), "got {:?}", states[2].missing);
+        assert_eq!(states[3].missing, None);
+        assert_eq!(number(&states[3], "KQA#0/goal/1", AT_WAR), Some(1));
+        assert!(why(&states[4], "KQA#0/goal/1", AT_WAR).starts_with("Whether the two countries are at war is not known"), "war relations not recorded");
+        assert!(states[5].missing.is_some(), "a gap hour is refused");
+        assert_eq!(states[6].missing, None);
+        assert_eq!(why(&states[6], "KQA#0/goal/1", TARGET), TARGET_UNHELD);
+        assert_eq!(cell(&states[6], "KQA#0/goal/1", TARGET_ART), &Cell::Empty);
+
+        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 4]).unwrap();
+    }
+}
