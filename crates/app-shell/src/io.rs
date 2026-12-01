@@ -31,7 +31,7 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rebuilt {
     Done,
-    Busy,
+    Held(&'static str),
 }
 
 pub struct Reader {
@@ -94,7 +94,7 @@ impl Reader {
         let failed = |why: &str| format!("Couldn’t rebuild a damaged part of {instance}: {why}");
         match bake::rebake(&opened, &self.cache, instance, chunk, &AtomicBool::new(false)).map_err(|error| failed(&error.to_string()))? {
             bake::Done::Baked => Ok(Rebuilt::Done),
-            bake::Done::Skipped(bake::Skip::WriterBusy) => Ok(Rebuilt::Busy),
+            bake::Done::Skipped(skip @ (bake::Skip::WriterBusy | bake::Skip::ReadersPresent)) => Ok(Rebuilt::Held(skip.reason())),
             bake::Done::Stopped => Err(failed(STOPPED)),
             bake::Done::Skipped(skip) => Err(failed(skip.reason())),
         }
@@ -163,13 +163,33 @@ fn main_chain(recording: &Path) -> Result<(u64, Segments), String> {
     Ok((id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect()))
 }
 
-pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
-    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+fn first_unit(cache: &timeline::Cache, recording: &Path, instance: &Instance) -> Result<(timeline::CacheKey, timeline::Span), String> {
     let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
     let (branch, segments) = main_chain(recording)?;
-    let manifest = baked(&cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked to damage.")?;
+    let manifest = baked(cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked.")?;
     let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
-    let path = cache.path(&dataset::cache_key(&manifest.recording, instance, chunk));
+    Ok((dataset::cache_key(&manifest.recording, instance, chunk), chunk))
+}
+
+pub fn hold_writer(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<timeline::Writer<dataset::StateCodec>, String> {
+    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+    let (key, chunk) = first_unit(&cache, recording, instance)?;
+    guard.check(&cache.path(&key))?;
+    let fresh = std::cell::Cell::new(false);
+    let writer = cache.writer(&key, chunk, || dataset::StateCodec, || {
+        fresh.set(true);
+        Arc::new(dataset::State::default())
+    }).map_err(|error| error.to_string())?;
+    if fresh.get() {
+        return Err("The baked unit wasn’t intact, so no writer could hold it.".into());
+    }
+    Ok(writer)
+}
+
+pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
+    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
+    let (key, _) = first_unit(&cache, recording, instance)?;
+    let path = cache.path(&key);
     guard.check(&path)?;
     let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut at = HEADER_BYTES;
