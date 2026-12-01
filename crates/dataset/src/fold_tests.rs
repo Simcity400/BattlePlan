@@ -390,7 +390,7 @@ fn a_day_whose_only_change_is_undone_within_the_day_writes_no_day_delta() {
 #[derive(Clone, Debug)]
 enum Edit {
     Row { id: u32, tag: u8, value: i8 },
-    Cell { id: u32, value: i8 },
+    Cell { id: u32, value: i8, far: bool },
     Remove(u32),
     Clear,
     Refuse(bool),
@@ -403,7 +403,7 @@ fn edits() -> impl proptest::strategy::Strategy<Value = Vec<Edit>> {
     use proptest::prelude::*;
     let edit = prop_oneof![
         3 => (0..6u32, 0..2u8, any::<i8>()).prop_map(|(id, tag, value)| Edit::Row { id, tag, value }),
-        6 => (0..6u32, any::<i8>()).prop_map(|(id, value)| Edit::Cell { id, value }),
+        6 => (0..6u32, any::<i8>(), any::<bool>()).prop_map(|(id, value, far)| Edit::Cell { id, value, far }),
         2 => (0..6u32).prop_map(Edit::Remove),
         1 => Just(Edit::Clear),
         1 => any::<bool>().prop_map(Edit::Refuse),
@@ -417,7 +417,7 @@ fn edits() -> impl proptest::strategy::Strategy<Value = Vec<Edit>> {
 fn width_columns(wide: bool) -> Vec<Column> {
     let mut columns = vec![Column::new("name", "name"), Column::new("battalions", "Battalions")];
     if wide {
-        columns.push(Column::new("extra", "Extra"));
+        columns.extend((2..70).map(|at| Column::new(format!("extra{at}"), "Extra")));
     }
     columns
 }
@@ -439,11 +439,12 @@ proptest::proptest! {
                     rows.set(id, key.clone(), row.clone());
                     model.insert(id, (key, row));
                 }
-                Edit::Cell { id, value } => {
+                Edit::Cell { id, value, far } => {
                     proptest::prop_assert_eq!(cells.has(id), model.contains_key(&id));
                     if let Some((key, row)) = model.get_mut(&id) {
-                        row[1] = known(i64::from(value));
-                        cells.set_cell(id, 1, known(i64::from(value)));
+                        let column = if far && wide { 69 } else { 1 };
+                        row[column] = known(i64::from(value));
+                        cells.set_cell(id, column, known(i64::from(value)));
                         rows.set(id, key.clone(), row.clone());
                     }
                 }
