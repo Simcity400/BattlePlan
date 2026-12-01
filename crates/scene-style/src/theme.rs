@@ -5,7 +5,7 @@ use crate::appearance::{Appearance, glaze};
 use crate::colour::{Colour, Oklch, Srgb8};
 use crate::gate::{self, Against, Gate, GateDesign, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
-    COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, LIGHT_INPUTS,
+    COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, GlassSurface, LIGHT_INPUTS,
     NEUTRAL_CHROMA_MIN, RESOLVE_ORDER, SEQUENTIAL, SEQUENTIAL_KEEP, SERIES,
 };
 use crate::palette::{Palette, Ramp, RampKind, Vision};
@@ -197,6 +197,7 @@ pub struct Theme {
     panel: Panel,
     mark_floor: f64,
     appearance: Appearance,
+    tints: [[f32; 2]; GlassSurface::COUNT],
 }
 
 pub(crate) struct ModeDesign<'a> {
@@ -322,6 +323,11 @@ impl Theme {
         &self.appearance
     }
 
+    #[cfg(test)]
+    pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
+        self.tints
+    }
+
     pub fn with_appearance(&self, appearance: &Appearance) -> Theme {
         self.with_appearance_in(&ModeDesign::live(self.mode()), appearance)
     }
@@ -333,7 +339,7 @@ impl Theme {
             theme.appearance = Appearance { glass: self.appearance.glass, chrome_glass: self.appearance.chrome_glass, ..wanted };
             return theme;
         }
-        match glaze(view, &self.colour, &self.series, &wanted) {
+        match glaze(view, &self.colour, &self.tints, &self.series, &wanted) {
             Some(glazed) => {
                 theme.panel = Panel::of(view.gate, |role| glazed.colour.get(role));
                 theme.colour = glazed.colour;
@@ -387,6 +393,7 @@ impl<'a> Derivation<'a> {
             panel: Panel::of(self.design.gate, |role| colours[role as usize]),
             mark_floor: self.design.gate.marks,
             appearance: Appearance::REFERENCE,
+            tints: self.design.gate.glass.map(|(tint, flat)| [colours[tint as usize].alpha, colours[flat as usize].alpha]),
         })
     }
 
