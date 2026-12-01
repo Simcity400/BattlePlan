@@ -952,3 +952,50 @@ fn a_complete_army_table_with_a_missing_series_is_incomplete_until_the_series_ar
     let scope = Scope { trailing: None, px: 512, zoom: None };
     assert!(matches!(ask(&mut store, &scores(), branch.last(), scope), Found::Nothing), "and a window shows nothing of it");
 }
+
+#[test]
+fn a_window_blocked_by_an_earlier_chunk_waits_for_its_repair() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("blocked", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let hour = 5_000;
+    let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
+    let (_, shift) = window_at(branch, scope, hour);
+    let level = chart_read::level_for(shift).map_or(Level::Hour, |l| Level::Shift(LEVELS[l]));
+    let early = dataset::chunks(branch)[0];
+    let path = root.cache.stream_path(&stream_key(&root.recording, &scores(), early, level));
+    let good = std::fs::read(&path).unwrap();
+    let mut bad = good.clone();
+    let at = bad.len() / 2;
+    bad[at] ^= 0x5a;
+    std::fs::write(&path, &bad).unwrap();
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(hour) + 0.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let named = dataset::Failure::Damaged { instance: scores(), chunk: early }.to_string();
+    let mut reports = Vec::new();
+    for frame in 0..4 {
+        let asked = page.frame(&clock);
+        reports.extend(asked.damaged);
+        assert!(frame == 0 || asked.requests.is_empty(), "frame {frame}: a window whose earlier chunk is damaged is not asked again before its repair: {:?}", asked.requests);
+        for request in asked.requests {
+            let delivery = store.read(page.engine().instance(request.source), &request);
+            page.deliver(delivery);
+        }
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        if frame > 0 {
+            let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("frame {frame}: the widget shows {:?}", page.hosted(0).body()) };
+            assert_eq!(failure.reason.as_deref(), Some(named.as_str()), "the failure names the earlier chunk");
+        }
+    }
+    assert_eq!(reports, [crate::core::Damage { instance: scores(), chunk: early }], "the damaged chunk is reported once");
+    std::fs::write(&path, &good).unwrap();
+    store.repaired(&reports[0]);
+    page.repaired(&reports[0]);
+    for _ in 0..2 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "after the repair the window is read again");
+}

@@ -44,6 +44,11 @@ fn last_at(scope: Scope, hour: i32) -> i32 {
     scope.zoom.map_or(hour, |(_, z)| hour.min(z.max(i32::MIN)))
 }
 
+pub(crate) fn reach(branch: Span, scope: Scope, hour: i32) -> (i32, i32) {
+    let last = last_at(scope, hour).clamp(branch.first(), branch.last());
+    (window_at(branch, scope, last).0, last)
+}
+
 type Streams = HashMap<(Instance, usize, Option<u32>), StreamCursor>;
 
 struct Files<'a> {
