@@ -86,7 +86,7 @@ fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &A
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
     let cx = Ctx::new(&tokens, &styles, &text, 0);
-    let all: Vec<&'static View> = views::all().filter(|view| view.family == views::Family::Bars).collect();
+    let all: Vec<&'static View> = catalogue::views().filter(|view| view.family == views::Family::Bars).collect();
     let mut instances: Vec<Instance> = Vec::new();
     for view in &all {
         for instance in view.sources(&options(view, None)?).map_err(|e| io::Error::other(e.to_string()))? {

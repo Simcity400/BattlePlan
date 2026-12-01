@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use dataset::{Instance, State};
 use timeline::Quality;
+use views::{Scope, Slice};
 use widget_core::{Body, TimeChip};
 
 use crate::cadence::{Cadence, Clock, cadence};
@@ -16,6 +17,7 @@ pub struct Request {
     pub hour: i32,
     pub generation: u64,
     pub serial: u64,
+    pub window: Option<Scope>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,8 +43,48 @@ fn share(part: u64, whole: u64) -> f64 {
 }
 
 #[derive(Clone, Debug)]
+pub enum Content {
+    Table(Arc<State>),
+    Window(Slice),
+}
+
+impl Content {
+    pub fn same(&self, other: &Content) -> bool {
+        match (self, other) {
+            (Content::Table(a), Content::Table(b)) => Arc::ptr_eq(a, b),
+            (Content::Window(a), Content::Window(b)) => a.same(b),
+            _ => false,
+        }
+    }
+
+    pub fn table(&self) -> Option<&Arc<State>> {
+        match self {
+            Content::Table(state) => Some(state),
+            Content::Window(_) => None,
+        }
+    }
+
+    pub fn slice(&self) -> Option<&Slice> {
+        match self {
+            Content::Window(slice) => Some(slice),
+            Content::Table(_) => None,
+        }
+    }
+
+    pub fn missing(&self) -> Option<String> {
+        self.table().and_then(|state| state.missing.as_ref().map(ToString::to_string))
+    }
+}
+
+impl PartialEq for Content {
+    fn eq(&self, other: &Content) -> bool {
+        self.same(other)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum Found {
-    Reading { shows: i32, quality: Quality, state: Arc<State> },
+    Reading { shows: i32, quality: Quality, content: Content },
     Nothing,
     Outside,
     Failed(String),
@@ -95,7 +137,7 @@ pub struct Reading {
     pub hour: i32,
     pub shows: i32,
     pub quality: Quality,
-    pub state: Arc<State>,
+    pub content: Content,
     pub generation: u64,
 }
 
@@ -114,7 +156,7 @@ impl Reading {
     }
 
     fn picture(&self) -> bool {
-        self.state.missing.is_none()
+        self.content.table().is_none_or(|state| state.missing.is_none())
     }
 }
 
@@ -167,6 +209,7 @@ pub(crate) struct Asked {
 
 pub(crate) struct Source {
     instance: Instance,
+    scope: Option<Scope>,
     progress: Progress,
     pub(crate) revision: u64,
     pub(crate) asked: Vec<Asked>,
@@ -181,8 +224,8 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    fn new(instance: Instance, late: u64) -> Self {
-        Source { instance, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, live: true, quiet: false, read: None }
+    fn new(instance: Instance, scope: Option<Scope>, late: u64) -> Self {
+        Source { instance, scope, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, live: true, quiet: false, read: None }
     }
 
     #[cfg(test)]
@@ -303,8 +346,8 @@ pub struct Engine {
 pub struct Decision {
     pub body: Body,
     pub chip: TimeChip,
-    pub now: Option<Arc<State>>,
-    pub next: Option<Arc<State>>,
+    pub now: Option<Content>,
+    pub next: Option<Content>,
     pub hour: i32,
     pub next_hour: Option<i32>,
     pub at: i32,
@@ -318,11 +361,11 @@ impl Engine {
         Self::default()
     }
 
-    pub fn source(&mut self, instance: Instance) -> SourceId {
-        if let Some(at) = self.sources.iter().position(|s| s.live && s.instance == instance) {
+    pub fn source(&mut self, instance: Instance, scope: Option<Scope>) -> SourceId {
+        if let Some(at) = self.sources.iter().position(|s| s.live && s.instance == instance && s.scope == scope) {
             return at;
         }
-        let fresh = Source::new(instance, self.floor);
+        let fresh = Source::new(instance, scope, self.floor);
         match self.sources.iter().position(|s| !s.live) {
             Some(at) => {
                 self.sources[at] = fresh;
@@ -361,6 +404,10 @@ impl Engine {
 
     pub fn instance(&self, source: SourceId) -> &Instance {
         &self.sources[source].instance
+    }
+
+    pub fn scope(&self, source: SourceId) -> Option<Scope> {
+        self.sources[source].scope
     }
 
     pub fn sources(&self) -> usize {
@@ -467,7 +514,7 @@ impl Engine {
                 if !damaged.iter().any(|d| d.covers(&source.instance, hour)) && source.needs(hour, wanted) {
                     self.serials += 1;
                     source.asked.push(Asked { hour, serial: self.serials, issued: source.revision, shown });
-                    asking.push(Request { source: id, hour, generation, serial: self.serials });
+                    asking.push(Request { source: id, hour, generation, serial: self.serials, window: source.scope });
                 }
             }
             if source.asked.len() > AHEAD + 1 {
@@ -515,7 +562,7 @@ impl Engine {
         let asked = source.asked.swap_remove(at);
         source.late = source.late.max(self.shown - asked.shown);
         let answer = match found {
-            Found::Reading { shows, quality, state } => Answer::Reading(Reading { hour: request.hour, shows, quality, state, generation }),
+            Found::Reading { shows, quality, content } => Answer::Reading(Reading { hour: request.hour, shows, quality, content, generation }),
             Found::Nothing => Answer::Nothing,
             Found::Outside => Answer::Outside,
             Found::Failed(why) => Answer::Failed(why),
@@ -563,7 +610,7 @@ impl Engine {
                 return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
             }
             Some(Verdict::NotRecorded(r)) => {
-                let body = Body::NotRecorded { reason: r.state.missing.as_ref().map(ToString::to_string), span: None };
+                let body = Body::NotRecorded { reason: r.content.missing(), span: None };
                 return Decision { body, chip: TimeChip::Live { playing }, progress: None, generation: Some(generation), ..waiting };
             }
             None => {}
@@ -577,8 +624,8 @@ impl Engine {
                 return Decision {
                     body: Body::Picture,
                     chip: TimeChip::Live { playing },
-                    now: Some(Arc::clone(&r.state)),
-                    next: next.map(|n| Arc::clone(&n.state)),
+                    now: Some(r.content.clone()),
+                    next: next.map(|n| n.content.clone()),
                     next_hour: next.map(|n| n.hour),
                     fraction: if next.is_some() { cadence.fraction } else { 0.0 },
                     progress: None,
@@ -595,7 +642,7 @@ impl Engine {
             return Decision {
                 body: Body::Held { since: r.shows },
                 chip: TimeChip::Held { hour: r.shows },
-                now: Some(Arc::clone(&r.state)),
+                now: Some(r.content.clone()),
                 hour: r.shows,
                 generation: Some(r.generation),
                 ..waiting
