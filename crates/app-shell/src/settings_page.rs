@@ -10,6 +10,17 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 
 pub const CHOOSE: &str = "Choose…";
+pub const IMPORT_THEME: &str = "Import a theme…";
+pub const EXPORT_THEME: &str = "Export";
+pub const STORE_IMAGE: &str = "Use an image as the backdrop…";
+pub const NEW_THEME: &str = "New theme";
+pub const EDIT_THEME: &str = "Edit";
+pub const SAVE_THEME: &str = "Save theme";
+pub const CANCEL_THEME: &str = "Cancel editing";
+pub const THEME_NAME: &str = "Theme name";
+pub const BUILT_IN: &str = "BattlePlan";
+pub const WORKING: &str = "Working on the file…";
+pub const CANCEL_FILE: &str = "Stop";
 pub const BACK: &str = "Back to the campaign";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -51,7 +62,7 @@ impl Folder {
     }
 }
 
-pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map")];
+pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map"), (Section::Diagnostics, DIAGNOSTICS)];
 
 pub fn nav(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     ui.add_space(kit.space(scene_style::SpaceRole::Sm));
@@ -73,7 +84,18 @@ fn change(acts: &mut Vec<Act>, next: Settings) {
 
 pub const NOT_BUILT: &str = "This section isn’t built in the native app yet.";
 
-pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+#[derive(Clone, Debug, Default)]
+pub struct DraftRefused {
+    pub dark: Option<String>,
+    pub light: Option<String>,
+}
+
+pub const COPY: &str = "Copy";
+pub const HELD_AT: &str = "Held at";
+pub const DRAFT_REFUSED: &str = "These colours can’t be used yet";
+pub const DIAGNOSTICS: &str = "Diagnostics";
+
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &DraftRefused), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
         egui::Frame::new().inner_margin(kit.c.modal_pad_x as i8).show(ui, |ui| {
@@ -85,9 +107,19 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, drafts: &
             }
             match section {
                 Section::Folders => folders(ui, kit, settings, app.session(), drafts, acts),
-                Section::Appearance => appearance(ui, kit, settings, acts),
+                Section::Appearance => appearance(ui, kit, app, settings, draft_refused, acts),
                 Section::Graphics => map(ui, kit, settings, acts),
-                Section::Updates | Section::Diagnostics => {
+                Section::Diagnostics => {
+                    ui.horizontal(|ui| {
+                        kit_ui::heading(ui, kit, DIAGNOSTICS);
+                        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, COPY).clicked() {
+                            acts.push(Act::CopySnapshot);
+                        }
+                    });
+                    let mut text = diagnostics.unwrap_or_default();
+                    ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                }
+                Section::Updates => {
                     ui.label(kit.text(NOT_BUILT, TypeRole::Body, kit.c.quiet_ink));
                 }
             }
@@ -140,7 +172,123 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, label: &str, curren
     });
 }
 
-fn appearance(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
+fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
+    use app_state::files::Files;
+    use app_state::settings::{ThemeEditor, ThemeEvent};
+    kit_ui::heading(ui, kit, "Themes");
+    let mut listed = vec![(app_state::settings::DEFAULT_THEME.to_owned(), BUILT_IN.to_owned())];
+    listed.extend(settings.themes.iter().map(|theme| (theme.id.clone(), theme.name.clone())));
+    let mut out = Vec::new();
+    for (label, current, dark) in [("Dark scheme theme", &settings.appearance.dark_theme, true), ("Light scheme theme", &settings.appearance.light_theme, false)] {
+        kit_ui::group(ui, kit, label);
+        kit_ui::tabs(ui, kit, |ui| {
+            for (id, name) in &listed {
+                let tab = kit_ui::tab(ui, kit, current == id, name);
+                tab.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current == id, format!("{label}: {name}")));
+                if tab.clicked() && current != id {
+                    let mut next = settings.clone();
+                    if dark {
+                        next.appearance.dark_theme = id.clone();
+                    } else {
+                        next.appearance.light_theme = id.clone();
+                    }
+                    out.push(next);
+                }
+            }
+        });
+    }
+    for next in out {
+        change(acts, next);
+    }
+    for theme in &settings.themes {
+        ui.horizontal(|ui| {
+            ui.label(kit.text(&theme.name, TypeRole::Body, kit.c.quiet_ink));
+            let edit = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EDIT_THEME);
+            edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EDIT_THEME} “{}”", theme.name)));
+            if edit.clicked() {
+                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() })));
+            }
+            let export = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EXPORT_THEME);
+            export.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EXPORT_THEME} “{}”", theme.name)));
+            if export.clicked() {
+                acts.push(Act::PickExport(theme.clone()));
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, NEW_THEME).clicked() {
+            let taken = |id: &str| settings.themes.iter().any(|theme| theme.id == id);
+            let id = (1..).map(|at: u32| format!("theme-{at}")).find(|id| !taken(id)).unwrap_or_default();
+            let draft = app_state::settings::Theme { id, name: NEW_THEME.into(), dark: crate::theme_file::starting(scene_style::Mode::Dark), light: crate::theme_file::starting(scene_style::Mode::Light) };
+            acts.push(Act::App(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })));
+        }
+        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, IMPORT_THEME).clicked() {
+            acts.push(Act::PickTheme);
+        }
+        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, STORE_IMAGE).clicked() {
+            acts.push(Act::PickImage);
+        }
+    });
+    match app.files().state() {
+        Files::Idle => {}
+        Files::Busy { .. } => {
+            ui.horizontal(|ui| {
+                ui.label(kit.text(WORKING, TypeRole::Body, kit.c.quiet_ink));
+                if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, CANCEL_FILE).clicked() {
+                    acts.push(Act::App(AppEvent::Files(app_state::files::FilesEvent::Cancel)));
+                }
+            });
+        }
+        Files::Failed { why, .. } => {
+            if kit_ui::notice(ui, kit, Severity::Error, why, Some(crate::chrome::DISMISS)) {
+                acts.push(Act::App(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
+            }
+        }
+    }
+    if let ThemeEditor::Editing { draft, .. } = app.theme() {
+        kit.overlay().show(ui, |ui| {
+            kit_ui::heading(ui, kit, &draft.name);
+            let field = |ui: &mut egui::Ui, key: &str, label: &str, value: &str| -> Option<String> {
+                let id = egui::Id::new(("theme", key));
+                let mut text = crate::arrange::drafted(ui, id, value.to_owned());
+                let response = kit_ui::field(ui, kit, &mut text, label, id);
+                crate::arrange::keep(ui, id, &text);
+                (response.lost_focus() && text != value).then_some(text)
+            };
+            kit_ui::group(ui, kit, THEME_NAME);
+            if let Some(name) = field(ui, "name", THEME_NAME, &draft.name) {
+                acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
+            }
+            for (mode, values, refused) in [("dark", &draft.dark, &draft_refused.dark), ("light", &draft.light, &draft_refused.light)] {
+                if let Some(why) = refused {
+                    ui.label(kit.text(&format!("{DRAFT_REFUSED} ({mode}): {why}"), TypeRole::Body, kit.c.error_ink));
+                }
+                for key in crate::theme_file::KEYS {
+                    let label = format!("{key} ({mode})");
+                    kit_ui::group(ui, kit, &label);
+                    let value = values.get(key).cloned().unwrap_or_default();
+                    if let Some(text) = field(ui, &format!("{mode}.{key}"), &label, &value) {
+                        let mut next = draft.clone();
+                        let map = if mode == "dark" { &mut next.dark } else { &mut next.light };
+                        map.insert(key.to_owned(), text);
+                        acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(next))));
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_THEME).clicked() {
+                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Save)));
+                }
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL_THEME).clicked() {
+                    acts.push(Act::App(AppEvent::Theme(ThemeEvent::Cancel)));
+                }
+            });
+        });
+    }
+}
+
+fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
+    themes(ui, kit, app, settings, draft_refused, acts);
     kit_ui::heading(ui, kit, "Appearance");
     let look = &settings.appearance;
     let with = |edit: &dyn Fn(&mut Settings)| {
@@ -155,15 +303,19 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<
     choice(ui, kit, "Playback frame rate", look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, "Uncapped")], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
     choice(ui, kit, "Header flag", look.header_flag, &[(HeaderFlag::Native, "Native"), (HeaderFlag::Large, "Large")], |flag| out.push(with(&|s| s.appearance.header_flag = flag)));
     choice(ui, kit, "Country colours", look.country_colours, &[(CountryColours::Raw, "As recorded"), (CountryColours::Fixed, "Fixed")], |colours| out.push(with(&|s| s.appearance.country_colours = colours)));
-    for (label, value, range, set) in [
-        ("Contrast", look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32)),
-        ("Glass", look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v),
-        ("Chrome glass", look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v),
-        ("Corner radius", look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v),
+    let used = &kit.tokens.appearance;
+    for (label, value, range, set, held) in [
+        ("Contrast", look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32), None),
+        ("Glass", look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v, Some(used.glass)),
+        ("Chrome glass", look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v, Some(used.chrome_glass)),
+        ("Corner radius", look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v, None),
     ] {
         let mut shown = value;
         if ui.add(egui::Slider::new(&mut shown, range).text(label)).changed() && shown != value {
             out.push(with(&|s| set(s, shown)));
+        }
+        if let Some(used) = held.filter(|used| format!("{used:.0}") != format!("{value:.0}")) {
+            ui.label(kit.text(&format!("{HELD_AT} {used:.0} so text stays readable on this theme (set to {value:.0})"), TypeRole::Body, kit.c.quiet_ink));
         }
     }
     for next in out {
