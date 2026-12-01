@@ -64,7 +64,7 @@ pub fn order(program: &Path, recording: &Path, branch: u64, from: Option<i32>, c
     for first in &wants.first {
         args.extend(["--first".into(), first.into()]);
     }
-    for also in wants.also.iter().filter(|also| !wants.first.contains(also)) {
+    for also in &wants.also {
         args.extend(["--also".into(), also.into()]);
     }
     Order { program: program.to_owned(), args }
@@ -310,7 +310,7 @@ mod tests {
         let root = std::env::temp_dir();
         let asked = order(&root.join("bake.exe"), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
         assert_eq!(after(&asked.args, "--first"), wants.first, "the bake folds the shown page's instances over every chunk before the rest");
-        assert!(after(&asked.args, "--also").is_empty(), "an instance already shown first is not named twice");
+        assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"], "a placed instance no default run bakes is named beside the defaults, shown first or not");
         assert!(after(&asked.args, "--dataset").is_empty(), "no instance is named alone, so the bake plans every default beside these and its run is full");
 
         let elsewhere = [placed("army-size", "race", 6, Some("host"))];
