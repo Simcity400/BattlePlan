@@ -240,9 +240,14 @@ fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
     let mut held = Vec::new();
     for (mark, drawn) in scene.drawn_regions(&probe_points()).into_iter().enumerate() {
         let Some(drawn) = drawn else { continue };
-        let under: Vec<Vec<(usize, scene_marks::Key, Rect)>> = drawn.points.iter().map(|at| at.map_or_else(Vec::new, |at| scene.regions_at(at).collect())).collect();
         let fit = |hit: Rect| if inside(drawn.extent, hit) { overlap(drawn.extent, hit) } else { 0.0 };
-        let best = under.iter().filter_map(|regions| regions.first()).map(|&(_, _, hit)| fit(hit)).fold(0.0, f32::max);
+        let best = |under: &[Vec<(usize, scene_marks::Key, Rect)>]| under.iter().filter_map(|regions| regions.first()).map(|&(_, _, hit)| fit(hit)).fold(0.0, f32::max);
+        let all: Vec<Vec<(usize, scene_marks::Key, Rect)>> = drawn.points.iter().map(|at| at.map_or_else(Vec::new, |at| scene.regions_at(at).collect())).collect();
+        if best(&all) <= f32::midpoint(0.0, 1.0) {
+            continue;
+        }
+        let under: Vec<Vec<(usize, scene_marks::Key, Rect)>> = drawn.points.iter().zip(all).map(|(at, regions)| if at.is_some_and(|at| scene.painted_over(mark, at)) { Vec::new() } else { regions }).collect();
+        let best = best(&under);
         if best <= f32::midpoint(0.0, 1.0) {
             continue;
         }

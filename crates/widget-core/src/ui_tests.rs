@@ -698,6 +698,13 @@ impl<const CASE: u8> Family for Probe<CASE> {
                 out.hit(1, r(40.0, 40.0, 500.0, 300.0));
                 out.b.rect(Key::of("thin data"), Tween::new(r(200.1, 45.0, 200.9, 295.0), r(260.1, 45.0, 260.9, 295.0)), &RectStyle::fill(ink));
             }
+            8 => {
+                let gap = Tween::new(r(100.0, 0.0, 140.0, 40.0), r(100.0, 0.0, 115.0, 40.0));
+                out.b.rect(Key::of("run bar"), Tween::new(r(102.0, 4.0, 140.0, 36.0), r(100.0, 4.0, 140.0, 36.0)), &RectStyle::fill(ink));
+                out.hit(1, Tween::new(r(140.0, 4.0, 140.0, 36.0), r(115.0, 4.0, 140.0, 36.0)));
+                out.b.hatch(Key::of("gap hatch"), gap, &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
+                out.hit(0, gap);
+            }
             _ => {
                 let tile = Tween::new(r(141.63, 64.0, 142.63, 88.0), r(142.40, 64.0, 143.40, 88.0));
                 out.b.rect(Key::of("tile"), tile, &RectStyle::fill(ink));
@@ -777,6 +784,11 @@ fn the_probe_passes_a_hit_with_no_mark_that_is_never_the_topmost_at_its_place() 
 #[test]
 fn the_probe_passes_a_tile_whose_box_is_exactly_a_still_holes_box() {
     assert_eq!(probe_kept::<7>(), Ok(()), "a tile whose own hit, beneath a still hole of the same box, moves with it");
+}
+
+#[test]
+fn the_probe_passes_a_mark_hidden_under_another_targets_paint_at_rest() {
+    assert_eq!(probe_kept::<8>(), Ok(()), "a run's bar under a gap's hatch is not the gap's mark, although the gap's hit holds its box");
 }
 
 #[test]
