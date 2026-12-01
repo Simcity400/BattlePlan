@@ -27,12 +27,13 @@ pub fn lane_key(lane: u64) -> String {
 }
 
 fn run_id(run: &Run) -> String {
-    format!("{}@{}", run.key, run.start)
+    format!("{}@{}#{}", run.key, run.start, run.id)
 }
 
-fn key_of(id: &str) -> Option<(u64, i32)> {
-    let (key, start) = id.split_once('@')?;
-    Some((key.parse().ok()?, start.parse().ok()?))
+fn key_of(id: &str) -> Option<(u64, i32, i64)> {
+    let (key, rest) = id.split_once('@')?;
+    let (start, identity) = rest.split_once('#')?;
+    Some((key.parse().ok()?, start.parse().ok()?, identity.parse().ok()?))
 }
 
 fn from_of(slice: &Slice) -> Result<i32, String> {
@@ -149,9 +150,9 @@ pub fn step(look: &Look, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)]
         .filter_map(|row| {
             let lane = widget_timeline::lane_of(row)?;
             let id = widget_timeline::run_id(&row.key, lane)?;
-            let (key, start) = key_of(id)?;
+            let (key, start, id) = key_of(id)?;
             let lane = lane.as_str().strip_prefix("lane")?.parse().ok()?;
-            Some(Run { key, lane, start, id: i64::from(start), held_before: false, end: None, unseen: false })
+            Some(Run { key, lane, start, id, held_before: false, end: None, unseen: false })
         })
         .collect();
     let dark = model.spec.0.gaps.last().filter(|g| g.last.is_none()).map(|g| match g.kind {
