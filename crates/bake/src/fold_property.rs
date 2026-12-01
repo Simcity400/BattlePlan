@@ -452,7 +452,8 @@ fn countries(count: u32, hours: u32) -> Campaign {
     use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TagHolderRow, TagNameRow};
     let tags: Vec<String> = (0..count).map(|i| format!("T{i:03}")).collect();
     let recording = recording(hours.div_ceil(720), |synthetic, hour| {
-        let holders: Vec<TagHolderRow> = (0..count).filter(|&i| i != 3 || !(30..50).contains(&hour)).map(|i| holder(&tags[usize::try_from(if i == 5 && hour >= 60 { 6 } else { i }).unwrap()], i, i, 1000 + i)).collect();
+        let tag = |i: u32| if i == 5 && hour >= 60 { 6 } else { i };
+        let holders: Vec<TagHolderRow> = (0..count).filter(|&i| i != 3 || !(30..50).contains(&hour)).map(|i| holder(&tags[usize::try_from(tag(i)).unwrap()], tag(i), i, 1000 + i)).collect();
         snapshot(synthetic, TableId::TagHolders, &holders);
         let names: Vec<TagNameRow> = (0..count).map(|i| TagNameRow { number: i, tag: tags[usize::try_from(i).unwrap()].as_bytes().to_vec() }).collect();
         snapshot(synthetic, TableId::TagNames, &names);
@@ -539,7 +540,7 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122085 bytes 7b28cdc55036f6804b2a55037cd03a1e669c895ef63ba6be25c8c09418bf2d76", "91598 bytes 72225c1cfbb0270bee35f091e87c3d24ae6af282ff12030ffc88773a25b20742"]);
+    assert_eq!(found, ["122085 bytes 7b28cdc55036f6804b2a55037cd03a1e669c895ef63ba6be25c8c09418bf2d76", "91995 bytes 316e43b29c82df5e1c4ceb4213f51e2793dcab2a00b14bc6a1441ee636d2b15e"]);
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
@@ -656,4 +657,15 @@ fn an_undeclared_holder_read_is_refused_in_every_job_composition() {
         assert!(why.contains("declares"), "{composition}: refused by name: {why}");
     }
     assert_eq!(alone, beside, "the same refusal in every composition");
+}
+
+#[test]
+fn the_fixed_campaign_rekeys_slot_five_in_both_continuous_and_seeded_reads() {
+    let campaign = countries(40, 100);
+    for (dataset, instance) in instances() {
+        let states = hourly(&campaign, dataset, &instance);
+        let index = usize::try_from(61 - campaign.span.first()).unwrap();
+        same("continuous against seeded", &instance, 61, &states[index], &seeded(&campaign, dataset, &instance, 61)).unwrap();
+        assert!(states[index].table.position(&RowKey::from("T006#5")).is_some(), "{instance}: slot 5 holds T006 from hour 60: {:?}", states[index].table.rows().iter().map(|r| r.key.as_str()).take(8).collect::<Vec<_>>());
+    }
 }
