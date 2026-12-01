@@ -999,3 +999,42 @@ fn a_window_blocked_by_an_earlier_chunk_waits_for_its_repair() {
     }
     assert_eq!(page.hosted(0).body(), &Body::Picture, "after the repair the window is read again");
 }
+
+fn rewrite_hours(root: &Root, instance: &Instance, chunk: Span, hours: &[(i32, Vec<u8>)]) {
+    let key = stream_key(&root.recording, instance, chunk, Level::Hour);
+    assert!(root.cache.discard_stream(&key).unwrap());
+    let kept: Vec<&(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h)).collect();
+    let (first, rest) = kept.split_first().unwrap();
+    let mut writer = root.cache.stream_writer(&key, chunk, &first.1).unwrap();
+    for (hour, bytes) in rest {
+        writer.append_hour(*hour, bytes).unwrap();
+    }
+    writer.close().unwrap();
+}
+
+#[test]
+fn an_invalid_history_record_names_its_chunk_for_rebake() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let root = Root::new("bad-record", branch);
+    let good = history(branch, 5, &[]);
+    root.write(&pairs(), &good, branch.last(), true);
+    let early = dataset::chunks(branch)[0];
+    let mut bad = good.clone();
+    bad[300].1.push(0xff);
+    rewrite_hours(&root, &pairs(), early, &bad);
+    let mut store = root.store();
+    let found = ask(&mut store, &pairs(), 5_000, Scope { trailing: None, px: 0, zoom: None });
+    assert!(matches!(found, Found::Damaged(c) if c == early), "a stream that reads but holds a malformed record is damage of its unit: {found:?}");
+    let lines = series(branch, 5, &[]);
+    root.write(&scores(), &lines, branch.last(), true);
+    let late = dataset::chunks(branch)[1];
+    let scope = Scope { trailing: None, px: 512, zoom: None };
+    let (_, shift) = window_at(branch, scope, 5_000);
+    let edge = i32::try_from(dataset::level::bucket_start(dataset::level::bucket_of(5_000, shift), shift)).unwrap();
+    let mut bad = lines.clone();
+    let at = bad.iter().position(|(h, _)| *h == edge + 1).unwrap();
+    bad[at].1.push(0xff);
+    rewrite_hours(&root, &scores(), late, &bad);
+    let found = ask(&mut store, &scores(), 5_000, scope);
+    assert!(matches!(found, Found::Damaged(c) if c == late), "and so is a series record the open bucket reads: {found:?}");
+}

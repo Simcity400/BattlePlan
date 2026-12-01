@@ -11,6 +11,7 @@ use views::{Base, Gain, Scope, Slice, Window};
 use crate::core::{Content, Damage, Delivery, Found, Progress, Request};
 
 const CURSORS: usize = 2;
+const MALFORMED: &str = "a stored stream record does not decode";
 
 pub trait Read {
     fn read(&mut self, instance: &Instance, request: &Request) -> Delivery;
@@ -58,6 +59,7 @@ struct Files<'a> {
     chunks: &'a [Span],
     streams: &'a mut Streams,
     failed: Option<(usize, timeline::Error)>,
+    reading: Option<usize>,
 }
 
 impl Files<'_> {
@@ -79,6 +81,7 @@ impl Files<'_> {
     }
 
     fn each(&mut self, chunk: usize, level: Option<u32>, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        self.reading = Some(chunk);
         let read = match self.cursor(chunk, level) {
             Ok(Some(cursor)) => {
                 let span = cursor.span();
@@ -253,7 +256,7 @@ impl Store {
     }
 
     fn files<'a>(cache: &'a Cache, recording: &'a Recording, instance: &'a Instance, chunks: &'a [Span], streams: &'a mut Streams) -> Files<'a> {
-        Files { cache, recording, instance, chunks, streams, failed: None }
+        Files { cache, recording, instance, chunks, streams, failed: None, reading: None }
     }
 
     fn supported(&mut self, instance: &Instance, registration: Registration, chunk: usize) -> Result<Frontier, timeline::Error> {
@@ -342,7 +345,7 @@ impl Store {
                 })
             })
         };
-        let failed = files.failed.take();
+        let failed = files.failed.take().or_else(|| files.reading.map(|chunk| (chunk, timeline::Error::Corrupt(MALFORMED))));
         match result {
             Ok(Some(window)) => {
                 let through = window.through().min(hour);
