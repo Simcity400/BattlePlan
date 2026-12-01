@@ -1,0 +1,447 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::fold::{Dataset, Facts, Fold, Hour};
+use dataset::level::Held;
+use dataset::stream::{Dark, Reading, Stream, StreamDataset};
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{Instance, Registration, State};
+use replay_data::rows::{CountryLinkRow, OccupierTotalRow, Recorded, StateResistanceRow, StateRow, TableId, TagHolderRow, TagNameRow};
+use timeline::Span;
+use views::{OptionValue, Program, View};
+use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::{Fixed, Reason, TextValue};
+
+#[derive(Clone, Copy)]
+struct Variant {
+    ids: u32,
+    bare: bool,
+    alias: bool,
+}
+
+const ORDINARY: Variant = Variant { ids: 3000, bare: false, alias: false };
+const UNLINKED: u32 = 4444;
+const ALIAS: u32 = 9000;
+const COUNT: u32 = 12;
+const HOURS: u32 = 120;
+const CUTS: [i32; 2] = [33, 70];
+
+fn tag(number: u32) -> String {
+    format!("K{number:02}")
+}
+
+fn number(slot: u32, h: u32) -> u32 {
+    if slot == 5 && h >= 60 { COUNT } else { slot }
+}
+
+fn id(variant: Variant, slot: u32, h: u32) -> u32 {
+    variant.ids + if slot == 5 && h >= 60 { 100 } else { slot }
+}
+
+fn occupier(variant: Variant, slot: u32, h: u32) -> Option<OccupierTotalRow> {
+    let row = |sum: Recorded<i64>, states: Recorded<i64>| Some(OccupierTotalRow { slot, id: id(variant, slot, h), resistance_sum: sum, compliance_sum: Recorded::Value(0), states, held_states: states, held_complete: 1 });
+    let level = |states: i64| Recorded::Value((i64::from(h) * 13_000 + i64::from(slot) * 700_000) * states);
+    match slot {
+        0 => row(level(3), Recorded::Value(3)),
+        1 if (h / 10) % 3 == 1 => row(Recorded::NotRecorded, Recorded::NotRecorded),
+        1 => row(level(2), Recorded::Value(2)),
+        2 if (h / 20) % 2 == 1 => row(Recorded::Value(0), Recorded::Value(0)),
+        2 => row(level(4), Recorded::Value(4)),
+        3 if h % 40 >= 25 => None,
+        3 => row(level(1), Recorded::Value(1)),
+        4 if (90..95).contains(&h) => row(Recorded::Value(i64::MAX), Recorded::Value(2)),
+        4 => row(level(5), Recorded::Value(5)),
+        5 => row(level(2), Recorded::Value(2)),
+        _ if variant.bare => row(Recorded::Value(0), Recorded::Value(0)),
+        _ => None,
+    }
+}
+
+fn occupier_of(state: u32, h: u32) -> u32 {
+    if (state == 9 || state == 10) && h >= 80 { 5 } else { state % 4 }
+}
+
+fn owner_of(state: u32) -> u32 {
+    6 + state % 3
+}
+
+fn place(variant: Variant, state: u32, h: u32) -> StateRow {
+    let occupier = occupier_of(state, h);
+    let controller = match state {
+        7 => UNLINKED,
+        _ if variant.alias => ALIAS + occupier,
+        _ => id(variant, occupier, h),
+    };
+    let custom_name = if state == 2 { b"Northmarch".to_vec() } else { Vec::new() };
+    let owner_name = if state == 3 { b"Vale of Osk".to_vec() } else { Vec::new() };
+    StateRow { id: state, owner: id(variant, owner_of(state), h), controller, custom_name, owner_name, ..Default::default() }
+}
+
+fn resistance(variant: Variant, state: u32, h: u32) -> StateResistanceRow {
+    let active = !(state == 14 || (state == 4 && h >= 50));
+    let country = if state == 15 { 0 } else { id(variant, owner_of(state), h) };
+    let (level, compliance) = levels(state, h);
+    StateResistanceRow { state, country, level, compliance, active: u8::from(active), ..Default::default() }
+}
+
+fn levels(state: u32, h: u32) -> (i64, i64) {
+    if state == 10 {
+        return (5_000_000, 1_000_000);
+    }
+    (i64::from(state) * 500_000 + i64::from(h) * 1_000, i64::from(state) * 100_000 + i64::from(h) * 500)
+}
+
+fn campaign(variant: Variant) -> Campaign {
+    let recording = recording(1, |synthetic, h| {
+        let holders: Vec<TagHolderRow> = (0..COUNT).map(|slot| holder(&tag(number(slot, h)), number(slot, h), slot, id(variant, slot, h))).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let names: Vec<TagNameRow> = (0..=COUNT).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
+        snapshot(synthetic, TableId::TagNames, &names);
+        let occupiers: Vec<OccupierTotalRow> = (0..COUNT).filter_map(|slot| occupier(variant, slot, h)).collect();
+        let mut links: Vec<CountryLinkRow> = (0..COUNT).map(|slot| CountryLinkRow { id: id(variant, slot, h), canonical_slot: slot }).collect();
+        links.extend((0..COUNT).filter(|_| variant.alias).map(|slot| CountryLinkRow { id: ALIAS + slot, canonical_slot: slot }));
+        snapshot(synthetic, TableId::CountryLinks, &links);
+        snapshot(synthetic, TableId::States, &(1..=15).filter(|&state| state != 13).map(|state| place(variant, state, h)).collect::<Vec<_>>());
+        if !(100..104).contains(&h) {
+            snapshot(synthetic, TableId::OccupierTotals, &occupiers);
+            snapshot(synthetic, TableId::StateResistance, &(1..=15).map(|state| resistance(variant, state, h)).collect::<Vec<_>>());
+        }
+    });
+    let last = i32::try_from(HOURS).unwrap() - 1;
+    Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn defaults(registration: Registration) -> Instance {
+    let descriptor = registration.descriptor();
+    descriptor.instance(descriptor.defaults())
+}
+
+fn stored(registration: Registration, variant: Variant) -> String {
+    bake::testing::stored_digest(&campaign(variant), registration, &defaults(registration), &CUTS)
+}
+
+fn pinned(registration: Registration, version: u32, digest: &str) {
+    let instance = defaults(registration);
+    let ordinary = campaign(ORDINARY);
+    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
+    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, version, digest);
+}
+
+thread_local! {
+    static HOURS_TAKEN: RefCell<Vec<(i32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Capture {
+    inner: Box<dyn Stream>,
+    hour: i32,
+}
+
+impl Stream for Capture {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.hour = at.hour;
+        self.inner.hour(at);
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.hour = hour;
+        self.inner.gap(hour, reason);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let from = out.len();
+        let changed = self.inner.take(out);
+        HOURS_TAKEN.with(|taken| taken.borrow_mut().push((self.hour, out[from..].to_vec())));
+        changed
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        let from = out.len();
+        self.inner.seed(out);
+        HOURS_TAKEN.with(|taken| {
+            if let Some(last) = taken.borrow_mut().last_mut() {
+                last.1 = out[from..].to_vec();
+            }
+        });
+    }
+}
+
+static CAPTURED_OCCUPIERS: StreamDataset = StreamDataset {
+    descriptor: &crate::occupiers::OCCUPIERS,
+    inputs: crate::occupiers::DATASET.inputs,
+    kind: crate::occupiers::DATASET.kind,
+    seed: crate::occupiers::DATASET.seed,
+    open: |instance, facts| Box::new(Capture { inner: (crate::occupiers::DATASET.open)(instance, facts), hour: 0 }),
+};
+
+fn series_hours(dataset: &'static StreamDataset, campaign: &Campaign) -> BTreeMap<i32, BTreeMap<u64, Held>> {
+    HOURS_TAKEN.with(|taken| taken.borrow_mut().clear());
+    let registration = Registration::Stream(dataset);
+    bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
+    let taken = HOURS_TAKEN.with(|taken| std::mem::take(&mut *taken.borrow_mut()));
+    dataset::testing::hour_states(&taken).unwrap().into_iter().collect()
+}
+
+fn mean(slot: u32, h: u32) -> Held {
+    Held::Value(i64::from(h) * 13_000 + i64::from(slot) * 700_000)
+}
+
+#[test]
+fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
+    let hours = series_hours(&CAPTURED_OCCUPIERS, &campaign(ORDINARY));
+    let at = |h: i32, slot: u64| hours[&h].get(&slot).cloned().unwrap_or_default();
+    let missing = |why: &str| Held::Missing(Arc::from(why));
+    assert_eq!(at(7, 0), mean(0, 7), "the recorded sum over the occupied states, divided by their number");
+    assert_eq!(at(7, 4), mean(4, 7));
+    assert_eq!(at(12, 1), missing(crate::occupiers::UNRECORDED), "a sum or count not recorded is not recorded, never zero");
+    assert_eq!(at(22, 1), mean(1, 22));
+    assert_eq!(at(22, 2), Held::Absent, "an occupier holding no state with active resistance has no average");
+    assert_eq!(at(41, 2), mean(2, 41));
+    assert_eq!(at(30, 3), Held::Absent, "an occupier without a row is absent, never zero");
+    assert_eq!(at(91, 4), missing(crate::occupiers::SATURATED), "a saturated sum has no average");
+    assert_eq!((at(59, 5), at(60, 5), at(61, 5)), (mean(5, 59), mean(5, 60), mean(5, 61)), "the line stays on its slot when the slot's country id changes");
+    assert_eq!(at(7, 6), Held::Absent, "a country that occupies nothing has no line");
+    let recorded = dataset::level::RECORDED;
+    assert!(matches!(at(46, recorded), Held::Dark(Dark::Gap(_))) && at(46, 0) == Held::Absent, "an hour no session recorded is a gap: {:?}", hours[&46]);
+    assert!(matches!(at(101, recorded), Held::Dark(Dark::Blind(why)) if why.contains("ccupier totals")), "the hour is blind while OccupierTotals is not recorded, naming it: {:?}", hours[&101]);
+    assert_eq!(at(110, 0), mean(0, 110), "the lines come back with the table");
+}
+
+#[test]
+fn occupiers_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Stream(&crate::occupiers::DATASET);
+    assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "a line is keyed by its holder slot, so other ids on the same slots store the same bytes");
+    assert_eq!(stored(registration, Variant { bare: true, ..ORDINARY }), stored(registration, ORDINARY), "an occupier with no occupied state stores what an occupier without a row stores");
+    pinned(registration, 1, "8581 bytes 90e7c40e4e99177ce17fac1d0f34c967b70e8ff0b5c89697a26f2d30d1e25f59");
+}
+
+struct Hours {
+    chunks: Vec<Span>,
+    hours: Vec<(i32, Vec<u8>)>,
+    levels: [Vec<(i32, Vec<u8>)>; dataset::level::LEVELS.len()],
+}
+
+impl dataset::chart_read::Source for Hours {
+    fn chunks(&self) -> &[Span] {
+        &self.chunks
+    }
+
+    fn hours(&mut self, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        let shows = through.min(self.chunks[0].last());
+        self.hours.iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+        Ok(shows)
+    }
+
+    fn level(&mut self, level: usize, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        let span = dataset::level::level_span(self.chunks[0], dataset::level::LEVELS[level]);
+        let shows = through.min(span.last());
+        self.levels[level].iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+        Ok(shows)
+    }
+}
+
+fn three_occupiers(last: i32) -> Hours {
+    let mut out = dataset::stream_out::SeriesOut::new(crate::occupiers::ABSENT);
+    let hours: Vec<(i32, Vec<u8>)> = (0..=last)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            out.set(3, Reading::Value(4_250_000));
+            out.set(5, Reading::Value(1_000_000));
+            out.set(9, Reading::Value(2_500_000));
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let chunk = Span::new(0, last).unwrap();
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    Hours { chunks: vec![chunk], hours, levels }
+}
+
+fn slice(source: &mut Hours, last: i32) -> views::Slice {
+    let read = dataset::chart_read::read(source, None, 0, last, 0).unwrap();
+    let window = views::Window::new(views::Base::Series(Box::new(read)), 0, last, Vec::new());
+    views::Slice { window, through: last }
+}
+
+fn known(text: &str) -> TextValue {
+    TextValue::from_option(Some(text), Reason::new("not recorded").unwrap())
+}
+
+fn labels() -> Arc<State> {
+    let mut t = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    for (key, name, paint) in [("KAA#3", "Kandor", 4), ("KBB#5", "Brell", 6), ("KCC#9", "Covet", 8)] {
+        let tag = key.split_once('#').map_or(key, |(tag, _)| tag);
+        let art = Cell::Art(widget_core::Art::new(format!("flag-chain/1/{tag}"), tag));
+        t.push(RowKey::from(key), vec![Cell::Text(known(name)), Cell::Paint(Paint::Series(paint)), art, Cell::Text(known(tag))]).unwrap();
+    }
+    Arc::new(State::new(t))
+}
+
+#[test]
+fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resisted_occupiers() {
+    let view: &View = &crate::occupation_trend::LINES;
+    let mut source = three_occupiers(10);
+    let slice = slice(&mut source, 10);
+    let sides = [views::Side::Read(labels())];
+    let Program::TimeChart(stepping) = view.program else { panic!("the occupation trend is a line chart") };
+    assert_eq!(view.reads[1].dataset.name, "world.countries", "the labels are read beside the series");
+    let options = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let model = (stepping.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
+    assert_eq!(keys, ["3", "9"], "the two occupiers facing the most resistance at the playhead");
+    let name = model.name(&RowKey::from("9")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!(name.as_deref(), Some("Covet"), "a line is named by the country in its slot");
+    let at = match model.answer(&RowKey::from("3"), 10) {
+        Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+        other => panic!("no reading at the playhead: {other:?}"),
+    };
+    assert_eq!(at, Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
+}
+
+thread_local! {
+    static STATES_TAKEN: RefCell<Vec<(i32, State)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Watch {
+    inner: Box<dyn Fold>,
+    hour: i32,
+}
+
+impl Fold for Watch {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.hour = at.hour;
+        self.inner.hour(at);
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.inner.gap(reason);
+    }
+
+    fn gap_at(&mut self, hour: i32, reason: &str) {
+        self.hour = hour;
+        self.inner.gap_at(hour, reason);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let changed = self.inner.take(out);
+        let state = self.inner.shown().clone();
+        STATES_TAKEN.with(|taken| taken.borrow_mut().push((self.hour, state)));
+        changed
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.inner.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.inner.shown()
+    }
+}
+
+static WATCHED_STATES: Dataset = Dataset {
+    descriptor: &crate::occupied_states::OCCUPIED_STATES,
+    inputs: crate::occupied_states::DATASET.inputs,
+    stored: crate::occupied_states::DATASET.stored,
+    seed: crate::occupied_states::DATASET.seed,
+    series: false,
+    open: |instance, facts| Box::new(Watch { inner: (crate::occupied_states::DATASET.open)(instance, facts), hour: 0 }),
+};
+
+fn states_hours(campaign: &Campaign) -> BTreeMap<i32, State> {
+    STATES_TAKEN.with(|taken| taken.borrow_mut().clear());
+    let registration = Registration::Chain(&WATCHED_STATES);
+    bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
+    STATES_TAKEN.with(|taken| std::mem::take(&mut *taken.borrow_mut())).into_iter().collect()
+}
+
+fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
+    let t = &state.table;
+    Some(t.cell(t.position(&RowKey::from(row))?, t.column(column)?))
+}
+
+fn text(cell: Option<&Cell>) -> Option<(String, bool)> {
+    match cell? {
+        Cell::Text(TextValue::Known(text)) => Some((text.as_str().to_owned(), true)),
+        Cell::Text(TextValue::Partial { text, .. }) => Some((text.as_str().to_owned(), false)),
+        _ => None,
+    }
+}
+
+fn why(cell: Option<&Cell>) -> Option<String> {
+    match cell? {
+        Cell::Text(TextValue::NotRecorded(why)) | Cell::Value(widget_core::Value::NotRecorded(why)) => Some(why.as_str().to_owned()),
+        Cell::Text(TextValue::Partial { reason, .. }) => Some(reason.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+fn figure(cell: Option<&Cell>) -> Option<Fixed> {
+    cell?.value().and_then(widget_core::Value::measured)
+}
+
+fn keys(state: &State) -> Vec<&str> {
+    state.table.rows().iter().map(|row| row.key.as_str()).collect()
+}
+
+#[test]
+fn occupied_states_show_each_state_with_active_resistance_hour_by_hour() {
+    let hours = states_hours(&campaign(ORDINARY));
+    let at = |h: i32| &hours[&h];
+    let mut seven = keys(at(7));
+    seven.sort_unstable();
+    let mut expected: Vec<String> = (1..=12).map(|state| format!("state#{state}")).collect();
+    expected.sort_unstable();
+    assert_eq!(seven, expected, "a row for every state whose resistance is active against an occupied country; none for an inactive one or one with no occupied country");
+    assert_eq!(text(cell(at(7), "state#2", "name")), Some(("Northmarch".to_owned(), true)), "the custom name the game stored");
+    assert_eq!(text(cell(at(7), "state#3", "name")), Some(("Vale of Osk".to_owned(), true)), "else the name its owner gave it");
+    assert_eq!(text(cell(at(7), "state#5", "name")), Some(("State 5".to_owned(), false)), "else the state's id, marked as not named");
+    assert!(why(cell(at(7), "state#5", "name")).is_some_and(|why| why.contains("content template")), "and it says why");
+    assert_eq!(text(cell(at(7), "state#1", "owner")).map(|t| t.0), Some(tag(owner_of(1))), "the owner is named through its country link and slot");
+    assert_eq!(text(cell(at(7), "state#1", "occupier")).map(|t| t.0), Some(tag(occupier_of(1, 7))), "the occupier is the state's controller");
+    assert!(matches!(cell(at(7), "state#1", "owner-art"), Some(Cell::Art(_)) | Some(Cell::Empty)), "the owner's flag sits beside its name");
+    let (level, compliance) = levels(6, 7);
+    assert_eq!(figure(cell(at(7), "state#6", "resistance")), Some(Fixed::new(i128::from(level), 5).unwrap()), "resistance in percent from hundred-thousandths");
+    assert_eq!(figure(cell(at(7), "state#6", "compliance")), Some(Fixed::new(i128::from(compliance), 5).unwrap()));
+    assert!(why(cell(at(7), "state#7", "occupier")).is_some_and(|why| why.contains("no recorded country link")), "a controller with no country link is not recorded, with why");
+    assert!(at(7).population.refused.as_ref().is_some_and(|why| why.as_str().starts_with("1 occupied state is not shown")), "a state that States does not hold is counted, not dropped silently: {:?}", at(7).population);
+    assert!(keys(at(40)).contains(&"state#4") && !keys(at(55)).contains(&"state#4"), "a state whose resistance ends leaves the table");
+    assert_eq!(text(cell(at(85), "state#9", "occupier")).map(|t| t.0), Some(tag(COUNT)), "a new occupier is named by the tag its slot holds at the hour");
+    assert_eq!(text(cell(at(85), "state#10", "occupier")).map(|t| t.0), Some(tag(COUNT)), "a new occupier is shown even while the state's resistance stands still");
+    assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused: {:?}", at(46).missing);
+    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Occupied states are not known at this hour")), "the hour is refused, naming the table, while StateResistance is not recorded: {:?}", at(101).missing);
+    assert_eq!(keys(at(110)).len(), 11, "the rows come back with the table, less the state whose resistance ended");
+}
+
+#[test]
+fn occupied_states_are_keyed_by_state_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Chain(&crate::occupied_states::DATASET);
+    assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "countries are named through their slots, so other ids on the same slots store the same bytes");
+    assert_eq!(stored(registration, Variant { alias: true, ..ORDINARY }), stored(registration, ORDINARY), "a controller named through another link of the same slot is the same occupier");
+    pinned(registration, 1, "49596 bytes a2114b7d67b49460b444c02d14ba1331d035abd63a7d6eb874d2e384c04cf536");
+}
+
+#[test]
+fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_with_their_flags() {
+    let view: &View = &crate::occupied_states_table::TABLE;
+    let Program::Table(program) = view.program else { panic!("occupied states is a table") };
+    let state = states_hours(&campaign(ORDINARY)).remove(&7).unwrap();
+    let model = program(&view.options(Vec::new()).unwrap(), &state, &dataset::rows::population(&state), &views::Beside::NONE, 7).unwrap();
+    let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(columns[1..], ["item", "owner", "resistance", "compliance", "occupier"], "the state, its owner, resistance, compliance and its occupier");
+    let resistance = model.column("resistance").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(resistance).unwrap(), widget_core::Direction::Descending)), "the most resisted state first");
+    assert_eq!(model.len(), 12);
+    assert!(model.spec().warnings.iter().any(|w| w.contains("1 occupied state is not shown")), "the table says a state is missing: {:?}", model.spec().warnings);
+}

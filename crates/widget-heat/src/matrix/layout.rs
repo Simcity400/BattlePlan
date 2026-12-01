@@ -4,14 +4,21 @@ use std::sync::Arc;
 use scene_marks::{Color, Rect, ShapedText, Stamp, Tween};
 use scene_style::{RampKind, TypeRole};
 use widget_core::art::unshown;
+use widget_core::ctx::readable_on;
 use widget_core::model::RowKey;
 use widget_core::stamp::{row_stamp, unchanged};
 use widget_core::{Art, Ctx, ListState, Look, Previous, Rows, Shown, TextValue};
 
 use crate::legend::{self, Entry, Legend, Sample};
-use crate::matrix::facts::{self, Census, CellFacts, Said, Tally};
-use crate::matrix::model::{MCell, MatrixModel, col};
+use crate::matrix::facts::{self, CellFacts, Census, Said, Tally};
 use crate::matrix::family::HeatMatrix;
+use crate::matrix::model::{MCell, MatrixModel, col};
+
+const DASH: &str = "\u{2014}";
+
+fn is_dash(w: &str) -> bool {
+    w == DASH
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MatrixTarget {
@@ -48,6 +55,7 @@ pub struct PlacedCell {
     pub column: Arc<str>,
     pub rect: Rect,
     pub look: CellLook,
+    pub label: Option<(f32, ShapedText, Color)>,
     pub own: bool,
     pub shown: Shown,
     pub name: String,
@@ -89,6 +97,7 @@ pub struct PlacedRow {
 pub struct PlacedColumn {
     pub key: Arc<str>,
     pub x: f32,
+    pub label: Option<(f32, ShapedText, Color)>,
     pub art: Option<(Rect, Art)>,
     pub code: Option<(f32, ShapedText, Color)>,
     pub stripe: Option<(Rect, Color)>,
@@ -108,6 +117,8 @@ pub struct Geo {
     pub body: Rect,
     pub top: f32,
     pub band_h: f32,
+    pub col_name_h: f32,
+    pub col_head_h: f32,
     pub grid: Rect,
     pub margin: Option<Rect>,
     pub legend: Option<Rect>,
@@ -116,6 +127,8 @@ pub struct Geo {
     pub gutter: f32,
     pub names: bool,
     pub flags: bool,
+    pub wide: bool,
+    pub column_names: bool,
     pub trailing: f32,
     pub extent_x: f32,
     pub extent_y: f32,
@@ -274,7 +287,15 @@ fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: K, add: bool) {
 
 impl Sums {
     fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
-        let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), trailing: BTreeMap::new(), most: BTreeMap::new(), art_cols: has_art(&model.columns, |c| c), group_cols: has_groups(&model.columns, |c| c) };
+        let mut s = Sums {
+            tally: Tally::default(),
+            art_rows: 0,
+            names: BTreeMap::new(),
+            trailing: BTreeMap::new(),
+            most: BTreeMap::new(),
+            art_cols: has_art(&model.columns, |c| c),
+            group_cols: has_groups(&model.columns, |c| c),
+        };
         for i in 0..model.rows.len() {
             s.row(model, i, true, cx);
         }
@@ -287,14 +308,15 @@ impl Sums {
     }
 
     fn head(&mut self, m: &MatrixModel, i: usize, add: bool, cx: &Ctx<'_>) {
+        let st = &cx.styles.heat_matrix;
         let base = |name: &str| m.rows.column(name).and_then(|c| m.rows.get(i, c)).map(MCell::base);
         if base(col::ART).is_some_and(|c| c.art().is_some()) {
             self.art_rows = if add { self.art_rows + 1 } else { self.art_rows.saturating_sub(1) };
         }
-        let name = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(TypeRole::Body));
+        let name = cx.text.width(&facts::row_head(m, i).name.drawn, &cx.ty(st.name_font));
         bump(&mut self.names, name.max(0.0).to_bits(), add);
         if let Some(t) = base(col::TRAILING).and_then(|c| c.text()) {
-            bump(&mut self.trailing, cx.text.width(&facts::name_of(t).drawn, &cx.ty(TypeRole::Label)).max(0.0).to_bits(), add);
+            bump(&mut self.trailing, cx.text.width(&facts::name_of(t).drawn, &cx.ty(st.head_font)).max(0.0).to_bits(), add);
         }
         if let Some(x) = base(col::CAP).and_then(|c| c.value()).or_else(|| base(col::MARGIN).and_then(|c| c.value())).and_then(|v| v.measured()) {
             bump(&mut self.most, x, add);
@@ -308,7 +330,9 @@ impl Sums {
         let mut same = true;
         let at = |keys: &[&str]| keys.iter().filter_map(|k| m.rows.column(k)).collect::<Vec<usize>>();
         let (cells, heads) = (at(&[col::CELLS, col::ABSENT]), at(&[col::NAME, col::ART, col::TRAILING, col::MARGIN, col::CAP]));
-        let kept = |x: &widget_core::model::Row<MCell>, y: &widget_core::model::Row<MCell>, cols: &[usize]| cols.iter().all(|&c| x.cells.get(c).zip(y.cells.get(c)).is_some_and(|(a, b)| same_cell(a, b) || a == b));
+        let kept = |x: &widget_core::model::Row<MCell>, y: &widget_core::model::Row<MCell>, cols: &[usize]| {
+            cols.iter().all(|&c| x.cells.get(c).zip(y.cells.get(c)).is_some_and(|(a, b)| same_cell(a, b) || a == b))
+        };
         for (i, (x, y)) in pm.rows.rows().iter().zip(m.rows.rows()).enumerate() {
             if !Arc::ptr_eq(&x.key.0, &y.key.0) && x.key != y.key {
                 return None;
@@ -351,25 +375,28 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
     let width = fits(body.width());
-    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::rows(legend, fits(width - st.pad - st.pad), cx) as f32 };
+    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::rows(legend, width, cx) as f32 };
+    let top = (body.y0 + legend_h).min(body.y1);
     let band_h = if sums.group_cols { st.group_band_height } else { 0.0 };
     let flags = sums.flags();
     let names = width >= if spec.wide { st.wide_compact_below } else { st.compact_below };
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
     let gutter = if names {
-        (st.pad + flag_part + widest.ceil() + st.pad).min(st.name_width).max(flag_part + st.pad)
+        (flag_part + widest.ceil() + st.pad).min(st.name_width).max(flag_part + st.pad)
     } else {
-        st.pad + if flags { st.flag_w } else { st.code_width } + st.pad
+        (if flags { st.flag_w } else { st.code_width }) + st.pad
     };
     let gutter = gutter.min(width);
     let margin_w = if spec.margin.is_some() && width >= st.margin_min_width { st.margin_width } else { 0.0 };
     let trailing_w = if trailing > 0.0 { trailing.ceil() + st.trailing_gap + st.pad } else { 0.0 };
-    let top = body.y0;
-    let head_h = band_h + st.column_head_height;
+    let column_names = spec.wide && names && fits(body.y1 - top) >= st.wide_column_names_min_height;
+    let col_name_h = if column_names { st.wide_column_name_height } else { 0.0 };
+    let col_head_h = if spec.wide { st.wide_column_head_height } else { st.column_head_height };
+    let head_h = band_h + col_name_h + col_head_h;
     let grid_x0 = body.x0 + gutter;
     let grid_x1 = (body.x1 - margin_w).max(grid_x0);
     let grid_y0 = (top + head_h).min(body.y1);
-    let grid_y1 = (body.y1 - legend_h).max(grid_y0);
+    let grid_y1 = body.y1.max(grid_y0);
     let (rows, cols) = (model.rows.len().max(1) as f32, model.columns.len().max(1) as f32);
     let avail_w = fits(grid_x1 - grid_x0 - trailing_w);
     let avail_h = fits(grid_y1 - grid_y0);
@@ -387,14 +414,18 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         body,
         top,
         band_h,
+        col_name_h,
+        col_head_h,
         grid: Rect::new(grid_x0, grid_y0, grid_x1, grid_y1),
         margin: (margin_w > 0.0).then(|| Rect::new(grid_x1, grid_y0, body.x1, grid_y1)),
-        legend: (legend_h > 0.0).then(|| Rect::new(body.x0 + st.pad, grid_y1, body.x1 - st.pad, body.y1)),
+        legend: (legend_h > 0.0).then(|| Rect::new(body.x0, body.y0, body.x1, top)),
         cw,
         ch,
         gutter,
         names,
         flags,
+        wide: spec.wide,
+        column_names,
         trailing: trailing_w,
         extent_x,
         extent_y,
@@ -404,8 +435,12 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
 fn legend_of(model: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Legend {
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
-    let mut entries: Vec<Entry> = spec.categories.iter().map(|c| Entry { label: c.label.to_string(), look: c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens))) }).collect();
-    entries.extend(census.words.iter().map(|w| Entry { label: w.to_string(), look: Sample::Fill(cx.ink(st.track_ground)) }));
+    let mut entries: Vec<Entry> = spec
+        .categories
+        .iter()
+        .map(|c| Entry { label: c.label.to_string(), look: c.paint.map_or(Sample::Fill(cx.ink(st.track_ground)), |p| Sample::Fill(p.resolve(cx.tokens))) })
+        .collect();
+    entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry { label: w.to_string(), look: Sample::Fill(cx.ink(st.track_ground)) }));
     if let Some(own) = &spec.own {
         entries.push(Entry { label: own.to_string(), look: Sample::Outline(cx.ink(st.own_line)) });
     }
@@ -431,8 +466,40 @@ fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Ce
                 _ => (CellLook::Hatch, Shown::Missing),
             }
         }
+        Said::Word(w) if is_dash(w) => (CellLook::Nothing, Shown::Exact),
         Said::Word(_) => (CellLook::Track, Shown::Exact),
         Said::Category(c) => (c.paint.map_or(CellLook::Track, |p| CellLook::Fill(p.resolve(cx.tokens))), Shown::Exact),
+    }
+}
+
+fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, m: &MatrixModel, census: &Census, cx: &Ctx<'_>) -> Option<(f32, ShapedText, Color)> {
+    let st = &cx.styles.heat_matrix;
+    if rect.width() < st.cell_text_min_width || rect.height() < st.cell_text_min_height {
+        return None;
+    }
+    let max_w = fits(rect.width() - st.cell_text_pad);
+    match (&cf.said, look) {
+        (Said::Word(w), CellLook::Nothing) if is_dash(w) => {
+            let t = cx.shape(w, st.head_font, Some(max_w));
+            let tx = (rect.x0 + f32::midpoint(rect.width(), -t.width)).round();
+            Some((tx, t, cx.ink(st.muted_ink)))
+        }
+        (Said::Figure(f), CellLook::Ramp { t, .. }) => {
+            let (text, _) = legend::compact_text(f.value(), &m.spec.0.scale.format);
+            let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
+                st.cell_font
+            } else if cx.text.width(&text, &cx.ty(st.cell_compact_font)) <= max_w {
+                st.cell_compact_font
+            } else {
+                return None;
+            };
+            let fill: Color = cx.tokens.ramp(legend::kind_of(census.span.ramp)).at(t.from).into();
+            let ink = readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
+            let shaped = cx.shape(&text, font, None);
+            let tx = (rect.x0 + f32::midpoint(rect.width(), -shaped.width)).round();
+            Some((tx, shaped, ink))
+        }
+        _ => None,
     }
 }
 
@@ -454,7 +521,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     let half = f32::midpoint(st.cell_gap, 0.0);
     let mut rf = facts::row(m, i);
     let head = Rect::new(g.body.x0, y, g.grid.x0, y + g.ch);
-    let mut x = g.body.x0 + st.pad;
+    let mut x = g.body.x0;
     let art = rf.head.art.filter(|_| g.flags).map(|a| {
         let h = st.flag_h.min(g.ch - st.cell_gap).max(0.0);
         let w = if st.flag_h > 0.0 { st.flag_w * h / st.flag_h } else { 0.0 };
@@ -468,11 +535,17 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     let name_right = g.grid.x0 - st.pad;
     let name_look = rf.head.name.look;
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let shown_text = if g.names { Some(rf.head.name.drawn.clone()) } else if g.flags && art.is_some() { None } else { Some(rf.head.short.map_or_else(|| rf.head.name.drawn.clone(), str::to_owned)) };
+    let shown_text = if g.names {
+        Some(rf.head.name.drawn.clone())
+    } else if g.flags && art.is_some() {
+        None
+    } else {
+        Some(rf.head.short.map_or_else(|| rf.head.name.drawn.clone(), str::to_owned))
+    };
     let partial_name = matches!(name_look, Look::Partial | Look::AtLeast);
     let tab_room = if partial_name { st.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
     let name = shown_text.map(|s| {
-        let t = cx.shape(&s, TypeRole::Body, Some(fits(name_right - x - tab_room)));
+        let t = cx.shape(&s, st.name_font, Some(fits(name_right - x - tab_room)));
         (x, t, ink)
     });
     let name_tab = partial_name.then(|| name.as_ref().map_or(x, |(x, t, _)| x + t.width) + st.partial_tab_gap);
@@ -490,35 +563,61 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         let (look, shown) = look_of(&cf, f.census, nf.as_ref().zip(f.next_census), cx);
         let x = c as f32 * g.cw;
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
+        let label = cell_label(&cf, &look, rect, m, f.census, cx);
         let col_name = facts::column_head(m, c).name.drawn;
-        cells.push(PlacedCell { column, rect, look, own: cf.own, shown, name: format!("{} → {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken() });
+        cells.push(PlacedCell { column, rect, look, label, own: cf.own, shown, name: format!("{} → {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken() });
     }
     let trailing = rf.trailing.as_ref().map(|t| {
         let x = m.columns.len() as f32 * g.cw + st.trailing_gap;
-        (x, cx.shape(&t.drawn, TypeRole::Label, None), Shown::of(t.look))
+        (x, cx.shape(&t.drawn, st.head_font, None), Shown::of(t.look))
     });
     let margin = g.margin.zip(rf.margin.as_ref()).map(|(r, fact)| {
         let rect = Rect::new(r.x0, y, r.x1, y + g.ch);
         let middle = f32::midpoint(y, y + g.ch);
-        let fig_x1 = r.x1 - st.pad;
-        let bar_x0 = r.x0 + st.pad;
+        let fig_x1 = r.x1;
+        let bar_x0 = r.x0 + st.margin_bar_inset;
         let bar_max = fits(fig_x1 - st.margin_figure_width - st.margin_gap - bar_x0);
         let shown = rf.margin_shown().unwrap_or(Shown::Missing);
-        let bar_rect = |w: f32| Rect::from_size(bar_x0, (middle - f32::midpoint(st.margin_bar_height, 0.0)).round(), w, st.margin_bar_height);
-        let text = rf.margin_printed().map(|s| {
-            let t = cx.shape(&s, TypeRole::Data, Some(st.margin_figure_width));
+        let bar_rect = |w: f32, h: f32| Rect::from_size(bar_x0, (middle - f32::midpoint(h, 0.0)).round(), w, h);
+        let margin_drawn = match (&rf.cap, &m.spec.0.margin) {
+            (None, Some(mg)) if fact.value().measured().is_some() => Some(legend::compact_text(fact.value(), &mg.format).0),
+            _ => rf.margin_printed(),
+        };
+        let text = margin_drawn.map(|s| {
+            let t = cx.shape(&s, st.margin_font, Some(st.margin_figure_width));
             (fig_x1 - t.width, t)
         });
         match (shown, fact.amount(), f.most) {
-            (Shown::Missing | Shown::Withheld, ..) => PlacedMargin { rect, bar: None, hatch: (shown == Shown::Missing).then(|| bar_rect(bar_max)), text: (shown == Shown::Withheld).then_some(text).flatten(), tab: None, shown },
+            (Shown::Missing | Shown::Withheld, ..) => PlacedMargin {
+                rect,
+                bar: None,
+                hatch: (shown == Shown::Missing).then(|| bar_rect(bar_max, st.margin_hatch_height)),
+                text: (shown == Shown::Withheld).then_some(text).flatten(),
+                tab: None,
+                shown,
+            },
             (_, Some(a), Some(most)) if most > 0.0 => {
                 let w = (bar_max * (a / most).clamp(0.0, 1.0) as f32).max(0.0);
                 let partial = shown != Shown::Exact;
-                PlacedMargin { rect, bar: Some(bar_rect(w)), hatch: partial.then(|| bar_rect(bar_max)), tab: partial.then(|| text.as_ref().map_or(fig_x1, |(x, _)| *x) - st.partial_tab_gap - cx.styles.table.partial_tab_w), text, shown }
+                PlacedMargin {
+                    rect,
+                    bar: (w > 0.0).then(|| bar_rect(w, st.margin_bar_height)),
+                    hatch: partial.then(|| bar_rect(bar_max, st.margin_bar_height)),
+                    tab: partial.then(|| text.as_ref().map_or(fig_x1, |(x, _)| *x) - st.partial_tab_gap - cx.styles.table.partial_tab_w),
+                    text,
+                    shown,
+                }
             }
             _ => {
                 let partial = shown != Shown::Exact;
-                PlacedMargin { rect, bar: None, hatch: partial.then(|| bar_rect(bar_max)), tab: partial.then(|| text.as_ref().map_or(fig_x1, |(x, _)| *x) - st.partial_tab_gap - cx.styles.table.partial_tab_w), text, shown }
+                PlacedMargin {
+                    rect,
+                    bar: None,
+                    hatch: partial.then(|| bar_rect(bar_max, st.margin_bar_height)),
+                    tab: partial.then(|| text.as_ref().map_or(fig_x1, |(x, _)| *x) - st.partial_tab_gap - cx.styles.table.partial_tab_w),
+                    text,
+                    shown,
+                }
             }
         }
     });
@@ -530,24 +629,30 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
 fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<'_>) -> (Vec<PlacedColumn>, Vec<Band>) {
     let st = &cx.styles.heat_matrix;
     let half = f32::midpoint(st.cell_gap, 0.0);
-    let head_y0 = geo.top + geo.band_h;
+    let head_y0 = geo.top + geo.band_h + geo.col_name_h;
+    let (fw_base, fh_base) = if geo.wide { (st.wide_flag_w, st.wide_flag_h) } else { (st.flag_w, st.flag_h) };
     let mut out = Vec::new();
     for c in cols.0..cols.1 {
         let h = facts::column_head(model, c);
         let x = c as f32 * geo.cw;
-        let art = h.art.filter(|_| geo.flags).map(|a| {
-            let (w, fh) = (st.flag_w.min(geo.cw - st.cell_gap).max(0.0), st.flag_h.min(st.column_head_height).max(0.0));
-            (Rect::from_size((x + f32::midpoint(geo.cw, -w)).round(), (head_y0 + f32::midpoint(st.column_head_height, -fh)).round(), w, fh), a.clone())
+        let paint = model.columns.column(col::PAINT).and_then(|p| model.columns.get(c, p)).and_then(|p| p.paint());
+        let label = geo.column_names.then(|| {
+            let t = cx.shape(&h.name.drawn, st.head_font, Some(fits(geo.cw - st.cell_gap)));
+            ((x + f32::midpoint(geo.cw, -t.width)).round(), t, cx.ink(st.muted_ink))
         });
-        let code = art.is_none().then(|| {
+        let art = h.art.filter(|_| geo.flags).map(|a| {
+            let (w, fh) = (fw_base.min(geo.cw - st.cell_gap).max(0.0), fh_base.min(geo.col_head_h).max(0.0));
+            let lift = if paint.is_some() { half } else { 0.0 };
+            (Rect::from_size((x + f32::midpoint(geo.cw, -w)).round(), (head_y0 + f32::midpoint(geo.col_head_h, -fh) - lift).round(), w, fh), a.clone())
+        });
+        let code = (art.is_none() && !geo.column_names).then(|| {
             let s = h.short.map_or_else(|| h.name.drawn.clone(), str::to_owned);
-            let t = cx.shape(&s, TypeRole::Label, Some(fits(geo.cw - st.cell_gap)));
+            let t = cx.shape(&s, st.head_font, Some(fits(geo.cw - st.cell_gap)));
             let ink = if h.name.look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, ink)
         });
-        let paint = model.columns.column(col::PAINT).and_then(|p| model.columns.get(c, p)).and_then(|p| p.paint());
         let stripe = paint.map(|p| (Rect::new(x + half, geo.grid.y0 - half - st.stripe_width, x + geo.cw - half, geo.grid.y0 - half), p.resolve(cx.tokens)));
-        out.push(PlacedColumn { key: h.key.0.clone(), x, art, code, stripe, name: h.name.spoken.clone() });
+        out.push(PlacedColumn { key: h.key.0.clone(), x, label, art, code, stripe, name: h.name.spoken.clone() });
     }
     let mut bands: Vec<Band> = Vec::new();
     if geo.band_h > 0.0 {
@@ -610,7 +715,18 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         }
         None => (None, previous.as_ref().is_some_and(|p| p.next.is_none())),
     };
-    if held && next_held && columns_same && let Some(p) = previous.as_ref().filter(|p| p.model.hour == model.hour && p.state == state && p.body == body && p.model.columns == model.columns && p.model.rows == model.rows && p.next.map(|n| (&n.columns, &n.rows)) == next.map(|n| (&n.columns, &n.rows))) {
+    if held
+        && next_held
+        && columns_same
+        && let Some(p) = previous.as_ref().filter(|p| {
+            p.model.hour == model.hour
+                && p.state == state
+                && p.body == body
+                && p.model.columns == model.columns
+                && p.model.rows == model.rows
+                && p.next.map(|n| (&n.columns, &n.rows)) == next.map(|n| (&n.columns, &n.rows))
+        })
+    {
         let _ = p;
         let mut l = previous.expect("a previous layout").layout;
         l.sums = sums;
@@ -637,12 +753,12 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let rows_window = window(scroll_y, viewport.1, geo.ch, model.rows.len());
     let most = sums.most();
     let (columns, bands) = place_columns(model, &geo, cols, cx);
-    let corner = model.spec.0.corner.as_ref().map(|c| (geo.body.x0 + st.pad, cx.shape(c, TypeRole::Label, Some(fits(geo.gutter - st.pad - st.pad)))));
+    let corner = model.spec.0.corner.as_ref().map(|c| (geo.body.x0, cx.shape(c, st.head_font, Some(fits(geo.gutter - st.pad)))));
     let margin_head = geo.margin.zip(model.spec.0.margin.as_ref()).map(|(r, mg)| {
-        let t = cx.shape(&mg.header, TypeRole::Label, Some(fits(r.width() - st.pad - st.pad)));
-        (r.x1 - st.pad - t.width, t)
+        let t = cx.shape(&mg.header, st.head_font, Some(fits(r.width() - st.pad)));
+        (r.x1 - t.width, t)
     });
-    let legend_marks = geo.legend.map(|r| legend::place(&legend, r, st.legend_step_width, cx)).unwrap_or_default();
+    let legend_marks = geo.legend.map(|r| legend::place(&legend, r, st.legend_step_width, st.legend_ramp_radius, cx)).unwrap_or_default();
     let ctx = Context { geo, cols };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());

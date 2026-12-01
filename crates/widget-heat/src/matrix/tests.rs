@@ -756,3 +756,50 @@ fn the_legend_never_drops_what_explains_a_mark() {
         }
     }
 }
+
+#[test]
+fn wide_matrix_draws_readable_in_cell_figures_and_transparent_diagonal() {
+    use scene_style::Mode;
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).unit("units"));
+    b.wide().corner("From ↓ · to →").margin("Total", Format::Integer);
+    b.column("a", Head::named("Alpha")).column("b", Head::named("Beta"));
+    b.row("a", Head::named("Alpha"))
+        .absent(Entry::word("None"))
+        .cell("a", Entry::word("\u{2014}"))
+        .cell("b", Entry::value(known(82_400)))
+        .margin(known(82_400));
+    b.row("b", Head::named("Beta"))
+        .absent(Entry::word("None"))
+        .cell("a", Entry::value(known(4_500)))
+        .cell("b", Entry::word("\u{2014}"))
+        .margin(known(4_500));
+    let m = b.build().unwrap();
+    for mode in [Mode::Dark, Mode::Light] {
+        let kit = Kit::of(mode);
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(820.0, 320.0));
+        let leg = d.layout.geo.legend.expect("top legend");
+        assert!(leg.y1 <= d.layout.geo.grid.y0, "legend sits above the matrix in {mode:?}");
+        assert!(d.layout.legend.entries.iter().all(|e| e.label != "\u{2014}"), "diagonal dash is omitted from legend swatches");
+        let row_a = d.layout.placed(&RowKey::from("a")).unwrap();
+        let diag = row_a.cells.iter().find(|c| &*c.column == "a").unwrap();
+        assert_eq!(diag.look, CellLook::Nothing, "diagonal dash stays transparent");
+        assert!(diag.label.is_some(), "diagonal dash draws its glyph");
+        let high = row_a.cells.iter().find(|c| &*c.column == "b").unwrap();
+        let row_b = d.layout.placed(&RowKey::from("b")).unwrap();
+        let low = row_b.cells.iter().find(|c| &*c.column == "a").unwrap();
+        let high_ink = high.label.as_ref().expect("high cell figure").2;
+        let low_ink = low.label.as_ref().expect("low cell figure").2;
+        let light = kit.cx().ink(kit.styles.heat_matrix.fill_ink_light);
+        let dark = kit.cx().ink(kit.styles.heat_matrix.fill_ink_dark);
+        match mode {
+            Mode::Dark => {
+                assert_eq!(high_ink, dark, "bright dark-mode ramp end uses dark ink");
+                assert_eq!(low_ink, light, "dark dark-mode ramp end uses light ink");
+            }
+            Mode::Light => {
+                assert_eq!(high_ink, light, "deep light-mode ramp end uses light ink");
+                assert_eq!(low_ink, dark, "pale light-mode ramp end uses dark ink");
+            }
+        }
+    }
+}
