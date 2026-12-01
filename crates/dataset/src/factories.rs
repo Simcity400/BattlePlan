@@ -67,50 +67,32 @@ const UNPLACED_WHY: &str = "Some factory readings could not be placed on a count
 
 const NOT_READ: &str = "A count this figure is made from was not recorded at this hour";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Missing {
-    NotRecorded,
-    NotWhole,
-}
+pub(crate) use game_model::factories::Unknown as Missing;
 
-impl Missing {
-    fn reason(self) -> &'static str {
-        match self {
-            Missing::NotRecorded => NOT_READ,
-            Missing::NotWhole => NOT_WHOLE,
-        }
+fn missing_reason(missing: Missing) -> &'static str {
+    match missing {
+        Missing::NotRecorded => NOT_READ,
+        Missing::NotWhole => NOT_WHOLE,
     }
 }
 
 pub(crate) type Reading = [Option<i64>; 17];
 pub(crate) type Counts = [Result<i64, Missing>; 15];
 
-fn read(value: Option<i64>) -> Result<i64, Missing> {
-    value.ok_or(Missing::NotRecorded)
-}
-
-fn shown(raw: Option<i64>) -> Result<i64, Missing> {
-    i32::try_from(read(raw)? / 100_000).map(i64::from).map_err(|_| Missing::NotWhole)
-}
-
 fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Missing> {
     values.into_iter().try_fold(0i64, |sum, value| sum.checked_add(value?).ok_or(Missing::NotWhole))
 }
 
 fn group_count(reading: &Reading, group: usize, mode: usize) -> Result<i64, Missing> {
+    use game_model::factories as rule;
     let [total_raw, damaged_raw, to_overlord, to_others] = [0, 1, 2, 3].map(|i| reading[group * 4 + i]);
-    if mode == 3 {
-        return shown(damaged_raw);
+    let counts = rule::Group { total_raw, damaged_raw, to_overlord, to_others };
+    match mode {
+        0 => rule::built(counts),
+        1 if group == 2 => rule::civilian_available(counts, std::array::from_fn(|i| reading[12 + i])),
+        1 | 2 => rule::top_bar(counts),
+        _ => rule::damaged(counts),
     }
-    let total = shown(total_raw)?;
-    if mode == 0 {
-        return Ok(total);
-    }
-    let left = total - shown(damaged_raw)? - sum([read(to_overlord), read(to_others)])?;
-    if mode == 2 || group != 2 {
-        return Ok(left);
-    }
-    Ok(left - sum(reading[12..].iter().map(|&value| read(value)))?)
 }
 
 pub(crate) fn counts(reading: &Reading) -> Counts {
@@ -161,7 +143,7 @@ fn moved(old: &Counts, new: &Counts) -> u16 {
 fn series_reading(counts: &Counts) -> crate::stream::Reading {
     match counts[TOP_BAR] {
         Ok(value) => crate::stream::Reading::Value(value),
-        Err(missing) => crate::stream::Reading::Missing(Arc::from(missing.reason())),
+        Err(missing) => crate::stream::Reading::Missing(Arc::from(missing_reason(missing))),
     }
 }
 
@@ -229,7 +211,7 @@ impl Factories {
         };
         let cell = |value: &Result<i64, Missing>| match value {
             Ok(value) => count(Some(*value), None, None),
-            Err(missing) => count(None, Some(missing.reason()), None),
+            Err(missing) => count(None, Some(missing_reason(*missing)), None),
         };
         if whole || !self.shown.has(slot) {
             let mut cells: Vec<Cell> = Vec::with_capacity(FIGURES + reading.len());
