@@ -108,7 +108,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, l: &LanesLayo
             }
         }
     }
-    out.hit(t.target.clone(), rect.from);
+    out.hit(t.target.clone(), rect);
 }
 
 fn tile_key(t: &PlacedTile) -> Key {

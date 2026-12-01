@@ -2484,3 +2484,61 @@ fn reusing_placed_lines_from_a_disjoint_window_costs_linear_probes() {
     assert_eq!(pool.probes, n, "a window that did not move is one probe a line");
 }
 
+
+#[test]
+fn a_repeated_column_heading_anchors_in_the_hovered_pane() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let score = t.figure("s", "Contribution", Format::Integer).id();
+    let left = t.pane("allies", TextValue::Known(Text::new("Allies").unwrap()), None);
+    let right = t.pane("axis", TextValue::Known(Text::new("Axis").unwrap()), None);
+    t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).pane(left);
+    t.row("GER").who(name, Who::named("German Reich")).value(score, known(12)).pane(right);
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let column = l.heads.iter().find(|h| l.head_keys.get(h.column).is_some_and(|k| &**k == "s")).unwrap().column;
+    let copies: Vec<Rect> = l.heads.iter().filter(|h| h.column == column).map(|h| h.rect).collect();
+    assert_eq!(copies.len(), 2, "each pane repeats the heading");
+    p.pointer_move(&cx, copies[1].centre());
+    p.rebuild(&cx, Fades::NONE);
+    let tip = p.tooltip().expect("the heading's tooltip");
+    assert_eq!(tip.anchor, copies[1], "the tooltip points at the heading under the pointer, in the second pane");
+}
+
+#[test]
+fn a_table_tooltip_follows_its_gliding_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mk = |x: i64, y: i64| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending);
+        t.row("x").who(who, Who::named("X")).value(v, known(x));
+        t.row("y").who(who, Who::named("Y")).value(v, known(y));
+        widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
+    };
+    let mut p = table_panel();
+    p.set_model(mk(30, 10), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(mk(10, 30), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock { dt: 1.0 / 60.0, fraction: 0.5, interval: 1.0, playing: true, reduced: false, reset: false });
+    let l = p.layout().unwrap();
+    let y = l.placed(&RowKey::from("y")).unwrap();
+    let settled = l.rows_top + y.top - l.scroll;
+    let posed = p.scene().transform(scene_marks::Key::of(("table", "line", &LineId::Row(RowKey::from("y"))))).unwrap().translate.y;
+    assert!(posed > settled + 1.0, "Y is still gliding up into first place: settled {settled}, drawn {posed}");
+    let at = Point::new(l.body.x0 + 4.0, posed + f32::midpoint(y.height, 0.0));
+    let height = y.height;
+    let body = l.body;
+    p.pointer_move(&cx, at);
+    assert_eq!(p.state().list.hover.as_ref().and_then(TableTarget::row), Some(&RowKey::from("y")), "the row drawn under the pointer is Y");
+    let tip = p.tooltip().expect("Y's tooltip");
+    assert_eq!(tip.anchor, Rect::new(body.x0, posed, body.x1, posed + height), "the tooltip points at Y's line where it is drawn");
+}

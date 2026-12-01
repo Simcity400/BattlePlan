@@ -1243,3 +1243,26 @@ fn a_split_ribbon_that_holds_its_paint_also_holds_its_hit() {
     assert!(y > top && y < bottom, "the probe lies inside A's painted parts and above B as drawn: {top} {y} {bottom}");
     assert_eq!(p.over(Point::new(mid, y + off)), Some(Target::Body(ribbon("A", "C"))), "A's ribbon is painted there at 0.75");
 }
+
+#[test]
+fn a_flow_ribbon_tooltip_follows_its_posed_band() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = posed_panel(&kit, two_links(known(60), known(40), None), two_links(known(20), known(80), None), 0.75);
+    let l = p.layout().unwrap();
+    let off = l.offset();
+    let b = placed(l, &ribbon("B", "D"));
+    let Some(crate::Hit::Band { x, edges, curvature }) = b.hits.first().copied() else { panic!("a band hit") };
+    assert_ne!(edges.from, edges.to, "B's ribbon glides");
+    let mid = f32::midpoint(x.0, x.1);
+    let (t0, b0) = edges.from.at(0.5, curvature);
+    let (t1, b1) = edges.to.at(0.5, curvature);
+    let at = Point::new(mid, f32::midpoint(mix(t0, t1, 0.75), mix(b0, b1, 0.75)) + off);
+    let still = Flow::tooltip(&**p.model().unwrap(), l, &ribbon("B", "D"), None).unwrap().anchor;
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.state().list.hover, Some(ribbon("B", "D")));
+    let posed = p.pick(at).unwrap().rect;
+    let tip = p.tooltip().unwrap();
+    assert_eq!(tip.anchor, posed, "the tooltip points at the band as it is drawn");
+    assert_ne!(tip.anchor, still, "and not at the band's starting place");
+}

@@ -66,8 +66,8 @@ impl Family for Flow {
         layout::drawn(layout)
     }
 
-    fn tooltip(model: &FlowModel, layout: &FlowLayout, target: &FlowTarget, _: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &FlowModel, layout: &FlowLayout, target: &FlowTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 }
 
