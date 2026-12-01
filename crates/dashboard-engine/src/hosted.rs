@@ -428,6 +428,9 @@ impl<P: Projection> Hosted for Widget<P> {
                 (Body::Picture, Some(now)) => match self.draw(&now.clone(), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
                     Ok(b) => {
                         built = b;
+                        if let Some(generation) = decision.generation.filter(|_| self.kept.as_ref().is_none_or(|k| !k.content.same(now))) {
+                            self.kept = Some(Kept { content: now.clone(), shows: decision.hour, rank: (decision.hour, 2), generation, model: None });
+                        }
                         (Body::Picture, decision.chip, decision.generation)
                     }
                     Err(reason) => {
