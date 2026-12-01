@@ -84,6 +84,12 @@ fn alone(title: &str, why: String, rect: Rect) -> Panel<Bars> {
     panel
 }
 
+fn switch(page: &mut Page, switches: Vec<Option<widget_core::ViewSwitch>>) {
+    for (at, views) in switches.into_iter().enumerate() {
+        page.set_views(at, views);
+    }
+}
+
 pub fn aggregate(progress: &[(Instance, Progress)]) -> Progress {
     let mut counted: Vec<&Instance> = Vec::with_capacity(progress.len());
     let mut sum = Progress::default();
@@ -151,7 +157,7 @@ impl Dashboard {
         self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
     }
 
-    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<Vec<dashboard_engine::Placement>, String> {
+    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Vec<dashboard_engine::Placement>, Vec<Option<widget_core::ViewSwitch>>), String> {
         let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
         for widget in self.widgets.drain(..) {
             if matches!(widget.drawn, Drawn::Engine(_)) {
@@ -161,6 +167,7 @@ impl Dashboard {
             }
         }
         let mut engine = Vec::new();
+        let mut switches = Vec::new();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &placement.options)));
@@ -170,7 +177,9 @@ impl Dashboard {
                 (Some((view, _)), Some(why)) => (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Alone(Box::new(alone(view.title, why.clone(), rect)))),
                 (Some((view, Ok(options))), None) => {
                     engine.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
-                    (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Engine(engine.len() - 1))
+                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+                    switches.push(crate::catalogue::switch(&placement.view, &title));
+                    (title, Drawn::Engine(engine.len() - 1))
                 }
                 (Some((view, Err(why))), None) => (view.title.to_owned(), Drawn::Alone(Box::new(alone(view.title, why, rect)))),
                 (None, _) => {
@@ -194,7 +203,7 @@ impl Dashboard {
         for id in kept.into_values() {
             let _ = renderer.remove_widget(id);
         }
-        Ok(engine)
+        Ok((engine, switches))
     }
 
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
@@ -206,9 +215,10 @@ impl Dashboard {
             return Ok(());
         }
         if self.same_base(&content) {
-            let placements = self.build(&content, rects, renderer)?;
+            let (placements, switches) = self.build(&content, rects, renderer)?;
             if let Some(page) = self.page.as_mut() {
                 page.arrange(placements).map_err(|error| error.to_string())?;
+                switch(page, switches);
             }
             self.arranged += 1;
             self.content = Some(content);
@@ -218,9 +228,10 @@ impl Dashboard {
         self.clear(renderer);
         self.generation += 1;
         let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
-        let placements = self.build(&content, rects, renderer)?;
+        let (placements, switches) = self.build(&content, rects, renderer)?;
         let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
         page.set_late(LATE_FRAMES);
+        switch(&mut page, switches);
         self.page = Some(page);
         self.content = Some(content);
         self.reveal();
