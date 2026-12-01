@@ -299,6 +299,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             InputEvent::Paste("GER".into()),
             InputEvent::Compose("ü".into()),
             InputEvent::FocusLost,
+            InputEvent::PointerCancel { pointer },
         ]
         .map(AppEvent::Input),
     );

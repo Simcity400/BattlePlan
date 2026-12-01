@@ -247,7 +247,7 @@ impl Chrome {
         });
         let typing = match self.ctx.memory(|memory| memory.focused()) {
             Some(id) if id == search_id() => Some(app_state::input::Field::Search),
-            Some(id) if self.ctx.egui_wants_keyboard_input() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
+            Some(id) if egui::text_edit::TextEditState::load(&self.ctx, id).is_some() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
             _ => None,
         };
         if let Some(update) = &output.platform_output.accesskit_update {

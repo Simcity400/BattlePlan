@@ -28,7 +28,8 @@ fn input_routing_keeps_every_capture_owned_and_never_sticks() {
             let button = [Button::Primary, Button::Secondary, Button::Middle][pick as usize / 2 % 3];
             let key = [Key::Char('b'), Key::Char('/'), Key::F(3), Key::Char('x'), Key::Escape][pick as usize / 6 % 5];
             let mods = Mods { ctrl: pick % 2 == 0, ..Mods::default() };
-            match choice % 13 {
+            match choice % 14 {
+                13 => InputEvent::PointerCancel { pointer },
                 0 | 1 => InputEvent::PointerDown { pointer, button, over: surface(pick / 7) },
                 2 | 3 => InputEvent::PointerUp { pointer, button },
                 4 => InputEvent::PointerMove { pointer, over: (pick % 5 != 0).then(|| surface(pick / 5)) },
@@ -100,7 +101,19 @@ fn losing_window_focus_releases_every_capture_and_tells_each_owner() {
     input.step(InputEvent::Focus(Surface::Dashboard));
     input.step(InputEvent::KeyDown { code: 72, key: Key::Other(72), mods: Mods::default(), repeat: false });
     let released = input.step(InputEvent::FocusLost).effects();
-    assert_eq!(released, [InputEffect::Released { pointers: vec![(Surface::Map(2), MOUSE)], keys: vec![(Surface::Dashboard, 72)] }]);
+    assert_eq!(released, [InputEffect::Released { pointers: vec![(Surface::Map(2), MOUSE, vec![Button::Primary])], keys: vec![(Surface::Dashboard, 72)] }]);
     assert_eq!(input.kind(), "idle");
     assert_eq!(input.step(InputEvent::KeyUp { code: 72 }), Outcome::Ignored(Ignored::NotNow));
+}
+
+#[test]
+fn losing_focus_releases_exactly_the_buttons_held() {
+    let mut input = Input::default();
+    input.step(InputEvent::PointerDown { pointer: MOUSE, button: Button::Secondary, over: Surface::Widget(PlacementId(4)) });
+    input.step(InputEvent::PointerDown { pointer: MOUSE, button: Button::Other(3), over: Surface::Chrome });
+    assert_eq!(input.step(InputEvent::FocusLost).effects(), [InputEffect::Released { pointers: vec![(Surface::Widget(PlacementId(4)), MOUSE, vec![Button::Secondary, Button::Other(3)])], keys: Vec::new() }], "focus loss releases the buttons held, not a primary one");
+    input.step(InputEvent::PointerDown { pointer: MOUSE, button: Button::Middle, over: Surface::Dashboard });
+    assert_eq!(input.step(InputEvent::PointerCancel { pointer: MOUSE }).effects(), [InputEffect::Released { pointers: vec![(Surface::Dashboard, MOUSE, vec![Button::Middle])], keys: Vec::new() }], "and so does the pointer leaving, a hidden window or a lost device");
+    assert_eq!(input.step(InputEvent::PointerCancel { pointer: MOUSE }), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(input.kind(), "idle");
 }

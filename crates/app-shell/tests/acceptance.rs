@@ -1175,6 +1175,39 @@ fn surface_timeout_preserves_scrub_release() {
 }
 
 #[test]
+fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
+    let run = Run::new("scrub-hidden-release");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let slider = probe["accessibility"].as_array().unwrap().iter().find(|n| n["role"] == "Slider" && n["label"] == app_shell::chrome::TIMELINE).expect("the timeline slider")["bounds"].clone();
+    let b: Vec<f64> = slider.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (from, to, y) = (b[0] + (b[2] - b[0]) * 0.2, b[0] + (b[2] - b[0]) * 0.6, (b[1] + b[3]) / 2.0);
+    for (name, losing) in [("hidden", vec![json!("hide"), json!({ "up": { "x": to, "y": y } }), frames(1), json!("unhide")]), ("lost", vec![json!("device-lost"), json!({ "up": { "x": to, "y": y } }), frames(1)])] {
+        let steps = script([opened(&recording), vec![json!({ "down": { "x": from, "y": y } }), frames(1), json!({ "move": { "x": to, "y": y } }), frames(1), json!({ "snapshot": run.path("scrubbing.json") })], losing, vec![frames(3)]]);
+        let end = run.play(steps, &[]);
+        assert_eq!(run.snapshot("scrubbing.json")["app"]["playback"]["state"], "scrubbing", "{name}: the drag scrubs");
+        assert_ne!(end["app"]["playback"]["state"], "scrubbing", "{name}: the release on that turn ends the scrub: {:#}", end["app"]["playback"]);
+        assert_eq!(end["app"]["input"]["state"], "idle", "{name}: nothing holds the pointer: {:#}", end["app"]["input"]);
+    }
+}
+
+#[test]
+fn a_gutter_press_cannot_release_onto_a_widget() {
+    let run = Run::new("gutter-press");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
+    let rect = |w: &Value| -> Vec<f64> { w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let (a, b) = (rect(&widgets[0]), rect(&widgets[1]));
+    let (gap, y) = (a[2] + 1.0, (a[1] + a[3]) / 2.0);
+    let (bx, by) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let steps = script([opened(&recording), vec![json!({ "down": { "x": gap, "y": y } }), frames(1), json!({ "move": { "x": bx, "y": by } }), frames(1), json!({ "up": { "x": bx, "y": by } }), frames(1)]]);
+    let end = run.play(steps, &[]);
+    assert_eq!(end["presses"], json!([]), "the gutter press reached no widget: {:#}", end["presses"]);
+    assert_eq!(end["releases"], json!([]), "and neither did its release over another widget: {:#}", end["releases"]);
+}
+
+#[test]
 fn reopening_an_incomplete_campaign_restarts_its_bake() {
     let run = Run::new("rebake-reopen");
     let recording = run.recording("campaign");
@@ -2765,6 +2798,41 @@ fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
     let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
     let end = run.play(script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "Settings"] } })), frames(2), json!({ "press": app_shell::arrange::TITLE }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
     assert_eq!(focused(&end).as_deref(), Some(app_shell::arrange::TITLE), "and in a popover field: {:#}", end["app"]["input"]);
+}
+
+#[test]
+fn shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus() {
+    let run = Run::new("caret-click");
+    let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
+    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    assert_eq!(focused(&end).as_deref(), Some("Recordings folder"), "a caret click inside the focused field keeps the slash in it: {:#}", end["app"]["input"]);
+    let end = run.play(script([vec![frames(1), json!({ "key": { "name": "Tab" } }), frames(2), json!({ "snapshot": run.path("button.json") }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    let button = run.snapshot("button.json");
+    let on = button["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["role"].as_str().unwrap_or("").to_owned());
+    assert_eq!(on.as_deref(), Some("Button"), "the keyboard focus is on a button: {:#}", button["accessibility"]);
+    assert_eq!(end["app"]["input"]["focus"], json!({ "Text": "Search" }), "a focused button does not hold back the find shortcut: {:#}", end["app"]["input"]);
+}
+
+#[test]
+fn motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget() {
+    use app_shell::arrange::*;
+    let run = Run::new("drop-then-move");
+    let recording = run.recording("campaign");
+    let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
+    let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
+    let body = probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()["bounds"].clone();
+    let b: Vec<f64> = body.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (x, y, across) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, b[2] - b[0]);
+    let drop = |after: bool| {
+        let mut steps = vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "move": { "x": x + 12.0, "y": y } }), frames(1), json!({ "up": { "x": x + across, "y": y } })];
+        if after {
+            steps.push(json!({ "move": { "x": x + 2.0 * across, "y": y } }));
+        }
+        steps.push(frames(2));
+        let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)], steps]), &[]);
+        end["app"]["page"]["widgets"][0]["cell"].clone()
+    };
+    assert_eq!(drop(true), drop(false), "motion after the release in the same batch does not move the drop");
 }
 
 #[test]
