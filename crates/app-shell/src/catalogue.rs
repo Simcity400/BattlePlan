@@ -20,12 +20,129 @@ pub fn view_ref(view: &views::View) -> ViewRef {
     ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
 }
 
+const CATEGORIES: &[(&str, &[&str])] = &[
+    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "apm-graph", "apm-table", "campaign-clock"]),
+    (
+        "Politics",
+        &[
+            "national-focus",
+            "ruling-party",
+            "stability",
+            "political-power",
+            "political-power-spending-breakdown",
+            "political-power-spending",
+            "command-power",
+            "command-power-spending",
+            "national-spirits",
+            "spirit-history",
+            "idea-timeline",
+            "balance-of-power",
+            "next-elections",
+            "event-choices",
+            "decisions",
+            "governments-in-exile",
+            "civil-wars",
+        ],
+    ),
+    (
+        "Diplomacy",
+        &[
+            "factions",
+            "subjects",
+            "wars",
+            "world-tension",
+            "autonomy",
+            "peace-deals",
+            "territory-transfers",
+            "war-goals",
+            "war-contribution",
+            "faction-goals",
+            "faction-upgrades",
+            "faction-pooled-strength",
+            "diplomatic-relations",
+            "volunteers",
+            "diplomatic-pacts",
+            "territory-breakdown",
+            "faction-strength",
+        ],
+    ),
+    (
+        "Economy",
+        &[
+            "factories",
+            "equipment-produced",
+            "production-lines",
+            "production-spending",
+            "equipment-stockpile",
+            "equipment-designs",
+            "resource-balance",
+            "trade-flows",
+            "fuel",
+            "construction-spending",
+            "construction-log",
+            "fuel-branches",
+            "lend-lease-balance",
+            "lend-lease-agreements",
+            "market-ledger",
+            "international-market",
+            "production-licences",
+            "industrial-organisations",
+            "convoy-health",
+            "dockyard-spending",
+            "military-factory-spending",
+        ],
+    ),
+    ("Research", &["active-research", "research", "special-projects", "nuclear-arsenal", "doctrine-mastery"]),
+    (
+        "Army",
+        &[
+            "army-size",
+            "casualties",
+            "land-battles",
+            "casualties-between",
+            "supply-health",
+            "generals",
+            "general-career",
+            "casualties-breakdown",
+            "equipment-losses",
+            "division-log",
+            "experience",
+            "army-losses-by-month",
+            "training-queue",
+            "division-equipment",
+            "division-template",
+            "most-decorated-divisions",
+            "division-service-record",
+        ],
+    ),
+    ("Air", &["air-force-size", "air-kills-losses", "air-superiority-region", "air-superiority-timeline", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
+    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "minefields", "dockyards-and-repairs", "refits"]),
+    ("Occupation", &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"]),
+    ("Intelligence", &["agency-comparison", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
+];
+
+fn category<'a>(kind: &str, group: &'a str) -> &'a str {
+    CATEGORIES.iter().find(|(_, kinds)| kinds.contains(&kind)).map_or(group, |(name, _)| *name)
+}
+
+type Place<'a> = (usize, &'a str, usize, &'a str, &'a str, &'a str, &'a str);
+
+fn place<'a>(kind: &'a str, group: &'a str, title: &'a str, label: &'a str, view: &'a str) -> Place<'a> {
+    let group = category(kind, group);
+    let named = CATEGORIES.iter().position(|(name, _)| *name == group);
+    let rank = named.and_then(|at| CATEGORIES[at].1.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
+    (named.unwrap_or(CATEGORIES.len()), group, rank, title, label, kind, view)
+}
+
 pub fn build() -> Catalogue {
-    let views: Vec<ViewEntry> = catalogue::views()
+    let mut ordered: Vec<&'static views::View> = catalogue::views().collect();
+    ordered.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
+    let views: Vec<ViewEntry> = ordered
+        .into_iter()
         .map(|view| ViewEntry {
             view: view_ref(view),
             title: view.title.to_owned(),
-            category: view.group.to_owned(),
+            category: category(view.kind, view.group).to_owned(),
             min: MIN,
             size: SIZE,
             options: view.options.iter().map(option).collect(),
@@ -92,21 +209,67 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 
 #[cfg(test)]
 mod tests {
+    use super::{CATEGORIES, category, place};
+
     #[test]
-    fn every_group_has_its_own_default_page_in_the_order_its_first_view_appears() {
+    fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
         let built = super::build();
-        let mut groups: Vec<&str> = Vec::new();
-        for entry in &built.views {
-            if !groups.contains(&entry.category.as_str()) {
-                groups.push(&entry.category);
-            }
-        }
-        assert_eq!(built.pages.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(), groups, "one page per group, in the catalogue's order");
+        let mut groups: Vec<&str> = CATEGORIES.iter().map(|(name, _)| *name).filter(|name| built.views.iter().any(|entry| entry.category == *name)).collect();
+        let others: std::collections::BTreeSet<&str> = built.views.iter().map(|entry| entry.category.as_str()).filter(|group| !CATEGORIES.iter().any(|(name, _)| name == group)).collect();
+        groups.extend(others);
+        assert_eq!(built.pages.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(), groups, "the old app's categories in its order, then every other group by name");
         for page in &built.pages {
-            assert!(page.views.iter().all(|(view, _)| built.views.iter().any(|entry| entry.view == *view && entry.category == page.label)), "{} holds only its own group's views", page.label);
+            let places: Vec<_> = page
+                .views
+                .iter()
+                .map(|(view, _)| {
+                    assert!(built.views.iter().any(|entry| entry.view == *view && entry.category == page.label), "{} holds only its own group's views", page.label);
+                    let found = super::find(view).unwrap_or_else(|| panic!("{} places a view of the catalogue", page.label));
+                    place(found.kind, found.group, found.title, found.label, found.view)
+                })
+                .collect();
+            assert!(places.is_sorted(), "{}: its views follow the old order of their kinds, then their names", page.label);
             let cells: std::collections::BTreeSet<(u16, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
         assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.len(), "every view is placed once");
+    }
+
+    #[test]
+    fn the_page_order_does_not_depend_on_the_order_views_register_in() {
+        let registered = [
+            ("zeta", "Logistics", "Zeta", "Lines", "lines"),
+            ("army-size", "Army", "Army size", "Table", "table"),
+            ("nuclear-arsenal", "World", "Nuclear arsenal", "Lines", "lines"),
+            ("navy-size", "Naval", "Navy size", "Lines", "lines"),
+            ("unlisted", "Army", "Bridges", "Table", "table"),
+            ("casualties", "Army", "Casualties", "Lines", "lines"),
+            ("alpha", "Engineering", "Alpha", "Lines", "lines"),
+            ("army-size", "Army", "Army size", "Lines", "lines"),
+            ("game-score", "World", "Game score", "Table", "table"),
+        ];
+        let order = |views: &[(&'static str, &'static str, &'static str, &'static str, &'static str)]| {
+            let mut sorted = views.to_vec();
+            sorted.sort_by_key(|(kind, group, title, label, view)| place(kind, group, title, label, view));
+            sorted.into_iter().map(|(kind, group, _, label, _)| (category(kind, group), kind, label)).collect::<Vec<_>>()
+        };
+        let mut reversed = registered;
+        reversed.reverse();
+        assert_eq!(order(&registered), order(&reversed), "the same pages whichever batch registers first");
+        assert_eq!(
+            order(&registered),
+            [
+                ("Overview", "game-score", "Table"),
+                ("Research", "nuclear-arsenal", "Lines"),
+                ("Army", "army-size", "Lines"),
+                ("Army", "army-size", "Table"),
+                ("Army", "casualties", "Lines"),
+                ("Army", "unlisted", "Table"),
+                ("Navy", "navy-size", "Lines"),
+                ("Engineering", "alpha", "Lines"),
+                ("Logistics", "zeta", "Lines"),
+            ],
+            "a kind the old app knew joins its old category in the old order, a kind it did not know follows by name, and a group it did not name follows the named ones by name"
+        );
     }
 }
