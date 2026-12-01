@@ -303,7 +303,7 @@ fn state_mark(pen: &mut Pen<'_, '_>, (x, w, cy): (f32, f32, f32), mark: StateMar
 }
 
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
-    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false }
+    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, tab: true }
 }
 
 fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {

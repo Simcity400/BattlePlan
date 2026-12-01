@@ -901,26 +901,32 @@
   "axisRule": "hairline"
  },
  "meter": {
-  "padY": 10,
+  "padX": 4,
+  "padY": 9,
   "rowHeight": 30,
   "subRowHeight": 36,
   "compactRowHeight": 23,
   "sectionHeight": 22,
+  "sectionAfter": 4,
   "sectionGap": 10,
   "nameWidth": 120,
   "nameRatio": 0.36,
   "nameMax": 200,
   "nameGap": 10,
+  "nameRise": 5.5,
+  "subDrop": 8,
   "flagW": 20,
   "flagH": 13,
   "flagRadius": 2,
   "artSize": 30,
   "artRadius": 4,
-  "mediaGap": 8,
+  "mediaGap": 10,
   "pairGap": 5,
   "trackHeight": 6,
-  "trackRadius": 3,
+  "trackRadius": 2,
   "trackMin": 40,
+  "trackMax": 240,
+  "trackRatio": 0.28,
   "figureWidth": 52,
   "figureGap": 10,
   "noteWidth": 88,
@@ -930,29 +936,32 @@
   "thresholdTickWidth": 1,
   "endOverhang": 4,
   "partialTabGap": 5,
-  "nameFont": "type-body",
+  "nameFont": "type-figure",
   "subFont": "type-label",
   "figureFont": "type-data",
-  "noteFont": "type-label",
-  "sectionFont": "type-label",
+  "noteFont": "type-body",
+  "sectionFont": "type-ui",
+  "captionFont": "type-label",
+  "hoverBand": "row-hover",
+  "rowDivider": "hairline",
   "track": "bar-track",
   "thresholdTick": "axis",
   "endRule": "axis",
   "fill": {
-   "role": "data-measure",
-   "on": ["panel"]
+   "role": "accent",
+   "on": ["panel", "hoverBand"]
   },
   "nameInk": {
    "role": "text-primary",
-   "on": ["panel"]
+   "on": ["panel", "hoverBand"]
   },
   "subInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": ["panel", "hoverBand"]
   },
   "figureInk": {
    "role": "text-primary",
-   "on": ["panel"]
+   "on": ["panel", "hoverBand"]
   },
   "boundInk": {
    "role": "text-tertiary",
@@ -960,7 +969,7 @@
   },
   "noteInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": ["panel", "hoverBand"]
   },
   "sectionInk": {
    "role": "text-primary",

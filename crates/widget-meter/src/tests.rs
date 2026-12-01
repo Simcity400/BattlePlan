@@ -1080,3 +1080,33 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
     let _ = p.pointer_move(&cx, at);
     assert_eq!(p.tooltip().map(|t| t.anchor), Some(hit), "the tooltip points at Armour's row as drawn mid-glide");
 }
+
+#[test]
+fn hovering_a_meter_draws_its_band_and_rebuilds_only_that_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
+    b.meter("a", Who::named("Alpha"), known(72), known(100));
+    b.meter("b", Who::named("Beta"), known(53), known(100));
+    b.meter("c", Who::named("Gamma"), known(38), known(100));
+    let mut p = panel((750.0, 282.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let _ = p.patch();
+    let at = p.layout().unwrap().row_rect(0).centre();
+    let _ = p.pointer_move(&cx, at);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(p.patch().bytes() > 0, "hovering a meter paints its hover band");
+    assert!(p.scene().last_reconcile().groups_kept >= 2, "unhovered rows stay cached");
+}
+
+#[test]
+fn a_missing_reading_reserves_room_for_its_stub_words_without_a_partial_tab() {
+    let kit = Kit::new();
+    let m = one(unread(), known(100));
+    let d = draw(&kit, &m, 750.0, 120.0);
+    assert!(!d.layout.columns.tab, "no partial tab is reserved when no row is partial");
+    let shown = texts(&placed(&d.layout, "r").row);
+    assert!(shown.iter().any(|t| t == "Not recorded"), "missing figure slot keeps its words: {shown:?}");
+}
