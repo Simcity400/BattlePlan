@@ -1042,16 +1042,23 @@ class Gen:
 
     def appearance(self):
         a = self.t["appearance"]
-        claimed = set()
+        claimed = {}
         for key, const in (("glass", "GLASS_SETTING"), ("chromeGlass", "CHROME_GLASS_SETTING")):
             entry, where = a[key], f"appearance.{key}"
             for surface in entry["surfaces"]:
                 if surface in claimed:
                     fail(f"{where}.surfaces: {surface!r} follows one setting only")
-                claimed.add(surface)
+                claimed[surface] = where
             surfaces = ", ".join(self.role("GlassSurface", s, f"{where}.surfaces") for s in entry["surfaces"])
             offset = size(entry["blurOffset"], f"{where}.blurOffset", zero=True)
             self.w(f"pub(crate) const {const}: GlassSetting = GlassSetting {{ {self.setting_range(entry, where)}, blur_offset: {offset}, surfaces: &[{surfaces}] }};")
+        glass = self.t["glass"]
+        users = [(f"glass.surfaces.{name}.blur", spec["blur"], claimed.get(name, "no setting")) for name, spec in glass["surfaces"].items()]
+        users.append(("glass.backdrop.bakeBlur", glass["backdrop"]["bakeBlur"], "no setting"))
+        for at, (where, role, owner) in enumerate(users):
+            for other, other_role, other_owner in users[:at]:
+                if role == other_role and owner != other_owner:
+                    fail(f"{where}: {role} is the blur of {other} too, which follows {other_owner} while this follows {owner}; a blur role scaled by a setting has that one owner")
         entry, where = a["radius"], "appearance.radius"
         kept = ", ".join(self.role("RadiusRole", r, f"{where}.kept") for r in entry["kept"])
         self.w(f"pub(crate) const RADIUS_SETTING: RadiusSetting = RadiusSetting {{ {self.setting_range(entry, where)}, kept: &[{kept}] }};")

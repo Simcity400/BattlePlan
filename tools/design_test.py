@@ -323,6 +323,15 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_chrome_at_max_has_zero_blur_when_panel_and_chrome_share_a_role(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            surfaces = lambda change: lambda t: change(t["glass"]["surfaces"], t["glass"]["backdrop"])
+            self.refused(root, "tokens.json", surfaces(lambda g, b: g["chrome"].update(blur="blur-panel")), "glass.surfaces.chrome.blur", "blur-panel", "appearance.glass", "appearance.chromeGlass")
+            self.refused(root, "tokens.json", surfaces(lambda g, b: b.update(bakeBlur="blur-panel")), "glass.backdrop.bakeBlur", "blur-panel", "appearance.glass")
+            self.edit(root, "tokens.json", surfaces(lambda g, b: g["overlay"].update(blur="blur-panel")))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
         tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))
         schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
