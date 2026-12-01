@@ -380,6 +380,8 @@ class Design(unittest.TestCase):
             surface = lambda name, change: lambda t: t["glass"]["surfaces"][name].update(change)
             self.refused(root, "tokens.json", surface("chrome", {"tint": "glass-panel"}), "glass.surfaces.chrome.tint", "glass-panel", "appearance.glass", "appearance.chromeGlass")
             self.refused(root, "tokens.json", surface("chrome", {"flatTint": "glass-overlay"}), "glass.surfaces.chrome.flatTint", "glass-overlay")
+            twice = lambda t: t["appearance"]["chromeGlass"]["surfaces"].append(t["appearance"]["glass"]["surfaces"][0])
+            self.refused(root, "tokens.json", twice, "appearance.chromeGlass.surfaces", repr(tokens()["appearance"]["glass"]["surfaces"][0]), "follows one setting only")
             self.edit(root, "tokens.json", surface("overlay", {"flatTint": "glass-panel-flat"}))
             self.assertEqual(run(root, "generate")[0], 0)
 
