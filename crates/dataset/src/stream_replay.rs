@@ -165,7 +165,7 @@ impl HistoryReplay {
     }
 
     pub fn declared(&self) -> Declared {
-        let open = self.open.iter().filter_map(|(&key, &start)| self.runs.get(&(start, key))).map(|run| (run.key, Presence { lane: run.lane, id: run.id, began: false })).collect();
+        let open = self.open().map(|run| (run.key, Presence { lane: run.lane, id: run.id, began: false })).collect();
         Declared { light: self.light.clone(), ended: BTreeSet::new(), open }
     }
 
