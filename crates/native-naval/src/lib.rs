@@ -1,3 +1,6 @@
-pub static DATASETS: &[dataset::Registration] = &[];
+pub mod supremacy;
+pub mod supremacy_shares;
 
-pub static VIEWS: &[&views::View] = &[];
+pub static DATASETS: &[dataset::Registration] = &[dataset::Registration::Chain(&supremacy::DATASET)];
+
+pub static VIEWS: &[&views::View] = &[&supremacy_shares::SHARES];
