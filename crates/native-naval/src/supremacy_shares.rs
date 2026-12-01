@@ -1,0 +1,430 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use dataset::State;
+use dataset::rows::reason;
+use game_model::naval_supremacy::NEGATIVE_SCORE;
+use views::common::COUNTRY;
+use views::series::{LABELS, Labels};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
+use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
+use widget_core::model::{Cell, Paint, Valid};
+use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+
+use crate::supremacy::{
+    COL_ENEMY, COL_ENEMY_SHIPS, COL_FRIENDLY, COL_OWN_SHIPS, COL_REGION, COL_VIEWER, CONTROL_OPERANDS_MISSING, SUPREMACY, region_name,
+};
+
+pub const TOP_REGIONS: OptionSpec = OptionSpec {
+    name: "top",
+    label: "Most active regions shown",
+    kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
+};
+
+pub const READS: &[Read] = &[Read { dataset: &SUPREMACY, params: &[] }, LABELS];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, TOP_REGIONS];
+pub const CHOOSE_PROMPT: &str = "Choose a country to see its naval supremacy";
+pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
+const UNRANKED_WHY: &str = "A region's naval scores are not recorded at this hour.";
+const CAPTION_TEXT: &str = "Recorded friendly vs hostile dominance score (terrain minimum and control threshold await SeaContent in Facts)";
+const PART_FRIENDLY: &str = "friendly";
+const PART_ENEMY: &str = "enemy";
+
+pub struct Viewer {
+    pub slot: u32,
+    pub label: String,
+    pub paint: Option<Paint>,
+}
+
+pub fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<Viewer, String> {
+    let Some(tag) = options.country(COUNTRY.name) else {
+        return Err(CHOOSE_PROMPT.to_owned());
+    };
+    match beside.of(&dataset::countries::COUNTRIES) {
+        None => return Err(NO_COUNTRIES_READ.to_owned()),
+        Some(Side::Without(why)) => return Err(why.to_string()),
+        Some(Side::Read(countries)) => {
+            if let Some(why) = &countries.missing {
+                return Err(why.to_string());
+            }
+        }
+    }
+    let labels = Labels::of(beside);
+    let slots = labels.slots(tag);
+    let slot = match slots.as_slice() {
+        [] => return Err(format!("world.countries holds no country for {tag} at this hour.")),
+        [one] => u32::try_from(*one).map_err(|_| format!("world.countries slot {one} does not fit a country slot"))?,
+        [first, second, ..] => return Err(format!("More than one country holds {tag} at this hour (slots {first} and {second}).")),
+    };
+    let (name, paint, _) = labels.who(u64::from(slot));
+    let label = name.text().map_or_else(|| tag.to_owned(), |t| t.as_str().to_owned());
+    let paint = match paint {
+        Some(Paint::Role(_)) | None => None,
+        Some(other) => Some(other),
+    };
+    Ok(Viewer { slot, label, paint })
+}
+
+fn u32_cell(cell: &Cell) -> Option<u32> {
+    cell.value()?.measured().and_then(|f| (f.scale() == 0).then(|| u32::try_from(f.trunc()).ok()).flatten())
+}
+
+fn value_cell(cell: &Cell, fallback: &str) -> Value {
+    cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(fallback)))
+}
+
+fn ships_readout(own: &Value, enemy: &Value) -> TextValue {
+    let own_n = own.measured().filter(|f| f.scale() == 0).map(Fixed::trunc);
+    let enemy_n = enemy.measured().filter(|f| f.scale() == 0).map(Fixed::trunc);
+    let text = match (own_n, enemy_n) {
+        (Some(o), Some(e)) => Some(format!("{o} v {e} ships")),
+        (Some(o), None) => Some(format!("{o} v n/a ships")),
+        (None, Some(e)) => Some(format!("n/a v {e} ships")),
+        (None, None) => None,
+    };
+    match text.and_then(|s| Text::new(s).ok()) {
+        Some(known) => TextValue::Known(known),
+        None => TextValue::NotRecorded(
+            own.reason()
+                .or_else(|| enemy.reason())
+                .cloned()
+                .unwrap_or_else(|| reason("Ships not recorded")),
+        ),
+    }
+}
+
+struct ShareEntry {
+    region: u32,
+    activity: Option<Fixed>,
+    whole: Value,
+    friendly: Value,
+    enemy: Value,
+    readout: TextValue,
+}
+
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let viewer = resolve_viewer(options, beside)?;
+    let col = |name: &str| state.table.column(name).ok_or_else(|| format!("naval.supremacy is missing column {name}"));
+    let viewer_col = col(COL_VIEWER)?;
+    let region_col = col(COL_REGION)?;
+    let friendly_col = col(COL_FRIENDLY)?;
+    let enemy_col = col(COL_ENEMY)?;
+    let own_ships_col = col(COL_OWN_SHIPS)?;
+    let enemy_ships_col = col(COL_ENEMY_SHIPS)?;
+
+    let mut own_rows: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut every_rows: BTreeMap<u32, usize> = BTreeMap::new();
+    for row_idx in 0..state.table.len() {
+        let Some(region) = u32_cell(state.table.cell(row_idx, region_col)) else { continue };
+        match state.table.cell(row_idx, viewer_col) {
+            Cell::Empty => {
+                every_rows.insert(region, row_idx);
+            }
+            cell => {
+                if u32_cell(cell) == Some(viewer.slot) {
+                    own_rows.insert(region, row_idx);
+                }
+            }
+        }
+    }
+
+    let regions: BTreeSet<u32> = own_rows.keys().chain(every_rows.keys()).copied().collect();
+    let mut entries: Vec<ShareEntry> = Vec::with_capacity(regions.len());
+    let mut unranked = false;
+    for region in regions {
+        let row_idx = own_rows.get(&region).copied().or_else(|| every_rows.get(&region).copied()).expect("region from union");
+        let friendly = value_cell(state.table.cell(row_idx, friendly_col), CONTROL_OPERANDS_MISSING);
+        let enemy = value_cell(state.table.cell(row_idx, enemy_col), CONTROL_OPERANDS_MISSING);
+        let own_ships = value_cell(state.table.cell(row_idx, own_ships_col), "Ships not recorded");
+        let enemy_ships = value_cell(state.table.cell(row_idx, enemy_ships_col), "Ships not recorded");
+        let readout = ships_readout(&own_ships, &enemy_ships);
+
+        match (friendly.measured(), enemy.measured()) {
+            (Some(f), Some(e)) => {
+                if f <= Fixed::ZERO && e <= Fixed::ZERO {
+                    continue;
+                }
+                if f.is_negative() || e.is_negative() {
+                    unranked = true;
+                    let bad = Value::NotRecorded(reason(NEGATIVE_SCORE));
+                    entries.push(ShareEntry { region, activity: None, whole: bad.clone(), friendly: bad.clone(), enemy: bad, readout });
+                    continue;
+                }
+                match f.checked_add(e) {
+                    Ok(total) => entries.push(ShareEntry {
+                        region,
+                        activity: Some(total),
+                        whole: Value::known(total),
+                        friendly,
+                        enemy,
+                        readout,
+                    }),
+                    Err(_) => {
+                        unranked = true;
+                        let bad = Value::NotRecorded(reason("The combined naval dominance score overflows"));
+                        entries.push(ShareEntry { region, activity: None, whole: bad, friendly, enemy, readout });
+                    }
+                }
+            }
+            _ => {
+                unranked = true;
+                let why = friendly
+                    .reason()
+                    .or_else(|| enemy.reason())
+                    .cloned()
+                    .unwrap_or_else(|| reason(CONTROL_OPERANDS_MISSING));
+                entries.push(ShareEntry {
+                    region,
+                    activity: None,
+                    whole: Value::NotRecorded(why),
+                    friendly,
+                    enemy,
+                    readout,
+                });
+            }
+        }
+    }
+
+    entries.sort_by(|a, b| {
+        a.activity
+            .is_none()
+            .cmp(&b.activity.is_none())
+            .then_with(|| b.activity.cmp(&a.activity))
+            .then_with(|| a.region.cmp(&b.region))
+    });
+    if let Some(top) = options.count(TOP_REGIONS.name) {
+        entries.truncate(top as usize);
+    }
+
+    let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
+    let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
+    let parts = [
+        PartSpec::new(PART_FRIENDLY, format!("{} and friends", viewer.label), friendly_paint),
+        PartSpec::new(PART_ENEMY, format!("Enemies of {}", viewer.label), enemy_paint),
+    ];
+
+    let mut b = BarsBuilder::shares(hour, "Dominance score", Format::Number(NumberFormat::new(1)), &parts);
+    b.unit("dominance");
+    if let Ok(caption) = Text::new(CAPTION_TEXT) {
+        b.caption(TextValue::Known(caption), None);
+    }
+    if unranked {
+        b.unranked(UNRANKED_WHY);
+    }
+    for entry in entries {
+        let key = entry.region.to_string();
+        b.share_row(
+            &key,
+            Who::unpainted(region_name(entry.region)),
+            entry.whole,
+            [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
+        )
+        .readout(Readout::of(entry.readout));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub static SHARES: View = View {
+    kind: "naval-supremacy",
+    view: "shares",
+    title: "Naval supremacy",
+    group: "Navy",
+    label: "Shares",
+    family: Family::Bars,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE_PROMPT }),
+    program: Program::BarsAt(project),
+};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::supremacy::{EVERY_VIEWER_SHIPS, REGION_NAME_MISSING, table_columns};
+    use dataset::State;
+    use dataset::rows::{count, reason};
+    use views::OptionValue;
+    use widget_bars::col;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    fn missing_role_paint() -> Paint {
+        use std::collections::BTreeMap;
+        use dataset::testing::{Campaign, holder, recording, snapshot};
+        use replay_data::rows::{TableId, TagNameRow};
+        use timeline::Span;
+
+        let rec = recording(1, |s, _| {
+            snapshot(s, TableId::TagNames, &[
+                TagNameRow { number: 1, tag: b"KQA".to_vec() },
+                TagNameRow { number: 2, tag: b"KQB".to_vec() },
+            ]);
+            snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 1, 100), holder("KQB", 2, 1, 100)]);
+        });
+        let campaign = Campaign {
+            facts: dataset::Facts::default(),
+            recording: rec,
+            stretches: vec![(0, 0, 0)],
+            span: Span::new(0, 0).unwrap(),
+            witnessed: BTreeMap::new(),
+        };
+        let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &instance);
+        let col = states[&0].table.column(dataset::PAINT.key).unwrap();
+        states[&0].table.cell(0, col).paint().expect("dual-tag slot carries Paint::Role")
+    }
+
+    fn known(s: &str) -> Cell {
+        Cell::Text(TextValue::Known(Text::new(s).unwrap()))
+    }
+
+    fn countries_state(entries: &[(u32, &str, &str, Paint)]) -> Arc<State> {
+        let mut table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        for &(slot, tag, name, paint) in entries {
+            let art = Cell::Art(dataset::art::flag([tag], tag));
+            table.push(RowKey::new(format!("{tag}#{slot}")), vec![known(name), Cell::Paint(paint), art, known(tag)]).unwrap();
+        }
+        Arc::new(State::new(table))
+    }
+
+    fn supremacy_row(
+        table: &mut Table,
+        viewer: Option<u32>,
+        region: u32,
+        friendly: Value,
+        enemy: Value,
+        own_ships: Value,
+        enemy_ships: Value,
+    ) {
+        let key = match viewer {
+            Some(v) => RowKey::new(format!("{v}>{region}")),
+            None => RowKey::new(format!("*>{region}")),
+        };
+        let viewer_cell = match viewer {
+            Some(v) => count(Some(i64::from(v)), None, None),
+            None => Cell::Empty,
+        };
+        let zero = Cell::Value(Value::known(Fixed::ZERO));
+        table
+            .push(
+                key,
+                vec![
+                    viewer_cell,
+                    count(Some(i64::from(region)), None, None),
+                    Cell::Value(friendly),
+                    Cell::Value(enemy),
+                    zero.clone(),
+                    zero.clone(),
+                    zero.clone(),
+                    zero,
+                    Cell::Value(own_ships),
+                    Cell::Value(enemy_ships),
+                ],
+            )
+            .unwrap();
+    }
+
+    fn fixed5(raw: i64) -> Value {
+        Value::known(Fixed::from_i64(raw, 5).unwrap())
+    }
+
+    fn ships(n: i64) -> Value {
+        Value::known(Fixed::integer(i128::from(n)))
+    }
+
+    #[test]
+    fn shares_ranks_active_regions_prefers_viewer_row_over_fallback_skips_idle_and_shows_ships_readout() {
+        let countries = countries_state(&[
+            (4, "KQA", "Zedland", missing_role_paint()),
+            (5, "KQB", "Bexmark", Paint::Series(2)),
+        ]);
+        let mut table = Table::new(table_columns());
+        supremacy_row(&mut table, Some(4), 7, fixed5(300_000), fixed5(100_000), ships(5), ships(1));
+        supremacy_row(&mut table, None, 7, fixed5(10_000), fixed5(10_000), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)));
+        supremacy_row(&mut table, None, 9, fixed5(0), fixed5(500_000), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)), Value::NotRecorded(reason(EVERY_VIEWER_SHIPS)));
+        supremacy_row(&mut table, Some(4), 11, fixed5(0), fixed5(0), ships(0), ships(0));
+        supremacy_row(&mut table, Some(4), 13, fixed5(200_000), fixed5(200_000), ships(3), Value::NotRecorded(reason("enemy missing")));
+        supremacy_row(&mut table, Some(5), 20, fixed5(900_000), fixed5(900_000), ships(9), ships(9));
+
+        let state = State::new(table);
+        let sides = [Side::Read(countries)];
+        let beside = Beside::new(SHARES.beside(), &sides);
+        let options = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
+        let model = project(&options, &state, &Population::default(), &beside, 100).unwrap();
+
+        let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["9", "7", "13"], "ranked by activity desc, tie-broken by region id asc, idle and other viewers excluded");
+
+        let name_col = model.rows.column(col::NAME).unwrap();
+        assert!(matches!(model.rows.cell(1, name_col), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 7" && reason.as_str() == REGION_NAME_MISSING));
+
+        let whole_col = model.rows.column(col::WHOLE).unwrap();
+        let friendly_col = model.rows.column("part:friendly").unwrap();
+        let enemy_col = model.rows.column("part:enemy").unwrap();
+        let readout_col = model.rows.column(col::READOUT).unwrap();
+
+        assert_eq!(model.rows.cell(0, whole_col), &Cell::Value(fixed5(500_000)));
+        assert!(matches!(model.rows.cell(0, readout_col), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == EVERY_VIEWER_SHIPS));
+
+        assert_eq!(model.rows.cell(1, friendly_col), &Cell::Value(fixed5(300_000)));
+        assert_eq!(model.rows.cell(1, enemy_col), &Cell::Value(fixed5(100_000)));
+        assert_eq!(model.rows.cell(1, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("5 v 1 ships"));
+
+        assert_eq!(model.rows.cell(2, readout_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("3 v n/a ships"));
+
+        let top2 = SHARES
+            .options([
+                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
+                ("top".to_owned(), OptionValue::Count(Some(2))),
+            ])
+            .unwrap();
+        let capped = project(&top2, &state, &Population::default(), &beside, 100).unwrap();
+        let capped_keys: Vec<&str> = capped.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(capped_keys, ["9", "7"]);
+    }
+
+    #[test]
+    fn shares_preserves_not_recorded_regions_marks_unranked_and_refuses_missing_country_or_state() {
+        let countries = countries_state(&[
+            (4, "KQA", "Zedland", Paint::Series(0)),
+            (6, "KQD", "DupOne", Paint::Series(1)),
+            (7, "KQD", "DupTwo", Paint::Series(2)),
+        ]);
+        let mut table = Table::new(table_columns());
+        supremacy_row(&mut table, Some(4), 7, fixed5(200_000), fixed5(100_000), ships(2), ships(1));
+        supremacy_row(&mut table, Some(4), 12, Value::NotRecorded(reason("owner unresolved")), Value::NotRecorded(reason("owner unresolved")), ships(0), ships(0));
+        supremacy_row(&mut table, Some(4), 15, fixed5(-50_000), fixed5(100_000), ships(1), ships(1));
+        let state = State::new(table);
+        let sides = [Side::Read(Arc::clone(&countries))];
+        let beside = Beside::new(SHARES.beside(), &sides);
+
+        let no_country = SHARES.options([]).unwrap();
+        assert!(project(&no_country, &state, &Population::default(), &beside, 10).unwrap_err().contains("Choose a country"));
+
+        let unknown = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KZZ"))))]).unwrap();
+        assert!(project(&unknown, &state, &Population::default(), &beside, 10).unwrap_err().contains("KZZ"));
+
+        let dup = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQD"))))]).unwrap();
+        assert!(project(&dup, &state, &Population::default(), &beside, 10).unwrap_err().contains("More than one"));
+
+        let refused = State::with_missing(Table::default(), "NavalRegionControl not recorded");
+        let chosen = SHARES.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
+        assert!(project(&chosen, &refused, &Population::default(), &beside, 10).unwrap_err().contains("NavalRegionControl"));
+
+        let no_countries = Beside::NONE;
+        assert!(project(&chosen, &state, &Population::default(), &no_countries, 10).unwrap_err().contains("world.countries"));
+
+        let model = project(&chosen, &state, &Population::default(), &beside, 10).unwrap();
+        assert!(model.spec.0.unranked.is_some());
+        let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["7", "12", "15"]);
+        let whole_col = model.rows.column(col::WHOLE).unwrap();
+        assert!(matches!(model.rows.cell(1, whole_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("owner unresolved")));
+        assert!(matches!(model.rows.cell(2, whole_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("negative")));
+    }
+}
