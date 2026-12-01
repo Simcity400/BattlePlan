@@ -1009,7 +1009,7 @@ fn a_window_blocked_by_an_earlier_chunk_waits_for_its_repair() {
     assert_eq!(page.hosted(0).body(), &Body::Picture, "after the repair the window is read again");
 }
 
-fn rewrite_hours(root: &Root, instance: &Instance, chunk: Span, hours: &[(i32, Vec<u8>)]) {
+pub(crate) fn rewrite_hours(root: &Root, instance: &Instance, chunk: Span, hours: &[(i32, Vec<u8>)]) {
     let key = stream_key(&root.recording, instance, chunk, Level::Hour);
     assert!(root.cache.discard_stream(&key).unwrap());
     let kept: Vec<&(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h)).collect();

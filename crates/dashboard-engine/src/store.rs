@@ -60,6 +60,7 @@ struct Files<'a> {
     streams: &'a mut Streams,
     failed: Option<(usize, timeline::Error)>,
     reading: Option<usize>,
+    short: bool,
 }
 
 impl Files<'_> {
@@ -72,6 +73,14 @@ impl Files<'_> {
             self.streams.insert(key.clone(), cursor);
         }
         Ok(self.streams.get_mut(&key))
+    }
+
+    fn damage(&mut self) -> Option<(usize, timeline::Error)> {
+        let failed = self.failed.take();
+        if failed.is_some() {
+            return failed;
+        }
+        self.reading.filter(|_| !self.short).map(|chunk| (chunk, timeline::Error::Corrupt(MALFORMED)))
     }
 
     fn fail(&mut self, chunk: usize, error: timeline::Error) -> String {
@@ -89,9 +98,14 @@ impl Files<'_> {
                 if from > through {
                     return Ok(from - 1);
                 }
-                cursor.each_hour(from, through, |hour, bytes| each(hour, bytes)).map(|p| p.shows)
+                let read = cursor.each_hour(from, through, |hour, bytes| each(hour, bytes)).map(|p| p.shows);
+                self.short |= read.as_ref().is_ok_and(|&shows| shows < through);
+                read
             }
-            Ok(None) => return Ok(from - 1),
+            Ok(None) => {
+                self.short = true;
+                return Ok(from - 1);
+            }
             Err(error) => Err(error),
         };
         read.map_err(|error| self.fail(chunk, error))
@@ -261,7 +275,7 @@ impl Store {
     }
 
     fn files<'a>(cache: &'a Cache, recording: &'a Recording, instance: &'a Instance, chunks: &'a [Span], streams: &'a mut Streams) -> Files<'a> {
-        Files { cache, recording, instance, chunks, streams, failed: None, reading: None }
+        Files { cache, recording, instance, chunks, streams, failed: None, reading: None, short: false }
     }
 
     fn supported(&mut self, instance: &Instance, registration: Registration, chunk: usize) -> Result<Frontier, timeline::Error> {
@@ -351,7 +365,7 @@ impl Store {
                 })
             }),
         };
-        let failed = files.failed.take().or_else(|| files.reading.map(|chunk| (chunk, timeline::Error::Corrupt(MALFORMED))));
+        let failed = files.damage();
         match result {
             Ok(Some(window)) => {
                 let through = window.through().min(hour);
@@ -473,3 +487,31 @@ impl Read for Store {
     }
 }
 
+#[cfg(test)]
+mod refusal_tests {
+    use dataset::level::{LEVELS, bucket_of, bucket_start};
+    use timeline::Span;
+
+    use super::{Files, Store, Streams, window_at};
+    use crate::stream_tests::{Root, rewrite_hours, scores, series};
+
+    #[test]
+    fn a_read_refused_because_a_level_lags_its_hour_file_is_not_damage() {
+        let branch = Span::new(0, 4_000).unwrap();
+        let root = Root::new("lagging", branch);
+        let hours = series(branch, 4, &[]);
+        root.write(&scores(), &hours, 1_000, true);
+        let chunk = dataset::chunks(branch)[0];
+        rewrite_hours(&root, &scores(), chunk, &hours);
+        let shift = LEVELS[0];
+        let scope = views::Scope { trailing: None, px: 256, zoom: None };
+        assert_eq!(window_at(branch, scope, 3_000).1, shift, "the window is read from the 16-hour level");
+        let chunks = dataset::chunks(branch);
+        let (instance, mut streams) = (scores(), Streams::new());
+        let mut files: Files<'_> = Store::files(&root.cache, &root.recording, &instance, &chunks, &mut streams);
+        let last = i32::try_from(bucket_start(bucket_of(3_000, shift), shift)).unwrap() + 3;
+        let refused = dataset::chart_read::read(&mut files, None, 0, last, shift).err().expect("a read past the level's frontier is refused");
+        assert!(refused.contains("not stored that far yet"), "{refused}");
+        assert!(files.damage().is_none(), "a level that lags its hour file while the bake runs is read again later, never rebaked");
+    }
+}
