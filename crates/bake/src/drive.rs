@@ -145,6 +145,7 @@ pub(crate) struct Readers<'a> {
     holder_fields: Vec<Vec<usize>>,
     holders: Holders,
     fields: Vec<Vec<Vec<usize>>>,
+    lends: Vec<bool>,
 }
 
 impl<'a> Readers<'a> {
@@ -173,10 +174,11 @@ impl<'a> Readers<'a> {
         };
         let fields = datasets.iter().map(|d| d.inputs().iter().map(declared).collect()).collect();
         let holder_fields = dataset::fold::HOLDER_TABLES.iter().map(declared).collect();
+        let lends = datasets.iter().map(|d| [TableId::TagHolders, TableId::TagNames].iter().all(|table| d.inputs().iter().any(|input| input.table == *table))).collect();
         let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
         let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]);
-        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields }
+        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields, lends }
     }
 
     #[cfg(test)]
@@ -205,8 +207,10 @@ impl<'a> Readers<'a> {
             let share = u64::try_from(folds.len().max(1)).unwrap_or(1);
             costs.iter_mut().for_each(|c| c.fold_ns += spent / share);
         }
-        for (((fold, map), fields), cost) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(costs.iter_mut()) {
-            let ((), spent) = timed(|| fold.hour(&Hour::new(held.hour, fresh, &held.readers, map, &held.before).projecting(fields).lending(&self.holders)));
+        for ((((fold, map), fields), &lends), cost) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.lends).zip(costs.iter_mut()) {
+            let at = Hour::new(held.hour, fresh, &held.readers, map, &held.before).projecting(fields);
+            let at = if lends { at.lending(&self.holders) } else { at };
+            let ((), spent) = timed(|| fold.hour(&at));
             cost.fold_ns += spent;
             cost.hours += 1;
         }

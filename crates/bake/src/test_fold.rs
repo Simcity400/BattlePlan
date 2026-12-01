@@ -213,3 +213,12 @@ pub(crate) static NAVAL: dataset::Dataset = dataset::Dataset {
     series: false,
     open: |_, _| touches(false),
 };
+
+pub(crate) static PEEKS: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(true),
+};
