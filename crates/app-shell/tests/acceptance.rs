@@ -1482,3 +1482,51 @@ fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops
     let given: Vec<&str> = end["keysGiven"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
     assert_eq!(given, ["map Left"], "a key after a click on the map goes to the map");
 }
+
+#[test]
+fn glass_radius_and_chart_motion_restyle_the_app_in_those_values_and_nothing_else() {
+    use app_state::settings::{ChartMotion, Settings};
+    use scene_style::{Appearance, ColourRole, GlassSurface, GlassTier, Mode, RadiusRole, Scale, Theme, Tokens};
+    let resolved = |settings: &Settings| app_shell::style::styled(&app_shell::style::theme(settings, Mode::Dark).unwrap(), 1.0).unwrap().tokens;
+    let defaults = Settings::default();
+    let plain = resolved(&defaults);
+    assert_eq!(plain, Tokens::resolve(Theme::dark(), Scale::ONE), "the default settings resolve today's tokens");
+    assert_eq!(
+        (app_state::settings::GLASS, app_state::settings::CHROME_GLASS, app_state::settings::RADIUS),
+        (Appearance::GLASS, Appearance::CHROME_GLASS, Appearance::RADIUS),
+        "the settings allow the ranges the style resolves"
+    );
+
+    let run = Run::new("appearance");
+    let mut changed = serde_json::to_value(&defaults).unwrap();
+    changed["appearance"]["glass"] = json!(92.0);
+    changed["appearance"]["radius"] = json!(12.0);
+    changed["appearance"]["chart_motion"] = json!("Cinematic");
+    let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(2)]]), &[]);
+    let settings: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
+    assert_eq!((settings.appearance.glass, settings.appearance.radius, settings.appearance.chart_motion), (92.0, 12.0, ChartMotion::Cinematic));
+    assert_ne!(app_shell::style::Look::of(&settings, true, 1.0), app_shell::style::Look::of(&defaults, true, 1.0), "the change restyles the window");
+
+    let styled = resolved(&settings);
+    let (panel, was) = (styled.glass(GlassTier::Full, GlassSurface::Panel), plain.glass(GlassTier::Full, GlassSurface::Panel));
+    assert!(panel.tint.alpha > was.tint.alpha && panel.blur < was.blur, "widget glass is stronger: {panel:?} against {was:?}");
+    assert_eq!(styled.glass(GlassTier::Full, GlassSurface::Chrome).tint, plain.glass(GlassTier::Full, GlassSurface::Chrome).tint, "chrome glass is its own setting");
+    assert_eq!(styled.radius.get(RadiusRole::Panel), plain.radius.get(RadiusRole::Panel) * 1.5);
+    assert!(styled.motion.enter.duration_ms > plain.motion.enter.duration_ms && styled.motion.hover == plain.motion.hover);
+    assert_eq!((styled.appearance.glass, styled.appearance.radius), (92.0, 12.0));
+    let tints = [ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat];
+    for role in ColourRole::ALL.into_iter().filter(|role| !tints.contains(role)) {
+        assert_eq!(styled.colour(role), plain.colour(role), "{} is not a glass tint and does not change", role.name());
+    }
+    let only = Tokens {
+        colour: plain.colour,
+        blur: plain.blur,
+        radius: plain.radius,
+        focus_ring: plain.focus_ring,
+        motion: plain.motion,
+        followers: plain.followers,
+        appearance: plain.appearance,
+        ..styled
+    };
+    assert_eq!(only, plain, "nothing else in the resolved style moves");
+}

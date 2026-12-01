@@ -27,11 +27,13 @@ impl Light {
 struct Out {
     encoder: Encoder,
     bytes: Vec<u8>,
+    checkpoint: bool,
 }
 
 impl Out {
     fn begin(&mut self, hour: i32) {
-        if segment_starts(hour) {
+        self.checkpoint = segment_starts(hour);
+        if self.checkpoint {
             self.encoder.reset();
         }
     }
@@ -113,10 +115,15 @@ impl SeriesOut {
     }
 
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        if std::mem::take(&mut self.out.checkpoint) {
+            self.seed(out);
+            return true;
+        }
         self.out.take(out)
     }
 
     pub fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.checkpoint = false;
         let mark = self.light.mark(&self.absent);
         let listing: Vec<Record> = if self.light == Light::Lit { self.held.iter().map(|(&key, reading)| Record::Set { key, reading: reading.clone() }).collect() } else { Vec::new() };
         self.out.seed(out, &self.absent, mark.into_iter().chain(listing));
@@ -194,10 +201,15 @@ impl HistoryOut {
     }
 
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        if std::mem::take(&mut self.out.checkpoint) {
+            self.seed(out);
+            return true;
+        }
         self.out.take(out)
     }
 
     pub fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.checkpoint = false;
         let mark = self.light.mark(&Arc::from(""));
         let hour = self.hour;
         let listing: Vec<Record> = self.open.iter().map(|(&key, o)| Record::Open { key, lane: o.lane, known: o.known && o.hour == hour }).collect();
