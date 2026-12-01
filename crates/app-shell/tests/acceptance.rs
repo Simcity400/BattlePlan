@@ -3308,6 +3308,29 @@ fn a_widget_drop_uses_the_position_of_the_release_event() {
     assert_eq!(drop(true), drop(false), "a final motion delivered with the release drops where the release is");
 }
 
+fn centre(snapshot: &Value, label: &str) -> (f64, f64) {
+    let b: Vec<f64> = find(snapshot, label).unwrap_or_else(|| panic!("{label} is on screen"))["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+}
+
+#[test]
+fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch() {
+    let run = Run::new("click-then-move");
+    let probe = run.play(script([vec![frames(2)]]), &[]);
+    let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign map"));
+    let end = run.play(script([vec![frames(2), json!({ "click": { "x": settings.0, "y": settings.1 } }), json!({ "move": { "x": map.0, "y": map.1 } }), frames(2)]]), &[]);
+    assert!(end["app"]["location"].to_string().contains("Settings"), "the click on Settings opens Settings although the pointer moved on to Campaign map in the same batch: {}", end["app"]["location"]);
+}
+
+#[test]
+fn a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither() {
+    let run = Run::new("press-drag-release");
+    let probe = run.play(script([vec![frames(2)]]), &[]);
+    let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign map"));
+    let end = run.play(script([vec![frames(2), json!({ "down": { "x": map.0, "y": map.1 } }), json!({ "up": { "x": settings.0, "y": settings.1 } }), frames(2)]]), &[]);
+    assert_eq!(end["app"]["location"], json!("Map"), "a press on Campaign map released on Settings does not open Settings");
+}
+
 fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
     let out = run.attempt(steps, &run.dir.join("end.json"), extra);
     let said = said(&out);

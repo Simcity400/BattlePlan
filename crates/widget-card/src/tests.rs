@@ -408,6 +408,7 @@ fn long_text_in_any_script_is_cut_at_its_column_and_never_overflows_the_card() {
         }
     }
     let d = draw(&kit, &m, 480.0, 600.0);
+    assert_eq!(d.layout.geo.meter, None, "a card without item meters reserves no meter column");
     let list = placed(&d.layout, "l");
     let shown: Vec<String> = list.marks.iter().filter_map(|mk| if let crate::Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
     assert!(shown.iter().any(|s| s.contains("more")), "a long list names how many it leaves out: {shown:?}");
@@ -1385,6 +1386,14 @@ fn embedded_meter_preserves_missing_art() {
     assert_eq!(seam(&cx, &kit, &row, 640.0), Ok(()));
 }
 
+#[test]
+fn embedded_meter_agrees_with_standalone_at_note_threshold() {
+    let kit = Kit::new();
+    let cx = kit.cx().with_art(&NoSprites);
+    let row = MeterRowGen { name: text("Readiness"), art: None, value: Value::Zero, max: known(1), ticks: Vec::new(), note: Some(text("37 d left")), sub: None };
+    assert_eq!(seam(&cx, &kit, &row, 461.5), Ok(()));
+}
+
 fn arb_meter_row() -> impl Strategy<Value = MeterRowGen> {
     let max = prop_oneof![6 => (1i64..300).prop_map(known), 1 => Just(unread()), 1 => Just(Value::Zero), 1 => (1i64..300).prop_map(partial), 1 => (1i64..300).prop_map(at_least)];
     (arb_text(), prop::option::of(prop_oneof![Just("ARV"), Just("BEL")]), arb_value(), max, prop::collection::vec(arb_value(), 0..3), prop::option::of(arb_text()), prop::option::of(arb_text()))
@@ -1449,4 +1458,25 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
     assert_ne!(hit, settled, "mid-glide, Fall Gelb is not yet at its settled row");
     let _ = p.pointer_move(&cx, at);
     assert_eq!(p.tooltip().map(|t| t.anchor), Some(hit), "the tooltip points at Fall Gelb's row as drawn mid-glide");
+}
+
+#[test]
+fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.art_shape(ArtShape::Icon);
+    b.item("a", text("First spirit")).figure("Since", text("Since 12 Jan 1939"));
+    b.item("b", text("Second spirit")).figure("Since", text("Since 8 Mar 1939"));
+    b.item("c", text("Third spirit")).figure("Since", text("Since 21 May 1939"));
+    let mut p = panel((426.0, 218.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let _ = p.patch();
+    let at = p.layout().unwrap().row_rect(0).centre();
+    let _ = p.pointer_move(&cx, at);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(p.patch().bytes() > 0, "hovering a row paints its hover band");
+    assert!(p.scene().last_reconcile().groups_kept >= 2, "unhovered rows stay cached");
 }
