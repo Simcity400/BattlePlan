@@ -65,7 +65,7 @@ fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {
 }
 
 fn zoom_to(model: &TimeChartModel, a: f64, span: f64, cx: &Ctx<'_>) -> Zoom {
-    let (first, last) = (i64::from(model.series.origin()), i64::from(model.hour()));
+    let (first, last) = (i64::from(model.first()), i64::from(model.hour()));
     let total = (last - first).max(1);
     let min = i64::from(cx.styles.time_chart.min_zoom_count).clamp(1, total);
     let span = (span.round() as i64).clamp(min, total);
@@ -80,7 +80,7 @@ fn zoom_to(model: &TimeChartModel, a: f64, span: f64, cx: &Ctx<'_>) -> Zoom {
 fn shown(model: &TimeChartModel, l: &ChartLayout, zoom: Option<Zoom>) -> (i32, i32) {
     match zoom {
         Some(Zoom::Window(a, z)) => (a, z),
-        Some(Zoom::Whole) => (model.series.origin(), model.hour()),
+        Some(Zoom::Whole) => (model.first(), model.hour()),
         None => hours(model, l),
     }
 }
@@ -97,7 +97,7 @@ pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&H
     let h = match hit {
         Some(Hit { target: ChartTarget::Plot | ChartTarget::Gap(_), local, .. }) => {
             let at = (l.x_origin + local.x).round().clamp(0.0, (l.covered.saturating_sub(1)) as f32);
-            l.origin.saturating_add(at as i32)
+            l.origin.saturating_add(at as i32).max(model.first())
         }
         _ => l.hour_at(at.x),
     };
@@ -140,7 +140,7 @@ fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
 }
 
 pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> ChartState {
-    let (first, last) = (model.series.origin(), model.hour());
+    let (first, last) = (model.first(), model.hour());
     let inside = |h: &i32| (first..=last).contains(h);
     let line = |k: &RowKey| model.series.line(k).is_some();
     let mut s = state.clone();
@@ -241,7 +241,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 let factor = if delta.y > 0.0 { ratio } else { ratio.recip() };
                 let pivot = f64::from(l.hour_at(at.x));
                 let (a, z) = (f64::from(a), f64::from(z));
-                let total = (f64::from(model.hour()) - f64::from(model.series.origin())).max(1.0);
+                let total = (f64::from(model.hour()) - f64::from(model.first())).max(1.0);
                 let min = f64::from(cx.styles.time_chart.min_zoom_count).clamp(1.0, total);
                 let old = (z - a).max(1.0);
                 let span = (old * factor).round().clamp(min, total);
@@ -251,7 +251,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
         Input::Key { nav, .. } => {
             let line = s.line.clone();
             let from = s.cursor.unwrap_or(l.hour);
-            let first = model.series.origin();
+            let first = model.first();
             match nav {
                 Nav::Left | Nav::Right => {
                     if let Some(h) = change(model, line.as_ref(), from, *nav == Nav::Right) {
@@ -314,6 +314,8 @@ pub const PART_UNRECORDED: &str = "Not recorded at some of these hours.";
 pub const PART_ABSENT: &str = "Absent at some of these hours.";
 pub const NONE_RECORDED: &str = "Not recorded at any of these hours.";
 pub const NONE_HELD: &str = "Absent at all of these hours.";
+pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
+pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
 
 fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, (i32, i32))> {
     let s = &model.series;
@@ -324,16 +326,28 @@ fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, 
     if sum.flags == 0 {
         return None;
     }
-    let span = (s.hour_of(b << p.shift), s.hour_of(((b + 1) << p.shift) - 1).min(model.hour()));
-    let printed = |v: f32| Fixed::from_f64(f64::from(v)).ok().map(|f| formatted(&Value::known(f), model).exact);
+    let span = (s.hour_of(b << p.shift).max(model.first()), s.hour_of(((b + 1) << p.shift) - 1).min(model.hour()));
+    let printed = |f: Fixed| formatted(&Value::known(f), model).exact;
     let tip = if sum.flags & flag::VALUE != 0 {
-        let range = if sum.min == sum.max { printed(sum.min)? } else { format!("{} – {}", printed(sum.min)?, printed(sum.max)?) };
-        if sum.flags & flag::MISSING != 0 {
-            TipValue::Partial { exact: range, reason: PART_UNRECORDED.to_owned() }
+        let (lo, hi, recorded) = match p.extent(usize::try_from(b - p.first).ok()?) {
+            Some((lo, hi)) => (lo, hi, true),
+            None => (Fixed::from_f64(f64::from(sum.drawn_min())).ok()?, Fixed::from_f64(f64::from(sum.drawn_max())).ok()?, false),
+        };
+        let range = if lo == hi { printed(lo) } else { format!("{} – {}", printed(lo), printed(hi)) };
+        let why = if sum.flags & flag::MISSING != 0 {
+            Some(PART_UNRECORDED)
         } else if sum.flags & flag::ABSENT != 0 {
-            TipValue::Partial { exact: range, reason: PART_ABSENT.to_owned() }
+            Some(PART_ABSENT)
+        } else if sum.flags & flag::PARTIAL != 0 {
+            Some(PART_PARTIAL)
+        } else if !recorded {
+            Some(PLOTTED)
         } else {
-            TipValue::Exact(range)
+            None
+        };
+        match why {
+            Some(reason) => TipValue::Partial { exact: range, reason: reason.to_owned() },
+            None => TipValue::Exact(range),
         }
     } else if sum.flags & flag::MISSING != 0 {
         TipValue::NotRecorded(NONE_RECORDED.to_owned())

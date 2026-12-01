@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
-use widget_core::model::series::{Summary, flag};
+use widget_core::model::series::{Exact, Summary, flag};
 use widget_core::model::{Cell, Paint, Row, RowKey, TableDelta, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
 use widget_time_chart::{TimeChartBuilder, TimeChartModel, Who};
@@ -111,11 +111,11 @@ fn coverage_changes(bands: &mut Vec<Band>, hour: i32, held: &Held) {
     }
 }
 
-pub fn gaps(read: &Read, gains: &[(i32, Gain)]) -> Vec<Band> {
+pub fn gaps(read: &Read, first: i32, gains: &[(i32, Gain)]) -> Vec<Band> {
     let mut out: Vec<Band> = Vec::new();
     let span = |i: usize| {
         let at = read.first + i as i64;
-        (i32::try_from(bucket_start(at, read.shift)).unwrap_or(i32::MIN), i32::try_from(bucket_start(at + 1, read.shift) - 1).unwrap_or(i32::MAX))
+        (i32::try_from(bucket_start(at, read.shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, read.shift) - 1).unwrap_or(i32::MAX))
     };
     for (i, bucket) in read.closed.iter().enumerate() {
         let Some(b) = bucket.get(&RECORDED).filter(|b| dark_only(&b.sum.summary())) else { continue };
@@ -126,7 +126,7 @@ pub fn gaps(read: &Read, gains: &[(i32, Gain)]) -> Vec<Band> {
             _ => out.push((first, Some(last), why)),
         }
     }
-    let at = edge(read);
+    let at = edge(read).max(first);
     if let Some(Held::Missing(why)) = read.entered.get(&RECORDED) {
         let why = said(why);
         match out.last_mut() {
@@ -155,7 +155,8 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     let origin = origin(read);
     let hour = hour.min(slice.through);
     let edge = edge(read);
-    let (gains, spans) = slice.window.gains(None, hour, |g| (g.to_vec(), gaps(read, g)));
+    let first = slice.window.first.max(origin);
+    let (gains, spans) = slice.window.gains(None, hour, |g| (g.to_vec(), gaps(read, first, g)));
     let mut order: Vec<u64> = Vec::new();
     let mut seen: HashSet<u64> = HashSet::new();
     for bucket in &read.closed {
@@ -176,6 +177,9 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
     let mut b = TimeChartBuilder::lines(origin, hour.max(origin), look.measure, look.format.clone());
     if look.step {
         b.step();
+    }
+    if first > origin {
+        b.first(first);
     }
     for (first, last, why) in &spans {
         b.gap(*first, *last, why);
@@ -198,8 +202,9 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
             continue;
         }
         let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&RECORDED), m.get(&key), look.decimals)).collect();
+        let exact = Exact::new(look.decimals, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| (b.sum.min, b.sum.max))).collect());
         let enter = read.entered.get(&key).map(|held| (edge - 1, value(look, held)));
-        b.line(&line_key, who).window(shift, origin, sums, enter).readings(readings);
+        b.line(&line_key, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
     }
     b.build().map_err(|e| e.to_string())
 }

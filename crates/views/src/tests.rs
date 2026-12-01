@@ -590,3 +590,35 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
     let model = crate::history::timeline(&look, &crate::window::Slice { window, through: first }, first).unwrap();
     assert_eq!(model.runs.len(), 1, "the subject seen at the first representable hour is drawn");
 }
+
+#[test]
+fn an_unaligned_branch_start_never_exposes_a_score_before_the_first_recorded_hour() {
+    let mut source = series_hours(101, 159, |hour, out| {
+        if hour < 112 {
+            out.dark(dataset::stream::Dark::Gap(Arc::from("the recorder was not attached")));
+        } else {
+            out.lit();
+            out.set(7, Stored::Value(3));
+        }
+    });
+    let look = score_look();
+    let played = Played::open(&mut source, 101, 140, 4);
+    let model = crate::series::chart(&look, &played.slice(140), 140).unwrap();
+    assert_eq!(model.series.origin(), 96, "the held buckets keep their stored alignment");
+    assert_eq!(model.first(), 101, "the chart starts at the branch's first hour");
+    assert_eq!(gaps_of(&model), [(101, Some(111), "the recorder was not attached".to_owned())], "a wholly dark first bucket is banded from the first recorded hour");
+}
+
+#[test]
+fn the_score_view_hands_the_chart_its_stored_extremes() {
+    let mut source = series_hours(0, 47, |hour, out| {
+        out.lit();
+        out.set(7, Stored::Value(if hour % 2 == 0 { 102_400_001 } else { 10_000 }));
+    });
+    let look = crate::series::Look { decimals: 5, ..score_look() };
+    let played = Played::open(&mut source, 0, 40, 4);
+    let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
+    let prefix = Arc::clone(model.series.line(&RowKey::new("7")).and_then(|l| l.history.prefix()).unwrap());
+    let want = (Fixed::new(10_000, 5).unwrap(), Fixed::new(102_400_001, 5).unwrap());
+    assert_eq!(prefix.extent(0), Some(want), "a held bucket carries the stored integers at the column's scale");
+}

@@ -504,14 +504,34 @@ pub enum PushError {
     Future,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Exact {
+    pub scale: u8,
+    pub units: Box<[(i64, i64)]>,
+}
+
+impl Exact {
+    pub fn new(scale: u8, units: Vec<(i64, i64)>) -> Exact {
+        Exact { scale, units: units.into_boxed_slice() }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Prefix {
     pub shift: u32,
     pub first: u64,
     pub sums: Box<[Summary]>,
+    pub exact: Option<Exact>,
 }
 
 impl Prefix {
+    pub fn extent(&self, i: usize) -> Option<(crate::fixed::Fixed, crate::fixed::Fixed)> {
+        let e = self.exact.as_ref()?;
+        let (lo, hi) = *e.units.get(i)?;
+        self.sums.get(i).filter(|s| s.has_value())?;
+        Some((crate::fixed::Fixed::from_i64(lo, e.scale).ok()?, crate::fixed::Fixed::from_i64(hi, e.scale).ok()?))
+    }
+
     pub fn start(&self) -> u64 {
         self.first << self.shift
     }
@@ -538,7 +558,7 @@ impl Prefix {
     }
 
     fn memory(&self) -> usize {
-        size_of::<Prefix>() + self.sums.len() * size_of::<Summary>()
+        size_of::<Prefix>() + self.sums.len() * size_of::<Summary>() + self.exact.as_ref().map_or(0, |e| e.units.len() * size_of::<(i64, i64)>())
     }
 }
 
@@ -578,7 +598,7 @@ impl PartialEq for History {
 }
 
 impl History {
-    pub fn windowed(shift: u32, first: u64, sums: Vec<Summary>, enter: Option<Point>, edge: u64) -> History {
+    pub fn windowed(shift: u32, first: u64, sums: Vec<Summary>, exact: Option<Exact>, enter: Option<Point>, edge: u64) -> History {
         let mut h = History::default();
         let blocks = edge >> BLOCK_SHIFT;
         for index in 0..blocks {
@@ -587,7 +607,7 @@ impl History {
         h.open = Open::new(u32::try_from(blocks).unwrap_or(u32::MAX), None);
         h.open.extend(u32::try_from(edge & u64::from(BLOCK_HOURS - 1)).unwrap_or(0));
         h.open.enter = enter.filter(|p| u64::from(p.at) < edge);
-        h.prefix = Some(Arc::new(Prefix { shift, first, sums: sums.into_boxed_slice() }));
+        h.prefix = Some(Arc::new(Prefix { shift, first, sums: sums.into_boxed_slice(), exact }));
         h
     }
 
