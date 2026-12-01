@@ -1158,7 +1158,10 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         steps.push(frames(30));
         steps.push(json!({ "snapshot": run.path("settled.json") }));
         steps.push(frames(30));
-        let end = run.play(Value::Array(steps), &["--library", folder.to_str().unwrap()]);
+        let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap()]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() || said.trim_start_matches("battleplan: ").starts_with(app_shell::shell::NOT_SAVED), "seed {seed}: the run fails only by naming a last save that failed: {said}");
+        let end = run.snapshot("end.json");
         assert!(run.dir.join("settled.json").exists(), "seed {seed}: the script ran to its end: exit {} leaving {:#} notices {:?}", end["exit"], end["app"]["leaving"], notices(&end));
         let settled = run.snapshot("settled.json");
         assert_eq!(end["app"]["awaiting"], json!([]), "seed {seed}: nothing is awaited: {:#}", end["app"]["awaiting"]);
@@ -1847,4 +1850,23 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
     let out = command.output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
+}
+
+#[test]
+fn a_refused_bake_and_a_hidden_expired_deadline_both_return_to_idle() {
+    let run = Run::new("idle-refused");
+    let recording = run.recording("campaign");
+    let missing = run.dir.join("no-baker.exe");
+    let settle = || vec![frames(2), json!("settle"), frames(2)];
+    let steps = script([opened(&recording), settle(), vec![frames(180), json!({ "snapshot": run.path("a.json") }), frames(180), json!({ "snapshot": run.path("b.json") })]]);
+    run.play(steps, &["--baker", missing.to_str().unwrap()]);
+    let (a, b) = (run.snapshot("a.json"), run.snapshot("b.json"));
+    assert_eq!(b["frames"]["drawn"], a["frames"]["drawn"], "a waiting dashboard whose bake was refused stops drawing: {:#} {} {:?} {:#}", b["frames"]["lastDrawnBecause"], b["dueFor"], b["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| (w["body"].clone(), w["reason"].clone())).collect::<Vec<_>>(), b["bakes"]);
+
+    let run = Run::new("idle-hidden");
+    let recording = run.recording("campaign");
+    let steps = script([opened(&recording), vec![frames(1), json!("hide"), frames(240), json!({ "snapshot": run.path("hidden.json") })]]);
+    run.play(steps, &["--baker", missing.to_str().unwrap()]);
+    let hidden = run.snapshot("hidden.json");
+    assert!(hidden["nextDue"].as_f64().is_none_or(|due| due > 0.0), "a hidden window has no deadline already due: {} {}", hidden["nextDue"], hidden["dueFor"]);
 }

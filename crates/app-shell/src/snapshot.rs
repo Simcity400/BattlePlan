@@ -52,7 +52,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         .collect();
     let counts = shell.counts;
     let lane = shell.lane();
-    json!({
+    let mut out = json!({
         "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
         "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
         "map": { "showing": showing, "refused": shell.map.refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed },
@@ -98,5 +98,7 @@ pub fn snapshot(shell: &Shell) -> Value {
             "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
         },
         "accessibility": shell.chrome.tree().iter().map(|node| json!({ "depth": node.depth, "role": node.role, "label": node.label, "value": node.value, "focused": node.focused, "bounds": node.bounds.map(|b| [b.min.x, b.min.y, b.max.x, b.max.y]) })).collect::<Vec<_>>(),
-    })
+    });
+    out["nextDue"] = json!(shell.next_due());
+    out
 }
