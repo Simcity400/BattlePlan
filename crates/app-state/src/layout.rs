@@ -513,9 +513,11 @@ fn index_at(at: f32, stride: f32, last: u16) -> u16 {
     index
 }
 
+pub const ROWS: u16 = u16::MAX / 2;
+
 pub fn cell_at(point: (f32, f32), columns: u16, width: f32, metrics: GridMetrics) -> (u16, u16) {
     let Some((across, down)) = stride(columns, width, metrics) else { return (0, 0) };
-    (index_at(point.0, across, columns.max(1) - 1), index_at(point.1, down, u16::MAX - 1))
+    (index_at(point.0, across, columns.max(1) - 1), index_at(point.1, down, ROWS - 1))
 }
 
 pub fn span_at(size: (f32, f32), columns: u16, width: f32, metrics: GridMetrics) -> (u16, u16) {
@@ -530,7 +532,7 @@ pub fn span_at(size: (f32, f32), columns: u16, width: f32, metrics: GridMetrics)
             1
         }
     };
-    (cells(size.0, across, columns.max(1)), cells(size.1, down, u16::MAX))
+    (cells(size.0, across, columns.max(1)), cells(size.1, down, ROWS))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
