@@ -62,9 +62,9 @@ impl Window {
         true
     }
 
-    pub fn gains<R>(&self, after: i32, through: i32, f: impl FnOnce(&[(i32, Gain)]) -> R) -> R {
+    pub fn gains<R>(&self, after: Option<i32>, through: i32, f: impl FnOnce(&[(i32, Gain)]) -> R) -> R {
         let log = self.log.read().unwrap_or_else(PoisonError::into_inner);
-        let from = log.gains.partition_point(|(hour, _)| *hour <= after);
+        let from = after.map_or(0, |after| log.gains.partition_point(|(hour, _)| *hour <= after));
         let to = log.gains.partition_point(|(hour, _)| *hour <= through);
         f(&log.gains[from..to.max(from)])
     }
@@ -100,6 +100,6 @@ impl Slice {
     }
 
     pub fn gains<R>(&self, after: i32, f: impl FnOnce(&[(i32, Gain)]) -> R) -> R {
-        self.window.gains(after, self.through, f)
+        self.window.gains(Some(after), self.through, f)
     }
 }

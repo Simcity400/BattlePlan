@@ -153,6 +153,13 @@ fn coded(generation: u64, grade: u8) -> Memory {
         out.lit();
         let code = Drawn { generation, shows: hour, grade }.code();
         out.set(0, Said::Value(i64::try_from(code.units()).unwrap()));
+        for (key, from, until) in [(40, FIRST, LAST), (30, FIRST + 161, LAST), (10, FIRST + 397, FIRST + 1_203), (20, FIRST + 655, LAST), (10, FIRST + 1_291, LAST)] {
+            if (from..=until).contains(&hour) {
+                out.set(key, Said::Value(i64::from(hour - from) / 50));
+            } else if hour == until + 1 {
+                out.gone(key);
+            }
+        }
         let mut bytes = Vec::new();
         if hour == FIRST {
             out.take(&mut Vec::new());
