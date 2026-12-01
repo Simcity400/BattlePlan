@@ -18,6 +18,7 @@ pub(crate) const GAP: &str = "No session of this branch was recorded at this hou
 pub(crate) enum Folding {
     Chain(Box<dyn Fold>),
     Stream(Box<dyn Stream>),
+    Idle,
 }
 
 impl From<Box<dyn Fold>> for Folding {
@@ -44,6 +45,7 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.hour(at),
             Folding::Stream(stream) => stream.hour(at),
+            Folding::Idle => {}
         }
     }
 
@@ -51,6 +53,25 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.gap_at(hour, why),
             Folding::Stream(stream) => stream.gap(hour, why),
+            Folding::Idle => {}
+        }
+    }
+
+    fn settle(&mut self, chain: bool, stream: bool, scratch: &mut Vec<u8>) {
+        match self {
+            Folding::Chain(fold) if chain || stream => {
+                if !chain {
+                    scratch.clear();
+                    fold.take(scratch);
+                }
+                if !stream && let Some(series) = fold.series() {
+                    scratch.clear();
+                    series.take(scratch);
+                }
+            }
+            Folding::Stream(_) if stream => {}
+            Folding::Idle => {}
+            _ => *self = Folding::Idle,
         }
     }
 
@@ -68,6 +89,7 @@ impl Folding {
                 stream.take(scratch);
                 scratch.clear();
             }
+            Folding::Idle => {}
         }
     }
 
@@ -75,6 +97,7 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.as_mut(),
             Folding::Stream(_) => panic!("a stream has no chain output"),
+            Folding::Idle => panic!("a fold no lane wants has no output"),
         }
     }
 
@@ -82,6 +105,7 @@ impl Folding {
         match self {
             Folding::Chain(fold) => fold.series().is_some_and(|s| s.take(out)),
             Folding::Stream(stream) => stream.take(out),
+            Folding::Idle => false,
         }
     }
 
@@ -93,6 +117,7 @@ impl Folding {
                 }
             }
             Folding::Stream(stream) => stream.seed(out),
+            Folding::Idle => {}
         }
     }
 }
@@ -315,6 +340,8 @@ pub(crate) fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl 
 
 pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool) {
     let mut costs = vec![Cost::default(); folds.len()];
+    let mut wanted = vec![(false, false); folds.len()];
+    let mut scratch = Vec::new();
     for hour in chunk.first()..=chunk.last() {
         let settled = lanes.iter().all(|lane| lane.done.is_some() || lane.complete()) && streams.iter().all(|lane| lane.done.is_some() || lane.complete());
         if stop.load(Ordering::Relaxed) || settled && hour > chunk.first() {
@@ -372,6 +399,16 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
                 Err(Error::Corrupt(_) | Error::WrongDelta { .. } | Error::Codec(_)) => lane.done = Some(Ok(Done::Skipped(Skip::Corrupt))),
                 Err(error) => lane.done = Some(Err(io(error))),
             }
+        }
+        wanted.fill((false, false));
+        for (at, lane) in lanes.iter().enumerate().filter(|(_, lane)| lane.done.is_none()) {
+            wanted[lane.fold.unwrap_or(at)].0 = true;
+        }
+        for lane in streams.iter().filter(|lane| lane.done.is_none()) {
+            wanted[lane.fold].1 = true;
+        }
+        for (fold, &(chain, stream)) in folds.iter_mut().zip(&wanted) {
+            fold.settle(chain, stream, &mut scratch);
         }
     }
     let stopped = stop.load(Ordering::Relaxed);
@@ -446,9 +483,9 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
 pub(crate) fn produce_chains(cache: &Cache, chunk: Span, lanes: &mut [Lane], folds: &mut Vec<Box<dyn Fold>>, feed: &mut dyn Feed, stop: &AtomicBool) {
     let mut wrapped: Vec<Folding> = folds.drain(..).map(Folding::Chain).collect();
     produce(cache, chunk, lanes, &mut [], &mut wrapped, feed, stop);
-    folds.extend(wrapped.into_iter().map(|f| match f {
-        Folding::Chain(fold) => fold,
-        Folding::Stream(_) => unreachable!("only chains were wrapped"),
+    folds.extend(wrapped.into_iter().filter_map(|f| match f {
+        Folding::Chain(fold) => Some(fold),
+        Folding::Stream(_) | Folding::Idle => None,
     }));
 }
 
