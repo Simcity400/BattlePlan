@@ -16,6 +16,13 @@ pub struct Protection {
     pub open: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
     pub recordings: Vec<PathBuf>,
+    pub asked: Option<Box<Asked>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub protection: Protection,
+    pub roots: Vec<PathBuf>,
 }
 
 impl Protection {
@@ -23,7 +30,17 @@ impl Protection {
         let both = |pick: fn(&app_state::settings::Folders) -> &Option<PathBuf>| [pick(saved), pick(session)].into_iter().flatten().cloned().collect::<Vec<_>>();
         let mut folders = both(|folders| &folders.game);
         folders.extend(both(|folders| &folders.user));
-        Self { open, folders, recordings: both(|folders| &folders.recordings) }
+        Self { open, folders, recordings: both(|folders| &folders.recordings), asked: None }
+    }
+
+    pub fn asking(self, asked: Option<&app_state::settings::Folders>, session: &app_state::settings::Folders, roots: &[PathBuf]) -> Self {
+        let asked = asked.map(|asked| Box::new(Asked { protection: Self::of(Vec::new(), asked, session), roots: roots.to_vec() }));
+        Self { asked, ..self }
+    }
+
+    pub fn guarded(&self) -> Vec<PathBuf> {
+        let taken = self.asked.as_deref().filter(|asked| holding(&asked.roots, &asked.protection).is_none());
+        self.folders.iter().chain(taken.into_iter().flat_map(|asked| &asked.protection.folders)).cloned().collect()
     }
 }
 
@@ -158,7 +175,7 @@ pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> 
         }
     }
     match nearest_existing(destination) {
-        Some(ancestor) if within(&ancestor, &protection.folders) => refused(),
+        Some(ancestor) if within(&ancestor, &protection.guarded()) => refused(),
         Some(_) => Ok(()),
         None => Err(format!("{} names no folder that exists, so it was not written.", destination.display())),
     }
@@ -174,6 +191,10 @@ pub fn data_inside(data: &Path, protection: &Protection) -> Result<(), String> {
         return Err(format!("{DATA_INSIDE}: {} is inside one of them.", data.display()));
     }
     Ok(())
+}
+
+pub fn holding(roots: &[PathBuf], protection: &Protection) -> Option<String> {
+    roots.iter().find_map(|root| data_inside(root, protection).err())
 }
 
 pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<Option<String>, String> {
@@ -206,4 +227,26 @@ pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, s
 
 pub fn never() -> AtomicBool {
     AtomicBool::new(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_state::settings::Folders;
+
+    #[test]
+    fn a_pending_folder_protects_exactly_when_its_check_would_take_it() {
+        let dir = std::env::temp_dir().join(format!("battleplan-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (picked, data) = (dir.join("picked"), dir.join("profile").join("data"));
+        std::fs::create_dir_all(&picked).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let roots = [data.clone()];
+        let asked = |user: &Path| Protection::default().asking(Some(&Folders { user: Some(user.to_owned()), ..Folders::default() }), &Folders::default(), &roots);
+        assert!(judge(&Protection::default(), &picked.join("out.json")).is_ok());
+        assert!(judge(&asked(&picked), &picked.join("out.json")).is_err(), "a folder asked for and not yet checked protects at once");
+        let holding = dir.join("profile");
+        assert!(judge(&asked(&holding), &data.join("settings.json")).is_ok(), "a folder its check will refuse never blocks the app's own data");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
