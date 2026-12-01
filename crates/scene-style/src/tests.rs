@@ -1170,3 +1170,13 @@ fn lower_contrast_honours_a_pending_chrome_pairings_recorded_floor() {
     let faint = theme.gate_report().pending.iter().find(|p| p.name == "fixture.faintInk").expect("the pending pairing is reported").worst;
     assert!(faint >= 1.05, "{faint}");
 }
+
+#[test]
+fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
+    let held = Follower { position: 1.0, velocity: 0.0 };
+    assert_eq!(Spring::settling_in(1.0).step(held, 33_554_432.0, 0.0), held, "a zero-length step changes nothing");
+    let moving = Follower { position: 2.5, velocity: -7.0 };
+    assert_eq!(Spring::settling_in(0.4).step(moving, -3.0, 0.0), moving);
+    let decayed = Spring::settling_in(1e-37).step(Follower { position: 0.0, velocity: 0.0 }, 40.0, 1.0 / 60.0);
+    assert_eq!(decayed, Follower { position: 40.0, velocity: 0.0 }, "a spring that has fully decayed is on its target");
+}
