@@ -567,7 +567,8 @@ impl TimeChartModel {
         if b.len() < a.len() || self.spec.0.partly != earlier.spec.0.partly {
             return false;
         }
-        let kept = a.rows().zip(b.rows()).enumerate().all(|(i, (x, y))| x == y || (i + 1 == a.len() && x.key == y.key && x.cells[last] == Cell::Empty && x.cells.iter().zip(&y.cells).enumerate().all(|(c, (p, q))| c == last || p == q)));
+        let forward = |c: &Cell| c.int().is_some_and(|l| l >= i64::from(earlier.hour()));
+        let kept = a.rows().zip(b.rows()).enumerate().all(|(i, (x, y))| x == y || (i + 1 == a.len() && x.key == y.key && x.cells[last] == Cell::Empty && forward(&y.cells[last]) && x.cells.iter().zip(&y.cells).enumerate().all(|(c, (p, q))| c == last || p == q)));
         kept && b.rows().skip(a.len()).all(|r| r.cells[first].int().is_some_and(|f| f > i64::from(earlier.hour())))
     }
 
@@ -696,6 +697,7 @@ pub enum BuildError {
     TwoReadingsAtOneHour { key: RowKey, hour: i32 },
     MarkerOutsideStep { key: RowKey, hour: i32 },
     HourlyInHeld { key: RowKey, hour: i32 },
+    BeforeStep { hour: i32, shown: i32 },
     GapEndsBeforeStart { first: i32, last: i32 },
     OutsideShare { key: RowKey, hour: i32 },
     Schema(&'static str),
@@ -711,6 +713,7 @@ impl fmt::Display for BuildError {
             BuildError::ReadingInGap { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, inside a recording gap"),
             BuildError::TwoReadingsAtOneHour { key, hour } => write!(f, "series {key:?} has two readings at hour {hour}"),
             BuildError::MarkerOutsideStep { key, hour } => write!(f, "marker {key:?} at hour {hour} is outside the hours this step covers"),
+            BuildError::BeforeStep { hour, shown } => write!(f, "a step changes hour {hour}, which the chart already showed through hour {shown}; a step only adds later hours, so the chart is projected anew"),
             BuildError::HourlyInHeld { key, hour } => write!(f, "series {key:?} has a reading at hour {hour}, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading"),
             BuildError::GapEndsBeforeStart { first, last } => write!(f, "a recording gap starting at hour {first} ends before it, at hour {last}"),
             BuildError::OutsideShare { key, hour } => write!(f, "series {key:?} has a reading at hour {hour} that a share cannot show: a share lies between zero and one"),
@@ -730,7 +733,7 @@ impl BuildError {
         }
         let key = match &self {
             BuildError::DuplicateKey(k) | BuildError::ReadingInGap { key: k, .. } | BuildError::TwoReadingsAtOneHour { key: k, .. } | BuildError::MarkerOutsideStep { key: k, .. } | BuildError::HourlyInHeld { key: k, .. } | BuildError::OutsideShare { key: k, .. } => Some(k.clone()),
-            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::Schema(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
+            BuildError::BlankText | BuildError::GapEndsBeforeStart { .. } | BuildError::BeforeStep { .. } | BuildError::Schema(_) | BuildError::Series(_) | BuildError::Refused(_) => None,
         };
         let refusal = widget_core::model::Refusal::new(self.to_string());
         match key {
@@ -908,6 +911,9 @@ fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Result<Vec<Band>, Opti
         }
         if let Some(l) = last.filter(|l| l < first) {
             return Err(Some(BuildError::GapEndsBeforeStart { first: *first, last: l }));
+        }
+        if last.is_some_and(|l| l < base) {
+            return Err(None);
         }
         let band = (*first, last);
         bands.push(band);
@@ -1329,6 +1335,9 @@ impl ChartStep<'_> {
             return Err(e);
         }
         let model = self.model;
+        if let Some(l) = self.gaps.cells.iter().filter_map(|(_, _, c)| c.int().and_then(|v| i32::try_from(v).ok())).find(|l| *l < model.hour()) {
+            return Err(BuildError::BeforeStep { hour: l.saturating_add(1), shown: model.hour() });
+        }
         let bands = stepped_bands(model, &self.gaps).map_err(|e| e.unwrap_or(BuildError::Schema("gaps")))?;
         if model.spec().format == Format::Share {
             shares(&model.series, &self.readings, false)?;
