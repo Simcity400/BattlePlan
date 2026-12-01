@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use replay_data::rows::TableId;
@@ -7,7 +7,7 @@ use widget_core::{Format, Reason, TextValue};
 
 use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG};
 use crate::factories::columns;
-use crate::fold::{self, Countries, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
+use crate::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
 
@@ -51,7 +51,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |instance, facts| Box::new(Army::new(facts.clone(), instance.params.get("count") == Some("host"))),
+    open: |instance, facts| fold::lent(Army::new(facts, instance.params.get("count") == Some("host")), facts, DATASET.inputs),
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -110,14 +110,13 @@ pub(crate) fn split(total: Option<i64>, held: &[(usize, Option<i64>)], groups: u
 }
 
 pub struct Army {
-    facts: Facts,
+    groups: Arc<Groups>,
     host: bool,
-    holding: Holding,
     seen: u64,
     shown: Shown<u32>,
-    countries: Countries,
     totals: HashMap<u32, Option<i64>>,
     mix: HashMap<u32, BTreeMap<u32, Option<i64>>>,
+    literals: HashMap<u32, Arc<str>>,
     named: HashMap<Arc<str>, Arc<Part>>,
     unresolved: bool,
     parts: Vec<Arc<Part>>,
@@ -129,9 +128,10 @@ pub struct Army {
     mix_refused: Option<String>,
     unplaced: Option<(u32, Option<Reason>)>,
     incomplete: BTreeMap<u32, Arc<str>>,
-    last: Option<i32>,
     series: crate::stream_out::SeriesOut,
 }
+
+const FIGURES: usize = 4;
 
 pub const ABSENT: &str = "ArmyTotals holds no row for this slot at this hour";
 
@@ -143,16 +143,15 @@ fn series_reading(total: Option<i64>) -> crate::stream::Reading {
 }
 
 impl Army {
-    pub fn new(facts: Facts, host: bool) -> Self {
+    pub fn new(facts: &Facts, host: bool) -> Self {
         Self {
-            facts,
+            groups: Arc::clone(&facts.groups),
             host,
-            holding: Holding::default(),
             seen: u64::MAX,
             shown: Shown::new(columns(&ARMY)),
-            countries: Countries::default(),
             totals: HashMap::new(),
             mix: HashMap::new(),
+            literals: HashMap::new(),
             named: HashMap::new(),
             unresolved: false,
             parts: Vec::new(),
@@ -164,7 +163,6 @@ impl Army {
             mix_refused: None,
             unplaced: None,
             incomplete: BTreeMap::new(),
-            last: None,
             series: crate::stream_out::SeriesOut::new(ABSENT),
         }
     }
@@ -196,22 +194,27 @@ impl Army {
         }
     }
 
+    fn literal(&mut self, token: u32, tokens: &fold::In<'_>) -> Option<Arc<str>> {
+        if let Some(literal) = self.literals.get(&token) {
+            return Some(Arc::clone(literal));
+        }
+        let literal: Arc<str> = Arc::from(std::str::from_utf8(tokens.text(self.literal, tokens.find(u128::from(token))?)?).ok()?);
+        self.literals.insert(token, Arc::clone(&literal));
+        Some(literal)
+    }
+
     fn part(&mut self, token: u32, tokens: &fold::In<'_>) -> Arc<Part> {
-        let name = self.holding.literal(token, tokens, self.literal).unwrap_or_else(|| {
+        let name = self.literal(token, tokens).unwrap_or_else(|| {
             self.unresolved = true;
             Arc::from(format!("Unresolved sub-unit token {token}"))
         });
-        let groups = &self.facts.groups;
+        let groups = &self.groups;
         Arc::clone(self.named.entry(Arc::clone(&name)).or_insert_with(|| Arc::new(groups.part(&name))))
     }
 
-    fn placed(&self, slot: u32) -> bool {
-        self.totals.contains_key(&slot) && self.holding.held(slot)
-    }
-
-    fn part_set(&mut self, tokens: &fold::In<'_>) -> Vec<Arc<Part>> {
+    fn part_set(&mut self, holders: &Holders, tokens: &fold::In<'_>) -> Vec<Arc<Part>> {
         fold::visit(self.mix.len());
-        let held: Vec<u32> = self.mix.iter().filter(|(slot, _)| self.placed(**slot)).flat_map(|(_, held)| held.keys().copied()).collect();
+        let held: Vec<u32> = self.mix.iter().filter(|(slot, _)| self.totals.contains_key(slot) && holders.holding().held(**slot)).flat_map(|(_, held)| held.keys().copied()).collect();
         let mut keys: BTreeMap<String, Arc<Part>> = BTreeMap::new();
         for token in held {
             let part = self.part(token, tokens);
@@ -223,16 +226,16 @@ impl Army {
     fn columns(&self) -> Vec<Column> {
         let mut out = columns(&ARMY);
         for (i, part) in self.parts.iter().enumerate() {
-            let slot = self.facts.groups.order.get(&part.key).copied().unwrap_or(u32::try_from(i).unwrap_or(0));
+            let slot = self.groups.order.get(&part.key).copied().unwrap_or(u32::try_from(i).unwrap_or(0));
             out.push(Column::new(format!("{PART}{}", part.key), part.label.as_str()).format(Format::Integer).paint(Paint::Series(u8::try_from(slot % 256).unwrap_or(0))));
         }
         out
     }
 
-    fn unplaced(&self) -> (u32, Option<Reason>) {
+    fn unplaced(&self, holders: &Holders) -> (u32, Option<Reason>) {
         fold::visit(self.totals.len());
-        let count = u32::try_from(self.totals.keys().filter(|&&slot| !self.holding.held(slot)).count()).unwrap_or(u32::MAX);
-        (count, self.holding.unresolved().map(|_| reason(UNPLACED_WHY)))
+        let count = u32::try_from(self.totals.keys().filter(|&&slot| !holders.holding().held(slot)).count()).unwrap_or(u32::MAX);
+        (count, holders.holding().unresolved().map(|_| reason(UNPLACED_WHY)))
     }
 
     fn population(&self) -> Population {
@@ -245,14 +248,13 @@ impl Army {
         Population { refused, unplaced, breakdown }
     }
 
-    fn row(&mut self, slot: u32, hour: i32, tokens: &fold::In<'_>) {
+    fn row(&mut self, slot: u32, whole: bool, holders: &Holders, tokens: &fold::In<'_>) {
         let total = self.totals.get(&slot).copied();
-        let (Some(total), Some(country)) = (total, self.countries.get(&self.holding, &self.facts.identities, slot, hour)) else {
+        let (Some(total), Some(country)) = (total, holders.country(slot)) else {
             self.shown.remove(slot);
             self.incomplete.remove(&slot);
             return;
         };
-        let (key, country) = (country.key.clone(), country.cells.clone());
         let missing = total.is_none().then_some(NO_TOTAL);
         let groups = self.parts.len();
         let (values, parts_missing): (Vec<Option<i64>>, Option<&str>) = match &self.mix_refused {
@@ -264,8 +266,7 @@ impl Army {
                 split(total, &held, groups)
             }
         };
-        let mut cells: Vec<Cell> = Vec::with_capacity(7 + groups);
-        cells.extend(country);
+        let mut cells: Vec<Cell> = Vec::with_capacity(FIGURES + 2 + groups);
         cells.push(count(total, missing, None));
         cells.push(parts_missing.map_or(Cell::Empty, |why| Cell::Text(TextValue::NotRecorded(reason(why)))));
         for i in 0..groups {
@@ -279,24 +280,33 @@ impl Army {
                 self.incomplete.remove(&slot);
             }
         }
-        self.shown.set(slot, key, cells);
+        if whole || !self.shown.has(slot) {
+            cells.splice(0..0, country.cells.iter().cloned());
+            self.shown.set(slot, country.key.clone(), cells);
+        } else {
+            for (column, cell) in (FIGURES..).zip(cells) {
+                self.shown.set_cell(slot, column, cell);
+            }
+        }
     }
 }
 
 impl Fold for Army {
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
-        let (holders, names, totals, mix, tokens) = (at.input(0), at.input(1), at.input(2), at.input(3), at.input(4));
+        let held = at.holders();
+        let (holders, totals, mix, tokens) = (at.input(0), at.input(2), at.input(3), at.input(4));
         let mut changed_slots: Vec<u32> = Vec::new();
         let mut gone_slots: Vec<u32> = Vec::new();
-        let mut touched = self.holding.update(&holders, &names);
-        let holders_moved = self.holding.version() != self.seen;
-        self.seen = self.holding.version();
-        let renamed = self.last.is_none_or(|last| self.facts.identities.changes_in(last, at.hour));
-        self.countries.forget(&touched, renamed || holders.whole);
-        let mut all = totals.whole || mix.whole || totals.moved || mix.moved || renamed;
+        if held.whole() {
+            self.literals.clear();
+        }
+        let rekeyed = held.changed();
+        let mut touched: BTreeSet<u32> = BTreeSet::new();
+        let holders_moved = held.holding().version() != self.seen;
+        self.seen = held.holding().version();
+        let mut all = totals.whole || mix.whole || totals.moved || mix.moved || held.renamed();
         let mut shape = holders_moved || totals.whole || mix.whole;
-        self.last = Some(at.hour);
         if totals.whole {
             self.totals = totals.rows().into_iter().map(|(slot, key)| (key as u32, totals.number(self.total, slot))).collect();
         } else {
@@ -354,7 +364,7 @@ impl Fold for Army {
             shape = true;
             all = true;
         }
-        let why = self.holding.refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal(TableId::ArmyTotals)));
+        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal(TableId::ArmyTotals)));
         if let Some(why) = why {
             if !self.refused || totals.moved || holders.moved {
                 self.shown.clear();
@@ -382,7 +392,7 @@ impl Fold for Army {
             shape = true;
         }
         if shape {
-            let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(&tokens) };
+            let parts = if self.mix_refused.is_some() { Vec::new() } else { self.part_set(held, &tokens) };
             if parts != self.parts {
                 self.index = parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
                 self.parts = parts;
@@ -391,15 +401,16 @@ impl Fold for Army {
             }
         }
         if shape || holders_moved || self.unplaced.is_none() {
-            self.unplaced = Some(self.unplaced());
+            self.unplaced = Some(self.unplaced(held));
         }
         if all {
             fold::visit(self.totals.len());
             touched.extend(self.shown.ids());
             touched.extend(self.totals.keys().copied());
         }
+        touched.extend(rekeyed);
         for slot in touched {
-            self.row(slot, at.hour, &tokens);
+            self.row(slot, all || rekeyed.contains(&slot), held, &tokens);
         }
         let population = self.population();
         self.shown.populate(population);
@@ -419,7 +430,7 @@ impl Fold for Army {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = Army::new(self.facts.clone(), self.host);
+        *self = Army::new(&Facts { groups: Arc::clone(&self.groups), ..Facts::default() }, self.host);
         shown.clear();
         shown.reset(columns(&ARMY));
         shown.populate(Population::default());

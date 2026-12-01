@@ -96,7 +96,7 @@ impl Viewer {
 
 pub(crate) fn stream_hours(campaign: &Campaign, registration: Registration, instance: &Instance, chunk: Span) -> Vec<(i32, Vec<u8>)> {
     let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
-    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration]);
+    let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &[registration], &campaign.facts);
     let mut costs = [Cost::default()];
     let mut scratch = Vec::new();
     (chunk.first()..=chunk.last())
