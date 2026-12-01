@@ -51,6 +51,9 @@ mod stream_tests;
 #[cfg(test)]
 mod present_tests;
 
+#[cfg(test)]
+mod seed_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
     WriterBusy,
@@ -122,8 +125,19 @@ pub(crate) fn is_fault(error: &io::Error) -> bool {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Job {
-    pub chunk: Span,
     pub units: Vec<Unit>,
+}
+
+impl Job {
+    fn chunks(&self) -> Vec<Span> {
+        let mut out: Vec<Span> = Vec::new();
+        for unit in &self.units {
+            if !out.contains(&unit.chunk) {
+                out.push(unit.chunk);
+            }
+        }
+        out
+    }
 }
 
 pub(crate) enum Planned {
@@ -163,7 +177,8 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
             }
         }
     }
-    (decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect(), scans)
+    let running = |unit: &Unit| registration_of(&plan.registered, &plan.instances[unit.instance]).is_ok_and(|r| r.seed() == dataset::Seed::RunStart);
+    (decided.into_iter().chain(jobs(&folded, running).into_iter().map(Planned::Fold)).collect(), scans)
 }
 
 pub(crate) fn unsettled(cache: &Cache, keys: &dataset::UnitKeys, chunk: Span) -> Option<Option<dataset::Level>> {
@@ -185,13 +200,22 @@ fn scanned(cache: &Cache, recording: &Recording, registration: dataset::Registra
     chain && stream
 }
 
-pub(crate) fn jobs(units: &[Unit]) -> Vec<Job> {
+pub(crate) fn jobs(units: &[Unit], running: impl Fn(&Unit) -> bool) -> Vec<Job> {
     let mut out: Vec<Job> = Vec::new();
+    let mut carried: Vec<Unit> = Vec::new();
     for unit in units {
-        match out.iter_mut().find(|job| job.chunk == unit.chunk) {
-            Some(job) => job.units.push(unit.clone()),
-            None => out.push(Job { chunk: unit.chunk, units: vec![unit.clone()] }),
+        if running(unit) {
+            carried.push(unit.clone());
+            continue;
         }
+        match out.iter_mut().find(|job| job.units[0].chunk == unit.chunk) {
+            Some(job) => job.units.push(unit.clone()),
+            None => out.push(Job { units: vec![unit.clone()] }),
+        }
+    }
+    if !carried.is_empty() {
+        carried.sort_by_key(|unit| unit.chunk.first());
+        out.insert(out.len().min(1), Job { units: carried });
     }
     out
 }
@@ -400,36 +424,54 @@ pub(crate) fn finish_unit(cache: &Cache, chunk: Span, lanes: &mut UnitLanes) -> 
 }
 
 fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &AtomicBool, withheld: &Withheld) -> Vec<Outcome> {
-    let made: io::Result<Vec<dataset::Registration>> = job.units.iter().map(|u| registration_of(&plan.registered, &plan.instances[u.instance])).collect();
+    let mut held: Vec<usize> = Vec::new();
+    for unit in &job.units {
+        if !held.contains(&unit.instance) {
+            held.push(unit.instance);
+        }
+    }
+    let made: io::Result<Vec<dataset::Registration>> = held.iter().map(|&at| registration_of(&plan.registered, &plan.instances[at])).collect();
     let registered = match made {
         Ok(registered) => registered,
         Err(error) => return job.units.iter().map(|u| (u.clone(), Cost::default(), Err(fault(error.to_string())))).collect(),
     };
-    let mut folds: Vec<drive::Folding> = job.units.iter().zip(&registered).map(|(u, r)| drive::Folding::open(*r, &plan.instances[u.instance], &opened.facts)).collect();
+    let fold_of = |unit: &Unit| held.iter().position(|&at| at == unit.instance).unwrap_or(0);
+    let mut folds: Vec<drive::Folding> = held.iter().zip(&registered).map(|(&at, r)| drive::Folding::open(*r, &plan.instances[at], &opened.facts)).collect();
     let recording = opened.source.replay_ref().recording();
     let mut feed = drive::Readers::new(recording, &opened.recording.segments, &registered, &opened.facts);
-    let mut units: Vec<UnitLanes> = job.units.iter().zip(&registered).enumerate().map(|(i, (u, r))| unit_lanes(&opened.recording, *r, &plan.instances[u.instance], job.chunk, i)).collect();
-    let mut lanes: Vec<drive::Lane> = units.iter_mut().filter_map(|u| u.chain.take()).collect();
-    let mut stream_lanes: Vec<streams::StreamLane> = units.iter_mut().filter_map(|u| u.stream.take()).collect();
-    drive::run_lanes(cache, job.chunk, &mut lanes, &mut stream_lanes, &mut folds, &mut feed, stop, &|at, why| withheld.add(&job.units[at], why));
-    let mut lanes = lanes.into_iter().peekable();
-    let mut stream_lanes = stream_lanes.into_iter().peekable();
-    job.units
-        .iter()
-        .zip(&registered)
-        .enumerate()
-        .map(|(i, (unit, registration))| {
-            let mut held = UnitLanes { chain: lanes.next_if(|l| l.fold == Some(i)), stream: stream_lanes.next_if(|l| l.fold == i) };
-            match finish_unit(cache, job.chunk, &mut held) {
+    let chunks = job.chunks();
+    let mut out = Vec::with_capacity(job.units.len());
+    let mut carried = vec![drive::Carry::default(); folds.len()];
+    for (at, &chunk) in chunks.iter().enumerate() {
+        let here: Vec<&Unit> = job.units.iter().filter(|u| u.chunk == chunk).collect();
+        for (fold, carry) in carried.iter_mut().enumerate() {
+            carry.keep = job.units.iter().any(|u| fold_of(u) == fold && chunks[at + 1..].contains(&u.chunk));
+        }
+        let mut units: Vec<UnitLanes> = here.iter().map(|u| unit_lanes(&opened.recording, registered[fold_of(u)], &plan.instances[u.instance], chunk, fold_of(u))).collect();
+        let mut lanes: Vec<drive::Lane> = units.iter_mut().filter_map(|u| u.chain.take()).collect();
+        let mut stream_lanes: Vec<streams::StreamLane> = units.iter_mut().filter_map(|u| u.stream.take()).collect();
+        let faulted = |fold: usize, why: &str| {
+            if let Some(unit) = here.iter().find(|u| fold_of(u) == fold) {
+                withheld.add(unit, why);
+            }
+        };
+        drive::run_lanes(cache, chunk, (&mut lanes, &mut stream_lanes), &mut folds, &mut feed, stop, &faulted, &mut carried);
+        let mut lanes = lanes.into_iter().peekable();
+        let mut stream_lanes = stream_lanes.into_iter().peekable();
+        for unit in here {
+            let (fold, registration) = (fold_of(unit), registered[fold_of(unit)]);
+            let mut lanes_of = UnitLanes { chain: lanes.next_if(|l| l.fold == Some(fold)), stream: stream_lanes.next_if(|l| l.fold == fold) };
+            out.push(match finish_unit(cache, chunk, &mut lanes_of) {
                 Settles::Done(cost, done) => (unit.clone(), cost, done),
                 Settles::Rebuild(spent) => {
-                    let (mut cost, done) = rebuild_unit(opened, cache, (unit, *registration, &plan.instances[unit.instance]), job.chunk, stop, withheld);
+                    let (mut cost, done) = rebuild_unit(opened, cache, (unit, registration, &plan.instances[unit.instance]), chunk, stop, withheld);
                     drive::add(&mut cost, &spent);
                     (unit.clone(), cost, done)
                 }
-            }
-        })
-        .collect()
+            });
+        }
+    }
+    out
 }
 
 fn rebuild_unit(opened: &Opened, cache: &Cache, (unit, registration, instance): (&Unit, dataset::Registration, &Instance), chunk: Span, stop: &AtomicBool, withheld: &Withheld) -> (Cost, io::Result<Done>) {
@@ -438,7 +480,7 @@ fn rebuild_unit(opened: &Opened, cache: &Cache, (unit, registration, instance): 
     let mut folds = [drive::Folding::open(registration, instance, &opened.facts)];
     let mut chain: Vec<drive::Lane> = lanes.chain.take().into_iter().collect();
     let mut stream: Vec<streams::StreamLane> = lanes.stream.take().into_iter().collect();
-    drive::run_lanes(cache, chunk, &mut chain, &mut stream, &mut folds, &mut feed, stop, &|_, why| withheld.add(unit, why));
+    drive::run_lanes(cache, chunk, (&mut chain, &mut stream), &mut folds, &mut feed, stop, &|_, why| withheld.add(unit, why), &mut []);
     let mut held = UnitLanes { chain: chain.pop(), stream: stream.pop() };
     match finish_unit(cache, chunk, &mut held) {
         Settles::Done(mut cost, done) => {
@@ -589,7 +631,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     };
     let started = std::sync::OnceLock::new();
     let fold = |job: &Job| {
-        let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect(), ..job.clone() };
+        let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect() };
         if job.units.is_empty() {
             return Vec::new();
         }
@@ -601,7 +643,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
             Planned::Fold(job) => fold(job),
-            Planned::Decided(unit, Ok(Done::Present | Done::Baked)) if gone(unit) => fold(&Job { chunk: unit.chunk, units: vec![unit.clone()] }),
+            Planned::Decided(unit, Ok(Done::Present | Done::Baked)) if gone(unit) => fold(&Job { units: vec![unit.clone()] }),
             Planned::Decided(unit, done) => vec![(unit.clone(), Cost::default(), done.clone().map_err(fault))],
         };
         let keyed = outcomes
