@@ -380,3 +380,36 @@ fn a_subject_run_ends_at_its_recorded_expiry_even_when_the_row_stays() {
         "a relation is open through the hour before its recorded end, closes when cancelled though its row stays, and a renewed relation is a run of its own"
     );
 }
+
+#[test]
+fn a_recorded_score_has_the_same_game_units_in_a_bucket_and_at_the_edge() {
+    let mut hours: Vec<HourPlan> = (0..16u8).map(|n| HourPlan::recorded(vec![Op::Score { slot: 0, total: Some(Some(n % 5 + 1)) }])).collect();
+    hours.push(HourPlan::recorded(Vec::new()));
+    let campaign = Plan { start: 8, ..Plan::new(vec![RunPlan::new(hours)]) }.write();
+    let registration = native_world::DATASETS[0];
+    let instance = defaults(registration);
+    let decimals = native_world::score::SCORE.column("total").expect("the score's value column").decimals;
+    assert_eq!(decimals, 5, "a recorded total is in hundred-thousandths of a game-score point");
+    let chunk = campaign.span;
+    let hours = stream_hours(&campaign, registration, &instance, chunk);
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    let mut reader = dataset::level::LevelReader::default();
+    let mut buckets = BTreeMap::new();
+    for (bucket, bytes) in &levels[0] {
+        reader.entry(i64::from(*bucket), bytes, |at, b| {
+            buckets.insert(at, b);
+        }).unwrap();
+    }
+    reader.finish(|at, b| {
+        buckets.insert(at, b);
+    });
+    let (seen, _) = viewed(registration, &hours);
+    let bucket = dataset::level::bucket_of(chunk.first(), 4);
+    let last = i32::try_from(dataset::level::bucket_start(bucket + 1, 4) - 1).unwrap();
+    let Seen::Series(edge) = &seen[usize::try_from(last - chunk.first()).unwrap()] else { panic!("a series") };
+    let summary = buckets[&bucket][&100].sum.summary_scaled(decimals);
+    let at_edge = edge[&100].scaled(decimals).expect("a value").plotted();
+    assert_eq!(summary.last, at_edge, "a bucket's last value and the hour's value are read in the same units");
+    let Held::Value(raw) = edge[&100] else { panic!("a recorded total") };
+    assert!((f64::from(at_edge) - raw as f64 * 1e-5).abs() < 1e-9, "the game's own scale: {raw} is {at_edge} points");
+}
