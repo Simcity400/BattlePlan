@@ -2288,3 +2288,48 @@ fn a_part_entering_from_the_next_reading_is_pickable_once_visible() {
     let drawn = owned_bars(p.layout().unwrap(), 0.5).into_iter().find(|(t, _)| *t == c).map(|(_, r)| r).expect("C's bar");
     assert!(tip.anchor.y0 <= drawn.y0 && drawn.y1 <= tip.anchor.y1 && top <= tip.anchor.y0 && tip.anchor.y1 <= top + height, "around C's bar, within its row: {:?}", tip.anchor);
 }
+
+#[test]
+fn a_bar_part_takes_the_pointer_over_the_full_height_of_its_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BarsBuilder::stacked(1, "Total", Format::Integer, &two_parts());
+    b.share_row("r1", who("Region One", 1), known(100), [(Arc::from("a"), known(40)), (Arc::from("b"), known(60))]);
+    b.share_row("r2", who("Region Two", 2), known(100), [(Arc::from("a"), known(50)), (Arc::from("b"), known(50))]);
+    let model = b.build().unwrap();
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(model, None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let l = p.layout().unwrap();
+    let row0 = &l.visible[0];
+    let row1 = &l.visible[1];
+    let offset = l.rows_top - l.scroll;
+    let (top0, bot0) = (row0.top + offset, row0.top + row0.height + offset);
+    let (top1, bot1) = (row1.top + offset, row1.top + row1.height + offset);
+    let part_a = BarTarget::Part(RowKey::from("r1"), Arc::from("part:a"));
+    let part_b = BarTarget::Part(RowKey::from("r1"), Arc::from("part:b"));
+    let row0_target = BarTarget::Row(RowKey::from("r1"));
+    let part_a2 = BarTarget::Part(RowKey::from("r2"), Arc::from("part:a"));
+    let bars = owned_bars(l, 0.0);
+    let drawn_a = bars.iter().find(|(t, _)| *t == part_a).map(|(_, r)| *r).expect("A's bar");
+    let drawn_b = bars.iter().find(|(t, _)| *t == part_b).map(|(_, r)| *r).expect("B's bar");
+    assert!(drawn_a.y0 > top0 + 1.0 && drawn_a.y1 < bot0 - 1.0, "row band extends above and below bar: {drawn_a:?} in {top0}..{bot0}");
+    let above_y = f32::midpoint(top0, drawn_a.y0);
+    let below_y = f32::midpoint(drawn_a.y1, bot0);
+    let hit_at = |x: f32, y: f32| p.pick(Point::new(x, y)).map(|h| h.target);
+    assert_eq!(hit_at(drawn_a.centre().x, above_y), Some(Target::Body(part_a.clone())), "above part A takes part A");
+    assert_eq!(hit_at(drawn_a.centre().x, below_y), Some(Target::Body(part_a)), "below part A takes part A");
+    assert_eq!(hit_at(drawn_b.centre().x, above_y), Some(Target::Body(part_b.clone())), "above part B takes part B");
+    assert_eq!(hit_at(drawn_b.centre().x, below_y), Some(Target::Body(part_b)), "below part B takes part B");
+    let beside_left = f32::midpoint(l.geo.name_x, l.geo.plot_left);
+    assert_eq!(hit_at(beside_left, above_y), Some(Target::Body(row0_target.clone())), "beside the part in the name column takes the row");
+    if drawn_b.x0 - drawn_a.x1 > 0.5 {
+        let gap_x = f32::midpoint(drawn_a.x1, drawn_b.x0);
+        assert_eq!(hit_at(gap_x, above_y), Some(Target::Body(row0_target)), "in the gap between parts takes the row");
+    }
+    assert_eq!(hit_at(drawn_a.centre().x, f32::midpoint(top1, bot1)), Some(Target::Body(part_a2)), "row 2 is not stolen by row 1's reach");
+    let anchor = p.pick(Point::new(drawn_a.centre().x, above_y)).unwrap().rect;
+    assert!((anchor.x0 - drawn_a.x0).abs() < 0.01 && (anchor.x1 - drawn_a.x1).abs() < 0.01, "horizontal extent stays part A's: {anchor:?} against {drawn_a:?}");
+    assert!((anchor.y0 - top0).abs() < 0.01 && (anchor.y1 - bot0).abs() < 0.01, "vertical extent reaches full row height: {anchor:?} against {top0}..{bot0}");
+}

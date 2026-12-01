@@ -772,6 +772,74 @@ fn the_exact_middle_of_a_gap_where_two_holes_meet_picks_a_hole() {
     assert!(matches!(got, Some(Target::Body(LaneTarget::Hole(..)))), "{got:?} where two holes meet");
 }
 
+#[test]
+fn walking_across_a_lane_at_sub_pixel_steps_always_picks_a_tile_under_the_pointer() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 120, (s, s + 200), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    b.category(Category::new("dry", "Dry", Some(Paint::Series(0))))
+        .category(Category::new("calm", "Calm", None))
+        .category(Category::new("wind", "Wind", Some(Paint::Series(1))));
+    b.gap(s + 40, s + 59, reason("The collector was paused."));
+    b.lane("l", LaneHead::named("Sector Alpha"));
+    let share = |n: i128| Value::known(Fixed::new(n, 2).unwrap());
+    b.run("l", s, Some(s + 19), level(known(35)))
+        .run("l", s + 20, Some(s + 39), Tile::Category("dry".into()))
+        .run("l", s + 60, Some(s + 74), Tile::Category("calm".into()))
+        .run("l", s + 75, Some(s + 89), level(Value::NotApplicable(reason("No traffic"))))
+        .run("l", s + 90, Some(s + 104), Tile::Parts(Arc::from([(Arc::from("dry"), share(60)), (Arc::from("wind"), share(40))])))
+        .run("l", s + 105, None, level(partial(80)));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 200.0));
+    let g = d.layout.geo;
+    let p = &d.layout.visible[0];
+    let tiles: Vec<_> = p.done.iter().chain(&p.live).collect();
+    assert!(tiles.len() >= 6, "expected a contiguous run of tiles, got {}", tiles.len());
+    let x_min = tiles.iter().map(|t| t.rect.from.x0).fold(f32::INFINITY, f32::min);
+    let x_max = tiles.iter().map(|t| t.rect.from.x1).fold(f32::NEG_INFINITY, f32::max);
+    let y = g.rows_top - d.layout.scroll + p.track.centre().y;
+    let mut xs = Vec::new();
+    let steps = ((x_max - x_min) * 4.0).ceil() as usize;
+    for i in 0..=steps {
+        xs.push((x_min + i as f32 * 0.25).min(x_max));
+    }
+    for t in &tiles {
+        for edge in [t.rect.from.x0, t.rect.from.x1] {
+            for candidate in [edge.next_down(), edge, edge.next_up()] {
+                if candidate >= x_min && candidate <= x_max {
+                    xs.push(candidate);
+                }
+            }
+        }
+    }
+    for x in xs {
+        let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
+        let Some(Target::Body(target)) = got else {
+            panic!("dropped pointer at x={x} inside [{x_min}, {x_max}]: got {got:?}");
+        };
+        let under = tiles.iter().any(|t| t.target == target && t.rect.from.x0 <= x && x <= t.rect.from.x1);
+        assert!(under, "picked {target:?} at x={x}, which is not under the pointer");
+    }
+    let mut checked_shared = 0;
+    for (i, a) in tiles.iter().enumerate() {
+        if matches!(a.look, TileLook::Track | TileLook::Nothing) {
+            continue;
+        }
+        for b_tile in &tiles[i + 1..] {
+            if matches!(b_tile.look, TileLook::Track | TileLook::Nothing) {
+                continue;
+            }
+            if a.rect.from.x1 == b_tile.rect.from.x0 {
+                let seam = a.rect.from.x1;
+                let got = d.scene.hit(Point::new(seam, y)).and_then(|k| d.picture.target(k));
+                assert_eq!(got, Some(Target::Body(b_tile.target.clone())), "shared edge at x={seam} must take the later tile");
+                checked_shared += 1;
+            }
+        }
+    }
+    assert!(checked_shared >= 2, "expected abutting painted tiles to verify shared edges, checked {checked_shared}");
+}
+
 fn holes_and_gaps(n: i32) -> Valid<LanesModel> {
     let s = jan_1936();
     let hour = s + 8 * n;

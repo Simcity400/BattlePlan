@@ -6,14 +6,20 @@ use crate::{Point, Rect, Transform};
 pub struct Reach {
     pub pad: f32,
     pub at_least: f32,
+    pub span_x: Option<(f32, f32)>,
+    pub span_y: Option<(f32, f32)>,
 }
 
 fn length(px: f32) -> f32 {
     if px.is_finite() { px.max(0.0) } else { 0.0 }
 }
 
+fn span(a: f32, b: f32) -> Option<(f32, f32)> {
+    (a.is_finite() && b.is_finite()).then(|| (a.min(b), a.max(b)))
+}
+
 impl Reach {
-    pub const EXACT: Reach = Reach { pad: 0.0, at_least: 0.0 };
+    pub const EXACT: Reach = Reach { pad: 0.0, at_least: 0.0, span_x: None, span_y: None };
 
     pub fn pad(self, px: f32) -> Self {
         Self { pad: length(px), ..self }
@@ -23,8 +29,21 @@ impl Reach {
         Self { at_least: length(px), ..self }
     }
 
-    pub(crate) fn bits(self) -> [u32; 2] {
-        [self.pad.to_bits(), self.at_least.to_bits()]
+    pub fn span_x(self, x0: f32, x1: f32) -> Self {
+        Self { span_x: span(x0, x1), ..self }
+    }
+
+    pub fn span_y(self, y0: f32, y1: f32) -> Self {
+        Self { span_y: span(y0, y1), ..self }
+    }
+
+    pub(crate) fn bits(self) -> [u32; 8] {
+        let opt = |s: Option<(f32, f32)>| match s {
+            Some((a, b)) => [1, a.to_bits(), b.to_bits()],
+            None => [0, 0, 0],
+        };
+        let (x, y) = (opt(self.span_x), opt(self.span_y));
+        [self.pad.to_bits(), self.at_least.to_bits(), x[0], x[1], x[2], y[0], y[1], y[2]]
     }
 }
 
@@ -40,6 +59,16 @@ fn grown(lo: f32, hi: f32, at_least: f32) -> (f32, f32) {
     let (lo, hi) = (lo.min(hi), lo.max(hi));
     let need = at_least - (hi - lo);
     if need > 0.0 { (lo - need * 0.5, hi + need * 0.5) } else { (lo, hi) }
+}
+
+fn extend_axis(lo: f32, hi: f32, at_least: f32, span: Option<(f32, f32)>, map: impl Fn(f32) -> f32) -> (f32, f32) {
+    let (mut lo, mut hi) = grown(lo, hi, at_least);
+    if let Some((a, b)) = span {
+        let (sa, sb) = (map(a), map(b));
+        lo = lo.min(sa.min(sb));
+        hi = hi.max(sa.max(sb));
+    }
+    (lo, hi)
 }
 
 fn rounded_box(p: Point, b: Rect, radius: f32, corners: u8) -> f32 {
@@ -89,9 +118,10 @@ pub(crate) fn holds(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>
     let a = posed(r, fraction);
     let xf = |x: f32, y: f32| t.apply(Point::new(x, y));
     let boxed = |b: Rect, radius: f32, corners: u8| {
-        let (x0, x1) = grown(b.x0, b.x1, reach.at_least);
-        let (y0, y1) = grown(b.y0, b.y1, reach.at_least);
-        rounded_box(p, Rect::new(x0, y0, x1, y1), radius, corners) <= reach.pad
+        let (x0, x1) = extend_axis(b.x0, b.x1, reach.at_least, reach.span_x, |x| xf(x, 0.0).x);
+        let (y0, y1) = extend_axis(b.y0, b.y1, reach.at_least, reach.span_y, |y| xf(0.0, y).y);
+        let rad = if reach.span_x.is_some() || reach.span_y.is_some() { 0.0 } else { radius };
+        x1 + reach.pad > x0 - reach.pad && y1 + reach.pad > y0 - reach.pad && rounded_box(p, Rect::new(x0, y0, x1, y1), rad, corners) <= reach.pad
     };
     let inside = match r.kind {
         kind::RECT => boxed(sorted(xf(a[0], a[1]), xf(a[2], a[3])), r.b[0], r.flags),
@@ -101,25 +131,34 @@ pub(crate) fn holds(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>
             let o = glyph_origin(t, a);
             boxed(Rect::new(o.x + b.x0, o.y + b.y0, o.x + b.x1, o.y + b.y1), 0.0, 0)
         }),
-        kind::CAPSULE => segment(p, xf(a[0], a[1]), xf(a[2], a[3])) - r.b[0].max(reach.at_least * 0.5) <= reach.pad,
+        kind::CAPSULE => {
+            if reach.span_x.is_some() || reach.span_y.is_some() {
+                boxed(sorted(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]), 0.0, 0)
+            } else {
+                segment(p, xf(a[0], a[1]), xf(a[2], a[3])) - r.b[0].max(reach.at_least * 0.5) <= reach.pad
+            }
+        }
         kind::TRAPEZOID => {
             let (xa, xb) = (xf(a[0], 0.0).x, xf(a[1], 0.0).x);
             let (ta, tb, bottom) = (xf(0.0, a[2]).y, xf(0.0, a[3]).y, xf(0.0, r.b[0]).y);
-            let (lo, hi) = grown(xa, xb, reach.at_least);
+            let (lo, hi) = extend_axis(xa, xb, reach.at_least, reach.span_x, |x| xf(x, 0.0).x);
             let u = if xb != xa { ((p.x - xa) / (xb - xa)).clamp(0.0, 1.0) } else { 0.0 };
-            let (y0, y1) = grown(lerp(ta, tb, u), bottom, reach.at_least);
+            let (y0, y1) = extend_axis(lerp(ta, tb, u), bottom, reach.at_least, reach.span_y, |y| xf(0.0, y).y);
             p.x >= lo - reach.pad && p.x <= hi + reach.pad && p.y >= y0 - reach.pad && p.y <= y1 + reach.pad
         }
         kind::BAND => {
             let (xa, xb) = (xf(r.b[0], 0.0).x, xf(r.b[1], 0.0).x);
-            let (lo, hi) = grown(xa, xb, reach.at_least);
+            let (lo, hi) = extend_axis(xa, xb, reach.at_least, reach.span_x, |x| xf(x, 0.0).x);
             let u = if xb != xa { (p.x - xa) / (xb - xa) } else { 0.0 };
             let e = band_ease(u, r.b[2]).0;
             let y = |v: f32| xf(0.0, v).y;
-            let (y0, y1) = grown(y(lerp(a[0], a[2], e)), y(lerp(a[1], a[3], e)), reach.at_least);
-            p.x >= lo - reach.pad && p.x <= hi + reach.pad && p.y >= y0 - reach.pad && p.y <= y1 + reach.pad
+            let (y0, y1) = extend_axis(y(lerp(a[0], a[2], e)), y(lerp(a[1], a[3], e)), reach.at_least, reach.span_y, y);
+            hi > lo && y1 > y0 && p.x >= lo - reach.pad && p.x <= hi + reach.pad && p.y >= y0 - reach.pad && p.y <= y1 + reach.pad
         }
         kind::SECTOR => {
+            if !(a.iter().all(|v| v.is_finite()) && a[1] > a[0]) {
+                return false;
+            }
             let c = xf(r.b[0], r.b[1]);
             let (r0, r1) = grown(a[0], a[1], reach.at_least);
             let half = (a[3] - a[2]).abs() * 0.5;
@@ -160,17 +199,28 @@ pub(crate) fn extent(r: &Record, t: &Transform, fraction: f32, text: Option<Rect
             let ys = a.map(|v| xf(0.0, v).y);
             Rect::new(xa.min(xb), ys.iter().copied().fold(f32::INFINITY, f32::min), xa.max(xb), ys.iter().copied().fold(f32::NEG_INFINITY, f32::max))
         }
-        kind::SECTOR => crate::scene::arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3])),
+        kind::SECTOR => {
+            if !(a.iter().all(|v| v.is_finite()) && a[1] > a[0]) {
+                return None;
+            }
+            crate::scene::arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3]))
+        }
         _ => return None,
     };
     let finite = [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite());
     (finite && b.x1 >= b.x0 && b.y1 >= b.y0).then_some(b)
 }
 
-fn grow_reach(b: Rect, reach: Reach) -> Rect {
-    let (x0, x1) = grown(b.x0, b.x1, reach.at_least);
-    let (y0, y1) = grown(b.y0, b.y1, reach.at_least);
+fn grow_reach(b: Rect, t: &Transform, reach: Reach) -> Rect {
+    let (x0, x1) = extend_axis(b.x0, b.x1, reach.at_least, reach.span_x, |x| t.apply(Point::new(x, 0.0)).x);
+    let (y0, y1) = extend_axis(b.y0, b.y1, reach.at_least, reach.span_y, |y| t.apply(Point::new(0.0, y)).y);
     Rect::new(x0 - reach.pad, y0 - reach.pad, x1 + reach.pad, y1 + reach.pad)
+}
+
+pub(crate) fn reach_extent(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>, reach: Reach) -> Option<Rect> {
+    let b = extent(r, t, fraction, text)?;
+    let reach = if r.kind == kind::SECTOR { Reach { span_x: None, span_y: None, ..reach } } else { reach };
+    Some(grow_reach(b, t, reach))
 }
 
 fn sector_bounds(c: Point, r0: f32, r1: f32, lo: f32, hi: f32, pad: f32) -> Option<Rect> {
@@ -193,33 +243,40 @@ fn sector_bounds(c: Point, r0: f32, r1: f32, lo: f32, hi: f32, pad: f32) -> Opti
 fn bounds_at(r: &Record, t: &Transform, a: [f32; 4], text: Option<Rect>, reach: Reach) -> Option<Rect> {
     let xf = |x: f32, y: f32| t.apply(Point::new(x, y));
     let b = match r.kind {
-        kind::RECT | kind::ART | kind::GLASS | kind::HATCH => grow_reach(sorted(xf(a[0], a[1]), xf(a[2], a[3])), reach),
+        kind::RECT | kind::ART | kind::GLASS | kind::HATCH => grow_reach(sorted(xf(a[0], a[1]), xf(a[2], a[3])), t, reach),
         kind::GLYPH => {
             let b = text?;
             let o = glyph_origin(t, a);
-            grow_reach(Rect::new(o.x + b.x0, o.y + b.y0, o.x + b.x1, o.y + b.y1), reach)
+            grow_reach(Rect::new(o.x + b.x0, o.y + b.y0, o.x + b.x1, o.y + b.y1), t, reach)
         }
         kind::CAPSULE => {
-            let rad = r.b[0].max(reach.at_least * 0.5) + reach.pad;
-            sorted(xf(a[0], a[1]), xf(a[2], a[3])).inset(-rad)
+            if reach.span_x.is_some() || reach.span_y.is_some() {
+                grow_reach(sorted(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]), t, reach)
+            } else {
+                let rad = r.b[0].max(reach.at_least * 0.5) + reach.pad;
+                sorted(xf(a[0], a[1]), xf(a[2], a[3])).inset(-rad)
+            }
         }
         kind::TRAPEZOID => {
             let (xa, xb) = (xf(a[0], 0.0).x, xf(a[1], 0.0).x);
-            let (x0, x1) = grown(xa, xb, reach.at_least);
+            let (x0, x1) = extend_axis(xa, xb, reach.at_least, reach.span_x, |x| xf(x, 0.0).x);
             let (ta, tb, bottom) = (xf(0.0, a[2]).y, xf(0.0, a[3]).y, xf(0.0, r.b[0]).y);
-            let (ya0, ya1) = grown(ta, bottom, reach.at_least);
-            let (yb0, yb1) = grown(tb, bottom, reach.at_least);
+            let (ya0, ya1) = extend_axis(ta, bottom, reach.at_least, reach.span_y, |y| xf(0.0, y).y);
+            let (yb0, yb1) = extend_axis(tb, bottom, reach.at_least, reach.span_y, |y| xf(0.0, y).y);
             Rect::new(x0 - reach.pad, ya0.min(yb0) - reach.pad, x1 + reach.pad, ya1.max(yb1) + reach.pad)
         }
         kind::BAND => {
             let (xa, xb) = (xf(r.b[0], 0.0).x, xf(r.b[1], 0.0).x);
-            let (x0, x1) = grown(xa, xb, reach.at_least);
+            let (x0, x1) = extend_axis(xa, xb, reach.at_least, reach.span_x, |x| xf(x, 0.0).x);
             let y = |v: f32| xf(0.0, v).y;
-            let (ya0, ya1) = grown(y(a[0]), y(a[1]), reach.at_least);
-            let (yb0, yb1) = grown(y(a[2]), y(a[3]), reach.at_least);
+            let (ya0, ya1) = extend_axis(y(a[0]), y(a[1]), reach.at_least, reach.span_y, y);
+            let (yb0, yb1) = extend_axis(y(a[2]), y(a[3]), reach.at_least, reach.span_y, y);
             Rect::new(x0 - reach.pad, ya0.min(yb0) - reach.pad, x1 + reach.pad, ya1.max(yb1) + reach.pad)
         }
         kind::SECTOR => {
+            if !(a.iter().all(|v| v.is_finite()) && a[1] > a[0]) {
+                return None;
+            }
             let (r0, r1) = grown(a[0], a[1], reach.at_least);
             sector_bounds(xf(r.b[0], r.b[1]), r0, r1, a[2].min(a[3]), a[2].max(a[3]), reach.pad)?
         }
@@ -237,6 +294,10 @@ pub(crate) fn bounds(r: &Record, t: &Transform, fraction: Option<f32>, text: Opt
         return bounds_at(r, t, posed(r, f), text, reach);
     }
     if r.kind == kind::SECTOR {
+        let valid = |v: [f32; 4]| v.iter().all(|x| x.is_finite()) && v[1] > v[0];
+        if !(valid(r.f) && valid(r.a)) {
+            return None;
+        }
         let c = t.apply(Point::new(r.b[0], r.b[1]));
         let (r0a, r1a) = grown(r.f[0], r.f[1], reach.at_least);
         let (r0b, r1b) = grown(r.a[0], r.a[1], reach.at_least);
