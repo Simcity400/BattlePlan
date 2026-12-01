@@ -14,7 +14,7 @@ use crate::facts::{bands_at, data_extent, end_piece, glides, stepped};
 use crate::family::TimeChart;
 pub use crate::facts::{Piece, Raw, formatted, name_of, split, uneven};
 use crate::facts::{qualified, said_at, said_last};
-use crate::model::{Form, Interpolation, Role, Span, TimeChartModel, col};
+use crate::model::{Answer, Form, Interpolation, Role, Span, TimeChartModel, col};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChartTarget {
@@ -116,7 +116,7 @@ pub struct LinePlace {
     pub opacity: f32,
     pub area: bool,
     pub head: Option<Head>,
-    pub last: Option<Reading>,
+    pub now: Option<Answer>,
     pub spoken: Spoken,
 }
 
@@ -336,12 +336,18 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
     }
 }
 
+fn valued(answer: Option<Answer>) -> Option<(i32, f32)> {
+    match answer? {
+        Answer::At { hour, value } => Some((hour, value.measured()?.plotted())),
+        Answer::Listed { .. } | Answer::Absent { .. } | Answer::Dark { .. } | Answer::Held { .. } => None,
+    }
+}
+
 fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, shift: u32, shown: Option<Shown>) -> Option<Head> {
     let s = &model.series;
     let line = s.line(key)?;
     let at = s.covered().checked_sub(1)?;
-    let p = line.history.at(at)?;
-    let v = p.reading.drawn()?;
+    let (_, v) = valued(model.answer(key, model.hour()))?;
     let head = at as f32;
     let last = end_piece(&line.history, shift, at >> shift, head, true).filter(|p| p.sum.has_value());
     let from = last.map_or(Point::new(head, v), |p| Point::new(p.x, p.sum.last));
@@ -350,10 +356,8 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
     let next = next
         .filter(|n| glides(model, n, key))
         .and_then(|n| {
-            let nl = n.series.line(key)?;
             let na = n.series.covered().checked_sub(1)?;
-            let np = nl.history.at(na)?;
-            let ny = np.reading.drawn()?;
+            let (_, ny) = valued(n.answer(key, n.hour()))?;
             let y = if step { v } else { ny };
             Some(Point::new((i64::from(n.series.hour_of(na)) - i64::from(s.origin())) as f32, y))
         })
@@ -404,7 +408,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             (Some(a), Some(b)) => stepped(a, b).1,
             _ => false,
         };
-        Prior { model: p.model, extends: extends && p.model.spec == model.spec && p.model.looks == model.looks, still, heads: still && next_same, layout: p.layout }
+        Prior { model: p.model, extends: extends && p.model.spec == model.spec && p.model.looks == model.looks && model.coverage_extends(p.model), still, heads: still && next_same, layout: p.layout }
     });
     let mut prior = prior;
     let st: &TimeChartStyle = &cx.styles.time_chart;
@@ -428,9 +432,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         .iter()
         .enumerate()
         .map(|(index, l)| {
-            let last = l.history.last();
+            let now = model.answer(&l.key, model.hour());
             match prior.as_mut().filter(|p| p.extends).and_then(|p| p.layout.lines.get_mut(index)).filter(|b| b.key == l.key) {
-                Some(b) if b.last == last => std::mem::take(&mut b.spoken),
+                Some(b) if b.now == now => std::mem::take(&mut b.spoken),
                 Some(b) => spoken(model, &l.key, Some(std::mem::take(&mut b.spoken.name))),
                 None => spoken(model, &l.key, None),
             }
@@ -447,8 +451,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             }
             let Some(line) = s.line(k) else { continue };
             let Some(p) = line.history.last() else { continue };
-            let Some(v) = p.reading.drawn() else { continue };
-            if head - p.at as f32 > recency {
+            let Some((at, v)) = valued(model.answer(k, model.hour())) else { continue };
+            if (i64::from(model.hour()) - i64::from(at)) as f32 > recency {
                 continue;
             }
             let anchor_now = match spec.form {
@@ -459,12 +463,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 }
             };
             let gliding = spec.form == Form::Lines && spec.interpolation == Interpolation::Linear;
-            let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| n.series.line(k)?.history.last()?.reading.drawn()).unwrap_or(anchor_now);
+            let next_v = next.filter(|n| gliding && glides(model, n, k)).and_then(|n| valued(n.answer(k, n.hour()))).map_or(anchor_now, |(_, y)| y);
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| &e.key == k));
             let (value, value_ink) = match before.filter(|e| e.reading == p) {
                 Some(e) => (e.value.clone(), e.value_ink),
                 None => {
-                    let negative = matches!(s.value(&p.reading).measured(), Some(f) if f.is_negative());
+                    let negative = v < 0.0;
                     (cx.shape(&spokens[i].printed, TypeRole::Data, None), cx.ink(if negative { st.negative_value_ink } else { st.value_ink }))
                 }
             };
@@ -619,8 +623,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let (colour, width, opacity, area) = line_look(model, &l.key, state, cx);
             let spoken = std::mem::take(&mut spokens[index]);
             let head = if spec.form == Form::Lines && in_view { head_of(model, next, &l.key, shift, spoken.shown) } else { None };
-            let last = l.history.last();
-            LinePlace { index, key: l.key.clone(), lineage: l.lineage, colour, width, opacity, area, head, last, spoken }
+            let now = model.answer(&l.key, model.hour());
+            LinePlace { index, key: l.key.clone(), lineage: l.lineage, colour, width, opacity, area, head, now, spoken }
         })
         .collect();
     let stack_key = Key::of((
@@ -839,7 +843,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Option<
             break;
         }
         let Some(said) = said_at(model, &line.key, hour) else { continue };
-        let Some(m) = said.value.value().measured() else { continue };
+        let Some(m) = said.measured else { continue };
         dots.push(Dot { key: line.key.clone(), value: m.plotted(), colour: line.colour, shown: said.shown() });
     }
     let nearest = state.line.clone().or_else(|| {

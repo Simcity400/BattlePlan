@@ -539,7 +539,7 @@ impl Store {
             let gains = tagged(std::mem::take(&mut read.gains), shift);
             let edge = read.edge.clone();
             let through = edge.through.unwrap_or(edge.from.saturating_sub(1));
-            let window = Window::new(Base::Series(read), first, through, gains);
+            let window = Window::new(Base::Series(Box::new(read)), first, through, gains);
             return Ok(Some((Held { window: Arc::downgrade(&window), generation: 0, first, shift, edge: Some(edge), decoder: Decoder::default() }, window)));
         }
         let chunks = files.chunks;

@@ -4,8 +4,7 @@ use widget_core::list::ListRules;
 use widget_core::model::RowKey;
 use widget_core::model::series::Point;
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
-use widget_core::model::series::flag;
-use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, Skeleton, TextValue, Value};
+use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
 
 use crate::facts::{said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted};
@@ -374,43 +373,19 @@ pub const NONE_HELD: &str = "Absent at all of these hours.";
 pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
 pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
 pub const PARTLY_ABSENT: &str = "Absent where recorded; not recorded at some of these hours.";
+pub const PARTLY_MISSING: &str = "Listed without a recorded value at some of these hours; not recorded at some of these hours.";
+pub const NONE_MIXED: &str = "Listed without a recorded value at some of these hours and absent at the others.";
 
-fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, (i32, i32))> {
-    let Some(crate::model::Answer::Held { first, last, sum, exact, partly }) = model.answer(key, hour) else { return None };
-    if sum.flags == 0 {
-        return None;
+fn held_note(held: &[((i32, i32), String)]) -> Option<String> {
+    let first = held.first()?.0;
+    if held.iter().all(|(span, _)| *span == first) {
+        return Some(format!("{}: {HELD}", widget_core::date::format_date_range(first.0, first.1)));
     }
-    let printed = |f: Fixed| formatted(&Value::known(f), model).exact;
-    let tip = if sum.flags & flag::VALUE != 0 {
-        let (lo, hi, recorded) = match exact {
-            Some((lo, hi)) => (lo, hi, true),
-            None => (Fixed::from_f64(f64::from(sum.drawn_min())).ok()?, Fixed::from_f64(f64::from(sum.drawn_max())).ok()?, false),
-        };
-        let range = if lo == hi { printed(lo) } else { format!("{} – {}", printed(lo), printed(hi)) };
-        let why = if partly || sum.flags & flag::MISSING != 0 {
-            Some(PART_UNRECORDED)
-        } else if sum.flags & flag::ABSENT != 0 {
-            Some(PART_ABSENT)
-        } else if sum.flags & flag::PARTIAL != 0 {
-            Some(PART_PARTIAL)
-        } else if !recorded {
-            Some(PLOTTED)
-        } else {
-            None
-        };
-        match why {
-            Some(reason) => TipValue::Partial { exact: range, reason: reason.to_owned() },
-            None => TipValue::Exact(range),
-        }
-    } else if partly {
-        TipValue::NotRecorded(PARTLY_ABSENT.to_owned())
-    } else if sum.flags & flag::MISSING != 0 {
-        TipValue::NotRecorded(NONE_RECORDED.to_owned())
-    } else {
-        TipValue::NotApplicable(NONE_HELD.to_owned())
-    };
-    let name = crate::facts::name_of(model.name(key)).drawn;
-    Some((TipRow::new(name, tip).at(first), (first, last)))
+    let mut spans: Vec<(i32, i32)> = held.iter().map(|(span, _)| *span).collect();
+    spans.sort_unstable();
+    spans.dedup();
+    let each: Vec<String> = spans.iter().map(|&(a, z)| format!("{} for {}", widget_core::date::format_date_range(a, z), held.iter().filter(|(s, _)| *s == (a, z)).map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))).collect();
+    Some(format!("{}: {HELD}", each.join("; ")))
 }
 
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
@@ -418,30 +393,26 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
     match target {
         ChartTarget::Hour(h) => {
             let mut rows = Vec::new();
-            let mut held = None;
+            let mut held = Vec::new();
             let nearest = l.hover.as_ref().and_then(|x| x.nearest.clone());
             for line in s.lines() {
-                let row = match said_at(model, &line.key, *h) {
-                    Some(said) => said.row(),
-                    None => {
-                        let Some((row, span)) = held_row(model, &line.key, *h) else { continue };
-                        held = Some(span);
-                        row
-                    }
-                };
-                let mut row = row.swatch(model.paint(&line.key));
+                let Some(said) = said_at(model, &line.key, *h) else { continue };
+                if let Some(span) = said.span {
+                    held.push((span, said.name.drawn.clone()));
+                }
+                let mut row = said.row().swatch(model.paint(&line.key));
                 if nearest.as_ref() == Some(&line.key) {
                     row = row.tone(Tone::Positive);
                 }
                 rows.push(row);
             }
             let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
-            let note = held.map(|(a, z)| format!("{}: {HELD}", widget_core::date::format_date_range(a, z)));
+            let note = held_note(&held);
             Some(Tooltip { title: format_date_time(*h), hour: Some(*h), rows, note, anchor: Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1) })
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
-            let mut rows = vec![TipRow::new(said.value.label, said.tip()).swatch(model.paint(k)).at(said.at)];
+            let mut rows = vec![TipRow::new(said.label, said.tip()).swatch(model.paint(k)).at(said.at)];
             rows.extend(l.labels.iter().find(|e| &e.key == k).and_then(|e| e.unshown.as_deref()).map(crate::facts::unshown_row));
             Some(Tooltip { title: said.name.drawn, hour: Some(said.at), rows, note: None, anchor: l.plot })
         }

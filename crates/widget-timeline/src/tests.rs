@@ -1484,4 +1484,37 @@ fn a_gap_step_validates_only_the_changed_gap_without_cloning_the_model() {
     let mut spec = m.spec.0.clone();
     spec.gaps[3].last = Some(FIRST + 4_000);
     assert!(m.apply(&TimelineDelta { spec: Some(spec), ..TimelineDelta::default() }).is_err(), "an edit to an earlier gap is still checked");
+    use crate::model::{KINDS, Kind, L, LANES, R, UNTILS, Until, run_key, tag};
+    use widget_core::model::{LogDelta, Row, TableDelta};
+    let mut b = TimelineBuilder::new(hour, FIRST);
+    for k in 0..100 {
+        b.gap(FIRST + 10 * k, Some(FIRST + 10 * k + 2), crate::Darkness::Gap, reason("Not read"));
+    }
+    b.lane("a", text("Pairs"));
+    for i in 0..1_500 {
+        b.run("a", &format!("r{i}"), FIRST + 1_100, None).label(text("Pair"));
+    }
+    let mut m = v(b.build().unwrap().into_model());
+    let mut lane = vec![Cell::Empty; LANES.len()];
+    lane[L::Name.at()] = Cell::Text(text("New"));
+    lane[L::Kind.at()] = Cell::Int(tag(KINDS, &Kind::Lane));
+    let mut run = vec![Cell::Empty; crate::model::RUNS.len()];
+    run[R::Lane.at()] = Cell::Key(RowKey::from("b"));
+    run[R::Start.at()] = Cell::Int(i64::from(hour + 1));
+    run[R::Shape.at()] = Cell::Int(tag(crate::model::SHAPES, &crate::model::Shape::Bar));
+    run[R::Since.at()] = Cell::Int(tag(crate::model::SINCES, &crate::model::Since::Seen));
+    run[R::Until.at()] = Cell::Int(tag(UNTILS, &Until::Seen));
+    let end = u32::try_from(R::End.at()).unwrap();
+    let until = u32::try_from(R::Until.at()).unwrap();
+    let cells = (0..1_500).flat_map(|i| [(run_key("a", &format!("r{i}")), end, Cell::Int(i64::from(hour))), (run_key("a", &format!("r{i}")), until, Cell::Int(tag(UNTILS, &Until::Unseen)))]).collect();
+    let gaps = crate::GapStep { tail: None, appended: vec![crate::Gap { first: hour + 1, last: None, kind: crate::Darkness::Blind, reason: reason("Not read") }] };
+    let delta = TimelineDelta { hour: Some(hour + 1), gaps, lanes: TableDelta { inserted: vec![Row { key: RowKey::from("b"), cells: lane }], ..TableDelta::default() }, runs: LogDelta { appended: vec![Row { key: run_key("b", "n"), cells: run }], cells, ..LogDelta::default() }, ..TimelineDelta::default() };
+    crate::model::CLONES.with(|c| c.set(0));
+    crate::model::EDITS.with(|c| c.set(0));
+    m.apply(&delta).unwrap();
+    assert_eq!(crate::model::CLONES.with(std::cell::Cell::get), 0, "a gap that closes 1,500 runs while a lane is introduced clones no part of the model");
+    let edits = crate::model::EDITS.with(std::cell::Cell::get);
+    assert!(edits <= 3_000, "it applies each run's two edits once, not against every row: {edits}");
+    assert_eq!((m.spec.0.gaps.len(), m.open_runs().count(), m.lanes.len()), (101, 1, 2));
+    assert_eq!(TimelineDelta::from_bytes(&delta.to_bytes()).unwrap(), delta, "the gap step survives the codec");
 }

@@ -210,7 +210,7 @@ impl World {
             let mut read = chart_read::read(memory, None, first, through, shift).unwrap();
             let gains = tagged(std::mem::take(&mut read.gains), shift);
             let edge = read.edge.clone();
-            self.windows.insert(key, (Window::new(Base::Series(read), first, through, gains), edge, first, shift));
+            self.windows.insert(key, (Window::new(Base::Series(Box::new(read)), first, through, gains), edge, first, shift));
         }
         let (window, edge, _, shift) = self.windows.get_mut(&key).unwrap();
         if through > window.through() {
