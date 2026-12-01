@@ -177,7 +177,9 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_re
         kit_ui::group(ui, kit, label);
         kit_ui::tabs(ui, kit, |ui| {
             for (id, name) in &listed {
-                if kit_ui::tab(ui, kit, current == id, name).clicked() && current != id {
+                let tab = kit_ui::tab(ui, kit, current == id, name);
+                tab.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current == id, format!("{label}: {name}")));
+                if tab.clicked() && current != id {
                     let mut next = settings.clone();
                     if dark {
                         next.appearance.dark_theme = id.clone();
