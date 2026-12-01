@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use timeline::Span;
@@ -212,9 +212,18 @@ fn take_held(r: &mut Reader<'_>, decoder: &mut Decoder) -> Result<Held, CodecErr
 pub struct Population {
     replay: SeriesReplay,
     pub state: BTreeMap<u64, Held>,
+    keys: Option<BTreeSet<u64>>,
+}
+
+fn kept(keys: Option<&BTreeSet<u64>>, key: u64) -> bool {
+    key == RECORDED || keys.is_none_or(|k| k.contains(&key))
 }
 
 impl Population {
+    pub fn only(self, keys: Option<&BTreeSet<u64>>) -> Self {
+        Self { keys: keys.cloned(), ..self }
+    }
+
     pub fn replay(&self) -> &SeriesReplay {
         &self.replay
     }
@@ -225,7 +234,7 @@ impl Population {
             Some(Held::Missing(why)) => Some(Arc::clone(why)),
             _ => None,
         };
-        Self { replay: SeriesReplay::resume_with(lines, gap, absent), state }
+        Self { replay: SeriesReplay::resume_with(lines, gap, absent), state, keys: None }
     }
 
     fn held(&self, reading: Option<&Reading>) -> Held {
@@ -236,6 +245,14 @@ impl Population {
     }
 
     pub fn hour(&mut self, hour: i32, records: &[Record]) -> Vec<(u64, Held)> {
+        let filtered: Vec<Record>;
+        let records = match &self.keys {
+            Some(keys) => {
+                filtered = records.iter().filter(|r| !matches!(r, Record::Set { key, .. } | Record::Gone { key } if !kept(Some(keys), *key))).cloned().collect();
+                &filtered
+            }
+            None => records,
+        };
         let mut events: Vec<(u64, Option<Reading>)> = Vec::new();
         self.replay.hour(hour, records, |event| match event {
             SeriesEvent::Reading { key, reading, .. } => events.push((key, Some(reading.clone()))),
@@ -445,9 +462,14 @@ pub struct LevelReader {
     pub absent: Option<Arc<str>>,
     pub carried: BTreeMap<u64, Held>,
     last: Option<(i64, BTreeMap<u64, Bucket>)>,
+    keys: Option<BTreeSet<u64>>,
 }
 
 impl LevelReader {
+    pub fn only(keys: Option<&BTreeSet<u64>>) -> Self {
+        Self { keys: keys.cloned(), ..Self::default() }
+    }
+
     pub fn entry(&mut self, bucket: i64, bytes: &[u8], mut done: impl FnMut(i64, BTreeMap<u64, Bucket>)) -> Result<(), CodecError> {
         self.decoder.reset();
         let mut r = Reader::new(bytes);
@@ -462,14 +484,18 @@ impl LevelReader {
                 L_HOLD => {
                     let key = r.u64()?;
                     let held = take_held(&mut r, &mut self.decoder)?;
-                    self.carried.insert(key, held);
+                    if kept(self.keys.as_ref(), key) {
+                        self.carried.insert(key, held);
+                    }
                 }
                 L_BUCKET => {
                     let key = r.u64()?;
                     let sum = Sum::decode(&mut r)?;
                     let end = take_held(&mut r, &mut self.decoder)?;
                     let reason = if r.u8()? & 1 != 0 { Some(self.decoder.reason(&mut r)?) } else { None };
-                    records.insert(key, Bucket { sum, end, reason });
+                    if kept(self.keys.as_ref(), key) {
+                        records.insert(key, Bucket { sum, end, reason });
+                    }
                 }
                 tag => return Err(CodecError::BadTag(tag)),
             }

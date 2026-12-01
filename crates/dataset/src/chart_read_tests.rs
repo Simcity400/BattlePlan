@@ -341,7 +341,8 @@ fn a_one_country_window_materializes_only_that_country_and_coverage() {
         let read = chart_read::read(&mut source, Some(&keys), first, last, shift).unwrap();
         let per = level_for(shift).map_or(1u64 << shift, |l| 1u64 << (shift - LEVELS[l]));
         let buckets = read.closed.len() as u64 + 1;
-        assert!(read.cost.window_records + read.cost.warm_records <= 2 * per * buckets + 2 * 16, "shift {shift}: {} window and {} warm-up records for one key and coverage over {buckets} buckets", read.cost.window_records, read.cost.warm_records);
+        let segment = 1u64 << crate::stream::SEGMENT_SHIFT;
+        assert!(read.cost.window_records <= 2 * per * buckets && read.cost.warm_records <= 2 * segment, "shift {shift}: {} window and {} warm-up records for one key and coverage over {buckets} buckets", read.cost.window_records, read.cost.warm_records);
         assert!(read.edge.population.state.keys().all(|k| *k == 5 || *k == RECORDED), "shift {shift}: the edge holds only the requested line and coverage: {:?}", read.edge.population.state.keys().collect::<Vec<_>>());
     }
 }
