@@ -340,3 +340,10 @@ fn a_series_key_cannot_silently_alias_recording_coverage() {
     let refused = level::build(Span::new(0, 15).unwrap(), &stream).expect_err("a series key equal to the coverage marker is refused, not overwritten");
     assert!(refused.to_string().contains("coverage"), "the refusal names why: {refused}");
 }
+
+#[test]
+fn a_stream_with_an_empty_initial_seed_cannot_verify_as_recorded() {
+    let stream = emitted(0..16, |_, _| {});
+    let refused = level::build(Span::new(0, 15).unwrap(), &stream).expect_err("a first hour that is neither lit nor dark is refused");
+    assert!(refused.to_string().contains("neither"), "the refusal names why: {refused}");
+}

@@ -392,6 +392,9 @@ impl LevelBuilder {
         if records.iter().any(|r| matches!(r, Record::Set { key: RECORDED, .. })) {
             return Err(refused(format!("hour {hour} sets series key {RECORDED}, which the levels hold as the recording's coverage")));
         }
+        if hour == self.chunk.first() && !records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_))) {
+            return Err(refused(format!("the chunk's first hour {hour} is neither lit nor dark, so it says nothing about what was recorded")));
+        }
         let changes = self.population.hour(hour, &records);
         let at = i64::from(hour);
         if hour == self.chunk.first() {
