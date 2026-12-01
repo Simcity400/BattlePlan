@@ -1111,29 +1111,42 @@ fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> 
     let mut random = Lcg(seed);
     let mut steps = vec![frames(1)];
     for _ in 0..length {
-        let event = match random.below(15) {
-            0 => app(json!({ "Load": recordings[random.below(recordings.len() as u64) as usize] })),
-            1 => app(json!({ "Campaign": [random.below(2), "Close"] })),
-            2 => app(json!({ "Go": "Analytics" })),
-            3 => app(json!({ "Go": { "Settings": "Appearance" } })),
-            4 => app(json!({ "Pages": "AddPage" })),
-            5 => app(json!({ "Pages": "Back" })),
-            6 => app(json!({ "Pages": "Edit" })),
-            7 => app(json!({ "Pages": if random.below(2) == 0 { "Done" } else { "Discard" } })),
+        let events: Vec<Value> = match random.below(19) {
+            0 => vec![app(json!({ "Load": recordings[random.below(recordings.len() as u64) as usize] }))],
+            1 => vec![app(json!({ "Campaign": [random.below(2), "Close"] }))],
+            2 => vec![app(json!({ "Go": "Analytics" }))],
+            3 => vec![app(json!({ "Go": { "Settings": "Appearance" } }))],
+            4 => vec![app(json!({ "Pages": "AddPage" }))],
+            5 => vec![app(json!({ "Pages": "Back" }))],
+            6 => vec![app(json!({ "Pages": "Edit" }))],
+            7 => vec![app(json!({ "Pages": if random.below(2) == 0 { "Done" } else { "Discard" } }))],
             8 => {
                 let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
                 settings["appearance"]["scheme"] = json!(["Light", "Dark", "System"][random.below(3) as usize]);
                 settings["appearance"]["contrast"] = json!(50 + random.below(51));
-                app(json!({ "Settings": settings }))
+                vec![app(json!({ "Settings": settings }))]
             }
-            9 => app(json!({ "Playback": "Toggle" })),
-            10 => app(json!({ "Playback": { "Seek": random.below(48) } })),
-            11 => json!({ "resize": [900 + random.below(800), 600 + random.below(400)] }),
-            12 => json!({ "fail-jobs": 1 + random.below(2) }),
-            13 => json!({ "scramble": random.next() }),
-            _ => app(json!({ "Files": { "Start": { "ImportTheme": { "from": format!("{}.missing-theme.json", recordings[0]) } } } })),
+            9 => vec![app(json!({ "Playback": "Toggle" }))],
+            10 => vec![app(json!({ "Playback": { "Seek": random.below(48) } }))],
+            11 => vec![json!({ "resize": [900 + random.below(800), 600 + random.below(400)] })],
+            12 => vec![json!({ "fail-jobs": 1 + random.below(2) })],
+            13 => vec![json!({ "scramble": random.next() })],
+            14 => vec![app(json!({ "Files": { "Start": { "ImportTheme": { "from": format!("{}.missing-theme.json", recordings[0]) } } } }))],
+            15 => {
+                let (x, y) = (200 + random.below(900), 150 + random.below(500));
+                vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "down": { "x": x + 40, "y": y, "button": "secondary" } }), frames(1), json!({ "up": { "x": x + 40, "y": y, "button": "secondary" } }), json!({ "up": { "x": x + 80, "y": y } })]
+            }
+            16 => if random.below(2) == 0 { vec![json!("device-lost")] } else { vec![json!("hide"), frames(2), json!("unhide")] },
+            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": { "id": "theme-p", "name": "P", "dark": {}, "light": {} }, "to": format!("{}.export.json", recordings[0]) } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
+            _ => {
+                let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+                settings["appearance"]["scheme"] = json!("Light");
+                let mut moved = settings.clone();
+                moved["folders"]["game"] = json!(format!("{}.game", recordings[0]));
+                vec![json!("hold-files"), app(json!({ "Settings": settings })), frames(1), app(json!({ "Settings": moved })), frames(1), json!("release-files")]
+            }
         };
-        steps.push(event);
+        steps.extend(events);
         steps.push(frames(1 + random.below(3) as u32));
     }
     steps.push(app(json!({ "Campaign": [0, "Close"] })));
