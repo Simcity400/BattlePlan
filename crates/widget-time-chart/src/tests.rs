@@ -2416,3 +2416,24 @@ fn seeking_inside_a_zoom_keeps_its_requested_endpoints_across_the_next_input() {
     let (moved, _) = TimeChart::reduce(&m, &d.layout, &settled, &Input::Move { at: mid, over: None }, &kit.cx());
     assert_eq!(moved.zoom, zoom, "and the next input keeps them");
 }
+
+#[test]
+fn a_line_breaks_across_a_dark_band_without_a_point_in_the_line() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.gap(H1936 + 20, Some(H1936 + 30), crate::Darkness::Gap, "Game not running");
+    b.line("A", who("A", 0)).readings([(H1936, known(5)), (H1936 + 50, known(6))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 640.0, 240.0);
+    let l = &d.layout;
+    let crossing: Vec<(f64, f64)> = presented(&d)
+        .into_iter()
+        .filter(|(r, slot)| r.kind == kind::CAPSULE && in_data(slot))
+        .map(|(r, slot)| {
+            let (a, z) = (local_hour(l, &slot, r.a[0]), local_hour(l, &slot, r.a[2]));
+            (a.min(z), a.max(z))
+        })
+        .filter(|&(a, z)| a < 30.0 && z > 20.0)
+        .collect();
+    assert!(crossing.is_empty(), "no segment of the line crosses the dark hours 20 to 30: {crossing:?}");
+}
