@@ -1672,7 +1672,7 @@ fn a_good_prefix_after_rebake_does_not_rearm_identical_damage_later_in_the_chunk
     let root = Root::new("good-prefix", branch);
     let good = history(branch, 5, &[]);
     root.write(&pairs(), &good, branch.last(), true);
-    let mut bad = good.clone();
+    let mut bad = good;
     bad[200].1.push(0xff);
     rewrite_hours(&root, &pairs(), dataset::chunks(branch)[0], &bad);
     let mut store = root.store();
