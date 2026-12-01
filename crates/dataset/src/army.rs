@@ -15,7 +15,7 @@ pub const PART: &str = "part:";
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 7,
+    version: 8,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour",
@@ -26,7 +26,7 @@ pub static ARMY: Descriptor = Descriptor {
         TAG,
         ColumnSpec::new("battalions", CellKind::Value, "Battalions counted for the country").label("Battalions").unit("battalions"),
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "Battalions of one unit group, labelled with the recorded content's group name, in its content order").unit("battalions").family(),
+        ColumnSpec::new(PART, CellKind::Value, "Battalions of one unit group, labelled with the recorded content's group name; the groups are stored in the order of their keys and painted at their recorded content ordinal").unit("battalions").family(),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -197,13 +197,11 @@ impl Army {
     }
 
     fn literal(&mut self, token: u32, tokens: &fold::In<'_>) -> Option<Arc<str>> {
-        if !tokens.readable() {
-            return None;
-        }
         if let Some(literal) = self.literals.get(&token) {
             return Some(Arc::clone(literal));
         }
-        let literal: Arc<str> = Arc::from(std::str::from_utf8(tokens.text(self.literal, tokens.find(u128::from(token))?)?).ok()?);
+        let slot = tokens.find(u128::from(token)).filter(|&slot| tokens.witnessed(slot))?;
+        let literal: Arc<str> = Arc::from(std::str::from_utf8(tokens.text(self.literal, slot)?).ok()?);
         self.literals.insert(token, Arc::clone(&literal));
         Some(literal)
     }
@@ -375,7 +373,7 @@ impl Fold for Army {
             }
         }
         let respelled = || tokens.deleted().iter().map(|&(_, key)| key as u32).chain(tokens.touched().into_iter().map(|(_, key)| key as u32)).any(|token| self.literals.contains_key(&token));
-        if tokens.whole || tokens.moved || (!tokens.quiet() && (self.unresolved || respelled())) {
+        if tokens.whole || tokens.moved || tokens.rewitnessed() || (!tokens.quiet() && (self.unresolved || respelled())) {
             self.literals.clear();
             self.placed.clear();
             self.unresolved = false;
