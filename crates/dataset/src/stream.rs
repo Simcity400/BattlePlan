@@ -32,20 +32,6 @@ pub enum Reading {
     Missing(Arc<str>),
 }
 
-impl Reading {
-    pub fn share(part: i64, whole: i64, zero: &str) -> Reading {
-        if whole == 0 {
-            return Reading::Missing(Arc::from(zero));
-        }
-        let scaled = i128::from(part) * 10i128.pow(u32::from(crate::level::SHARE_DECIMALS));
-        let whole = i128::from(whole);
-        let (quotient, rest) = (scaled / whole, scaled % whole);
-        let nearest = if 2 * rest.abs() >= whole.abs() { quotient + scaled.signum() * whole.signum() } else { quotient };
-        let rounded = if nearest == 0 { scaled.signum() * whole.signum() } else { nearest };
-        i64::try_from(rounded).map_or_else(|_| Reading::Missing(Arc::from(crate::level::SHARE_OVERFLOW)), Reading::Value)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
     Seed { absent: Arc<str> },
@@ -189,19 +175,26 @@ impl Decoder {
     }
 
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<Vec<Record>, CodecError> {
-        if segment_starts(hour) {
-            self.reset();
-        }
+        let mut cleared = segment_starts(hour).then(|| self.clear());
         let (defined, absent) = (self.table.len(), self.absent);
-        let records = self.records(bytes);
-        if records.is_err() && self.table.len() >= defined {
-            self.table.truncate(defined);
-            self.absent = absent;
+        let records = self.records(bytes, &mut cleared);
+        if records.is_err() {
+            match cleared {
+                Some((table, absent)) => (self.table, self.absent) = (table, absent),
+                None => {
+                    self.table.truncate(defined);
+                    self.absent = absent;
+                }
+            }
         }
         records
     }
 
-    fn records(&mut self, bytes: &[u8]) -> Result<Vec<Record>, CodecError> {
+    fn clear(&mut self) -> (Vec<Arc<str>>, Option<usize>) {
+        (std::mem::take(&mut self.table), self.absent.take())
+    }
+
+    fn records(&mut self, bytes: &[u8], cleared: &mut Option<(Vec<Arc<str>>, Option<usize>)>) -> Result<Vec<Record>, CodecError> {
         let mut r = Reader::new(bytes);
         let mut out = Vec::new();
         while !r.is_done() {
@@ -212,7 +205,10 @@ impl Decoder {
                     continue;
                 }
                 SEED => {
-                    self.reset();
+                    match cleared {
+                        Some(_) => self.reset(),
+                        None => *cleared = Some(self.clear()),
+                    }
                     let absent = r.str()?;
                     self.table.push(Arc::clone(&absent));
                     self.absent = Some(0);

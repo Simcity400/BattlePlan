@@ -184,10 +184,17 @@ impl HistoryOut {
     }
 
     pub fn present(&mut self, key: u64, lane: u64) {
+        self.open_run(key, lane, !self.listing);
+    }
+
+    pub fn began(&mut self, key: u64, lane: u64) {
+        self.open_run(key, lane, true);
+    }
+
+    fn open_run(&mut self, key: u64, lane: u64, known: bool) {
         if self.open.contains_key(&key) {
             return;
         }
-        let known = !self.listing;
         self.out.push(&Record::Open { key, lane, known });
         self.open.insert(key, Opened { lane, hour: self.hour, known });
     }
