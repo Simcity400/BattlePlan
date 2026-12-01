@@ -610,3 +610,26 @@ fn refusing_a_changed_table_visits_each_saved_cell_once() {
     assert!(shown.take_day(&mut Vec::new()), "and the day still ends with every row gone");
     assert!(shown.shown().table.is_empty());
 }
+
+#[test]
+fn a_complete_table_does_not_witness_a_deleted_slot() {
+    let held = recording(2, |synthetic, hour| {
+        let mut holders = vec![holder("AAA", 1, 7, 70)];
+        if hour == 0 {
+            holders.push(holder("BBB", 2, 3, 30));
+        }
+        snapshot(synthetic, TableId::TagHolders, &holders);
+    });
+    let mut reader = TableReader::new(&held, 0, TableId::TagHolders, None).unwrap();
+    reader.index_keys();
+    reader.seek(&held, 0).unwrap();
+    let before = vec![Some(reader.status())];
+    assert!(reader.step(&held).unwrap());
+    let readers = [reader];
+    let at = fold::Hour::new(1, false, &readers, &[0], &before);
+    let tags = at.input(0);
+    assert!(tags.complete(), "the table is complete at hour 1");
+    let &[(gone, _)] = tags.deleted() else { panic!("one row left the table: {:?}", tags.deleted()) };
+    assert!(!tags.witnessed(gone), "a complete table witnessed the slot of a row it no longer holds");
+    assert!((0..64).any(|slot| slot != gone && tags.witnessed(slot)), "a complete table witnesses the slot of a row it holds");
+}

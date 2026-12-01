@@ -17,6 +17,7 @@ impl Family for Meters {
     type State = MeterState;
     type Layout = MeterLayout;
     type Target = MeterTarget;
+    type Hover = Option<MeterTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -51,6 +52,20 @@ impl Family for Meters {
             }
         }
         (MeterState { list }, intents)
+    }
+
+    fn hover(state: &MeterState) -> Option<MeterTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &MeterState, hover: Option<MeterTarget>) -> MeterState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &MeterModel, _: &MeterLayout, _: &Option<MeterTarget>, rest: &widget_core::Rest<MeterTarget>) -> Option<MeterTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &MeterModel, state: &MeterState, layout: &MeterLayout) -> Option<MeterTarget> {

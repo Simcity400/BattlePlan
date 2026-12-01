@@ -23,7 +23,7 @@ pub use identity::{Identities, Identity};
 pub use state::{MISPLACED, Shown, State, StateCodec};
 pub use store::{BAKE_EPOCH, CHUNK_HOURS, Failure, Level, Manifest, Recording, Reported, UnitKeys, cache_key, chain_manifests, chunk_of, chunks, committed_identity, discard_unit, frontier, hours, manifest_path, published, read_manifests, read_report, report_path, recording_identity, recording_identity_with, stream_frontier, stream_key, stream_keys, take_back_manifest, unit_keys, write_manifest, write_report};
 #[cfg(any(test, feature = "test-support"))]
-pub use store::{manifest_path_at, unit_keys_at};
+pub use store::{discard_unit_between, manifest_path_at, unit_keys_at};
 
 pub static DATASETS: &[&Dataset] = &[&army::DATASET, &factories::DATASET];
 
