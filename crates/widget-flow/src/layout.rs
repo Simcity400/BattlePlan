@@ -14,7 +14,7 @@ use crate::facts::{Cols, Index, Unaccounted, compose_edge, compose_node, ends_na
 use crate::family::Flow;
 use crate::model::{FlowModel, Form, Side};
 use crate::plan::{End, Entry, Geo, LinkGeo, NodeGeo, Plan, Reading, Sizes, fold, geometry, node_reads, read, slots};
-use crate::ribbon::{Curve, Ends, Hit};
+use crate::ribbon::{Curve, Ends};
 
 const AT_LEAST: &str = "\u{2265}";
 const NOT_RECORDED: &str = "Not recorded";
@@ -52,13 +52,12 @@ pub struct FlowState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
-    Hatch { rect: Rect },
+    Hatch { rect: Tween<Rect> },
     Band { x: (f32, f32), edges: Tween<BandEdges>, curvature: f32, ink: Color },
     BandHatch { x: (f32, f32), edges: Tween<BandEdges>, curvature: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
-    Ring { rect: Rect },
     Shown { field: &'static str, shown: Shown },
 }
 
@@ -76,7 +75,8 @@ pub struct Placed {
     pub subject: Arc<str>,
     pub group: Key,
     pub marks: Vec<Mark>,
-    pub hits: Vec<Hit>,
+    pub area: Option<Rect>,
+    pub ring: Option<Rect>,
     pub sem: Sem,
     pub row: Option<RowKey>,
     pub edge: bool,
@@ -232,8 +232,8 @@ impl Pen<'_, '_> {
         w
     }
 
-    fn hatch(&mut self, rect: Rect) {
-        self.marks.push(Mark::Hatch { rect });
+    fn hatch(&mut self, rect: impl Into<Tween<Rect>>) {
+        self.marks.push(Mark::Hatch { rect: rect.into() });
     }
 
     fn tab(&mut self, x: f32, row: (f32, f32)) {
@@ -381,12 +381,16 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         pen.hatch(Rect::from_size(x, g.bar.0, w, g.bar.1.max(st.missing_ribbon_height)));
     }
     pen.shows("bar", bar_state);
+    let rest = |g: &NodeGeo, u: &Unaccounted| {
+        let top = g.bar.0 + accounted(g, u);
+        let end = g.bar.0 + g.bar.1;
+        let y0 = if end - top < st.missing_ribbon_height { (end - st.missing_ribbon_height).max(g.bar.0) } else { top };
+        Rect::new(x, y0, x + w, (y0 + st.missing_ribbon_height).max(end))
+    };
     match &read.unaccounted {
         Unaccounted::Some(v) => {
-            let top = g.bar.0 + accounted(&g, &read.unaccounted);
-            let end = g.bar.0 + g.bar.1;
-            let y0 = if end - top < st.missing_ribbon_height { (end - st.missing_ribbon_height).max(g.bar.0) } else { top };
-            pen.hatch(Rect::new(x, y0, x + w, (y0 + st.missing_ribbon_height).max(end)));
+            let now = rest(&g, &read.unaccounted);
+            pen.hatch(Tween::new(now, then.map_or(now, |(t, u)| rest(&t, u))));
             pen.shows("unaccounted", shown_of(v));
         }
         Unaccounted::Withheld(_) => {
@@ -455,19 +459,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         g.slot.0 + g.slot.1,
     );
     let slot = if e.side == Side::Centre { Rect::new(x - st.label_gap, g.slot.0, x + w + st.label_gap, g.bar.0 + g.bar.1) } else { slot };
-    let column = |g: &NodeGeo| match e.side {
-        Side::Centre => Rect::new(slot.x0, g.bar.0, slot.x1, g.bar.0 + g.bar.1),
-        _ => Rect::new(x, g.slot.0, x + w, g.slot.0 + g.slot.1),
-    };
-    let names = match e.side {
-        Side::Left => Rect::new(slot.x0, slot.y0, x, slot.y1),
-        Side::Right => Rect::new(x + w, slot.y0, slot.x1, slot.y1),
-        Side::Centre => Rect::new(slot.x0, slot.y0, slot.x1, g.bar.0),
-    };
-    let hits = vec![Hit::Rect(Tween::new(column(&g), glide.map_or(column(&g), |(t, _)| column(&t)))), Hit::Rect(Tween::from(names))];
-    if focused(c.state) == Some(&target) {
-        pen.marks.push(Mark::Ring { rect: slot });
-    }
+    let ring = (focused(c.state) == Some(&target)).then_some(slot);
     let row_key = match &e.end {
         End::Node(k) => Some(k.clone()),
         End::Others(_) => None,
@@ -478,7 +470,8 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         target,
         subject,
         marks: pen.marks,
-        hits,
+        area: Some(slot),
+        ring,
         sem: Sem { rect: slot, name: name.spoken, printed: figure_text(&printed), spoken },
         row: row_key,
         edge: false,
@@ -527,11 +520,11 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let split = facts.as_ref().filter(|f| f.split_drawn());
     let x = curve.x();
     let k = curve.curvature;
-    let next_parts: Option<(f64, Vec<f64>)> = split.zip(next).zip(then.as_ref()).and_then(|((f, (nm, nc)), _)| {
+    let next_parts: Option<(f64, Vec<f64>, bool)> = split.zip(next).zip(then.as_ref()).and_then(|((f, (nm, nc)), _)| {
         let e = nm.edges.position(&link.edges[0])?;
         let nf = compose_edge(nm, nc, e);
         let same = nf.parts.len() == f.parts.len() && nf.parts.iter().zip(&f.parts).all(|(a, b)| a.key == b.key && a.amount.amount().is_some() == b.amount.amount().is_some()) && nf.split_drawn();
-        same.then(|| (nf.amount.amount().unwrap_or(0.0), nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect()))
+        same.then(|| (nf.amount.amount().unwrap_or(0.0), nf.parts.iter().map(|p| p.amount.amount().unwrap_or(0.0)).collect(), nf.unattributed()))
     });
     let then = then.filter(|_| split.is_none() || next_parts.is_some());
     if g.band > 0.0 {
@@ -545,7 +538,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
                     let Some(v) = p.amount.amount() else { continue };
                     let part_now = Ends { a: now.a + off_now, b: now.b + off_now, width: now.width * share(v, whole) };
                     off_now += part_now.width;
-                    let part_then = moving.map(|(t, (of, vs))| {
+                    let part_then = moving.map(|(t, (of, vs, _))| {
                         let e = Ends { a: t.a + off_then, b: t.b + off_then, width: t.width * share(vs[n], *of) };
                         off_then += e.width;
                         e
@@ -553,10 +546,12 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
                     let ink = p.paint.map_or_else(|| cx.ink(st.ribbon_mark), |pt| pt.resolve(cx.tokens));
                     pen.marks.push(Mark::Band { x, edges: curve.tween(&part_now, part_then.as_ref()), curvature: k, ink: alpha(ink, opacity) });
                 }
-                if f.unattributed() {
+                if f.unattributed() || moving.is_some_and(|(_, (_, _, grows))| *grows) {
                     let rest_now = Ends { a: now.a + off_now, b: now.b + off_now, width: (now.width - off_now).max(0.0) };
                     let rest_then = moving.map(|(t, _)| Ends { a: t.a + off_then, b: t.b + off_then, width: (t.width - off_then).max(0.0) });
                     pen.marks.push(Mark::BandHatch { x, edges: curve.tween(&rest_now, rest_then.as_ref()), curvature: k });
+                }
+                if f.unattributed() {
                     pen.shows("split", Shown::Partial);
                 }
             }
@@ -567,16 +562,12 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     if g.stub {
         pen.marks.push(Mark::BandHatch { x, edges: curve.tween(&now.below(unread), None), curvature: k });
     }
-    let whole = Ends { width: g.band + if g.stub { unread } else { 0.0 }, ..now };
-    let hits = vec![curve.hit(&whole, then.as_ref().filter(|_| !g.stub).map(|t| Ends { width: t.width, ..*t }).as_ref())];
+    let bounds = curve.bounds(&Ends { width: g.band + if g.stub { unread } else { 0.0 }, ..now });
     pen.shows("amount", shown_of(value));
     if facts.as_ref().is_some_and(|f| f.split.is_some()) {
         pen.shows("split", Shown::Withheld);
     }
-    let bounds = hits.iter().map(Hit::bounds).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(curve.x0, g.a, curve.x1, g.b));
-    if focused(c.state) == Some(&target) {
-        pen.marks.push(Mark::Ring { rect: bounds });
-    }
+    let ring = (focused(c.state) == Some(&target)).then_some(bounds);
     let (from_name, to_name) = ends_names(c, link);
     let t = title(c.model, &from_name, &to_name);
     let printed = widget_core::fact::printed(value, &crate::facts::format_of(c.model, c.cols));
@@ -590,7 +581,8 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         target,
         subject,
         marks: pen.marks,
-        hits,
+        area: None,
+        ring,
         sem: Sem { rect: bounds, name: t, printed: figure_text(&printed), spoken },
         row: single.map(|e| c.model.edges.rows()[e].key.clone()),
         edge: true,
@@ -680,7 +672,7 @@ fn compatible(model: &FlowModel, next: &FlowModel, plan: &Plan, cols: &Cols) -> 
 
 fn keep(prev: Option<&HashMap<Arc<str>, &Placed>>, p: &mut Placed, model: &FlowModel, previous: Option<&FlowModel>) {
     let Some(&was) = prev.and_then(|m| m.get(&p.subject)) else { return };
-    let context = was.marks == p.marks && was.hits == p.hits && was.sem == p.sem && was.row == p.row && was.unshown == p.unshown;
+    let context = was.marks == p.marks && was.area == p.area && was.ring == p.ring && was.sem == p.sem && was.row == p.row && was.unshown == p.unshown;
     p.stamp = match (&p.row, previous) {
         (Some(k), Some(pm)) => {
             let (t, pt) = if p.edge { (&model.edges, &pm.edges) } else { (&model.nodes, &pm.nodes) };
@@ -746,7 +738,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         stops.push(Stop { target: p.target.clone(), span: (p.sem.rect.y0, p.sem.rect.height()), name: p.sem.name.clone() });
     }
     let visible = |r: &Rect| r.y1 >= scroll && r.y0 <= scroll + viewport;
-    all_links.retain(|p| p.hits.iter().map(Hit::bounds).any(|r| visible(&r)) || visible(&p.sem.rect));
+    all_links.retain(|p| visible(&p.sem.rect));
     all_nodes.retain(|p| visible(&p.sem.rect));
     let prev_model = previous.as_ref().map(|p| p.model);
     let prev_layout = previous.as_ref().map(|p| &p.layout);
