@@ -171,13 +171,13 @@ fn parse(text: &str) -> Handed {
             "band" => bands[mode_of(t[1])] = (number(t[2]), number(t[3])),
             "pending" => pending.push((leak(t[1]), number(t[2]))),
             "pairing" => {
-                let on: Vec<&'static [(ColourRole, f32)]> = t[5..]
+                let on: Vec<(GlassSurface, &'static [(ColourRole, f32)])> = t[5..]
                     .iter()
-                    .map(|stack| -> &'static [(ColourRole, f32)] {
-                        if *stack == "panel" {
-                            return &[];
-                        }
-                        Box::leak(stack.split('+').map(|layer| layer.split_once('@').map(|(r, o)| (role(r), number(o))).expect("role@opacity")).collect::<Vec<_>>().into_boxed_slice())
+                    .map(|stack| {
+                        let mut layers = stack.split('+');
+                        let ground = layers.next().and_then(|name| GlassSurface::ALL.into_iter().find(|g| g.name() == name)).expect("a stack opens with its glass surface");
+                        let bands = layers.map(|layer| layer.split_once('@').map(|(r, o)| (role(r), number(o))).expect("role@opacity")).collect::<Vec<_>>();
+                        (ground, &*Box::leak(bands.into_boxed_slice()))
                     })
                     .collect();
                 let ink = if t[2] == "series" { PairingInk::Series } else { PairingInk::Role(role(t[2])) };
@@ -272,10 +272,15 @@ fn draws_what_the_gate_passed(label: &str, theme: &Theme, gate: &GateDesign, inp
         });
         let luma = 0.2126 * backdrop[0] + 0.7152 * backdrop[1] + 0.0722 * backdrop[2];
         let saturated = backdrop.map(|v| (luma + (v - luma) * f64::from(gate.saturation)).clamp(0.0, 1.0));
-        let (tint, flat) = (colour(gate.tint), colour(gate.flat_tint));
-        let panels = [over(encoded(tint.srgb), packed(tint.alpha), saturated), over(encoded(flat.srgb), packed(flat.alpha), backdrop)];
-        let check = |name: &str, ink: Colour, stack: &[(ColourRole, f32)], floor: f64| {
-            for panel in panels {
+        let panels = |ground: GlassSurface| {
+            let (tint, flat) = match ground {
+                GlassSurface::Panel => (colour(gate.tint), colour(gate.flat_tint)),
+                other => (colour(other.spec().tint), colour(other.spec().flat_tint)),
+            };
+            [over(encoded(tint.srgb), packed(tint.alpha), saturated), over(encoded(flat.srgb), packed(flat.alpha), backdrop)]
+        };
+        let check = |name: &str, ink: Colour, (ground, stack): (GlassSurface, &[(ColourRole, f32)]), floor: f64| {
+            for panel in panels(ground) {
                 let under = stack.iter().fold(panel, |acc, &(band, opacity)| {
                     let b = colour(band);
                     over(encoded(b.srgb), packed(b.alpha * opacity), acc)
@@ -286,7 +291,7 @@ fn draws_what_the_gate_passed(label: &str, theme: &Theme, gate: &GateDesign, inp
             }
         };
         for (slot, &c) in theme.series().colours().iter().enumerate() {
-            check(&format!("series slot {}", slot + 1), c, &[], gate.marks);
+            check(&format!("series slot {}", slot + 1), c, (GlassSurface::Panel, &[]), gate.marks);
         }
         for p in gate.pairings {
             let floor = gate.pending.iter().find(|(n, _)| *n == p.name).map_or(if p.text { gate.text } else { gate.marks }, |&(_, at)| at);
@@ -295,7 +300,7 @@ fn draws_what_the_gate_passed(label: &str, theme: &Theme, gate: &GateDesign, inp
                 PairingInk::Series => theme.series().colours().to_vec(),
             };
             for ink in inks {
-                for stack in p.on {
+                for &stack in p.on {
                     check(p.name, ink.with_alpha(ink.alpha * p.opacity), stack, floor);
                 }
             }

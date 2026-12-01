@@ -280,7 +280,7 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.edit(root, "family-styles.json", lambda s: s["frame"].update(
-                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand"], "opacity": "heldOpacity"},
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand"], "opacity": "heldOpacity"},
                 chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
                 chipSelectedBand="accent-soft",
                 heldOpacity=0.37,
@@ -288,11 +288,12 @@ class Design(unittest.TestCase):
             ))
             self.assertEqual(run(root, "generate")[0], 0)
             line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
-            self.assertIn("on: &[&[], &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]], opacity: 0.37 }", line)
+            self.assertIn("on: &[(GlassSurface::Panel, &[]), (GlassSurface::Panel, &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]), (GlassSurface::Chrome, &[]), (GlassSurface::Chrome, &[(ColourRole::FillControl, 0.25)])], opacity: 0.37 }", line)
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["subtitleInk"]}), ("frame.titleInk.on", "subtitleInk")),
+                ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["chipBand+chrome"]}), ("frame.titleInk.on", "chrome", "not a surface")),
                 ("family-styles.json", lambda s: s["frame"].update(artEdge={"role": "glass-edge", "on": ["chipBand"]}), ("frame.artEdge", "decoration")),
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "opacity": "titleKeepRatio"}), ("frame.titleInk.opacity", "titleKeepRatio")),
                 ("family-styles.json", lambda s: s["frame"].update(panelTint="glass-panel"), ("frame.panelTint", "glass.surfaces.panel.tint")),
@@ -301,6 +302,8 @@ class Design(unittest.TestCase):
             for name, change, needles in cases:
                 with self.subTest(needles[0]):
                     self.refused(root, name, change, *needles)
+            self.edit(root, "schema.json", lambda c: c["families"]["frame"].append("chrome"))
+            self.refused(root, "family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["chrome"]}, chrome="accent-soft"), "frame.titleInk.on", "'chrome' names both a glass surface and a key of frame")
 
     def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
         tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))

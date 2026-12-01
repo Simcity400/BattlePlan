@@ -27,17 +27,18 @@ be above its partner holding Max. Emitted names may not be Rust's reserved words
 
 Every colour a widget draws comes through a family binding: a role, or {role, on, opacity}. A
 binding whose kind is colour:text or colour:mark is a pairing: the gate measures its role, at
-the opacity key it names, on each surface it names (the panel by default; a colour:surface
-binding of the same family, `+` to stack them, each at its own opacity key) at every coverage of
-the backdrop lights, against the text or the mark floor. An opacity key of kind opacity:series
+the opacity key it names, on each surface it names at every coverage of the backdrop lights,
+against the text or the mark floor. A surface is a stack joined by `+`: first the glass surface
+it lies on (a name from glass.surfaces; the panel when none is named), then the colour:surface
+bindings of the same family laid over it, each at its own opacity key. An opacity key of kind opacity:series
 is a pairing of every series colour at that opacity. gate.pending names pairings still below
 their floor, each with its reason and the figure it measures today (`at`); each is held to that
 figure and refused below it, and `check` and `generate` print them.
 
 What the gate guarantees: a theme, built in or custom and at any contrast, is refused by name
 unless every pairing the design declares clears its floor, or a pending pairing its recorded
-figure, on each surface it names, on the full and the flat glass panel at every coverage of the
-backdrop lights; and every series slot clears the mark floor and keeps the palette's separation
+figure, on each surface it names, on the full and the flat tier of the glass that surface lies on
+at every coverage of the backdrop lights; and every series slot clears the mark floor and keeps the palette's separation
 rules. It is measured on the composite of the colours with their alphas packed to 8 bits (steps
 of 1/255) and the backdrop shader's saturation, before the render target rounds the composite to
 8 bits: rgba(194,194,194,0.6) on black measures 4.5188 there, and its 8-bit pixel #747474
@@ -378,24 +379,29 @@ class Gen:
                 if cls not in ("text", "mark"):
                     continue
                 stacks = []
+                grounds = self.t["glass"]["surfaces"]
                 for surface in on:
+                    names = surface.split("+")
+                    if names[0] in grounds and names[0] in table:
+                        fail(f"{where}.on: {names[0]!r} names both a glass surface and a key of {family}")
+                    ground = names.pop(0) if names[0] in grounds else "panel"
                     layers = []
-                    for name in ([] if surface == "panel" else surface.split("+")):
+                    for name in names:
                         if name not in table or self.colour_class(family, name) != "surface":
-                            fail(f"{where}.on: {name!r} is not a surface of {family}")
+                            fail(f"{where}.on: {name!r} is not a surface of {family}, nor a glass surface")
                         band, _, band_opacity = self.binding(f"{family}.{name}", table[name])
                         self.role("ColourRole", band, f"{family}.{name}")
                         layers.append((band, self.opacity_of(family, band_opacity, f"{family}.{name}")))
-                    stacks.append(layers)
+                    stacks.append((ground, layers))
                 self.role("ColourRole", role, where)
                 out.append((where, role, cls, stacks, self.opacity_of(family, opacity, where)))
         for family, table in self.s.items():
             for key, value in table.items():
                 if self.kind_of(family, key) == "opacity:series":
-                    out.append((f"{family}.{key}", None, "mark", [[]], bounded(value, f"{family}.{key}", 0, 1)))
+                    out.append((f"{family}.{key}", None, "mark", [("panel", [])], bounded(value, f"{family}.{key}", 0, 1)))
         ring = self.t["focusRing"]["colour"]
         self.role("ColourRole", ring, "focusRing.colour")
-        out.append(("focusRing.colour", ring, "mark", [[]], "1.0"))
+        out.append(("focusRing.colour", ring, "mark", [("panel", [])], "1.0"))
         return out
 
     def role(self, enum, name, where):
@@ -747,9 +753,9 @@ class Gen:
         self.w("    pairings: &[")
         for name, role, cls, stacks, opacity in pairings:
             ink = "Ink::Series" if role is None else f"Ink::Role({self.role('ColourRole', role, name)})"
-            on = ", ".join("&[" + ", ".join(f"({self.role('ColourRole', band, name)}, {o})" for band, o in layers) + "]" for layers in stacks)
+            on = ", ".join(f"(GlassSurface::{pascal(ground)}, &[" + ", ".join(f"({self.role('ColourRole', band, name)}, {o})" for band, o in layers) + "])" for ground, layers in stacks)
             self.w(f"        Pairing {{ name: {json.dumps(name)}, ink: {ink}, text: {'true' if cls == 'text' else 'false'}, on: &[{on}], opacity: {opacity} }},")
-            surfaces = ["+".join(f"{band}@{o}" for band, o in layers) or "panel" for layers in stacks]
+            surfaces = ["+".join([ground, *(f"{band}@{o}" for band, o in layers)]) for ground, layers in stacks]
             self.d("pairing", name, role or "series", cls, opacity, *surfaces)
         self.w("    ],")
         self.w(f"    pending: &[{', '.join(f'({json.dumps(n)}, {at})' for n, _, at in self.pending)}],")
