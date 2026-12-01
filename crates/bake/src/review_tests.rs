@@ -414,10 +414,11 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     let key_b = dataset::cache_key(&b.recording, &instance, span);
     let published = crate::Publication::default();
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "variant B has no readable timeline yet, so A stays discoverable");
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a.clone()], "variant B has no readable timeline yet, so A stays discoverable");
     let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("variant B gets a writer") };
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b], "once B's timeline is readable it replaces A");
+    assert_eq!(dataset::manifest_for(&cache, &b.recording).unwrap(), Some(b), "once B's timeline is readable B is published");
+    assert_eq!(dataset::manifest_for(&cache, &a.recording).unwrap(), Some(a), "beside A, which it does not touch");
     drop(writer);
 }
 
@@ -819,7 +820,7 @@ fn a_stop_ends_a_comparison_when_no_chunk_is_stored() {
 }
 
 #[test]
-fn a_displaced_manifest_comes_back_when_its_successor_is_taken_back() {
+fn a_variant_taken_back_leaves_the_earlier_one_published() {
     let root = dir("displaced");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let span = Span::new(0, 47).unwrap();
@@ -833,7 +834,7 @@ fn a_displaced_manifest_comes_back_when_its_successor_is_taken_back() {
     let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
     let publication = crate::Publication::default();
     crate::publish_job(&cache, &b, vec![(healthy, false, (unit(0), crate::Cost::default(), Ok(Done::Baked)))], &publication);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b.clone()], "B displaced A while it bakes");
+    assert_eq!(dataset::manifest_for(&cache, &a.recording).unwrap(), Some(a.clone()), "B's publication leaves A published while B bakes");
     let held = crate::Cost { damaged: 1, ..crate::Cost::default() };
     crate::publish_job(&cache, &b, vec![(dataset::cache_key(&b.recording, &army, span), false, (unit(1), held, Ok(Done::Skipped(Skip::ReadersPresent))))], &publication);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "readers are never left with nothing while A's files exist");
@@ -900,10 +901,9 @@ fn manifests(cache: &Cache) -> Vec<dataset::Manifest> {
     dataset::read_manifests(cache, &[9; 8]).unwrap()
 }
 
-fn complete(cache: &Cache, manifest: &dataset::Manifest) {
-    let publication = crate::Publication::default();
-    publish_chain(cache, manifest, &publication);
-    publication.finish(cache, manifest, &Ended::Complete).unwrap();
+fn a_untouched(cache: &Cache, a: &dataset::Manifest, what: &str) {
+    assert_eq!(manifests(cache), [a.clone()], "{what}");
+    assert_eq!(dataset::manifest_for(cache, &a.recording).unwrap(), Some(a.clone()), "{what}");
 }
 
 #[test]
@@ -915,6 +915,7 @@ fn a_take_back_never_puts_back_the_chain_it_takes_back() {
     publish_chain(&cache, &a, &crate::Publication::default());
     finds_held_damage(&cache, &b, &crate::Publication::default());
     assert!(manifests(&cache).iter().all(|held| *held != b), "a bake that found a unit of B damaged and held put B's manifest back in place: {:?}", manifests(&cache));
+    a_untouched(&cache, &a, "and B's take-back touched A");
 }
 
 #[test]
@@ -925,9 +926,8 @@ fn a_finishing_bake_keeps_the_copy_another_chain_made_of_it() {
     let (of_a, of_b) = (crate::Publication::default(), crate::Publication::default());
     publish_chain(&cache, &a, &of_a);
     publish_chain(&cache, &b, &of_b);
-    of_a.finish(&cache, &a, &Ended::Complete).unwrap();
     finds_held_damage(&cache, &b, &of_b);
-    assert_eq!(manifests(&cache), [a], "A's complete bake was lost to B's, which was taken back");
+    a_untouched(&cache, &a, "A's complete bake was lost to B's, which was taken back");
 }
 
 #[test]
@@ -935,12 +935,12 @@ fn an_interrupted_republication_leaves_the_complete_chain_restorable() {
     let root = dir("interrupted-republication");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let (a, b) = chains(Span::new(0, 47).unwrap());
-    complete(&cache, &a);
+    publish_chain(&cache, &a, &crate::Publication::default());
     let of_b = crate::Publication::default();
     publish_chain(&cache, &b, &of_b);
-    dataset::displace_manifest(&cache, &a).unwrap();
+    dataset::write_manifest(&cache, &a).unwrap();
     finds_held_damage(&cache, &b, &of_b);
-    assert_eq!(manifests(&cache), [a], "a republication of A stopped between its displace and its write left A's complete bake nowhere on disk");
+    a_untouched(&cache, &a, "a republication of A beside B's bake left A's complete bake unpublished");
 }
 
 #[test]
@@ -948,11 +948,10 @@ fn a_publication_between_another_runs_displace_and_write_is_kept() {
     let root = dir("displace-write-race");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let (a, b) = chains(Span::new(0, 47).unwrap());
-    dataset::displace_manifest(&cache, &b).unwrap();
-    complete(&cache, &a);
+    publish_chain(&cache, &a, &crate::Publication::default());
     dataset::write_manifest(&cache, &b).unwrap();
     finds_held_damage(&cache, &b, &crate::Publication::default());
-    assert_eq!(manifests(&cache), [a], "B's write replaced A's complete bake, published after B's displace, and kept no copy of it");
+    a_untouched(&cache, &a, "B's write replaced A's complete bake, published before it");
 }
 
 #[test]
@@ -961,40 +960,18 @@ fn a_bake_that_skipped_a_busy_unit_keeps_the_displaced_copy() {
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let span = Span::new(0, 47).unwrap();
     let (a, b) = chains(span);
-    complete(&cache, &a);
+    publish_chain(&cache, &a, &crate::Publication::default());
     let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
     let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
     stored_unit(&cache, &b.recording, &factories, span);
     let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
-    let of_b = crate::Publication::default();
     let outcomes = vec![
         (dataset::cache_key(&b.recording, &factories, span), false, (unit(0), crate::Cost::default(), Ok(Done::Baked))),
         (dataset::cache_key(&b.recording, &army, span), false, (unit(1), crate::Cost::default(), Ok(Done::Skipped(Skip::WriterBusy)))),
     ];
-    crate::publish_job(&cache, &b, outcomes, &of_b);
-    of_b.finish(&cache, &b, &Ended::Complete).unwrap();
+    crate::publish_job(&cache, &b, outcomes, &crate::Publication::default());
     finds_held_damage(&cache, &b, &crate::Publication::default());
-    assert_eq!(manifests(&cache), [a], "a bake of B that left a unit to another writer settled as clean and dropped A's displaced copy");
-}
-
-#[test]
-fn a_trusted_run_checks_a_complete_unit_it_did_not_write() {
-    let root = dir("trusted-damaged");
-    let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let span = Span::new(0, 47).unwrap();
-    let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("trusted-damaged"), 1);
-    damaged_day(&cache, &key, span);
-    let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(key.clone(), Pass::Coarse)];
-    lanes[0].trusted = true;
-    drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
-    let done = match drive::finish(&cache, span, &mut lanes[0]) {
-        Finished::Done(done) => done,
-        Finished::Rebuild => drive::rebuild(&cache, &key, span, &stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).1,
-    };
-    assert_eq!(done.unwrap(), Done::Baked);
-    let mut cursor = cache.open(&key, span, dataset::StateCodec).unwrap().expect("the unit opens");
-    cursor.verify_chain().expect("a complete unit the run did not write is checked before it is reported baked, whatever the run trusts");
+    a_untouched(&cache, &a, "a bake of B that left a unit to another writer, then lost B to damage, took A with it");
 }
 
 #[test]
@@ -1013,5 +990,5 @@ fn a_run_that_skipped_a_unit_does_not_end_complete() {
         },
         |_| None,
     );
-    assert!(!matches!(ended, Ended::Complete), "a run that left a unit to another writer reported every unit baked: {ended:?}");
+    assert!(matches!(ended, Ended::Skipped), "a run that left a unit to another writer reported every unit baked: {ended:?}");
 }

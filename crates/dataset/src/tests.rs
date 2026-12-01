@@ -165,7 +165,7 @@ fn item_12_a_manifest_with_content_but_no_language_is_skipped_alone() {
     let folder = std::fs::read_dir(cache.path(&timeline::CacheKey::new(vec![7; 16], 0, timeline::ViewKey::new("manifest"), 0)).parent().unwrap()).unwrap();
     for entry in folder {
         let path = entry.unwrap().path();
-        if path.file_name().and_then(|n| n.to_str()) == Some("branch-2.manifest") {
+        if path == crate::manifest_path(&cache, &manifest(2).recording) {
             let text = std::fs::read_to_string(&path).unwrap();
             let cut: String = text.lines().filter(|l| !l.starts_with("language=")).map(|l| format!("{l}\n")).collect();
             std::fs::write(&path, cut).unwrap();
