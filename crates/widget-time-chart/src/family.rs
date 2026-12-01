@@ -8,7 +8,7 @@ use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, S
 use crate::facts::{said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted};
 use crate::marks;
-use crate::model::{Answer, TimeChartModel, col};
+use crate::model::{Answer, Composition, Form, TimeChartModel, col};
 
 pub struct TimeChart;
 
@@ -375,6 +375,13 @@ pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
 pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
 pub const PARTLY_ABSENT: &str = "Absent where recorded; not recorded at some of these hours.";
 pub const PARTLY_MISSING: &str = "Listed without a recorded value at some of these hours; not recorded at some of these hours.";
+pub const COMPOSED_DARK: &str = "The column is hatched: the recording is dark for part of these hours.";
+pub const COMPOSED_PARTIAL: &str = "The column is hatched: a contributor's reading in these hours is partial.";
+pub const COMPOSED_MISSING: &str = "The column is hatched: a contributor has no recorded value at some of these hours.";
+pub const COMPOSED_NEGATIVE: &str = "The column is withheld: a contributor is negative, so no share can be drawn.";
+pub const COMPOSED_ZERO: &str = "The column is withheld: the total is zero, so no share can be drawn.";
+pub const COMPOSED_VARIES: &str = "The column is hatched: a contributor's reading varies within these hours, so no one composition held throughout them.";
+pub const COMPOSED_INCOMPLETE: &str = "The column is withheld: a contributor is absent, missing or partial for part of these hours.";
 pub const LEFT_WITHIN: &str = "It left the listing at some hour in";
 pub const NONE_MIXED: &str = "Listed without a recorded value at some of these hours and absent at the others.";
 
@@ -408,7 +415,20 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 rows.push(row);
             }
             let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
-            let note = held_note(&held);
+            let composed = (model.spec().form != Form::Lines).then(|| model.held_column(*h)).flatten().and_then(|c| match c {
+                Composition::Exact => None,
+                Composition::Dark => Some(COMPOSED_DARK),
+                Composition::Partial => Some(COMPOSED_PARTIAL),
+                Composition::Missing => Some(COMPOSED_MISSING),
+                Composition::Negative => Some(COMPOSED_NEGATIVE),
+                Composition::ZeroTotal => Some(COMPOSED_ZERO),
+                Composition::Varies => Some(COMPOSED_VARIES),
+                Composition::Incomplete => Some(COMPOSED_INCOMPLETE),
+            });
+            let note = match (held_note(&held), composed) {
+                (Some(n), Some(c)) => Some(format!("{n} {c}")),
+                (n, c) => n.or_else(|| c.map(str::to_owned)),
+            };
             Some(Tooltip { title: format_date_time(*h), hour: Some(*h), rows, note, anchor: Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1) })
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {

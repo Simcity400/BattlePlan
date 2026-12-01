@@ -160,6 +160,50 @@ pub enum Answer {
     Held { first: i32, last: i32, sum: Summary, exact: Option<(Fixed, Fixed)>, partly: bool },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Composition {
+    Exact,
+    Dark,
+    Partial,
+    Missing,
+    Negative,
+    ZeroTotal,
+    Varies,
+    Incomplete,
+}
+
+fn steady(v: &Summary) -> bool {
+    if !v.has_value() {
+        return !v.is_missing() && !v.is_partial();
+    }
+    v.whole() && !v.is_partial() && v.first == v.last && v.min == v.max && v.first == v.min
+}
+
+pub fn composition(col: &[Summary], share: bool, known: bool, held: bool) -> Option<Composition> {
+    if !known && col.iter().any(|v| !v.is_empty()) {
+        return Some(Composition::Dark);
+    }
+    if col.iter().any(Summary::is_partial) {
+        return Some(Composition::Partial);
+    }
+    if col.iter().any(Summary::is_missing) {
+        return Some(Composition::Missing);
+    }
+    if share && col.iter().any(|v| v.has_value() && v.last < 0.0) {
+        return Some(Composition::Negative);
+    }
+    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
+    let valued = col.iter().any(Summary::has_value);
+    if share && valued && total <= 0.0 {
+        return Some(Composition::ZeroTotal);
+    }
+    if held && valued && !col.iter().all(steady) {
+        let whole = col.iter().all(|v| if v.has_value() { v.whole() } else { steady(v) });
+        return Some(if whole { Composition::Varies } else { Composition::Incomplete });
+    }
+    valued.then_some(Composition::Exact)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GapSpan {
     pub key: RowKey,
@@ -241,6 +285,31 @@ impl TimeChartModel {
             }
             at = c;
         }
+    }
+
+    pub fn held_column(&self, hour: i32) -> Option<Composition> {
+        let breaks = widget_core::model::series::flag::BREAK_BEFORE | widget_core::model::series::flag::BREAK_AFTER;
+        let gone = |flag: u8| Summary { flags: flag | breaks, ..Summary::EMPTY };
+        let mut span = None;
+        let mut col = Vec::with_capacity(self.keys().len());
+        for key in self.keys() {
+            col.push(match self.answer(key, hour)? {
+                Answer::Held { first, last, sum, .. } => {
+                    span.get_or_insert((first, last));
+                    sum
+                }
+                Answer::At { value, .. } => {
+                    let v = value.measured().map_or(0.0, Fixed::plotted);
+                    let kind = if matches!(value, Value::Partial { .. }) { widget_core::model::series::flag::PARTIAL } else { widget_core::model::series::flag::EXACT };
+                    Summary { first: v, last: v, min: v, max: v, partial_min: v, partial_max: v, flags: widget_core::model::series::flag::VALUE | kind }
+                }
+                Answer::Listed { .. } => gone(widget_core::model::series::flag::MISSING),
+                Answer::Absent { .. } => gone(widget_core::model::series::flag::ABSENT),
+                Answer::Dark { .. } => return Some(Composition::Dark),
+            });
+        }
+        let (first, last) = span?;
+        composition(&col, self.spec().form == Form::Share, self.known(first, last), true)
     }
 
     pub fn shows(&self, key: &RowKey, lo: i32, hi: i32) -> bool {
