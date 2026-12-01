@@ -22,60 +22,7 @@ fn recorded<T: Copy>(value: &Recorded<T>) -> Option<T> {
     value.require("people operand").ok().copied()
 }
 
-pub fn election_date(last: i32, interval: i32) -> i32 {
-    use game_model::calendar::{HOUR_EPOCH, MONTH_LENGTHS};
-    fn parts(hour: i32) -> (i32, i32, i32) {
-        let days = hour.wrapping_sub(HOUR_EPOCH) / 24;
-        let ordinal = days % 365;
-        let mut month = 0;
-        let mut prefix = 0;
-        while month < 11 && ordinal >= prefix + MONTH_LENGTHS[month] {
-            prefix += MONTH_LENGTHS[month];
-            month += 1;
-        }
-        (days, month as i32, prefix)
-    }
-    fn replace_year(hour: i32, year: i32) -> i32 {
-        let (days, _, _) = parts(hour);
-        let ordinal = days % 365;
-        let absolute = year.wrapping_abs().wrapping_mul(365).wrapping_add(ordinal);
-        let shifted = if year < 0 { absolute.wrapping_neg() } else { absolute };
-        hour.wrapping_add(shifted.wrapping_sub(days).wrapping_mul(24))
-    }
-    let (days, month, _) = parts(last);
-    let combined = month.wrapping_add(interval);
-    let mut years = combined / 12;
-    let mut destination = combined;
-    let mut hour = last;
-    if years == 0 {
-        if combined < 0 {
-            hour = replace_year(hour, (days / 365).wrapping_sub(1));
-            destination = destination.wrapping_add(12);
-        }
-    } else {
-        hour = replace_year(hour, (days / 365).wrapping_add(years));
-        if combined < 0 {
-            destination = destination.wrapping_add(12);
-            years = destination / 12;
-        }
-        destination = destination.wrapping_sub(years.wrapping_mul(12));
-    }
-    let (days, _, old_prefix) = parts(hour);
-    let year = days / 365;
-    let new_prefix: i32 = MONTH_LENGTHS[..destination.max(0) as usize].iter().sum();
-    let ordinal = (days % 365).wrapping_sub(old_prefix).wrapping_add(new_prefix);
-    let absolute = year.wrapping_abs().wrapping_mul(365).wrapping_add(ordinal);
-    let shifted = if year < 0 { absolute.wrapping_neg() } else { absolute };
-    hour.wrapping_add(shifted.wrapping_sub(days).wrapping_mul(24))
-}
-
-pub fn next_election(last: i32, interval: Option<i32>, cache: Option<Option<i32>>) -> Option<i32> {
-    if engine_native_politics::cpolitical_status::needs_election_cache(last) {
-        cache.flatten()
-    } else {
-        interval.map(|interval| election_date(last, interval))
-    }
-}
+pub use game_model::elections::{election_date, next_election};
 
 pub fn next_election_date(row: &replay_data::rows::PoliticsRow) -> Option<i32> {
     next_election(row.last_election, recorded(&row.election_interval), recorded(&row.next_election_cache))
