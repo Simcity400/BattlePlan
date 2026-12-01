@@ -2844,3 +2844,40 @@ fn publishing_output_cannot_replace_the_active_instance_lock() {
         assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(app_shell::publish::COORDINATION), "{name} is not a destination: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
+
+#[test]
+fn retrying_the_recreated_library_root_restores_recursive_notifications() {
+    use std::io::{BufRead, Write};
+    let run = Run::new("recreated-root");
+    let recording = run.recording("campaign");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let steps = script([vec![
+        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), json!("settle"), frames(2), json!({ "say": "watching" }), json!("wait-input"),
+        frames(2), json!("settle"), frames(2), app(json!({ "Library": "Refresh" })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "say": "listed" }), json!("wait-input"),
+        json!({ "until": { "label": "later", "frames": 600 } }), json!({ "snapshot": run.path("end.json") }),
+    ]]);
+    let script_path = run.dir.join("recreated.json");
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(&library).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "watching");
+    std::fs::remove_dir_all(&library).unwrap();
+    std::fs::create_dir_all(&library).unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "listed");
+    std::fs::copy(&recording, library.join("later.battleplan")).unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
+}

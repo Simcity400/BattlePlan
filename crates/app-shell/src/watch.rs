@@ -10,7 +10,26 @@ pub struct Watcher {
     pub folder: PathBuf,
     changes: Receiver<()>,
     failure: Arc<Mutex<Option<String>>>,
+    lost: Arc<std::sync::atomic::AtomicBool>,
+    born: Option<std::time::SystemTime>,
     _inner: notify::RecommendedWatcher,
+}
+
+pub fn born(folder: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(folder).and_then(|meta| meta.created()).ok()
+}
+
+pub const ROOT_GONE: &str = "The recordings folder was removed, so it is no longer watched; it is watched again after the next listing that finds it";
+
+pub fn changes_listing(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, ModifyKind};
+    match kind {
+        notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Any => true,
+        notify::EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Any | ModifyKind::Other) => true,
+        notify::EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) => false,
+        notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        notify::EventKind::Access(_) | notify::EventKind::Other => false,
+    }
 }
 
 impl Watcher {
@@ -21,29 +40,81 @@ impl Watcher {
     pub fn failure(&self) -> Option<String> {
         self.failure.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
+
+    pub fn born(&self) -> Option<std::time::SystemTime> {
+        self.born
+    }
+
+    pub fn lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 pub fn watch(folder: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Watcher, String> {
     off_frame();
     let (sent, changes) = mpsc::channel();
     let failure = Arc::new(Mutex::new(None));
-    let failed = Arc::clone(&failure);
+    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (failed, gone, root) = (Arc::clone(&failure), Arc::clone(&lost), folder.to_owned());
     let mut inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Err(error) = event {
-            *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("The recordings folder is no longer fully watched: {error}"));
-        }
-        if sent.send(()).is_ok() {
+        let wakes = match &event {
+            Err(error) => {
+                *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("The recordings folder is no longer fully watched: {error}"));
+                gone.store(true, std::sync::atomic::Ordering::Release);
+                true
+            }
+            Ok(event) => {
+                if matches!(event.kind, notify::EventKind::Remove(_)) && event.paths.iter().any(|path| path == &root) || !root.exists() {
+                    gone.store(true, std::sync::atomic::Ordering::Release);
+                }
+                changes_listing(&event.kind)
+            }
+        };
+        if wakes && sent.send(()).is_ok() {
             wake();
         }
     })
     .map_err(|error| format!("Couldn’t watch the recordings folder for changes: {error}"))?;
     inner.watch(folder, notify::RecursiveMode::Recursive).map_err(|error| format!("Couldn’t watch the recordings folder for changes: {error}"))?;
-    Ok(Watcher { folder: folder.to_owned(), changes, failure, _inner: inner })
+    Ok(Watcher { folder: folder.to_owned(), changes, failure, lost, born: born(folder), _inner: inner })
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+
+    #[test]
+    fn reading_an_unchanged_linux_library_returns_to_idle() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind, RenameMode};
+        use notify::EventKind;
+        let wakes = [
+            EventKind::Any,
+            EventKind::Create(CreateKind::File),
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        ];
+        let quiet = [
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            EventKind::Access(AccessKind::Open(AccessMode::Read)),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Any),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Execute)),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Data(DataChange::Size)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime)),
+            EventKind::Other,
+        ];
+        assert!(wakes.iter().all(super::changes_listing), "each of these can change the listing");
+        assert!(!quiet.iter().any(super::changes_listing), "reading the library never wakes it");
+    }
 
 
     #[test]

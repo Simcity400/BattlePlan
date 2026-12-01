@@ -130,7 +130,7 @@ pub enum Doc {
 
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<(Recording, Reader), String> },
-    Listed { token: Token, result: Result<Vec<Entry>, String> },
+    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
     Filed { destination: PathBuf, event: FilesEvent },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
@@ -268,6 +268,7 @@ pub struct Shell {
     countries_asked: Option<CountryScope>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
+    watch_failed: Option<PathBuf>,
     pub(crate) countries_requests: u64,
     header_flags: BTreeMap<Arc<str>, Result<egui::TextureHandle, String>>,
     pub(crate) releases: Vec<u32>,
@@ -451,6 +452,7 @@ impl Shell {
             countries_asked: None,
             replace_on_open: None,
             scratch: None,
+            watch_failed: None,
             countries_requests: 0,
             header_flags: BTreeMap::new(),
             releases: Vec::new(),
@@ -1145,7 +1147,13 @@ impl Shell {
             app_state::library::Listing::NoFolder => None,
             app_state::library::Listing::Reading { folder, .. } | app_state::library::Listing::Listed { folder, .. } | app_state::library::Listing::Failed { folder, .. } => Some(folder.clone()),
         };
-        if folder == self.watching {
+        if self.watcher.as_ref().is_some_and(crate::watch::Watcher::lost) && let Some(lost) = self.watcher.take() {
+            self.post(About::Fact(WATCHER.into()), crate::watch::ROOT_GONE.into(), Dismissal::BySender);
+            self.watch_failed = Some(lost.folder.clone());
+            self.watching = None;
+            self.retire(lost);
+        }
+        if folder == self.watching || folder.is_some() && folder == self.watch_failed {
             return;
         }
         if let Some(old) = self.watcher.take() {
@@ -1513,7 +1521,7 @@ impl Shell {
 
     fn lists_run(&mut self, token: Token, folder: PathBuf) {
         self.lists += 1;
-        self.pool.run(move || Done::Listed { token, result: io::list(&folder) }, move |why| Done::Listed { token, result: Err(why) });
+        self.pool.run(move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list(&folder) }, move |why| Done::Listed { token, born: None, result: Err(why) });
     }
 
     pub fn watched_folder(&self) -> Option<&Path> {
@@ -1906,7 +1914,16 @@ impl Shell {
             Done::Opened { role, token, result: Err(why) } => {
                 self.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why }), &mut queue);
             }
-            Done::Listed { token, result } => {
+            Done::Listed { token, born, result } => {
+                if result.is_ok() {
+                    self.watch_failed = None;
+                    if self.watcher.as_ref().is_some_and(|watcher| watcher.born() != born)
+                        && let Some(old) = self.watcher.take()
+                    {
+                        self.retire(old);
+                        self.watching = None;
+                    }
+                }
                 let event = match result {
                     Ok(entries) => LibraryEvent::Listed { token, entries },
                     Err(why) => LibraryEvent::NotListed { token, why },
@@ -2031,9 +2048,18 @@ impl Shell {
                 self.step(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome }), &mut queue);
             }
             Done::Watching { folder, result } => match result {
-                Ok(watcher) if self.watching.as_ref() == Some(&folder) => self.watcher = Some(watcher),
+                Ok(watcher) if self.watching.as_ref() == Some(&folder) => {
+                    self.watcher = Some(watcher);
+                    self.refreshes += 1;
+                }
                 Ok(stale) => self.retire(stale),
-                Err(why) => self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser),
+                Err(why) => {
+                    if self.watching.as_ref() == Some(&folder) {
+                        self.watching = None;
+                        self.watch_failed = Some(folder);
+                    }
+                    self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
+                }
             },
             Done::BakeStarted { token, child: Ok(tied) } => {
                 let pid = tied.pid();
