@@ -29,7 +29,6 @@ struct Driver {
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
     clicking: Option<(String, Option<egui::Pos2>, u64, u32)>,
     delivering: Option<(String, egui::Pos2, u64)>,
-    after_click: Vec<egui::Event>,
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
@@ -37,16 +36,14 @@ struct Driver {
 }
 
 impl Driver {
-    fn delivering(&mut self, shell: &Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>) -> Result<bool, String> {
+    fn delivering(&mut self, shell: &Shell, app: &mut Vec<AppEvent>, events: &[egui::Event]) -> Result<bool, String> {
         let Some((label, sent, since)) = &self.delivering else { return Ok(false) };
-        let back = events.iter().enumerate().find_map(|(at, event)| match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some((at, *pos)),
+        let back = events.iter().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
             _ => None,
         });
-        if let Some((at, back)) = back {
-            self.after_click = events.split_off(at + 1);
-            let held = if self.after_click.is_empty() { String::new() } else { format!("; held for the next turn: {:?}", self.after_click) };
-            crate::script::say(&format!("os-click “{label}”: the release came back at {back:?} points{held}"))?;
+        if let Some(back) = back {
+            crate::script::say(&format!("os-click “{label}”: the release came back at {back:?} points"))?;
             self.delivering = None;
         } else if shell.frames_drawn() > since + DELIVERY_FRAMES {
             return Err(format!("{CLICK_LOST}: os-click “{label}” was posted at {sent:?} physical pixels and no release came back within {DELIVERY_FRAMES} drawn frames."));
@@ -56,10 +53,10 @@ impl Driver {
         Ok(true)
     }
 
-    fn before(&mut self, shell: &mut Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
+    fn before(&mut self, shell: &mut Shell, app: &mut Vec<AppEvent>, events: &mut Vec<egui::Event>, carried: bool) -> Result<(), String> {
         use crate::script::Action;
-        events.splice(0..0, std::mem::take(&mut self.after_click));
-        if self.delivering(shell, app, events)? {
+        let end = crate::input::turn_end(events);
+        if self.delivering(shell, app, &events[..end])? || carried {
             return Ok(());
         }
         while self.wait <= 0.0 {
@@ -369,33 +366,39 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let mut turns = || -> Result<(), String> {
     loop {
         let zoom = shell.interface_zoom();
-        let waiting = !state.visible() || turned == Turn::Idle;
-        let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
-        let first = inputs.recv_timeout(if waiting { Duration::from_secs_f64(longest) } else { Duration::ZERO });
+        let carried = !events.is_empty();
         let mut redraw = false;
-        let mut take = |message: Message, events: &mut Vec<egui::Event>, app: &mut Vec<AppEvent>, redraw: &mut bool| match message {
-            Message::Events(more) => events.extend(more.into_iter().map(|event| unzoomed(event, zoom))),
-            Message::Window(next) => state = next,
-            Message::Scale(next) => scale = next,
-            Message::Focused(on) => focused = on,
-            Message::Theme(dark) => shell.system_theme(dark),
-            Message::Close => app.push(AppEvent::Leave(Leave::Close)),
-            Message::Redraw | Message::Wake => *redraw = true,
-        };
-        match first {
-            Ok(message) => take(message, &mut events, &mut app, &mut redraw),
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            Err(RecvTimeoutError::Timeout) => {}
+        if !carried {
+            let waiting = !state.visible() || turned == Turn::Idle;
+            let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
+            let first = inputs.recv_timeout(if waiting { Duration::from_secs_f64(longest) } else { Duration::ZERO });
+            let mut take = |message: Message, events: &mut Vec<egui::Event>, app: &mut Vec<AppEvent>, redraw: &mut bool| match message {
+                Message::Events(more) => events.extend(more.into_iter().map(|event| unzoomed(event, zoom))),
+                Message::Window(next) => state = next,
+                Message::Scale(next) => scale = next,
+                Message::Focused(on) => focused = on,
+                Message::Theme(dark) => shell.system_theme(dark),
+                Message::Close => app.push(AppEvent::Leave(Leave::Close)),
+                Message::Redraw | Message::Wake => *redraw = true,
+            };
+            match first {
+                Ok(message) => take(message, &mut events, &mut app, &mut redraw),
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            for message in inputs.try_iter() {
+                take(message, &mut events, &mut app, &mut redraw);
+            }
         }
-        for message in inputs.try_iter() {
-            take(message, &mut events, &mut app, &mut redraw);
-        }
-        driver.before(&mut shell, &mut app, &mut events)?;
+        driver.before(&mut shell, &mut app, &mut events, carried)?;
         let now = Instant::now();
-        let dt = now.saturating_duration_since(last).as_secs_f64();
-        last = now;
+        let dt = if carried { 0.0 } else { now.saturating_duration_since(last).as_secs_f64() };
+        if !carried {
+            last = now;
+        }
         driver.wait -= dt;
-        let input = FrameInput { dt, redraw, pixels_per_point: scale, events: std::mem::take(&mut events), app: std::mem::take(&mut app), focused };
+        let end = crate::input::turn_end(&events);
+        let input = FrameInput { dt, redraw, pixels_per_point: scale, events: events.drain(..end).collect(), app: std::mem::take(&mut app), focused };
         if state.visible() && configured != state.size {
             configure(&surface, shell.gpu(), state.size)?;
             configured = state.size;
