@@ -292,6 +292,7 @@ fn item_r3_4_each_skip_is_reported_with_its_reason_and_survives_a_later_failure(
         1,
         &AtomicBool::new(false),
         &progress,
+        &crate::Withheld::default(),
         |u: &Unit, _: &mut ()| match u.instance {
             0 => vec![(u.clone(), crate::Cost::default(), Ok(crate::Done::Skipped(Skip::InUse)))],
             _ => vec![(u.clone(), crate::Cost::default(), Err(std::io::Error::other("the second unit fails")))],
@@ -984,6 +985,7 @@ fn a_run_that_skipped_a_unit_does_not_end_complete() {
         1,
         &AtomicBool::new(false),
         &|_| {},
+        &crate::Withheld::default(),
         |u: &Unit, _: &mut ()| {
             let done = if u.instance == 0 { Done::Baked } else { Done::Skipped(Skip::WriterBusy) };
             vec![(u.clone(), crate::Cost::default(), Ok(done))]
@@ -991,4 +993,67 @@ fn a_run_that_skipped_a_unit_does_not_end_complete() {
         |_| None,
     );
     assert!(matches!(ended, Ended::Skipped), "a run that left a unit to another writer reported every unit baked: {ended:?}");
+}
+
+#[test]
+fn a_lane_never_reports_days_it_did_not_write() {
+    let span = Span::new(0, 47).unwrap();
+    let stop = AtomicBool::new(false);
+    for (name, days_only, held) in [("both passes", false, false), ("days only", true, false), ("both passes, held", false, true)] {
+        let root = dir("lane-days");
+        let cache = Cache::new(&root.0, u64::MAX).unwrap();
+        let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("lane-days"), 1);
+        let mut hourly = [Lane::new(key.clone())];
+        hourly[0].days = false;
+        drive::produce_chains(&cache, span, &mut hourly, &mut vec![fold()], &mut Hours { stop: None }, &stop);
+        assert!(matches!(drive::finish(&cache, span, &mut hourly[0]), Finished::Done(Ok(Done::Baked))));
+        let frontier = cache.open(&key, span, dataset::StateCodec).unwrap().unwrap().frontier();
+        assert_eq!((frontier.fine_through, frontier.coarse_through), (47, None), "an hourly-only lane writes no day");
+        let reader = held.then(|| cache.open(&key, span, dataset::StateCodec).unwrap().unwrap());
+        let mut lanes = [if days_only { Lane::for_pass(key.clone(), Pass::Coarse) } else { Lane::new(key.clone()) }];
+        drive::produce_chains(&cache, span, &mut lanes, &mut vec![fold()], &mut Hours { stop: None }, &stop);
+        let done = match drive::finish(&cache, span, &mut lanes[0]) {
+            Finished::Done(done) => done.unwrap(),
+            Finished::Rebuild => drive::rebuild(&cache, &key, span, &stop, || Ok((fold(), Box::new(Hours { stop: None }) as Box<dyn drive::Feed>))).1.unwrap(),
+        };
+        drop(reader);
+        if held {
+            assert_eq!(done, Done::Skipped(Skip::ReadersPresent), "{name}: a chain that must be rebuilt for its days but is held is a skip");
+            continue;
+        }
+        assert_eq!(done, Done::Baked, "{name}");
+        let frontier = cache.open(&key, span, dataset::StateCodec).unwrap().unwrap().frontier();
+        assert_eq!((frontier.fine_through, frontier.coarse_through), (47, Some(47)), "{name}: the lane reported days it did not write, or threw away the hours");
+        reads_every_hour(&cache, &key, span);
+    }
+}
+
+#[test]
+fn a_cell_the_fold_could_not_place_fails_its_unit_by_name() {
+    let cases: [(&str, i32, fn(&mut dataset::Shown<u32>)); 3] = [
+        ("row 9 is not shown", 40, |s| s.set_cell(9, 0, crate::test_fold::number(1))),
+        ("row 9 is not shown", 0, |s| s.set_cell(9, 0, crate::test_fold::number(1))),
+        ("the columns changed this hour and row 1 was not set whole", 40, |s| {
+            s.reset(vec![widget_core::model::Column::new("other", "other")]);
+            s.set_cell(1, 0, crate::test_fold::number(1));
+        }),
+    ];
+    for (named, at, mistake) in cases {
+        let root = dir("misplaced");
+        let cache = Cache::new(&root.0, u64::MAX).unwrap();
+        let span = Span::new(0, 99).unwrap();
+        let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("misplaced"), 1);
+        let stop = AtomicBool::new(false);
+        let mut lanes = [Lane::new(key.clone())];
+        let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(crate::test_fold::Mistaken::new(at, mistake))];
+        drive::produce_chains(&cache, span, &mut lanes, &mut folds, &mut Hours { stop: None }, &stop);
+        let done = match drive::finish(&cache, span, &mut lanes[0]) {
+            Finished::Done(done) => done,
+            Finished::Rebuild => panic!("{named}: a fold's mistake is not damage to rebuild"),
+        };
+        let why = done.expect_err("a unit whose fold could not place a cell is never baked").to_string();
+        assert!(why.contains(dataset::MISPLACED) && why.contains(named) && why.contains(&format!("hour {at}")), "{named} at hour {at}: {why}");
+        let through = cache.open(&key, span, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
+        assert!(through.is_none_or(|through| through < at), "{named}: nothing from hour {at} on is stored, through {through:?}");
+    }
 }
