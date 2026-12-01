@@ -690,3 +690,169 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert!(states[5].missing.as_deref() == Some("no session at this hour") && states[5].table.is_empty(), "a gap clears the table and says why");
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
 }
+
+mod lists {
+    use std::io;
+
+    use replay_columnar::manifest::Status;
+    use replay_data::rows::{CountryMarketRow, Field, MarketEquipment, MarketPool, NativeValue, Opaque, ProductionLicenseRecordRow, RailwayConstructionRow, SharedMarketPool, TableId};
+    use replay_journal::synthetic::{Input, Sample};
+    use replay_recording::cells::TableReader;
+    use replay_recording::columnar_frames::Recording;
+
+    use crate::fold::{self, column};
+    use crate::testing::{recording, snapshot};
+
+    #[derive(Debug, PartialEq)]
+    struct Formatted {
+        format: u16,
+        pool: MarketPool,
+    }
+
+    impl NativeValue for Formatted {
+        fn try_clone(&self) -> io::Result<Self> {
+            Ok(Self { format: self.format, pool: self.pool.clone() })
+        }
+        fn heap_bytes(&self) -> usize {
+            0
+        }
+        fn field(&self) -> Field<'_> {
+            Field::NotRecorded
+        }
+        fn from_field(field: Field<'_>) -> io::Result<Self> {
+            let Field::Opaque(Opaque::Encoded(bytes, format)) = field else { return Err(io::Error::other("not an encoded opaque field")) };
+            let pool: SharedMarketPool = NativeValue::from_field(Field::Opaque(Opaque::Encoded(bytes, format)))?;
+            Ok(Self { format, pool: (*pool).clone() })
+        }
+    }
+
+    fn pool(items: &[(u64, i64)]) -> MarketPool {
+        MarketPool { allow_zero: false, items: items.iter().map(|&(variant, amount_raw)| MarketEquipment { variant, amount_raw }).collect() }
+    }
+
+    const COUNTRY: u32 = 70;
+
+    fn campaign() -> Recording {
+        recording(3, |synthetic, hour| {
+            let inventory = if hour == 0 { pool(&[(11, 300_000)]) } else { pool(&[(11, 100_000), (12, 500_000)]) };
+            if hour == 2 {
+                synthetic.table::<CountryMarketRow>(TableId::CountryMarket, Input::NotRecorded { read: false, sample: Sample::FromReadBit }).unwrap();
+            } else {
+                snapshot(synthetic, TableId::CountryMarket, &[CountryMarketRow { country: COUNTRY, inventory: inventory.into(), ..Default::default() }]);
+            }
+            let route = if hour == 0 { Vec::new() } else { vec![4, 5, 6] };
+            snapshot(synthetic, TableId::RailwayConstruction, &[RailwayConstructionRow { id: 9, country: COUNTRY, route, ..Default::default() }]);
+            let equipment = if hour == 0 { Vec::new() } else { vec![u64::MAX, 3] };
+            snapshot(synthetic, TableId::ProductionLicenseRecords, &[ProductionLicenseRecordRow { owner: COUNTRY, ordinal: 0, equipment, ..Default::default() }]);
+        })
+    }
+
+    const READ: [(TableId, &[&str]); 3] = [(TableId::CountryMarket, &["inventory", "prices"]), (TableId::RailwayConstruction, &["route"]), (TableId::ProductionLicenseRecords, &["equipment"])];
+
+    fn hours(held: &Recording, hours: u32, mut read: impl FnMut(u32, &fold::Hour<'_>)) {
+        let mut readers: Vec<TableReader> = READ
+            .iter()
+            .map(|&(table, names)| {
+                let columns: Vec<usize> = names.iter().map(|name| column(table, name)).collect();
+                let mut reader = TableReader::new(held, 0, table, Some(&columns)).unwrap();
+                reader.index_keys();
+                reader.seek(held, 0).unwrap();
+                reader
+            })
+            .collect();
+        let map: Vec<usize> = (0..readers.len()).collect();
+        let mut before: Vec<Option<Status>> = vec![None; readers.len()];
+        for hour in 0..hours {
+            if hour > 0 {
+                for reader in &mut readers {
+                    assert!(reader.step(held).unwrap());
+                }
+            }
+            read(hour, &fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
+            for (b, r) in before.iter_mut().zip(&readers) {
+                *b = Some(r.status());
+            }
+        }
+    }
+
+    fn only_slot(input: &fold::In<'_>) -> u32 {
+        let &[(slot, _)] = input.rows().as_slice() else { panic!("one row: {:?}", input.rows()) };
+        slot
+    }
+
+    #[test]
+    fn a_fold_reads_opaque_and_list_columns_at_each_hour_with_the_recordings_format() {
+        let held = campaign();
+        let format = held.format();
+        let inventory = column(TableId::CountryMarket, "inventory");
+        let prices = column(TableId::CountryMarket, "prices");
+        let route = column(TableId::RailwayConstruction, "route");
+        let equipment = column(TableId::ProductionLicenseRecords, "equipment");
+        let mut seen = Vec::new();
+        hours(&held, 3, |hour, at| {
+            let (market, railway, licences) = (at.input(0), at.input(1), at.input(2));
+            let (rail, licence) = (only_slot(&railway), only_slot(&licences));
+            let lists = (railway.u32s(route, rail).map(Result::unwrap), licences.u64s(equipment, licence).map(Result::unwrap));
+            if hour == 2 {
+                assert!(!market.complete() && market.refusal(TableId::CountryMarket).contains("not recorded at this hour"), "the market was not recorded at hour 2");
+                let slot = market.find(u128::from(COUNTRY)).expect("the last recorded row is still held");
+                assert_eq!(market.opaque::<SharedMarketPool>(inventory, slot).map(Result::unwrap).as_deref(), Some(&pool(&[(11, 100_000), (12, 500_000)])), "a cell read does not say the table was not recorded: only complete() and refusal() do");
+                seen.push((None, lists));
+                return;
+            }
+            assert!(market.complete());
+            let slot = market.find(u128::from(COUNTRY)).expect("the country's market row");
+            assert!(market.list(inventory, slot).is_some_and(|bytes| !bytes.is_empty()));
+            let read = market.opaque::<Formatted>(inventory, slot).expect("a recorded cell").expect("a pool that decodes");
+            assert_eq!(read.format, format, "hour {hour}: the decode is told the recording's format");
+            assert!(market.list(prices, slot).is_some_and(|bytes| bytes.len() == 4), "an empty price list is its count alone");
+            assert!(matches!(market.opaque::<SharedMarketPool>(prices, slot), Some(Err(e)) if e.kind() == io::ErrorKind::InvalidData), "bytes too short for the type are an error, not a panic");
+            seen.push((Some(read.pool), lists));
+        });
+        assert_eq!(
+            seen,
+            [
+                (Some(pool(&[(11, 300_000)])), (Some(Vec::new()), Some(Vec::new()))),
+                (Some(pool(&[(11, 100_000), (12, 500_000)])), (Some(vec![4, 5, 6]), Some(vec![u64::MAX, 3]))),
+                (None, (Some(vec![4, 5, 6]), Some(vec![u64::MAX, 3]))),
+            ],
+            "a recorded empty list is Some(empty), and the change between the hours is read"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "which its dataset does not declare")]
+    fn an_undeclared_opaque_column_is_refused_like_an_undeclared_number() {
+        let held = campaign();
+        hours(&held, 1, |_, at| {
+            let market = at.input(0);
+            let slot = only_slot(&market);
+            let _ = market.opaque::<SharedMarketPool>(column(TableId::CountryMarket, "subsidies"), slot);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "as a list of u32, but it is Opaque")]
+    fn reading_an_opaque_column_as_a_number_list_is_refused() {
+        let held = campaign();
+        hours(&held, 1, |_, at| {
+            let market = at.input(0);
+            let slot = only_slot(&market);
+            let _ = market.u32s(column(TableId::CountryMarket, "inventory"), slot);
+        });
+    }
+
+    #[test]
+    fn a_market_pool_reads_through_the_fold_as_its_recorded_equipment() {
+        let held = campaign();
+        let inventory = column(TableId::CountryMarket, "inventory");
+        let mut totals = Vec::new();
+        hours(&held, 2, |_, at| {
+            let market = at.input(0);
+            let slot = market.find(u128::from(COUNTRY)).unwrap();
+            let pool: SharedMarketPool = market.opaque(inventory, slot).unwrap().unwrap();
+            totals.push(pool.items.iter().map(|item| (item.variant, item.amount_raw / 100_000)).collect::<Vec<_>>());
+        });
+        assert_eq!(totals, [vec![(11, 3)], vec![(11, 1), (12, 5)]]);
+    }
+}
