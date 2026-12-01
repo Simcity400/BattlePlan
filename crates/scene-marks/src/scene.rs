@@ -1148,7 +1148,7 @@ impl Scene {
         self.regions().enumerate().filter_map(move |(i, (h, clip))| self.posed(h, clip, point).map(|hit| (i, hit.key, hit.rect)))
     }
 
-    pub fn drawn_regions(&self) -> Vec<Option<DrawnRegion>> {
+    pub fn drawn_regions(&self, at: &[(f32, f32)]) -> Vec<Option<DrawnRegion>> {
         self.order
             .iter()
             .filter(|&&i| i != BLANK)
@@ -1156,12 +1156,22 @@ impl Scene {
                 let r = &self.pool[i as usize];
                 let s = self.slot_record(usize::from(r.slot));
                 let clip = self.clip_rect(r.clip);
-                let (extent, at) = record_extent(r, &s, self.fraction)?;
+                let (extent, mut points) = record_shape(r, &s, self.fraction, clip, at)?;
+                for p in &mut points {
+                    *p = p.filter(|&p| record_paints(r, &s, self.fraction, p));
+                }
                 let extent = clipped(extent, clip);
-                let at = if matches!(r.kind, crate::record::kind::RECT | crate::record::kind::ART | crate::record::kind::HATCH | crate::record::kind::GLASS) { extent.centre() } else { at };
-                (s.opacity > 0.0 && !extent.is_empty() && clip.is_none_or(|c| c.contains(at))).then_some(DrawnRegion { extent, at })
+                (s.opacity > 0.0 && !extent.is_empty()).then_some(DrawnRegion { extent, points })
             })
             .collect()
+    }
+
+    pub fn painted_over(&self, drawn: usize, point: Point) -> bool {
+        self.order.iter().filter(|&&i| i != BLANK).skip(drawn + 1).any(|&i| {
+            let r = &self.pool[i as usize];
+            let s = self.slot_record(usize::from(r.slot));
+            s.opacity > 0.0 && self.clip_rect(r.clip).is_none_or(|c| c.contains(point)) && record_paints(r, &s, self.fraction, point)
+        })
     }
 
     fn posed(&self, h: &BuiltHit, clip: Option<Rect>, point: Point) -> Option<Hit> {
@@ -1473,38 +1483,75 @@ fn segment_meets(p: Point, q: Point, clip: Rect) -> bool {
     t0 <= t1
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct DrawnRegion {
     pub extent: Rect,
-    pub at: Point,
+    pub points: Vec<Option<Point>>,
 }
 
-fn record_extent(r: &Record, s: &SlotRecord, fraction: f32) -> Option<(Rect, Point)> {
+fn record_shape(r: &Record, s: &SlotRecord, fraction: f32, clip: Option<Rect>, at: &[(f32, f32)]) -> Option<(Rect, Vec<Option<Point>>)> {
     use crate::record::{flag, kind};
     let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
     let xf = |x: f32, y: f32| Point::new(x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
     let span = |p: Point, q: Point| Rect::new(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y));
-    let mid = |p: f32, q: f32| f32::midpoint(p, q);
+    let lo = a.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = a.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let (extent, place): (Rect, &dyn Fn(f32, f32) -> Point) = match r.kind {
+        kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
+            let shown = clipped(span(xf(a[0], a[1]), xf(a[2], a[3])), clip);
+            return Some((shown, at.iter().map(|&(u, v)| (!shown.is_empty()).then(|| Point::new(lerp(shown.x0, shown.x1, u), lerp(shown.y0, shown.y1, v)))).collect()));
+        }
+        kind::CAPSULE => (span(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]), &|u, _| xf(lerp(a[0], a[2], u), lerp(a[1], a[3], u))),
+        kind::TRAPEZOID => (span(xf(a[0], a[2].min(a[3]).min(r.b[0])), xf(a[1], a[2].max(a[3]).max(r.b[0]))), &|u, v| xf(lerp(a[0], a[1], u), lerp(lerp(a[2], a[3], u), r.b[0], v))),
+        kind::BAND => (span(xf(r.b[0], lo), xf(r.b[1], hi)), &|u, v| {
+            let e = crate::builder::band_ease(u, r.b[2]).0;
+            xf(lerp(r.b[0], r.b[1], u), lerp(lerp(a[0], a[2], e), lerp(a[1], a[3], e), v))
+        }),
+        kind::SECTOR => (arc_extent(xf(r.b[0], r.b[1]), (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3])), &|u, v| {
+            let c = xf(r.b[0], r.b[1]);
+            let (angle, radius) = (lerp(a[2].min(a[3]), a[2].max(a[3]), u), lerp(a[0], a[1], v));
+            Point::new(c.x + radius * angle.cos(), c.y + radius * angle.sin())
+        }),
+        _ => return None,
+    };
+    Some((extent, at.iter().map(|&(u, v)| Some(place(u, v)).filter(|p| clip.is_none_or(|c| c.contains(*p)))).collect()))
+}
+
+fn record_paints(r: &Record, s: &SlotRecord, fraction: f32, p: Point) -> bool {
+    use crate::record::{flag, kind};
+    let a: [f32; 4] = if r.flags & flag::TWO_STATE != 0 { std::array::from_fn(|i| lerp(r.f[i], r.a[i], fraction)) } else { r.a };
+    let xf = |x: f32, y: f32| Point::new(x * s.scale[0] + s.translate[0], y * s.scale[1] + s.translate[1]);
+    let between = |v: f32, e0: f32, e1: f32| v >= e0.min(e1) && v < e0.max(e1);
+    let local = Point::new((p.x - s.translate[0]) / s.scale[0], (p.y - s.translate[1]) / s.scale[1]);
     match r.kind {
         kind::RECT | kind::ART | kind::HATCH | kind::GLASS => {
-            let e = span(xf(a[0], a[1]), xf(a[2], a[3]));
-            Some((e, e.centre()))
+            let (q0, q1) = (xf(a[0], a[1]), xf(a[2], a[3]));
+            between(p.x, q0.x, q1.x) && between(p.y, q0.y, q1.y)
         }
-        kind::CAPSULE => Some((span(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]), xf(mid(a[0], a[2]), mid(a[1], a[3])))),
-        kind::TRAPEZOID => Some((span(xf(a[0], a[2].min(a[3]).min(r.b[0])), xf(a[1], a[2].max(a[3]).max(r.b[0]))), xf(mid(a[0], a[1]), mid(mid(a[2], a[3]), r.b[0])))),
+        kind::CAPSULE => {
+            let (q0, q1) = (xf(a[0], a[1]), xf(a[2], a[3]));
+            let (dx, dy) = (q1.x - q0.x, q1.y - q0.y);
+            let len = dx * dx + dy * dy;
+            let t = if len > 0.0 { (((p.x - q0.x) * dx + (p.y - q0.y) * dy) / len).clamp(0.0, 1.0) } else { 0.0 };
+            (p.x - q0.x - t * dx).hypot(p.y - q0.y - t * dy) <= r.b[0]
+        }
+        kind::TRAPEZOID => {
+            let u = (local.x - a[0]) / (a[1] - a[0]);
+            between(local.x, a[0], a[1]) && between(local.y, lerp(a[2], a[3], u), r.b[0])
+        }
         kind::BAND => {
-            let e = crate::builder::band_ease(f32::midpoint(0.0, 1.0), r.b[2]).0;
-            let (top, bottom) = (a[0] + (a[2] - a[0]) * e, a[1] + (a[3] - a[1]) * e);
-            let lo = a.iter().copied().fold(f32::INFINITY, f32::min);
-            let hi = a.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            Some((span(xf(r.b[0], lo), xf(r.b[1], hi)), xf(mid(r.b[0], r.b[1]), mid(top, bottom))))
+            let u = (local.x - r.b[0]) / (r.b[1] - r.b[0]);
+            let e = crate::builder::band_ease(u, r.b[2]).0;
+            between(local.x, r.b[0], r.b[1]) && between(local.y, lerp(a[0], a[2], e), lerp(a[1], a[3], e))
         }
         kind::SECTOR => {
             let c = xf(r.b[0], r.b[1]);
-            let (radius, angle) = (mid(a[0], a[1]), mid(a[2], a[3]));
-            Some((arc_extent(c, (a[0], a[1]), a[2].min(a[3]), a[2].max(a[3])), Point::new(c.x + radius * angle.cos(), c.y + radius * angle.sin())))
+            let (dx, dy) = (p.x - c.x, p.y - c.y);
+            let (lo, span) = (a[2].min(a[3]), (a[3] - a[2]).abs());
+            let radius = dx.hypot(dy);
+            span > 0.0 && radius >= a[0] && radius < a[1] && (span >= std::f32::consts::TAU || (dy.atan2(dx) - lo.rem_euclid(std::f32::consts::TAU)).rem_euclid(std::f32::consts::TAU) < span)
         }
-        _ => None,
+        _ => false,
     }
 }
 
