@@ -77,15 +77,12 @@ pub enum WargoalState {
     Unknown,
 }
 pub fn goal_state(at_war: Option<bool>, available: bool, expires: Option<i32>, hour: i32) -> WargoalState {
-    let Some(at_war) = at_war else { return WargoalState::Unknown };
-    if at_war {
-        WargoalState::AtWar
-    } else if expires.is_some_and(|expires| expires <= hour) {
-        WargoalState::Expired
-    } else if available {
-        WargoalState::Ready
-    } else {
-        WargoalState::InUse
+    match game_model::wargoals::goal_state(at_war, available, expires, hour) {
+        game_model::wargoals::GoalState::AtWar => WargoalState::AtWar,
+        game_model::wargoals::GoalState::Ready => WargoalState::Ready,
+        game_model::wargoals::GoalState::InUse => WargoalState::InUse,
+        game_model::wargoals::GoalState::Expired => WargoalState::Expired,
+        game_model::wargoals::GoalState::Unknown => WargoalState::Unknown,
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -449,11 +446,7 @@ impl AtHour for Wargoals {
             if row.end == rows::WargoalJustificationRow::INVALID_HOUR {
                 return Ok(false);
             }
-            let paused = if row.pay_upfront != 0 || row.daily_cost_raw <= 0 {
-                Some(false)
-            } else {
-                selected.political_power_raw.map(|pp| pp < row.daily_cost_raw)
-            };
+            let paused = game_model::wargoals::justification_paused(row.pay_upfront != 0, row.daily_cost_raw, selected.political_power_raw);
             let matches_paused = match paused {
                 Some(value) => entry["paused"].as_bool() == Some(value),
                 None => entry["paused"].is_null(),
@@ -915,13 +908,7 @@ fn inventory(
             start: (row.start != replay_data::rows::WargoalJustificationRow::INVALID_HOUR)
                 .then_some(row.start),
             completion: row.completion_hour(p.hour),
-            paused: if row.pay_upfront != 0 || row.daily_cost_raw <= 0 {
-                Some(false)
-            } else {
-                selected
-                    .political_power_raw
-                    .map(|pp| pp < row.daily_cost_raw)
-            },
+            paused: game_model::wargoals::justification_paused(row.pay_upfront != 0, row.daily_cost_raw, selected.political_power_raw),
         });
     }
     let upfront = just.iter().filter(|j| j.pay_upfront).count();
