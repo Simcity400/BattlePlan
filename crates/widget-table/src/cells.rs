@@ -46,7 +46,7 @@ pub struct CellCx<'a, 'b> {
     pub paint: Option<Paint>,
     pub cx: &'a Ctx<'b>,
     pub marks: Vec<Mark>,
-    pub hits: Vec<(crate::layout::TableTarget, Rect)>,
+    pub areas: Vec<(crate::layout::TableTarget, Rect)>,
 }
 
 fn magnitude(kind: Kind, v: &Value) -> Option<f64> {

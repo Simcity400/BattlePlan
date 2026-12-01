@@ -234,6 +234,34 @@ fn negative_lower_bound_does_not_bound_magnitude() {
     assert_eq!(c.span.low.measured(), Some(Fixed::integer(-3)));
 }
 
+#[test]
+fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    b.margin("Spies", Format::Integer);
+    b.column("A", Head::named("A")).column("B", Head::named("B"));
+    b.row("r", Head::named("Ruritania")).cell("A", Entry::value(known(10))).cell("B", Entry::value(known(20))).margin(known(3));
+    b.row("s", Head::named("Syldavia")).cell("A", Entry::value(known(30))).margin(known(5));
+    let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (900.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let row = l.visible.iter().find(|r| r.key.as_str() == "s").unwrap();
+    let (x, text) = row.margin.as_ref().and_then(|m| m.text.clone()).expect("the margin prints its figure");
+    let at = Point::new(x + f32::midpoint(text.width, 0.0), l.geo.grid.y0 - l.scroll_y + f32::midpoint(row.y, row.y + l.geo.ch));
+    let margin = l.geo.margin.expect("a wide matrix has a margin column");
+    assert!(at.x > l.geo.grid.x1, "the figure is in the right-hand margin");
+    let hit = p.pick(at).expect("the margin figure takes the pointer");
+    assert_eq!(hit.target, Target::Body(MatrixTarget::Margin(RowKey::from("s"))));
+    p.pointer_move(&cx, at);
+    p.rebuild(&cx, Fades::NONE);
+    let anchor = p.tooltip().expect("the margin has a tooltip").anchor;
+    assert!(anchor.x0 >= margin.x0 && anchor.x1 <= margin.x1 + 1e-3, "the tooltip anchors in the margin column {margin:?}, not across the widget: {anchor:?}");
+    assert!(anchor.contains(at), "and at the hovered figure's own hit: {anchor:?} against {at:?}");
+}
+
 fn big(n: usize) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     for i in 0..n {
