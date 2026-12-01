@@ -9,7 +9,7 @@
   "opacity": "a number from 0 to 1 (f32)",
   "ratio": "a number 0 or above (f32)",
   "step": "a whole number 1 or above, held as an f32",
-  "colour": "a colour binding: a role, or {role, on, opacity}. colour:text is gated as text and colour:mark as a mark, each on the surfaces it names (panel by default; a colour:surface of its family, + to stack) at the opacity key it names; a colour:surface may name an opacity key; a plain colour is a decoration",
+  "colour": "a colour binding: a role, or {role, on, opacity}. colour:text is gated as text and colour:mark as a mark, each on the surfaces it names (a glass surface, the panel by default, then the colour:surface bindings of its family laid over it, joined by +) at the opacity key it names; a colour:surface may name an opacity key; a plain colour is a decoration",
   "type": "a type role",
   "radius": "a radius role",
   "stroke": "a stroke role",

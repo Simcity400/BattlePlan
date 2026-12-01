@@ -51,6 +51,55 @@ impl Fold for Scripted {
         self.shown.take_day(out)
     }
 
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+pub(crate) struct Mistaken {
+    shown: Shown<u32>,
+    at: i32,
+    mistake: fn(&mut Shown<u32>),
+}
+
+impl Mistaken {
+    pub(crate) fn new(at: i32, mistake: fn(&mut Shown<u32>)) -> Self {
+        Self { shown: Shown::new(vec![Column::new("count", "count")]), at, mistake }
+    }
+}
+
+impl Fold for Mistaken {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if self.shown.has(1) {
+            self.shown.set_cell(1, 0, number(i64::from(at.hour)));
+        } else {
+            self.shown.set(1, key(1), vec![number(i64::from(at.hour))]);
+        }
+        if at.hour == self.at {
+            (self.mistake)(&mut self.shown);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
     fn shown(&self) -> &State {
         self.shown.shown()
     }
@@ -104,4 +153,125 @@ impl Drop for TempDir {
 pub(crate) fn temp_dir(name: &str) -> TempDir {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     TempDir(std::env::temp_dir().join(format!("bake-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+}
+
+pub(crate) struct Touches {
+    shown: Shown<u32>,
+    peek: bool,
+}
+
+impl Fold for Touches {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let touched = if self.peek { usize::from(at.holders().country(0).is_some()) } else { at.input(0).touched().len() };
+        let count = number(i64::try_from(touched).unwrap_or(i64::MAX));
+        if self.shown.has(1) {
+            self.shown.set_cell(1, 0, count);
+        } else {
+            self.shown.set(1, key(1), vec![count]);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+fn touches(peek: bool) -> Box<dyn Fold> {
+    Box::new(Touches { shown: Shown::new(vec![Column::new("touched", "touched")]), peek })
+}
+
+pub(crate) static MILITARY: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(false),
+};
+
+pub(crate) static NAVAL: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["naval_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(false),
+};
+
+pub(crate) static PEEKS: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::HourBefore,
+    series: false,
+    open: |_, _| touches(true),
+};
+
+pub(crate) struct Churning {
+    pub(crate) shown: std::sync::Arc<std::sync::Mutex<Shown<u32>>>,
+    out: dataset::stream_out::SeriesOut,
+}
+
+impl Churning {
+    pub(crate) fn new() -> Self {
+        Self { shown: std::sync::Arc::new(std::sync::Mutex::new(Shown::new(vec![Column::new("count", "count")]))), out: dataset::stream_out::SeriesOut::new("no row") }
+    }
+}
+
+impl Fold for Churning {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.out.lit();
+        self.out.set(0, dataset::stream::Reading::Value(i64::from(at.hour)));
+        let id = u32::try_from(at.hour).unwrap_or(0) + 10;
+        let mut shown = self.shown.lock().unwrap();
+        shown.set(id, key(id), vec![number(i64::from(at.hour))]);
+        if shown.has(id - 1) {
+            shown.remove(id - 1);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.lock().unwrap().refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.lock().unwrap().take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.lock().unwrap().take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        None
+    }
+
+    fn series(&mut self) -> Option<&mut dataset::stream_out::SeriesOut> {
+        Some(&mut self.out)
+    }
+
+    fn shown(&self) -> &State {
+        unreachable!("the churning fold's state is read through its shared handle")
+    }
+
+    fn state(&self) -> Arc<State> {
+        self.shown.lock().unwrap().state()
+    }
 }
