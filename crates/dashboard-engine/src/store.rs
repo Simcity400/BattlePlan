@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use dataset::chart_read::{self, Edge};
 use dataset::level::{LEVELS, bucket_of, bucket_start, level_span};
 use dataset::stream::{Decoder, Record, segment_starts};
-use dataset::{Failure, Instance, Level, Recording, Registration, Shape, StateCodec};
+use dataset::{Failure, Instance, Level, Manifest, Recording, Registration, Reported, Shape, StateCodec};
 use timeline::{Cache, Cursor, Frontier, Quality, Span, StreamCursor};
 use views::{Base, Gain, Scope, Slice, Window};
 
@@ -152,7 +152,9 @@ struct Held {
 pub struct Store {
     cache: Cache,
     recording: Recording,
+    span: Span,
     chunks: Vec<Span>,
+    withheld: HashMap<String, String>,
     cursors: HashMap<(Instance, usize), Vec<Cursor<StateCodec>>>,
     registered: fn(&str) -> Option<Registration>,
     whole: HashSet<(Instance, usize)>,
@@ -186,10 +188,12 @@ fn add(total: &mut chart_read::Cost, cost: chart_read::Cost) {
 
 impl Store {
     pub fn new(cache: Cache, recording: Recording, branch: Span, registered: fn(&str) -> Option<Registration>) -> Self {
-        Self {
+        let mut store = Self {
             cache,
             recording,
+            span: branch,
             chunks: dataset::chunks(branch),
+            withheld: HashMap::new(),
             cursors: HashMap::new(),
             registered,
             whole: HashSet::new(),
@@ -198,11 +202,29 @@ impl Store {
             windows: HashMap::new(),
             refreshes: 0,
             cost: chart_read::Cost::default(),
-        }
+        };
+        store.reread_report();
+        store
+    }
+
+    pub fn reread_report(&mut self) {
+        let manifest = Manifest { recording: self.recording.clone(), span: self.span };
+        self.withheld = match dataset::read_report(&self.cache, &manifest) {
+            Ok(Some(lines)) => lines.into_iter().filter_map(|(instance, reported)| if let Reported::Withheld(why) = reported { Some((instance, why)) } else { None }).collect(),
+            Ok(None) | Err(_) => HashMap::new(),
+        };
+    }
+
+    fn withheld(&self, instance: &Instance) -> Option<Found> {
+        self.withheld.get(&instance.to_string()).map(|why| Found::Failed(format!("The bake withheld {instance}: {why}")))
     }
 
     pub fn chunks(&self) -> &[Span] {
         &self.chunks
+    }
+
+    pub fn recording(&self) -> &Recording {
+        &self.recording
     }
 
     pub fn refreshes(&self) -> u64 {
@@ -514,6 +536,7 @@ impl Read for Store {
             return Delivery { request: *request, found: Found::Outside };
         };
         let found = match (request.window, instance.descriptor.shape) {
+            _ if let Some(withheld) = self.withheld(instance) => withheld,
             (Some(scope), _) => self.window(instance, request, scope, true),
             (None, Shape::Table) => self.table(instance, request, chunk),
             (None, Shape::Series | Shape::History) => Found::Failed(format!("{instance} is read as a window, and the view asked for one hour of it")),
@@ -522,6 +545,7 @@ impl Read for Store {
     }
 
     fn progress(&mut self, instance: &Instance) -> Progress {
+        self.reread_report();
         let registration = (self.registered)(instance.name());
         let (mut hourly, mut daily, mut hours, mut days) = (0u64, 0u64, 0u64, 0u64);
         for chunk in 0..self.chunks.len() {
