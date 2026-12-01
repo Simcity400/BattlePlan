@@ -99,6 +99,43 @@ pub fn cache_key(recording: &Recording, instance: &Instance, chunk: Span) -> Cac
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Level {
+    Hour,
+    Shift(u32),
+}
+
+impl Level {
+    pub fn all() -> impl Iterator<Item = Level> {
+        std::iter::once(Level::Hour).chain(crate::level::LEVELS.iter().map(|&s| Level::Shift(s)))
+    }
+
+    pub fn span(self, chunk: Span) -> Span {
+        match self {
+            Level::Hour => chunk,
+            Level::Shift(shift) => crate::level::level_span(chunk, shift),
+        }
+    }
+}
+
+pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level: Level) -> CacheKey {
+    let mut view = ViewKey::new(instance.name()).param("chunk", chunk.first().to_string()).param(
+        "level",
+        match level {
+            Level::Hour => "hour".to_owned(),
+            Level::Shift(shift) => format!("shift-{shift}"),
+        },
+    );
+    for (name, value) in instance.params.iter() {
+        view = view.param(name, value);
+    }
+    let key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), view, instance.descriptor.version);
+    match (&recording.content, instance.descriptor.content) {
+        (Some((content, language)), true) => key.with_content(content.to_vec(), language.clone()),
+        _ => key,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Damaged { instance: Instance, chunk: Span },

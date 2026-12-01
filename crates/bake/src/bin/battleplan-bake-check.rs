@@ -126,7 +126,7 @@ fn exact(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io:
 fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
     let reference = bake::other_cache_root(&PathBuf::from(value(args, "--reference").ok_or_else(|| io::Error::other(USAGE))?));
     let instances: Vec<Instance> = dataset::all().map(|d| d.instance(d.defaults())).collect();
-    let plan = Plan { instances: instances.clone(), from: None, through: None, workers: number(args, "--workers", 1usize)?, coarse: true, fine: true };
+    let plan = Plan { instances: instances.clone(), from: None, through: None, workers: number(args, "--workers", 1usize)?, coarse: true, fine: true, registered: bake::chains() };
     let mut state = number(args, "--seed", 0x5eed_u64)? | 1;
     let mut interruptions = Vec::new();
     loop {
