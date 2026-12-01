@@ -56,6 +56,7 @@ fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
         Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
         Mark::Art { rect, art: a, radius } => art(out, at, *rect, a, *radius, cx),
         Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
+        Mark::Plate { rect, radius, ink, edge } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius).stroke(cx.hairline(), *edge)),
         Mark::Own(_) | Mark::Area { .. } | Mark::Node { .. } | Mark::Shown { .. } => {}
     }
 }
@@ -76,7 +77,6 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
         let key = Key::of(("timeline", "legend"));
         out.group(key, *stamp, |out| legend(out, key.child("marks"), *r, entries, None, cx));
     }
-    let dot = cx.styles.timeline.playhead_dot;
     let plot_band = Rect::new(geo.plot.0, geo.axis.y0, geo.plot.1, bottom);
     let axis_clip = out.b.clip(plot_band);
     out.b.set_clip(axis_clip);
@@ -112,7 +112,8 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
     out.b.select_slot(window_key());
     let gaps = Key::of(("timeline", "gaps"));
     out.group(gaps, l.gaps.stamp, |out| draw(out, gaps.child("marks"), &l.gaps.marks, cx));
-    let head_clip = out.b.clip(Rect::new(geo.plot.0 - dot, geo.axis.y0, geo.plot.1 + dot, bottom));
+    let half = cx.styles.timeline.playhead_width;
+    let head_clip = out.b.clip(Rect::new(geo.plot.0 - half, geo.axis.y0, geo.plot.1 + half, bottom));
     out.b.set_clip(head_clip);
     let now = data(l, Span { start: l.hour.saturating_add(1), end: l.hour.saturating_add(1) }).0;
     let then = l.next_hour.map_or(now, |h| data(l, Span { start: h.saturating_add(1), end: h.saturating_add(1) }).0);
