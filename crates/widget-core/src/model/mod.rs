@@ -8,7 +8,7 @@ pub mod table;
 use std::fmt;
 use std::sync::Arc;
 
-pub use cell::{Cell, Paint, RowKey};
+pub use cell::{Cell, Paint, RowKey, UnknownRole};
 pub use codec::{Codec, CodecError, Reader, Writer};
 pub use darkness::Darkness;
 pub use log::{AppendError, Log, LogDelta};
