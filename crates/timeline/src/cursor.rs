@@ -451,7 +451,7 @@ mod tests {
         writer.commit().expect("commit");
         drop(writer);
         assert_eq!(scanned(&short, span).expect("a short chain scans").fine_through, 70, "a missing hour is found");
-        let mut zeroed = bytes.clone();
+        let mut zeroed = bytes;
         let header = read_header(&File::open(&whole).expect("open")).expect("header");
         let slot = header.dir_offset(Pass::Fine, 1) as usize;
         zeroed[slot..slot + crate::format::DIR_SLOT].fill(0);

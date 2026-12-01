@@ -670,9 +670,9 @@ fn a_varied_dark_bucket_names_no_single_reason_at_every_level_and_when_combined(
     let varies = crate::series::VARIES.to_owned();
     let gap_text = "the recorder was not attached".to_owned();
     for (shift, last, want) in [
-        (4, 100, vec![(32, Some(47), varies.clone()), (48, Some(63), gap_text.clone())]),
+        (4, 100, vec![(32, Some(47), varies.clone()), (48, Some(63), gap_text)]),
         (5, 100, vec![(32, Some(63), varies.clone())]),
-        (8, 600, vec![(256, Some(511), varies.clone())]),
+        (8, 600, vec![(256, Some(511), varies)]),
     ] {
         let played = Played::open(&mut source, 0, last, shift);
         let model = crate::series::chart(&look, &played.slice(last), last).unwrap();

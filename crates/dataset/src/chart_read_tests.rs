@@ -382,7 +382,7 @@ fn an_empty_interior_checkpoint_cannot_turn_a_held_score_into_an_absent_row() {
     let (mut source, stream) = memory(0, &plan, &[]);
     let at = stream.iter().position(|(h, _)| *h == 256).unwrap();
     source.hours[0][at].1.clear();
-    let mut tampered = stream.clone();
+    let mut tampered = stream;
     tampered[at].1.clear();
     let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a segment start without its seed cannot be baked");
     assert!(refused.to_string().contains("seed"), "the builder names the missing seed: {refused}");
@@ -429,7 +429,7 @@ fn an_interior_seed_without_visibility_cannot_certify_coverage() {
     header.u8(0);
     header.str(crate::level_tests::ABSENT);
     source.hours[0][at].1 = header.bytes.clone();
-    let mut tampered = stream.clone();
+    let mut tampered = stream;
     tampered[at].1 = header.bytes;
     let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a seed that says nothing about what is lit cannot be baked");
     assert!(refused.to_string().contains("neither lit nor dark"), "the builder names it: {refused}");
