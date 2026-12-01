@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow, TableId};
 use widget_core::model::{Cell, Column, Paint};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
@@ -58,15 +59,15 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 1,
+    version: 2,
     title: "Power spending",
     shape: Shape::Table,
-    key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category) and item (TAG#slot/category/item) for cumulative spending since the stretch's first covered hour",
+    key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the stretch's first covered hour",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[CURRENCY],
-    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour or after any coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, the country's whole row is not recorded with the coverage reason and no parts are summed over the hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason",
+    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour or after any coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, the country's whole row is not recorded with the coverage reason and no parts are summed over the hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why",
 };
 
 const COV_FIELDS: [&str; 4] = ["political", "command", "reason", "input_reason"];
@@ -147,7 +148,7 @@ pub static DATASET: Dataset = Dataset {
             Some("command") => PowerCurrency::Command as u8,
             _ => PowerCurrency::Political as u8,
         };
-        fold::lent(PowerSpending::new(currency, Arc::clone(&facts.names)), facts, DATASET.inputs)
+        fold::lent(PowerSpending::new(currency, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
     },
 };
 
@@ -281,6 +282,7 @@ struct ResolvedItem {
     category_id: String,
     category_name: TextValue,
     category_paint: Option<Paint>,
+    kind: Option<(String, TextValue)>,
     item_key: Option<(u64, u64)>,
     item_name: TextValue,
     note: Option<String>,
@@ -295,12 +297,21 @@ struct ItemSpend {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+struct KindSpend {
+    name: TextValue,
+    acc: SpendAcc,
+    last: i32,
+    items: BTreeMap<(u64, u64), ItemSpend>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct CategorySpend {
     name: TextValue,
     paint: Option<Paint>,
     acc: SpendAcc,
     last: i32,
     note: Option<String>,
+    kinds: BTreeMap<String, KindSpend>,
     items: BTreeMap<(u64, u64), ItemSpend>,
 }
 
@@ -346,6 +357,7 @@ impl HolderSpend {
             acc: SpendAcc::default(),
             last: hour,
             note: None,
+            kinds: BTreeMap::new(),
             items: BTreeMap::new(),
         });
         cat.acc.add(charge, unknown, uncovered);
@@ -355,8 +367,17 @@ impl HolderSpend {
         {
             cat.note.get_or_insert_with(|| note.clone());
         }
+        let items = match &resolved.kind {
+            Some((kind_id, kind_name)) if resolved.item_key.is_some() => {
+                let kind = cat.kinds.entry(kind_id.clone()).or_insert_with(|| KindSpend { name: kind_name.clone(), acc: SpendAcc::default(), last: hour, items: BTreeMap::new() });
+                kind.acc.add(charge, unknown, uncovered);
+                kind.last = kind.last.max(hour);
+                &mut kind.items
+            }
+            _ => &mut cat.items,
+        };
         if let Some(key) = resolved.item_key {
-            let item = cat.items.entry(key).or_insert_with(|| ItemSpend {
+            let item = items.entry(key).or_insert_with(|| ItemSpend {
                 name: resolved.item_name.clone(),
                 acc: SpendAcc::default(),
                 last: hour,
@@ -382,6 +403,10 @@ impl RowId {
 
     fn item(slot: u32, cat_id: &str, key: (u64, u64)) -> Self {
         Self(slot, 2, hash64(cat_id), key.0, key.1)
+    }
+
+    fn kind(slot: u32, cat_id: &str, kind_id: &str) -> Self {
+        Self(slot, 3, hash64(cat_id), hash64(kind_id), 0)
     }
 }
 
@@ -545,6 +570,7 @@ fn append_target(name: TextValue, target: Option<TextValue>) -> TextValue {
 pub struct PowerSpending {
     currency: u8,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     fields: Fields,
     shown: Shown<RowId>,
     holders: HashMap<u32, HolderSpend>,
@@ -555,10 +581,11 @@ pub struct PowerSpending {
 }
 
 impl PowerSpending {
-    pub fn new(currency: u8, names: Arc<Names>) -> Self {
+    pub fn new(currency: u8, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             currency,
             names,
+            definitions,
             fields: Fields::new(),
             shown: Shown::new(state_columns()),
             holders: HashMap::new(),
@@ -681,7 +708,61 @@ impl PowerSpending {
         };
         match arg {
             None => self.names.text(key),
-            Some(_) => partial_text(key, "Daily cost modifier formatting with arguments requires template support not yet on dataset::Names"),
+            Some(arg) => self.names.text_with(key, &[("ARG", Arg::Text(arg))]),
+        }
+    }
+
+    fn refined_category(&self, cause: Option<PowerCause>, token: Option<&str>) -> Option<(String, TextValue)> {
+        if !matches!(cause, Some(PowerCause::Idea | PowerCause::Advisor | PowerCause::AdvisorRemoval)) {
+            return None;
+        }
+        let idea = self.definitions.idea(token?).ok().flatten()?;
+        if idea.law {
+            return Some(("laws".to_owned(), known_text("Laws")));
+        }
+        if cause != Some(PowerCause::Idea) {
+            return None;
+        }
+        let category = self.definitions.idea_category(&idea.slot).ok().flatten()?;
+        Some((format!("{}{category}", game_model::power_spending::IDEA_CATEGORY), self.names.text(&category)))
+    }
+
+    fn kind(&self, cause: Option<PowerCause>, category_id: &str, token: Option<&str>, seat: Option<&str>) -> Result<Option<(String, TextValue)>, String> {
+        match (cause, category_id) {
+            (Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout), "decisions") => {
+                let token = token.ok_or("The decision was not recorded")?;
+                let decision = self.definitions.decision(token)?.ok_or_else(|| format!("Decision {token} is not defined in the recording's content, so it is not grouped by its category"))?;
+                Ok(Some((format!("decision:{}", decision.category), self.names.text(&decision.category))))
+            }
+            (Some(PowerCause::Advisor | PowerCause::AdvisorRemoval), "advisors") => {
+                let seat = match seat {
+                    Some(seat) => seat.to_owned(),
+                    None => {
+                        let token = token.ok_or("The advisor's role was not recorded")?;
+                        self.definitions.idea(token)?.ok_or_else(|| format!("Advisor role {token} is not defined in the recording's content, so it is not grouped by its seat"))?.slot
+                    }
+                };
+                let key = self.definitions.idea_category(&seat)?.unwrap_or(seat);
+                Ok(Some((format!("advisor:{key}"), self.names.text(&key))))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn defined_name(&self, cause: Option<PowerCause>, token: &str) -> Option<TextValue> {
+        let unnamed = |why: String| partial_text(token, &why);
+        match cause? {
+            PowerCause::Focus => Some(match self.definitions.focus(token) {
+                Ok(Some(focus)) => self.names.text(&focus.name_key),
+                Ok(None) => unnamed(format!("Focus {token} is not defined in the recording's content")),
+                Err(why) => unnamed(why),
+            }),
+            PowerCause::Idea => Some(match self.definitions.idea(token) {
+                Ok(Some(idea)) => self.names.text(idea.name_key.as_deref().unwrap_or(token)),
+                Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
+                Err(why) => unnamed(why),
+            }),
+            _ => None,
         }
     }
 
@@ -693,6 +774,7 @@ impl PowerSpending {
                     category_id: OTHER_CATEGORY.to_owned(),
                     category_name: known_text("Other spending"),
                     category_paint: None,
+                    kind: None,
                     item_key: None,
                     item_name: TextValue::NotRecorded(reason(&items.refusal(TableId::PowerItems))),
                     note: Some(items.refusal(TableId::PowerItems)),
@@ -707,6 +789,7 @@ impl PowerSpending {
                     category_id: OTHER_CATEGORY.to_owned(),
                     category_name: known_text("Other spending"),
                     category_paint: None,
+                    kind: None,
                     item_key: None,
                     item_name: TextValue::NotRecorded(reason(ITEM_ABSENT)),
                     note: Some(ITEM_ABSENT.to_owned()),
@@ -762,6 +845,7 @@ impl PowerSpending {
                     category_id,
                     category_name,
                     category_paint,
+                    kind: None,
                     item_key: None,
                     item_name: TextValue::NotRecorded(reason("The cause of this spending was not recorded")),
                     note: Some("The cause of this spending was not recorded".to_owned()),
@@ -776,6 +860,7 @@ impl PowerSpending {
                     category_id,
                     category_name,
                     category_paint,
+                    kind: None,
                     item_key: None,
                     item_name: known_text("Ability upkeep"),
                     note: None,
@@ -814,6 +899,13 @@ impl PowerSpending {
         });
 
         let target = target_country.map(|raw| self.target_name(&links, holders, raw));
+        let token = token_res.as_ref().ok().and_then(Option::as_deref);
+        let (category_id, category_name) = self.refined_category(cause, token).unwrap_or((category_id, category_name));
+        let seat = utf8_nonempty(items.text(self.fields.item[8], slot)).ok().flatten();
+        let (grouped, kind_note) = match self.kind(cause, &category_id, token, seat) {
+            Ok(grouped) => (grouped, None),
+            Err(why) => (None, Some(why)),
+        };
 
         let item_name = if self.currency == PowerCurrency::Command as u8 && cause == Some(PowerCause::DailyGain) {
             known_text("Daily deficit")
@@ -862,6 +954,8 @@ impl PowerSpending {
                 TextValue::NotRecorded(reason("Diplomatic action token is not identified"))
             };
             append_target(base, target)
+        } else if let Some(name) = token.and_then(|tok| self.defined_name(cause, tok)) {
+            name
         } else {
             let base = match &token_res {
                 Ok(Some(tok)) => self.names.text(tok),
@@ -890,7 +984,7 @@ impl PowerSpending {
         h.opt(object_reference);
         h.opt(target_country.map(u64::from));
 
-        (ResolvedItem { category_id, category_name, category_paint, item_key: Some(h.finish()), item_name, note: None }, true)
+        (ResolvedItem { category_id, category_name, category_paint, kind: grouped, item_key: Some(h.finish()), item_name, note: kind_note }, true)
     }
 
     fn sync_slot(&mut self, slot: u32, holders: &Holders) {
@@ -969,13 +1063,14 @@ impl PowerSpending {
         if blocked_reason.is_none() {
             for (cat_id, cat) in &hs.categories {
                 let comp_text = cat.note.as_deref().or_else(|| cat.acc.reason_note()).map(known_text);
+                let art = game_model::power_spending::category_icon(cat_id).map(|icon| dataset::art::text_icon(icon, cat.name.text().map_or(cat_id.as_str(), Text::as_str)));
                 let cat_row = Row {
                     owner,
                     parent: None,
                     part: Some(cat_id.as_str()),
                     name: cat.name.clone(),
                     paint: cat.paint,
-                    art: None,
+                    art,
                     value: cat.acc.value(),
                     composition: comp_text,
                 };
@@ -988,12 +1083,33 @@ impl PowerSpending {
                 self.shown.set(row_id, cat_key, cat_cells);
                 next_ids.push(row_id);
 
-                for (&item_key, item) in &cat.items {
+                for (kind_id, kind) in &cat.kinds {
+                    let kind_row = Row {
+                        owner,
+                        parent: Some(cat_id.as_str()),
+                        part: Some(kind_id.as_str()),
+                        name: kind.name.clone(),
+                        paint: None,
+                        art: None,
+                        value: kind.acc.value(),
+                        composition: kind.acc.reason_note().map(known_text),
+                    };
+                    let kind_key = kind_row.key();
+                    let mut kind_cells = kind_row.cells();
+                    kind_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(kind.last)))));
+                    kind_cells.push(Cell::Empty);
+                    kind_cells.push(Cell::Empty);
+                    let row_id = RowId::kind(slot, cat_id, kind_id);
+                    self.shown.set(row_id, kind_key, kind_cells);
+                    next_ids.push(row_id);
+                }
+                let placed = cat.items.iter().map(|item| (cat_id.as_str(), item)).chain(cat.kinds.iter().flat_map(|(kind_id, kind)| kind.items.iter().map(move |item| (kind_id.as_str(), item))));
+                for (parent, (&item_key, item)) in placed {
                     let part_str = format!("{:016x}{:016x}", item_key.0, item_key.1);
                     let item_comp = item.note.as_deref().or_else(|| item.acc.reason_note()).map(known_text);
                     let item_row = Row {
                         owner,
-                        parent: Some(cat_id.as_str()),
+                        parent: Some(parent),
                         part: Some(part_str.as_str()),
                         name: item.name.clone(),
                         paint: None,

@@ -15,8 +15,11 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     let ember_key = crate::factions::key(EMBER);
     let ember: Vec<&str> = keys(at(10)).into_iter().filter(|key| key.starts_with(&format!("{ember_key}/"))).collect();
     assert_eq!(ember, [pool_row(EMBER, "cancelled#0"), pool_row(EMBER, "completed#0"), held(0), held(1), held(2)], "the held goals and the completed and cancelled lists; no row for a list this app does not show");
-    assert_eq!(text(cell(at(10), &held(0), "name")), Some(("Unity of the Pact".to_owned(), true)), "a goal is named by the recording's localised name for its token");
-    assert_eq!(text(cell(at(10), &held(1), "name")), Some(("zz_goal_march".to_owned(), false)), "a token the recording does not localise is shown, marked");
+    assert_eq!(text(cell(at(10), &held(0), "name")), Some(("Unity of the Pact".to_owned(), true)), "a goal is named by its recorded definition");
+    assert_eq!(text(cell(at(10), &held(1), "name")), Some(("zz_goal_march".to_owned(), false)), "a goal the recorded content does not define is shown by its token, marked");
+    assert!(why(cell(at(10), &held(1), "name")).is_some_and(|why| why.contains("not in the recording's content")), "and says why");
+    assert!(why(cell(at(10), &held(2), "name")).is_some_and(|why| why.contains("scripted expression")), "a name its definition cannot give says why");
+    assert!(why(cell(at(10), &pool_row(EMBER, "completed#0"), "name")).is_some_and(|why| why.contains("gives it no name")), "a definition with an empty name is never shown as a name");
     assert_eq!(figure(cell(at(10), &held(0), "progress")), Some(Fixed::new(i128::from(goal_progress(10)), 3).unwrap()), "progress in percent from thousandths of a percent");
     assert_eq!(figure(cell(at(30), &held(0), "progress")), Some(Fixed::new(i128::from(goal_progress(30)), 3).unwrap()), "progress that moves is followed");
     assert_eq!(why(cell(at(10), &held(1), "progress")).as_deref(), Some(crate::faction_goals::NO_MEASURE), "a goal without a progress measure has none, never zero");
@@ -33,7 +36,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
 
 #[test]
 fn faction_goals_are_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Chain(&crate::faction_goals::DATASET), 1, "9816 bytes c32956203618507778cf2485ac9360bf8a7ebbbcb18e02b0d08915fc2a919843");
+    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "9838 bytes 0e8b4d3175e96da738f715f68fc0bf17bb6c29e2b68f36ea5dcc5d0d84e8dc1c");
 }
 
 #[test]
@@ -96,5 +99,5 @@ fn the_faction_strength_lines_are_named_by_their_factions() {
     assert_eq!(keys, [GREY.to_string(), EMBER.to_string()], "a line for every faction");
     let name = |key: u64| model.name(&RowKey::from(key.to_string().as_str())).cloned();
     assert!(matches!(name(EMBER), Some(TextValue::Known(ref text)) if text.as_str() == "Ember Pact"), "a line is named by its faction: {:?}", name(EMBER));
-    assert!(matches!(name(GREY), Some(TextValue::Partial { ref text, .. }) if text.as_str() == format!("Faction {GREY}")), "a faction named through its template is shown by its id, marked");
+    assert!(matches!(name(GREY), Some(TextValue::Known(ref text)) if text.as_str() == format!("Grey Accord {}", crate::faction_tests::BOUND_TOKEN)), "a faction named through its template is named by it: {:?}", name(GREY));
 }

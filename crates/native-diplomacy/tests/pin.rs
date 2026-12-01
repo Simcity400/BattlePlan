@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names};
-use replay_data::rows::{AutonomyRow, CountryLinkRow, RelationOpinionRow, SliceReadRow, SubjectRow, TableId, TagNameRow};
+use replay_data::rows::{AutonomyRow, CountryLinkRow, CountryRow, CountryWargoalRow, LexicalTokenRow, RelationOpinionRow, SliceReadRow, StateRow, SubjectRow, TableId, TagNameRow, WarOwnedRelationRow, WargoalJustificationRow, WargoalTargetRow};
 use timeline::Span;
 
 #[test]
@@ -13,8 +13,8 @@ fn diplomacy_subjects_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_diplomacy::subjects::DATASET);
     let instance = native_diplomacy::subjects::SUBJECTS.instance(native_diplomacy::subjects::SUBJECTS.defaults());
     bake::testing::check_dataset(&planned, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&planned, registration, &instance, &[50, 120], 6, "4457 bytes d1d86fde9c5da2f4e54032ae007403e2e99856c45e0ce1d14912b9ff9611ff8a");
-    bake::testing::assert_pin(&wide, registration, &instance, &[45], 6, "846 bytes fe4b83466c58948feb2d75a5ada569a85dafed2ac2c9fdfbb5dbd36efb52d239");
+    bake::testing::assert_pin(&planned, registration, &instance, &[50, 120], 7, "4929 bytes 8d2c4e7f3465bb14e6e890c1da299b8a0a9a9b7c2b61010aa72794fe2ea222ad");
+    bake::testing::assert_pin(&wide, registration, &instance, &[45], 7, "846 bytes fe4b83466c58948feb2d75a5ada569a85dafed2ac2c9fdfbb5dbd36efb52d239");
 }
 
 fn synthetic_relations_campaign(countries: u32, hours: u32) -> Campaign {
@@ -110,4 +110,63 @@ fn diplomacy_autonomy_levels_stored_bytes_and_version_pin() {
     let instance = native_diplomacy::autonomy::AUTONOMY_LEVELS.instance(native_diplomacy::autonomy::AUTONOMY_LEVELS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "2684 bytes d20d6d309dee4622390d2edd76d5527c4461ce15133956c318a8fe9879d69914");
+}
+
+fn synthetic_war_goals_campaign(countries: u32, hours: u32) -> Campaign {
+    let tags: Vec<String> = (0..countries).map(|i| format!("W{i:02}")).collect();
+    let mut names = Names::default();
+    names.insert("syn_claim", "Claim Land");
+    names.insert("syn_bind", "$ACTOR$ binds $TARGET$");
+    let rec = recording(hours, |s, h| {
+        let day = i64::from(h / 24);
+        snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
+        snapshot(s, TableId::TagHolders, &tags.iter().zip(0..).map(|(t, i)| holder(t, i + 1, i, 3000 + i)).collect::<Vec<_>>());
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 1, literal: b"syn_claim".to_vec() }, LexicalTokenRow { token: 2, literal: b"syn_bind".to_vec() }]);
+        snapshot(s, TableId::States, &(0..countries).map(|i| StateRow { id: 10 + i, custom_name: format!("Varn {i}").into_bytes(), ..StateRow::default() }).collect::<Vec<_>>());
+        let goals: Vec<CountryWargoalRow> = (0..countries)
+            .map(|i| CountryWargoalRow { country: 3000 + i, ordinal: 0, handle: u64::from(i), actor: 3000 + i, recipient: 3000 + (i + 1) % countries, goal_type: 1 + i % 2, name_token: 0, expires: 43_830_000 + i32::try_from(i).unwrap() * 24 })
+            .collect();
+        snapshot(s, TableId::CountryWargoals, &goals);
+        let mut targets: Vec<WargoalTargetRow> = (0..countries).map(|i| WargoalTargetRow { country: 3000 + i, kind: 0, goal: 0, ordinal: 0, value: u64::from(10 + (i + 1) % countries) }).collect();
+        targets.extend((0..countries).filter(|i| i % 2 == 0).map(|i| WargoalTargetRow { country: 3000 + i, kind: 3, goal: 0, ordinal: 0, value: u64::from(i) }));
+        targets.extend((0..countries).filter(|i| i % 3 == 0).map(|i| WargoalTargetRow { country: 3000 + i, kind: 4, goal: 0, ordinal: 0, value: u64::from(10 + (i + 2) % countries) }));
+        snapshot(s, TableId::WargoalTargets, &targets);
+        let justifications: Vec<WargoalJustificationRow> = (0..countries)
+            .filter(|i| i % 3 == 0)
+            .map(|i| WargoalJustificationRow {
+                country: 3000 + i,
+                ordinal: 0,
+                actor: 3000 + i,
+                recipient: 3000 + (i + 2) % countries,
+                goal_type: 1,
+                total_cost_raw: 5_000_000,
+                daily_cost_raw: 100_000,
+                progress_raw: (day * 100_000).min(5_000_000),
+                start: 0,
+                end: if i == 0 { WargoalJustificationRow::INVALID_HOUR } else { 1_200 },
+                pay_upfront: 0,
+                threat_raw: 0,
+            })
+            .collect();
+        snapshot(s, TableId::WargoalJustifications, &justifications);
+        snapshot(s, TableId::Countries, &(0..countries).map(|i| CountryRow { id: 3000 + i, canonical_slot: i, tag: tags[i as usize].as_bytes().to_vec(), political_power_raw: Some(day * 40_000 + i64::from(i) * 10_000), ..CountryRow::default() }).collect::<Vec<_>>());
+        let wars: Vec<WarOwnedRelationRow> = (0..countries).filter(|i| i % 5 == 0).map(|i| WarOwnedRelationRow { owner: 3000 + i, ordinal: 0, first_country: 3000 + i, second_country: 3000 + (i + 1) % countries, retired: u8::from(h >= 48), ..WarOwnedRelationRow::default() }).collect();
+        snapshot(s, TableId::WarOwnedRelations, &wars);
+    });
+    Campaign {
+        facts: Facts { names: Arc::new(names), ..Facts::default() },
+        recording: rec,
+        stretches: vec![(0, 0, hours as i32 - 1)],
+        span: Span::new(0, hours as i32 - 1).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn diplomacy_war_goals_stored_bytes_and_version_pin() {
+    let campaign = synthetic_war_goals_campaign(12, 72);
+    let registration = dataset::Registration::Chain(&native_diplomacy::war_goals::DATASET);
+    let instance = native_diplomacy::war_goals::WAR_GOALS.instance(native_diplomacy::war_goals::WAR_GOALS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "10689 bytes 5ac56756b64d7e80bc608434cc978150b12030beb1b68407d1c14822337a2518");
 }

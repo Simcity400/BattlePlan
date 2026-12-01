@@ -62,22 +62,8 @@ pub fn template_spelling_in<F: Tables + ?Sized>(
 fn reverse<'r>(
     rows: impl IntoIterator<Item = io::Result<(u32, &'r [u8])>>,
 ) -> Result<BTreeMap<Vec<u8>, Result<u32, String>>, String> {
-    let mut names = BTreeMap::new();
-    for row in rows {
-        let (token, literal) = row.map_err(|error| error.to_string())?;
-        match names.entry(literal.to_ascii_lowercase()) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(Ok(token));
-            }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                *entry.get_mut() = Err(format!(
-                    "{} names several lexer tokens",
-                    String::from_utf8_lossy(literal)
-                ));
-            }
-        }
-    }
-    Ok(names)
+    let rows = rows.into_iter().collect::<io::Result<Vec<_>>>().map_err(|error| error.to_string())?;
+    Ok(game_model::lexicon::spellings(rows))
 }
 
 fn unrecorded(status: OperandStatus<'_>) -> Option<String> {
@@ -122,10 +108,7 @@ impl LexicalIndex {
             }))
             .as_ref()
             .map_err(Clone::clone)?;
-        names
-            .get(&name.to_ascii_lowercase())
-            .map(|value| value.clone().map(Some))
-            .unwrap_or(Ok(None))
+        game_model::lexicon::token_of(names, name)
     }
 }
 
@@ -234,10 +217,7 @@ impl<'a> LexicalNames<'a> {
             }))
             .as_ref()
             .map_err(Clone::clone)?;
-        names
-            .get(&name.to_ascii_lowercase())
-            .map(|value| value.clone().map(Some))
-            .unwrap_or(Ok(None))
+        game_model::lexicon::token_of(names, name)
     }
 }
 

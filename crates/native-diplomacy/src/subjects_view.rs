@@ -35,6 +35,8 @@ mod tests {
 
     use dataset::State;
     use dataset::stream::Decoder;
+    use dataset::testing::{holder, snapshot};
+    use replay_data::rows::{SubjectRow, TableId, TagNameRow};
     use dataset::stream_out::HistoryOut;
     use views::{Beside, Gain, Side, Slice, Window};
     use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -113,5 +115,33 @@ mod tests {
         let mut stepped = project(&options, &Slice { window: Arc::clone(&window), through: 4 }, &beside, 4).unwrap();
         step(&options, &Slice { window: Arc::clone(&window), through: 8 }, &beside, &mut stepped, &gains, 8).unwrap();
         assert_eq!(*stepped, *model, "stepping matches projection");
+
+        let campaign = crate::make_campaign!(dataset::Facts::default(), 6, vec![(0, 0, 5)], |s, h| {
+            let tags = [TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }, TagNameRow { number: 3, tag: b"KQC".to_vec() }];
+            snapshot(s, TableId::TagNames, &tags);
+            snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 1, 41), holder("KQB", 2, 2, 42), holder("KQC", 3, 3, 43)]);
+            let mut rows = vec![SubjectRow { start_hour: 0, ..dataset::testing::subject_row(41, 42) }];
+            if h >= 2 {
+                rows.push(SubjectRow { start_hour: 2, ..dataset::testing::subject_row(41, 43) });
+            }
+            snapshot(s, TableId::Subjects, &rows);
+        });
+        let instance = SUBJECTS.instance(SUBJECTS.defaults());
+        let hours = crate::test_support::capture_stream(&campaign, &crate::subjects::DATASET, &instance);
+        let mut decoder = Decoder::default();
+        let gains: Vec<(i32, Gain)> = hours.iter().map(|(hour, bytes)| (*hour, Gain::History { hour: *hour, records: decoder.hour(*hour, bytes).unwrap() })).collect();
+        let window = Window::new(views::Base::History { from: 0 }, 0, 5, gains);
+        let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+        let labels = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &countries);
+        let sides = [Side::Read(Arc::new(labels[&5].clone()))];
+        let beside = Beside::new(DEFAULT.beside(), &sides);
+        let model = project(&options, &Slice { window, through: 5 }, &beside, 5).unwrap();
+        let named = |cell: &Cell| cell.text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        let lane = model.lanes.position(&RowKey::from("lane1")).expect("the overlord's lane is its holder slot, not its country id");
+        assert_eq!(named(model.lanes.cell(lane, L::Name.at())).as_deref(), Some("KQA"), "an overlord whose id differs from its slot is named");
+        let held = model.runs.row(&run_key("lane1", &format!("{}@0#0", pair(1, 2)))).expect("the subject's run is keyed by holder slots");
+        let began = model.runs.row(&run_key("lane1", &format!("{}@2#2", pair(1, 3)))).expect("a subject listed later is keyed by holder slots");
+        assert_eq!(named(&held.cells[R::Label.at()]).as_deref(), Some("KQB"), "a subject whose id differs from its slot is named");
+        assert_eq!(named(&began.cells[R::Label.at()]).as_deref(), Some("KQC"));
     }
 }
