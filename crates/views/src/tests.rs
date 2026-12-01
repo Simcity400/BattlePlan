@@ -1049,3 +1049,50 @@ fn production_steps_after_a_hundred_closed_bands_visit_only_the_changed_tail() {
     assert!(many.0 <= few.0 + SLACK, "a timeline step closing a gap and introducing a lane costs {} bytes after 100 bands against {} after one", many.0, few.0);
     assert!(many.1 <= few.1 + SLACK, "an unchanged timeline step costs {} bytes after 100 bands against {} after one", many.1, few.1);
 }
+
+#[test]
+fn a_timeline_from_a_seed_draws_the_lanes_and_runs_of_one_read_from_earlier() {
+    let mut out = dataset::stream_out::HistoryOut::new();
+    let mut decoder = dataset::stream::Decoder::default();
+    let mut seed = Vec::new();
+    let gains: Vec<(i32, crate::window::Gain)> = (254..=257)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            match hour {
+                254 => out.present(9, 2, 0, true),
+                255 => out.present(2, 1, 0, true),
+                257 => {
+                    out.absent(9);
+                    out.present(5, 0, 0, true);
+                }
+                _ => {}
+            }
+            let mut bytes = Vec::new();
+            out.take(&mut bytes);
+            if hour == 256 {
+                let mut seeding = out.clone();
+                seeding.seed(&mut seed);
+            }
+            (hour, crate::window::Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+        })
+        .collect();
+    let mut cold = vec![(256, crate::window::Gain::History { hour: 256, records: dataset::stream::Decoder::default().hour(256, &seed).unwrap() })];
+    cold.extend(gains[3..].iter().cloned());
+    let look = crate::history::Look { lane: |lane| format!("lane {lane}"), label: |key| format!("pair {key}") };
+    let drawn = |gains: Vec<(i32, crate::window::Gain)>| {
+        let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains);
+        let model = crate::history::timeline(&look, &crate::window::Slice { window, through: 257 }, 257).unwrap();
+        let lanes: Vec<String> = model.lanes.rows().iter().map(|row| row.key.as_str().to_owned()).collect();
+        let runs: Vec<widget_core::model::Row> = model.runs.rows().cloned().collect();
+        (lanes, runs)
+    };
+    let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains.clone());
+    let mut stepped = crate::history::timeline(&look, &crate::window::Slice { window, through: 256 }, 256).unwrap();
+    crate::history::step(&look, &mut stepped, &gains, 257).unwrap();
+    let (lanes, runs) = drawn(gains);
+    assert_eq!(lanes, ["lane0", "lane1", "lane2"], "lanes in key order");
+    assert_eq!(drawn(cold), (lanes.clone(), runs.clone()), "a timeline from 256 read from the seed at 256 draws what one read from 254 draws");
+    let stepped = (stepped.lanes.rows().iter().map(|row| row.key.as_str().to_owned()).collect::<Vec<_>>(), stepped.runs.rows().cloned().collect::<Vec<_>>());
+    assert_eq!(stepped, (lanes, runs), "and a timeline stepped from 256 draws the same, its new lane in key order");
+}
