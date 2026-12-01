@@ -3,20 +3,12 @@ use timeline::Span;
 
 use crate::Opened;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Pass {
-    Coarse,
-    Fine,
-}
-
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub instances: Vec<Instance>,
     pub from: Option<i32>,
     pub through: Option<i32>,
     pub workers: usize,
-    pub coarse: bool,
-    pub fine: bool,
     pub registered: Vec<dataset::Registration>,
 }
 
@@ -28,7 +20,6 @@ pub fn chains() -> Vec<dataset::Registration> {
 pub struct Unit {
     pub instance: usize,
     pub chunk: Span,
-    pub pass: Pass,
     pub label: String,
 }
 
@@ -59,12 +50,9 @@ pub fn units_of(span: Span, plan: &Plan) -> Vec<Unit> {
     let start = plan.from.and_then(|hour| dataset::chunk_of(&chunks, hour)).unwrap_or(0);
     let order = outward(chunks.len(), start);
     let mut out = Vec::new();
-    let pass = if plan.fine { Pass::Fine } else { Pass::Coarse };
-    if plan.coarse || plan.fine {
-        for &chunk in &order {
-            for (instance, held) in plan.instances.iter().enumerate() {
-                out.push(Unit { instance, chunk: chunks[chunk], pass, label: held.to_string() });
-            }
+    for &chunk in &order {
+        for (instance, held) in plan.instances.iter().enumerate() {
+            out.push(Unit { instance, chunk: chunks[chunk], label: held.to_string() });
         }
     }
     out

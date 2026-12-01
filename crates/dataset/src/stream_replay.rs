@@ -20,12 +20,12 @@ pub struct SeriesReplay {
 }
 
 impl SeriesReplay {
-    pub fn resume(lines: BTreeMap<u64, (Reading, i32)>, gap: Option<Arc<str>>) -> Self {
-        Self { light: gap.map_or(Light::Lit, |why| Light::Dark(Dark::Gap(why))), absent: None, lines }
+    pub fn resume(lines: BTreeMap<u64, (Reading, i32)>, dark: Option<Dark>) -> Self {
+        Self { light: dark.map_or(Light::Lit, Light::Dark), absent: None, lines }
     }
 
-    pub fn resume_with(lines: BTreeMap<u64, (Reading, i32)>, gap: Option<Arc<str>>, absent: Option<Arc<str>>) -> Self {
-        Self { absent, ..Self::resume(lines, gap) }
+    pub fn resume_with(lines: BTreeMap<u64, (Reading, i32)>, dark: Option<Dark>, absent: Option<Arc<str>>) -> Self {
+        Self { absent, ..Self::resume(lines, dark) }
     }
 
     pub fn absent(&self) -> Option<&Arc<str>> {
@@ -115,6 +115,7 @@ pub struct Run {
     pub key: u64,
     pub lane: u64,
     pub start: i32,
+    pub id: Option<i64>,
     pub held_before: bool,
     pub end: Option<i32>,
     pub unseen: bool,
@@ -136,8 +137,8 @@ pub struct HistoryReplay {
 }
 
 impl HistoryReplay {
-    pub fn resume(open: Vec<Run>, dark: Option<Arc<str>>) -> Self {
-        let mut replay = Self { light: dark.map_or(Light::Lit, |why| Light::Dark(Dark::Gap(why))), open: BTreeMap::new(), runs: Vec::new() };
+    pub fn resume(open: Vec<Run>, dark: Option<Dark>) -> Self {
+        let mut replay = Self { light: dark.map_or(Light::Lit, Light::Dark), open: BTreeMap::new(), runs: Vec::new() };
         for run in open {
             replay.open.insert(run.key, replay.runs.len());
             replay.runs.push(run);
@@ -146,7 +147,7 @@ impl HistoryReplay {
     }
 
     fn same_dark(&self, dark: &Dark) -> bool {
-        matches!(&self.light, Light::Dark(held) if held.reason() == dark.reason())
+        matches!(&self.light, Light::Dark(held) if held == dark)
     }
 
     pub fn dark(&self) -> Option<&Dark> {
@@ -195,19 +196,22 @@ impl HistoryReplay {
                     f(HistoryEvent::GapBegins { hour, reason: dark.reason() }, &self.runs);
                     self.light = Light::Dark(dark.clone());
                 }
-                Record::Open { key, lane, known } => {
+                Record::Open { key, lane, id, known } => {
                     if let Some(seen) = &mut listed {
                         seen.insert(*key);
                     }
-                    match self.open.get(key) {
-                        Some(&at) if *known && self.runs[at].start < hour => {
+                    match self.open.get(key).copied() {
+                        Some(at) if self.runs[at].id.is_some_and(|carried| carried != *id) => {
                             self.close(*key, hour - 1, false);
                             f(HistoryEvent::Closed(at), &self.runs);
                         }
-                        Some(_) => continue,
+                        Some(at) => {
+                            self.runs[at].id = Some(*id);
+                            continue;
+                        }
                         None => {}
                     }
-                    self.runs.push(Run { key: *key, lane: *lane, start: hour, held_before: !known, end: None, unseen: false });
+                    self.runs.push(Run { key: *key, lane: *lane, start: hour, id: Some(*id), held_before: !known, end: None, unseen: false });
                     self.open.insert(*key, self.runs.len() - 1);
                     f(HistoryEvent::Opened(self.runs.len() - 1), &self.runs);
                 }
