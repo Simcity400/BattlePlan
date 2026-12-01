@@ -436,3 +436,13 @@ fn an_interior_seed_without_visibility_cannot_certify_coverage() {
     let read = chart_read::read(&mut source, None, 256, 256, 0);
     assert!(read.as_ref().is_err_and(|e| e.contains("neither lit nor dark")), "a read starting there says so rather than report recorded coverage: {:?}", read.map(|r| r.edge.population.state));
 }
+
+#[test]
+fn a_closed_chunk_frontier_probe_counts_its_hour_bytes() {
+    let plan: Vec<Hour> = (0..20).map(|i| Hour::Lit { fresh: false, ops: vec![Op::Set(1, (i % 5) as u8)] }).collect();
+    let (mut source, _) = memory(4_315, &plan, &[5]);
+    let served = |source: &Memory, hours: &[i32]| -> u64 { source.hours.iter().flatten().filter(|(h, _)| hours.contains(h)).map(|(_, b)| b.len() as u64).sum() };
+    let read = chart_read::read(&mut source, None, 4_315, 4_320, 4).unwrap();
+    assert!(served(&source, &[4_319]) > 0, "hour 4319 has a payload");
+    assert_eq!(read.cost.hour_bytes, served(&source, &[4_319, 4_320]), "the read counts the bytes of every hour it was served: the probe of 4319 and the edge's 4320");
+}
