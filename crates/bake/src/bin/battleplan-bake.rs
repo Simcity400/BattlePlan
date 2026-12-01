@@ -9,8 +9,10 @@ use serde_json::json;
 #[global_allocator]
 static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
-const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... \
+const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... [--also NAME[?k=v&...]]... [--first NAME[?k=v&...]]... \
 [--from HOUR] [--through HOUR] [--workers N] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
+
+--also adds an instance beside every registered default (or beside the --dataset ones); --first bakes an instance over every chunk, as a run of its own, before the rest of the plan
 
 exit status: 0 done; 1 failed, or a dataset failed and was withheld (the others baked); 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, or a unit it was asked to check is missing, short or damaged in either cache, which wins over 3";
 
@@ -24,6 +26,29 @@ fn values(args: &[String], name: &str) -> Vec<String> {
 
 fn parse<T: std::str::FromStr>(args: &[String], name: &str) -> io::Result<Option<T>> {
     value(args, name).map(|v| v.parse::<T>().map_err(|_| io::Error::other(format!("{name} takes a number")))).transpose()
+}
+
+fn once(instances: impl IntoIterator<Item = Instance>) -> Vec<Instance> {
+    let mut out: Vec<Instance> = Vec::new();
+    for instance in instances {
+        if !out.contains(&instance) {
+            out.push(instance);
+        }
+    }
+    out
+}
+
+fn planned(first: &[Instance], named: &[Instance], also: &[Instance]) -> Vec<Instance> {
+    let defaults = named.is_empty().then(|| catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults()))).into_iter().flatten();
+    once(first.iter().chain(named).chain(also).cloned().chain(defaults))
+}
+
+fn runs(plan: &Plan, first: &[Instance]) -> Vec<Plan> {
+    let ahead = once(first.iter().cloned());
+    if ahead.is_empty() || ahead.len() == plan.instances.len() {
+        return vec![plan.clone()];
+    }
+    vec![Plan { instances: ahead, ..plan.clone() }, plan.clone()]
 }
 
 fn instance(text: &str) -> io::Result<Instance> {
@@ -127,10 +152,9 @@ fn run() -> io::Result<i32> {
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     platform::refuse_overwriting(&recording, &cache_dir)?;
     let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
-    let mut instances: Vec<Instance> = values(&args, "--dataset").iter().map(|t| instance(t)).collect::<io::Result<_>>()?;
-    if instances.is_empty() {
-        instances = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
-    }
+    let named = |flag: &str| values(&args, flag).iter().map(|t| instance(t)).collect::<io::Result<Vec<Instance>>>();
+    let ahead = named("--first")?;
+    let instances = planned(&ahead, &named("--dataset")?, &named("--also")?);
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
     let opened = bake::open_with(&recording, &inputs)?;
@@ -149,21 +173,30 @@ fn run() -> io::Result<i32> {
         None
     } else {
         let (baked_units, present_units) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-        let progress = |p: Progress| {
-            let (name, first, last) = (&plan.instances[p.instance], p.chunk.first(), p.chunk.last());
-            match p.done {
-                Done::Baked => eprintln!("{name} {first}..{last} through {:?}", p.through),
-                Done::Skipped(skip) => eprintln!("{name} {first}..{last} skipped: {}", skip.described()),
-                Done::Present => eprintln!("{name} {first}..{last} present"),
-                Done::Stopped => eprintln!("{name} {first}..{last} stopped through {:?}", p.through),
-            }
-            match p.done {
-                Done::Baked => baked_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                Done::Present => present_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                Done::Skipped(_) | Done::Stopped => 0,
+        let mut finished = None;
+        for run in runs(&plan, &ahead) {
+            let progress = |p: Progress| {
+                let (name, first, last) = (&run.instances[p.instance], p.chunk.first(), p.chunk.last());
+                match p.done {
+                    Done::Baked => eprintln!("{name} {first}..{last} through {:?}", p.through),
+                    Done::Skipped(skip) => eprintln!("{name} {first}..{last} skipped: {}", skip.described()),
+                    Done::Present => eprintln!("{name} {first}..{last} present"),
+                    Done::Stopped => eprintln!("{name} {first}..{last} stopped through {:?}", p.through),
+                }
+                match p.done {
+                    Done::Baked => baked_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    Done::Present => present_units.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    Done::Skipped(_) | Done::Stopped => 0,
+                };
             };
-        };
-        let baked = bake::bake(&opened, &cache, &plan, &progress, &STOP);
+            let ran = bake::bake(&opened, &cache, &run, &progress, &STOP);
+            let going = matches!(ran.ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_));
+            finished = Some(ran);
+            if !going {
+                break;
+            }
+        }
+        let baked = finished.ok_or_else(|| io::Error::other("the plan made no run"))?;
         eprintln!("battleplan-bake: {} units baked, {} already present", baked_units.into_inner(), present_units.into_inner());
         skips(&baked.report.total());
         match baked.ended {
@@ -254,6 +287,40 @@ fn run() -> io::Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    use dataset::Instance;
+
+    fn named(text: &str) -> Instance {
+        super::instance(text).unwrap()
+    }
+
+    fn plan(instances: Vec<Instance>) -> bake::Plan {
+        bake::Plan { instances, from: Some(40), through: None, workers: 2, registered: catalogue::datasets().collect() }
+    }
+
+    fn labels(instances: &[Instance]) -> Vec<String> {
+        instances.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_shown_pages_instances_bake_first_as_a_run_of_their_own_then_the_whole_plan_beside_every_default() {
+        let defaults: Vec<Instance> = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
+        let (host, owner, factories) = (named("land.army?count=host"), named("land.army"), named("world.factories"));
+        let first = [host.clone(), factories.clone()];
+        let instances = super::planned(&first, &[], &[host.clone(), owner.clone()]);
+        assert_eq!(labels(&instances[..2]), labels(&first), "the shown page's instances lead the plan");
+        assert!(defaults.iter().all(|d| instances.contains(d)), "every registered dataset is planned at its defaults, so the run is full and publishes: {:?}", labels(&instances));
+        assert_eq!(instances.iter().filter(|i| **i == host).count(), 1, "an instance named twice is planned once");
+        assert_eq!(instances.len(), defaults.len() + 1, "the placed instance that is not a default is the only one added: {:?}", labels(&instances));
+        let runs = super::runs(&plan(instances.clone()), &first);
+        assert_eq!(runs.iter().map(|run| labels(&run.instances)).collect::<Vec<_>>(), [labels(&first), labels(&instances)], "the shown page bakes over every chunk before the rest, which then finds it present");
+        assert!(runs.iter().all(|run| run.from == Some(40) && run.through.is_none() && run.workers == 2), "both runs keep the asked hour and the whole span");
+        assert_eq!(super::runs(&plan(instances), &[]).len(), 1, "with nothing shown first, one run");
+
+        let asked = [factories, owner, host];
+        let partial = super::planned(&asked[..1], &asked[1..2], &asked[2..]);
+        assert_eq!(labels(&partial), labels(&asked), "a run asked for named datasets stays a partial run of exactly those");
+    }
+
     #[test]
     fn a_check_that_found_a_difference_exits_with_its_own_status() {
         assert_eq!(super::status(0, false), 0);

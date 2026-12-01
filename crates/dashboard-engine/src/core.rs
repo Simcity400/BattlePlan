@@ -254,6 +254,7 @@ pub(crate) struct Source {
     instance: Instance,
     scope: Option<Scope>,
     progress: Progress,
+    waiting: Option<Arc<str>>,
     pub(crate) revision: u64,
     pub(crate) asked: Vec<Asked>,
     pub(crate) answers: Vec<Answered>,
@@ -267,7 +268,7 @@ pub(crate) struct Source {
 
 impl Source {
     fn new(id: SourceId, instance: Instance, scope: Option<Scope>, late: u64) -> Self {
-        Source { id, instance, scope, progress: Progress::default(), revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
+        Source { id, instance, scope, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
     }
 
     #[cfg(test)]
@@ -399,6 +400,7 @@ pub struct Decision {
     pub at: i32,
     pub fraction: f32,
     pub progress: Option<Progress>,
+    pub waiting: Option<Arc<str>>,
     pub generation: Option<u64>,
 }
 
@@ -510,6 +512,12 @@ impl Engine {
         for source in self.sources.iter_mut().filter(|s| s.instance == *instance && s.progress != progress) {
             source.progress = progress;
             source.revision += 1;
+        }
+    }
+
+    pub fn set_waiting(&mut self, instance: &Instance, why: Option<Arc<str>>) {
+        for source in self.sources.iter_mut().filter(|s| s.instance == *instance && s.waiting != why) {
+            source.waiting.clone_from(&why);
         }
     }
 
@@ -721,9 +729,10 @@ impl Engine {
             at: hour,
             fraction: 0.0,
             progress: Some(source.progress),
+            waiting: source.waiting.clone(),
             generation: None,
         };
-        let broken = |failure: widget_core::body::Failure, waiting: &Decision| Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting.clone() };
+        let broken = |failure: widget_core::body::Failure, waiting: &Decision| Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting.clone() };
         if let Some(damage) = blocking(&self.broken, source, self.extent, hour).min_by_key(|b| b.damage.chunk.first()) {
             return broken(damage.failure(), &waiting);
         }
@@ -734,11 +743,11 @@ impl Engine {
         }
         match source.verdict_for(hour, generation) {
             Some(Verdict::Outside) => {
-                return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, generation: Some(generation), ..waiting };
+                return Decision { body: Body::OutsideRecording { covers: None }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting };
             }
             Some(Verdict::NotRecorded(r)) => {
                 let body = Body::NotRecorded { reason: r.content.missing(), span: None };
-                return Decision { body, chip: TimeChip::Live { playing }, progress: None, generation: Some(generation), ..waiting };
+                return Decision { body, chip: TimeChip::Live { playing }, progress: None, waiting: None, generation: Some(generation), ..waiting };
             }
             None => {}
         }
@@ -756,6 +765,7 @@ impl Engine {
                     next_hour: next.map(|n| n.hour),
                     fraction: if next.is_some() { cadence.fraction } else { 0.0 },
                     progress: None,
+                    waiting: None,
                     generation: Some(generation),
                     ..waiting
                 };
@@ -775,7 +785,7 @@ impl Engine {
         if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {
             return waiting;
         }
-        Decision { body: Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false }, progress: None, ..waiting }
+        Decision { body: Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false }, progress: None, waiting: None, ..waiting }
     }
 }
 

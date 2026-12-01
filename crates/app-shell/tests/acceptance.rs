@@ -813,6 +813,31 @@ fn a_paused_dashboard_reads_the_data_when_its_bake_exits() {
     assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "a paused dashboard reads what its bake prepared within frames of its exit: {bodies:?} {:?}", notices(&end));
 }
 
+#[test]
+fn a_view_switched_to_an_instance_no_bake_planned_is_baked_and_fills() {
+    let run = Run::new("placed-instance");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let Some(baker) = real_baker() else { return };
+    let race = fixture::VIEWS.iter().position(|view| *view == ("army-size", "race", "Army")).unwrap();
+    let placement = u64::try_from(race).unwrap() + 1;
+    let progress_frames = u32::try_from(app_shell::shell::PROGRESS_FRAMES).unwrap();
+    let host = app(json!({ "Frames": { "Set": [placement, { "Option": ["countFor", { "Choice": "host" }] }] } }));
+    let steps = script([
+        opened(&recording),
+        vec![json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("owner.json") })],
+        vec![host, frames(progress_frames), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(1)],
+        vec![json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(progress_frames), json!("settle"), frames(2)],
+    ]);
+    let end = run.play(steps, &["--baker", &baker]);
+    let owner = run.snapshot("owner.json");
+    assert_eq!(widget(&owner, placement)["body"], "picture", "the first bake filled the view at its default: {:#}", widget(&owner, placement));
+    let ended = owner["rebakes"]["bakesEnded"].as_u64().unwrap();
+    assert_ne!(widget(&end, placement)["source"], widget(&owner, placement)["source"], "counting by host, the view reads another instance: {:#}", widget(&end, placement));
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() > ended, "a second bake ran for the instance the first never planned: {:#} {:?}", end["rebakes"], notices(&end));
+    assert_eq!(widget(&end, placement)["body"], "picture", "the view of an instance no default bake makes fills, never waiting for ever: {:#} {:?}", widget(&end, placement), notices(&end));
+}
+
 #[cfg(windows)]
 fn pipe_gate(tag: &str) -> (String, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     use std::io::Write;
