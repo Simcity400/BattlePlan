@@ -293,6 +293,7 @@ impl Dashboard {
         for request in &frame.requests {
             *self.asked.entry(request.source).or_default() += 1;
         }
+        self.asked.retain(|source, _| page.engine().is_live(*source));
         if frame.requests.is_empty() {
             return None;
         }
@@ -515,5 +516,20 @@ mod tests {
         let two = super::aggregate(&[(score.clone(), baked), (score, baked), (subjects, unbaked)]);
         assert_eq!(one, Progress { hours_baked: 1_000, hours: 2_000, days_baked: 42, days: 84, revision: 0 }, "two datasets, one baked: half");
         assert_eq!(two, one, "a second width of the baked chart is the same instance and counts once");
+    }
+
+    #[test]
+    fn alternating_two_widths_keeps_request_counters_bounded_by_live_sources() {
+        let view = ::catalogue::view("game-score", "lines").expect("the game score chart is listed");
+        let rect = |width: f32| scene_marks::Rect::new(0.0, 0.0, width, 300.0);
+        let placement = dashboard_engine::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: rect(640.0) };
+        let mut dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 5_000).unwrap()).unwrap()), ..super::Dashboard::default() };
+        let clock = dashboard_engine::Clock { position: 4_000.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+        for turn in 0..20 {
+            dashboard.page.as_mut().unwrap().place(0, rect(if turn % 2 == 0 { 1_400.0 } else { 640.0 }));
+            assert!(dashboard.asks(&clock).is_some(), "turn {turn}: the new width's source asks");
+        }
+        let live = dashboard.page.as_ref().unwrap().sources().count();
+        assert_eq!(dashboard.asked.len(), live, "one counter per live source, not one per source ever made");
     }
 }
