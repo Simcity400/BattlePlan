@@ -875,9 +875,9 @@ fn resume_rejects_the_abandoned_reply() {
     page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208, revision: 0 });
     let resumed = clock(100.75, 30.0, true, 0);
     let again = page.requests(&resumed);
-    assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [101], "the dropped lookahead is asked again");
+    assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101], "the dropped lookahead is asked again, and the answered hour too because the bake moved");
     assert!(!page.deliver(Delivery { request: late[0], found: Found::Nothing }), "the reply to the abandoned asking is not taken for the new one");
-    assert!(page.deliver(exact(&again[0])));
+    assert!(again.iter().all(|request| page.deliver(exact(request))));
     let at = clock(101.0, 0.0, false, 0);
     page.requests(&at);
     page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});

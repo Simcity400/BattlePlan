@@ -13,7 +13,7 @@ pub enum HeaderCountry {
     Player,
     Picked { tag: String, slot: u32, check: Check },
     Gone { tag: String, slot: u32, check: Check },
-    Choosing { tag: String, slot: u32, token: Token, branch: u64, hour: i32, before: Box<HeaderCountry> },
+    Choosing { tag: String, slot: u32, token: Token, asked: (u64, i32), shown: (u64, i32), before: Box<HeaderCountry> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,8 +125,9 @@ impl Machine for Header {
         "picked", "choose" => "choosing" ["resolve"];
         "gone", "choose" => "choosing" ["resolve"];
         "choosing", "choose" => "choosing" ["resolve"];
-        "choosing", "at" => "choosing" ["resolve"];
+        "choosing", "at" => "choosing";
         "choosing", "resolved" => "picked";
+        "choosing", "resolved" => "picked" ["resolve"];
         "choosing", "resolved" => "player" ["dropped"];
         "choosing", "resolved" => "picked" ["dropped", "resolve"];
         "choosing", "resolved" => "gone" ["dropped", "resolve"];
@@ -162,20 +163,22 @@ impl Machine for Header {
                     state => Box::new(state.clone()),
                 };
                 let token = self.mint.next();
-                self.state = HeaderCountry::Choosing { tag, slot, token, branch, hour, before };
+                self.state = HeaderCountry::Choosing { tag, slot, token, asked: (branch, hour), shown: (branch, hour), before };
                 Outcome::one(HeaderEffect::Resolve { token, slot, branch, hour })
             }
-            (HeaderCountry::Choosing { tag, slot, before, .. }, HeaderEvent::At { branch, hour }) => {
-                let (tag, slot, before, token) = (tag.clone(), *slot, before.clone(), self.mint.next());
-                self.state = HeaderCountry::Choosing { tag, slot, token, branch, hour, before };
-                Outcome::one(HeaderEffect::Resolve { token, slot, branch, hour })
+            (HeaderCountry::Choosing { .. }, HeaderEvent::At { branch, hour }) => {
+                if let HeaderCountry::Choosing { shown, .. } = &mut self.state {
+                    *shown = (branch, hour);
+                }
+                Outcome::none()
             }
-            (HeaderCountry::Choosing { tag, slot, branch, hour, before, .. }, HeaderEvent::Resolved { holder, .. }) => {
+            (HeaderCountry::Choosing { tag, slot, asked, shown, before, .. }, HeaderEvent::Resolved { holder, .. }) => {
+                let ((branch, hour), moved) = (*shown, asked != shown);
                 if holder.as_ref() == Some(tag) {
                     self.state = HeaderCountry::Picked { tag: tag.clone(), slot: *slot, check: Check::Settled };
-                    return Outcome::none();
+                    return if moved { self.step(HeaderEvent::At { branch, hour }) } else { Outcome::none() };
                 }
-                let (dropped, branch, hour) = (HeaderEffect::Dropped { tag: tag.clone() }, *branch, *hour);
+                let dropped = HeaderEffect::Dropped { tag: tag.clone() };
                 self.state = (**before).clone();
                 let mut effects = vec![dropped];
                 if !matches!(self.state, HeaderCountry::Player) {

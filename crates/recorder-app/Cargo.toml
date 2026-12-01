@@ -72,13 +72,11 @@ replay = { workspace = true, features = ["default", "recording", "test-support"]
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-1 = { workspace = true }
-unify-bytemuck = { workspace = true }
+unify-bitflags = { workspace = true }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-hashbrown = { workspace = true }
 unify-log = { workspace = true }
-unify-num-traits = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-windows-sys-0-59 = { workspace = true }
 
@@ -106,15 +104,15 @@ replay = { workspace = true, features = ["default", "recording", "test-support"]
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bytemuck = { package = "bytemuck", version = "1.25.2", default-features = false, features = ["aarch64_simd", "bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-hashbrown = { workspace = true }
 unify-log = { workspace = true }
-unify-num-traits = { workspace = true }
+unify-mio = { workspace = true }
 unify-rustix = { workspace = true }
 unify-slab = { workspace = true }
 unify-tracing-linux = { workspace = true }
 unify-wayland-backend = { workspace = true }
 unify-wayland-protocols = { workspace = true }
 unify-wayland-sys = { workspace = true }
+unify-winnow = { workspace = true }
