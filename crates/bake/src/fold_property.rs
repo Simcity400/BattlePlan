@@ -667,7 +667,7 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122421 bytes bb1ef2f118030cc80faed84a024895ce1f86c339b22d060df72fc9edc4de3921", "91995 bytes 316e43b29c82df5e1c4ceb4213f51e2793dcab2a00b14bc6a1441ee636d2b15e"]);
+    assert_eq!(found, ["122421 bytes bb1ef2f118030cc80faed84a024895ce1f86c339b22d060df72fc9edc4de3921", "91995 bytes 316e43b29c82df5e1c4ceb4213f51e2793dcab2a00b14bc6a1441ee636d2b15e"], "the stored bytes changed: raise the dataset's version when the change is that dataset's own, or dataset::BAKE_EPOCH when it comes from code every dataset shares (the record language, the level builder, the state codec, the driver's seed rule), then update these digests");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
