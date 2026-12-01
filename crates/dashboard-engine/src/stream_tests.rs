@@ -1801,3 +1801,86 @@ fn a_report_withholding_revokes_an_already_exact_paused_picture() {
     };
     assert!(flight_failure.detail.contains(reason), "{}", flight_failure.detail);
 }
+
+#[test]
+fn retry_recovers_a_report_whose_read_access_changed_without_a_content_change() {
+    let branch = Span::new(500_000, 500_000 + YEAR).unwrap();
+    let root = Root::new("transient-report", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.first() + 3_000, true);
+    report(&root, &[(scores(), dataset::Reported::Whole)]);
+    let manifest = dataset::Manifest { recording: root.recording.clone(), span: branch };
+    let path = dataset::report_path(&root.cache, &manifest);
+    let before_meta = std::fs::metadata(&path).unwrap();
+    let before_stamp = (before_meta.len(), before_meta.modified().unwrap());
+
+    #[cfg(windows)]
+    let hold = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap()
+    };
+    #[cfg(unix)]
+    let restore = {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::metadata(&path).unwrap().permissions();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        perms
+    };
+
+    assert!(std::fs::metadata(&path).is_ok(), "metadata remains readable while the report content is blocked");
+    assert!(std::fs::read_to_string(&path).is_err(), "reading the report content fails while the restriction holds");
+
+    let mut retry_store = root.store();
+    let mut poll_store = root.store();
+    let kit = Kit::new();
+    let clock = Clock { position: f64::from(branch.first() + 2_000), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let mut retry_page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut poll_page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    settle_paused(&mut retry_page, &mut retry_store, &kit, &clock);
+    settle_paused(&mut poll_page, &mut poll_store, &kit, &clock);
+    assert!(matches!(retry_page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains("report cannot be read")), "{:?}", retry_page.hosted(0).body());
+    assert!(matches!(poll_page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains("report cannot be read")), "{:?}", poll_page.hosted(0).body());
+
+    #[cfg(windows)]
+    drop(hold);
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, restore).unwrap();
+
+    let after_meta = std::fs::metadata(&path).unwrap();
+    assert_eq!((after_meta.len(), after_meta.modified().unwrap()), before_stamp, "releasing access does not change size or modification time");
+
+    assert!(retry_page.retry(0), "local retry clears the failed read");
+    for _ in 0..3 {
+        drive(&mut retry_page, &mut retry_store, &kit, &clock);
+    }
+    assert_eq!(retry_page.hosted(0).body(), &Body::Picture, "local retry recovers once the report can be read");
+
+    settle_paused(&mut poll_page, &mut poll_store, &kit, &clock);
+    assert_eq!(poll_page.hosted(0).body(), &Body::Picture, "a later progress poll also recovers once the report can be read");
+}
+
+#[test]
+fn an_arriving_army_chain_wakes_a_paused_table_before_its_series_is_complete() {
+    let branch = Span::new(520_000, 520_000 + 3_000).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let root = Root::new("army-chain-wakes", branch);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&*METER, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    settle_paused(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Waiting, "with no unit files yet the table waits");
+    let before = store.progress(&army);
+    assert_eq!((before.hours_baked, before.days_baked), (0, 0));
+
+    root.write_chain(&army);
+    let after = store.progress(&army);
+    assert_eq!((after.hours_baked, after.days_baked), (0, 0), "common bake progress stays zero while the series is absent");
+    assert_ne!(after.revision, before.revision, "the arriving table chain raises the instance revision");
+    assert_eq!(store.progress(&army), after, "at rest the derived revision does not move again");
+
+    page.set_progress(&army, after);
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the paused table wakes and draws its arriving chain");
+}
