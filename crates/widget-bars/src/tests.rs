@@ -726,20 +726,34 @@ fn panel(kit: &Kit, size: (f32, f32)) -> widget_core::Panel<Bars> {
 }
 
 
-fn target_rects(l: &BarsLayout) -> Vec<Rect> {
+fn owned_bars(l: &BarsLayout, fraction: f32) -> Vec<(BarTarget, Rect)> {
     let mut out = Vec::new();
+    let at = |a: f32, b: f32| a + (b - a) * fraction;
     for p in &l.visible {
         let dy = l.rows_top + p.top - l.scroll;
-        for (_, axis, r) in &p.hits {
-            let r = r.from;
-            let (x0, x1) = match axis.and_then(|a| l.axes.get(a)) {
-                Some(a) => (a.px(r.x0).min(a.px(r.x1)), a.px(r.x0).max(a.px(r.x1))),
-                None => (r.x0, r.x1),
-            };
-            out.push(Rect::new(x0, r.y0 + dy, x1, r.y1 + dy));
+        let mut owner = None;
+        for m in &p.marks {
+            match m {
+                Mark::Own(t) => owner.clone_from(t),
+                Mark::Bar { axis, rect, .. } => {
+                    if let (Some(t), Some(a)) = (&owner, l.axes.get(*axis)) {
+                        let (x0, x1) = (a.px(at(rect.from.x0, rect.to.x0)), a.px(at(rect.from.x1, rect.to.x1)));
+                        out.push((t.clone(), Rect::new(x0.min(x1), at(rect.from.y0, rect.to.y0) + dy, x0.max(x1), at(rect.from.y1, rect.to.y1) + dy)));
+                    }
+                }
+                _ => {}
+            }
         }
     }
     out
+}
+
+fn target_rects(l: &BarsLayout) -> Vec<Rect> {
+    let areas = l.visible.iter().flat_map(|p| {
+        let dy = l.rows_top + p.top - l.scroll;
+        p.areas.iter().map(move |(_, r)| Rect::new(r.x0, r.y0 + dy, r.x1, r.y1 + dy))
+    });
+    areas.chain(owned_bars(l, 0.0).into_iter().map(|(_, r)| r)).collect()
 }
 
 fn bars_refused() -> Vec<widget_core::testing::Refused<BarsModel>> {
@@ -782,7 +796,7 @@ fn bars_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&BarsLayout) -> String, refused: 
 }
 
 fn placed(visible: &[crate::Placed]) -> Vec<String> {
-    visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.top, p.height, &p.marks, &p.labels), (&p.hits, &p.spoken, p.section, p.axes, p.head, p.name_missing, p.ids))).collect()
+    visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.top, p.height, &p.marks, &p.labels), (&p.areas, &p.spoken, p.section, p.axes, p.head, p.name_missing, p.ids))).collect()
 }
 
 
@@ -1343,7 +1357,7 @@ fn finite(m: &Mark) -> bool {
         Mark::Tick { x, .. } => x.from.is_finite() && x.to.is_finite(),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),
-        Mark::Shown { .. } => true,
+        Mark::Shown { .. } | Mark::Own(_) => true,
     }
 }
 
@@ -1688,7 +1702,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     probe.set_model(first.clone(), None);
     probe.rebuild(&kit.cx(), Fades::NONE);
     let l = probe.layout().expect("laid out");
-    let alpha = target_rects(l).into_iter().zip(l.visible[0].hits.iter()).find(|(_, (t, ..))| matches!(t, BarTarget::Part(_, k) if &**k == "part:a")).map(|(r, _)| r.centre()).expect("Alpha's segment");
+    let alpha = owned_bars(l, 0.0).into_iter().find(|(t, _)| matches!(t, BarTarget::Part(_, k) if &**k == "part:a")).map(|(_, r)| r.centre()).expect("Alpha's segment");
     let row = |p: &Panel<Bars>| p.layout().and_then(|l| l.placed(&RowKey::from("r")).cloned()).ok_or_else(|| "no row".to_owned());
     let lit = |p: &Panel<Bars>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
@@ -2073,7 +2087,7 @@ fn row_drawing(m: &BarsModel, key: &str) -> (Vec<Mark>, Vec<Rect>) {
     let p = l.placed(&RowKey::from(key)).expect("row placed");
     let area = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().any(|r| r.width() > 0.0 && r.height() > 0.0);
     let drawn = |m: &&Mark| match m {
-        Mark::Shown { .. } => false,
+        Mark::Shown { .. } | Mark::Own(_) => false,
         Mark::Bar { rect, .. } | Mark::Outline { rect, .. } | Mark::Hatch { rect, .. } => area(rect),
         _ => true,
     };
@@ -2237,10 +2251,12 @@ fn halfway_through_a_tween_the_part_under_the_pointer_is_the_part_on_the_screen(
     let at = Point::new(axis.px(0.4), top + height * 0.5);
     let _ = p.pointer_move(&cx, at);
     let a = BarTarget::Part(RowKey::from("r"), Arc::from("part:a"));
-    assert_eq!(p.state().list.hover, Some(a), "halfway from 20/80 to 80/20, two fifths along the bar lies in A's visible half");
+    assert_eq!(p.state().list.hover, Some(a.clone()), "halfway from 20/80 to 80/20, two fifths along the bar lies in A's visible half");
     let tip = p.tooltip().expect("the hovered part's tooltip");
-    let (x0, x1) = (axis.px(0.0).min(axis.px(0.5)), axis.px(0.0).max(axis.px(0.5)));
-    assert_eq!(tip.anchor, Rect::new(x0, top, x1, top + height), "the tooltip points at A as it is drawn halfway, not as it was drawn at the start");
+    let drawn = owned_bars(p.layout().unwrap(), 0.5).into_iter().find(|(t, _)| *t == a).map(|(_, r)| r).expect("A's bar");
+    assert!(drawn.x0 < axis.px(0.4) && axis.px(0.4) < drawn.x1 && drawn.x1 < axis.px(0.5), "A is drawn halfway: {drawn:?}");
+    assert!((tip.anchor.x0 - drawn.x0).abs() < 0.01 && (tip.anchor.x1 - drawn.x1).abs() < 0.01, "the tooltip points at A as it is drawn halfway, not as it was drawn at the start: {:?} against {drawn:?}", tip.anchor);
+    assert!(tip.anchor.y0 <= drawn.y0 && drawn.y1 <= tip.anchor.y1 && top <= tip.anchor.y0 && tip.anchor.y1 <= top + height, "around A's bar, within its row: {:?}", tip.anchor);
 }
 
 #[test]
@@ -2261,7 +2277,7 @@ fn a_part_entering_from_the_next_reading_is_pickable_once_visible() {
     let at = Point::new(axis.px(0.92), top + height * 0.5);
     let _ = p.pointer_move(&cx, at);
     let c = BarTarget::Part(RowKey::from("r"), Arc::from("part:c"));
-    assert_eq!(p.state().list.hover, Some(c), "halfway from 50/50 to 40/30/30, C is drawn over the last 15% of the bar");
+    assert_eq!(p.state().list.hover, Some(c.clone()), "halfway from 50/50 to 40/30/30, C is drawn over the last 15% of the bar");
     let tip = p.tooltip().expect("the entering part's tooltip");
     let lit: Vec<_> = tip.rows.iter().filter(|r| r.tone == widget_core::tooltip::Tone::Positive).collect();
     assert_eq!(lit.len(), 1, "one lit row names the entering part: {:?}", tip.rows);
@@ -2269,4 +2285,6 @@ fn a_part_entering_from_the_next_reading_is_pickable_once_visible() {
     assert!(matches!(lit[0].value, TipValue::NotRecorded(_)), "C has no reading at the shown hour: {:?}", lit[0].value);
     let (x0, x1) = (axis.px(0.85).min(axis.px(1.0)), axis.px(0.85).max(axis.px(1.0)));
     assert!((tip.anchor.x0 - x0).abs() < 0.01 && (tip.anchor.x1 - x1).abs() < 0.01, "the tooltip points at C as drawn halfway: {:?}", tip.anchor);
+    let drawn = owned_bars(p.layout().unwrap(), 0.5).into_iter().find(|(t, _)| *t == c).map(|(_, r)| r).expect("C's bar");
+    assert!(tip.anchor.y0 <= drawn.y0 && drawn.y1 <= tip.anchor.y1 && top <= tip.anchor.y0 && tip.anchor.y1 <= top + height, "around C's bar, within its row: {:?}", tip.anchor);
 }
