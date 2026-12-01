@@ -250,6 +250,8 @@ pub struct Shell {
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
+    refusal_offered: Option<RecordingId>,
+    timed_since: BTreeMap<app_state::layout::PlacementId, f64>,
     baking: Option<String>,
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
@@ -396,6 +398,8 @@ impl Shell {
             dispatched: Vec::new(),
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
+            refusal_offered: None,
+            timed_since: BTreeMap::new(),
             baking: None,
             rebakes: (0, 0),
             intents: Vec::new(),
@@ -606,6 +610,7 @@ impl Shell {
         self.time += input.dt;
         self.resting += input.dt;
         self.redraw = true;
+        self.deadline = f64::INFINITY;
         let mut queue: VecDeque<AppEvent> = input.app.into();
         if self.visible {
             self.visible = false;
@@ -749,8 +754,15 @@ impl Shell {
                 let held = (0..self.dashboard.widgets().len()).filter(|at| matches!(self.dashboard.body(*at), Some(widget_core::Body::Held { .. }))).count();
                 self.held_frames.push(u32::try_from(held).unwrap_or(u32::MAX));
             }
-            if self.dashboard.timed() {
-                self.due_for("widget timer", f64::from(self.styles.frame.loading_label_delay_ms.min(self.styles.frame.held_badge_delay_ms)) / 1000.0);
+            let timed = self.dashboard.timed();
+            let now = self.time;
+            self.timed_since.retain(|placement, _| timed.contains(placement));
+            for placement in timed {
+                self.timed_since.entry(placement).or_insert(now);
+            }
+            let delays = [self.styles.frame.loading_label_delay_ms, self.styles.frame.held_badge_delay_ms].map(|ms| f64::from(ms) / 1000.0);
+            if let Some(next) = self.timed_since.values().flat_map(|since| delays.map(|delay| since + delay)).filter(|at| *at > now).reduce(f64::min) {
+                self.due_for("widget timer", next - now);
             }
         }
         if self.bakes.running() {
@@ -1097,14 +1109,23 @@ impl Shell {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
             return;
         }
-        let clock = crate::dashboard::clock(sample, frame_rate(self.app.settings().value()));
+        let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value()));
+        let refused_now = matches!(self.bakes.of(&reader.id), Some((_, crate::bake::State::Refused { .. })));
+        if refused_now && self.refusal_offered.as_ref() != Some(&reader.id) {
+            self.refusal_offered = Some(reader.id.clone());
+            self.dashboard.ask_again();
+        }
         if let Some(asks) = self.dashboard.asks(&clock) {
+            let refused = match self.bakes.of(&reader.id) {
+                Some((_, crate::bake::State::Refused { why })) => Some(why.clone()),
+                _ => None,
+            };
             let (reader, branch) = (Arc::clone(&reader), branch.id);
             let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| *request).collect());
             self.pool.run(move || {
                 let deliveries = match reader.store(branch) {
                     Ok(Some(store)) => io::deliver(&store, &asks.asks),
-                    Ok(None) => asks.asks.iter().map(|(_, request)| Delivery { request: *request, found: dashboard_engine::Found::Nothing }).collect(),
+                    Ok(None) => asks.asks.iter().map(|(_, request)| Delivery { request: *request, found: refused.clone().map_or(dashboard_engine::Found::Nothing, dashboard_engine::Found::Failed) }).collect(),
                     Err(why) => asks.asks.iter().map(|(_, request)| Delivery { request: *request, found: dashboard_engine::Found::Failed(why.to_string()) }).collect(),
                 };
                 Done::Delivered { generation: asks.generation, deliveries }

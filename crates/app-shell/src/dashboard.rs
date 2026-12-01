@@ -54,6 +54,7 @@ pub struct Dashboard {
     page: Option<Page>,
     widgets: Vec<Widget>,
     generation: u64,
+    epoch: u64,
     pub stats: FrameStats,
     pub dropped: u64,
     pub delivered: u64,
@@ -85,7 +86,18 @@ pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
     Clock { position: sample.position, speed: if sample.playing { sample.hours_per_second } else { 0.0 }, frame_rate, playing: sample.playing, generation: sample.generation }
 }
 
+const EPOCH: u64 = 1 << 40;
+
 impl Dashboard {
+    pub fn clock(&self, sample: &Sample, frame_rate: f64) -> Clock {
+        let plain = clock(sample, frame_rate);
+        Clock { generation: plain.generation.wrapping_add(self.epoch.wrapping_mul(EPOCH)), ..plain }
+    }
+
+    pub fn ask_again(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -279,8 +291,8 @@ impl Dashboard {
         std::mem::take(&mut self.damaged)
     }
 
-    pub fn timed(&self) -> bool {
-        (0..self.widgets.len()).filter_map(|at| self.body(at)).any(|body| matches!(body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }))
+    pub fn timed(&self) -> Vec<PlacementId> {
+        (0..self.widgets.len()).filter(|at| self.body(*at).is_some_and(|body| matches!(body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }))).map(|at| self.widgets[at].placement).collect()
     }
 
     pub fn waiting(&self) -> bool {
