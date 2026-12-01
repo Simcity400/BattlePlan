@@ -685,6 +685,12 @@ fn advance(shared: &Shared) {
                     turn = waiting(shared, turn, REST);
                     continue;
                 }
+                if !viewpoint && !turn.side.hurrying() && turn.answered == Some((ask.serial, head))
+                    && !turn.side.entry().playhead().playing() && turn.side.waits_only_for_seek()
+                {
+                    turn = wait(shared, turn);
+                    continue;
+                }
                 let urgent = viewpoint || turn.side.hurrying() || turn.answered != Some((ask.serial, head)) || turn.side.answers_waiting();
                 let Some(late) = pace.late(now).or(urgent.then_some(std::time::Duration::ZERO)) else {
                     turn = waiting(shared, turn, pace.until(now).max(UNTIL_DUE).min(IDLE));

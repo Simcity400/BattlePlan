@@ -457,6 +457,10 @@ impl Holders {
         self.countries.get(&slot)
     }
 
+    pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.countries.keys().copied()
+    }
+
     pub fn changed(&self) -> &BTreeSet<u32> {
         &self.changed
     }

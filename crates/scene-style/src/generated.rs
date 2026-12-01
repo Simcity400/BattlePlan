@@ -568,14 +568,15 @@ pub enum TypeRole {
     Body,
     BodyStrong,
     Figure,
+    FigureStrong,
     Data,
     Label,
     Micro,
 }
 
 impl TypeRole {
-    pub const COUNT: usize = 10;
-    pub const ALL: [Self; 10] = [Self::FigureHero, Self::FigureLarge, Self::Title, Self::Ui, Self::Body, Self::BodyStrong, Self::Figure, Self::Data, Self::Label, Self::Micro];
+    pub const COUNT: usize = 11;
+    pub const ALL: [Self; 11] = [Self::FigureHero, Self::FigureLarge, Self::Title, Self::Ui, Self::Body, Self::BodyStrong, Self::Figure, Self::FigureStrong, Self::Data, Self::Label, Self::Micro];
     pub const fn name(self) -> &'static str {
         match self {
             Self::FigureHero => "type-figure-hero",
@@ -585,6 +586,7 @@ impl TypeRole {
             Self::Body => "type-body",
             Self::BodyStrong => "type-body-strong",
             Self::Figure => "type-figure",
+            Self::FigureStrong => "type-figure-strong",
             Self::Data => "type-data",
             Self::Label => "type-label",
             Self::Micro => "type-micro",
@@ -603,6 +605,7 @@ pub struct TypeScale {
     pub body: TypeStyle,
     pub body_strong: TypeStyle,
     pub figure: TypeStyle,
+    pub figure_strong: TypeStyle,
     pub data: TypeStyle,
     pub label: TypeStyle,
     pub micro: TypeStyle,
@@ -618,6 +621,7 @@ impl TypeScale {
             TypeRole::Body => self.body,
             TypeRole::BodyStrong => self.body_strong,
             TypeRole::Figure => self.figure,
+            TypeRole::FigureStrong => self.figure_strong,
             TypeRole::Data => self.data,
             TypeRole::Label => self.label,
             TypeRole::Micro => self.micro,
@@ -633,6 +637,7 @@ impl TypeScale {
             body: TypeStyle::new(12.0, 16.0, 400, 0.0, false, scale),
             body_strong: TypeStyle::new(13.0, 18.0, 600, 0.0, false, scale),
             figure: TypeStyle::new(13.0, 18.0, 500, 0.0, true, scale),
+            figure_strong: TypeStyle::new(13.0, 18.0, 600, 0.0, true, scale),
             data: TypeStyle::new(12.0, 16.0, 500, 0.0, true, scale),
             label: TypeStyle::new(11.0, 14.0, 400, 0.0, true, scale),
             micro: TypeStyle::new(10.0, 12.0, 600, 0.02, true, scale),

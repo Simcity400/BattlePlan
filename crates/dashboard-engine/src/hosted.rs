@@ -1,8 +1,9 @@
 use std::any::Any;
+use std::sync::Arc;
 use dataset::State;
 use dataset::rows::Population;
 use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
-use views::{Gain, Options, Program, Stepping, View};
+use views::{Beside, Gain, Options, Program, Side, Slice, Stepping, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
@@ -16,7 +17,7 @@ pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 pub trait Projection: 'static {
     type Family: Family<Model: Clone> + 'static;
 
-    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Model<Self>, String>;
+    fn project(&self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String>;
 
     fn restamps(&self) -> bool {
         false
@@ -31,8 +32,8 @@ pub trait Projection: 'static {
         false
     }
 
-    fn step(&self, options: &Options, model: &mut Model<Self>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-        let _ = (options, model, gains, hour);
+    fn step(&self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+        let _ = (options, slice, beside, model, gains, hour);
         Err(NOT_STEPPED.to_owned())
     }
 
@@ -46,19 +47,20 @@ const NOT_RESTAMPED: &str = "This family's model is projected again for each hou
 const NOT_STEPPED: &str = "This family's model is projected again for each hour, not stepped";
 const NOT_A_TABLE: &str = "This view reads a table at each hour, and its source answered a window";
 const NOT_A_WINDOW: &str = "This view steps through a window, and its source answered a table";
+pub(crate) const UNSIDED: &str = "A read beside this view's first read has not answered yet.";
 
 fn table(content: &Content) -> Result<&State, String> {
     content.table().map(|state| &**state).ok_or_else(|| NOT_A_TABLE.to_owned())
 }
 
-pub struct At<F: Family>(pub fn(&Options, &State, &Population, i32) -> Result<Valid<F::Model>, String>);
+pub struct At<F: Family>(pub views::PerHour<F::Model>);
 
 impl<F: Family<Model: Clone> + 'static> Projection for At<F> {
     type Family = F;
 
-    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<F::Model>, String> {
+    fn project(&self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, String> {
         let state = table(content)?;
-        (self.0)(options, state, &dataset::rows::population(state), hour)
+        (self.0)(options, state, &dataset::rows::population(state), beside, hour)
     }
 }
 
@@ -80,17 +82,17 @@ impl<F: Family> Steps<F> {
 impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     type Family = F;
 
-    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<F::Model>, String> {
+    fn project(&self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<F::Model>, String> {
         let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
-        (self.stepping.project)(options, slice, hour)
+        (self.stepping.project)(options, slice, beside, hour)
     }
 
     fn steps(&self) -> bool {
         true
     }
 
-    fn step(&self, options: &Options, model: &mut Valid<F::Model>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-        (self.stepping.step)(options, model, gains, hour)
+    fn step(&self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<F::Model>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+        (self.stepping.step)(options, slice, beside, model, gains, hour)
     }
 
     fn zoom(&self, state: &F::State) -> Option<(i32, i32)> {
@@ -108,7 +110,7 @@ impl BuiltProgram {
         match view.program {
             Program::Bars(bind) => BuiltProgram::Bind(bind(options)),
             Program::BarsAt(program) => BuiltProgram::PerHour(program),
-            _ => BuiltProgram::PerHour(|_, _, _, _| Err(NOT_BARS.to_owned())),
+            _ => BuiltProgram::PerHour(|_, _, _, _, _| Err(NOT_BARS.to_owned())),
         }
     }
 }
@@ -116,25 +118,25 @@ impl BuiltProgram {
 const NOT_BARS: &str = "This view is not a bars view";
 
 pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
-    projected(built, options, state, &dataset::rows::population(state), hour)
+    projected(built, options, state, &dataset::rows::population(state), &Beside::NONE, hour)
 }
 
-fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     match built {
         BuiltProgram::Bind(bind) => {
             let Population { refused, unplaced, breakdown } = population.clone();
             widget_bars::project_population(bind, &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
         }
-        BuiltProgram::PerHour(program) => program(options, state, population, hour),
+        BuiltProgram::PerHour(program) => program(options, state, population, beside, hour),
     }
 }
 
 impl Projection for BuiltProgram {
     type Family = Bars;
 
-    fn project(&self, options: &Options, content: &Content, hour: i32) -> Result<Valid<BarsModel>, String> {
+    fn project(&self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
         let state = table(content)?;
-        projected(self, options, state, &dataset::rows::population(state), hour)
+        projected(self, options, state, &dataset::rows::population(state), beside, hour)
     }
 
     fn restamps(&self) -> bool {
@@ -152,6 +154,12 @@ pub trait Hosted {
     fn source(&self) -> SourceId;
 
     fn place(&mut self, rect: Rect, source: SourceId);
+
+    fn sides(&self) -> &[SourceId];
+
+    fn set_sides(&mut self, sides: Vec<SourceId>);
+
+    fn beside(&mut self, at: usize, side: Side);
 
     fn offer(&mut self, reading: &Reading);
 
@@ -211,6 +219,8 @@ struct Kept<M> {
 pub(crate) struct Widget<P: Projection> {
     placement: Placement,
     source: SourceId,
+    sides: Vec<SourceId>,
+    beside: Vec<Side>,
     projection: P,
     panel: Panel<P::Family>,
     kept: Option<Kept<Model<P>>>,
@@ -250,9 +260,12 @@ impl<P: Projection> Widget<P> {
     pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let panel = Panel::new(frame(placement.view, None, None), subject(placement.view), size);
+        let beside = vec![Side::Without(Arc::from(UNSIDED)); placement.view.beside().len()];
         Box::new(Widget {
             placement,
             source,
+            sides: Vec::new(),
+            beside,
             projection,
             panel,
             kept: None,
@@ -277,7 +290,7 @@ impl<P: Projection> Widget<P> {
     }
 
     fn project(&self, content: &Content, hour: i32) -> Result<Model<P>, String> {
-        self.projection.project(&self.placement.options, content, hour)
+        self.projection.project(&self.placement.options, content, &Beside::new(self.placement.view.beside(), &self.beside), hour)
     }
 
     fn clear(&mut self) {
@@ -300,7 +313,8 @@ impl<P: Projection> Widget<P> {
                 (model, drawn)
             }
         };
-        let stepped = target.gains(from, |gains| self.projection.step(&self.placement.options, &mut model, gains, hour));
+        let beside = Beside::new(self.placement.view.beside(), &self.beside);
+        let stepped = target.gains(from, |gains| self.projection.step(&self.placement.options, target, &beside, &mut model, gains, hour));
         Some(stepped.map(|()| {
             self.retiring = self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h));
             self.restamped = true;
@@ -396,6 +410,29 @@ impl<P: Projection> Hosted for Widget<P> {
         self.placement.rect = rect;
         self.source = source;
         self.panel.resize((rect.width(), rect.height()));
+    }
+
+    fn sides(&self) -> &[SourceId] {
+        &self.sides
+    }
+
+    fn set_sides(&mut self, sides: Vec<SourceId>) {
+        self.sides = sides;
+    }
+
+    fn beside(&mut self, at: usize, side: Side) {
+        let Some(held) = self.beside.get_mut(at) else { return };
+        if held.same(&side) {
+            return;
+        }
+        *held = side;
+        self.offered = true;
+        self.drawn = None;
+        self.spare = None;
+        self.spare_at = None;
+        if let Some(kept) = self.kept.as_mut() {
+            kept.model = None;
+        }
     }
 
     fn offer(&mut self, reading: &Reading) {

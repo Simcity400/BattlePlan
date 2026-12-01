@@ -1,19 +1,19 @@
-use views::series::{self, Look};
-use views::{Family, Gain, Options, Program, Read, Slice, Stepping, View};
+use views::series::{self, Lines, Look};
+use views::{Beside, Family, Gain, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, SCORE, TOTAL};
 
-pub const LOOK: Look = Look { measure: "Game score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT, name: |key| format!("#{key}") };
+pub const LOOK: Look = Look { measure: "Game score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
 
-fn project(_: &Options, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, slice, hour)
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    series::chart(&LOOK, &Lines::of(options, beside), slice, hour)
 }
 
-fn step(_: &Options, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, model, gains, hour)
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(&LOOK, &Lines::of(options, beside), slice, model, gains, hour)
 }
 
 pub static LINES: View = View {
@@ -23,8 +23,8 @@ pub static LINES: View = View {
     group: "World",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &SCORE, params: &[] }],
-    options: &[],
+    reads: &[Read { dataset: &SCORE, params: &[] }, views::series::LABELS],
+    options: views::series::OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };
