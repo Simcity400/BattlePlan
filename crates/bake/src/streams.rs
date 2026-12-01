@@ -199,10 +199,17 @@ pub fn discard(cache: &Cache, keys: &[(Level, CacheKey)]) -> io::Result<bool> {
     Ok(all)
 }
 
-pub(crate) fn rebuild_levels(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> io::Result<bool> {
-    let Some(mut cursor) = cache.open_stream(&keys[0].1, chunk).map_err(io)? else { return Ok(false) };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Levels {
+    Rebuilt,
+    Held,
+    Unusable,
+}
+
+pub(crate) fn rebuild_levels(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> io::Result<Levels> {
+    let Some(mut cursor) = cache.open_stream(&keys[0].1, chunk).map_err(io)? else { return Ok(Levels::Unusable) };
     if cursor.verify().map_err(io)?.is_some() || cursor.frontier().fine_through != chunk.last() {
-        return Ok(false);
+        return Ok(Levels::Unusable);
     }
     let mut hours: Vec<(i32, Vec<u8>)> = Vec::new();
     cursor.each_hour(chunk.first(), chunk.last(), |hour, bytes| hours.push((hour, bytes.to_vec()))).map_err(io)?;
@@ -212,16 +219,16 @@ pub(crate) fn rebuild_levels(cache: &Cache, keys: &[(Level, CacheKey)], chunk: S
         let (level, key) = &keys[l + 1];
         let span = level.span(chunk);
         if !cache.discard_stream(key)? {
-            return Ok(false);
+            return Ok(Levels::Held);
         }
-        let Some((first, rest)) = entries.split_first() else { return Ok(false) };
+        let Some((first, rest)) = entries.split_first() else { return Ok(Levels::Unusable) };
         let mut writer = cache.stream_writer(key, span, &first.1).map_err(io)?;
         for (bucket, entry) in rest {
             writer.append_hour(*bucket, entry).map_err(io)?;
         }
         writer.close().map_err(io)?;
     }
-    Ok(verify_unit(cache, keys, chunk).map_err(io)?.into_iter().all(|ok| ok))
+    Ok(if verify_unit(cache, keys, chunk).map_err(io)?.into_iter().all(|ok| ok) { Levels::Rebuilt } else { Levels::Unusable })
 }
 
 pub fn stream_frontier(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Option<i32> {

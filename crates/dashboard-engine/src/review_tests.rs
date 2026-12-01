@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 
 use crate::cadence::Clock;
-use crate::core::{Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
 use crate::page::{Page, Placement};
 use crate::store::{Read, Store};
 
@@ -33,7 +33,7 @@ fn state(hour: i32) -> Arc<State> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: state(request.hour) } }
+    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 struct Kit {
@@ -53,7 +53,7 @@ impl Kit {
 }
 
 fn race_page() -> Page {
-    let race = views::find("army-size", "race").unwrap();
+    let race = ::catalogue::view("army-size", "race").unwrap();
     Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
 }
 
@@ -76,7 +76,7 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
 #[test]
 fn item_1_a_reading_frame_asks_for_the_clock_hour_and_frames_between_keep_its_picture() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let requests = engine.frame(&clock(120.5, 240.0, true, 0)).requests;
     assert_eq!(requests.iter().map(|r| r.hour).collect::<Vec<_>>(), [120], "the stride decides when to read, not which hour");
     engine.deliver(exact(&requests[0]));
@@ -92,7 +92,7 @@ fn item_1_a_reading_frame_asks_for_the_clock_hour_and_frames_between_keep_its_pi
 #[test]
 fn item_2_a_slow_clock_reads_each_new_hour_once_and_promotes_the_next_reading() {
     let mut engine = Engine::new();
-    engine.source(army());
+    engine.source(army(), None);
     let mut requests = 0;
     for position in [100.0, 100.5, 101.0, 101.5, 102.0, 102.5] {
         let asked = engine.frame(&clock(position, 30.0, true, 0)).requests;
@@ -107,14 +107,14 @@ fn item_2_a_slow_clock_reads_each_new_hour_once_and_promotes_the_next_reading() 
 #[test]
 fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let paused = clock(500.0, 0.0, false, 0);
     let first = engine.frame(&paused).requests[0];
     engine.deliver(Delivery { request: first, found: Found::Nothing });
     engine.set_progress(source, Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10 });
     let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "a waiting widget asks again once coverage grows");
-    engine.deliver(Delivery { request: again[0], found: Found::Reading { shows: 479, quality: Quality::Coarse, state: state(479) } });
+    engine.deliver(Delivery { request: again[0], found: Found::Reading { shows: 479, quality: Quality::Coarse, content: Content::Table(state(479)) } });
     engine.set_progress(source, Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10 });
     let exact_now = engine.frame(&paused).requests;
     assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
@@ -128,7 +128,7 @@ fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
 fn item_4_after_a_seek_the_old_picture_is_held_with_its_hour_never_drawn_as_current() {
     let kit = Kit::new();
     let mut page = race_page();
-    let mut store = Scripted { answer: |r: &Request| if r.hour == 700 { Found::Reading { shows: 700, quality: Quality::Exact, state: state(700) } } else { Found::Nothing }, reads: 0 };
+    let mut store = Scripted { answer: |r: &Request| if r.hour == 700 { Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(state(700)) } } else { Found::Nothing }, reads: 0 };
     let shown = clock(700.0, 0.0, false, 0);
     page.read(&mut store, &shown);
     page.update(&kit.cx(), &shown, 0.0, Fades::NONE, |_, _| {});
@@ -147,10 +147,10 @@ fn item_4_after_a_seek_the_old_picture_is_held_with_its_hour_never_drawn_as_curr
 #[test]
 fn item_5_not_recorded_is_said_only_of_an_exact_reading_for_the_asked_hour() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let request = engine.frame(&clock(48.0, 0.0, false, 0)).requests[0];
     let refused = Arc::new(State::with_missing(Table::default(), "not recorded at hour 47"));
-    engine.deliver(Delivery { request, found: Found::Reading { shows: 47, quality: Quality::Coarse, state: refused } });
+    engine.deliver(Delivery { request, found: Found::Reading { shows: 47, quality: Quality::Coarse, content: Content::Table(refused) } });
     let decision = engine.decide(source, false);
     assert!(!matches!(decision.body, Body::NotRecorded { .. }), "hour 48 is not known to be unrecorded: {:?}", decision.body);
 }
@@ -162,7 +162,7 @@ fn item_6_an_hour_outside_the_branch_is_outside_the_recording() {
     let recording = dataset::Recording { identity: vec![1, 2, 3], branch: 1, segments: vec![(1, 1_000, 4_999)], content: None };
     let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap());
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests[0];
     let delivery = store.read(engine.instance(source), &request);
     assert!(!matches!(delivery.found, Found::Nothing), "outside is not 'nothing baked yet'");
@@ -177,7 +177,7 @@ fn item_7_a_reused_state_is_stamped_with_the_hour_it_is_shown_for() {
     let mut page = race_page();
     let shared = state(700);
     let held = Arc::clone(&shared);
-    let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&held) }, reads: 0 };
+    let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&held)) }, reads: 0 };
     let mut first = None;
     let mut restamps = 0;
     for hour in 700..=704 {
@@ -211,13 +211,13 @@ fn factories(tags: &[&str]) -> Arc<State> {
 #[test]
 fn item_8_a_projection_error_lasts_while_its_inputs_do_and_clears_the_picture() {
     let kit = Kit::new();
-    let view = views::find("factories", "country").unwrap();
+    let view = ::catalogue::view("factories", "country").unwrap();
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
     let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     let with = factories(&["AAA", "BBB"]);
     let without = factories(&["AAA"]);
     let mut answers = vec![Arc::clone(&without), Arc::clone(&without), with].into_iter();
-    let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: answers.next().unwrap() }, reads: 0 };
+    let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(answers.next().unwrap()) }, reads: 0 };
     let first = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &first);
     page.update(&kit.cx(), &first, 0.0, Fades::NONE, |_, _| {});
@@ -234,7 +234,7 @@ fn item_8_a_dataset_refusal_is_shown_as_itself() {
     let kit = Kit::new();
     let mut page = race_page();
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
-    let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: Arc::clone(&refused) }, reads: 0 };
+    let mut store = Scripted { answer: move |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&refused)) }, reads: 0 };
     let c = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
@@ -245,7 +245,7 @@ fn item_8_a_dataset_refusal_is_shown_as_itself() {
 fn item_9_an_ordinary_frame_never_calibrates_the_bench_clock() {
     let kit = Kit::new();
     let mut page = race_page();
-    let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, state: state(r.hour) }, reads: 0 };
+    let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(state(r.hour)) }, reads: 0 };
     let c = clock(10.0, 0.0, false, 0);
     page.read(&mut store, &c);
     page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});

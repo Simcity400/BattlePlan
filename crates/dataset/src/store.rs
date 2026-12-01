@@ -123,7 +123,7 @@ pub fn stream_key(recording: &Recording, instance: &Instance, chunk: Span, level
         "level",
         match level {
             Level::Hour => "hour".to_owned(),
-            Level::Shift(shift) => format!("shift-{shift}"),
+            Level::Shift(shift) => format!("shift-{shift}-through-{}", chunk.last()),
         },
     );
     for (name, value) in instance.params.iter() {
