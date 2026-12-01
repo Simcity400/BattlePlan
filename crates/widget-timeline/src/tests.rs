@@ -754,7 +754,7 @@ fn a_live_run_remains_pickable_beyond_a_gap_at_its_old_end() {
     let at = |hour: i32| {
         let mut b = TimelineBuilder::new(hour, FIRST);
         b.trailing(100);
-        b.gap(FIRST + 95, Some(FIRST + 99), reason("The collector was paused."));
+        b.gap(FIRST + 95, Some(FIRST + 99), crate::Darkness::Gap, reason("The collector was paused."));
         b.lane("l", text("Lane"));
         b.run("l", "r", FIRST + 50, None);
         b.build().unwrap().into_model()
