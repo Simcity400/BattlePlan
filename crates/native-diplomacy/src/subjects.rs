@@ -9,7 +9,7 @@ use replay_data::rows::TableId;
 
 pub static SUBJECTS: Descriptor = Descriptor {
     name: "diplomacy.subjects",
-    version: 3,
+    version: 4,
     title: "Subject relations",
     shape: Shape::History,
     key: "The overlord's and the subject's own country ids, as Subjects holds them; a run lasts while the recording holds the pair as a relation that is not cancelled and not past its recorded end, and a relation recorded with a new start is a run of its own",
@@ -96,7 +96,7 @@ impl Subjects {
         if let Some(end) = self.open.get(&key).and_then(|held| held.ends()) {
             self.ending.remove(&(end, key));
         }
-        self.out.present(key, overlord(key), relation.start);
+        self.out.present(key, overlord(key), relation.start, relation.start == i64::from(hour));
         if let Some(end) = relation.ends() {
             self.ending.insert((end, key));
         }
@@ -112,7 +112,7 @@ impl Subjects {
 
 impl Stream for Subjects {
     fn hour(&mut self, at: &Hour<'_>) {
-        self.out.begin(at.hour, at.fresh);
+        self.out.begin(at.hour);
         let pairs = at.input(0);
         if !pairs.complete() {
             self.dark(Dark::Blind(Arc::from(pairs.refusal(TableId::Subjects))));
@@ -152,7 +152,7 @@ impl Stream for Subjects {
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
-        self.out.begin(hour, false);
+        self.out.begin(hour);
         self.dark(Dark::Gap(Arc::from(reason)));
     }
 

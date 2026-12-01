@@ -303,9 +303,9 @@ fn the_subjects_history_opens_and_closes_a_run_per_pair_and_a_gap_ends_runs_unse
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 1), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 2), unseen: true },
-            Run { key: pair(101, 102), lane: 101, start: first + 4, id: Some(i64::from(first + 1)), held_before: true, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: 0, held_before: true, end: Some(first + 1), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: i64::from(first + 1), held_before: false, end: Some(first + 2), unseen: true },
+            Run { key: pair(101, 102), lane: 101, start: first + 4, id: i64::from(first + 1), held_before: true, end: None, unseen: false },
         ],
         "a pair held when first seen began then or earlier, one that appears began that hour, and a gap ends what was open unseen"
     );
@@ -436,10 +436,10 @@ fn a_subject_run_ends_at_its_recorded_expiry_even_when_the_row_stays() {
     assert_eq!(
         runs,
         vec![
-            Run { key: pair(100, 101), lane: 100, start: first, id: Some(0), held_before: true, end: Some(first + 3), unseen: false },
-            Run { key: pair(101, 102), lane: 101, start: first + 1, id: Some(i64::from(first + 1)), held_before: false, end: Some(first + 3), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 2, id: Some(i64::from(first + 2)), held_before: false, end: Some(first + 4), unseen: false },
-            Run { key: pair(102, 103), lane: 102, start: first + 5, id: Some(i64::from(first + 5)), held_before: false, end: None, unseen: false },
+            Run { key: pair(100, 101), lane: 100, start: first, id: 0, held_before: true, end: Some(first + 3), unseen: false },
+            Run { key: pair(101, 102), lane: 101, start: first + 1, id: i64::from(first + 1), held_before: false, end: Some(first + 3), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 2, id: i64::from(first + 2), held_before: false, end: Some(first + 4), unseen: false },
+            Run { key: pair(102, 103), lane: 102, start: first + 5, id: i64::from(first + 5), held_before: false, end: None, unseen: false },
         ],
         "a relation is open through the hour before its recorded end, closes when cancelled though its row stays, and a renewed relation is a run of its own"
     );
@@ -585,8 +585,8 @@ fn a_subject_renewal_at_an_adjacent_stretch_and_chunk_boundary_keeps_both_runs()
     let chunked: Vec<(i32, Vec<u8>)> = chunks.iter().flat_map(|&chunk| stream_hours(&campaign, registration, &instance, chunk)).collect();
     let (_, read_through) = viewed(registration, &chunked);
     let pair = (100u64 << 32) | 101;
-    let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end)).collect::<Vec<_>>();
-    assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1)), (boundary, None)], "a continuous fold closes the renewed relation and opens its successor");
+    let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end, r.held_before)).collect::<Vec<_>>();
+    assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1), true), (boundary, None, false)], "a continuous fold closes the renewed relation and opens its successor, whose recorded start is that hour");
     assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the renewal reads through to the same two runs");
 }
 
@@ -713,4 +713,66 @@ fn a_backdated_subject_renewal_survives_a_cold_stretch_boundary() {
     let runs = |viewer: &Viewer| viewer.runs().iter().filter(|r| r.key == pair).map(|r| (r.start, r.end, r.held_before)).collect::<Vec<_>>();
     assert_eq!(runs(&continuous), vec![(campaign.span.first(), Some(boundary - 1), true), (boundary, None, true)], "a continuous fold closes the relation renewed with an earlier start and lists its successor as held before");
     assert_eq!(runs(&read_through), runs(&continuous), "a chunk baked on its own from the boundary reads through to the same two runs");
+}
+
+fn runs_of(viewer: &Viewer) -> Vec<(u64, i32, Option<i32>, i64, bool)> {
+    viewer.runs().iter().map(|r| (r.key, r.start, r.end, r.id, r.held_before)).collect()
+}
+
+fn through_chunks(campaign: &Campaign, registration: dataset::Registration, instance: &dataset::Instance, chunks: &[Span]) -> Viewer {
+    let bytes: Vec<(i32, Vec<u8>)> = chunks.iter().flat_map(|&chunk| stream_hours(campaign, registration, instance, chunk)).collect();
+    viewed(registration, &bytes).1
+}
+
+#[test]
+fn a_subject_starting_at_its_first_listed_hour_has_a_known_start() {
+    let first_run = RunPlan::new(vec![HourPlan::recorded(Vec::new()); 6]);
+    let mut renewed = vec![HourPlan::recorded(vec![Op::Subject { overlord: 0, subject: 1, on: true }])];
+    renewed.extend(vec![HourPlan::recorded(Vec::new()); 5]);
+    let campaign = Plan::new(vec![first_run, RunPlan::new(renewed)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let boundary = campaign.span.first() + 6;
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let successor = continuous.runs().iter().find(|r| r.start == boundary).cloned().expect("the renewed relation's run");
+    assert!(!successor.held_before, "a relation whose recorded start is the hour it is first listed began then: {successor:?}");
+    let read = through_chunks(&campaign, registration, &instance, &[Span::new(campaign.span.first(), boundary - 1).unwrap(), Span::new(boundary, campaign.span.last()).unwrap()]);
+    assert_eq!(runs_of(&read), runs_of(&continuous), "and a chunk baked on its own from that hour says the same");
+}
+
+#[test]
+fn simultaneous_subject_renewals_keep_their_order_across_a_chunk_cut() {
+    let mut hours = vec![
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 2, subject: 1, back: 0 }]),
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 0, subject: 2, back: 0 }]),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(Vec::new()),
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 2, subject: 1, back: 0 }, Op::SubjectRenew { overlord: 0, subject: 2, back: 0 }]),
+    ];
+    hours.extend(vec![HourPlan::recorded(Vec::new()); 3]);
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let cut = campaign.span.first() + 4;
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let read = through_chunks(&campaign, registration, &instance, &[Span::new(campaign.span.first(), cut - 1).unwrap(), Span::new(cut, campaign.span.last()).unwrap()]);
+    let renewed: Vec<u64> = continuous.runs().iter().filter(|r| r.start == cut).map(|r| r.key).collect();
+    assert_eq!(renewed.len(), 2, "both relations renew at the cut");
+    assert!(renewed.windows(2).all(|w| w[0] < w[1]), "runs opened in one hour come in key order: {renewed:?}");
+    assert_eq!(runs_of(&read), runs_of(&continuous), "a chunk cut at the renewals gives the same runs in the same order");
+}
+
+#[test]
+fn two_runs_opened_in_one_hour_keep_one_order_through_a_seed_at_every_hour() {
+    let hours = vec![
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 2, subject: 1, back: 0 }]),
+        HourPlan::recorded(vec![Op::SubjectRenew { overlord: 0, subject: 2, back: 0 }, Op::Subject { overlord: 2, subject: 1, on: true }]),
+    ];
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let registration = native_diplomacy::DATASETS[0];
+    let instance = defaults(registration);
+    let (_, continuous) = viewed(registration, &stream_hours(&campaign, registration, &instance, campaign.span));
+    let every: Vec<Span> = campaign.hours().map(|h| Span::new(h, h).unwrap()).collect();
+    let read = through_chunks(&campaign, registration, &instance, &every);
+    assert_eq!(runs_of(&read), runs_of(&continuous), "the tenfold run's shrunk plan: a seed at every hour gives the deltas' runs in their order");
 }

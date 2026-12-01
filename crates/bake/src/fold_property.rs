@@ -410,7 +410,7 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
 }
 
 fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: bool) -> (Plan, Vec<u8>) {
-    let renewal = Op::SubjectRenew { overlord: 0, subject: 1, back: 5 };
+    let renewals = [Op::SubjectRenew { overlord: 0, subject: 1, back: 5 }, Op::SubjectRenew { overlord: 0, subject: 0, back: 0 }];
     let segment = 1i32 << dataset::stream::SEGMENT_SHIFT;
     let first_hour = plan.first_hour();
     let mut offset = 0i32;
@@ -424,14 +424,14 @@ fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: b
                 cuts.push(cut);
             }
             if renew && let Some(first) = run.hours.first_mut() {
-                first.ops.insert(0, renewal);
+                first.ops.splice(0..0, renewals);
             }
         }
         if renew {
             let start = first_hour + offset;
             let at = (start + segment - 1).div_euclid(segment) * segment - start;
             if let Some(hour) = usize::try_from(at).ok().and_then(|at| run.hours.get_mut(at)) {
-                hour.ops.insert(0, renewal);
+                hour.ops.splice(0..0, renewals);
             }
         }
         offset += i32::try_from(run.hours.len()).unwrap_or(0);
@@ -585,7 +585,13 @@ fn fixed_plan() -> Plan {
                 .collect();
             RunPlan { after: lcg.small(3), tags: [lcg.small(5), lcg.small(5), lcg.small(5)], tokens: [lcg.small(3), lcg.small(3)], hours }
         })
-        .collect();
+        .collect::<Vec<RunPlan>>();
+    let mut runs = runs;
+    for (at, hour) in runs.iter_mut().flat_map(|run| run.hours.iter_mut()).enumerate() {
+        if at % 17 == 3 {
+            *hour = std::mem::replace(hour, HourPlan::gap()).covered(TableId::LexicalTokens, Coverage::Truncated);
+        }
+    }
     Plan { start: 5, begin: Begin::Held, content: Some(dataset::testing::Content { renamed: 40, unknown: Some(90) }), runs }
 }
 
@@ -682,11 +688,11 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122639 bytes 04832c2b4e22deea1680edef7d2c4631e5bae3ec974ffcaa5fb4199209274f15", "91995 bytes e1d762d53d46e5b08f61c86f2fb3edc1ab6550efa83faba26ce39dfe8edf1f38"], "the stored bytes changed: raise the dataset's version when the change is that dataset's own, or dataset::BAKE_EPOCH when it comes from code every dataset shares (the record language, the level builder, the state codec, the driver's seed rule), then update these digests");
+    assert_eq!(found, ["133556 bytes 137dfd785871114319feccdfffad8a5f44e315f8ee402c6f8acdac806e0e57d2", "91995 bytes e1d762d53d46e5b08f61c86f2fb3edc1ab6550efa83faba26ce39dfe8edf1f38"], "the stored bytes changed: raise the dataset's version when the change is that dataset's own, or dataset::BAKE_EPOCH when it comes from code every dataset shares (the record language, the level builder, the state codec, the driver's seed rule), then update these digests");
     let mut versions: Vec<(&str, u32)> = instances().iter().map(|(d, _)| (d.descriptor.name, d.descriptor.version)).chain(streamed().iter().map(|(r, _)| (r.name(), r.descriptor().version))).collect();
     versions.sort_unstable();
     versions.dedup();
-    assert_eq!(versions, [("diplomacy.subjects", 3), ("land.army", 8), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
+    assert_eq!(versions, [("diplomacy.subjects", 4), ("land.army", 8), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {

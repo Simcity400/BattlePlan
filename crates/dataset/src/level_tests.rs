@@ -363,3 +363,24 @@ fn chunked(first: i32, hours: &[Hour], starts: &[i32]) -> Read {
         .collect();
     read(&built).unwrap()
 }
+
+#[test]
+fn retrying_a_refused_optional_seed_preserves_the_builders_reason_table() {
+    let mut hours: Vec<Hour> = (0..16).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }).collect();
+    hours[0] = Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3), Op::Set(2, 4)] };
+    hours[1] = Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] };
+    let stream = write(0, &hours, &[]);
+    let mut builder = level::LevelBuilder::new(Span::new(0, 15).unwrap());
+    for (hour, bytes) in &stream[..9] {
+        builder.hour(*hour, bytes).unwrap();
+    }
+    let mut bare = widget_core::model::Writer::default();
+    bare.u8(0);
+    bare.str(ABSENT);
+    assert!(builder.hour(9, &bare.bytes).is_err(), "a bare seed is refused");
+    let mut valid = widget_core::model::Writer::default();
+    valid.u8(5);
+    valid.u64(2);
+    valid.u64(1);
+    builder.hour(9, &valid.bytes).expect("a valid hour 9 that names the reason defined at hour 1 is accepted after the refusal, as by a clean builder");
+}
