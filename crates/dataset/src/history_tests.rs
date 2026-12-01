@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::history::{self, Declared, Presence, Said};
 use crate::stream::{Dark, Decoder, Record};
 use crate::stream_out::{HistoryOut, Light};
-use crate::stream_replay::{HistoryEvent, HistoryReplay};
+use crate::stream_replay::{HistoryEvent, HistoryReplay, Run};
 
 const KEYS: [u64; 2] = [9, 2];
 const LANES: [u64; 2] = [1, 2];
@@ -31,19 +31,19 @@ fn presences() -> Vec<Presence> {
 fn per_key(choices: &[(bool, Option<Presence>)]) -> Vec<Vec<(u64, bool, Option<Presence>)>> {
     let mut out = vec![Vec::new()];
     for key in KEYS {
-        out = out.into_iter().flat_map(|done| choices.iter().map(move |&(ended, p)| done.iter().copied().chain([(key, ended, p)]).collect())).collect();
+        out = out.into_iter().flat_map(|done| choices.iter().map(move |&(absent, p)| done.iter().copied().chain([(key, absent, p)]).collect())).collect();
     }
     out
 }
 
-fn saids(choices: &[(bool, Option<Presence>)]) -> Vec<Said> {
+fn saids(lights: &[Option<Light>], choices: &[(bool, Option<Presence>)]) -> Vec<Said> {
     let mut out = Vec::new();
-    for light in std::iter::once(None).chain(lights().map(Some)) {
+    for light in lights {
         for keys in per_key(choices) {
             let mut said = Said { light: light.clone(), ..Said::default() };
-            for (key, ended, p) in keys {
-                if ended {
-                    said.ended.insert(key);
+            for (key, absent, p) in keys {
+                if absent {
+                    said.absent.insert(key);
                 }
                 if let Some(p) = p {
                     said.presented.insert(key, p);
@@ -55,18 +55,22 @@ fn saids(choices: &[(bool, Option<Presence>)]) -> Vec<Said> {
     out
 }
 
-fn every_said() -> Vec<Said> {
-    let mut choices = Vec::new();
-    for ended in [false, true] {
-        choices.push((ended, None));
-        choices.extend(presences().into_iter().map(|p| (ended, Some(p))));
-    }
-    saids(&choices)
+fn every_light() -> Vec<Option<Light>> {
+    std::iter::once(None).chain(lights().map(Some)).collect()
 }
 
-fn some_saids() -> Vec<Said> {
+fn every_said() -> Vec<Said> {
+    let mut choices = Vec::new();
+    for absent in [false, true] {
+        choices.push((absent, None));
+        choices.extend(presences().into_iter().map(|p| (absent, Some(p))));
+    }
+    saids(&every_light(), &choices)
+}
+
+fn three_hour_saids() -> Vec<Said> {
     let p = |lane, id, began| Some(Presence { lane, id, began });
-    saids(&[(false, None), (true, None), (false, p(1, 0, false)), (false, p(2, 0, false)), (false, p(1, 1, false)), (false, p(1, 0, true)), (true, p(1, 0, false))])
+    saids(&every_light(), &[(false, None), (true, None), (false, p(1, 0, false)), (false, p(1, 0, true)), (false, p(2, 1, false))])
 }
 
 fn every_before() -> Vec<Declared> {
@@ -79,14 +83,14 @@ fn every_before() -> Vec<Declared> {
         let carried: Vec<(bool, Option<Presence>)> = std::iter::once((false, None)).chain(presences().into_iter().filter(|p| !p.began).map(|p| (false, Some(p)))).collect();
         for keys in per_key(&carried) {
             let open = keys.into_iter().filter_map(|(key, _, p)| Some((key, p?))).collect();
-            out.push(Declared { light: Light::Lit, ended: BTreeSet::new(), open });
+            out.push(Declared { light: Light::Lit, open, ..Declared::default() });
         }
     }
     out
 }
 
 fn say(out: &mut HistoryOut, said: &Said, reversed: bool) {
-    let mut keys: Vec<u64> = said.ended.iter().chain(said.presented.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let mut keys: Vec<u64> = said.absent.iter().chain(said.presented.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
     match (&said.light, reversed) {
         (Some(Light::Lit), true) => out.dark(Dark::Gap(Arc::from(WHY))),
         (Some(Light::Dark(_)), true) => {
@@ -103,13 +107,13 @@ fn say(out: &mut HistoryOut, said: &Said, reversed: bool) {
     }
     for key in keys {
         let p = said.presented.get(&key);
-        if !reversed && said.ended.contains(&key) {
+        if !reversed && said.absent.contains(&key) {
             out.absent(key);
         }
         if let Some(p) = p {
             out.present(key, p.lane, p.id, p.began);
         }
-        if reversed && said.ended.contains(&key) {
+        if reversed && said.absent.contains(&key) {
             out.absent(key);
         }
     }
@@ -131,8 +135,17 @@ fn taken(out: &mut HistoryOut) -> (Vec<u8>, Vec<u8>) {
     (delta, seed)
 }
 
-fn as_said(before: &Declared) -> Said {
-    Said { light: (before.light != Light::Never).then(|| before.light.clone()), ended: BTreeSet::new(), presented: before.open.clone() }
+fn listing(now: &Declared) -> Said {
+    Said { light: (now.light != Light::Never).then(|| now.light.clone()), presented: now.open.clone(), ..Said::default() }
+}
+
+fn cold_seed(hour: i32, now: &Declared) -> Vec<u8> {
+    let mut cold = HistoryOut::new();
+    cold.begin(hour);
+    say(&mut cold, &listing(now), false);
+    let mut seed = Vec::new();
+    cold.seed(&mut seed);
+    seed
 }
 
 struct Written {
@@ -146,7 +159,7 @@ fn written(before: &Declared, said: &Said, reversed: bool) -> Written {
     let mut setup = Vec::new();
     if before.light != Light::Never {
         out.begin(HOUR - 1);
-        say(&mut out, &as_said(before), false);
+        say(&mut out, &listing(before), false);
         setup = taken(&mut out).1;
     }
     out.begin(HOUR);
@@ -173,14 +186,17 @@ fn ordered(events: &[HistoryEvent]) -> bool {
     events.windows(2).all(|w| rank(&w[0]) < rank(&w[1]))
 }
 
-type Facts = (Option<Dark>, BTreeSet<(u64, u64, i64, bool)>);
-
-fn facts(replay: &HistoryReplay, hour: i32) -> Facts {
-    (replay.dark().cloned(), replay.open().map(|run| (run.key, run.lane, run.id, run.start == hour && !run.held_before)).collect())
+fn resumed(replay: &HistoryReplay, first: i32) -> HistoryReplay {
+    let at = replay.shown(first);
+    HistoryReplay::resume(at.open, at.dark)
 }
 
-fn carried(declared: &Declared) -> (Light, Vec<(u64, u64, i64)>) {
-    (declared.light.clone(), declared.open.iter().map(|(&key, p)| (key, p.lane, p.id)).collect())
+fn held(declared: &Declared) -> (Option<&Dark>, Vec<(u64, u64, i64)>) {
+    let dark = match &declared.light {
+        Light::Dark(dark) => Some(dark),
+        _ => None,
+    };
+    (dark, declared.open.iter().map(|(&key, p)| (key, p.lane, p.id)).collect())
 }
 
 fn read(bytes: &[(i32, &[u8])]) -> Vec<Vec<Record>> {
@@ -203,30 +219,24 @@ fn one_hour(before: &Declared, said: &Said, readers: &[(Declared, HistoryReplay)
     }
     let seed = read(&[(HOUR, &w.seed)]).remove(0);
     assert_eq!(seed, history::seed(&now), "{case}: the writer's seed is the hour's seed");
+    assert_eq!(cold_seed(HOUR, &now), w.seed, "{case}: a writer starting cold at the hour, told its listing, writes the same seed bytes");
     let mut continuous = replay_at(before);
     let mut warm = continuous.clone();
     let events = continuous.hour(HOUR, &delta);
     assert!(ordered(&events), "{case}: the delta's events come ends first, by key, then darkness, then opens, by key: {events:?}");
-    assert_eq!(carried(&continuous.declared()), carried(&now), "{case}: the reader holds what the writer holds");
+    let want = continuous.shown(HOUR);
+    let (dark, open) = held(&now);
+    assert_eq!((want.dark.as_ref(), want.open.iter().map(|run| (run.key, run.lane, run.id)).collect::<Vec<_>>()), (dark, open), "{case}: the reader holds what the writer holds, in key order");
     let warm_events = warm.hour(HOUR, &seed);
     assert_eq!(warm, continuous, "{case}: a reader holding the hour before reads the seed as the delta: every run, its start, end and whether it was seen to end");
     assert_eq!(warm_events, events, "{case}: and is told the same, in the same order");
-    let want = facts(&continuous, HOUR);
     for (state, reader) in readers {
         let mut reader = reader.clone();
         let events = reader.hour(HOUR, &seed);
         assert!(ordered(&events), "{case}: over {state:?}, the seed's events come ends first, by key, then darkness, then opens, by key: {events:?}");
-        assert_eq!(facts(&reader, HOUR), want, "{case}: a reader holding {state:?} reads the seed to the same open runs, lanes, identities and starts");
+        assert_eq!(reader.shown(HOUR), want, "{case}: a reader holding {state:?} shows the same from the seed's hour");
     }
-    let resumed = HistoryReplay::resume(continuous.open().copied(), continuous.dark().cloned());
-    assert!(resumed.open().eq(continuous.open()) && resumed.dark() == continuous.dark(), "{case}: a replay resumed from the open runs holds them in the same order");
-    let listed = said.light.is_some() && (before.light != Light::Lit || now.light != Light::Lit || before.open.keys().all(|k| said.ended.contains(k) || said.presented.contains_key(k)));
-    if listed {
-        let mut cold = HistoryOut::new();
-        cold.begin(HOUR);
-        say(&mut cold, said, false);
-        assert_eq!(taken(&mut cold).1, w.seed, "{case}: a writer starting at the hour writes the same seed when nothing is carried into it");
-    }
+    assert_eq!(resumed(&continuous, HOUR).shown(HOUR), want, "{case}: a replay resumed from what is shown shows the same");
 }
 
 #[test]
@@ -242,46 +252,117 @@ fn every_hour_of_a_small_world_reads_the_same_from_its_delta_its_seed_and_a_resu
     assert_eq!((befores.len(), saids.len()), (28, 1_296), "the world: every state an hour can follow and every hour a dataset can declare");
 }
 
+fn seen_from(first: i32, events: &[HistoryEvent]) -> Vec<HistoryEvent> {
+    let from = |run: &Run| if run.start < first { Run { start: first, held_before: true, ..*run } } else { *run };
+    events
+        .iter()
+        .map(|event| match event {
+            HistoryEvent::Closed(run) => HistoryEvent::Closed(from(run)),
+            HistoryEvent::Opened(run) => HistoryEvent::Opened(from(run)),
+            other => other.clone(),
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct Route {
+    out: HistoryOut,
+    decoder: Decoder,
+    replay: HistoryReplay,
+}
+
+impl Route {
+    fn new(out: HistoryOut) -> Self {
+        Self { out, decoder: Decoder::default(), replay: HistoryReplay::default() }
+    }
+
+    fn hour(&mut self, hour: i32, said: &Said) -> (Vec<Record>, Vec<HistoryEvent>) {
+        self.out.begin(hour);
+        say(&mut self.out, said, false);
+        let mut bytes = Vec::new();
+        self.out.take(&mut bytes);
+        let records = self.decoder.hour(hour, &bytes).unwrap_or_else(|e| panic!("hour {hour} does not decode: {e}"));
+        let events = self.replay.hour(hour, &records);
+        (records, events)
+    }
+}
+
+#[derive(Clone)]
+struct Routes {
+    declared: Declared,
+    continuous: Route,
+    seeded: Vec<(i32, Route)>,
+    resumed: Vec<(i32, HistoryReplay)>,
+}
+
+struct World<'a> {
+    first: Vec<Said>,
+    rest: &'a [Said],
+    last: i32,
+    hours: usize,
+}
+
+fn walk(world: &mut World<'_>, routes: &Routes, hour: i32, path: &mut Vec<Said>) {
+    let saids = if path.is_empty() { world.first.clone() } else { world.rest.to_vec() };
+    for said in saids {
+        path.push(said.clone());
+        let mut next = routes.clone();
+        next.continuous.out.begin(hour);
+        say(&mut next.continuous.out, &said, false);
+        let folded = next.continuous.out.clone();
+        let mut delta = Vec::new();
+        next.continuous.out.take(&mut delta);
+        let records = next.continuous.decoder.hour(hour, &delta).unwrap_or_else(|e| panic!("{path:?}: hour {hour} does not decode: {e}"));
+        let events = next.continuous.replay.hour(hour, &records);
+        for (from, route) in &mut next.seeded {
+            assert_eq!(seen_from(*from, &route.hour(hour, &said).1), seen_from(*from, &events), "{path:?}: a route seeded at {from} is told at {hour} what the continuous route is told, seen from {from}, in its order");
+        }
+        for (from, replay) in &mut next.resumed {
+            assert_eq!(seen_from(*from, &replay.hour(hour, &records)), seen_from(*from, &events), "{path:?}: a replay resumed at {from} is told at {hour} what the continuous route is told, seen from {from}, in its order");
+        }
+        next.declared = said.declare(&routes.declared);
+        if next.declared.light != Light::Never {
+            let mut route = Route::new(folded);
+            let mut seed = Vec::new();
+            route.out.seed(&mut seed);
+            assert_eq!(cold_seed(hour, &next.declared), seed, "{path:?}: the seed at {hour} of a writer folding since the start is, byte for byte, a cold writer's");
+            let records = route.decoder.hour(hour, &seed).unwrap_or_else(|e| panic!("{path:?}: the seed at {hour} does not decode: {e}"));
+            route.replay.hour(hour, &records);
+            next.seeded.push((hour, route));
+            next.resumed.push((hour, resumed(&next.continuous.replay, hour)));
+        }
+        for (from, route) in &next.seeded {
+            let shown = next.continuous.replay.shown(*from);
+            assert!(shown.runs.windows(2).all(|w| (w[0].start, w[0].key) < (w[1].start, w[1].key)), "{path:?}: at {hour}, the runs shown from {from} are in (start, key) order and no two share a key and a start: {shown:?}");
+            assert_eq!(route.replay.shown(*from), shown, "{path:?}: at {hour}, a replay seeded cold at {from} shows from {from} what the continuous replay shows");
+        }
+        for (from, replay) in &next.resumed {
+            assert_eq!(replay.shown(*from), next.continuous.replay.shown(*from), "{path:?}: at {hour}, a replay resumed at {from} shows from {from} what the continuous replay shows");
+        }
+        world.hours += 1;
+        if hour < world.last {
+            walk(world, &next, hour + 1, path);
+        }
+        path.pop();
+    }
+}
+
 #[test]
-fn every_two_hours_of_a_small_world_read_the_same_through_deltas_seeds_and_a_resume() {
-    let saids = some_saids();
-    let mut cases = 0;
-    for first in &saids {
-        for second in &saids {
-            cases += 1;
-            let case = format!("{first:?} then {second:?}");
-            let mut out = HistoryOut::new();
-            out.begin(HOUR - 1);
-            say(&mut out, first, false);
-            let (d1, s1) = taken(&mut out);
-            out.begin(HOUR);
-            say(&mut out, second, true);
-            let (d2, s2) = taken(&mut out);
-            let one = first.declare(&Declared::default());
-            let two = second.declare(&one);
-            if one.light == Light::Never || two.light == Light::Never {
-                continue;
-            }
-            let first_delta = read(&[(HOUR - 1, &d1)]).remove(0);
-            let seeded = read(&[(HOUR - 1, &s1), (HOUR, &d2)]);
-            let seeds = read(&[(HOUR - 1, &s1), (HOUR, &s2)]);
-            assert_eq!(seeded[1], history::delta(&one, &two), "{case}: the second hour's entry is its delta over the first");
-            let mut through = HistoryReplay::default();
-            through.hour(HOUR - 1, &first_delta);
-            let mut continuous = HistoryReplay::default();
-            continuous.hour(HOUR - 1, &seeded[0]);
-            assert_eq!(through, continuous, "{case}: a first hour reads the same from its delta and its seed");
-            let mut resumed = HistoryReplay::resume(continuous.open().copied(), continuous.dark().cloned());
-            let mut reseeded = continuous.clone();
-            let events = continuous.hour(HOUR, &seeded[1]);
-            assert_eq!(reseeded.hour(HOUR, &seeds[1]), events, "{case}: a seed at the second hour tells a reader of the first what the delta does");
-            assert_eq!(reseeded, continuous, "{case}: and leaves it holding the same runs");
-            assert_eq!(resumed.hour(HOUR, &seeded[1]), events, "{case}: a replay resumed after the first hour is told the same");
-            assert!(resumed.open().eq(continuous.open()) && resumed.dark() == continuous.dark(), "{case}: and holds the same open runs");
-            let mut cold = HistoryReplay::default();
-            cold.hour(HOUR, &seeds[1]);
-            assert_eq!(facts(&cold, HOUR), facts(&continuous, HOUR), "{case}: a reader starting at the second hour's seed agrees on what is open");
+fn every_three_hours_of_a_small_world_show_the_same_from_each_hour_through_deltas_seeds_and_resumes() {
+    let rest = three_hour_saids();
+    let mut first: Vec<Said> = Vec::new();
+    let mut reached: Vec<Declared> = Vec::new();
+    for said in &rest {
+        let now = said.declare(&Declared::default());
+        if !reached.contains(&now) {
+            reached.push(now);
+            first.push(said.clone());
         }
     }
-    assert_eq!(cases, 196 * 196);
+    let routes = Routes { declared: Declared::default(), continuous: Route::new(HistoryOut::new()), seeded: Vec::new(), resumed: Vec::new() };
+    let mut world = World { first, rest: &rest, last: HOUR, hours: 0 };
+    walk(&mut world, &routes, HOUR - 2, &mut Vec::new());
+    let (first, rest) = (world.first.len(), rest.len());
+    assert_eq!((first, rest), (19, 100), "the world: every distinct first hour, then every hour of a smaller space");
+    assert_eq!(world.hours, first + first * rest + first * rest * rest);
 }

@@ -179,7 +179,7 @@ impl Decoder {
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<Vec<Record>, CodecError> {
         let (defined, absent) = (self.table.len(), self.absent);
         let mut cleared = segment_starts(hour).then(|| self.clear());
-        let records = self.records(bytes, &mut cleared).and_then(|records| if seeds_marked(&records) { Ok(records) } else { Err(unmarked(hour)) });
+        let records = self.records(bytes, &mut cleared).and_then(|records| checked(hour, records));
         self.undo = Some((defined, absent, cleared.map(|(table, _)| table)));
         if records.is_err() {
             self.rewind();
@@ -243,8 +243,22 @@ impl Decoder {
     }
 }
 
-fn unmarked(hour: i32) -> CodecError {
-    CodecError::Refused(widget_core::model::Refusal::new(format!("a seed at hour {hour} is neither lit nor dark, so it says nothing about what was recorded")))
+fn refused(text: String) -> CodecError {
+    CodecError::Refused(widget_core::model::Refusal::new(text))
+}
+
+fn checked(hour: i32, records: Vec<Record>) -> Result<Vec<Record>, CodecError> {
+    if !seeds_marked(&records) {
+        return Err(refused(format!("a seed at hour {hour} is neither lit nor dark, so it says nothing about what was recorded")));
+    }
+    let seeds = records.iter().filter(|r| matches!(r, Record::Seed { .. })).count();
+    if seeds > 1 {
+        return Err(refused(format!("hour {hour} holds two seeds, so it declares two states")));
+    }
+    if seeds == 1 && records.iter().any(|r| matches!(r, Record::Close { .. })) {
+        return Err(refused(format!("the seed at hour {hour} holds a close, but a seed lists only what is open")));
+    }
+    Ok(records)
 }
 
 pub fn seeds_marked(records: &[Record]) -> bool {
