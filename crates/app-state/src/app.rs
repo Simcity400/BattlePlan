@@ -530,7 +530,7 @@ impl App {
             },
             AppEvent::Damaged { role, revision, branch, part } => match self.bake_key(role, revision, branch) {
                 Some((chain, ..)) => {
-                    let outcome = self.bakes.step(BakeEvent::Damaged { chain, role, part });
+                    let outcome = self.bakes.step(BakeEvent::Damaged { chain, part });
                     self.baked(outcome)
                 }
                 None => Outcome::Ignored(Ignored::NotNow),
@@ -939,6 +939,13 @@ impl App {
             Some(Campaign::Open { recording, joins, .. }) if recording.revision == revision && recording.branch(branch).is_some() => Some((Chain { revision, branch, joins: joins.clone() }, recording.id.clone(), recording.path.clone())),
             _ => None,
         }
+    }
+
+    pub fn holders<'a>(&'a self, chain: &'a Chain) -> impl Iterator<Item = Role> + 'a {
+        self.campaigns.roles().filter_map(move |(role, slot)| match slot.state() {
+            Campaign::Open { recording, joins, .. } if recording.revision == chain.revision && *joins == chain.joins && recording.branch(chain.branch).is_some() => Some(role),
+            _ => None,
+        })
     }
 
     fn baked(&mut self, outcome: Outcome<BakeEffect>) -> Outcome<AppEffect> {

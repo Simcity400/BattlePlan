@@ -150,7 +150,7 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
-    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool },
+    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
     BakeExited { token: Token, exit: app_state::bake::Exit },
@@ -246,6 +246,7 @@ pub struct Shell {
     pub(crate) progress: Option<(RecordingId, u64, Progress)>,
     progressing: bool,
     progressed_for: Option<u64>,
+    progress_order: crate::progress::Accepted,
     visible: bool,
     typing: Option<app_state::input::Field>,
     pub(crate) last_lost: Option<String>,
@@ -434,6 +435,7 @@ impl Shell {
             progress: None,
             progressing: false,
             progressed_for: None,
+            progress_order: crate::progress::Accepted::default(),
             visible: true,
             typing: None,
             last_lost: None,
@@ -708,15 +710,19 @@ impl Shell {
         self.resting += input.dt;
     }
 
+    fn rested(&mut self) -> AppEvent {
+        AppEvent::Tick(std::mem::take(&mut self.resting))
+    }
+
     fn hidden(&mut self, input: FrameInput) {
         let _in = InFrame::enter();
         self.counts.hidden_turns += 1;
         self.time += input.dt;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
         self.redraw = true;
         self.deadline = f64::INFINITY;
-        let FrameInput { app, events, .. } = input;
-        let mut queue: VecDeque<AppEvent> = app.into();
+        let FrameInput { app, events, dt, .. } = input;
+        let mut queue: VecDeque<AppEvent> = [self.rested()].into();
+        queue.extend(app);
         let hiding = self.visible;
         if hiding {
             self.visible = false;
@@ -744,9 +750,9 @@ impl Shell {
 
     fn lost_turn(&mut self, input: FrameInput, why: String) -> FrameOutput {
         self.time += input.dt;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
-        let FrameInput { app, events, .. } = input;
-        let mut queue: VecDeque<AppEvent> = app.into();
+        let FrameInput { app, events, dt, .. } = input;
+        let mut queue: VecDeque<AppEvent> = [self.rested()].into();
+        queue.extend(app);
         queue.push_back(AppEvent::Tick(dt));
         self.drain(queue);
         self.cancel_pointer();
@@ -847,7 +853,7 @@ impl Shell {
         let cpu = cpu_now();
         let _in = InFrame::enter();
         self.counts.frames += 1;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
+        let dt = self.resting + input.dt;
         self.time += input.dt;
         self.redraw = false;
         self.deadline = f64::INFINITY;
@@ -860,6 +866,8 @@ impl Shell {
         }
         self.replies();
         self.dashboard.offer();
+        let rested = self.rested();
+        self.drain([rested].into());
         self.drain(input.app.into());
         for event in input.events {
             self.route(event);
@@ -868,7 +876,7 @@ impl Shell {
             self.watched += 1;
             self.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
         }
-        self.drain([AppEvent::Tick(dt)].into());
+        self.drain([AppEvent::Tick(input.dt)].into());
         let out = self.chrome_pass(dt, input.focused);
         self.follow_resources();
         let sample = self.app.sample();
@@ -1321,13 +1329,14 @@ impl Shell {
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
                 let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
+                let measured = crate::progress::measuring();
                 let (progress, baked) = match reader.store(branch) {
                     Ok(Some(store)) => (io::progress(&store, &instances), true),
                     _ => (instances.iter().map(|_| Progress::default()).collect(), false),
                 };
                 let progress = instances.into_iter().zip(progress).collect();
-                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false }
-            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false }));
+                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false, measured }
+            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false, measured: 0 }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
@@ -2086,7 +2095,7 @@ impl Shell {
                 self.pump();
             }
             Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
-            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended } => {
+            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended, measured } => {
                 if ended {
                     self.dashboard.bake_ended(generation);
                     self.bakes_ended += 1;
@@ -2094,10 +2103,10 @@ impl Shell {
                 } else {
                     self.progressing = false;
                 }
-                let whole = crate::dashboard::aggregate(&progress);
-                let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
-                self.dashboard.progressed(generation, progress);
-                if generation == self.dashboard.generation() {
+                if generation == self.dashboard.generation() && self.progress_order.newer(generation, measured) {
+                    let whole = crate::dashboard::aggregate(&progress);
+                    let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
+                    self.dashboard.progressed(generation, progress);
                     self.progress = Some((recording, branch, whole));
                     if incomplete {
                         let from = self.app.sample().map(|sample| sample.hour());
@@ -2225,15 +2234,16 @@ impl Shell {
             };
             let (failed, failed_revision) = (recording.clone(), revision.clone());
             self.pool.run(move || {
-                let (progress, baked) = match reader.store(branch) {
+                let (progress, baked, measured) = match reader.store(branch) {
                     Ok(Some(store)) => {
                         store.lock().unwrap_or_else(PoisonError::into_inner).bake_ended();
-                        (io::progress(&store, &instances), true)
+                        let measured = crate::progress::measuring();
+                        (io::progress(&store, &instances), true, measured)
                     }
-                    _ => (instances.iter().map(|_| Progress::default()).collect(), false),
+                    _ => (instances.iter().map(|_| Progress::default()).collect(), false, crate::progress::measuring()),
                 };
-                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true }
-            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true }));
+                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true, measured }
+            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true, measured: 0 }));
         }
     }
 
@@ -2252,8 +2262,10 @@ impl Shell {
                 self.pool.run(move || Done::BakeStarted { token, child: start() }, move |why| Done::BakeStarted { token, child: Err(why) });
             }
             BakeEffect::Stop { token } => self.children.stop(token),
-            BakeEffect::Rebake { token, role, branch, part } => {
-                let (reader, damage) = match (self.readers.get(&role).map(Arc::clone), crate::bake::damage(&part)) {
+            BakeEffect::Rebake { token, chain, part } => {
+                let branch = chain.branch;
+                let holder = self.app.holders(&chain).find_map(|role| self.readers.get(&role).map(Arc::clone));
+                let (reader, damage) = match (holder, crate::bake::damage(&part)) {
                     (Some(reader), Ok(damage)) => (reader, damage),
                     (None, _) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(app_state::session::NO_CAMPAIGN.into()) })),
                     (_, Err(why)) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(why) })),
