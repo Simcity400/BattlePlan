@@ -35,7 +35,7 @@
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS Chains, Units, Procs, Files, MaxRuns, MaxKills, MaxDamage,
-          ByBranchOnly, PublishBeforeVerify, SharedManifest, TrustPublished,
+          ByBranchOnly, PublishBeforeVerify, SharedManifest, PresentWithoutManifest,
           RebakeIgnoresReaders, FreshPublicationPerJob, VerifyFirstFileOnly
 
 FileIds == 1..Files
@@ -63,7 +63,7 @@ budget == <<runs, kills, damages>>
 ghosts == <<verified, flaw, safe, relit, scar, recovered>>
 
 Idle == [pc |-> "off", kind |-> "bake", ch |-> None, cur |-> None, out |-> "none", todo |-> {},
-         missed |-> FALSE, wrote |-> FALSE, trusted |-> FALSE, again |-> FALSE, written |-> FALSE,
+         missed |-> FALSE, wrote |-> FALSE, known |-> FALSE, plan |-> {}, pres |-> {}, scn |-> {}, again |-> FALSE, written |-> FALSE,
          bad |-> FALSE, tookBack |-> FALSE, left |-> {}, refused |-> FALSE, why |-> "none", lv |-> 0]
 
 TypeOK ==
@@ -91,11 +91,14 @@ Set(p, r) == proc' = [proc EXCEPT ![p] = r]
 
 (* After a unit settles: a stop or failure ends the run, a rebake ends,    *)
 (* a bake takes any unit left; a Skipped unit is missed (Ended::Skipped).  *)
-Then(r) == LET m == r.missed \/ r.out \notin {"none", "baked"} IN
+(* A unit the plan decided goes straight to settling: present (no file is  *)
+(* touched) or, scanned with no manifest for its chain, baked.             *)
+Then(r) == LET m == r.missed \/ r.out \notin {"none", "baked", "present"} IN
            IF r.kind = "rebake" \/ r.out = "ended" THEN {Idle}
            ELSE IF r.todo = {} THEN {[r EXCEPT !.pc = "finish", !.cur = None, !.out = "none", !.missed = m]}
-           ELSE {[r EXCEPT !.pc = "acquire", !.cur = u, !.todo = @ \ {u}, !.out = "none", !.missed = m,
-                           !.again = FALSE] : u \in r.todo}
+           ELSE {[r EXCEPT !.pc = IF u \in r.pres \cup r.scn THEN "settle" ELSE "acquire", !.cur = u, !.todo = @ \ {u},
+                           !.out = IF u \in r.pres THEN "present" ELSE IF u \in r.scn THEN "baked" ELSE "none",
+                           !.pres = @ \ {u}, !.scn = @ \ {u}, !.missed = m, !.again = FALSE] : u \in r.todo}
 Go(p, r) == \E n \in Then(r) : Set(p, n)
 
 (* manifest_for opens the one file named for the chain. ByBranchOnly       *)
@@ -103,13 +106,31 @@ Go(p, r) == \E n \in Then(r) : Set(p, n)
 Handed(c) == IF ByBranchOnly THEN (IF published = {} THEN {None} ELSE published)
              ELSE IF c \in published THEN {c} ELSE {None}
 
-(* bake::bake. TrustPublished is the old rule: a run whose chain was        *)
-(* published at its start closes a complete unit it did not write unchecked.*)
+(* bake::bake: asks manifest_for once for its chain, then plans.           *)
 Start(p, c) ==
     /\ proc[p].pc = "off" /\ runs < MaxRuns
-    /\ Go(p, [Idle EXCEPT !.ch = c, !.todo = Units, !.trusted = TrustPublished /\ c \in published])
+    /\ Set(p, [Idle EXCEPT !.pc = "plan", !.ch = c, !.todo = Units, !.plan = Units, !.known = c \in published])
     /\ runs' = runs + 1
     /\ UNCHANGED <<file, lock, published, reader, ghosts, kills, damages>>
+
+(* bake::plan, one unit at a time, before any job: a unit whose files all  *)
+(* open complete (header reads, which a damaged payload passes and a       *)
+(* damaged header fails) is present when the chain's manifest was found;  *)
+(* with none it is scanned, and counts as baked only if every file is      *)
+(* whole. PresentWithoutManifest skips that scan. Any other unit is folded.*)
+Plan(p) ==
+    LET r == proc[p]  c == r.ch IN
+    /\ r.pc = "plan"
+    /\ IF r.plan = {}
+       THEN Go(p, [r EXCEPT !.known = FALSE]) /\ UNCHANGED verified
+       ELSE \E u \in r.plan, complete \in BOOLEAN :
+              /\ complete => \A f \in FileIds : file[c][u][f] /= "absent"
+              /\ ~complete => \E f \in FileIds : file[c][u][f] /= "whole"
+              /\ LET scanned == complete /\ ~r.known /\ (PresentWithoutManifest \/ Whole(c, u)) IN
+                 /\ Set(p, [r EXCEPT !.plan = @ \ {u}, !.pres = IF complete /\ r.known THEN @ \cup {u} ELSE @,
+                                     !.scn = IF scanned THEN @ \cup {u} ELSE @])
+                 /\ verified' = IF scanned /\ ~PresentWithoutManifest THEN verified \cup {c} ELSE verified
+    /\ UNCHANGED <<file, lock, published, reader, flaw, safe, relit, scar, recovered, budget>>
 
 (* A read of a held file is refused by its checksums (Failure::Damaged)    *)
 (* and the app runs bake::rebake_unit of that unit under its own joins.    *)
@@ -130,13 +151,13 @@ Rebake(p) ==
        \/ Set(p, [proc[p] EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "rebake"])
     /\ UNCHANGED <<file, lock, published, reader, ghosts, budget>>
 
-(* rebuild_levels: each level removed (refused while held or written,       *)
-(* which sends the rebake to the full discard) and written again.          *)
+(* rebuild_levels: each level removed and written again; a level refused   *)
+(* by a writer or a reader ends the rebake as held, keeping the hour file. *)
 LevelRemove(p) ==
     LET c == proc[p].ch  u == proc[p].cur  f == proc[p].lv IN
     /\ proc[p].pc = "lvrm"
     /\ IF lock[c][u] /= None \/ (HeldFile(c, u, f) /\ ~RebakeIgnoresReaders)
-       THEN Set(p, [proc[p] EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "rebake"]) /\ UNCHANGED file
+       THEN Set(p, [proc[p] EXCEPT !.pc = "settle", !.out = "held"]) /\ UNCHANGED file
        ELSE Set(p, [proc[p] EXCEPT !.pc = "lvw"]) /\ file' = [file EXCEPT ![c][u][f] = "absent"]
     /\ UNCHANGED <<lock, published, reader, ghosts, budget>>
 
@@ -211,10 +232,7 @@ Verify(p) ==
     LET c == proc[p].ch  u == proc[p].cur  r == proc[p] IN
     /\ r.pc = "verify"
     /\ Unlock(p)
-    /\ IF ~r.wrote /\ r.trusted /\ ~r.again
-       THEN Set(p, [r EXCEPT !.pc = "settle", !.out = "baked"]) /\ flaw' = (flaw \/ ~Whole(c, u))
-            /\ UNCHANGED verified
-       ELSE IF \A f \in Checked : file[c][u][f] = "whole"
+    /\ IF \A f \in Checked : file[c][u][f] = "whole"
        THEN /\ Set(p, [r EXCEPT !.pc = "settle", !.out = "baked"])
             /\ verified' = verified \cup {c} /\ flaw' = (flaw \/ ~Whole(c, u))
        ELSE Set(p, [r EXCEPT !.pc = "rm", !.left = FileIds, !.refused = FALSE, !.why = "check"])
@@ -295,7 +313,7 @@ Next ==
     \/ \E p \in Procs : \/ \E c \in Chains : Start(p, c)
                         \/ \E u \in Units : StartRebake(p, u)
                         \/ Rebake(p) \/ LevelRemove(p) \/ LevelWrite(p) \/ LevelCheck(p) \/ Remove(p)
-                        \/ Acquire(p) \/ Write(p) \/ Verify(p) \/ Settle(p) \/ TakeBack(p) \/ Publish(p)
+                        \/ Plan(p) \/ Acquire(p) \/ Write(p) \/ Verify(p) \/ Settle(p) \/ TakeBack(p) \/ Publish(p)
                         \/ Finish(p) \/ Kill(p)
     \/ \E c \in Chains, u \in Units, f \in FileIds : Damage(c, u, f)
     \/ \E c \in Chains : Ask(c)
@@ -309,7 +327,7 @@ ManifestSpeaksForItsChain == rMan \in {None, rChain}
 (* 1. A manifest is on disk only after a run verified a unit of its chain *)
 (* (lib.rs Publication::settle; review_tests completed_resume_verifies_...).*)
 PublishedOnlyAfterVerify == published \subseteq verified
-(* 1. A unit counts as baked only when every one of its files is whole    *)
+(* 1. A unit a run checks counts as baked only when every file is whole  *)
 (* (drive.rs and streams.rs finish; review_tests completed_resume_...).    *)
 VerifiedIsWhole == ~flaw
 (* 3. A complete published bake stays published until a run takes it back *)
