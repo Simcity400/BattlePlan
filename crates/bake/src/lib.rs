@@ -44,6 +44,9 @@ mod facts_tests;
 #[cfg(test)]
 mod stream_tests;
 
+#[cfg(test)]
+mod present_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
     WriterBusy,
