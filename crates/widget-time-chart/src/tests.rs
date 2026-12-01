@@ -308,6 +308,27 @@ fn clicking_an_icon_over_a_nearby_tick_seeks_to_the_icon() {
 }
 
 #[test]
+fn a_reading_change_during_a_plot_press_cannot_pin_a_different_hour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 24, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let at = panel.layout().unwrap().plot.centre();
+    let _ = panel.pointer_move(&cx, at);
+    let pressed = panel.state().hover.expect("an hour under the pointer");
+    let _ = panel.press(&cx, at, widget_core::Button::Primary);
+    panel.set_model(widget_core::model::Valid::new(b).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_ne!(panel.layout().unwrap().hour_at(at.x), pressed, "the window moved under the still pointer");
+    let _ = panel.release(&cx, at, widget_core::Button::Primary);
+    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: pressed, gap: None }), "the click pins the hour it pressed");
+}
+
+#[test]
 fn time_ticks_label_days_months_and_years_as_today() {
     let st = FamilyStyles::at(Scale::ONE).time_chart;
     let days = time_ticks(hour(1936, 3, 1), hour(1936, 3, 20), 600.0, &st);

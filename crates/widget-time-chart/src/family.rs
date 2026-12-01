@@ -151,7 +151,7 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
         None => Some(p),
         Some(k) => gap_hours(model, &k).map(|(a, z)| Pin { hour: p.hour.clamp(a, z.max(a)), gap: Some(k) }),
     });
-    s.drag = s.drag.filter(|d| inside(&d.window.0) && inside(&d.window.1));
+    s.drag = s.drag.take().filter(|d| inside(&d.window.0) && inside(&d.window.1)).map(|d| Drag { pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d });
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
     s.line = s.line.take().filter(line);
     s.focus = s.focus.take().filter(line);
@@ -187,7 +187,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
     let rules = ListRules::of(cx);
     match input {
         Input::Move { at, over } => {
-            if let Some(d) = s.drag {
+            if let Some(d) = s.drag.clone() {
                 let dx = at.x - d.x;
                 if dx.abs() >= rules.click_slop || d.moved {
                     let hours_moved = if l.px_per_hour > 0.0 { f64::from(dx / l.px_per_hour) } else { 0.0 };
@@ -205,13 +205,14 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             s.over = None;
             s.drag = None;
         }
-        Input::Press { at, button: Button::Primary, .. } if l.plot.contains(*at) => {
-            s.drag = Some(Drag { x: at.x, window: shown(model, l, s.zoom), moved: false });
+        Input::Press { at, over, button: Button::Primary } if l.plot.contains(*at) => {
+            let pin = under(model, l, *at, over.as_ref()).filter(|_| matches!(over.as_ref().map(|h| &h.target), Some(ChartTarget::Plot | ChartTarget::Gap(_))));
+            s.drag = Some(Drag { x: at.x, window: shown(model, l, s.zoom), moved: false, pin });
         }
         Input::Press { .. } => {}
-        Input::Release { .. } if s.drag.is_some_and(|d| d.moved) => s.drag = None,
-        Input::Release { at, over, button: Button::Primary } => {
-            s.drag = None;
+        Input::Release { .. } if s.drag.as_ref().is_some_and(|d| d.moved) => s.drag = None,
+        Input::Release { over, button: Button::Primary, .. } => {
+            let pressed = s.drag.take().and_then(|d| d.pin);
             match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_from.clone_from(&l.legend_next),
                 Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => {
@@ -226,7 +227,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                     }
                 }
                 Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
-                    if let Some(p) = under(model, l, *at, over.as_ref()) {
+                    if let Some(p) = pressed {
                         s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) };
                     }
                 }

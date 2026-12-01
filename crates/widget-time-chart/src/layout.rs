@@ -45,11 +45,12 @@ pub enum Zoom {
     Whole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Drag {
     pub x: f32,
     pub window: (i32, i32),
     pub moved: bool,
+    pub pin: Option<Pin>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
