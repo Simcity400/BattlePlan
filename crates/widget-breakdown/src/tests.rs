@@ -1291,3 +1291,62 @@ fn a_mosaic_tile_under_the_pointer_is_the_tile_on_the_screen() {
     let tip = p.tooltip().expect("A's tooltip");
     assert_eq!(tip.anchor, mid, "the tooltip points at A's tile as drawn halfway");
 }
+
+fn mosaic_panel() -> Panel<Breakdown> {
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p
+}
+
+fn tile_key(piece: &Piece) -> scene_marks::Key {
+    scene_marks::Key::of(("breakdown", "tile", format!("{piece:?}").as_str()))
+}
+
+fn fill_of(l: &BreakdownLayout, key: scene_marks::Key) -> Option<scene_marks::Tween<Rect>> {
+    l.picture.iter().find_map(|m| match m {
+        Mark::Fill { key: k, rect, .. } if *k == key => Some(*rect),
+        _ => None,
+    })
+}
+
+fn mixed(t: scene_marks::Tween<Rect>, f: f32) -> Rect {
+    let m = |a: f32, b: f32| a + (b - a) * f;
+    Rect::new(m(t.from.x0, t.to.x0), m(t.from.y0, t.to.y0), m(t.from.x1, t.to.x1), m(t.from.y1, t.to.y1))
+}
+
+fn holds(outer: Rect, inner: Rect, slack: f32) -> bool {
+    inner.x0 >= outer.x0 - slack && inner.y0 >= outer.y0 - slack && inner.x1 <= outer.x1 + slack && inner.y1 <= outer.y1 + slack
+}
+
+#[test]
+fn a_group_tile_s_children_stay_inside_it_while_it_tweens() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+        m.whole(known(100));
+        m.part("A", who("Arvenia", 0), known(a));
+        m.child("A", "x", kid("Plan X"), Tint::Of(0), known(a / 2));
+        m.child("A", "y", kid("Plan Y"), Tint::Of(1), known(a / 3));
+        m.part("B", who("Belmar", 1), known(b));
+        m.build().unwrap()
+    };
+    let mut p = mosaic_panel();
+    p.set_model(with(60, 40), Some(with(48, 52)));
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap().clone();
+    let group = fill_of(&l, tile_key(&Piece::Row(RowKey::from("A")))).expect("A's tile");
+    assert_ne!(group.from, group.to, "A's tile tweens");
+    let kids: Vec<Piece> = ["x", "y"].iter().map(|k| Piece::Row(RowKey::from(child_key("A", k).as_str()))).collect();
+    for f in [0.25, 0.5, 0.75, 1.0] {
+        let parent = mixed(group, f);
+        for k in &kids {
+            let tile = mixed(fill_of(&l, tile_key(k)).expect("the child's tile"), f);
+            assert!(holds(parent, tile, 1e-3), "at {f} the child {k:?} is drawn at {tile:?}, outside its group {parent:?}");
+        }
+        p.pose(&cx, &Clock::still(f));
+        let at = mixed(fill_of(&l, tile_key(&kids[0])).unwrap(), f).centre();
+        let _ = p.pointer_move(&cx, at);
+        assert_eq!(p.state().list.hover.as_ref(), Some(&kids[0]), "at {f} the child drawn under the pointer is the child picked");
+    }
+}
