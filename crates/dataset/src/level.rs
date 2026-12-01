@@ -389,6 +389,9 @@ impl LevelBuilder {
 
     pub fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<(), CodecError> {
         let records = self.decoder.hour(hour, bytes)?;
+        if records.iter().any(|r| matches!(r, Record::Set { key: RECORDED, .. })) {
+            return Err(refused(format!("hour {hour} sets series key {RECORDED}, which the levels hold as the recording's coverage")));
+        }
         let changes = self.population.hour(hour, &records);
         let at = i64::from(hour);
         if hour == self.chunk.first() {
@@ -420,6 +423,10 @@ impl LevelBuilder {
         let n = self.out[level].len() - keep;
         self.out[level].drain(..n).collect()
     }
+}
+
+fn refused(rule: String) -> CodecError {
+    CodecError::Refused(widget_core::model::Refusal::new(rule))
 }
 
 pub fn build(chunk: Span, hours: &[(i32, Vec<u8>)]) -> Result<[Vec<(i32, Vec<u8>)>; LEVELS.len()], CodecError> {

@@ -310,3 +310,33 @@ fn a_share_is_a_scaled_integer_set_at_the_hour_so_every_level_holds_its_exact_ra
     assert_eq!(Reading::share(-1, 3, ZERO), Reading::Value(-333_333));
     assert_eq!(Reading::share(i64::MAX, 1, ZERO), Reading::Missing(Arc::from(level::SHARE_OVERFLOW)), "a share past what an integer holds is missing, not clamped");
 }
+
+fn emitted(hours: std::ops::Range<i32>, mut each: impl FnMut(i32, &mut SeriesOut)) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(ABSENT);
+    hours
+        .map(|hour| {
+            out.begin(hour);
+            each(hour, &mut out);
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_series_key_cannot_silently_alias_recording_coverage() {
+    let stream = emitted(0..16, |hour, out| {
+        out.lit();
+        if hour == 0 {
+            out.set(level::RECORDED, Reading::Value(9));
+        }
+    });
+    let refused = level::build(Span::new(0, 15).unwrap(), &stream).expect_err("a series key equal to the coverage marker is refused, not overwritten");
+    assert!(refused.to_string().contains("coverage"), "the refusal names why: {refused}");
+}
