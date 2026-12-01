@@ -175,6 +175,7 @@ pub enum Mark {
     Art { rect: Rect, art: Art },
     Rule { rect: Rect, role: ColourRole },
     Shown { field: Field, shown: Shown },
+    Own(Option<BarTarget>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -261,7 +262,7 @@ pub struct Placed {
     pub height: f32,
     pub marks: Vec<Mark>,
     pub labels: Vec<Rect>,
-    pub hits: Vec<(BarTarget, Option<usize>, Tween<Rect>)>,
+    pub areas: Vec<(BarTarget, Rect)>,
     pub entering: Vec<(Arc<str>, Arc<str>)>,
     pub spoken: Spoken,
     pub section: bool,
@@ -281,29 +282,24 @@ impl PartialEq for Placed {
             == (o.index, &o.key, o.top, o.height, o.section, o.axes, o.head, o.name_missing, &o.art, &o.opp_art)
             && self.marks == o.marks
             && self.labels == o.labels
-            && self.hits == o.hits
+            && self.areas == o.areas
             && self.entering == o.entering
             && self.spoken == o.spoken
             && self.ids == o.ids
     }
 }
 
-fn axes_of(marks: &[Mark], hits: &[(BarTarget, Option<usize>, Tween<Rect>)]) -> u32 {
-    let mut used = 0u32;
-    for m in marks {
-        match m {
-            Mark::Bar { axis, .. } | Mark::Outline { axis, .. } | Mark::Tick { axis, .. } | Mark::Text { axis: Some(axis), .. } | Mark::Hatch { axis: Some(axis), .. } => {
-                used |= 1 << axis;
-            }
-            _ => {}
+impl Mark {
+    pub fn axis(&self) -> Option<usize> {
+        match self {
+            Mark::Bar { axis, .. } | Mark::Outline { axis, .. } | Mark::Tick { axis, .. } | Mark::Text { axis: Some(axis), .. } | Mark::Hatch { axis: Some(axis), .. } => Some(*axis),
+            _ => None,
         }
     }
-    for (_, axis, _) in hits {
-        if let Some(a) = axis {
-            used |= 1 << a;
-        }
-    }
-    used
+}
+
+fn axes_of(marks: &[Mark]) -> u32 {
+    marks.iter().filter_map(Mark::axis).fold(0, |used, axis| used | 1 << axis)
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1000,7 +996,7 @@ struct Row<'a, 'b> {
     mid: f32,
     marks: Vec<Mark>,
     labels: Vec<Rect>,
-    hits: Vec<(BarTarget, Option<usize>, Tween<Rect>)>,
+    areas: Vec<(BarTarget, Rect)>,
     entering: Vec<(Arc<str>, Arc<str>)>,
 }
 
@@ -1151,7 +1147,7 @@ fn place(
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
     let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), hits: Vec::new(), entering: Vec::new() };
+    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new() };
     let band = Rect::new(g.left, 0.0, g.right, height);
 
     if is_section(t, cols, i) {
@@ -1160,7 +1156,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
+        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -1362,13 +1358,13 @@ fn place(
                 }
                 r.shows(Field::Value, f.look);
             }
-            r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
+            r.areas.push((BarTarget::Row(key.clone()), band));
         }
         Shape::Shares { whole, parts } => {
             let wf = whole.text();
             let by = r.bar_y(bar_h);
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
-            r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
+            r.areas.push((BarTarget::Row(key.clone()), band));
             let wn = whole.amount().filter(|w| *w > 0.0);
             if wf.look.is_missing() || facts.withheld.is_some() || facts.unsplit.is_some() {
                 let signed = !wf.look.is_missing();
@@ -1421,15 +1417,18 @@ fn place(
                         (false, false) => Corners::SQUARE,
                     };
                     let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
-                    r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any });
-                    let hit = Tween::new(Rect::new(s.from.0 as f32, 0.0, s.from.1 as f32, height), Rect::new(s.to.0 as f32, 0.0, s.to.1 as f32, height));
                     let Some(p) = s.index.map(|k| &parts[k]) else {
-                        if let Some(q) = next_parts.zip(s.then).map(|(n, k)| &n[k]) {
+                        let entering = next_parts.zip(s.then).map(|(n, k)| &n[k]);
+                        if let Some(q) = entering {
                             r.entering.push((q.key.clone(), Arc::from(q.count.label)));
-                            r.hits.push((BarTarget::Part(key.clone(), q.key.clone()), Some(0), hit));
                         }
+                        r.marks.push(Mark::Own(entering.map(|q| BarTarget::Part(key.clone(), q.key.clone()))));
+                        r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any });
+                        r.marks.push(Mark::Own(None));
                         continue;
                     };
+                    r.marks.push(Mark::Own(Some(BarTarget::Part(key.clone(), p.key.clone()))));
+                    r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any });
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
                     if let Some(share) = &p.share {
                         let px = a.px(x1) - a.px(x0);
@@ -1455,7 +1454,7 @@ fn place(
                         }
                         r.shows(Field::Share(p.key.clone()), st_.look);
                     }
-                    r.hits.push((BarTarget::Part(key.clone(), p.key.clone()), Some(0), hit));
+                    r.marks.push(Mark::Own(None));
                 }
                 if rest {
                     r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::new(Rect::new(end.0 as f32, by, 1.0, by + bar_h), Rect::new(end.1 as f32, by, 1.0, by + bar_h)) });
@@ -1519,8 +1518,8 @@ fn place(
                         r.shows(field, f.look);
                     }
                 }
-                r.hits.push((BarTarget::Side(key.clone(), Side::Left), None, Rect::new(g.left, 0.0, g.centre, height).into()));
-                r.hits.push((BarTarget::Side(key.clone(), Side::Right), None, Rect::new(g.centre, 0.0, g.right, height).into()));
+                r.areas.push((BarTarget::Side(key.clone(), Side::Left), Rect::new(g.left, 0.0, g.centre, height)));
+                r.areas.push((BarTarget::Side(key.clone(), Side::Right), Rect::new(g.centre, 0.0, g.right, height)));
             } else {
                 let a = axes[0];
                 let gap = st.stacked_pair_gap;
@@ -1556,7 +1555,7 @@ fn place(
                         r.shows(field, f.look);
                     }
                 }
-                r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
+                r.areas.push((BarTarget::Row(key.clone()), band));
             }
             if g.show_readout {
                 r.side_readout(&facts.readout, g, TypeRole::Data, ink);
@@ -1587,7 +1586,7 @@ fn place(
                     }
                     r.shows(Field::Ours, lf.look);
                 }
-                r.hits.push((BarTarget::Row(key.clone()), None, Rect::new(g.left, 0.0, g.centre, height).into()));
+                r.areas.push((BarTarget::Row(key.clone()), Rect::new(g.left, 0.0, g.centre, height)));
             }
             if let Some((oname, v)) = theirs {
                 let of = v.text();
@@ -1621,7 +1620,7 @@ fn place(
                         r.shows_as(Field::OpponentArt, Shown::Missing);
                     }
                 }
-                r.hits.push((BarTarget::Opponent(key.clone(), opponent.cloned()), None, Rect::new(g.centre, 0.0, g.right, height).into()));
+                r.areas.push((BarTarget::Opponent(key.clone(), opponent.cloned()), Rect::new(g.centre, 0.0, g.right, height)));
             }
         }
         Shape::Net { value, inflow, outflow, caption } => {
@@ -1697,24 +1696,24 @@ fn place(
                     }
                 }
             }
-            r.hits.push((BarTarget::Row(key.clone()), None, band.into()));
+            r.areas.push((BarTarget::Row(key.clone()), band));
         }
     }
     spoken.printed = printed(&facts, g.show_readout);
     spoken.spoken = facts.speech();
-    if !drawable(&r.marks[head..], &r.labels, &r.hits) {
+    if !drawable(&r.marks[head..], &r.labels, &r.areas) {
         r.marks.truncate(head);
         r.labels.clear();
-        r.hits.retain(|(_, axis, rect)| axis.is_none() && rect_finite(&rect.from) && rect_finite(&rect.to));
+        r.areas.retain(|(_, rect)| rect_finite(rect));
         let reason = Reason::new(UNDRAWABLE).expect("a fixed reason");
         let words = formatted(&Value::NotApplicable(reason), &Format::Integer);
         r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), &words, false);
         r.shows_as(Field::Composition, Shown::Withheld);
     }
     let ids = Ids::of(&key);
-    let axes = axes_of(&r.marks, &r.hits);
+    let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
-    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh() }
+    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh() }
 }
 
 #[derive(Clone, Debug)]
@@ -1808,14 +1807,14 @@ fn rect_finite(r: &Rect) -> bool {
     [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())
 }
 
-pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], hits: &[(BarTarget, Option<usize>, Tween<Rect>)]) -> bool {
+pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], areas: &[(BarTarget, Rect)]) -> bool {
     let tween = |t: &Tween<Rect>| rect_finite(&t.from) && rect_finite(&t.to);
     let mark = |m: &Mark| match m {
         Mark::Bar { rect, .. } | Mark::Outline { rect, .. } | Mark::Hatch { rect, .. } => tween(rect),
         Mark::Tick { x, y0, y1, .. } => [x.from, x.to, *y0, *y1].iter().all(|v| v.is_finite()),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } => rect_finite(rect),
-        Mark::Shown { .. } => true,
+        Mark::Shown { .. } | Mark::Own(_) => true,
     };
-    marks.iter().all(mark) && labels.iter().all(rect_finite) && hits.iter().all(|(_, _, r)| tween(r))
+    marks.iter().all(mark) && labels.iter().all(rect_finite) && areas.iter().all(|(_, r)| rect_finite(r))
 }
