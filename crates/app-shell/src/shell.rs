@@ -1648,7 +1648,7 @@ impl Shell {
     }
 
     fn protection(&self) -> crate::publish::Protection {
-        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session())
+        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
     }
 
     fn protect(&mut self) {
@@ -1706,8 +1706,9 @@ impl Shell {
         if recording {
             self.require_explicit_data("replace-on-open")?;
             let open = same_file::Handle::from_path(path).ok().is_some_and(|here| protection.open.iter().any(|open| same_file::Handle::from_path(open).is_ok_and(|handle| handle == here)));
-            let protected = crate::publish::within(&resolved, &protection.folders)
-                || crate::publish::nearest_existing(path).is_some_and(|ancestor| crate::publish::within(&ancestor, &protection.folders));
+            let guarded = protection.guarded();
+            let protected = crate::publish::within(&resolved, &guarded)
+                || crate::publish::nearest_existing(path).is_some_and(|ancestor| crate::publish::within(&ancestor, &guarded));
             return if open || protected { Err(format!("{}: {} was not written.", io::RECORDING_DESTINATION, path.display())) } else { Ok(()) };
         }
         crate::publish::judge(&protection, path)
@@ -1973,7 +1974,7 @@ impl Shell {
             AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, *document),
             AppEffect::CheckFolders { token, folders } => {
                 let (roots, protection) = (self.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, self.app.session()));
-                self.pool.run(move || Done::FoldersChecked { token, refused: roots.iter().find_map(|root| crate::publish::data_inside(root, &protection).err()) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
+                self.pool.run(move || Done::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
             }
             AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, *document),
             AppEffect::Export(ExportEffect::RenderPreview { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: EXPORT_NOT_BUILT.into() })),
