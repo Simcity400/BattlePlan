@@ -3,6 +3,7 @@ pub mod breakdown;
 pub mod common;
 mod factories;
 pub mod history;
+pub mod lanes;
 mod lines;
 mod options;
 pub mod series;
