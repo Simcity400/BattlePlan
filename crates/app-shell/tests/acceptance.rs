@@ -158,6 +158,7 @@ fn light() -> Value {
 fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_state() {
     let run = Run::new("open");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let baked = run.baked(&recording);
     let shot = run.path("dashboard.png");
     let end = run.play(script([opened(&recording), vec![json!({ "shot": shot })]]), &[]);
@@ -166,8 +167,9 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
     assert_eq!(end["resources"]["readers"], 1);
     let placements = end["app"]["page"]["widgets"].as_array().unwrap();
     let widgets = end["dashboard"]["widgets"].as_array().unwrap();
+    assert_eq!(end["app"]["page"]["id"], fixture::PAGE);
     assert_eq!(widgets.len(), placements.len(), "every placement on the shown page is drawn");
-    assert!(!widgets.is_empty());
+    assert_eq!(widgets.len(), fixture::VIEWS.len());
     for widget in widgets {
         assert!(widget["body"].is_string(), "every widget names its body: {widget:#}");
         assert!(widget["faults"].is_null(), "no widget has scene faults: {widget:#}");
@@ -179,8 +181,7 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
         }
     }
     let labels = labels(&end);
-    let first = app_shell::catalogue::build().pages.remove(0).label;
-    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", first.as_str()] {
+    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign map", fixture::LABEL] {
         assert!(labels.iter().any(|label| label == wanted), "the accessibility tree names {wanted}: {labels:?}");
     }
     assert!(std::fs::metadata(&shot).unwrap().len() > 0);
@@ -251,7 +252,7 @@ fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_
 fn with_a_data_folder_given_nothing_is_written_outside_it() {
     let run = Run::new("folders");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![app(json!({ "Pages": { "Show": app_shell::catalogue::build().pages.remove(0).id.0 } })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
+    let steps = script([opened(&recording), vec![app(json!({ "Pages": "AddPage" })), frames(1), app(json!({ "Pages": "Back" })), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1)]]);
     run.play(steps, &[]);
     assert_eq!(std::fs::read_dir(run.dir.join("elsewhere")).unwrap().count(), 0, "the user's own folders are untouched");
     let mut outside: Vec<String> = std::fs::read_dir(&run.dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -270,17 +271,14 @@ fn effects_this_slice_does_not_build_are_answered_with_a_named_refusal() {
 
 #[test]
 fn a_widget_whose_family_is_not_built_shows_the_named_body() {
-    use app_state::document::Stored;
-    use app_state::layout::{Cell, PlacementId, ViewRef};
+    use app_state::layout::{Cell, ViewRef};
     let run = Run::new("unbuilt");
     let recording = run.recording("campaign");
-    let mut document = app_shell::catalogue::build().document();
-    let mut placement = document.pages[0].layouts[0].placements[0].clone();
-    placement.id = PlacementId(999);
+    let mut document = fixture::document();
+    let mut placement = fixture::placement(0, 999, Cell { x: 0, y: 99, w: 4, h: 6 });
     placement.view = ViewRef { kind: "time-chart".into(), view: "line".into() };
-    placement.cell = Cell { x: 0, y: 99, w: 4, h: 6 };
     document.pages[0].layouts[0].placements.push(placement);
-    std::fs::write(config(&run).join("pages.json"), serde_json::to_vec(&Stored(document)).unwrap()).unwrap();
+    pages_file(&run, &document);
     let end = run.play(script([opened(&recording)]), &[]);
     let unbuilt = end["dashboard"]["widgets"].as_array().unwrap().iter().find(|widget| widget["placement"] == 999).cloned().expect("the unbuilt placement is drawn");
     assert_eq!(unbuilt["body"], "not-applicable");
@@ -467,14 +465,12 @@ fn a_settled_app_draws_nothing_and_an_event_draws_then_settles_again() {
 
 #[test]
 fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
-    use app_state::document::Stored;
-    use app_state::layout::{Cell, PlacementId};
+    use app_state::layout::Cell;
     let run = Run::new("scroll");
     let recording = run.recording("campaign");
-    let mut document = app_shell::catalogue::build().document();
-    let template = document.pages[0].layouts[0].placements[0].clone();
-    document.pages[0].layouts[0].placements = (0..12u16).map(|at| app_state::layout::Placement { id: PlacementId(u32::from(at) + 1), cell: Cell { x: 0, y: at * 10, w: 12, h: 10 }, ..template.clone() }).collect();
-    std::fs::write(config(&run).join("pages.json"), serde_json::to_vec(&Stored(document)).unwrap()).unwrap();
+    let mut document = fixture::document();
+    document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: 0, y: at * 10, w: 12, h: 10 })).collect();
+    pages_file(&run, &document);
     let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("top.json") }), json!({ "wheel": { "x": 700.0, "y": 300.0, "dy": -400.0 } }), frames(3)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
@@ -489,6 +485,7 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
 fn the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_order() {
     let run = Run::new("access");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let end = run.play(script([opened(&recording)]), &[]);
     let tree = end["accessibility"].as_array().unwrap();
     let region = tree.iter().position(|node| node["label"] == app_shell::access::DASHBOARD).expect("a dashboard region in the chrome's tree");
@@ -546,6 +543,7 @@ fn a_recorded_scrub_position_replays_to_the_same_snapshot() {
 fn a_resize_places_every_widget_again_and_keeps_its_reading() {
     let run = Run::new("resize");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let baked = run.baked(&recording);
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), json!({ "resize": [1600, 900] }), frames(2), json!("settle"), frames(1)]]);
     let end = run.play(steps, &[]);
@@ -566,6 +564,7 @@ fn a_resize_places_every_widget_again_and_keeps_its_reading() {
 fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
     let run = Run::new("input");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let (_, x, y) = widget_centres(&run, &recording)[0];
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "click": { "x": x, "y": y } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
     let end = run.play(steps, &[]);
@@ -590,16 +589,70 @@ fn entry(snapshot: &Value, placement: u64) -> Value {
     snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().find(|w| w["placement"] == placement).cloned().unwrap_or(Value::Null)
 }
 
-fn stacked() -> app_state::layout::PagesDocument {
-    use app_state::layout::{Cell, PlacementId};
-    let catalogue = app_shell::catalogue::build();
-    let mut document = catalogue.document();
-    let placements = catalogue.views.iter().enumerate().map(|(at, entry)| {
+mod fixture {
+    use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, Placement, PlacementId, ViewEntry, ViewRef};
+
+    pub const PAGE: &str = "fixture";
+    pub const LABEL: &str = "Fixture";
+    pub const VIEWS: [(&str, &str, &str); 8] = [
+        ("army-size", "lines", "Army"),
+        ("army-size", "mix", "Army"),
+        ("army-size", "race", "Army"),
+        ("army-size", "table", "Army"),
+        ("factories", "country", "Economy"),
+        ("factories", "lines", "Economy"),
+        ("factories", "mix", "Economy"),
+        ("factories", "race", "Economy"),
+    ];
+    const ACROSS: u16 = 3;
+    const WIDE: u16 = 4;
+    const TALL: u16 = 10;
+
+    pub fn view(at: usize) -> ViewRef {
+        ViewRef { kind: VIEWS[at].0.to_owned(), view: VIEWS[at].1.to_owned() }
+    }
+
+    pub fn entry(catalogue: &Catalogue, at: usize) -> &ViewEntry {
+        let (kind, view, group) = VIEWS[at];
+        let entry = catalogue.view(&self::view(at)).unwrap_or_else(|| panic!("the fixture's view {kind}/{view} is in the catalogue"));
+        assert_eq!(entry.category, group, "the fixture's view {kind}/{view} is in the group {group}");
+        entry
+    }
+
+    pub fn placement(at: usize, id: u32, cell: Cell) -> Placement {
+        let catalogue = app_shell::catalogue::build();
+        catalogue.placement(&entry(&catalogue, at).view, PlacementId(id), Some(cell)).unwrap()
+    }
+
+    pub fn cell(at: usize) -> Cell {
         let at = u16::try_from(at).unwrap();
-        catalogue.placement(&entry.view, PlacementId(u32::from(at) + 1), Some(Cell { x: 0, y: at * 10, w: 12, h: 10 })).unwrap()
-    });
-    document.pages[0].layouts[0].placements = placements.collect();
-    document
+        Cell { x: at % ACROSS * WIDE, y: at / ACROSS * TALL, w: WIDE, h: TALL }
+    }
+
+    fn page(placements: impl Iterator<Item = Placement>) -> PagesDocument {
+        let mut document = Catalogue::default().document();
+        let page = &mut document.pages[0];
+        page.id = PageId(PAGE.to_owned());
+        page.label = LABEL.to_owned();
+        page.layouts[0].placements = placements.collect();
+        document.shown = page.id.clone();
+        document
+    }
+
+    pub fn document() -> PagesDocument {
+        page((0..VIEWS.len()).map(|at| placement(at, u32::try_from(at).unwrap() + 1, cell(at))))
+    }
+
+    pub fn stacked() -> PagesDocument {
+        page((0..VIEWS.len()).map(|at| {
+            let row = u16::try_from(at).unwrap();
+            placement(at, u32::from(row) + 1, Cell { x: 0, y: row * TALL, w: ACROSS * WIDE, h: TALL })
+        }))
+    }
+
+    pub fn install(run: &super::Run) {
+        super::pages_file(run, &document());
+    }
 }
 
 #[test]
@@ -632,17 +685,16 @@ fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
 
 #[test]
 fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() {
-    use app_state::layout::{Cell, PageId, PlacementId};
+    use app_state::layout::{Cell, PageId};
     let run = Run::new("switch");
     let recording = run.recording("campaign");
-    let catalogue = app_shell::catalogue::build();
-    let mut document = catalogue.document();
+    let mut document = fixture::document();
     let first = document.pages[0].clone();
     let mut second = first.clone();
     second.id = PageId("second".into());
     second.label = "Second".into();
     let shared = first.layouts[0].placements[0].clone();
-    let other = catalogue.placement(&catalogue.views.last().unwrap().view, PlacementId(90), Some(Cell { x: 6, y: 0, w: 6, h: 10 })).unwrap();
+    let other = fixture::placement(fixture::VIEWS.len() - 1, 90, Cell { x: 6, y: 0, w: 6, h: 10 });
     second.layouts[0].placements = vec![shared.clone(), other];
     document.pages = vec![first, second];
     pages_file(&run, &document);
@@ -663,7 +715,7 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
 fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     let run = Run::new("offscreen");
     let recording = run.recording("campaign");
-    pages_file(&run, &stacked());
+    pages_file(&run, &fixture::stacked());
     let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("top.json") }), json!({ "wheel": { "x": 700.0, "y": 400.0, "dy": -100000.0 } }), frames(3), json!("settle"), frames(3)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
@@ -685,6 +737,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
 fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     let run = Run::new("tooltip");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     if !run.baked(&recording) {
         return;
     }
@@ -714,6 +767,7 @@ fn real_baker() -> Option<String> {
 fn a_bake_child_exit_refreshes_the_store_then_the_page() {
     let run = Run::new("damage");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let Some(baker) = real_baker().filter(|_| run.baked(&recording)) else { return };
     let steps = script([
         vec![json!({ "damage": recording })],
@@ -748,6 +802,7 @@ fn a_bake_child_exit_refreshes_the_store_then_the_page() {
 fn a_paused_dashboard_reads_the_data_when_its_bake_exits() {
     let run = Run::new("paused-bake");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let Some(baker) = real_baker() else { return };
     let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("waiting.json") }), json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2)]]);
     let end = run.play(steps, &["--baker", &baker]);
@@ -839,6 +894,7 @@ fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
     use std::io::{BufRead, BufReader, Write};
     let run = Run::new("first-bake");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let Some(real) = real_baker() else { return };
     let (baker, before_at, before_go, after_at, after_go) = staged_baker(&run, &real);
     let waiting_path = run.path("waiting.json");
@@ -1004,6 +1060,7 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
     use app_shell::arrange::*;
     let run = Run::new("edit");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let moved_widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| {
         let cell = &entry(&probe, w["placement"].as_u64().unwrap())["cell"];
@@ -1043,6 +1100,7 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     use app_shell::arrange::*;
     let run = Run::new("discard");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let title = probe["dashboard"]["widgets"].as_array().unwrap().first().unwrap()["name"].as_str().unwrap().to_owned();
     let steps = script([
@@ -1064,6 +1122,7 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
     use app_shell::arrange::*;
     let run = Run::new("popover");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
     let title = widget(&probe, placement)["name"].as_str().unwrap().to_owned();
@@ -1091,12 +1150,13 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
 fn a_view_changes_through_the_popover() {
     let run = Run::new("view");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let catalogue = app_shell::catalogue::build();
+    let (current, other) = (fixture::entry(&catalogue, 0), fixture::entry(&catalogue, 1));
+    assert_eq!(current.category, other.category, "the fixture's first two views share a group");
+    let placement = 1;
     let probe = run.play(script([opened(&recording)]), &[]);
-    let first = entry(&probe, probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap());
-    let placement = first["placement"].as_u64().unwrap();
-    let current = catalogue.views.iter().find(|e| e.view.kind == first["kind"].as_str().unwrap() && e.view.view == first["view"].as_str().unwrap()).unwrap();
-    let other = catalogue.views.iter().find(|e| e.category == current.category && e.view != current.view).expect("a second view in the group");
+    assert_eq!(entry(&probe, placement)["view"], current.view.view.as_str(), "{:#}", entry(&probe, placement));
     let steps = script([opened(&recording), vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": app_shell::arrange::view_name(other) }), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     assert_eq!(entry(&end, placement)["view"], other.view.view.as_str(), "{:#}", entry(&end, placement));
@@ -1107,8 +1167,9 @@ fn the_picker_lists_every_view_grouped_and_searchable_and_adds_the_chosen_one() 
     use app_shell::arrange::*;
     let run = Run::new("picker");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let catalogue = app_shell::catalogue::build();
-    let pick = catalogue.views.last().unwrap();
+    let pick = fixture::entry(&catalogue, fixture::VIEWS.len() - 1);
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
@@ -1131,7 +1192,8 @@ fn the_picker_lists_every_view_grouped_and_searchable_and_adds_the_chosen_one() 
     assert!(listed(&found) < listed(&all) && find(&found, &view_name(pick)).is_some(), "the search narrows the list and keeps the match");
     let before = all["app"]["page"]["widgets"].as_array().unwrap().len();
     assert_eq!(end["app"]["page"]["widgets"].as_array().unwrap().len(), before + 1, "the chosen view was added");
-    assert!(end["app"]["page"]["widgets"].as_array().unwrap().iter().any(|w| w["view"] == pick.view.view.as_str()));
+    let picked = |snapshot: &Value| snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().filter(|w| w["kind"] == pick.view.kind.as_str() && w["view"] == pick.view.view.as_str()).count();
+    assert_eq!(picked(&end), picked(&all) + 1, "the chosen view is the one added");
 }
 
 #[test]
@@ -1139,6 +1201,7 @@ fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() 
     use app_shell::arrange::*;
     let run = Run::new("keyboard");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let tabs = 40;
     let mut steps = vec![opened(&recording)];
     for at in 0..tabs {
@@ -1166,6 +1229,7 @@ fn the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible() 
 fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() {
     let run = Run::new("flags");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     if !run.baked(&recording) {
         return;
     }
@@ -1247,7 +1311,7 @@ fn equal_size_and_mtime_keep_campaign_notes_separate() {
 fn assigned_widget_reads_its_own_campaign() {
     let run = Run::new("assigned");
     let recording = run.recording("campaign");
-    let mut document = app_shell::catalogue::build().document();
+    let mut document = fixture::document();
     let assigned = &mut document.pages[0].layouts[0].placements[0];
     assigned.reads = app_state::layout::Reads::Role(app_state::session::Role(1));
     let id = u64::from(assigned.id.0);
@@ -1469,6 +1533,7 @@ fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
 fn a_gutter_press_cannot_release_onto_a_widget() {
     let run = Run::new("gutter-press");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
     let rect = |w: &Value| -> Vec<f64> { w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
@@ -1501,6 +1566,7 @@ fn reopening_an_incomplete_campaign_restarts_its_bake() {
 fn widget_release_reaches_the_placement_that_received_the_press() {
     let run = Run::new("capture");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
     let centre = |w: &Value| {
@@ -1601,6 +1667,7 @@ fn user_sequence(seed: u64, recordings: &[String], length: usize) -> Vec<Value> 
 #[test]
 fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
     let run = Run::new("property");
+    fixture::install(&run);
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
     let (a, b) = (folder.join("a.battleplan"), folder.join("b.battleplan"));
@@ -1650,6 +1717,7 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
     use app_shell::arrange::*;
     let run = Run::new("drag");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let widget = probe["dashboard"]["widgets"].as_array().unwrap()[0].clone();
     let placement = widget["placement"].as_u64().unwrap();
@@ -1692,6 +1760,7 @@ fn a_title_typed_in_the_popover_over_several_frames_takes() {
     use app_shell::arrange::*;
     let run = Run::new("title-frames");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
     let steps = script([opened(&recording), vec![
@@ -1707,6 +1776,7 @@ fn settings_presses_during_edit_mode_reach_the_settings_page() {
     use app_shell::arrange::*;
     let run = Run::new("edit-nav");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
     let cancel = vec![json!({ "down-on": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "key": { "name": "Escape" } }), frames(1), json!("up-here"), frames(2)];
@@ -1762,6 +1832,7 @@ fn in_edit_mode_only_a_small_remove_in_the_header_covers_a_widget() {
     use app_shell::arrange::*;
     let run = Run::new("edit-chrome");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3), json!({ "shot": run.path("edit.png") })]]), &[]);
     let tree = end["accessibility"].as_array().unwrap();
     assert!(!tree.iter().any(|n| n["label"].as_str().is_some_and(|l| l.starts_with("Move “"))), "no move buttons cover the widget");
@@ -1918,6 +1989,7 @@ fn a_writer_that_never_lets_go_ends_the_rebuild_with_a_named_failure() {
 fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there() {
     let run = Run::new("key-focus");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let widget = first["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["hidden"] == false).expect("a widget is shown");
     let r: Vec<f64> = widget["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
@@ -2038,7 +2110,7 @@ fn a_refused_custom_theme_falls_back_to_the_built_in_one_with_the_appearance_kep
 fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let run = Run::new("press-outside");
     let recording = run.recording("campaign");
-    pages_file(&run, &stacked());
+    pages_file(&run, &fixture::stacked());
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let below = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["shown"][1].as_f64().unwrap() > 800.0 - 20.0).expect("at the default size a widget of the stacked page starts below the window");
     let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
@@ -2054,30 +2126,36 @@ fn every_widget_on_every_default_page_hovers_presses_and_opens_its_popover_whate
     let recording = run.recording("campaign");
     let baked = run.baked(&recording);
     let catalogue = app_shell::catalogue::build();
-    let tall = json!({ "resize": [1280, 1500] });
     let visit = |label: &str| vec![json!({ "press": label }), frames(2), json!("settle"), frames(2)];
-    let mut probing = vec![opened(&recording), vec![tall.clone(), frames(2), json!("settle"), frames(2)]];
-    for (at, page) in catalogue.pages.iter().enumerate() {
-        probing.push(visit(&page.label));
-        probing.push(vec![json!({ "snapshot": run.path(&format!("page{at}.json")) })]);
-    }
-    run.play(script(probing), &[]);
+    let probe = |height: u32, name: &str| -> (Value, Vec<Value>) {
+        let mut steps = vec![opened(&recording), vec![json!({ "resize": [1280, height] }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{name}-landing.json")) })]];
+        for (at, page) in catalogue.pages.iter().enumerate() {
+            steps.push(visit(&page.label));
+            steps.push(vec![json!({ "snapshot": run.path(&format!("{name}{at}.json")) })]);
+        }
+        run.play(script(steps), &[]);
+        (run.snapshot(&format!("{name}-landing.json")), (0..catalogue.pages.len()).map(|at| run.snapshot(&format!("{name}{at}.json"))).collect())
+    };
+    let (landing, measured) = probe(800, "measure");
+    assert_eq!(landing["app"]["page"]["id"], catalogue.pages[0].id.0.as_str(), "an opened recording lands on the first default page");
+    let bottom = measured.iter().flat_map(|page| page["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| w["rect"][3].as_f64().unwrap())).fold(0.0, f64::max);
+    let tall = 800.max(bottom.ceil() as u32 + 200);
+    let (_, probed) = probe(tall, "page");
     let mut pages: Vec<Vec<(u64, String, f64, f64)>> = Vec::new();
-    let mut visited: Vec<String> = Vec::new();
-    for (at, page) in catalogue.pages.iter().enumerate() {
-        let probe = run.snapshot(&format!("page{at}.json"));
+    let mut visited: Vec<(String, String)> = Vec::new();
+    for (page, probe) in catalogue.pages.iter().zip(&probed) {
         assert_eq!(probe["app"]["page"]["id"], page.id.0.as_str(), "pressing “{}” shows its page", page.label);
         let drawn = probe["dashboard"]["widgets"].as_array().unwrap();
-        assert!(drawn.len() == page.views.len() && drawn.iter().all(|w| w["hidden"] == false), "every placed widget of {} is shown in a tall window: {drawn:#?}", page.label);
-        visited.extend(probe["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| w["view"].as_str().unwrap().to_owned()));
+        assert!(drawn.len() == page.views.len() && drawn.iter().all(|w| w["hidden"] == false), "every placed widget of {} is shown in a window {tall} tall: {drawn:#?}", page.label);
+        visited.extend(probe["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| (w["kind"].as_str().unwrap().to_owned(), w["view"].as_str().unwrap().to_owned())));
         pages.push(drawn.iter().map(|w| {
             let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
             (w["placement"].as_u64().unwrap(), w["name"].as_str().unwrap().to_owned(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
         }).collect());
     }
-    let missing: Vec<&str> = catalogue.views.iter().map(|entry| entry.view.view.as_str()).filter(|view| !visited.iter().any(|seen| seen == view)).collect();
+    let missing: Vec<String> = catalogue.views.iter().filter(|entry| !visited.iter().any(|(kind, view)| *kind == entry.view.kind && *view == entry.view.view)).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
     assert!(missing.is_empty(), "the default pages together hold every view of the catalogue: {missing:?} missing");
-    let mut steps = vec![opened(&recording), vec![tall, frames(2), json!("settle"), frames(2)]];
+    let mut steps = vec![opened(&recording), vec![json!({ "resize": [1280, tall] }), frames(2), json!("settle"), frames(2)]];
     for (at, (page, widgets)) in catalogue.pages.iter().zip(&pages).enumerate() {
         steps.push(visit(&page.label));
         for (placement, _, x, y) in widgets {
@@ -2982,6 +3060,7 @@ fn reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome() {
 fn a_widget_with_selected_country_tags_excludes_other_countries() {
     let run = Run::new("country-filter");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let placements: Vec<u64> = probe["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| w["placement"].as_u64().unwrap()).collect();
     let mut steps = vec![opened(&recording)];
@@ -3093,6 +3172,7 @@ fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
 fn losing_the_surface_or_leaving_the_window_finishes_pointer_capture() {
     let run = Run::new("capture-lost");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let widgets = widget_centres(&run, &recording);
     let (a, x, y) = widgets[0];
     let down = json!({ "down": { "x": x, "y": y } });
@@ -3111,6 +3191,7 @@ fn losing_the_surface_or_leaving_the_window_finishes_pointer_capture() {
 fn all_buttons_in_a_captured_widget_gesture_keep_the_same_owner() {
     let run = Run::new("capture-buttons");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let widgets = widget_centres(&run, &recording);
     let ((a, ax, ay), (_, bx, by)) = (widgets[0], widgets[1]);
     let end = run.play(script([opened(&recording), vec![
@@ -3131,6 +3212,7 @@ fn all_buttons_in_a_captured_widget_gesture_keep_the_same_owner() {
 fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
     let run = Run::new("slash-field");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
     let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
     assert_eq!(focused(&end).as_deref(), Some("Recordings folder"), "the slash stays in the folder field: {:#}", end["app"]["input"]);
@@ -3158,6 +3240,7 @@ fn motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget() {
     use app_shell::arrange::*;
     let run = Run::new("drop-then-move");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
     let body = probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()["bounds"].clone();
@@ -3180,6 +3263,7 @@ fn a_widget_drop_uses_the_position_of_the_release_event() {
     use app_shell::arrange::*;
     let run = Run::new("drop-position");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
     let body = probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()["bounds"].clone();
