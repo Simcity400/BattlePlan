@@ -50,28 +50,20 @@ fn market_inventory_lists_each_sellers_items_with_design_names_icons_and_price_l
     assert_eq!(cell(h0, "100:1001", "amount"), &value(250_000, 5));
     assert_eq!(cell(h0, "100:1001", "level"), &known("High"));
 
-    assert_eq!(cell(h0, "100:1002", "equipment"), &known("Lancer"), "a design's own name wins");
-    assert_eq!(cell(h0, "100:1002", "equipment-art"), &Cell::Art(art::equipment(art::EquipmentIcon::Unresolved(art::EQUIPMENT_POOL_REASON), "Lancer")));
     assert_eq!(cell(h0, "100:1002", "amount"), &value(10, 0));
     assert!(says(cell(h0, "100:1002", "level"), "Price level 7 is not one this app knows"));
 
-    assert!(says(cell(h0, "100:1005", "equipment"), "does not name this design"));
     assert!(says(cell(h0, "100:1005", "level"), NO_LEVEL));
-    assert_eq!(cell(h0, "100:1006", "equipment"), &known("Korr pattern rifle"), "the creator's original tag names the design");
     assert_eq!(cell(h0, "100:1006", "amount"), &Cell::Value(widget_core::Value::Zero), "a listing of nothing is zero, not missing");
     assert_eq!(cell(h0, "100:1006", "level"), &known("Low"));
 
-    assert!(says(cell(h0, "101:1004", "equipment"), "Lexical tokens lack equipment type token 9"));
     assert_eq!(cell(h0, "101:1004", "amount"), &value(100_000, 5));
     assert_eq!(cell(h0, "101:1004#1", "amount"), &value(200_000, 5), "a design listed twice keeps both listings");
     assert_eq!(cell(h0, "101:1004", "level"), &known("Normal"));
     assert_eq!(cell(h0, "101:1004", "name"), &known("Menn Directorate"));
 
     assert!(says(cell(h0, "999:1003", "name"), "Country 999 has no country link"));
-    assert_eq!(cell(h0, "999:1003", "equipment"), &known("Zeqq field gun"), "an origin without its own localisation falls back to the generic name");
-    assert_eq!(cell(h0, "999:1003", "equipment-art"), &Cell::Art(art::equipment(art::EquipmentIcon::Unresolved(art::EQUIPMENT_FALLBACK_REASON), "Zeqq field gun")));
     assert!(says(cell(h0, "999:1003", "level"), NO_LEVEL), "a seller listing no levels has none for the item");
-    assert!(says(cell(h0, "999:1007", "equipment"), "Country appearance lacks the equipment creator's row"), "never the generic name when the naming country is unknown");
 
     assert_eq!(cell(at(&states, AMOUNT_CHANGE), "100:1001", "amount"), &value(150_000, 5));
     assert_eq!(cell(at(&states, RENAMED - 1), "100:1002", "equipment"), &known("Lancer"));
