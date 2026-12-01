@@ -1,15 +1,14 @@
-use crate::appearance::{Appearance, CountryColours};
-use crate::colour::{Colour, Srgb8};
-use crate::gate::{Panel, PanelSurfaces};
+use crate::appearance::Appearance;
+use crate::colour::Colour;
 use crate::generated::{
-    BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS, GATE,
+    BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
     FocusRing, Followers, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_HIGHLIGHT, GLASS_SATURATION, GlassSurface,
     Grid, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
 };
 use crate::glass::{Backdrop, GlassRecipe, GlassTier};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
-use crate::theme::{Mode, Theme, solve_lightness};
+use crate::theme::{Mode, Theme};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
@@ -90,16 +89,6 @@ impl Tokens {
             radius: self.radius.get(spec.radius),
             shadow: self.elevation.get(spec.elevation),
         }
-    }
-
-    pub fn country_colour(&self, recorded: Srgb8) -> Colour {
-        let raw = Colour::opaque(recorded);
-        if self.appearance.country_colours == CountryColours::Raw {
-            return raw;
-        }
-        let gated = self.series.slot(0).unwrap_or(raw);
-        let Ok(surfaces) = PanelSurfaces::over(&Panel::of(&GATE, |role| self.colour(role))) else { return gated };
-        solve_lightness(recorded, 1.0, surfaces.all(), GATE.marks, self.mode == Mode::Dark).map_or(gated, Colour::opaque)
     }
 
     pub fn backdrop(&self) -> Backdrop {
