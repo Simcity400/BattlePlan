@@ -1,6 +1,6 @@
 use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene, Stamp};
 
-use crate::body::{Body, Subject};
+use crate::body::{Body, Failure, Retry, Subject};
 use crate::ctx::Ctx;
 use std::collections::VecDeque;
 
@@ -57,6 +57,7 @@ struct FrameInputs {
 pub struct Panel<F: Family> {
     frame: FrameContent,
     body: Body,
+    fault: Option<Body>,
     subject: Subject,
     size: (f32, f32),
     model: Option<Valid<F::Model>>,
@@ -84,6 +85,7 @@ impl<F: Family> Panel<F> {
         Self {
             frame,
             body: Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false },
+            fault: None,
             subject,
             size,
             model: None,
@@ -131,7 +133,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn body(&self) -> &Body {
-        &self.body
+        self.fault.as_ref().unwrap_or(&self.body)
     }
 
     pub fn subject(&self) -> &Subject {
@@ -151,6 +153,7 @@ impl<F: Family> Panel<F> {
 
     pub fn clear_model(&mut self) -> Option<Valid<F::Model>> {
         self.pressed = Presses::NONE;
+        self.fault = None;
         if self.model.is_none() && self.next.is_none() {
             return None;
         }
@@ -223,6 +226,7 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.dirty = false;
+        self.fault = None;
         if self.env != Some(env) {
             self.env = Some(env);
             self.out.forget();
@@ -286,6 +290,31 @@ impl<F: Family> Panel<F> {
             }
         }
         self.scene.reconcile_from(&mut self.out.b, fades);
+        let faults = self.scene.faults();
+        if !faults.is_empty() {
+            let detail = faults.to_string();
+            let failed = Body::Failed {
+                failure: Failure { reason: Some(format!("Scene fault: {detail}")), detail },
+                retry: Retry::Render,
+            };
+            if let Some(laid) = self.laid.take() {
+                self.retire(laid.inputs);
+            }
+            self.out.forget();
+            self.out.begin();
+            self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover });
+            self.frame_stamp = Stamp::fresh();
+            let fl = self.frame_layout.as_ref().expect("frame layout");
+            let (content, hover) = (&self.frame, self.hover);
+            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, cx, out));
+            self.out.begin_body(states::opacity(&failed, cx));
+            let text = failed.text(&self.subject);
+            states::marks(&failed, &text, F::SKELETON, fl.body, cx, &mut self.out);
+            self.scene.reconcile_from(&mut self.out.b, Fades::NONE);
+            self.scene.preserve_faults(faults);
+            self.fault = Some(failed);
+        }
         for press in [&mut self.pressed.primary, &mut self.pressed.secondary].into_iter().flatten().filter(|p| !p.lost) {
             if let Some(t) = &press.target {
                 let key = hit_key(t);
