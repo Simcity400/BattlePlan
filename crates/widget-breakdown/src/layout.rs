@@ -115,7 +115,7 @@ pub struct BreakdownLayout {
     pub narrow: bool,
     pub cols: Cols,
     pub picture: Vec<Mark>,
-    pub picture_hits: Vec<(Piece, Rect)>,
+    pub picture_hits: Vec<(Piece, Tween<Rect>)>,
     pub picture_stamp: Stamp,
     pub whole_rect: Rect,
     pub list: Option<ListArea>,
@@ -402,7 +402,7 @@ pub struct TotalLine {
     pub figure: Rect,
 }
 
-pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Mark>, hits: &mut Vec<(Piece, Rect)>) -> TotalLine {
+pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Mark>, hits: &mut Vec<(Piece, Tween<Rect>)>) -> TotalLine {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let spec = &c.model.spec.0;
@@ -436,7 +436,7 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
     }
     shown(marks, &subject, "whole", f.look);
     let figure = Rect::new(rect.x0, top, x, top + h);
-    hits.push((Piece::Whole, figure));
+    hits.push((Piece::Whole, Tween::from(figure)));
     let mut right = rect.x1;
     if !narrow && let Some(cmp) = &c.whole.comparison {
         let cf = cmp.text();

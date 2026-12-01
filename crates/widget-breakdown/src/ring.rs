@@ -410,7 +410,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
 
     let hole = Rect::new(centre.x - inner.0, centre.y - inner.0, centre.x + inner.0, centre.y + inner.0);
     let whole_rect = centre_marks(c, hole, bounds.width(), narrow, now.is_empty(), &mut picture);
-    hits.push((Piece::Whole, whole_rect));
+    hits.push((Piece::Whole, Tween::from(whole_rect)));
     entries[0].node = Some((whole_rect, whole_spoken(c)));
 
     if footnote {

@@ -655,7 +655,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
 }
 
 fn target_rects(l: &BreakdownLayout) -> Vec<Rect> {
-    let mut out: Vec<Rect> = l.picture_hits.iter().map(|(_, r)| *r).collect();
+    let mut out: Vec<Rect> = l.picture_hits.iter().map(|(_, r)| r.from).collect();
     if let Some(list) = &l.list {
         for row in &list.rows {
             let dy = list.rect.y0 + row.top - list.scroll;
@@ -1254,4 +1254,40 @@ fn a_ring_name_stays_on_the_slice_its_pointer_target_names() {
             assert_eq!(got, Some(Target::Body(piece.clone())), "at fraction {f}, the name of {piece:?} is painted over the slice the pointer resolves to");
         }
     }
+}
+
+#[test]
+fn a_mosaic_tile_under_the_pointer_is_the_tile_on_the_screen() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+        m.whole(known(100));
+        m.part("A", who("Arvenia", 0), known(a));
+        m.part("B", who("Belmar", 1), known(b));
+        m.build().unwrap()
+    };
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(with(30, 70), Some(with(45, 55)));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.5));
+    let a = Piece::Row(RowKey::from("A"));
+    let key = scene_marks::Key::of(("breakdown", "tile", format!("{a:?}").as_str()));
+    let tile = p.layout().unwrap().picture.iter().find_map(|m| match m {
+        Mark::Fill { key: k, rect, .. } if *k == key => Some(*rect),
+        _ => None,
+    });
+    let tile = tile.expect("A's tile");
+    let mid = Rect::new(f32::midpoint(tile.from.x0, tile.to.x0), f32::midpoint(tile.from.y0, tile.to.y0), f32::midpoint(tile.from.x1, tile.to.x1), f32::midpoint(tile.from.y1, tile.to.y1));
+    let at = if mid.x1 > tile.from.x1 + 1.0 {
+        Point::new(f32::midpoint(tile.from.x1, mid.x1), mid.centre().y)
+    } else {
+        assert!(mid.y1 > tile.from.y1 + 1.0, "A's tile grows: {tile:?}");
+        Point::new(mid.centre().x, f32::midpoint(tile.from.y1, mid.y1))
+    };
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.state().list.hover, Some(a), "halfway from 30/70 to 45/55, the point lies in A's tile as drawn");
+    let tip = p.tooltip().expect("A's tooltip");
+    assert_eq!(tip.anchor, mid, "the tooltip points at A's tile as drawn halfway");
 }
