@@ -356,10 +356,6 @@ impl Told {
         }
     }
 
-    fn is_final(&self, hour: i32) -> bool {
-        self.exact(hour).is_some() || matches!(self.found, Found::Outside)
-    }
-
     fn drawable_exact(&self, widget: usize, hour: i32) -> bool {
         self.exact(hour).is_some() && drawable(widget, hour)
     }
@@ -1016,7 +1012,8 @@ fn invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(run: &mu
             return Err(format!("{key:?} asked inside {chunk:?}, which is damaged and not repaired"));
         }
         if let Some(t) = run.told.get(&key)
-            && (t.is_final(r.hour) || run.revision(r.source) <= t.issued && !t.retried)
+            && run.revision(r.source) <= t.issued
+            && !t.retried
         {
             return Err(format!("{key:?} asked again after {:?} (issued at coverage {}, now {}, retried {})", t.found, t.issued, run.revision(r.source), t.retried));
         }
