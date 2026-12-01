@@ -2588,7 +2588,7 @@ fn presentation_a_strong_figure_is_drawn_as_a_totals_is_and_a_tooltip_line_keeps
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let drawn = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), s.index()).into_iter().cloned().collect::<Vec<_>>();
-    assert_ne!(kit.cx().ty(scene_style::TypeRole::BodyStrong), kit.cx().ty(kit.cx().styles.table.figure_font), "this presentation case needs a total set unlike a plain figure");
+    assert_ne!(kit.cx().ty(scene_style::TypeRole::FigureStrong), kit.cx().ty(kit.cx().styles.table.figure_font), "this presentation case needs a total set unlike a plain figure");
     assert_eq!(drawn("strong"), drawn("total"), "a strong figure is drawn as a total's is");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("strong"))).unwrap();
     let side = tip.rows.iter().find(|r| r.label == "Side").unwrap();

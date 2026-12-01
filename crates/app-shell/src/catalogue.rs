@@ -2,8 +2,6 @@ use std::sync::Arc;
 
 use app_state::layout::{Catalogue, Cell, DefaultPage, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, ViewEntry, ViewRef};
 
-pub const OVERVIEW: &str = "overview";
-pub const OVERVIEW_LABEL: &str = "Overview";
 const SIZE: Size = Size { w: 4, h: 10 };
 const MIN: Size = Size { w: 3, h: 6 };
 
@@ -36,12 +34,24 @@ pub fn build() -> Catalogue {
         })
         .collect();
     let columns = app_state::layout::COLUMNS / SIZE.w;
-    let cells = views.iter().enumerate().map(|(at, entry)| {
-        let at = u16::try_from(at).unwrap_or(u16::MAX);
-        (entry.view.clone(), Cell { x: at % columns * SIZE.w, y: at / columns * SIZE.h, w: SIZE.w, h: SIZE.h })
-    });
-    let pages = vec![DefaultPage { id: PageId(OVERVIEW.into()), label: OVERVIEW_LABEL.into(), views: cells.collect() }];
+    let mut pages: Vec<DefaultPage> = Vec::new();
+    for entry in &views {
+        let at = match pages.iter().position(|page| page.label == entry.category) {
+            Some(at) => at,
+            None => {
+                pages.push(DefaultPage { id: page_id(&entry.category), label: entry.category.clone(), views: Vec::new() });
+                pages.len() - 1
+            }
+        };
+        let page = &mut pages[at];
+        let n = u16::try_from(page.views.len()).unwrap_or(u16::MAX);
+        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y: n / columns * SIZE.h, w: SIZE.w, h: SIZE.h }));
+    }
     Catalogue { views, pages }
+}
+
+fn page_id(group: &str) -> PageId {
+    PageId(group.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-"))
 }
 
 pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
@@ -78,4 +88,25 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
         (name.clone(), value)
     });
     view.options(given).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_group_has_its_own_default_page_in_the_order_its_first_view_appears() {
+        let built = super::build();
+        let mut groups: Vec<&str> = Vec::new();
+        for entry in &built.views {
+            if !groups.contains(&entry.category.as_str()) {
+                groups.push(&entry.category);
+            }
+        }
+        assert_eq!(built.pages.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(), groups, "one page per group, in the catalogue's order");
+        for page in &built.pages {
+            assert!(page.views.iter().all(|(view, _)| built.views.iter().any(|entry| entry.view == *view && entry.category == page.label)), "{} holds only its own group's views", page.label);
+            let cells: std::collections::BTreeSet<(u16, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
+            assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
+        }
+        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.len(), "every view is placed once");
+    }
 }

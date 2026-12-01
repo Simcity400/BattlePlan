@@ -1,12 +1,16 @@
 mod army_size;
+pub mod breakdown;
 pub mod common;
 mod factories;
 pub mod history;
+mod lines;
 mod options;
 pub mod series;
+pub mod table;
 pub mod window;
 
 use std::fmt;
+use std::sync::Arc;
 
 use dataset::{Descriptor, Instance, ParamError, State};
 use widget_bars::{BarsModel, Bind};
@@ -44,11 +48,45 @@ pub struct Read {
 
 pub use dataset::rows::Population;
 
-pub type PerHour<M> = fn(&Options, &State, &Population, i32) -> Result<Valid<M>, String>;
+#[derive(Clone, Debug, PartialEq)]
+pub enum Side {
+    Read(Arc<State>),
+    Without(Arc<str>),
+}
+
+impl Side {
+    pub fn same(&self, other: &Side) -> bool {
+        match (self, other) {
+            (Side::Read(a), Side::Read(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Side::Without(a), Side::Without(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Beside<'a> {
+    reads: &'a [Read],
+    sides: &'a [Side],
+}
+
+impl<'a> Beside<'a> {
+    pub const NONE: Beside<'static> = Beside { reads: &[], sides: &[] };
+
+    pub fn new(reads: &'a [Read], sides: &'a [Side]) -> Self {
+        Beside { reads, sides }
+    }
+
+    pub fn of(&self, dataset: &Descriptor) -> Option<&'a Side> {
+        self.reads.iter().zip(self.sides).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
+    }
+}
+
+pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, String>;
 
 pub struct Stepping<M> {
-    pub project: fn(&Options, &Slice, i32) -> Result<Valid<M>, String>,
-    pub step: fn(&Options, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), String>,
+    pub project: fn(&Options, &Slice, &Beside<'_>, i32) -> Result<Valid<M>, String>,
+    pub step: fn(&Options, &Slice, &Beside<'_>, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), String>,
     pub trailing: fn(&Options) -> Option<u32>,
 }
 
@@ -129,7 +167,7 @@ pub enum ViewError {
     Dataset(&'static str),
     Param(ParamError),
     Option(OptionError),
-    Reads { view: String, datasets: Vec<&'static str> },
+    Beside { view: String, dataset: &'static str },
 }
 
 impl fmt::Display for ViewError {
@@ -138,7 +176,7 @@ impl fmt::Display for ViewError {
             ViewError::Dataset(name) => write!(f, "no dataset is named {name}"),
             ViewError::Param(e) => e.fmt(f),
             ViewError::Option(e) => e.fmt(f),
-            ViewError::Reads { view, datasets } => write!(f, "{view} reads {} datasets ({}), and a view is hosted on exactly one until a projection can take several", datasets.len(), datasets.join(", ")),
+            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead: {dataset} is not a table, or the view's program takes nothing beside its first read"),
         }
     }
 }
@@ -156,6 +194,18 @@ impl View {
 
     pub fn unbound(&self, options: &Options) -> Option<Choose> {
         self.choose.filter(|choose| options.country(choose.option).is_none())
+    }
+
+    pub fn beside(&self) -> &[Read] {
+        self.reads.get(1..).unwrap_or(&[])
+    }
+
+    pub fn hosted(&self) -> Result<(), ViewError> {
+        let takes = !matches!(self.program, Program::Bars(_));
+        match self.beside().iter().find(|read| !takes || read.dataset.shape != dataset::Shape::Table) {
+            Some(read) => Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name }),
+            None => Ok(()),
+        }
     }
 
     pub fn sources(&self, options: &Options) -> Result<Vec<Instance>, ViewError> {
@@ -176,7 +226,7 @@ impl View {
     }
 }
 
-pub static VIEWS: &[&View] = &[&army_size::RACE, &army_size::MIX, &army_size::TABLE, &factories::RACE, &factories::MIX, &factories::COUNTRY_VIEW];
+pub static VIEWS: &[&View] = &[&army_size::RACE, &army_size::MIX, &army_size::TABLE, &lines::ARMY_LINES, &factories::RACE, &factories::MIX, &factories::COUNTRY_VIEW, &lines::FACTORY_LINES];
 
 #[cfg(test)]
 mod tests;
