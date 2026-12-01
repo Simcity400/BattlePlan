@@ -261,3 +261,53 @@ fn a_declared_breakdown_with_no_part_columns_is_a_missing_breakdown() {
     let model = project_population(&Bind::shares("battalions", Parts::Prefix(Arc::from("part:"))), &army(), &refused, 0).unwrap();
     assert_eq!(model.spec.0.unsplit.as_deref(), Some("The composition table is unavailable at this hour."), "a breakdown-level refusal arrives as data");
 }
+
+fn fronts() -> Table {
+    let mut t = Table::new(vec![
+        Column::new("name", "name"),
+        Column::new("paint", "paint"),
+        Column::new("art", "art"),
+        Column::new("taken", "Taken"),
+        Column::new("dealt", "Dealt"),
+        Column::new("received", "Received"),
+        Column::new("requested", "Requested"),
+        Column::new("net", "Net"),
+        Column::new("in", "Imported"),
+        Column::new("out", "Exported"),
+        Column::new("vs.name", "Opponent"),
+        Column::new("vs.value", "Their losses"),
+    ]);
+    let rows = [
+        ("KQA", "Ardmoor", [known(40), known(70), known(5), known(8), known(-3), known(2), known(5), name("Bellwick"), known(70)]),
+        ("KQB", "Bellwick", [known(90), not_recorded("Losses dealt were not recorded"), known(9), not_recorded("Requests were not read"), known(4), known(6), known(2), name("Ardmoor"), known(40)]),
+    ];
+    for (key, n, cells) in rows {
+        let mut row = vec![name(n), Cell::Paint(Paint::Series(2)), Cell::Empty];
+        row.extend(cells);
+        t.push(RowKey::from(key), row).unwrap();
+    }
+    t
+}
+
+fn cell<'m>(model: &'m crate::model::BarsModel, key: &str, column: &str) -> &'m Cell {
+    let row = model.rows.position(&RowKey::from(key)).unwrap();
+    model.rows.cell(row, model.rows.column(column).unwrap())
+}
+
+#[test]
+fn paired_need_net_and_opponent_measures_bind_two_figures_of_each_row_and_keep_a_missing_one_missing() {
+    let paired = project(&Bind::paired("taken", "dealt"), &fronts(), 7).unwrap();
+    assert_eq!((paired.spec.0.form, keys(&paired)), (Form::Paired, vec!["KQB", "KQA"]), "a butterfly of two columns, ordered by the left one");
+    assert_eq!(kind(&paired, "KQB", col::RIGHT), ValueKind::NotRecorded, "a side not recorded stays missing, never zero");
+    assert_eq!(project(&Bind::stacked_pair("taken", "dealt"), &fronts(), 7).unwrap().spec.0.form, Form::StackedPair);
+    let need = project(&Bind::need("received", "requested"), &fronts(), 7).unwrap();
+    assert_eq!((need.spec.0.form, cell(&need, "KQA", col::TARGET).value().cloned()), (Form::Race, Some(Value::known(Fixed::integer(8)))), "a race whose bars carry the need beside them");
+    assert_eq!(kind(&need, "KQB", col::TARGET), ValueKind::NotRecorded);
+    let net = project(&Bind::net("net", "in", "out"), &fronts(), 7).unwrap();
+    assert_eq!((net.spec.0.form, keys(&net)), (Form::Net, vec!["KQB", "KQA"]), "a signed race of the net figure");
+    assert_eq!((cell(&net, "KQA", col::IN).value().cloned(), cell(&net, "KQA", col::OUT).value().cloned()), (Some(Value::known(Fixed::integer(2))), Some(Value::known(Fixed::integer(5)))), "with its two flows as the readout");
+    let opponents = project(&Bind::opponents("taken", "vs."), &fronts(), 7).unwrap();
+    assert_eq!(opponents.spec.0.form, Form::Split);
+    assert_eq!((cell(&opponents, "KQA", col::OPP_NAME).text().and_then(TextValue::text).map(|t| t.as_str().to_owned()), cell(&opponents, "KQA", col::OPP_VALUE).value().cloned()), (Some("Bellwick".to_owned()), Some(Value::known(Fixed::integer(70)))), "each row faces its opponent's figure");
+    assert!(matches!(project(&Bind::opponents("taken", "them."), &fronts(), 7), Err(BindError::Column(c)) if &*c == "them.value"), "an opponent column the table lacks is refused by name");
+}
