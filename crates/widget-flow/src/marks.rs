@@ -1,6 +1,6 @@
 use std::hash::Hash;
 
-use scene_marks::{BandStyle, ClipId, Key, Node, Rect, RectStyle, Role};
+use scene_marks::{BandStyle, ClipId, Key, Node, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Moving, Out};
@@ -8,7 +8,6 @@ use widget_core::paint::{focus_ring, hatch, legend};
 
 use crate::layout::{FlowLayout, FlowState, FlowTarget, Mark};
 use crate::model::FlowModel;
-use crate::ribbon::Hit;
 
 pub fn list_key() -> Key {
     Key::of(("flow", "list"))
@@ -29,7 +28,6 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
-            Mark::Ring { rect } => focus_ring(out, k, *rect, cx),
             Mark::Shown { .. } => {}
         }
     }
@@ -55,17 +53,12 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
     out.moving(Moving { key: content_key(), x: 0.0, y: 0.0, offset: l.offset(), glide: false, axis: None, opacity: 1.0 });
     for p in l.links.iter().chain(&l.nodes) {
         out.group(p.group, p.stamp, |out| {
-            draw(out, p.group.child("marks"), &p.marks, cx);
-            for h in &p.hits {
-                match h {
-                    Hit::Rect(r) => {
-                        out.legacy_hit(p.target.clone(), *r);
-                    }
-                    Hit::Band { x, edges, curvature } => {
-                        let key = out.legacy_hit(p.target.clone(), Rect::default());
-                        out.b.legacy_hit_band(key, *x, *edges, *curvature);
-                    }
-                }
+            if let Some(area) = p.area {
+                out.area(p.target.clone(), area);
+            }
+            out.owned(p.target.clone(), Reach::EXACT, |out| draw(out, p.group.child("marks"), &p.marks, cx));
+            if let Some(ring) = p.ring {
+                focus_ring(out, p.group.child("ring"), ring, cx);
             }
             let node = Node::new(p.group.child("node"), Role::ListItem, p.sem.rect).name(p.sem.name.clone()).value(p.sem.printed.clone(), p.sem.spoken.clone());
             out.b.node_in(node, list_key());

@@ -80,7 +80,7 @@ fn inputs(values: &BTreeMap<String, String>, mode: Mode) -> Inputs {
     Inputs { mode: if mode == Mode::Dark { "dark" } else { "light" }.into(), canvas: value("canvas", reference.canvas), accent: value("accent", reference.accent), glow: value("glow", reference.glow), contrast: None }
 }
 
-pub fn write(published: &Published, path: &Path, theme: &Theme, stopped: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+pub fn write(published: &Published, path: &Path, theme: &Theme, stopped: &std::sync::atomic::AtomicBool) -> Result<Option<String>, String> {
     off_frame();
     let file = File { name: Some(theme.name.clone()), inputs: Modes { dark: inputs(&theme.dark, Mode::Dark), light: inputs(&theme.light, Mode::Light) } };
     let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
@@ -110,7 +110,7 @@ fn decoded(path: &Path, largest: u32) -> Result<(), String> {
     Ok(())
 }
 
-pub fn store_image(published: &Published, data: &Path, from: &Path, stopped: &std::sync::atomic::AtomicBool, largest: u32) -> Result<String, String> {
+pub fn store_image(published: &Published, data: &Path, from: &Path, stopped: &std::sync::atomic::AtomicBool, largest: u32) -> Result<(String, Option<String>), String> {
     off_frame();
     decoded(from, largest)?;
     let mut hasher = blake3::Hasher::new();
@@ -120,8 +120,8 @@ pub fn store_image(published: &Published, data: &Path, from: &Path, stopped: &st
     let destination = folder.join(&name);
     std::fs::create_dir_all(&folder).map_err(|error| format!("Couldn’t store the image: {error}"))?;
     let mut source = opened(from)?;
-    publish(published, &destination, None, stopped, |out| std::io::copy(&mut source, out).map(drop)).map_err(|why| format!("Couldn’t store the image: {why}"))?;
-    Ok(name)
+    let warning = publish(published, &destination, None, stopped, |out| std::io::copy(&mut source, out).map(drop)).map_err(|why| format!("Couldn’t store the image: {why}"))?;
+    Ok((name, warning))
 }
 
 pub fn image_state(data: &Path, name: &str, largest: u32) -> Result<(), String> {

@@ -72,7 +72,7 @@ fn main() -> ExitCode {
     let parsed = match args::parse(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(why) => {
-            eprintln!("{why}");
+            eprintln!("battleplan: {why}");
             return ExitCode::from(2);
         }
     };

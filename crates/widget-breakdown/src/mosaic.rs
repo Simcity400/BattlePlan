@@ -122,8 +122,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
     let ink = Ink::of(cx);
     let narrow = body.width() < st.narrow_below;
     let mut picture = Vec::new();
-    let mut hits = Vec::new();
-    let total = total_line(c, Rect::new(body.x0, body.y0, body.x1, body.y0 + st.total_line_height), narrow, &mut picture, &mut hits);
+    let total = total_line(c, Rect::new(body.x0, body.y0, body.x1, body.y0 + st.total_line_height), narrow, &mut picture);
     let undrawn: Vec<usize> = c.tree.parts.iter().copied().filter(|&p| positive(&c.value(p)).is_none() && amount(&c.value(p)).is_none_or(|v| v < 0.0)).collect();
     let foot_h = if undrawn.is_empty() { 0.0 } else { st.legend_row_height };
     let top = (total.rect.y1 + st.total_gap).min(body.y1);
@@ -132,6 +131,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
     let mut entries = vec![Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) }];
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     if c.whole.unsplit.is_some() {
+        picture.push(Mark::Own(Some(Piece::Whole)));
         picture.push(Mark::Fill { key: Key::of(("breakdown", "unsplit", "ground")), rect: Tween::from(area), colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
         picture.push(Mark::Hatch { key: Key::of(("breakdown", "unsplit")), rect: Tween::from(area), radius: st.mosaic_radius });
     }
@@ -151,12 +151,12 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
         let Some(rect) = now.rects[n] else { continue };
         let to = then.as_ref().and_then(|t| t.rects[n]).unwrap_or(rect);
         let tw = Tween::new(rect, to);
+        picture.push(Mark::Own(Some(piece.clone().unwrap_or(Piece::Whole))));
         let Some(piece) = piece else {
             let key = Key::of(("breakdown", "tile", "not known"));
             picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
             picture.push(Mark::Hatch { key: key.child("hatch"), rect: tw, radius: st.mosaic_radius });
             shown_as(&mut picture, &none, "not known", Shown::Missing);
-            hits.push((Piece::Whole, tw));
             continue;
         };
         let key = Key::of(("breakdown", "tile", format!("{piece:?}").as_str()));
@@ -165,7 +165,6 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                 picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
                 picture.push(Mark::Hatch { key: key.child("hatch"), rect: tw, radius: st.mosaic_radius });
                 shown_as(&mut picture, &none, "unaccounted", Shown::Missing);
-                hits.push((Piece::Rest, tw));
                 if let Some(rest) = &c.whole.rest {
                     entries.push(Entry { piece: Piece::Rest, name: label(facts::REST), span: (0.0, 0.0), node: Some((rect, rest_spoken(c, rest))) });
                     labels(c, key, held(tw), facts::REST, &crate::layout::printed(rest, &c.model.spec.0.format).drawn, None, ink.secondary, false, &mut picture);
@@ -202,7 +201,6 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                 if let Split::Withheld(_) = it.split {
                     shown_as(&mut picture, &subject, "split", Shown::Withheld);
                 }
-                hits.push((piece.clone(), tw));
                 entries.push(Entry { piece: piece.clone(), name: c.model.rows.cell(p, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((rect, item_spoken(c, &it))) });
                 if group {
                     let inner_of = |r: Rect| Rect::new(r.x0 + st.mosaic_child_gap + st.mosaic_child_gap, r.y0 + st.mosaic_group_header, r.x1 - st.mosaic_child_gap - st.mosaic_child_gap, r.y1 - st.mosaic_child_gap - st.mosaic_child_gap);
@@ -224,6 +222,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                         let kc = child_colour(base, tint_of(&c.model.rows, &c.cols, kid), &st.tile_tint_ratios, cx);
                         let kh = hatched || qualified(kit.value.text().look);
                         let ctw = follow(cr);
+                        picture.push(Mark::Own(Some(kpiece.clone())));
                         picture.push(Mark::Fill { key: kkey, rect: ctw, colour: kc, radius: st.mosaic_child_radius, corners: Corners::ROUND });
                         if kh {
                             picture.push(Mark::Hatch { key: kkey.child("hatch"), rect: ctw, radius: st.mosaic_child_radius });
@@ -238,11 +237,11 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
                         labels(c, kkey, held(ctw), &facts::name_of(kit.name).drawn, &kv, Some(&kline), kon, false, &mut picture);
                         let ksub = c.subject(kid);
                         shown_as(&mut picture, &ksub, "tile", if kh { Shown::Partial } else { Shown::Exact });
-                        hits.push((kpiece.clone(), ctw));
                         entries.push(Entry { piece: kpiece, name: c.model.rows.cell(kid, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((cr, item_spoken(c, &kit))) });
                     }
                     if rest && let Some(rr) = child_rects[kids.len()] {
                         let rkey = key.child("rest");
+                        picture.push(Mark::Own(Some(piece.clone())));
                         picture.push(Mark::Fill { key: rkey, rect: follow(rr), colour: ground, radius: st.mosaic_child_radius, corners: Corners::ROUND });
                         picture.push(Mark::Hatch { key: rkey.child("hatch"), rect: follow(rr), radius: st.mosaic_child_radius });
                         shown_as(&mut picture, &subject, "split rest", Shown::Missing);
@@ -252,6 +251,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
             _ => {}
         }
     }
+    picture.push(Mark::Own(None));
     if !undrawn.is_empty() {
         let rect = Rect::new(body.x0, body.y1 - foot_h, body.x1, body.y1);
         footnote_marks(c, rect, &undrawn, &mut picture);
@@ -262,7 +262,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
             shown_as(&mut picture, &c.subject(p), "tile", if look.is_missing() { Shown::Missing } else { Shown::Withheld });
         }
     }
-    BreakdownLayout { body, form: Form::Mosaic, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: None, entries, unlisted: Vec::new(), ring: None, open: Vec::new(), expandable: Vec::new(), composition: Default::default() }
+    BreakdownLayout { body, form: Form::Mosaic, narrow, cols: c.cols.clone(), picture, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: None, entries, unlisted: Vec::new(), ring: None, open: Vec::new(), expandable: Vec::new(), composition: Default::default(), index: Default::default() }
 }
 
 fn held(t: Tween<Rect>) -> Rect {
