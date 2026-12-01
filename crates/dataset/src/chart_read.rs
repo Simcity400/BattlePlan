@@ -186,7 +186,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
     let mut failed: Result<(), String> = Ok(());
     let (state, absent) = match level {
         Some(level) => {
-            let mut reader = LevelReader::default();
+            let mut reader = LevelReader::only(keys);
             let stop = (bucket_start(b, shift) >> unit_shift) - 1;
             for (chunk, span) in chunks.iter().enumerate().skip(start) {
                 let span = level_span(*span, unit_shift);
@@ -223,7 +223,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
             (reader.carried, reader.absent)
         }
         None => {
-            let mut population = Population::default();
+            let mut population = Population::default().only(keys);
             let checkpoint = i32::try_from((i64::from(window_hour) >> SEGMENT_SHIFT) << SEGMENT_SHIFT).unwrap_or(window_hour);
             for (chunk, span) in chunks.iter().enumerate().skip(start) {
                 let Ok(through) = i32::try_from(i64::from(span.last()).min(i64::from(edge_from) - 1)) else { break };
@@ -259,7 +259,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
     };
     let entered: BTreeMap<u64, Held> = state.into_iter().filter(|(k, h)| wanted(keys, *k) && *h != Held::Absent).collect();
     let closed = window.finish();
-    let mut edge = Edge { from: edge_from, through: None, shift, decoder, population: Population::resume(entered.clone(), absent), keys: keys.cloned() };
+    let mut edge = Edge { from: edge_from, through: None, shift, decoder, population: Population::resume(entered.clone(), absent).only(keys), keys: keys.cloned() };
     let mut gains = Vec::new();
     edge.extend(source, last, &mut cost, &mut gains)?;
     Ok(Read { shift, first: a, closed, entered, edge, gains, cost })
