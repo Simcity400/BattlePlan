@@ -9,7 +9,7 @@ use widget_core::model::Cell;
 
 use crate::drive::{self, Lane};
 use crate::test_fold::{Hours, Scripted, number, state_of, text};
-use crate::{Done, Pass};
+use crate::Done;
 
 const SPAN: (i32, i32) = (1_000_011, 1_000_011 + 24 * 30 + 6);
 const COLUMNS: [&str; 2] = ["name", "battalions"];
@@ -43,9 +43,9 @@ fn key() -> CacheKey {
     CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("test.dataset").param("chunk", SPAN.0.to_string()), 1)
 }
 
-fn pass(cache: &Cache, span: Span, pass: Pass, kill: Option<i32>) -> Option<Done> {
+fn pass(cache: &Cache, span: Span, kill: Option<i32>) -> Option<Done> {
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::for_pass(key(), pass)];
+    let mut lanes = [Lane::new(key())];
     let mut folds: Vec<Box<dyn dataset::Fold>> = vec![Box::new(Scripted::new(&COLUMNS, rows))];
     let mut feed = Hours { stop: kill.map(|at| (&stop, at)) };
     drive::produce_chains(cache, span, &mut lanes, &mut folds, &mut feed, &stop);
@@ -61,14 +61,12 @@ fn pass(cache: &Cache, span: Span, pass: Pass, kill: Option<i32>) -> Option<Done
 
 fn bake(cache: &Cache, span: Span, kills: &[u16]) {
     let mut kills = kills.iter().map(|&k| span.first() + i32::from(k));
-    for which in [Pass::Coarse, Pass::Fine] {
-        loop {
-            let kill = kills.next();
-            match pass(cache, span, which, kill.filter(|&at| at < span.last())) {
-                Some(Done::Baked) => break,
-                Some(other) => panic!("an uninterrupted pass ended {other:?}"),
-                None => {}
-            }
+    loop {
+        let kill = kills.next();
+        match pass(cache, span, kill.filter(|&at| at < span.last())) {
+            Some(Done::Baked) => break,
+            Some(other) => panic!("an uninterrupted pass ended {other:?}"),
+            None => {}
         }
     }
 }
