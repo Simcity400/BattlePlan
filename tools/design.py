@@ -1067,6 +1067,10 @@ class Gen:
                     fail(f"{where}: {role} is also {other}, which follows {other_owner} while this follows {owner}; a role a setting writes has that one owner")
         entry, where = a["radius"], "appearance.radius"
         kept = ", ".join(self.role("RadiusRole", r, f"{where}.kept") for r in entry["kept"])
+        factor = as_f32(decimal(entry["max"], f"{where}.max")) / as_f32(decimal(entry["reference"], f"{where}.reference"))
+        for r in self.t["radius"]:
+            if r["role"] not in entry["kept"] and as_f32(decimal(r["value"], f"radius.{r['role']}")) * factor >= OVERFLOWS["f32"]:
+                fail(f"{where}: at max, {r['role']} scales by max / reference to a radius no f32 holds; a resolved radius stays finite over the whole range")
         self.w(f"pub(crate) const RADIUS_SETTING: RadiusSetting = RadiusSetting {{ {self.setting_range(entry, where)}, kept: &[{kept}] }};")
         entry, where = a["chartMotion"], "appearance.chartMotion"
         feel = {k: whole(entry[k], f"{where}.{k}", low=1) for k in ("snappyMs", "smoothMs", "cinematicMs")}
