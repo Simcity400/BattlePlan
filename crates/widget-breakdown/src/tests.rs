@@ -1387,3 +1387,20 @@ fn a_mosaic_tile_s_labels_and_active_outline_stay_on_the_tile_as_drawn() {
     }).expect("the hovered tile's outline");
     assert_eq!(outline, tile, "the active outline moves with its tile");
 }
+
+#[test]
+fn the_not_known_tile_resolves_to_the_whole() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut m = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+    m.whole(known(100));
+    m.part("A", who("Arvenia", 0), known(30));
+    m.part("B", who("Belmar", 1), Value::Pending(reason("Belmar's spending is still being read.")));
+    let mut p = mosaic_panel();
+    p.set_model(m.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let tile = fill_of(p.layout().unwrap(), scene_marks::Key::of(("breakdown", "tile", "not known"))).expect("the not known tile");
+    let _ = p.pointer_move(&cx, tile.from.centre());
+    assert_eq!(p.state().list.hover, Some(Piece::Whole), "the hatched tile belongs to the whole it leaves unsplit");
+    assert!(p.tooltip().is_some(), "and says so");
+}

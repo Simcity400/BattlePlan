@@ -156,6 +156,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
             picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
             picture.push(Mark::Hatch { key: key.child("hatch"), rect: tw, radius: st.mosaic_radius });
             shown_as(&mut picture, &none, "not known", Shown::Missing);
+            hits.push((Piece::Whole, tw));
             continue;
         };
         let key = Key::of(("breakdown", "tile", format!("{piece:?}").as_str()));
