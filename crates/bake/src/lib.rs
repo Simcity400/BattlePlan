@@ -135,19 +135,42 @@ impl Work for Planned {
     }
 }
 
-pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> Vec<Planned> {
+fn passes(plan: &Plan) -> impl Iterator<Item = Pass> {
+    [(plan.fine, Pass::Fine), (plan.coarse, Pass::Coarse)].into_iter().filter_map(|(wanted, pass)| wanted.then_some(pass))
+}
+
+pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published: bool) -> io::Result<Vec<Planned>> {
     let mut decided = Vec::new();
     let mut folded = Vec::new();
     for unit in units(opened, plan) {
         let instance = &plan.instances[unit.instance];
-        let whole = registration_of(&plan.registered, instance).ok().filter(|r| frontier(cache, &opened.recording, *r, instance, unit.chunk, unit.pass) == Some(unit.chunk.last()));
-        match whole {
-            Some(_) if published => decided.push(Planned::Decided(unit, Done::Present)),
-            Some(registration) if scanned(cache, &opened.recording, registration, instance, unit.chunk, unit.pass) => decided.push(Planned::Decided(unit, Done::Baked)),
-            _ => folded.push(unit),
+        let Ok(registration) = registration_of(&plan.registered, instance) else {
+            folded.push(unit);
+            continue;
+        };
+        let (recording, chunk) = (&opened.recording, unit.chunk);
+        if passes(plan).all(|pass| frontier(cache, recording, registration, instance, chunk, pass) == Some(chunk.last())) {
+            if published {
+                decided.push(Planned::Decided(unit, Done::Present));
+            } else if scanned(cache, recording, registration, instance, chunk, plan) {
+                decided.push(Planned::Decided(unit, Done::Baked));
+            } else {
+                folded.push(unit);
+            }
+            continue;
         }
+        let key = dataset::cache_key(recording, instance, chunk);
+        let days_shut = plan.coarse && registration.chain() && cache.open(&key, chunk, StateCodec).ok().flatten().is_some_and(|cursor| {
+            let frontier = cursor.frontier();
+            frontier.fine_through == chunk.last() && frontier.coarse_through != Some(chunk.last())
+        });
+        if days_shut && !cache.discard(&key)? {
+            decided.push(Planned::Decided(unit, Done::Skipped(Skip::ReadersPresent)));
+            continue;
+        }
+        folded.push(unit);
     }
-    decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect()
+    Ok(decided.into_iter().chain(jobs(&folded).into_iter().map(Planned::Fold)).collect())
 }
 
 fn through(frontier: timeline::Frontier, chunk: Span, pass: Pass) -> Option<i32> {
@@ -157,9 +180,9 @@ fn through(frontier: timeline::Frontier, chunk: Span, pass: Pass) -> Option<i32>
     }
 }
 
-fn scanned(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, pass: Pass) -> bool {
+fn scanned(cache: &Cache, recording: &Recording, registration: dataset::Registration, instance: &Instance, chunk: Span, plan: &Plan) -> bool {
     let chain = !registration.chain()
-        || cache.open(&dataset::cache_key(recording, instance, chunk), chunk, StateCodec).ok().flatten().is_some_and(|mut cursor| cursor.scan_chain().is_ok_and(|f| through(f, chunk, pass) == Some(chunk.last())));
+        || cache.open(&dataset::cache_key(recording, instance, chunk), chunk, StateCodec).ok().flatten().is_some_and(|mut cursor| cursor.scan_chain().is_ok_and(|f| passes(plan).all(|pass| through(f, chunk, pass) == Some(chunk.last()))));
     let stream = registration.streams().is_none() || streams::verify_unit(cache, &streams::stream_keys(recording, instance, chunk), chunk).is_ok_and(|whole| whole.into_iter().all(|ok| ok));
     chain && stream
 }
@@ -551,7 +574,10 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let manifest = dataset::Manifest { recording: opened.recording.clone(), span: opened.span };
     let publication = Publication::default();
     let published = dataset::manifest_for(cache, &opened.recording).is_ok_and(|held| held.as_ref() == Some(&manifest));
-    let planned = plan_units(cache, opened, plan, published);
+    let planned = match plan_units(cache, opened, plan, published) {
+        Ok(planned) => planned,
+        Err(error) => return Baked { report: Report::new(), ended: Ended::Failed(error) },
+    };
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
             Planned::Fold(job) => opened.source.in_scope(|| run_job(opened, cache, plan, job, stop)),
