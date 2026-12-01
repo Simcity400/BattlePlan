@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scene_marks::{Color, Corners, Key, Point, Rect, Role, ShapedText, Stamp, Tween};
+use scene_marks::{Color, Key, Point, Rect, Role, ShapedText, Stamp, Tween};
 use widget_core::art::unshown;
 use widget_core::ctx::{Ctx, baseline, mix, shifted};
 use widget_core::model::{Paint, RowKey};
@@ -41,7 +41,6 @@ pub struct TimelineState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
-    Piece { rect: Rect, radius: f32, ink: Color, corners: Corners },
     Hatch { rect: Tween<Rect>, radius: f32 },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Tween<Point>, text: ShapedText, ink: Color },
@@ -300,7 +299,6 @@ fn owned_boxes(marks: &[Mark]) -> Vec<(TimelineTarget, Rect)> {
                 continue;
             }
             Mark::Rect { rect, .. } | Mark::Hatch { rect, .. } => rect.from,
-            Mark::Piece { rect, .. } => *rect,
             Mark::Line { ends, width, .. } => {
                 let (a, b) = ends.from;
                 Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)).inset(-f32::midpoint(0.0, *width))
@@ -1006,7 +1004,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let half_tick = (tick_hours * f64::from(f32::midpoint(0.0, 1.0))) as f32;
     let uncertain = first.since != Since::Seen || (!it.open && last.until == Until::Unseen);
     let run = |f: &RunFacts<'_>| Mark::Own(Some(TimelineTarget::Run(lane.key.clone(), f.key.clone())));
-    let n = it.facts.len();
     let band = match it.shape {
         Shape::Event => {
             let x = x0 + f32::midpoint(0.0, 1.0);
@@ -1030,27 +1027,15 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         }
         Shape::Bar => {
             let radius = cx.radius(st.bar_radius).min(bar_h);
-            if n == 1 {
-                out.push(run(first));
-                out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
-            } else {
-                for (j, f) in it.facts.iter().enumerate() {
-                    let a = if j == 0 { x0 } else { c.data(f.start) };
-                    let b = it.facts.get(j + 1).map_or(xe0, |g| c.data(g.start)).max(a);
-                    let corners = if j == 0 { Corners::ROUND_LEFT } else if j + 1 == n { Corners::ROUND_RIGHT } else { Corners::SQUARE };
-                    out.push(run(f));
-                    out.push(Mark::Piece { rect: Rect::new(a, y0, b, y1), radius, ink, corners });
-                }
-            }
+            out.push(run(last));
+            out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
             let tab = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
             if first.since != Since::Seen {
                 let w = tab.min(xe0 - x0);
-                out.push(run(first));
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, y0, x0 + w, y1)), radius: 0.0 });
             }
             if !it.open && last.until == Until::Unseen {
                 let w = tab.min(xe0 - x0);
-                out.push(run(last));
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(xe0 - w, y0, xe0, y1)), radius: 0.0 });
             }
             (y0, y1)
@@ -1060,7 +1045,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         let ink = if look.is_missing() { cx.ink(st.sub_ink) } else { cx.ink(st.run_label_ink) };
         let shown = shifted(text.clone(), st.run_label_gap);
         let y = baseline(0.0, h, &shown);
-        out.push(run(last));
         out.push(Mark::Text { origin: Tween::new(Point::new(xe0, y), Point::new(xe1, y)), text: shown, ink });
         if matches!(look, Look::Partial | Look::AtLeast) {
             let tab = &cx.styles.table;
@@ -1180,11 +1164,13 @@ fn gap_marks(c: &Context<'_, '_>, shown_extent: f32, scroll: f32, placed: &[Plac
     let hatch_radius = 0.0;
     for g in facts::gaps_over(&c.model.spec.0, c.model.hour, c.window.start, c.window.end) {
         let (x0, x1) = (c.data(g.first), c.data(g.last.saturating_add(1)));
-        if geo.rows_top > geo.axis.y1 {
-            out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, geo.axis.y1, x1, geo.rows_top)), radius: hatch_radius });
+        let seam = |y: f32| y.round().max(geo.rows_top.round()).min(bottom);
+        if geo.rows_top.round() > geo.axis.y1 {
+            out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, geo.axis.y1, x1, geo.rows_top.round())), radius: hatch_radius });
         }
-        for p in placed {
-            let (y0, y1) = ((geo.rows_top + p.top - scroll).max(geo.rows_top), (geo.rows_top + p.top + p.height - scroll).min(bottom));
+        for (k, p) in placed.iter().enumerate() {
+            let y0 = seam(geo.rows_top + p.top - scroll);
+            let y1 = if k + 1 == placed.len() { bottom } else { seam(geo.rows_top + p.top + p.height - scroll) };
             if y1 <= y0 {
                 continue;
             }

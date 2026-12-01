@@ -634,7 +634,7 @@ fn consecutive_holders_with_the_same_name_stay_two_runs_and_only_interchangeable
 }
 
 #[test]
-fn a_merged_mark_answers_with_the_run_under_the_pointer() {
+fn a_merged_mark_answers_with_its_last_run_wherever_it_is_drawn() {
     let kit = Kit::new();
     let size = (400.0, 200.0);
     let empty = {
@@ -659,13 +659,15 @@ fn a_merged_mark_answers_with_the_run_under_the_pointer() {
     let target = |p: Point| d.scene.hit(p).and_then(|k| d.picture.target(k));
     let nodes = |lane: &str| d.layout.placed(&RowKey::from(lane)).unwrap().runs.iter().filter(|mk| matches!(mk, Mark::Node { .. })).count();
     assert_eq!((nodes("l"), nodes("m")), (1, 1), "both lanes merged their runs into one mark");
+    assert_eq!(reading(&d.layout, "m").iter().filter(|(f, _)| f.starts_with("run ")).count(), members as usize, "every merged run is still said");
     let tick = d.layout.hit_rects().into_iter().find(|(t, _)| t.lane() == &RowKey::from("l") && matches!(t, TimelineTarget::Run(..))).unwrap().1;
-    assert_eq!(target(tick.centre()), Some(Target::Body(TimelineTarget::Run(RowKey::from("l"), run_key("l", "second")))), "a merged tick too narrow to split answers with its last run");
+    assert_eq!(target(tick.centre()), Some(Target::Body(TimelineTarget::Run(RowKey::from("l"), run_key("l", "second")))), "a merged tick answers with its last run");
     let lane = d.layout.lane_rect(d.layout.line_of(&RowKey::from("m"), &m).unwrap());
+    let last = Some(Target::Body(TimelineTarget::Run(RowKey::from("m"), run_key("m", &format!("p{}", members - 1)))));
     for i in 0..members {
         let start = FIRST + 30_000 + i * len;
         let x = f32::midpoint(d.layout.x(start), d.layout.x(start + len));
-        assert_eq!(target(Point::new(x, lane.centre().y)), Some(Target::Body(TimelineTarget::Run(RowKey::from("m"), run_key("m", &format!("p{i}"))))), "the piece of the merged bar over member {i} answers with it");
+        assert_eq!(target(Point::new(x, lane.centre().y)), last, "the merged bar is one mark, drawn once, and answers with its last run over member {i}");
     }
 }
 
