@@ -7738,6 +7738,10 @@ fn builds_warnings(diagnostics: bool, capture: Option<&Capture>) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    pub(crate) fn origin() -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
     #[test]
     fn playing_the_layers_are_the_pictures_hour_and_stopped_the_overlay_is_too() {
         let on = |drawn: Option<i32>, sought: Option<i32>| crate::playhead_host::OnScreen {
@@ -8727,7 +8731,7 @@ pub(crate) mod tests {
 
     #[test]
     fn late_anchors_do_not_freeze_frames_and_controls_remain_exact() {
-        let now = Instant::now();
+        let now = origin();
         let mut viewer = Viewer::create(
             Config::default(),
             Options::default(),
