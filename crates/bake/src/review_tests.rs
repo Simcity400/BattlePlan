@@ -720,7 +720,7 @@ fn damage_in_the_reference_cache_is_damage() {
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
     let compared = crate::verify::compare_in(&recording, span, &cache, &crate::verify::other_cache_root(&theirs), &instance, &AtomicBool::new(false)).unwrap();
-    assert_eq!((compared.damaged, compared.not_exact), (1, 4), "the reference cache's damage is damage, and the four series files this fixture never wrote are missing: {compared:?}");
+    assert_eq!((compared.damaged, compared.not_exact), (1, 8), "the reference cache's damage is damage, and the four series files this fixture never wrote are missing from each cache: {compared:?}");
     assert!(compared.first_difference.as_ref().is_some_and(|(_, why)| why.contains("damaged")), "{compared:?}");
 }
 
