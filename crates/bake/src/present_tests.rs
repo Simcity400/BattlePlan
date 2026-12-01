@@ -728,3 +728,120 @@ fn discard_does_not_report_gone_across_a_concurrent_recreation() {
     assert!(!gone, "a discard reported the unit gone while a bake had recreated its chain");
     assert!(campaign.cache.path(&key).exists());
 }
+
+fn variants(campaign: &Campaign) -> Vec<dataset::Discovered> {
+    let recording = &campaign.opened.recording;
+    dataset::chain_variants(&campaign.cache, &recording.identity, recording.branch, &recording.segments).unwrap()
+}
+
+fn discovered(campaign: &Campaign, certified: bool) -> Vec<dataset::Discovered> {
+    vec![dataset::Discovered { manifest: manifest(campaign), certified }]
+}
+
+type Watched = (Cache, dataset::Manifest, Vec<PathBuf>);
+
+static WATCHED: Mutex<Option<Watched>> = Mutex::new(None);
+static SEEN_BEFORE_WRITING: Mutex<Option<(Vec<dataset::Discovered>, Vec<PathBuf>)>> = Mutex::new(None);
+
+fn look_before_writing(_: &mut dataset::Shown<u32>) {
+    let watched = WATCHED.lock().unwrap();
+    let Some((cache, manifest, unit_files)) = watched.as_ref() else { return };
+    let recording = &manifest.recording;
+    let variants = dataset::chain_variants(cache, &recording.identity, recording.branch, &recording.segments).unwrap();
+    let written = unit_files.iter().filter(|path| path.exists()).cloned().collect();
+    SEEN_BEFORE_WRITING.lock().unwrap().get_or_insert((variants, written));
+}
+
+#[test]
+fn a_first_bake_is_discoverable_before_its_first_unit_is_written() {
+    let campaign = campaign("discoverable-first");
+    let factories = &dataset::factories::DATASET;
+    let mut instances = armies();
+    instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
+    let watching = faulty(false, |_, _| Box::new(crate::test_fold::Mistaken::new(100, look_before_writing)));
+    let plan = Plan { instances, from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(watching)] };
+    let unit_files = (0..plan.instances.len()).flat_map(|at| files(&campaign, &plan, at)).collect();
+    *WATCHED.lock().unwrap() = Some((campaign.cache.clone(), manifest(&campaign), unit_files));
+    let done = run(&campaign, &plan);
+    *WATCHED.lock().unwrap() = None;
+    let (seen, written) = SEEN_BEFORE_WRITING.lock().unwrap().take().expect("the watching fold saw the chunk's first hour");
+    assert!(matches!(done.ended, Ended::Complete), "{:?}", done.ended);
+    assert!(written.is_empty(), "the first hour was folded after a unit file was written: {written:?}");
+    assert_eq!(seen, discovered(&campaign, false), "a first bake was not discoverable before its first unit was written");
+    assert_eq!(variants(&campaign), discovered(&campaign, true), "the full run that ended certifies the variant it started");
+}
+
+#[test]
+fn a_discovery_record_certifies_nothing_to_the_planner() {
+    let campaign = campaign("discovery-plans-nothing");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let manifest = manifest(&campaign);
+    let planned = |with_record: bool| {
+        for path in [dataset::manifest_path(&campaign.cache, &manifest), dataset::discovery_path(&campaign.cache, &manifest)] {
+            let _ = std::fs::remove_file(path);
+        }
+        if with_record {
+            dataset::write_discovery(&campaign.cache, &manifest).unwrap();
+        }
+        assert_eq!(variants(&campaign), if with_record { discovered(&campaign, false) } else { Vec::new() });
+        let mut again = run(&campaign, &plan);
+        assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+        again.outcomes.sort_by_key(|(at, _)| *at);
+        let scanned: Vec<String> = again.report.costs.iter().filter(|(_, cost)| cost.verify_ns > 0).map(|(label, _)| label.clone()).collect();
+        (folded(&again), scanned, again.outcomes)
+    };
+    let trusted = planned(true);
+    let neither = planned(false);
+    assert!(trusted.2.iter().all(|(_, done)| *done == Done::Baked), "a unit was called present under a discovery record alone: {:?}", trusted.2);
+    assert_eq!(trusted.1.len(), plan.instances.len(), "every unit under a discovery record alone is scanned: {:?}", trusted.1);
+    assert_eq!(trusted, neither, "a chain with a discovery record and no manifest is planned differently from a chain with neither");
+}
+
+#[test]
+fn an_interrupted_first_bake_leaves_its_units_readable_and_discoverable() {
+    let campaign = campaign_over("discoverable-interrupted", 4_300..4_340);
+    let chunks = dataset::chunks(campaign.opened.span);
+    assert_eq!(chunks.len(), 2, "the campaign spans two chunks");
+    let plan = Plan { instances: armies(), from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET)] };
+    let stop = AtomicBool::new(false);
+    let outcomes = Mutex::new(Vec::new());
+    let progress = |p: crate::Progress| {
+        outcomes.lock().unwrap().push((p.instance, p.chunk, p.done));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &progress, &stop);
+    let outcomes = outcomes.into_inner().unwrap();
+    assert!(matches!(baked.ended, Ended::Interrupted), "{:?}", baked.ended);
+    assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "an interrupted run certified the chain");
+    assert_eq!(variants(&campaign), discovered(&campaign, false), "an interrupted first bake left its chain undiscoverable: {outcomes:?}");
+    let baked_first: Vec<usize> = outcomes.iter().filter(|(_, chunk, done)| *chunk == chunks[0] && *done == Done::Baked).map(|(at, ..)| *at).collect();
+    assert!(!baked_first.is_empty(), "the first chunk baked before the stop: {outcomes:?}");
+    for at in baked_first {
+        assert!(reads_every_hour(&campaign, &plan.instances[at]), "{}: a unit the interrupted run baked does not read", plan.instances[at]);
+    }
+    assert!(outcomes.iter().all(|(_, chunk, _)| *chunk == chunks[0]), "the run stopped after its first chunk: {outcomes:?}");
+}
+
+#[test]
+fn damage_never_withdraws_a_discovery_record_and_never_needs_to() {
+    let campaign = campaign("discovery-damage");
+    let plan = plan();
+    assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
+    let record = dataset::discovery_path(&campaign.cache, &manifest(&campaign));
+    let started = std::fs::read(&record).expect("the first bake recorded that it started");
+    let span = chunk(&campaign);
+    let factories = files(&campaign, &plan, 2);
+    damage_a_record(&factories[0]);
+    std::fs::remove_file(factories.last().unwrap()).unwrap();
+    let reader = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], span), span, dataset::StateCodec).unwrap().expect("a reader holds the damaged chain");
+    run(&campaign, &plan);
+    assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "the run that met held damage withdrew the manifest");
+    assert_eq!(std::fs::read(&record).unwrap(), started, "damage changed the discovery record");
+    assert_eq!(variants(&campaign), discovered(&campaign, false), "a withdrawn variant stays discoverable as started");
+    drop(reader);
+    let again = run(&campaign, &plan);
+    assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
+    assert!(again.outcomes.contains(&(2, Done::Baked)), "the damaged unit is baked again: {:?}", again.outcomes);
+    assert_eq!(variants(&campaign), discovered(&campaign, true), "the next full run certifies the variant beside its record, which nothing removed");
+}
