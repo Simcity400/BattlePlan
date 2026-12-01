@@ -1213,3 +1213,45 @@ fn a_visible_child_slice_can_be_hovered_with_its_legend_parent_collapsed() {
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.state().list.hover, Some(cedar), "settling keeps the hover on the painted child");
 }
+
+#[test]
+fn a_ring_name_stays_on_the_slice_its_pointer_target_names() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+        m.whole(known(100)).names_in_ring(true);
+        m.part("A", who("Al", 0), known(a));
+        m.part("B", who("Bo", 1), known(b));
+        m.build().unwrap()
+    };
+    let names = |l: &BreakdownLayout| -> Vec<(Piece, Point)> {
+        let mut found = Vec::new();
+        for piece in [Piece::Row(RowKey::from("A")), Piece::Row(RowKey::from("B"))] {
+            for n in 0..8u64 {
+                let key = scene_marks::Key::of(("breakdown", "arc", n, format!("{piece:?}").as_str())).child("name");
+                for m in &l.picture {
+                    if let Mark::Text { key: k, origin, text, .. } = m
+                        && *k == key
+                    {
+                        found.push((piece.clone(), Point::new(origin.x + text.width * 0.5, origin.y + (text.descent - text.ascent) * 0.5)));
+                    }
+                }
+            }
+        }
+        found
+    };
+    let rest = ring_panel(&kit, with(20, 80));
+    assert_eq!(names(rest.layout().unwrap()).len(), 2, "at rest both names fit in their slices");
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (1100.0, 340.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(with(20, 80), Some(with(95, 5)));
+    p.rebuild(&cx, Fades::NONE);
+    for f in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        p.pose(&cx, &Clock::still(f));
+        for (piece, at) in names(p.layout().unwrap()) {
+            let got = p.pick(at).map(|h| h.target);
+            assert_eq!(got, Some(Target::Body(piece.clone())), "at fraction {f}, the name of {piece:?} is painted over the slice the pointer resolves to");
+        }
+    }
+}
