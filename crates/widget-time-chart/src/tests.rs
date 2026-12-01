@@ -1586,7 +1586,7 @@ fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build(
     let at10 = base(H1936 + 10);
     let mut stepped = at10.clone();
     stepped.change(&at10.step(H1936 + 14).unwrap().finish().unwrap()).unwrap();
-    assert!(matches!(stepped.series.value_at(&RowKey::from("A"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "the gap breaks A when the step crosses it");
+    assert!(matches!(stepped.answer(&RowKey::from("A"), H1936 + 12), Some(crate::Answer::Dark { .. })), "the gap breaks A when the step crosses it");
     assert_eq!(stepped, base(H1936 + 14), "a step across a declared gap equals building at the later hour");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 10, "V", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(5));
@@ -1596,7 +1596,7 @@ fn a_step_across_a_declared_gap_breaks_every_line_that_exists_like_a_bulk_build(
     st.gap_begins(H1936 + 12, crate::Darkness::Gap, "Game not running");
     let mut n = m.clone();
     n.change(&st.finish().unwrap()).unwrap();
-    assert!(matches!(n.series.value_at(&RowKey::from("B"), H1936 + 12), Some((_, Value::NotRecorded(_)))), "a line born earlier in the same step is broken too");
+    assert!(matches!(n.answer(&RowKey::from("B"), H1936 + 12), Some(crate::Answer::Dark { .. })), "a line born earlier in the same step is broken too");
 }
 
 #[test]

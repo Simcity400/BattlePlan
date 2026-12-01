@@ -321,12 +321,16 @@ impl Model for TimeChartModel {
     fn admits(&self, d: &TimeChartDelta) -> Result<(), widget_core::model::Refusal> {
         let refuse = |e: DeltaError| widget_core::model::Refusal::new(e.to_string());
         let reset = d.series.reset.is_some() || d.looks.reset.is_some() || d.markers.reset.is_some() || d.gaps.reset.is_some();
-        let bands = if reset { None } else { stepped_bands(self, &d.gaps) };
-        let Some(bands) = bands else {
-            counted(0, 1);
-            let mut next = self.clone();
-            next.change(d).map_err(refuse)?;
-            return next.check();
+        let bands = if reset { Err(None) } else { stepped_bands(self, &d.gaps) };
+        let bands = match bands {
+            Ok(bands) => bands,
+            Err(Some(e)) => return Err(e.refusal()),
+            Err(None) => {
+                counted(0, 1);
+                let mut next = self.clone();
+                next.change(d).map_err(refuse)?;
+                return next.check();
+            }
         };
         self.looks.check(&d.looks).map_err(refuse)?;
         self.markers.check(&d.markers).map_err(refuse)?;
@@ -533,44 +537,44 @@ fn outside(bands: &[Band], pending: &[(RowKey, i32, Value)]) -> Result<(), Build
     Ok(())
 }
 
-fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Option<Vec<Band>> {
+fn stepped_bands(model: &TimeChartModel, d: &LogDelta) -> Result<Vec<Band>, Option<BuildError>> {
     let gaps = &model.gaps;
-    let last_col = u32::try_from(gaps.column(col::LAST)?).ok()?;
+    let last_col = gaps.column(col::LAST).and_then(|c| u32::try_from(c).ok()).ok_or(None)?;
     let base = model.hour();
-    let open = gaps.rows().next_back().and_then(|r| band_cells(gaps, r).ok().map(|b| (r.key.clone(), b))).filter(|(_, b)| b.1.is_none());
+    let tail_row = gaps.rows().next_back();
+    let tail_band = tail_row.and_then(|r| band_cells(gaps, r).ok());
+    let open = tail_row.zip(tail_band).filter(|(_, b)| b.1.is_none()).map(|(r, b)| (r.key.clone(), b));
     counted(u64::from(open.is_some()), 0);
     let mut bands: Vec<Band> = Vec::new();
-    let mut tail: Option<Band> = gaps.rows().next_back().and_then(|r| band_cells(gaps, r).ok());
+    let mut tail: Option<Band> = tail_band;
     if let Some((key, (first, _))) = &open {
         let mut last = None;
         for (k, c, cell) in &d.cells {
             if k != key || *c != last_col {
-                return None;
+                return Err(None);
             }
-            last = Some(i32::try_from(cell.int()?).ok()?);
+            last = Some(cell.int().and_then(|v| i32::try_from(v).ok()).ok_or(Some(BuildError::Schema("gaps")))?);
+        }
+        if let Some(l) = last.filter(|l| l < first) {
+            return Err(Some(BuildError::GapEndsBeforeStart { first: *first, last: l }));
         }
         let band = (*first, last);
-        ordered(None, band).ok()?;
-        band_cells(gaps, gaps.row(key)?).ok()?;
-        if last.is_some_and(|l| l < *first) {
-            return None;
-        }
         bands.push(band);
         tail = Some(band);
     } else if !d.cells.is_empty() {
-        return None;
+        return Err(None);
     }
     for r in &d.appended {
         counted(1, 0);
-        let band = band_cells(gaps, r).ok()?;
+        let band = band_cells(gaps, r).map_err(Some)?;
         if band.0 <= base {
-            return None;
+            return Err(None);
         }
-        ordered(tail, band).ok()?;
+        ordered(tail, band).map_err(Some)?;
         bands.push(band);
         tail = Some(band);
     }
-    Some(bands)
+    Ok(bands)
 }
 
 pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, series: &Series, format: &Format, whole: bool, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
@@ -976,7 +980,7 @@ impl ChartStep<'_> {
             return Err(e);
         }
         let model = self.model;
-        let bands = stepped_bands(model, &self.gaps).ok_or(BuildError::Schema("gaps"))?;
+        let bands = stepped_bands(model, &self.gaps).map_err(|e| e.unwrap_or(BuildError::Schema("gaps")))?;
         if model.spec().format == Format::Share {
             shares(&model.series, &self.readings, false)?;
         }
