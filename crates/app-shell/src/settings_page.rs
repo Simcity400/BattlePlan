@@ -86,9 +86,10 @@ pub const NOT_BUILT: &str = "This section isn’t built in the native app yet.";
 
 pub const COPY: &str = "Copy";
 pub const HELD_AT: &str = "Held at";
+pub const DRAFT_REFUSED: &str = "These colours can’t be used yet";
 pub const DIAGNOSTICS: &str = "Diagnostics";
 
-pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, diagnostics: Option<&str>, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &[Option<String>; 2]), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
         egui::Frame::new().inner_margin(kit.c.modal_pad_x as i8).show(ui, |ui| {
@@ -100,7 +101,7 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, diagnosti
             }
             match section {
                 Section::Folders => folders(ui, kit, settings, app.session(), drafts, acts),
-                Section::Appearance => appearance(ui, kit, app, settings, acts),
+                Section::Appearance => appearance(ui, kit, app, settings, draft_refused, acts),
                 Section::Graphics => map(ui, kit, settings, acts),
                 Section::Diagnostics => {
                     ui.horizontal(|ui| {
@@ -165,7 +166,7 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, label: &str, curren
     });
 }
 
-fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, acts: &mut Vec<Act>) {
+fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &[Option<String>; 2], acts: &mut Vec<Act>) {
     use app_state::files::Files;
     use app_state::settings::{ThemeEditor, ThemeEvent};
     kit_ui::heading(ui, kit, "Themes");
@@ -250,7 +251,10 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, acts: &m
             if let Some(name) = field(ui, "name", THEME_NAME, &draft.name) {
                 acts.push(Act::App(AppEvent::Theme(ThemeEvent::Edit(app_state::settings::Theme { name, ..draft.clone() }))));
             }
-            for (mode, values) in [("dark", &draft.dark), ("light", &draft.light)] {
+            for ((mode, values), refused) in [("dark", &draft.dark), ("light", &draft.light)].into_iter().zip(draft_refused) {
+                if let Some(why) = refused {
+                    ui.label(kit.text(&format!("{DRAFT_REFUSED} ({mode}): {why}"), TypeRole::Body, kit.c.error_ink));
+                }
                 for key in crate::theme_file::KEYS {
                     let label = format!("{key} ({mode})");
                     kit_ui::group(ui, kit, &label);
@@ -275,8 +279,8 @@ fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, acts: &m
     }
 }
 
-fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, acts: &mut Vec<Act>) {
-    themes(ui, kit, app, settings, acts);
+fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &[Option<String>; 2], acts: &mut Vec<Act>) {
+    themes(ui, kit, app, settings, draft_refused, acts);
     kit_ui::heading(ui, kit, "Appearance");
     let look = &settings.appearance;
     let with = |edit: &dyn Fn(&mut Settings)| {

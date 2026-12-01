@@ -1381,13 +1381,16 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     let draft = json!({ "id": "theme-9", "name": "Draft", "dark": { "canvas": "#101820", "accent": "#5394ff", "glow": "#3a7bd5" }, "light": {} });
     let end = run.play(script([vec![
         frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
-        app(json!({ "Theme": { "Begin": { "base": null, "draft": draft } } })), frames(2), json!({ "snapshot": run.path("draft.json") }),
+        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft } } })), frames(2), json!({ "snapshot": run.path("draft.json") }),
         app(json!({ "Theme": "Cancel" })), frames(2),
     ]]), &[]);
     let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
     assert!(files.contains("can’t be used"), "a dark theme on a white canvas is refused by the gate's own reason: {files}");
     assert_eq!(run.snapshot("draft.json")["themeInUse"]["dark"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
     assert_eq!(end["themeInUse"]["dark"], "battleplan", "and the chosen theme again after Cancel");
+    let draft = run.snapshot("draft.json");
+    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.starts_with(app_shell::settings_page::DRAFT_REFUSED)).unwrap_or_else(|| panic!("the editor names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
+    assert!(refusal.contains("dark") && refusal.contains("4.43:1") && refusal.contains("4.5:1"), "with the pair, its ratio and the floor: {refusal}");
 }
 
 #[test]

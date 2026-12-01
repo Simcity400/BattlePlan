@@ -53,6 +53,7 @@ pub struct Shown<'a> {
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,
+    pub draft_refused: &'a [Option<String>; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -216,7 +217,7 @@ impl Chrome {
             notices(ui, shown, &kit, &mut acts);
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, shown.diagnostics, drafts, &mut acts),
+                Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused), drafts, &mut acts),
                 Location::Analytics if analytics => {
                     egui::Frame::new().inner_margin(kit.space(SpaceRole::Sm) as i8).show(ui, |ui| crate::arrange::toolbar(ui, &kit, app, &mut acts));
                     let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
