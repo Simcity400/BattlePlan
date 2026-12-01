@@ -234,7 +234,7 @@ fn occupiers_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned
     pinned(registration, 2, "18783 bytes b6767a62cadd8cc9396ee929f7c38f4c0395cebf700456d661eb28c2756ccccf");
 }
 
-struct Hours {
+pub(crate) struct Hours {
     chunks: Vec<Span>,
     hours: Vec<(i32, Vec<u8>)>,
     levels: [Vec<(i32, Vec<u8>)>; dataset::level::LEVELS.len()],
@@ -289,7 +289,31 @@ fn three_occupiers(last: i32) -> Hours {
     Hours { chunks: vec![chunk], hours, levels }
 }
 
-fn slice(source: &mut Hours, last: i32) -> views::Slice {
+pub(crate) fn source(absent: &str, values: &[(u64, i64)], last: i32) -> Hours {
+    let mut out = dataset::stream_out::SeriesOut::new(absent);
+    let hours: Vec<(i32, Vec<u8>)> = (0..=last)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            for &(key, value) in values {
+                out.set(key, Reading::Value(value));
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let chunk = Span::new(0, last).unwrap();
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    Hours { chunks: vec![chunk], hours, levels }
+}
+
+pub(crate) fn slice(source: &mut Hours, last: i32) -> views::Slice {
     let read = dataset::chart_read::read(source, None, 0, last, 0).unwrap();
     let window = views::Window::new(views::Base::Series(Box::new(read)), 0, last, Vec::new());
     views::Slice { window, through: last }
