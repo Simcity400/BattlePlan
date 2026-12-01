@@ -2,7 +2,7 @@ use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Rect, RectStyle, Role};
 use widget_core::art::{ART_UNSHOWN, art, unshown};
 use widget_core::ctx::Ctx;
 use widget_core::out::{Moving, Out};
-use widget_core::paint::{focus_ring, hatch};
+use widget_core::paint::{band, focus_ring, hatch};
 
 use crate::draw::Mark;
 use crate::layout::{CardLayout, CardState, CardTarget, flag_group, head_slot};
@@ -58,6 +58,9 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
         }
         for h in &head.heroes {
             out.group(h.ids.group, h.stamp, |out| {
+                if h.hovered && !h.focused {
+                    band(out, h.ids.marks.child("hover"), h.rect, cx.styles.card.hover_band, cx);
+                }
                 if h.focused {
                     focus_ring(out, h.ids.marks.child("focus"), h.rect, cx);
                 }
@@ -68,20 +71,25 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             });
         }
     }
+    let inset = cx.hairline();
     for p in &l.visible {
         let _ = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
         out.group(p.ids.group, p.stamp, |out| {
-            let band = Rect::new(body.x0, 0.0, body.x1, p.height);
+            let row = Rect::new(body.x0, 0.0, body.x1, p.height);
+            if p.kind != RowKind::Section && p.hovered && !p.focused {
+                let fill = if p.height > inset + inset { Rect::new(body.x0, inset, body.x1, p.height - inset) } else { row };
+                band(out, p.ids.marks.child("hover"), fill, cx.styles.card.hover_band, cx);
+            }
             if p.focused {
-                focus_ring(out, p.ids.marks.child("focus"), band, cx);
+                focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }
             emit(out, p.ids.marks, &p.marks, cx);
             let s = &p.spoken;
             let node = if p.kind == RowKind::Section {
-                Node::new(p.ids.node, Role::Label, band).name(s.spoken.clone())
+                Node::new(p.ids.node, Role::Label, row).name(s.spoken.clone())
             } else {
-                out.area(CardTarget::Row(p.key.clone()), band);
-                Node::new(p.ids.node, Role::ListItem, band).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone())
+                out.area(CardTarget::Row(p.key.clone()), row);
+                Node::new(p.ids.node, Role::ListItem, row).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone())
             };
             out.b.node_in(node, list_key());
         });

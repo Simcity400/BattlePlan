@@ -1171,7 +1171,8 @@
   }
  },
  "card": {
-  "padTop": 4,
+  "padX": 2,
+  "padTop": 3,
   "padBottom": 8,
   "heroHeight": 94,
   "sectionHeight": 30,
@@ -1236,26 +1237,30 @@
   "meterFigure": 96,
   "heroFont": "type-figure-hero",
   "labelFont": "type-label",
-  "titleFont": "type-body",
+  "sectionFont": "type-ui",
+  "titleFont": "type-figure",
   "titleStrongFont": "type-body-strong",
   "subFont": "type-label",
   "placeFont": "type-body",
-  "figureFont": "type-data",
+  "figureFont": "type-label",
   "stateFont": "type-body",
   "gutterFont": "type-body",
   "listFont": "type-body",
   "tallyFont": "type-label",
   "dateFont": "type-label",
+  "hoverBand": "row-hover",
   "labelInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "heroInk": {
    "role": "text-primary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "boundInk": {
@@ -1267,7 +1272,8 @@
   "deltaInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "changeInk": {
@@ -1277,13 +1283,13 @@
    ]
   },
   "sectionInk": {
-   "role": "text-secondary",
+   "role": "text-primary",
    "on": [
     "panel"
    ]
   },
   "tallyInk": {
-   "role": "text-tertiary",
+   "role": "text-secondary",
    "on": [
     "panel"
    ]
@@ -1291,61 +1297,71 @@
   "titleInk": {
    "role": "text-primary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "mutedInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "subInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "placeInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "figureInk": {
-   "role": "text-primary",
+   "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "stateInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "gutterInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "listInk": {
    "role": "text-primary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "noneInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "dateInk": {
    "role": "text-secondary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "missingInk": {
@@ -1357,37 +1373,43 @@
   "gainMark": {
    "role": "text-positive",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "lossMark": {
    "role": "text-negative",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "runningMark": {
    "role": "accent",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "waitingMark": {
    "role": "accent",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "doneMark": {
    "role": "positive",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "endedMark": {
    "role": "text-tertiary",
    "on": [
-    "panel"
+    "panel",
+    "hoverBand"
    ]
   },
   "sectionRule": "hairline",

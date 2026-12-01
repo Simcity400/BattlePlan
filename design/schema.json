@@ -954,6 +954,7 @@
    "ribbonMark"
   ],
   "card": [
+   "padX",
    "padTop",
    "padBottom",
    "heroHeight",
@@ -1019,6 +1020,7 @@
    "meterFigure",
    "heroFont",
    "labelFont",
+   "sectionFont",
    "titleFont",
    "titleStrongFont",
    "subFont",
@@ -1029,6 +1031,7 @@
    "listFont",
    "tallyFont",
    "dateFont",
+   "hoverBand",
    "labelInk",
    "heroInk",
    "boundInk",
