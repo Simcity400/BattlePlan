@@ -326,3 +326,65 @@ fn every_country_line_view_names_its_lines_from_the_labels_and_shows_the_top_cou
         assert_eq!(at, Some(Fixed::new(30, decimals).unwrap()), "{}: the stored number is read at the dataset's scale", view.kind);
     }
 }
+
+#[test]
+fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
+    use dataset::level::{Held, RECORDED};
+    let view = &crate::nuclear::RACE;
+    assert_eq!((view.kind, view.view, view.group), ("nuclear-arsenal", "race", "Research"));
+    assert_eq!(view.hosted(), Ok(()));
+    let Program::Bars(bind_fn) = view.program else { panic!("nuclear-arsenal/race is a bars view") };
+
+    let ordinary = campaign(12, 120, ORDINARY);
+    let nukes_reg = Registration::Stream(&crate::nuclear::DATASET);
+    let nukes_inst = defaults(nukes_reg);
+    let countries_reg = Registration::Chain(&dataset::countries::DATASET);
+    let countries_inst = defaults(countries_reg);
+    let baked_series = bake::testing::series(&ordinary, nukes_reg, &nukes_inst);
+    let baked_countries = bake::testing::states(&ordinary, countries_reg, &countries_inst);
+
+    let state_at = |hour: i32| {
+        let mut map: BTreeMap<u64, Held> = baked_series.keys(hour).clone();
+        if let Some(dark) = baked_series.dark(hour) {
+            map.insert(RECORDED, Held::Dark(dark.clone()));
+        } else {
+            map.insert(RECORDED, Held::Value(1));
+        }
+        let raw = views::series::state(&crate::nuclear::NUCLEAR, &map);
+        let side = views::Side::Read(Arc::new(baked_countries[&hour].clone()));
+        let sides = [side];
+        let beside = views::Beside::new(view.beside(), &sides);
+        views::series::label_state(&raw, &beside)
+    };
+
+    let options = view.options([("top".to_owned(), OptionValue::Count(Some(12)))]).unwrap();
+    let bind = bind_fn(&options);
+    let project = |hour: i32| {
+        let s = state_at(hour);
+        let pop = dataset::rows::population(&s);
+        let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
+        (s.clone(), widget_bars::project_population(&bind, &s.table, &bars_pop, hour))
+    };
+
+    let (s10, m10) = project(10);
+    assert_eq!(s10.missing, None);
+    let m10 = m10.unwrap();
+    let val_col = m10.rows.column(widget_bars::col::VALUE).unwrap();
+    let k06 = m10.rows.position(&RowKey::from("K06#6")).expect("slot 6 present with its tag#slot key");
+    assert_eq!(m10.rows.cell(k06, val_col).value(), Some(&widget_core::Value::known(Fixed::integer(2))));
+    assert!(m10.rows.position(&RowKey::from("K07#7")).is_none(), "slot 7 has no row at hour 10");
+    assert!(m10.rows.rows().iter().all(|r| !r.key.as_str().ends_with(&format!("#{STRAY}"))), "stray id is withheld");
+
+    let (_, m15) = project(15);
+    let m15 = m15.unwrap();
+    let k00 = m15.rows.position(&RowKey::from("K00#0")).expect("slot 0 present at hour 15");
+    assert!(matches!(m15.rows.cell(k00, val_col).value(), Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("not recorded")), "missing count keeps its reason");
+
+    let (_, m35) = project(35);
+    let m35 = m35.unwrap();
+    assert!(m35.rows.position(&RowKey::from("K03#3")).is_none(), "slot 3 absent while unheld in TagHolders");
+
+    let s47 = state_at(47);
+    assert!(s47.missing.is_some(), "gap hour 47 is refused with the darkness reason");
+    assert!(s47.table.is_empty());
+}

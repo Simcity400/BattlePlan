@@ -1440,3 +1440,173 @@ fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_neve
     let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
     assert!(crate::flow::flow(&ROUTES, &refused, &crate::Beside::new(&reads, &sides), 9).is_err_and(|why| why.contains("Trade routes are not known")));
 }
+
+static COMPOSITE_SERIES: dataset::Descriptor = dataset::Descriptor {
+    name: "test.stockpile",
+    version: 1,
+    title: "Invented stockpile",
+    shape: dataset::Shape::Series,
+    key: "slot|part",
+    columns: &[
+        dataset::ColumnSpec::new("grain", dataset::CellKind::Value, "Grain").label("Grain"),
+        dataset::ColumnSpec::new("ore", dataset::CellKind::Value, "Ore").label("Ore"),
+    ],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "none",
+};
+
+static SINGLE_COL_COMPOSITE: dataset::Descriptor = dataset::Descriptor {
+    name: "test.by-region",
+    version: 1,
+    title: "Invented by region",
+    shape: dataset::Shape::Series,
+    key: "slot|region",
+    columns: &[dataset::ColumnSpec::new("units", dataset::CellKind::Value, "Units").label("Units")],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "none",
+};
+
+#[test]
+fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_and_composite_keys() {
+    use std::collections::BTreeMap;
+    use dataset::level::{Held, RECORDED};
+    use dataset::stream::Dark;
+    use crate::series::{KEY, LABELS, MixForm, MixLook, Names, OPTIONS, PART, SLOT, label_state, mix, part_key, state};
+
+    let mut held: BTreeMap<u64, Held> = BTreeMap::new();
+    held.insert(RECORDED, Held::Value(1));
+    held.insert(3, Held::Value(12));
+    held.insert(5, Held::Missing(Arc::from("The arsenal was not read for this country")));
+    held.insert(7, Held::Value(4));
+    held.insert(9, Held::Absent);
+
+    static PLAIN_DESC: dataset::Descriptor = dataset::Descriptor {
+        name: "test.nukes",
+        version: 1,
+        title: "Nukes",
+        shape: dataset::Shape::Series,
+        key: "slot",
+        columns: &[dataset::ColumnSpec::new("nukes", dataset::CellKind::Value, "Nukes").label("Nukes")],
+        cadence: dataset::Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "none",
+    };
+
+    let raw = state(&PLAIN_DESC, &held);
+    assert_eq!(raw.missing, None);
+    assert_eq!(raw.table.len(), 3, "absent slot 9 is omitted");
+    assert!(raw.table.column("nukes").is_some() && raw.table.column(SLOT).is_some() && raw.table.column(PART).is_some() && raw.table.column(KEY).is_some());
+
+    let mut countries_table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let known = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
+    countries_table.push(RowKey::from("KAA#3"), vec![known("Kandor"), Cell::Paint(Paint::Series(4)), Cell::Art(widget_core::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
+    let role_paint = dataset::Identity::unknown("KBB", "no identity").paint;
+    countries_table.push(RowKey::from("KBB#5"), vec![known("Brell"), Cell::Paint(role_paint), Cell::Empty, known("KBB")]).unwrap();
+    let countries = Arc::new(State::new(countries_table));
+    let reads = [LABELS];
+    let sides = [crate::Side::Read(Arc::clone(&countries))];
+    let beside = crate::Beside::new(&reads, &sides);
+
+    let labeled = label_state(&raw, &beside);
+    let r3 = labeled.table.position(&RowKey::from("KAA#3")).expect("slot 3 takes its labels row key");
+    let r5 = labeled.table.position(&RowKey::from("KBB#5")).expect("slot 5 takes its labels row key");
+    let r7 = labeled.table.position(&RowKey::from("#7")).expect("unheld slot 7 keeps #slot key");
+    let name_col = labeled.table.column(dataset::NAME.key).unwrap();
+    let paint_col = labeled.table.column(dataset::PAINT.key).unwrap();
+    let art_col = labeled.table.column(dataset::ART.key).unwrap();
+    let val_col = labeled.table.column("nukes").unwrap();
+    assert_eq!(labeled.table.cell(r3, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Kandor"));
+    assert_eq!(labeled.table.cell(r3, paint_col), &Cell::Paint(Paint::Series(4)));
+    assert_eq!(labeled.table.cell(r3, art_col).art().map(|a| a.handle.as_ref()), Some("flag-chain/1/KAA"));
+    assert_eq!(labeled.table.cell(r3, val_col).value(), Some(&Value::known(Fixed::integer(12))));
+    assert_eq!(labeled.table.cell(r5, paint_col), &Cell::Empty, "Paint::Role from labels is never forwarded to bars or timelines");
+    assert!(matches!(labeled.table.cell(r5, val_col).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("not read")));
+    assert!(matches!(labeled.table.cell(r7, name_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "unheld slot is named missing with reason, never an id");
+
+    let mut dark_held = BTreeMap::new();
+    dark_held.insert(RECORDED, Held::Dark(Dark::Blind(Arc::from("Nuke table was not read"))));
+    let dark = state(&PLAIN_DESC, &dark_held);
+    assert_eq!(dark.missing.as_deref(), Some("Nuke table was not read"));
+    assert!(dark.table.is_empty());
+    assert_eq!(label_state(&dark, &beside).missing.as_deref(), Some("Nuke table was not read"));
+
+    let mut comp = BTreeMap::new();
+    comp.insert(RECORDED, Held::Value(1));
+    comp.insert(part_key(3, 0), Held::Value(30));
+    comp.insert(part_key(3, 1), Held::Value(10));
+    comp.insert(part_key(5, 0), Held::Value(20));
+    comp.insert(part_key(5, 1), Held::Missing(Arc::from("Ore count was not recorded")));
+    let comp_state = state(&COMPOSITE_SERIES, &comp);
+    let comp_labeled = label_state(&comp_state, &beside);
+    assert!(comp_labeled.table.position(&RowKey::from("KAA#3:0")).is_some());
+    assert!(comp_labeled.table.position(&RowKey::from("KAA#3:1")).is_some());
+
+    let mix_look = MixLook {
+        measure: "Stockpile",
+        format: widget_core::Format::Integer,
+        form: MixForm::Shares,
+        names: Names::Columns(&COMPOSITE_SERIES),
+        absent: "No stock of this good at this hour.",
+        parts: &[],
+    };
+    let opts = crate::Options::of(OPTIONS, Vec::new()).unwrap();
+    let model = mix(&mix_look, &opts, &comp_labeled, &beside, 10).unwrap();
+    let whole_col = model.rows.column(widget_bars::col::WHOLE).unwrap();
+    let p0_col = model.rows.column(&format!("{}0", widget_bars::col::PART)).unwrap();
+    let p1_col = model.rows.column(&format!("{}1", widget_bars::col::PART)).unwrap();
+    let kaa = model.rows.position(&RowKey::from("KAA#3")).unwrap();
+    let kbb = model.rows.position(&RowKey::from("KBB#5")).unwrap();
+    assert_eq!(model.rows.cell(kaa, whole_col).value(), Some(&Value::known(Fixed::integer(40))));
+    assert_eq!(model.rows.cell(kaa, p0_col).value(), Some(&Value::known(Fixed::integer(30))));
+    assert_eq!(model.rows.cell(kaa, p1_col).value(), Some(&Value::known(Fixed::integer(10))));
+    assert!(matches!(model.rows.cell(kbb, whole_col).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("Ore count")), "a missing part makes the whole not recorded with its reason");
+
+    let mut slot0_comp = BTreeMap::new();
+    slot0_comp.insert(RECORDED, Held::Value(1));
+    slot0_comp.insert(part_key(0, 11), Held::Value(7));
+    let slot0_state = state(&SINGLE_COL_COMPOSITE, &slot0_comp);
+    let regions_side = crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 2)]));
+    let slot0_countries = labels(&[("KZZ#0", Some("Zedland"), 1)]);
+    let two_reads = [LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
+    let two_sides = [crate::Side::Read(slot0_countries), regions_side];
+    let two_beside = crate::Beside::new(&two_reads, &two_sides);
+    let stacked_look = MixLook {
+        measure: "Units",
+        format: widget_core::Format::Integer,
+        form: MixForm::Stacked,
+        names: Names::Labels(&REGIONS),
+        absent: "No units in this region.",
+        parts: &[],
+    };
+    let stacked = mix(&stacked_look, &opts, &slot0_state, &two_beside, 10).unwrap();
+    assert_eq!(stacked.spec.0.form, widget_bars::Form::Stacked);
+    assert_eq!(stacked.rows.len(), 1);
+    assert!(stacked.rows.position(&RowKey::from("KZZ#0")).is_some(), "slot 0 in a 1-column composite series is still recovered via KEY");
+    assert_eq!(&*stacked.rows.columns()[stacked.rows.column(&format!("{}11", widget_bars::col::PART)).unwrap()].label, "Northern Reach");
+
+    static READS_ONE: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS];
+    static READS_TWO: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
+    static READS_TABLE: &[crate::Read] = &[crate::Read { dataset: &dataset::catalogue::ARMY, params: &[] }, LABELS];
+    let bars_series_ok = View {
+        kind: "test",
+        view: "race-ok",
+        title: "Race",
+        group: "Test",
+        label: "Race",
+        family: crate::Family::Bars,
+        reads: READS_ONE,
+        options: OPTIONS,
+        program: Program::Bars(|_| widget_bars::Bind::race("grain")),
+        choose: None,
+    };
+    let bars_series_two_beside = View { reads: READS_TWO, ..bars_series_ok };
+    let bars_table_one_beside = View { reads: READS_TABLE, ..bars_series_ok };
+    assert_eq!(bars_series_ok.hosted(), Ok(()));
+    assert!(matches!(bars_series_two_beside.hosted(), Err(ViewError::Beside { dataset: "test.regions", .. })));
+    assert!(matches!(bars_table_one_beside.hosted(), Err(ViewError::Beside { dataset: "world.countries", .. })));
+}

@@ -182,9 +182,13 @@ impl Root {
     }
 
     pub(crate) fn write_chain(&self, instance: &Instance) {
+        self.write_chain_state(instance, Arc::new(dataset::State::default()));
+    }
+
+    pub(crate) fn write_chain_state(&self, instance: &Instance, state: Arc<dataset::State>) {
         for chunk in dataset::chunks(self.branch) {
             let key = dataset::cache_key(&self.recording, instance, chunk);
-            let mut writer = self.cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(dataset::State::default())).unwrap();
+            let mut writer = self.cache.writer(&key, chunk, || dataset::StateCodec, || Arc::clone(&state)).unwrap();
             for day in 0..chunk.day_count() {
                 writer.append_day(day, None).unwrap();
             }
@@ -1917,4 +1921,370 @@ fn an_arriving_army_chain_wakes_a_paused_table_before_its_series_is_complete() {
         drive(&mut page, &mut store, &kit, &clock);
     }
     assert_eq!(page.hosted(0).body(), &Body::Picture, "the paused table wakes and draws its arriving chain");
+}
+
+fn country_labels_state(entries: &[(&str, &str, u8)]) -> Arc<dataset::State> {
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Art, Reason, TextValue};
+    let mut table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let reason = Reason::new("no name").unwrap();
+    for &(key, name, paint) in entries {
+        let tag = key.split_once('#').map_or(key, |(tag, _)| tag);
+        let name = Cell::Text(TextValue::from_option(Some(name), reason.clone()));
+        let tag_cell = Cell::Text(TextValue::from_option(Some(tag), reason.clone()));
+        let art = Cell::Art(Art::new(format!("flag-chain/1/{tag}"), tag));
+        table.push(RowKey::from(key), vec![name, Cell::Paint(Paint::Series(paint)), art, tag_cell]).unwrap();
+    }
+    Arc::new(dataset::State::new(table))
+}
+
+static SERIES_TABLE: View = View {
+    kind: "test",
+    view: "nukes-table",
+    title: "Nuclear table",
+    group: "Test",
+    label: "Table",
+    family: Family::Table,
+    reads: &[Reads { dataset: &native_world::nuclear::NUCLEAR, params: &[] }, views::series::LABELS],
+    options: views::series::OPTIONS,
+    choose: None,
+    program: Program::Table(|o, s, p, _, h| {
+        const LOOK: views::table::TableLook = views::table::TableLook {
+            who: "Country",
+            countries: true,
+            shown: &[views::table::Shown::Figure(native_world::nuclear::NUKES.key)],
+            sort: Some((native_world::nuclear::NUKES.key, widget_core::Direction::Descending)),
+            ranked: true,
+            absent: "No nuclear reading at this hour.",
+            missing: "The dataset holds no nukes column",
+        };
+        views::table::table(&LOOK, o, s, p, h)
+    }),
+};
+
+static SERIES_METER: View = View {
+    kind: "test",
+    view: "nukes-meter",
+    title: "Nuclear meter",
+    group: "Test",
+    label: "Meter",
+    family: Family::Meter,
+    reads: &[Reads { dataset: &native_world::nuclear::NUCLEAR, params: &[] }, views::series::LABELS],
+    options: &[],
+    choose: None,
+    program: Program::Meter(|_, s, _, _, h| {
+        let mut b = widget_meter::MeterBuilder::new(h, "Nukes", widget_core::Format::Integer);
+        let col = s.table.column(native_world::nuclear::NUKES.key).ok_or("no nukes column")?;
+        let name_col = s.table.column(dataset::NAME.key).ok_or("no name column")?;
+        for row in s.table.rows() {
+            let name = row.cells[name_col].text().cloned().unwrap_or_else(|| widget_core::TextValue::NotRecorded(dataset::rows::reason("no name")));
+            let val = row.cells[col].value().cloned().unwrap_or_else(|| widget_core::Value::NotRecorded(dataset::rows::reason("no value")));
+            b.meter(row.key.as_str(), widget_meter::Who::new(name), val, widget_core::Value::known(widget_core::Fixed::integer(100)));
+        }
+        b.build().map_err(|e| e.to_string())
+    }),
+};
+
+static SERIES_BREAKDOWN: View = View {
+    kind: "test",
+    view: "nukes-breakdown",
+    title: "Nuclear share",
+    group: "Test",
+    label: "Ring",
+    family: Family::Breakdown,
+    reads: &[Reads { dataset: &native_world::nuclear::NUCLEAR, params: &[] }, views::series::LABELS],
+    options: &[],
+    choose: None,
+    program: Program::Breakdown(|_, s, _, _, h| {
+        let col = s.table.column(native_world::nuclear::NUKES.key).ok_or("no nukes column")?;
+        let name_col = s.table.column(dataset::NAME.key).ok_or("no name column")?;
+        let mut b = widget_breakdown::BreakdownBuilder::ring(h, "Nukes", widget_core::Format::Integer);
+        let mut sum = widget_core::Fixed::ZERO;
+        for (i, row) in s.table.rows().iter().enumerate() {
+            let name = row.cells[name_col].text().cloned().unwrap_or_else(|| widget_core::TextValue::NotRecorded(dataset::rows::reason("no name")));
+            let val = row.cells[col].value().cloned().unwrap_or_else(|| widget_core::Value::NotRecorded(dataset::rows::reason("no value")));
+            if let Some(n) = val.measured() {
+                sum = sum.checked_add(n).unwrap_or(sum);
+            }
+            b.part(row.key.as_str(), widget_breakdown::Who::new(name, widget_core::model::Paint::Series(u8::try_from(i % 20).unwrap_or(0))), val);
+        }
+        b.whole(widget_core::Value::known(sum));
+        b.build().map_err(|e| e.to_string())
+    }),
+};
+
+fn write_nukes_hours(branch: Span, dark: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(native_world::nuclear::ABSENT);
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    let mut hours = Vec::new();
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour);
+        if dark.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            out.set(3, Reading::Value(if hour < 301 { 10 } else { 15 }));
+            out.set(5, Reading::Missing(Arc::from("Nuclear inventory not recorded for Brell")));
+            out.set(9, Reading::Value(25));
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+#[test]
+fn a_per_hour_program_reads_a_series_through_a_stepping_window_with_labels_and_darkness() {
+    let branch = Span::new(0, 719).unwrap();
+    let root = Root::new("series-at-playhead", branch);
+    let nukes_view = ::catalogue::view("nuclear-arsenal", "race").expect("nuclear-arsenal/race is listed");
+    let nukes_inst = native_world::nuclear::NUCLEAR.instance(native_world::nuclear::NUCLEAR.defaults());
+    let countries_inst = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    let hours = write_nukes_hours(branch, &[(350, 360)]);
+    let labels = country_labels_state(&[("KAA#3", "Kandor", 1), ("KBB#5", "Brell", 2)]);
+
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
+    let mut p = page(&[(nukes_view, rect), (&SERIES_TABLE, rect), (&SERIES_METER, rect), (&SERIES_BREAKDOWN, rect)], branch);
+    let mut clock = Clock { position: 300.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    assert_eq!(p.hosted(0).body(), &Body::Waiting, "while the series bake has not written its hour file yet, the view waits");
+    let rev_before = store.progress(&nukes_inst).revision;
+
+    root.write(&nukes_inst, &hours, branch.last(), false);
+    root.write_chain_state(&countries_inst, labels);
+    let after = store.progress(&nukes_inst);
+    assert_ne!(after.revision, rev_before, "the arriving hour file raises the revision even before levels finish");
+
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    for i in 0..4 {
+        assert_eq!(p.hosted(i).body(), &Body::Picture, "per-hour view {i} draws from the series once baked");
+    }
+    let bars = p.panel(0).model().unwrap();
+    let val_col = bars.rows.column(widget_bars::col::VALUE).unwrap();
+    let name_col = bars.rows.column(widget_bars::col::NAME).unwrap();
+    let kaa = bars.rows.position(&widget_core::model::RowKey::from("KAA#3")).expect("Kandor keyed by TAG#slot");
+    let kbb = bars.rows.position(&widget_core::model::RowKey::from("KBB#5")).expect("Brell keyed by TAG#slot");
+    let nine = bars.rows.position(&widget_core::model::RowKey::from("#9")).expect("unheld slot 9 present");
+    assert_eq!(bars.rows.cell(kaa, name_col).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some("Kandor"));
+    assert_eq!(bars.rows.cell(kaa, val_col).value(), Some(&widget_core::Value::known(widget_core::Fixed::integer(10))));
+    assert!(matches!(bars.rows.cell(kbb, val_col).value(), Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("Brell")));
+    assert!(matches!(bars.rows.cell(nine, name_col), widget_core::model::Cell::Text(widget_core::TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")));
+
+    let seeks_at_300 = store.series_seeks();
+    let entries_at_300 = store.cost().hour_entries;
+    let rows_at_300 = store.series_rows_built();
+    clock.position = 301.0;
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    assert_eq!(store.series_seeks(), seeks_at_300, "stepping 300 -> 301 does not seek");
+    assert_eq!(store.cost().hour_entries - entries_at_300, 1, "stepping 300 -> 301 decodes exactly 1 hour");
+    assert_eq!(store.series_rows_built() - rows_at_300, 3, "hour 301 changed slot 3, rebuilding 3 rows");
+    let bars301 = p.panel(0).model().unwrap();
+    let kaa301 = bars301.rows.position(&widget_core::model::RowKey::from("KAA#3")).unwrap();
+    assert_eq!(bars301.rows.cell(kaa301, val_col).value(), Some(&widget_core::Value::known(widget_core::Fixed::integer(15))));
+
+    let rows_at_301 = store.series_rows_built();
+    clock.position = 302.0;
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    assert_eq!(store.series_seeks(), seeks_at_300, "stepping 301 -> 302 does not seek");
+    assert_eq!(store.series_rows_built(), rows_at_301, "unchanged hour 302 reuses the cached State and builds 0 rows");
+
+    clock.position = 355.0;
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    assert!(matches!(p.hosted(0).body(), Body::NotRecorded { reason: Some(why), .. } if why == GAP), "a dark hour is NotRecorded with its darkness reason: {:?}", p.hosted(0).body());
+
+    clock.position = 511.0;
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    let seeks_at_511 = store.series_seeks();
+    let entries_at_511 = store.cost().hour_entries;
+    clock.position = 512.0;
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    assert_eq!(store.series_seeks(), seeks_at_511, "stepping across the 256-hour seed 511 -> 512 does not seek");
+    assert_eq!(store.cost().hour_entries - entries_at_511, 1, "crossing the seed decodes 1 hour");
+
+    clock.position = 300.0;
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    assert_eq!(store.series_seeks(), seeks_at_511 + 1, "jumping backward seeks once from the segment seed");
+
+    let reason = "the fold withheld nuclear arsenal";
+    report(&root, &[(nukes_inst.clone(), dataset::Reported::Withheld(reason.to_owned()))]);
+    settle_paused(&mut p, &mut store, &kit, &clock);
+    assert!(matches!(p.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains(reason)), "withholding revokes the per-hour series picture");
+
+    report(&root, &[(nukes_inst.clone(), dataset::Reported::Whole)]);
+    let manifest = dataset::Manifest { recording: root.recording.clone(), span: branch };
+    let path = dataset::report_path(&root.cache, &manifest);
+    #[cfg(windows)]
+    let hold = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap()
+    };
+    let mut retry_store = root.store();
+    let mut retry_page = page(&[(nukes_view, rect)], branch);
+    settle_paused(&mut retry_page, &mut retry_store, &kit, &clock);
+    assert!(matches!(retry_page.hosted(0).body(), Body::Failed { failure, .. } if failure.detail.contains("report cannot be read")));
+    #[cfg(windows)]
+    drop(hold);
+    assert!(retry_page.retry(0));
+    for _ in 0..3 {
+        drive(&mut retry_page, &mut retry_store, &kit, &clock);
+    }
+    assert_eq!(retry_page.hosted(0).body(), &Body::Picture, "retry re-reads the report and recovers");
+
+    let corrupt_root = Root::new("series-at-corrupt", branch);
+    let mut bad_hours = hours.clone();
+    bad_hours[300].1 = vec![0xFF, 0xFF, 0xFF];
+    corrupt_root.write(&nukes_inst, &bad_hours, branch.last(), false);
+    corrupt_root.write_chain_state(&countries_inst, country_labels_state(&[("KAA#3", "Kandor", 1)]));
+    let mut bad_store = corrupt_root.store();
+    let mut bad_page = page(&[(nukes_view, rect)], branch);
+    let frame = bad_page.frame(&clock);
+    for req in frame.requests {
+        let del = bad_store.read(bad_page.engine().instance(req.source), &req);
+        bad_page.deliver(del);
+    }
+    let damage = bad_page.frame(&clock).damaged;
+    assert_eq!(damage.len(), 1, "corrupt hour stream reports damage");
+    corrupt_root.discard(&nukes_inst);
+    corrupt_root.write(&nukes_inst, &hours, branch.last(), false);
+    bad_store.repaired(&damage[0]);
+    bad_page.repaired(&damage[0]);
+    settle_paused(&mut bad_page, &mut bad_store, &kit, &clock);
+    assert_eq!(bad_page.hosted(0).body(), &Body::Picture, "repaired series stream recovers");
+
+    let bound_root = Root::new("series-steppers-bound", branch);
+    let small = series(branch, 2, &[]);
+    static MANY_SERIES: Descriptor = Descriptor {
+        name: "test.many-series",
+        version: 1,
+        title: "Many series",
+        shape: Shape::Series,
+        key: "slot",
+        columns: &[],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[dataset::ParamSpec { name: "id", meaning: "synthetic", choices: &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"], default: "0" }],
+        missing: "none",
+    };
+    let mut bound_store = bound_root.store();
+    for i in 0..20 {
+        let params = MANY_SERIES.params([("id", &i.to_string() as &str)]).unwrap();
+        let inst = MANY_SERIES.instance(params);
+        bound_root.write(&inst, &small, branch.last(), false);
+        let del = bound_store.read(&inst, &Request { source: i, hour: 10, generation: 0, serial: 0, window: None });
+        assert!(matches!(del.found, Found::Reading { shows: 10, quality: Quality::Exact, .. }));
+    }
+    assert_eq!(bound_store.series_steppers(), crate::store::SERIES_STEPPERS, "stepper cache is bounded at SERIES_STEPPERS");
+}
+
+#[test]
+fn a_per_hour_series_read_counts_bytes_decoded_and_rows_built_at_1500_keys() {
+    const KEYS: u64 = 1_500;
+    let branch = Span::new(0, 719).unwrap();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+
+    let build = |period: u64| -> Vec<(i32, Vec<u8>)> {
+        let mut out = SeriesOut::new(ABSENT);
+        let mut hours = Vec::with_capacity(720);
+        for hour in branch.first()..=branch.last() {
+            out.begin(hour);
+            out.lit();
+            let h = u64::try_from(hour).unwrap();
+            for key in 0..KEYS {
+                let value = if period == 1 {
+                    i64::try_from(key * 10 + h).unwrap()
+                } else {
+                    let step = (h + (period - key % period)) / period;
+                    i64::try_from(key * 10 + step).unwrap()
+                };
+                out.set(key, Reading::Value(value));
+            }
+            let mut bytes = Vec::new();
+            if starts.contains(&hour) {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            hours.push((hour, bytes));
+        }
+        hours
+    };
+
+    let inst = scores();
+    let read_hour = |store: &mut Store, hour: i32| {
+        let found = store.read(&inst, &Request { source: 0, hour, generation: 0, serial: 0, window: None }).found;
+        let Found::Reading { shows, quality: Quality::Exact, content: Content::Table(state) } = found else {
+            panic!("hour {hour}: expected exact table state, got {found:?}");
+        };
+        assert_eq!((shows, state.table.len()), (hour, usize::try_from(KEYS).unwrap()));
+    };
+
+    for (label, period, max_bytes_per_hour) in [
+        ("every hour", 1u64, 16_000u64),
+        ("once a day", 24, 1_000),
+        ("once a week", 168, 250),
+    ] {
+        let root = Root::new(&format!("count-1500-{period}"), branch);
+        let hours = build(period);
+        let stored_bytes: usize = hours.iter().map(|(_, b)| b.len()).sum();
+        root.write(&inst, &hours, branch.last(), false);
+        let mut store = root.store();
+
+        read_hour(&mut store, 256);
+        let before_cost = store.cost();
+        let before_rows = store.series_rows_built();
+        let before_seeks = store.series_seeks();
+        for hour in 257..=511 {
+            read_hour(&mut store, hour);
+        }
+        let step_hours = 255u64;
+        let step_entries = store.cost().hour_entries - before_cost.hour_entries;
+        let step_bytes = store.cost().hour_bytes - before_cost.hour_bytes;
+        let step_rows = store.series_rows_built() - before_rows;
+        let step_seeks = store.series_seeks() - before_seeks;
+        assert_eq!(step_seeks, 0, "{label}: ordinary playback never seeks");
+        assert_eq!(step_entries, step_hours, "{label}: 1 hour entry decoded per hour");
+        let bytes_per_hour = step_bytes / step_hours;
+        let rows_per_hour = step_rows / step_hours;
+        assert!(bytes_per_hour <= max_bytes_per_hour, "{label}: {bytes_per_hour} B/h exceeds variant B bound {max_bytes_per_hour}");
+        assert_eq!(rows_per_hour, KEYS, "{label}: 1,500 rows built per changing hour");
+
+        let before_seed_cost = store.cost();
+        let before_seed_seeks = store.series_seeks();
+        read_hour(&mut store, 512);
+        let seed_step_bytes = store.cost().hour_bytes - before_seed_cost.hour_bytes;
+        assert_eq!(store.series_seeks(), before_seed_seeks, "{label}: crossing 511->512 steps without seeking");
+        assert_eq!(store.cost().hour_entries - before_seed_cost.hour_entries, 1);
+
+        let before_seek_mid = store.cost();
+        let before_seek_mid_rows = store.series_rows_built();
+        read_hour(&mut store, 384);
+        let seek_mid_entries = store.cost().hour_entries - before_seek_mid.hour_entries;
+        let seek_mid_bytes = store.cost().hour_bytes - before_seek_mid.hour_bytes;
+        let seek_mid_rows = store.series_rows_built() - before_seek_mid_rows;
+        assert_eq!(seek_mid_entries, 129, "{label}: seek to 384 reads segment 256..=384");
+        assert_eq!(seek_mid_rows, KEYS, "{label}: seek builds State once at target hour");
+
+        let before_seek_end = store.cost();
+        let before_seek_end_rows = store.series_rows_built();
+        read_hour(&mut store, 255);
+        let seek_end_entries = store.cost().hour_entries - before_seek_end.hour_entries;
+        let seek_end_bytes = store.cost().hour_bytes - before_seek_end.hour_bytes;
+        let seek_end_rows = store.series_rows_built() - before_seek_end_rows;
+        assert_eq!(seek_end_entries, 256, "{label}: worst-case seek to 255 reads segment 0..=255");
+        assert_eq!(seek_end_rows, KEYS, "{label}: worst-case seek builds State once");
+
+        eprintln!(
+            "1500-key series [{label}]: stored={stored_bytes} B | step={bytes_per_hour} B/h ({step_bytes} B / {step_hours} h), rows={rows_per_hour}/h, seed_cross={seed_step_bytes} B | seek_mid(129h)={seek_mid_bytes} B ({seek_mid_rows} rows) | seek_worst(256h)={seek_end_bytes} B ({seek_end_rows} rows)"
+        );
+    }
 }
