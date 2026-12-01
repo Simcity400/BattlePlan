@@ -147,6 +147,10 @@ impl Child {
     pub fn in_flight(&self) -> bool {
         matches!(self, Child::Starting { .. } | Child::Running { .. } | Child::Abandoned { .. } | Child::Stopping { .. })
     }
+
+    pub fn holds_files(&self) -> bool {
+        matches!(self, Child::Starting { .. } | Child::Running { .. } | Child::Abandoned { .. } | Child::Unanswered { .. } | Child::Stopping { .. })
+    }
 }
 
 impl Machine for Child {
@@ -415,14 +419,14 @@ impl Bakes {
             .collect()
     }
 
-    pub fn acting(&self, chain: &Chain) -> bool {
-        self.launches.values().any(|launch| launch.order.chain == *chain && launch.child.in_flight()) || self.rebuilds.iter().any(|rebuild| rebuild.chain == *chain && rebuild.now != Try::Waiting)
+    pub fn free(&self, chain: &Chain) -> bool {
+        !self.launches.values().any(|launch| launch.order.chain == *chain && launch.child.holds_files()) && !self.rebuilds.iter().any(|rebuild| rebuild.chain == *chain && rebuild.now != Try::Waiting)
     }
 
     fn advance(&mut self) -> Vec<BakeEffect> {
         let mut effects = Vec::new();
         for at in 0..self.rebuilds.len() {
-            if self.rebuilds[at].now != Try::Waiting || self.acting(&self.rebuilds[at].chain) {
+            if self.rebuilds[at].now != Try::Waiting || !self.free(&self.rebuilds[at].chain) {
                 continue;
             }
             let token = self.mint.next();
@@ -493,15 +497,10 @@ impl Bakes {
             rebuild.spent += seconds;
             if let Try::Due { left } = rebuild.now {
                 let left = left - seconds;
-                if left > 0.0 {
-                    rebuild.now = Try::Due { left };
-                    continue;
-                }
-                let token = self.mint.next();
-                rebuild.now = Try::Running { token };
-                effects.push(BakeEffect::Rebake { token, role: rebuild.role, branch: rebuild.chain.branch, part: rebuild.part.clone() });
+                rebuild.now = if left > 0.0 { Try::Due { left } } else { Try::Waiting };
             }
         }
+        effects.extend(self.advance());
         if !changed {
             return Outcome::Ignored(Ignored::Unchanged);
         }
@@ -515,7 +514,7 @@ impl Bakes {
         match outcome {
             Rebaked::Done => {
                 let rebuild = self.rebuilds.remove(at);
-                self.launches.retain(|_, launch| launch.order.chain != rebuild.chain || launch.child.in_flight() || matches!(launch.child, Child::Stuck { .. }));
+                self.launches.retain(|_, launch| launch.order.chain != rebuild.chain || launch.child.holds_files() || matches!(launch.child, Child::Stuck { .. }));
             }
             Rebaked::Failed(why) => {
                 let rebuild = self.rebuilds.remove(at);
@@ -553,7 +552,7 @@ impl Bakes {
                 if self.launches.values().any(|launch| launch.order.chain == order.chain && launch.child.live()) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                if self.acting(&order.chain) || self.rebuilds.iter().any(|rebuild| rebuild.chain == order.chain) {
+                if !self.free(&order.chain) || self.rebuilds.iter().any(|rebuild| rebuild.chain == order.chain) {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
                 let token = self.mint.next();
