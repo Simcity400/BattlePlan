@@ -90,6 +90,7 @@ pub struct ListArea {
     pub tops: Vec<(f32, f32)>,
     pub pieces: Vec<Piece>,
     pub rows: Vec<ListRow>,
+    pub tab_reserve: (bool, bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]

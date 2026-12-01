@@ -468,7 +468,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
             None => c.whole.rest.as_ref().is_some_and(|r| qualified(c.look(r))),
         });
         let share_tab = qualified(c.whole_look()) && c.whole.withheld.is_none() && c.whole.unsplit.is_none();
-        let (area, more) = list::area(c, rect, &lines, prior, |_| true, |line| legend_row(c, line, rect, (x, x + w), (val_tab, share_tab)));
+        let (area, more) = list::area(c, rect, &lines, (val_tab, share_tab), prior, |_| true, |line| legend_row(c, line, rect, (x, x + w), (val_tab, share_tab)));
         entries.extend(more);
         area
     });

@@ -64,7 +64,7 @@ pub fn steady(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
     n == descendants(&pm.rows, c.cols.parent, j) && (0..=n).all(|m| unchanged(Some((t, top + m)), Some((&pm.rows, j + m)), None))
 }
 
-pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Spoken)) -> (ListArea, Vec<Entry>) {
+pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], tab_reserve: (bool, bool), prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Spoken)) -> (ListArea, Vec<Entry>) {
     let mut tops = Vec::with_capacity(lines.len());
     let mut y = 0.0;
     for l in lines {
@@ -75,7 +75,10 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Pri
     let viewport = rect.height().max(0.0);
     let scroll = c.state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
     let (pm, mut old, settled) = match prior {
-        Some(p) if p.same => (Some(p.model), p.layout.list.as_mut().map(|l| std::mem::take(&mut l.rows)).unwrap_or_default(), p.layout.composition == c.composition()),
+        Some(p) if p.same => {
+            let same_tabs = p.layout.list.as_ref().is_some_and(|l| l.tab_reserve == tab_reserve);
+            (Some(p.model), p.layout.list.as_mut().map(|l| std::mem::take(&mut l.rows)).unwrap_or_default(), p.layout.composition == c.composition() && same_tabs)
+        }
         _ => (None, Vec::new(), false),
     };
     let context = settled && pm.is_some_and(&steady_too);
@@ -118,7 +121,7 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], prior: Option<&mut Pri
     }
     let entries = lines.iter().zip(&tops).map(|(l, span)| Entry { piece: l.piece.clone(), name: name_at(c, l), span: *span, node: None }).collect();
     let pieces = lines.iter().map(|l| l.piece.clone()).collect();
-    (ListArea { rect, extent, scroll, tops, pieces, rows }, entries)
+    (ListArea { rect, extent, scroll, tops, pieces, rows, tab_reserve }, entries)
 }
 
 pub fn rows_below(c: &Ctx2<'_, '_>, i: usize) -> usize {
@@ -298,7 +301,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     });
     let share_tab = qualified(c.whole_look()) && c.whole.withheld.is_none() && c.whole.unsplit.is_none();
     let cols = Columns { band_x0: rect.x0, band_x1: rect.x1, name_x, name_w, bar_x, bar_w, value_x, value_w, share_x, share_w, val_tab, share_tab };
-    let (list, mut entries) = area(c, rect, &lines, prior, |pm| parts_max(pm) == max, |line| part_row(c, line, &cols, (max, next_max), narrow));
+    let (list, mut entries) = area(c, rect, &lines, (val_tab, share_tab), prior, |pm| parts_max(pm) == max, |line| part_row(c, line, &cols, (max, next_max), narrow));
     entries.insert(0, Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) });
     if c.whole.unsplit.is_some() {
         let mut m = Vec::new();
