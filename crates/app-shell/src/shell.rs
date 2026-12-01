@@ -707,15 +707,19 @@ impl Shell {
         self.resting += input.dt;
     }
 
+    fn rested(&mut self) -> AppEvent {
+        AppEvent::Tick(std::mem::take(&mut self.resting))
+    }
+
     fn hidden(&mut self, input: FrameInput) {
         let _in = InFrame::enter();
         self.counts.hidden_turns += 1;
         self.time += input.dt;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
         self.redraw = true;
         self.deadline = f64::INFINITY;
-        let FrameInput { app, events, .. } = input;
-        let mut queue: VecDeque<AppEvent> = app.into();
+        let FrameInput { app, events, dt, .. } = input;
+        let mut queue: VecDeque<AppEvent> = [self.rested()].into();
+        queue.extend(app);
         let hiding = self.visible;
         if hiding {
             self.visible = false;
@@ -743,9 +747,9 @@ impl Shell {
 
     fn lost_turn(&mut self, input: FrameInput, why: String) -> FrameOutput {
         self.time += input.dt;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
-        let FrameInput { app, events, .. } = input;
-        let mut queue: VecDeque<AppEvent> = app.into();
+        let FrameInput { app, events, dt, .. } = input;
+        let mut queue: VecDeque<AppEvent> = [self.rested()].into();
+        queue.extend(app);
         queue.push_back(AppEvent::Tick(dt));
         self.drain(queue);
         self.cancel_pointer();
@@ -846,7 +850,7 @@ impl Shell {
         let cpu = cpu_now();
         let _in = InFrame::enter();
         self.counts.frames += 1;
-        let dt = std::mem::take(&mut self.resting) + input.dt;
+        let dt = self.resting + input.dt;
         self.time += input.dt;
         self.redraw = false;
         self.deadline = f64::INFINITY;
@@ -859,6 +863,8 @@ impl Shell {
         }
         self.replies();
         self.dashboard.offer();
+        let rested = self.rested();
+        self.drain([rested].into());
         self.drain(input.app.into());
         for event in input.events {
             self.route(event);
@@ -867,7 +873,7 @@ impl Shell {
             self.watched += 1;
             self.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
         }
-        self.drain([AppEvent::Tick(dt)].into());
+        self.drain([AppEvent::Tick(input.dt)].into());
         let out = self.chrome_pass(dt, input.focused);
         self.follow_resources();
         let sample = self.app.sample();
