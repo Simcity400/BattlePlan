@@ -300,17 +300,30 @@ impl Lane {
         self.writer.as_ref().is_some_and(|w| if self.hours { w.next_hour().is_none() } else { w.next_day().is_none() })
     }
 
+    fn misplaced(&mut self, hour: i32, fold: &dyn Fold) -> bool {
+        let Some(why) = fold.fault() else { return false };
+        self.done = Some(Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})"))));
+        true
+    }
+
     fn emit(&mut self, chunk: Span, hour: i32, fold: &mut dyn Fold) -> Result<(), Error> {
-        let Some(writer) = self.writer.as_mut() else { return Ok(()) };
+        if self.writer.is_none() {
+            return Ok(());
+        }
         let day = chunk.day_of(hour);
         self.bytes.clear();
         let changed = fold.take(&mut self.bytes);
-        if chunk.day_end(day) == hour {
+        let day_end = chunk.day_end(day) == hour;
+        let day_changed = day_end && {
             self.day_bytes.clear();
-            let day_changed = fold.take_day(&mut self.day_bytes);
-            if self.days && writer.next_day() == Some(day) {
-                writer.append_day_delta(day, day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
-            }
+            fold.take_day(&mut self.day_bytes)
+        };
+        if self.misplaced(hour, fold) {
+            return Ok(());
+        }
+        let Some(writer) = self.writer.as_mut() else { return Ok(()) };
+        if day_end && self.days && writer.next_day() == Some(day) {
+            writer.append_day_delta(day, day_changed.then_some(self.day_bytes.as_slice()), || fold.state())?;
         }
         if self.hours && writer.next_hour() == Some(hour) {
             writer.append_hour_delta(hour, changed.then_some(self.bytes.as_slice()), || fold.state())?;
@@ -367,6 +380,9 @@ pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &
                 }
                 fold.take(&mut lane.bytes);
                 fold.take_day(&mut lane.day_bytes);
+                if lane.misplaced(hour, fold) {
+                    return Ok(());
+                }
                 match acquire(cache, &lane.key, chunk, || fold.state())? {
                     Ok(mut writer) => {
                         if lane.days && chunk.day_end(0) == hour && writer.next_day() == Some(0) {

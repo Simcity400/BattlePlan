@@ -383,6 +383,10 @@ impl dataset::Fold for Counted {
         self.shown.take_day(out)
     }
 
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
     fn series(&mut self) -> Option<&mut SeriesOut> {
         Some(&mut self.out)
     }

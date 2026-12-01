@@ -114,6 +114,9 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
             for hour in chunk.first()..=last {
                 feed.hour(hour, &mut folds, &mut costs)?;
                 folds[0].chain().take(&mut scratch);
+                if let Some(why) = folds[0].chain().fault() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})")));
+                }
                 scratch.clear();
                 folds[0].stream_take(&mut scratch);
                 scratch.clear();
@@ -168,6 +171,9 @@ fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: 
         folds[0].stream_take(&mut scratch);
         scratch.clear();
         let changed = folds[0].chain().take(&mut scratch);
+        if let Some(why) = folds[0].chain().fault() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{why} (noticed at hour {hour})")));
+        }
         let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
         let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
         if !(changed || position.shows == hour || day_end || hour == chunk.first()) {

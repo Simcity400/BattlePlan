@@ -499,5 +499,44 @@ proptest::proptest! {
                 }
             }
         }
+        proptest::prop_assert_eq!(cells.fault(), None);
+        proptest::prop_assert_eq!(rows.fault(), None);
     }
+}
+
+#[test]
+fn a_cell_shown_cannot_place_is_named_not_dropped() {
+    let cases: [(&str, &dyn Fn(&mut crate::Shown<u32>)); 7] = [
+        ("row 9 is not shown", &|s| s.set_cell(9, 1, known(5))),
+        ("row 1 was removed or cleared earlier in the hour", &|s| {
+            s.remove(1);
+            s.set_cell(1, 1, known(5));
+        }),
+        ("row 1 has 2 columns, so column 7 is past its end", &|s| s.set_cell(1, 7, known(5))),
+        ("row 4 has 2 cells, so column 7 is past its end", &|s| {
+            row(s, 4, "DDD");
+            s.set_cell(4, 7, known(5));
+        }),
+        ("row 5 was set with 1 cells for 2 columns", &|s| s.set(5, RowKey::new("EEE#5"), vec![Cell::Empty])),
+        ("row 6 was set with a key another row already shows", &|s| s.set(6, RowKey::new("AAA#1"), vec![Cell::Empty, known(6)])),
+        ("the columns changed this hour and row 1 was not set whole", &|s| {
+            s.reset(vec![Column::new("name", "name"), Column::new("battalions", "Battalions"), Column::new("extra", "Extra")]);
+            s.set_cell(1, 1, known(5));
+        }),
+    ];
+    for (named, mistake) in cases {
+        let mut shown = shown_rows(&[1, 2]);
+        mistake(&mut shown);
+        shown.take(&mut Vec::new());
+        shown.take_day(&mut Vec::new());
+        let fault = shown.fault().unwrap_or_else(|| panic!("{named}: the mistake is named, not dropped"));
+        assert!(fault.starts_with(crate::MISPLACED) && fault.contains(named), "{named}: {fault}");
+    }
+    let mut shown = shown_rows(&[1, 2]);
+    shown.set_cell(1, 1, known(9));
+    row(&mut shown, 3, "CCC");
+    shown.remove(2);
+    shown.take(&mut Vec::new());
+    shown.take_day(&mut Vec::new());
+    assert_eq!(shown.fault(), None, "a fold that places every cell has no fault");
 }

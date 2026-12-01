@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Reader, Row, RowKey, Table, TableDelta, Writer};
@@ -365,6 +366,15 @@ pub struct Shown<K> {
     population: Option<Population>,
     reset: Option<Vec<Column>>,
     day: Day<K>,
+    fault: Option<String>,
+}
+
+pub const MISPLACED: &str = "the fold set a cell it could not place";
+
+fn misplaced(fault: &mut Option<String>, why: impl FnOnce() -> String) {
+    if fault.is_none() {
+        *fault = Some(format!("{MISPLACED}: {}", why()));
+    }
 }
 
 enum Was {
@@ -460,8 +470,9 @@ impl<K: Ord + Copy> Day<K> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record and the output together")]
-fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, w: &mut Writer) -> bool {
+fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: &mut Writer) -> bool {
     let rows = base.table.rows();
+    let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
     let mut inserted: Vec<(K, RowKey, Vec<Cell>)> = Vec::new();
     let mut changed: Vec<(usize, usize, Cell)> = Vec::new();
@@ -482,10 +493,13 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<
             _ => found.insert((id, ids.binary_search(&id))).1,
         };
         let Ok(at) = at else {
-            debug_assert!(false, "a cell is set only on a row that is shown");
+            misplaced(fault, || format!("row {id:?} is not shown, so column {column} has nowhere to go"));
             continue;
         };
-        let old = &rows[at].cells[column as usize];
+        let Some(old) = rows[at].cells.get(column as usize) else {
+            misplaced(fault, || format!("row {id:?} has {width} columns, so column {column} is past its end"));
+            continue;
+        };
         if *old != cell {
             if let Some(day) = day.as_deref_mut() {
                 day.cell(at, id, column as usize, old);
@@ -495,6 +509,10 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<
     }
     drop(set);
     for (id, want) in changes {
+        if let Some((_, cells)) = want.as_ref().filter(|(_, cells)| cells.len() != width) {
+            misplaced(fault, || format!("row {id:?} was set with {} cells for {width} columns", cells.len()));
+            continue;
+        }
         match (ids.binary_search(&id), want) {
             (Err(_), None) => {}
             (Ok(at), None) => {
@@ -526,6 +544,17 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<
                     }
                 }
             }
+        }
+    }
+    if !inserted.is_empty() {
+        let kept = |at: usize| removed.binary_search(&at).is_err();
+        let doubled: Vec<K> = {
+            let mut taken: BTreeSet<&RowKey> = BTreeSet::new();
+            inserted.iter().filter(|(_, key, _)| !taken.insert(key) || base.table.position(key).is_some_and(kept)).map(|(id, ..)| *id).collect()
+        };
+        for id in doubled {
+            misplaced(fault, || format!("row {id:?} was set with a key another row already shows"));
+            inserted.retain(|(other, ..)| *other != id);
         }
     }
     changed.sort_by_key(|&(at, column, _)| (at, column));
@@ -594,14 +623,15 @@ fn advance<K: Ord + Copy>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<
     if let Some(day) = day {
         day.marks = next_marks;
     }
-    let applied = base.table.change(&table);
-    debug_assert!(applied.is_ok(), "a fold's own delta applies to its shown state");
+    if let Err(why) = base.table.change(&table) {
+        misplaced(fault, || format!("the hour's rows do not apply to the shown table: {why:?}"));
+    }
     true
 }
 
-impl<K: Ord + Copy> Shown<K> {
+impl<K: Ord + Copy + Debug> Shown<K> {
     pub fn new(columns: Vec<Column>) -> Self {
-        Self { state: State::new(Table::new(columns)), ids: Vec::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new() }
+        Self { state: State::new(Table::new(columns)), ids: Vec::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -614,10 +644,20 @@ impl<K: Ord + Copy> Shown<K> {
 
     pub fn set_cell(&mut self, id: K, column: usize, cell: Cell) {
         match self.rows.get_mut(&id) {
-            Some(Some((_, cells))) => cells[column] = cell,
-            Some(None) => {}
+            Some(Some((_, cells))) => match cells.get_mut(column) {
+                Some(at) => *at = cell,
+                None => {
+                    let width = cells.len();
+                    misplaced(&mut self.fault, || format!("row {id:?} has {width} cells, so column {column} is past its end"));
+                }
+            },
+            Some(None) => misplaced(&mut self.fault, || format!("row {id:?} was removed or cleared earlier in the hour, so column {column} has nowhere to go")),
             None => self.cells.push((id, u32::try_from(column).unwrap_or(u32::MAX), cell)),
         }
+    }
+
+    pub fn fault(&self) -> Option<&str> {
+        self.fault.as_deref()
     }
 
     pub fn has(&self, id: K) -> bool {
@@ -684,7 +724,11 @@ impl<K: Ord + Copy> Shown<K> {
             }
             None => {
                 self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
-                self.day_delta(&mut w)
+                let (changed, lost) = self.day_delta(&mut w);
+                if let Some(id) = lost {
+                    misplaced(&mut self.fault, || format!("row {id:?} changed within the day but is not shown at its end"));
+                }
+                changed
             }
         };
         self.day.began(self.ids.len());
@@ -694,7 +738,8 @@ impl<K: Ord + Copy> Shown<K> {
         changed
     }
 
-    fn day_delta(&self, w: &mut Writer) -> bool {
+    fn day_delta(&self, w: &mut Writer) -> (bool, Option<K>) {
+        let mut lost = None;
         crate::fold::visit(self.day.rows.len() + self.day.cells.len());
         let rows = self.state.table.rows();
         let mut removed: Vec<usize> = Vec::new();
@@ -724,7 +769,7 @@ impl<K: Ord + Copy> Shown<K> {
         for (id, column, was) in self.day.cells.iter().filter(|(id, ..)| self.day.rows.is_empty() || !self.day.rows.contains_key(id)) {
             at += self.ids[at..].iter().take_while(|other| *other < id).count();
             if self.ids.get(at) != Some(id) {
-                debug_assert!(false, "a cell changed within the day belongs to a row shown all day");
+                lost.get_or_insert(*id);
                 continue;
             }
             if !was.same(&rows[at].cells[*column as usize]) {
@@ -737,13 +782,14 @@ impl<K: Ord + Copy> Shown<K> {
         let population = (self.day.population != self.state.population).then_some(&self.state.population);
         let delta = Delta { missing, population, removed, inserted, cells };
         if delta.is_empty() {
-            return false;
+            return (false, lost);
         }
         delta.encode(w);
-        true
+        (true, lost)
     }
 
-    fn day_start(&self) -> State {
+    fn day_start(&self) -> (State, bool) {
+        let mut whole = true;
         crate::fold::visit(self.ids.len());
         let mut table = Table::new(self.state.table.columns().to_vec());
         let rows = self.state.table.rows();
@@ -751,8 +797,7 @@ impl<K: Ord + Copy> Shown<K> {
         let mut began = self.day.cells.iter().peekable();
         let mut push = |image: &Image| {
             if let Some((key, cells)) = image {
-                let pushed = table.push(key.clone(), cells.clone());
-                debug_assert!(pushed.is_ok(), "the day began with each row once");
+                whole &= table.push(key.clone(), cells.clone()).is_ok();
             }
         };
         for (at, id) in self.ids.iter().enumerate() {
@@ -773,26 +818,33 @@ impl<K: Ord + Copy> Shown<K> {
             }
         }
         images.for_each(|(_, image)| push(image));
-        State { table, missing: self.day.missing.clone(), population: self.day.population.clone() }
+        (State { table, missing: self.day.missing.clone(), population: self.day.population.clone() }, whole)
     }
 
     fn take_reset(&mut self, columns: Vec<Column>, w: &mut Writer) -> bool {
         if self.day.start.is_none() {
             self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
-            self.day.start = Some(self.day_start());
+            let (start, whole) = self.day_start();
+            if !whole {
+                misplaced(&mut self.fault, || "the day's starting rows do not rebuild into one table".to_owned());
+            }
+            self.day.start = Some(start);
         }
         self.day.began(0);
         let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
         let mut table = Table::new(columns);
         self.ids.clear();
         crate::fold::visit(self.rows.len());
-        debug_assert!(self.cells.iter().all(|(id, ..)| self.rows.contains_key(id)), "a column change rebuilds every row whole");
+        if let Some(&(id, column, _)) = self.cells.iter().find(|(id, ..)| !self.rows.contains_key(id)) {
+            misplaced(&mut self.fault, || format!("the columns changed this hour and row {id:?} was not set whole, so column {column} has nowhere to go"));
+        }
         self.cells.clear();
         for (id, row) in std::mem::take(&mut self.rows) {
-            if let Some((key, cells)) = row
-                && table.push(key, cells).is_ok()
-            {
-                self.ids.push(id);
+            if let Some((key, cells)) = row {
+                match table.push(key, cells) {
+                    Ok(_) => self.ids.push(id),
+                    Err(why) => misplaced(&mut self.fault, || format!("row {id:?} does not fit the new columns: {why:?}")),
+                }
             }
         }
         let population = self.population.take().unwrap_or_else(|| self.state.population.clone());
@@ -810,7 +862,7 @@ impl<K: Ord + Copy> Shown<K> {
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
         let day = self.day.start.is_none().then_some(&mut self.day);
-        let changed = advance(&mut self.state, &mut self.ids, changes, &mut singles, missing, population, day, w);
+        let changed = advance(&mut self.state, &mut self.ids, changes, &mut singles, missing, population, day, &mut self.fault, w);
         self.cells = singles;
         changed
     }
