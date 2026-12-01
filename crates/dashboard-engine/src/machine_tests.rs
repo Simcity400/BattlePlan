@@ -17,7 +17,7 @@ use widget_core::{Body, Ctx, Direction, Family, Fixed, Format, Panel, Reason, Te
 use widget_table::{TableBuilder, TableFamily, TableModel};
 
 use crate::cadence::{Clock, on_grid, stride};
-use crate::core::{Content, Damage, Delivery, Found, Progress, Request};
+use crate::core::{AHEAD, Content, Damage, Delivery, Found, Progress, Request};
 use crate::hosted::{BuiltProgram, model};
 use crate::page::{Page, Placement};
 use crate::store::{Read, window_at};
@@ -553,7 +553,8 @@ impl Run {
 
     fn ask(&mut self, requests: Vec<Request>) -> Vec<u64> {
         let snapshot = self.world.now;
-        requests
+        let sources: HashSet<usize> = requests.iter().map(|r| r.source).collect();
+        let tags = requests
             .into_iter()
             .map(|request| {
                 self.tags += 1;
@@ -561,7 +562,18 @@ impl Run {
                 self.pending.push(Pending { tag: self.tags, request, then: snapshot, damaged: self.world.damaged.clone() });
                 self.tags
             })
-            .collect()
+            .collect();
+        let g = self.clock.generation;
+        for source in sources {
+            let mut asked: Vec<(i32, u64)> = self.live.iter().filter(|(_, (r, _))| r.source == source && r.generation == g).map(|(tag, (r, _))| (r.hour, *tag)).collect();
+            if asked.len() > AHEAD + 1 {
+                asked.sort_unstable();
+                for (_, tag) in &asked[AHEAD + 1..] {
+                    self.live.remove(tag);
+                }
+            }
+        }
+        tags
     }
 
     fn bars(&self, widget: usize, content: &Content, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, String> {
@@ -1310,6 +1322,21 @@ fn a_cut_settles_what_an_earlier_transition_left_moving() {
         Op::Deliver { pick: 0 },
     ];
     assert_eq!(play(&quiet(1_092, 1_130, 950), &ops), Ok(()));
+}
+
+#[test]
+fn an_ask_the_bound_forgot_is_not_the_hour_a_stride_is_read_at() {
+    let ops = [
+        Op::Seek { to: 960, playing: false },
+        Op::Seek { to: 1_076, playing: false },
+        Op::Report,
+        Op::Play { advance: 14.681_659_561_220_894, speed: 0, playing: false },
+        Op::Play { advance: 25.542_252_258_580_12, speed: 3, playing: true },
+        Op::Play { advance: 11.308_041_273_333_775, speed: 3, playing: true },
+        Op::Play { advance: 4.509_423_985_616_923, speed: 3, playing: true },
+        Op::Play { advance: 22.322_193_960_344_38, speed: 4, playing: true },
+    ];
+    assert_eq!(play(&Case { fades: false, ..quiet(970, 950, 950) }, &ops), Ok(()));
 }
 
 #[test]
