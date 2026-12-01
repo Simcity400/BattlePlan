@@ -698,6 +698,11 @@ impl App {
                         let shortcut = *shortcut;
                         out.extend(self.shortcut(shortcut));
                     }
+                    if let InputEffect::Released { pointers, .. } = &effect
+                        && pointers.iter().any(|(owner, _, _)| matches!(owner, crate::input::Surface::Chrome | crate::input::Surface::Text(_)))
+                    {
+                        out.extend(self.playback.step(PlaybackEvent::ScrubEnd).map(|never| match never {}).effects());
+                    }
                     out.push(AppEffect::Input(effect));
                 }
                 Outcome::Applied(out)

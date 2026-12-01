@@ -710,10 +710,10 @@ impl Shell {
         }
         queue.push_back(AppEvent::Tick(dt));
         self.drain(queue);
-        self.absorb(events);
         if hiding {
             self.cancel_pointer();
         }
+        self.absorb(events);
         self.replies();
     }
 
@@ -725,16 +725,7 @@ impl Shell {
     }
 
     fn cancel_pointer(&mut self) {
-        use app_state::input::Button;
-        let at = self.routing.pointer.unwrap_or(egui::Pos2::ZERO);
-        for (button, native) in [(Button::Primary, egui::PointerButton::Primary), (Button::Secondary, egui::PointerButton::Secondary), (Button::Middle, egui::PointerButton::Middle)] {
-            if self.app.input().holder(crate::input::POINTER).is_none() {
-                break;
-            }
-            self.routing.event = Some(egui::Event::PointerButton { pos: at, button: native, pressed: false, modifiers: egui::Modifiers::NONE });
-            self.drain([AppEvent::Input(InputEvent::PointerUp { pointer: crate::input::POINTER, button })].into());
-            self.routing.event = None;
-        }
+        self.drain([AppEvent::Input(InputEvent::PointerCancel { pointer: crate::input::POINTER })].into());
     }
 
     fn lost_turn(&mut self, input: FrameInput, why: String) -> FrameOutput {
@@ -744,8 +735,8 @@ impl Shell {
         let mut queue: VecDeque<AppEvent> = app.into();
         queue.push_back(AppEvent::Tick(dt));
         self.drain(queue);
-        self.absorb(events);
         self.cancel_pointer();
+        self.absorb(events);
         self.lose_device(why);
         FrameOutput { exit: self.exit, platform: None }
     }
@@ -962,13 +953,14 @@ impl Shell {
             self.due_for("chrome repaint", delay);
         }
         let mut queue = VecDeque::new();
+        let focus = self.app.input().focus();
+        match out.typing.map(Surface::Text) {
+            Some(field) if focus != field => queue.push_back(AppEvent::Input(InputEvent::Focus(field))),
+            None if matches!(focus, Surface::Text(_)) => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
+            _ => {}
+        }
         if out.typing != self.typing {
             self.typing = out.typing;
-            match out.typing {
-                Some(field) => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Text(field)))),
-                None if matches!(self.app.input().focus(), Surface::Text(_)) => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
-                None => {}
-            }
             if out.typing == Some(app_state::input::Field::Search) {
                 queue.push_back(AppEvent::Library(LibraryEvent::Refresh));
             }
@@ -1378,8 +1370,10 @@ impl Shell {
                 self.routing.event = Some(event);
                 self.drain([AppEvent::Input(input)].into());
                 self.routing.event = None;
+                let focus = self.app.input().focus();
                 if let Some(over) = pressed
-                    && self.app.input().focus() != over
+                    && focus != over
+                    && !(over == Surface::Chrome && matches!(focus, Surface::Text(_)))
                 {
                     self.drain([AppEvent::Input(InputEvent::Focus(over))].into());
                 }
@@ -1458,7 +1452,7 @@ impl Shell {
         let mut from = focused;
         match event {
             egui::Event::PointerMoved(at) => {
-                let over = self.dashboard.widget_at(px(*at));
+                let over = focused;
                 from = over;
                 intents.extend(self.dashboard.hover(over, &cx));
                 if let Some(over) = over {
@@ -1472,11 +1466,7 @@ impl Shell {
                     egui::PointerButton::Secondary => widget_core::Button::Secondary,
                     _ => widget_core::Button::Primary,
                 };
-                let target = match to {
-                    Surface::Widget(_) => focused,
-                    _ => self.dashboard.widget_at(px(*pos)),
-                };
-                if let Some(over) = target {
+                if let Some(over) = focused {
                     from = Some(over);
                     let point = self.dashboard.page_point(px(*pos));
                     let input = if *pressed { dashboard_engine::Input::Press(point, button) } else { dashboard_engine::Input::Release(point, button) };
@@ -1490,7 +1480,7 @@ impl Shell {
             }
             egui::Event::MouseWheel { delta, .. } => {
                 if let Some(at) = self.routing.pointer
-                    && let Some(over) = self.dashboard.widget_at(px(at))
+                    && let Some(over) = focused
                 {
                     let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: scene_marks::Point::new(delta.x, delta.y) };
                     let handled = self.dashboard.input(over, &cx, input);
@@ -1930,8 +1920,10 @@ impl Shell {
             }
             AppEffect::Input(InputEffect::Released { pointers, keys }) => {
                 let at = self.routing.pointer.unwrap_or(egui::Pos2::ZERO);
-                for (owner, _) in pointers {
-                    self.give(owner, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+                for (owner, _, buttons) in pointers {
+                    for button in buttons.into_iter().filter_map(crate::input::native) {
+                        self.give(owner, egui::Event::PointerButton { pos: at, button, pressed: false, modifiers: egui::Modifiers::NONE });
+                    }
                     self.give(owner, egui::Event::PointerGone);
                 }
                 for (owner, code) in keys {
