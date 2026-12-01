@@ -38,11 +38,13 @@ pub const REFUSED: &str = "refused";
 pub const FLAGS: &str = "flags";
 pub const BACKDROP_IMAGE: &str = "backdrop image";
 pub const NO_IMAGE_BACKDROP: &str = "The backdrop image is stored, but the renderer can’t draw an image backdrop yet, so the backdrop is solid.";
-pub const FINISH_ROUNDS: u32 = 64;
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
 pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
 pub const SCRAMBLE_SHIFT: u32 = 33;
 pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it closed";
+pub const NOT_SAVED: &str = "BattlePlan closed, but its last save failed";
+pub const HELD_BY_SCRIPT: &str = "held by the script";
+pub const FINISH_SECONDS: u64 = 10;
 pub type Pixels = [u32; 2];
 
 fn rebuilding(damage: &dashboard_engine::Damage) -> String {
@@ -247,6 +249,7 @@ pub struct Shell {
     pub(crate) published: crate::publish::Shared,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    finish_budget: std::time::Duration,
     baking: Option<String>,
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
@@ -392,6 +395,7 @@ impl Shell {
             published: Arc::default(),
             dispatched: Vec::new(),
             held_pool: None,
+            finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
             baking: None,
             rebakes: (0, 0),
             intents: Vec::new(),
@@ -477,17 +481,33 @@ impl Shell {
 
     pub fn finish(&mut self) -> Result<(), String> {
         use app_state::snapshot::Request;
-        let mut left = Vec::new();
-        for _ in 0..FINISH_ROUNDS {
-            self.settle();
+        let deadline = std::time::Instant::now() + self.finish_budget;
+        self.lane.hold(false);
+        loop {
+            while self.pool.in_flight() > 0 {
+                match self.pool.wait_until(deadline) {
+                    Some(done) => self.held.push(done),
+                    None => break,
+                }
+            }
             self.replies();
             self.pump();
-            left = self.app.snapshot().awaiting.into_iter().filter(|awaited| matches!(awaited.request, Request::Settings | Request::Layouts | Request::Notes | Request::Files)).collect();
+            let left: Vec<_> = self.app.snapshot().awaiting.into_iter().filter(|awaited| matches!(awaited.request, Request::Settings | Request::Layouts | Request::Notes | Request::Files)).collect();
             if left.is_empty() && self.pool.in_flight() == 0 && self.held.is_empty() {
-                return Ok(());
+                break;
+            }
+            if self.pool.in_flight() > 0 && std::time::Instant::now() >= deadline || self.pool.in_flight() == 0 && self.held.is_empty() {
+                let doing = self.pool.doing();
+                return Err(format!("{NOT_SETTLED}: waiting for {left:?}; still running: {}", if doing.is_empty() { "nothing".to_owned() } else { doing.join(", ") }));
             }
         }
-        Err(format!("{NOT_SETTLED}: {left:?}"))
+        let writes = self.app.snapshot().writes;
+        let failed: Vec<String> = [("settings", writes.settings), ("pages and layouts", writes.layouts), ("campaign notes", writes.notes)].into_iter().filter(|(_, write)| write.state == "failed").map(|(name, write)| format!("the {name}: {}", write.why.unwrap_or_default())).collect();
+        if failed.is_empty() { Ok(()) } else { Err(format!("{NOT_SAVED}: {}", failed.join("; "))) }
+    }
+
+    pub fn finish_within(&mut self, budget: std::time::Duration) {
+        self.finish_budget = budget;
     }
 
     pub fn shutdown(&mut self) {
@@ -1441,7 +1461,7 @@ impl Shell {
             let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
             for _ in 0..self.pool.threads() {
                 let gate = Arc::clone(&gate);
-                self.pool.run(move || {
+                self.pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
                     let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
                     while *waiting {
                         waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
@@ -1557,7 +1577,7 @@ impl Shell {
         let awaiting = self.app.snapshot().awaiting;
         for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
             self.dispatched.push((job.request, job.token, Arc::clone(&job.stopped)));
-            self.pool.run(job.run, job.failed);
+            self.pool.run_named(job.label, job.run, job.failed);
         }
     }
 

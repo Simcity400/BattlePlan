@@ -108,6 +108,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         }
         Ok(())
     };
+    let play = || -> Result<(), String> {
     for step in steps {
         match script::action(step)? {
             Action::App(event) => app.push(event),
@@ -136,6 +137,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::HoldFiles(held) => shell.hold_files(held),
             Action::HoldPool(held) => shell.hold_pool(held),
+            Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
             Action::Say(text) => script::say(&text)?,
             Action::WaitInput => script::wait_input()?,
             Action::FailWrites(writes) => shell.fail_writes(writes),
@@ -185,15 +187,15 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     if !app.is_empty() || !events.is_empty() {
         turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
     }
-    shell.finish()?;
-    if let Some(path) = run.shot {
-        write_shot(&shell, &target.shot(shell.gpu())?, path)?;
-    }
-    if let Some(path) = run.snapshot {
-        write_snapshot(&shell, path)?;
-    }
-    shell.shutdown();
     Ok(())
+    };
+    let played = play();
+    let finished = shell.finish();
+    let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| write_shot(&shell, &shot, path)));
+    let snapshot = run.snapshot.map_or(Ok(()), |path| write_snapshot(&shell, path));
+    shell.shutdown();
+    let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
 pub fn quiet() -> Arc<dyn Fn() + Send + Sync> {
