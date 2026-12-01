@@ -102,6 +102,53 @@ pub enum Action {
 }
 
 pub const CONFINED: &str = "A script step only touches files under the data folder or the scratch folder its script names first";
+pub const NEEDS_DATA: &str = "Fixture and fault script steps need an explicit --data folder outside the default profile";
+
+impl Action {
+    pub fn fixture_step(&self) -> Option<&'static str> {
+        match self {
+            Action::App(_) => Some("app"),
+            Action::ReplaceOnOpen(_) => Some("replace-on-open"),
+            Action::Rename(_) => Some("rename"),
+            Action::Damage(_) => Some("damage"),
+            Action::HoldWriter(_) => Some("hold-writer"),
+            Action::HoldFiles(_) => Some("hold-files"),
+            Action::HoldPool(_) => Some("hold-pool"),
+            Action::FailWrites(_) => Some("fail-writes"),
+            Action::UnconfirmWrites(_) => Some("unconfirm-writes"),
+            Action::FailJobs(_) => Some("fail-jobs"),
+            Action::FinishBudget(_) => Some("finish-budget"),
+            Action::Scramble(_) => Some("scramble"),
+            Action::DeviceLost => Some("device-lost"),
+            Action::Timeout(_) => Some("timeout"),
+            Action::Scratch(_) => Some("scratch"),
+            Action::DownOn(_)
+            | Action::MoveBy { .. }
+            | Action::UpHere
+            | Action::Until { .. }
+            | Action::Input(_)
+            | Action::Press(_)
+            | Action::RetryWidget(_)
+            | Action::Frames { .. }
+            | Action::Settle
+            | Action::WaitBakes
+            | Action::Visible(_)
+            | Action::OsClick(_)
+            | Action::Say(_)
+            | Action::WaitInput
+            | Action::Resize(_)
+            | Action::Shot(_)
+            | Action::Snapshot(_) => None,
+        }
+    }
+}
+
+pub fn allow(action: &Action, explicit_data: bool) -> Result<(), String> {
+    match action.fixture_step() {
+        Some(name) if !explicit_data => Err(format!("{NEEDS_DATA}: “{name}” was refused.")),
+        _ => Ok(()),
+    }
+}
 
 pub fn parse(text: &str) -> Result<Vec<Step>, String> {
     let steps: Vec<Step> = serde_json::from_str(text).map_err(|error| format!("The script isn’t a list of steps this BattlePlan reads: {error}"))?;
@@ -193,5 +240,50 @@ fn pointer_button(button: Option<Press>) -> egui::PointerButton {
     match button {
         Some(Press::Secondary) => egui::PointerButton::Secondary,
         Some(Press::Primary) | None => egui::PointerButton::Primary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_and_fault_steps_require_an_explicit_data_folder() {
+        let fixtures = [
+            Action::App(Box::new(AppEvent::Tick(0.0))),
+            Action::ReplaceOnOpen(PathBuf::from("a")),
+            Action::Rename([PathBuf::from("a"), PathBuf::from("b")]),
+            Action::Damage(PathBuf::from("a")),
+            Action::HoldWriter(PathBuf::from("a")),
+            Action::HoldFiles(true),
+            Action::HoldPool(true),
+            Action::FailWrites(1),
+            Action::UnconfirmWrites(1),
+            Action::FailJobs(1),
+            Action::FinishBudget(0),
+            Action::Scramble(1),
+            Action::DeviceLost,
+            Action::Timeout(1),
+            Action::Scratch(PathBuf::from("a")),
+        ];
+        for step in &fixtures {
+            let name = step.fixture_step().expect("classified as fixture/fault");
+            let refused = allow(step, false).expect_err("refused without --data");
+            assert!(refused.contains(NEEDS_DATA) && refused.contains(name), "{refused}");
+            assert!(allow(step, true).is_ok(), "{name} allowed with explicit --data");
+        }
+        let user_steps = [
+            Action::Frames { count: 1, dt: 0.0 },
+            Action::Settle,
+            Action::Say("ready".into()),
+            Action::WaitInput,
+            Action::Press("Settings".into()),
+            Action::Visible(false),
+            Action::Snapshot(PathBuf::from("out.json")),
+            Action::Shot(PathBuf::from("out.png")),
+        ];
+        for step in &user_steps {
+            assert!(allow(step, false).is_ok(), "user/record step allowed without --data");
+        }
     }
 }

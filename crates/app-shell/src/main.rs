@@ -42,7 +42,8 @@ fn folders(args: &Args) -> Result<(Folders, app_state::settings::Folders), Strin
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let baker = args.baker.clone().unwrap_or_else(|| app_shell::bake::beside(&exe));
-    Ok((Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), baker, roots }, set_aside))
+    let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
+    Ok((Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), baker, roots, explicit_data }, set_aside))
 }
 
 fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {

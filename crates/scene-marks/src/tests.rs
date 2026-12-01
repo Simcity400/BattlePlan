@@ -1784,14 +1784,17 @@ fn a_clip_beyond_the_widget_limit_is_refused_by_name_and_draws_nothing() {
 #[test]
 fn two_rectangles_with_colliding_hashes_are_two_clips() {
     let (p, q) = (Rect::new(0.0, 1.0, 262_144.0, 10.0), Rect::new(0.0, -1.0, 262_144.5, 10.0));
-    assert_eq!(Key::of(crate::builder::clip_bits(p)), Key::of(crate::builder::clip_bits(q)), "the two share a 64-bit key");
-    let mut b = SceneBuilder::new();
-    let ids: Vec<ClipId> = (0..70_000).map(|i| b.clip(if i % 2 == 0 { p } else { q })).collect();
-    assert_ne!(ids[0], ids[1]);
-    assert!(ids.iter().step_by(2).all(|&id| id == ids[0]) && ids.iter().skip(1).step_by(2).all(|&id| id == ids[1]));
-    let build = b.finish();
-    assert_eq!(build.clips, [p, q]);
-    assert!(build.faults().is_empty());
+    let (first, second) = (Key::of(crate::builder::clip_bits(p)), Key::of(crate::builder::clip_bits(q)));
+    crate::key::with_key_remap(second, first, || {
+        assert_eq!(Key::of(crate::builder::clip_bits(p)), Key::of(crate::builder::clip_bits(q)), "the two share a 64-bit key");
+        let mut b = SceneBuilder::new();
+        let ids: Vec<ClipId> = (0..70_000).map(|i| b.clip(if i % 2 == 0 { p } else { q })).collect();
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids.iter().step_by(2).all(|&id| id == ids[0]) && ids.iter().skip(1).step_by(2).all(|&id| id == ids[1]));
+        let build = b.finish();
+        assert_eq!(build.clips, [p, q]);
+        assert!(build.faults().is_empty());
+    });
 }
 
 #[test]
@@ -2656,8 +2659,9 @@ fn band_to() -> BandEdges {
 
 fn banded(b: &mut SceneBuilder, edges: Tween<BandEdges>, colour: u32) {
     let style = BandStyle::solid(Color::hex(colour)).curvature(0.5);
+    b.own(Some((Key::of("band hit"), Reach::EXACT)));
     b.band(Key::of("band"), (20.0, 220.0), edges, &style);
-    b.legacy_hit_band(Key::of("band hit"), (20.0, 220.0), edges, 0.5);
+    b.own(None);
 }
 
 #[test]
@@ -2771,7 +2775,9 @@ fn a_band_translated_from_a_large_origin_hits_its_shaded_pixel() {
     let mut b = SceneBuilder::new();
     let slot = b.slot(Key::of("far"), Transform::translate(0.0, -far));
     b.set_slot(slot);
-    b.legacy_hit_band(Key::of("band hit"), (0.0, 10.0), Tween::new(flat(far, far + 2.0), flat(far + 2.0, far + 4.0)), 0.0);
+    b.own(Some((Key::of("band hit"), Reach::EXACT)));
+    b.band(Key::of("band"), (0.0, 10.0), Tween::new(flat(far, far + 2.0), flat(far + 2.0, far + 4.0)), &BandStyle::solid(Color::hex(0x3d8bf0)));
+    b.own(None);
     scene.reconcile_from(&mut b, Fades::NONE);
     scene.set_fraction(0.5);
     assert_eq!(scene.hit(Point::new(5.5, 0.5)), Some(Key::of("band hit")), "the shader mixes the edges to 0 and 4 before it translates them");
@@ -2801,17 +2807,18 @@ fn crossed_band_is_empty() {
     let band = |edges: Tween<BandEdges>| {
         let mut scene = Scene::new();
         let mut b = SceneBuilder::new();
+        b.own(Some((Key::of("band hit"), Reach::EXACT)));
         b.band(Key::of("band"), (0.0, 100.0), edges, &style);
-        b.legacy_hit_band(Key::of("band hit"), (0.0, 100.0), edges, 0.0);
+        b.own(None);
         scene.reconcile_from(&mut b, Fades::NONE);
         scene
     };
     let crossed = band(Tween::from(BandEdges { a0: 10.0, a1: 30.0, b0: 30.0, b1: 10.0 }));
     assert_eq!(crossed.hit(Point::new(25.0, 20.0)), None, "a crossed band hits nothing");
     assert!(crossed.draw_list().iter().all(|(r, _)| r.kind != record::kind::BAND), "and draws nothing");
-    assert_eq!(&*crossed.faults(), [fault(FaultKind::CrossedBand, Key::of("band"), None), fault(FaultKind::CrossedBand, Key::of("band hit"), None)]);
+    assert_eq!(&*crossed.faults(), [fault(FaultKind::CrossedBand, Key::of("band"), None)]);
     let turning = band(Tween::new(BandEdges { a0: 10.0, a1: 30.0, b0: 20.0, b1: 40.0 }, BandEdges { a0: 30.0, a1: 10.0, b0: 40.0, b1: 20.0 }));
-    assert!(turning.faults().iter().all(|f| f.kind == FaultKind::CrossedBand) && turning.faults().len() == 2, "edges that swap between readings cross on the way: {}", turning.faults());
+    assert!(turning.faults().iter().all(|f| f.kind == FaultKind::CrossedBand) && turning.faults().len() == 1, "edges that swap between readings cross on the way: {}", turning.faults());
     for (a0, a1, b0, b1) in [(10.0, 30.0, 20.0, 40.0), (30.0, 10.0, 40.0, 20.0), (20.0, 20.0, 10.0, 30.0)] {
         let valid = band(Tween::from(BandEdges { a0, a1, b0, b1 }));
         assert!(valid.faults().is_empty(), "either edge may be the upper one: {}", valid.faults());
@@ -2826,7 +2833,9 @@ fn scaled_narrow_band_hits_its_midpoint() {
     let mut b = SceneBuilder::new();
     let slot = b.slot(Key::of("narrow"), Transform { scale: Point::new(2f32.powi(27), 1.0), ..Transform::IDENTITY });
     b.set_slot(slot);
-    b.legacy_hit_band(Key::of("band hit"), (0.0, 2f32.powi(-21)), BandEdges { a0: 10.0, a1: 20.0, b0: 70.0, b1: 80.0 }, 0.0);
+    b.own(Some((Key::of("band hit"), Reach::EXACT)));
+    b.band(Key::of("band"), (0.0, 2f32.powi(-21)), BandEdges { a0: 10.0, a1: 20.0, b0: 70.0, b1: 80.0 }, &BandStyle::solid(Color::hex(0x3d8bf0)));
+    b.own(None);
     scene.reconcile_from(&mut b, Fades::NONE);
     let key = Some(Key::of("band hit"));
     assert_eq!(scene.hit(Point::new(32.0, 45.0)), key, "64 px wide on screen, the band covers 40 to 50 at x = 32");
@@ -2849,8 +2858,9 @@ fn infinite_band_endpoint_has_no_hit() {
     for (what, x, edges, curvature) in cases {
         let mut scene = Scene::new();
         let mut b = SceneBuilder::new();
+        b.own(Some((Key::of("band hit"), Reach::EXACT)));
         b.band(Key::of("band"), x, edges, &style.curvature(curvature));
-        b.legacy_hit_band(Key::of("band hit"), x, edges, curvature);
+        b.own(None);
         scene.reconcile_from(&mut b, Fades::NONE);
         assert_eq!(scene.hit(Point::new(50.0, 15.0)), None, "{what}: hits nothing");
         assert!(scene.draw_list().iter().all(|(r, _)| r.kind != record::kind::BAND), "{what}: draws nothing");
@@ -2869,8 +2879,9 @@ fn posed_regions(b: &mut SceneBuilder) {
     let turn = std::f32::consts::TAU;
     let quarter = -std::f32::consts::FRAC_PI_2;
     let angles = Tween::new((quarter, quarter + turn * 0.25), (quarter, quarter + turn * 0.75));
+    b.own(Some((Key::of("posed slice"), Reach::EXACT)));
     b.sector(Key::of("posed slice"), Point::new(300.0, 200.0), (40.0, 80.0), angles, 0.0, Color::hex(0xe0794a));
-    b.legacy_hit_sector(Key::of("posed slice"), Point::new(300.0, 200.0), (40.0, 80.0), angles);
+    b.own(None);
 }
 
 #[test]
@@ -2976,10 +2987,23 @@ fn a_fully_clipped_sector_cannot_mask_another_extent_for_the_same_target() {
     use std::f32::consts::{FRAC_PI_2, TAU};
     let (key, seen) = (Key::of("target"), Key::of("seen"));
     let visible = Rect::new(100.0, 100.0, 140.0, 120.0);
+    let colour = Color::hex(0x3d8bf0);
     let hidden: [(&str, Rect, &dyn Fn(&mut SceneBuilder)); 3] = [
-        ("a ring clipped inside its hole", Rect::new(45.0, 45.0, 55.0, 55.0), &|b| b.legacy_hit_sector(key, Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU))),
-        ("a slice clipped beside its first angle", Rect::new(77.0, 50.0, 80.0, 52.5), &|b| b.legacy_hit_sector(key, Point::new(50.0, 50.0), (20.0, 30.0), Tween::new((0.1, FRAC_PI_2 - 0.1), (0.1, FRAC_PI_2 - 0.1)))),
-        ("a sloping band clipped below its rise", Rect::new(0.0, 110.0, 30.0, 160.0), &|b| b.legacy_hit_band(key, (0.0, 100.0), BandEdges { a0: 60.0, a1: 70.0, b0: 160.0, b1: 170.0 }, 0.0)),
+        ("a ring clipped inside its hole", Rect::new(45.0, 45.0, 55.0, 55.0), &|b| {
+            b.own(Some((key, Reach::EXACT)));
+            b.sector(Key::of("hidden"), Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU), 0.0, colour);
+            b.own(None);
+        }),
+        ("a slice clipped beside its first angle", Rect::new(77.0, 50.0, 80.0, 52.5), &|b| {
+            b.own(Some((key, Reach::EXACT)));
+            b.sector(Key::of("hidden"), Point::new(50.0, 50.0), (20.0, 30.0), Tween::new((0.1, FRAC_PI_2 - 0.1), (0.1, FRAC_PI_2 - 0.1)), 0.0, colour);
+            b.own(None);
+        }),
+        ("a sloping band clipped below its rise", Rect::new(0.0, 110.0, 30.0, 160.0), &|b| {
+            b.own(Some((key, Reach::EXACT)));
+            b.band(Key::of("hidden"), (0.0, 100.0), BandEdges { a0: 60.0, a1: 70.0, b0: 160.0, b1: 170.0 }, &BandStyle::solid(colour));
+            b.own(None);
+        }),
     ];
     for (what, clip, draw) in hidden {
         let mut scene = Scene::new();
@@ -2990,7 +3014,9 @@ fn a_fully_clipped_sector_cannot_mask_another_extent_for_the_same_target() {
         draw(&mut b);
         let c = b.clip(Rect::new(75.0, 40.0, 90.0, 60.0));
         b.set_clip(c);
-        b.legacy_hit_sector(seen, Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU));
+        b.own(Some((seen, Reach::EXACT)));
+        b.sector(Key::of("seen mark"), Point::new(50.0, 50.0), (20.0, 30.0), (0.0, TAU), 0.0, colour);
+        b.own(None);
         scene.reconcile_from(&mut b, Fades::NONE);
         for f in [0.0, 0.5, 1.0] {
             scene.set_fraction(f);
@@ -3004,31 +3030,29 @@ fn a_fully_clipped_sector_cannot_mask_another_extent_for_the_same_target() {
 fn an_annulus_touching_only_an_excluded_clip_corner_has_no_extent() {
     let key = Key::of("slice");
     let visible = Rect::new(50.0, 50.0, 90.0, 70.0);
-    for owned in [false, true] {
-        let mut b = SceneBuilder::new();
-        b.hit_area(key, visible);
-        let c = b.clip(Rect::new(0.0, 0.0, 6.0, 8.0));
-        b.set_clip(c);
-        if owned {
-            b.own(Some((key, Reach::EXACT)));
-            b.sector(Key::of("ring"), Point::new(0.0, 0.0), (10.0, 20.0), (0.0, std::f32::consts::TAU), 0.0, Color::hex(0x3d8bf0));
-            b.own(None);
-        } else {
-            b.legacy_hit_sector(key, Point::new(0.0, 0.0), (10.0, 20.0), (0.0, std::f32::consts::TAU));
-        }
-        b.set_clip(ClipId::WIDGET);
-        let mut scene = Scene::new();
-        scene.reconcile_from(&mut b, Fades::NONE);
-        assert_eq!(scene.extent(key), Some(visible), "every point of the clip lies in the ring's hole, owned {owned}");
-    }
+    let mut b = SceneBuilder::new();
+    b.hit_area(key, visible);
+    let c = b.clip(Rect::new(0.0, 0.0, 6.0, 8.0));
+    b.set_clip(c);
+    b.own(Some((key, Reach::EXACT)));
+    b.sector(Key::of("ring"), Point::new(0.0, 0.0), (10.0, 20.0), (0.0, std::f32::consts::TAU), 0.0, Color::hex(0x3d8bf0));
+    b.own(None);
+    b.set_clip(ClipId::WIDGET);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(scene.extent(key), Some(visible), "every point of the clip lies in the ring's hole");
 }
 
 #[test]
 fn sector_extent_terminates_for_large_finite_angles() {
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();
-    b.legacy_hit_sector(Key::of("far slice"), Point::new(0.0, 0.0), (10.0, 20.0), (54_000_000.0, 54_000_004.0));
-    b.legacy_hit_sector(Key::of("many turns"), Point::new(100.0, 0.0), (10.0, 20.0), (-3.0e9, 5.0e9));
+    let colour = Color::hex(0x3d8bf0);
+    b.own(Some((Key::of("far slice"), Reach::EXACT)));
+    b.sector(Key::of("far slice"), Point::new(0.0, 0.0), (10.0, 20.0), (54_000_000.0, 54_000_004.0), 0.0, colour);
+    b.own(Some((Key::of("many turns"), Reach::EXACT)));
+    b.sector(Key::of("many turns"), Point::new(100.0, 0.0), (10.0, 20.0), (-3.0e9, 5.0e9), 0.0, colour);
+    b.own(None);
     scene.reconcile_from(&mut b, Fades::NONE);
     let far = scene.pick(Point::new(15.0, 0.0)).map(|h| h.key);
     assert!(far.is_none() || far == Some(Key::of("far slice")), "a pick at a slice's angle ends: {far:?}");
@@ -3040,13 +3064,26 @@ fn sector_extent_terminates_for_large_finite_angles() {
 
 #[test]
 fn degenerate_and_non_finite_regions_hit_nothing() {
+    let colour = Color::hex(0x3d8bf0);
     let regions: [(&str, &dyn Fn(&mut SceneBuilder)); 7] = [
         ("a not-a-number corner", &|b| b.hit_area(Key::of("h"), Rect::new(f32::NAN, 0.0, 100.0, 100.0))),
         ("an infinite second reading", &|b| b.hit_area(Key::of("h"), Tween::new(Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(f32::NEG_INFINITY, 0.0, f32::INFINITY, 100.0)))),
         ("a rect of no width", &|b| b.hit_area(Key::of("h"), Rect::new(50.0, 0.0, 50.0, 100.0))),
-        ("a slice of no angle", &|b| b.legacy_hit_sector(Key::of("h"), Point::new(50.0, 50.0), (0.0, 80.0), (1.0, 1.0))),
-        ("a slice whose hole is wider than its rim", &|b| b.legacy_hit_sector(Key::of("h"), Point::new(50.0, 50.0), (80.0, 10.0), (0.0, 6.0))),
-        ("a slice with a not-a-number angle", &|b| b.legacy_hit_sector(Key::of("h"), Point::new(50.0, 50.0), (0.0, 80.0), Tween::new((0.0, 6.0), (0.0, f32::NAN)))),
+        ("a slice of no angle", &|b| {
+            b.own(Some((Key::of("h"), Reach::EXACT)));
+            b.sector(Key::of("h"), Point::new(50.0, 50.0), (0.0, 80.0), (1.0, 1.0), 0.0, colour);
+            b.own(None);
+        }),
+        ("a slice whose hole is wider than its rim", &|b| {
+            b.own(Some((Key::of("h"), Reach::EXACT)));
+            b.sector(Key::of("h"), Point::new(50.0, 50.0), (80.0, 10.0), (0.0, 6.0), 0.0, colour);
+            b.own(None);
+        }),
+        ("a slice with a not-a-number angle", &|b| {
+            b.own(Some((Key::of("h"), Reach::EXACT)));
+            b.sector(Key::of("h"), Point::new(50.0, 50.0), (0.0, 80.0), Tween::new((0.0, 6.0), (0.0, f32::NAN)), 0.0, colour);
+            b.own(None);
+        }),
         ("a rect under a slot of no width", &|b| {
             let s = b.slot(Key::of("flat"), Transform { scale: Point::new(0.0, 1.0), ..Transform::IDENTITY });
             b.set_slot(s);
@@ -3679,4 +3716,48 @@ fn abutting_owned_bands_areas_and_capsules_hold_their_shared_seams() {
     assert_eq!(cscene.pick(joint), cscene.pick_linear_oracle(joint));
     assert_eq!(cscene.pick(joint).map(|h| h.key), Some(Key::of("cap-b")), "later capsule wins at shared vertex");
     assert_eq!(cscene.pick(Point::new(seam.next_down(), 20.0)).map(|h| h.key), Some(Key::of("cap-b")));
+}
+
+#[test]
+fn reach_span_extends_only_its_axis_and_later_mark_wins_on_overlap() {
+    let fill = Color::hex(0x3d8bf0);
+    let mut b = SceneBuilder::new();
+    let row = b.slot(Key::of("row"), Transform::translate(0.0, 100.0));
+    b.set_slot(row);
+    b.own(Some((Key::of("first"), Reach::EXACT.span_y(0.0, 30.0))));
+    b.rect(Key::of("r1"), Rect::new(20.0, 10.0, 60.0, 20.0), &RectStyle::fill(fill).radius(3.0));
+    b.own(Some((Key::of("second"), Reach::EXACT.span_y(0.0, 30.0))));
+    b.rect(Key::of("r2"), Rect::new(50.0, 10.0, 90.0, 20.0), &RectStyle::fill(fill).radius(3.0));
+    b.own(Some((Key::of("horiz"), Reach::EXACT.span_x(120.0, 180.0))));
+    b.rect(Key::of("r3"), Rect::new(140.0, 10.0, 160.0, 20.0), &RectStyle::fill(fill));
+    b.own(Some((Key::of("bad-span"), Reach::EXACT.span_y(f32::NAN, 30.0))));
+    b.rect(Key::of("r4"), Rect::new(200.0, 10.0, 220.0, 20.0), &RectStyle::fill(fill));
+    b.own(None);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+
+    let probes = [
+        (Point::new(30.0, 102.0), Some(Key::of("first"))),
+        (Point::new(30.0, 128.0), Some(Key::of("first"))),
+        (Point::new(19.5, 115.0), None),
+        (Point::new(30.0, 99.5), None),
+        (Point::new(30.0, 130.5), None),
+        (Point::new(55.0, 102.0), Some(Key::of("second"))),
+        (Point::new(55.0, 128.0), Some(Key::of("second"))),
+        (Point::new(125.0, 115.0), Some(Key::of("horiz"))),
+        (Point::new(175.0, 115.0), Some(Key::of("horiz"))),
+        (Point::new(150.0, 105.0), None),
+        (Point::new(210.0, 105.0), None),
+        (Point::new(210.0, 115.0), Some(Key::of("bad-span"))),
+    ];
+    for (p, want) in probes {
+        assert_eq!(scene.pick(p), scene.pick_linear_oracle(p), "binned pick matches oracle at {p:?}");
+        assert_eq!(scene.hit(p), want, "at {p:?}");
+    }
+    assert_eq!(scene.extent(Key::of("first")), Some(Rect::new(20.0, 100.0, 60.0, 130.0)));
+    assert_eq!(scene.extent(Key::of("horiz")), Some(Rect::new(120.0, 110.0, 180.0, 120.0)));
+    scene.set_transform(Key::of("row"), Transform::translate(0.0, 200.0));
+    assert_eq!(scene.hit(Point::new(30.0, 202.0)), Some(Key::of("first")), "span follows the slot transform");
+    assert_eq!(scene.hit(Point::new(30.0, 102.0)), None);
+    assert_eq!(scene.extent(Key::of("first")), Some(Rect::new(20.0, 200.0, 60.0, 230.0)));
 }

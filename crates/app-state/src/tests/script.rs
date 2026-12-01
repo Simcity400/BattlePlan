@@ -68,10 +68,10 @@ fn every_sendable_event() -> Vec<AppEvent> {
             CampaignEvent::Retry,
             CampaignEvent::Close,
             CampaignEvent::ChooseBranch(1),
-            CampaignEvent::Moved(PathBuf::from("/moved/one.battleplan")),
+            CampaignEvent::Moved(vec![PathBuf::from("/moved/one.battleplan")]),
             CampaignEvent::Opened { token: token(1), recording },
             CampaignEvent::NotOpened { token: token(1), why: "Not a recording.".into() },
-            CampaignEvent::Repointed { token: token(1) },
+            CampaignEvent::Repointed { token: token(1), to: PathBuf::from("/moved/one.battleplan") },
             CampaignEvent::NotRepointed { token: token(1), why: "Another revision.".into() },
         ]
         .map(|event| AppEvent::Campaign(role, event)),
@@ -316,6 +316,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Campaign(Role(0), CampaignEvent::Rejoin(BTreeMap::new())),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::At { branch: 0, hour: 1 }),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::Reset),
+        AppEvent::Header(Role(0), crate::country::HeaderEvent::Choose { tag: "AAA".into(), slot: 1, branch: 0, hour: 1 }),
         AppEvent::Map(MapSurface::Page, MapEvent::Shows(None)),
         AppEvent::Notice(NoticeEvent::Raise(crate::notice::Notice::refusal("pages", "x"))),
         AppEvent::Notice(NoticeEvent::Applied("pages".into())),
@@ -337,7 +338,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Leaving(LeavingEvent::RestartFailed),
         AppEvent::Bake(BakeEvent::Held { held: BTreeSet::new(), leaving: true }),
         AppEvent::Bake(BakeEvent::Missing(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None })),
-        AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, role: Role(0), part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
+        AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
         AppEvent::Bake(BakeEvent::Tick(1.0)),
     ]
 }
@@ -345,7 +346,7 @@ fn internal_events() -> Vec<AppEvent> {
 const INTERNAL: [(&str, &[&str]); 17] = [
     ("campaign", &["choose-join", "rejoin"]),
     ("bake child", &["unwanted", "tick"]),
-    ("header country", &["at", "reset"]),
+    ("header country", &["at", "reset", "choose"]),
     ("library", &["set-folder", "clear"]),
     ("persisted document", &["change"]),
     ("playback", &["open", "close"]),
