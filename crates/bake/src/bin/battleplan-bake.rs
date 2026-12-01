@@ -12,7 +12,7 @@ static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... [--also NAME[?k=v&...]]... [--first NAME[?k=v&...]]... \
 [--from HOUR] [--through HOUR] [--workers N] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
 
---also adds an instance beside every registered default (or beside the --dataset ones); --first bakes an instance over every chunk, as a run of its own, before the rest of the plan
+--also adds an instance beside every registered default (or beside the --dataset ones); --first bakes an instance the plan holds over every chunk, as a run of its own, before the rest of the plan
 
 exit status: 0 done; 1 failed, or a dataset failed and was withheld (the others baked); 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, or a unit it was asked to check is missing, short or damaged in either cache, which wins over 3";
 
@@ -38,13 +38,13 @@ fn once(instances: impl IntoIterator<Item = Instance>) -> Vec<Instance> {
     out
 }
 
-fn planned(first: &[Instance], named: &[Instance], also: &[Instance]) -> Vec<Instance> {
+fn planned(named: &[Instance], also: &[Instance]) -> Vec<Instance> {
     let defaults = named.is_empty().then(|| catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults()))).into_iter().flatten();
-    once(first.iter().chain(named).chain(also).cloned().chain(defaults))
+    once(named.iter().chain(also).cloned().chain(defaults))
 }
 
 fn runs(plan: &Plan, first: &[Instance]) -> Vec<Plan> {
-    let ahead = once(first.iter().cloned());
+    let ahead = once(first.iter().filter(|instance| plan.instances.contains(instance)).cloned());
     if ahead.is_empty() || ahead.len() == plan.instances.len() {
         return vec![plan.clone()];
     }
@@ -154,7 +154,7 @@ fn run() -> io::Result<i32> {
     let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
     let named = |flag: &str| values(&args, flag).iter().map(|t| instance(t)).collect::<io::Result<Vec<Instance>>>();
     let ahead = named("--first")?;
-    let instances = planned(&ahead, &named("--dataset")?, &named("--also")?);
+    let instances = planned(&named("--dataset")?, &named("--also")?);
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
     let opened = bake::open_with(&recording, &inputs)?;
@@ -305,20 +305,19 @@ mod tests {
     fn the_shown_pages_instances_bake_first_as_a_run_of_their_own_then_the_whole_plan_beside_every_default() {
         let defaults: Vec<Instance> = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
         let (host, owner, factories) = (named("land.army?count=host"), named("land.army"), named("world.factories"));
-        let first = [host.clone(), factories.clone()];
-        let instances = super::planned(&first, &[], &[host.clone(), owner.clone()]);
-        assert_eq!(labels(&instances[..2]), labels(&first), "the shown page's instances lead the plan");
+        let first = [host.clone(), factories.clone(), host.clone()];
+        let instances = super::planned(&[], &[host.clone(), owner.clone()]);
         assert!(defaults.iter().all(|d| instances.contains(d)), "every registered dataset is planned at its defaults, so the run is full and publishes: {:?}", labels(&instances));
-        assert_eq!(instances.iter().filter(|i| **i == host).count(), 1, "an instance named twice is planned once");
+        assert_eq!(instances.iter().filter(|i| **i == owner).count(), 1, "an instance named twice is planned once");
         assert_eq!(instances.len(), defaults.len() + 1, "the placed instance that is not a default is the only one added: {:?}", labels(&instances));
         let runs = super::runs(&plan(instances.clone()), &first);
-        assert_eq!(runs.iter().map(|run| labels(&run.instances)).collect::<Vec<_>>(), [labels(&first), labels(&instances)], "the shown page bakes over every chunk before the rest, which then finds it present");
+        assert_eq!(runs.iter().map(|run| labels(&run.instances)).collect::<Vec<_>>(), [labels(&first[..2]), labels(&instances)], "the shown page bakes over every chunk before the rest, which then finds it present");
         assert!(runs.iter().all(|run| run.from == Some(40) && run.through.is_none() && run.workers == 2), "both runs keep the asked hour and the whole span");
         assert_eq!(super::runs(&plan(instances), &[]).len(), 1, "with nothing shown first, one run");
 
-        let asked = [factories, owner, host];
-        let partial = super::planned(&asked[..1], &asked[1..2], &asked[2..]);
-        assert_eq!(labels(&partial), labels(&asked), "a run asked for named datasets stays a partial run of exactly those");
+        let partial = super::planned(std::slice::from_ref(&factories), &[]);
+        let runs = super::runs(&plan(partial.clone()), &first);
+        assert_eq!(runs.iter().map(|run| labels(&run.instances)).collect::<Vec<_>>(), [labels(&[factories])], "an instance shown first is only ordered: a partial run of named datasets bakes exactly those, in one run");
     }
 
     #[test]
