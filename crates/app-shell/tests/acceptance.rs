@@ -124,6 +124,10 @@ fn notices(snapshot: &Value) -> Vec<String> {
     snapshot["app"]["notices"].as_array().unwrap().iter().map(|notice| notice["text"].as_str().unwrap().to_owned()).collect()
 }
 
+fn said(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).lines().filter(|line| line.starts_with("battleplan: ")).collect::<Vec<_>>().join("\n")
+}
+
 fn config(run: &Run) -> PathBuf {
     let config = run.data().join(platform::Layout::CURRENT.app_folder());
     std::fs::create_dir_all(&config).unwrap();
@@ -1958,6 +1962,61 @@ fn close_finishes_with_a_named_error_when_a_worker_never_replies() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "ending with a worker that never replies is a failure: {said}");
     assert!(said.contains(app_shell::shell::NOT_SETTLED) && said.contains(app_shell::shell::HELD_BY_SCRIPT), "named, with what the worker was doing: {said}");
+}
+
+#[test]
+fn native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn() {
+    let run = Run::new("closing-deadline");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let hidden_seconds = 11;
+    let steps = script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), app(json!({ "Settings": changed })), frames(1), app(json!({ "Leave": "Close" })), frames(1), json!("hide"), json!({ "frames": { "count": hidden_seconds * 60, "dt": 1.0 / 60.0 } })]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    let said = said(&out);
+    let end = run.snapshot("end.json");
+    assert_eq!(end["app"]["leaving"]["state"], "going", "the closing deadline ran while the window was hidden: {:#}", end["app"]["leaving"]);
+    assert!(!out.status.success() && said.contains(app_shell::shell::UNFINISHED) && said.contains("the save of the settings"), "the save still outstanding at the deadline is named: {said}");
+}
+
+#[test]
+fn driver_failure_preserves_the_latest_edit_in_both_modes() {
+    let mut first = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    first["appearance"]["scheme"] = json!("Light");
+    let mut latest = first.clone();
+    latest["sidebar"]["shown"] = json!(false);
+    let edits = || vec![frames(1), json!("hold-files"), app(json!({ "Settings": first.clone() })), frames(1), app(json!({ "Settings": latest.clone() }))];
+    let saved = |run: &Run| -> Value { serde_json::from_slice::<Value>(&std::fs::read(config(run).join("settings.json")).unwrap_or_else(|error| panic!("the settings were not saved: {error}"))).unwrap()["document"].clone() };
+
+    let run = Run::new("driver-failure-headless");
+    let out = run.attempt(script([edits(), vec![json!({ "snapshot": run.dir.join("elsewhere").to_string_lossy() })]]), &run.dir.join("end.json"), &[]);
+    assert!(!out.status.success(), "the failing step is reported");
+    assert_eq!(saved(&run)["sidebar"]["shown"], json!(false), "headless: the edit queued just before the failing step was applied and saved");
+
+    let run = Run::new("driver-failure-windowed");
+    let script_path = run.dir.join("failing.json");
+    std::fs::write(&script_path, serde_json::to_vec(&script([vec![json!({ "scratch": run.dir.to_string_lossy() })], edits(), vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 3 } })]])).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let out = command.output().unwrap();
+    assert!(!out.status.success() && said(&out).contains("did not appear within 3 frames"), "the windowed failure is reported: {}", said(&out));
+    assert_eq!(saved(&run)["sidebar"]["shown"], json!(false), "windowed: the second edit, waiting behind the first save, was still saved");
+}
+
+#[test]
+fn an_unconfirmed_document_save_is_reported() {
+    let run = Run::new("unconfirmed-save");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let steps = script([vec![frames(1), json!({ "unconfirm-writes": 1 }), app(json!({ "Settings": changed })), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    let notices = notices(&run.snapshot("saved.json"));
+    assert!(notices.iter().any(|text| text.contains(app_shell::shell::UNCONFIRMED) && text.contains("settings") && text.contains(app_shell::shell::UNCONFIRMED_BY_SCRIPT)), "the app says the save was made but not confirmed: {notices:?}");
+    let said = said(&out);
+    assert!(!out.status.success() && said.contains(app_shell::shell::UNCONFIRMED) && said.contains("settings"), "and the run's end names it: {said}");
 }
 
 #[test]

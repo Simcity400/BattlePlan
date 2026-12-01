@@ -44,6 +44,9 @@ pub const SCRAMBLE_SHIFT: u32 = 33;
 pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it closed";
 pub const NOT_SAVED: &str = "BattlePlan closed, but its last save failed";
 pub const HELD_BY_SCRIPT: &str = "held by the script";
+pub const UNFINISHED: &str = "BattlePlan stopped waiting at its closing deadline for";
+pub const UNCONFIRMED: &str = "Saved, but not confirmed on disk";
+pub const UNCONFIRMED_BY_SCRIPT: &str = "the script withheld the confirmation";
 pub const FINISH_SECONDS: u64 = 10;
 pub type Pixels = [u32; 2];
 
@@ -121,18 +124,28 @@ impl Gpu {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Doc {
     Settings,
     Layouts,
     Notes,
 }
 
+impl Doc {
+    fn name(self) -> &'static str {
+        match self {
+            Doc::Settings => app_state::settings::Settings::NAME,
+            Doc::Layouts => app_state::layout::PagesDocument::NAME,
+            Doc::Notes => app_state::session::CampaignNotes::NAME,
+        }
+    }
+}
+
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<(Recording, Reader), String> },
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
-    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<(), String> },
-    Filed { destination: PathBuf, event: FilesEvent },
+    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
+    Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, deliveries: Vec<Delivery> },
     Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool },
     Rebaked { generation: u64, token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
@@ -252,6 +265,7 @@ pub struct Shell {
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
+    unconfirmed: BTreeMap<Doc, String>,
     refusal_offered: Option<RecordingId>,
     timed_since: BTreeMap<app_state::layout::PlacementId, f64>,
     baking: Option<String>,
@@ -436,6 +450,7 @@ impl Shell {
             dispatched: Vec::new(),
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
+            unconfirmed: BTreeMap::new(),
             refusal_offered: None,
             timed_since: BTreeMap::new(),
             baking: None,
@@ -529,9 +544,28 @@ impl Shell {
         self.redraw = true;
     }
 
+    pub fn end(&mut self, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), String> {
+        if !app.is_empty() || !events.is_empty() {
+            let _in = InFrame::enter();
+            self.drain(app.into());
+            self.absorb(events);
+            self.replies();
+        }
+        self.finish()
+    }
+
     pub fn finish(&mut self) -> Result<(), String> {
         use app_state::snapshot::Request;
-        let deadline = std::time::Instant::now() + self.finish_budget;
+        let unfinished = match self.app.leaving() {
+            app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
+            _ => String::new(),
+        };
+        let budget = if unfinished.is_empty() { self.finish_budget } else { Duration::ZERO };
+        let deadline = std::time::Instant::now() + budget;
+        let mut failures = Vec::new();
+        if !unfinished.is_empty() {
+            failures.push(format!("{UNFINISHED} {unfinished}"));
+        }
         self.lane.hold(false);
         loop {
             while self.pool.in_flight() > 0 {
@@ -548,12 +582,22 @@ impl Shell {
             }
             if self.pool.in_flight() > 0 && std::time::Instant::now() >= deadline || self.pool.in_flight() == 0 && self.held.is_empty() {
                 let doing = self.pool.doing();
-                return Err(format!("{NOT_SETTLED}: waiting for {left:?}; still running: {}", if doing.is_empty() { "nothing".to_owned() } else { doing.join(", ") }));
+                failures.push(format!("{NOT_SETTLED}: waiting for {left:?}; still running: {}", if doing.is_empty() { "nothing".to_owned() } else { doing.join(", ") }));
+                break;
             }
         }
         let writes = self.app.snapshot().writes;
         let failed: Vec<String> = [("settings", writes.settings), ("pages and layouts", writes.layouts), ("campaign notes", writes.notes)].into_iter().filter(|(_, write)| write.state == "failed").map(|(name, write)| format!("the {name}: {}", write.why.unwrap_or_default())).collect();
-        if failed.is_empty() { Ok(()) } else { Err(format!("{NOT_SAVED}: {}", failed.join("; "))) }
+        if !failed.is_empty() {
+            failures.push(format!("{NOT_SAVED}: {}", failed.join("; ")));
+        }
+        if budget > Duration::ZERO {
+            let exits = self.children.settle();
+            self.held.extend(exits.into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
+            self.replies();
+        }
+        failures.extend(self.unconfirmed.iter().map(|(doc, warning)| format!("{UNCONFIRMED}: the {}: {warning}", doc.name())));
+        if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
     }
 
     pub fn finish_within(&mut self, budget: std::time::Duration) {
@@ -654,7 +698,7 @@ impl Shell {
         let _in = InFrame::enter();
         self.counts.hidden_turns += 1;
         self.time += input.dt;
-        self.resting += input.dt;
+        let dt = std::mem::take(&mut self.resting) + input.dt;
         self.redraw = true;
         self.deadline = f64::INFINITY;
         let FrameInput { app, events, .. } = input;
@@ -664,6 +708,7 @@ impl Shell {
             self.visible = false;
             queue.push_back(AppEvent::Visible(false));
         }
+        queue.push_back(AppEvent::Tick(dt));
         self.drain(queue);
         self.absorb(events);
         if hiding {
@@ -693,8 +738,12 @@ impl Shell {
     }
 
     fn lost_turn(&mut self, input: FrameInput, why: String) -> FrameOutput {
+        self.time += input.dt;
+        let dt = std::mem::take(&mut self.resting) + input.dt;
         let FrameInput { app, events, .. } = input;
-        self.drain(app.into());
+        let mut queue: VecDeque<AppEvent> = app.into();
+        queue.push_back(AppEvent::Tick(dt));
+        self.drain(queue);
         self.absorb(events);
         self.cancel_pointer();
         self.lose_device(why);
@@ -846,6 +895,9 @@ impl Shell {
         }
         if let Some(after) = self.app.bakes().wake() {
             self.due_for("bake", after);
+        }
+        if let Some(after) = self.app.leaving().due() {
+            self.due_for("closing deadline", after);
         }
         if let app_state::frame::Frames::Undoable { left, .. } = self.app.frames() {
             let to_next = left.fract();
@@ -1622,6 +1674,10 @@ impl Shell {
         Ok(())
     }
 
+    pub fn unconfirm_writes(&self, writes: u32) {
+        self.published.unconfirm_next(writes);
+    }
+
     pub fn fail_writes(&self, writes: u32) {
         self.published.fail_next(writes);
     }
@@ -1744,13 +1800,16 @@ impl Shell {
         self.pump();
     }
 
-    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> FilesEvent + Send>) {
+    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
         let failed = destination.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (stop, published) = (Arc::clone(&stopped), Arc::clone(&self.published));
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || Done::Filed { destination: done, event: run(&published, &stop) }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why } }), stopped });
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || {
+            let (event, warning) = run(&published, &stop);
+            Done::Filed { destination: done, event, warning }
+        }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why }, warning: None }), stopped });
         self.pump();
     }
 
@@ -1836,22 +1895,22 @@ impl Shell {
             AppEffect::Files(FilesEffect::Import { token, from }) => {
                 let source = from.clone();
                 self.file_job(token, from, "import", Box::new(move |_, _| match crate::theme_file::read(&source) {
-                    Ok(theme) => FilesEvent::Imported { token, theme },
-                    Err(why) => FilesEvent::NotDone { token, why },
+                    Ok(theme) => (FilesEvent::Imported { token, theme }, None),
+                    Err(why) => (FilesEvent::NotDone { token, why }, None),
                 }));
             }
             AppEffect::Files(FilesEffect::Export { token, theme, to }) => {
                 let destination = to.clone();
                 self.file_job(token, to, "export", Box::new(move |published, stopped| match crate::theme_file::write(published, &destination, &theme, stopped) {
-                    Ok(()) => FilesEvent::Exported { token },
-                    Err(why) => FilesEvent::NotDone { token, why },
+                    Ok(warning) => (FilesEvent::Exported { token }, warning),
+                    Err(why) => (FilesEvent::NotDone { token, why }, None),
                 }));
             }
             AppEffect::Files(FilesEffect::Store { token, from }) => {
                 let (data, source, largest) = (self.folders.data.clone(), from.clone(), self.largest_image());
                 self.file_job(token, from, "store", Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped, largest) {
-                    Ok(image) => FilesEvent::Stored { token, image },
-                    Err(why) => FilesEvent::NotDone { token, why },
+                    Ok((image, warning)) => (FilesEvent::Stored { token, image }, warning),
+                    Err(why) => (FilesEvent::NotDone { token, why }, None),
                 }));
             }
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
@@ -1929,8 +1988,11 @@ impl Shell {
                 };
                 self.step(AppEvent::Library(event), &mut queue);
             }
-            Done::Filed { destination, event } => {
+            Done::Filed { destination, event, warning } => {
                 self.lane.done(&destination);
+                if let Some(warning) = warning {
+                    self.post(About::Fact(format!("{UNCONFIRMED} {}", destination.display())), format!("{UNCONFIRMED}: {}: {warning}", destination.display()), Dismissal::ByUser);
+                }
                 let event = match event {
                     FilesEvent::Imported { token, theme } => match self.app.settings().value().themes.iter().find(|saved| saved.id == theme.id) {
                         Some(saved) => FilesEvent::NotDone { token, why: format!("{} “{}”; edit that one, or change the file and import it again.", crate::theme_file::ALREADY_SAVED, saved.name) },
@@ -1954,6 +2016,19 @@ impl Shell {
             }
             Done::Written { doc, token, destination, result } => {
                 self.lane.done(&destination);
+                let about = About::Fact(format!("{UNCONFIRMED} {}", doc.name()));
+                match &result {
+                    Ok(Some(warning)) => {
+                        self.unconfirmed.insert(doc, warning.clone());
+                        self.post(about, format!("{UNCONFIRMED}: the {}: {warning}", doc.name()), Dismissal::ByUser);
+                    }
+                    Ok(None) => {
+                        if self.unconfirmed.remove(&doc).is_some() {
+                            self.drain([AppEvent::Notice(NoticeEvent::End(about))].into());
+                        }
+                    }
+                    Err(_) => {}
+                }
                 let event = match doc {
                     Doc::Settings => AppEvent::SettingsWrite(saved(token, result)),
                     Doc::Layouts => AppEvent::LayoutsWrite(saved(token, result)),
@@ -2140,9 +2215,9 @@ pub fn cpu_now() -> u64 {
     if platform::meter::calibrated() { platform::meter::precise_thread_ns() } else { platform::meter::thread_cpu_ns() }
 }
 
-fn saved<T>(token: Token, result: Result<(), String>) -> SaveEvent<T> {
+fn saved<T>(token: Token, result: Result<Option<String>, String>) -> SaveEvent<T> {
     match result {
-        Ok(()) => SaveEvent::Written(token),
+        Ok(_) => SaveEvent::Written(token),
         Err(why) => SaveEvent::NotWritten(token, why),
     }
 }
