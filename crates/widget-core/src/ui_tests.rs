@@ -93,7 +93,7 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     let c = content();
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&c, &l, None, &cx, &mut out);
+    frame::marks(&c, &l, None, true, &cx, &mut out);
     let (build, picture) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
@@ -355,6 +355,33 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
     assert_eq!(click(&mut panel, menu, Button::Primary, Button::Primary), vec![Intent::Control(FrameControl::Menu)]);
 }
 
+#[test]
+fn the_menu_is_drawn_while_the_panel_is_pointed_at_or_focused_and_is_always_reachable() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
+    let ink = cx.ink(k.styles.frame.menu_mark).0;
+    let dots = |panel: &mut Panel<Dot>| {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.scene().draw_list().iter().filter(|(r, _)| r.color == ink).count()
+    };
+    let rest = dots(&mut panel);
+    assert!(panel.scene().semantics().iter().any(|n| n.name == "Configure Army size"), "the menu is still spoken at rest");
+    let menu = point_on(&panel, &Target::Frame(FrameControl::Menu));
+    panel.pointer_move(&cx, Point::new(20.0, 200.0));
+    assert_eq!(dots(&mut panel), rest + 3, "the pointer over the panel draws the menu's three dots, which a panel at rest does not");
+    panel.pointer_leave(&cx);
+    assert_eq!(dots(&mut panel), rest, "leaving hides it again");
+    panel.focus(&cx, true);
+    assert_eq!(dots(&mut panel), rest + 3, "keyboard focus in the panel draws the menu");
+    panel.press(&cx, menu, Button::Primary);
+    assert_eq!(panel.release(&cx, menu, Button::Primary), vec![Intent::Control(FrameControl::Menu)], "and it answers");
+    panel.pointer_leave(&cx);
+    panel.focus(&cx, false);
+    assert_eq!(dots(&mut panel), rest, "losing focus hides it");
+}
+
 struct Lit;
 
 impl Family for Lit {
@@ -517,7 +544,7 @@ impl<const D: u8> Family for Mutant<D> {
 
     fn tooltip(_: &(), l: &MutantLayout, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
         let title = if Self::broken(l, Defect::Tooltip) { "kept" } else { "fresh" };
-        Some(Tooltip { title: title.into(), hour: None, rows: Vec::new(), note: None, anchor: Rect::new(0.0, 0.0, 1.0, 1.0) })
+        Some(Tooltip::new(title, None, Vec::new(), Rect::new(0.0, 0.0, 1.0, 1.0)))
     }
 
     fn drawn(_: &(), _: &MutantLayout) -> Vec<Drawn> {
@@ -607,7 +634,7 @@ impl<const HAND: bool> Family for Stolen<HAND> {
     }
 
     fn tooltip(_: &(), (body, _): &(Rect, scene_marks::Stamp), _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
-        Some(Tooltip { title: "stolen".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+        Some(Tooltip::new("stolen", None, Vec::new(), posed.unwrap_or(*body)))
     }
 
     fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
@@ -834,7 +861,7 @@ fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
     c.title = "Army size of every country in the whole wide campaign".into();
     let l = frame::layout(&c, 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&c, &l, None, &cx, &mut out);
+    frame::marks(&c, &l, None, true, &cx, &mut out);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     let nodes = scene.semantics();
@@ -845,7 +872,7 @@ fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
     assert!(spoken("Arvenia"), "the country selection is in the tree");
     let l = frame::layout(&content(), 900.0, 300.0, true, &cx);
     let mut out: Out<()> = Out::new();
-    frame::marks(&content(), &l, None, &cx, &mut out);
+    frame::marks(&content(), &l, None, true, &cx, &mut out);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     assert!(scene.semantics().iter().any(|n| n.name.contains("Ranked by divisions")), "the summary is in the tree");
@@ -1269,7 +1296,7 @@ impl Family for Glide {
     }
 
     fn tooltip(_: &(), body: &Rect, _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
-        Some(Tooltip { title: "glide".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+        Some(Tooltip::new("glide", None, Vec::new(), posed.unwrap_or(*body)))
     }
 
     fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
@@ -1337,7 +1364,7 @@ impl Family for Stacked {
     }
 
     fn tooltip(_: &(), body: &Rect, target: &u8, posed: Option<Rect>) -> Option<Tooltip> {
-        Some(Tooltip { title: format!("part {target}"), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+        Some(Tooltip::new(format!("part {target}"), None, Vec::new(), posed.unwrap_or(*body)))
     }
 
     fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {

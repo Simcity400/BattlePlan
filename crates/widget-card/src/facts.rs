@@ -196,12 +196,12 @@ impl HeroFacts<'_> {
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
-        let mut rows = vec![TipRow::new(self.label, TipValue::of(self.value.text()))];
+        let mut rows = vec![TipRow::of(self.label, self.value.text())];
         if let Some(t) = &self.then {
-            rows.push(TipRow::new(t.label, TipValue::of(t.text())));
+            rows.push(TipRow::of(t.label, t.text()));
         }
         if let Some(c) = &self.change {
-            rows.push(TipRow::new(format!("{CHANGE} {}", c.label), TipValue::of(c.text())));
+            rows.push(TipRow::of(format!("{CHANGE} {}", c.label), c.text()));
         }
         rows
     }
@@ -381,10 +381,10 @@ impl ItemFacts<'_> {
         let mut rows = Vec::new();
         let name = text_of(self.title, "Name");
         if name.look.is_missing() {
-            rows.push(TipRow::new("Name", TipValue::of(&name)));
+            rows.push(TipRow::of("Name", &name));
         }
         if let Some(d) = self.date {
-            rows.push(TipRow::new("Date", TipValue::of(&d.text())));
+            rows.push(TipRow::of("Date", &d.text()));
         }
         if let Some(s) = self.sub {
             rows.push(TipRow::new("Detail", shown_text(s, "Detail")));
@@ -450,11 +450,11 @@ impl ListFacts<'_> {
             .iter()
             .map(|t| match t {
                 TextValue::Known(known) => TipRow::new(known.as_str(), TipValue::Text(String::new())),
-                _ => TipRow::new(self.label(), TipValue::of(&text_of(t, "Item"))),
+                _ => TipRow::of(self.label(), &text_of(t, "Item")),
             })
             .collect();
         match self.missing() {
-            Some(m) => rows.push(TipRow::new(self.label(), TipValue::of(&m))),
+            Some(m) => rows.push(TipRow::of(self.label(), &m)),
             None if self.items.is_empty() => rows.push(TipRow::new(self.label(), shown_text(self.none, "None"))),
             None => {}
         }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
 
 use crate::facts::{cell, compose, is_heading, name_of, text_of};
@@ -76,6 +76,10 @@ impl Family for Meters {
         MeterState { list: state.list.settled(&layout.rows(model)) }
     }
 
+    fn pinned(state: &MeterState, target: &MeterTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(_model: &MeterModel, layout: &MeterLayout) -> Vec<Drawn> {
         layout.visible.iter().flat_map(|p| p.row.drawn(&p.key.0)).collect()
     }
@@ -98,7 +102,7 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let (name, pair) = (named(facts.name), named(facts.pair));
     for (label, f) in [("Name", &name), ("Target", &pair)] {
         if let Some(f) = f.as_ref().filter(|f| f.look.is_missing()) {
-            rows.insert(0, TipRow::new(label, TipValue::of(f)));
+            rows.insert(0, TipRow::of(label, f));
         }
     }
     let title = match (name, pair) {
@@ -106,5 +110,5 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let note = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor: l.row_rect(i) })
+    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).note(note))
 }

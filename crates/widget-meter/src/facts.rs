@@ -302,19 +302,19 @@ impl Facts<'_> {
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
-        let mut rows = vec![TipRow::new(self.value.label, TipValue::of(self.value.text())), TipRow::new(self.max.label, TipValue::of(self.max.text()))];
+        let mut rows = vec![TipRow::of(self.value.label, self.value.text()), TipRow::of(self.max.label, self.max.text())];
         if let Some(f) = self.fill_text() {
-            rows.push(TipRow::new(FILL, TipValue::of(&f)));
+            rows.push(TipRow::of(FILL, &f));
         }
         for t in &self.ticks {
-            let at = t.at.text();
-            let value = match (&t.reached, TipValue::of(at)) {
-                (Reached::Yes, TipValue::Exact(e)) => TipValue::Exact(format!("{e}, {REACHED}")),
-                (Reached::No, TipValue::Exact(e)) => TipValue::Exact(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Exact(e)) => TipValue::Partial { exact: e, reason: r.as_str().to_owned() },
+            let row = TipRow::of(t.named(), t.at.text());
+            let value = match (&t.reached, row.value.clone()) {
+                (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
+                (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
+                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.as_str().to_owned() },
                 (_, other) => other,
             };
-            rows.push(TipRow::new(t.named(), value));
+            rows.push(TipRow { value, ..row });
         }
         if let Some((label, n)) = self.note {
             rows.push(TipRow::new(label, match n.text() {

@@ -77,6 +77,10 @@ impl Family for Flow {
         FlowState { list: state.list.settled(&layout.rows(model)) }
     }
 
+    fn pinned(state: &FlowState, target: &FlowTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(_model: &FlowModel, layout: &FlowLayout) -> Vec<Drawn> {
         layout::drawn(layout)
     }
@@ -158,5 +162,5 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
         }
     };
     let rows = if rows.is_empty() { vec![TipRow::new("", TipValue::Text(String::new()))] } else { rows };
-    Some(Tooltip { title: title_text, hour: Some(model.hour), rows, note: None, anchor: anchor(l, target) })
+    Some(Tooltip::new(title_text, Some(model.hour), rows, anchor(l, target)))
 }

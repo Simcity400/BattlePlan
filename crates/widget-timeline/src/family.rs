@@ -100,6 +100,10 @@ impl Family for Timeline {
         TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref()), flipped }
     }
 
+    fn pinned(state: &TimelineState, target: &TimelineTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(_model: &TimelineModel, layout: &TimelineLayout) -> Vec<Drawn> {
         layout.drawn()
     }
@@ -179,7 +183,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
         TimelineTarget::Gap(_, first) => {
             let g = model.spec.0.gaps.iter().find(|g| g.first == *first).map(|g| facts::gap(g, model.hour))?;
             let anchor = Rect::new(l.x(g.first).max(l.geo.plot.0), band.y0, l.x(g.last.saturating_add(1)).min(l.geo.plot.1).max(l.x(g.first)), band.y1);
-            Some(Tooltip { title: lane.title(), hour: Some(model.hour), rows: vec![g.tip()], note: None, anchor })
+            Some(Tooltip::new(lane.title(), Some(model.hour), vec![g.tip()], anchor))
         }
         TimelineTarget::Run(_, run) => {
             let row = model.runs.row(run)?;
@@ -187,7 +191,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let title = f.label_said().map_or_else(|| lane.title(), |s| s.drawn);
             let end = f.end.map_or(model.hour.saturating_add(1), |e| e.saturating_add(1));
             let anchor = Rect::new(l.x(f.start).max(l.geo.plot.0), band.y0, l.x(end).min(l.geo.plot.1).max(l.x(f.start)), band.y1);
-            Some(Tooltip { title, hour: Some(model.hour), rows: f.tip_rows(&lane), note: None, anchor })
+            Some(Tooltip::new(title, Some(model.hour), f.tip_rows(&lane), anchor))
         }
         TimelineTarget::Lane(key) => {
             let mut rows = lane.tip_rows();
@@ -196,14 +200,14 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
                 let label = f.label_said().map_or_else(|| ONGOING_SINCE.to_owned(), |s| s.drawn);
                 let began = said(&f.began(), STARTED);
                 let value = match TipValue::of(&began) {
-                    TipValue::Exact(e) => TipValue::Text(format!("{ONGOING_SINCE} {e}")),
+                    TipValue::Figure(e) => TipValue::Text(format!("{ONGOING_SINCE} {e}")),
                     other => other,
                 };
                 rows.push(TipRow::new(label, value));
             }
             let title = lane.title();
             let _: Arc<str> = Arc::from(key.as_str());
-            Some(Tooltip { title, hour: Some(model.hour), rows, note: None, anchor: band })
+            Some(Tooltip::new(title, Some(model.hour), rows, band))
         }
     }
 }

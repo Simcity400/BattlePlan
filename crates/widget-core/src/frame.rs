@@ -395,7 +395,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
     }
 }
 
-pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, cx: &Ctx<'_>, out: &mut Out<T>) {
+pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, lit: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let panel = Rect::new(0.0, 0.0, l.width, l.height);
     let full = cx.tokens.glass(GlassTier::Full, GlassSurface::Panel);
@@ -531,7 +531,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 if hovered {
                     out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(cx.styles.frame.chip_hover_band)).radius(chip_radius));
                 }
-                dots(out, key, p.rect, false, cx.ink(ink), cx);
+                if lit || hovered {
+                    dots(out, key, p.rect, false, cx.ink(ink), cx);
+                }
             }
         }
         out.hit_frame(p.control, p.hit);

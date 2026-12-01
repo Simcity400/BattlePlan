@@ -255,8 +255,13 @@ fn hover_reads_exact_recorded_values_and_names_a_missing_reading_by_its_reason()
     let state = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 30)).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::AtLeast { exact: "30".into(), reason: "2 days not recorded".into() });
-    assert_eq!(tip.rows[1].value, TipValue::Exact("80".into()), "a held reading is the recorded one, never an interpolation towards 90");
+    assert_eq!(tip.rows[0].value, TipValue::AtLeast { figure: "30".into(), reason: "2 days not recorded".into() });
+    assert_eq!(tip.rows[1].value, TipValue::Figure("80".into()), "a held reading is the recorded one, never an interpolation towards 90");
+    assert_eq!((tip.title.as_str(), tip.hour), ("Manpower", Some(H1936 + 30)), "the heading names the measure and the pointed hour");
+    assert_eq!(tip.rows.iter().map(|r| tip.row_hour(r)).collect::<Vec<_>>(), [Some(H1936 + 20), Some(H1936)], "each row read at its own hour says it");
+    let shared = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap();
+    assert_eq!(shared.hour, Some(H1936), "readings that share an hour date the heading with it");
+    assert!(shared.rows.iter().all(|r| shared.row_hour(r).is_none()), "and no row repeats it: {:?}", shared.rows);
     let gap = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 45)).unwrap();
     assert_eq!(gap.rows[0].value, TipValue::NotRecorded("Country unread".into()));
     let points = d.scene.semantics().into_iter().filter(|n| n.role == Role::Point).count();
@@ -2340,12 +2345,12 @@ fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its
     let tip = |hour: i32| crate::family::tooltip(&held, &laid.layout, &ChartTarget::Hour(hour)).expect("an hour tooltip");
     let row = |hour: i32| tip(hour).rows.into_iter().find(|r| r.label == "Country 0").expect("the line's row");
     let sum = p.sums[mixed as usize];
-    assert!(matches!(&row(at(mixed)).value, TipValue::Partial { exact, reason } if exact.contains('–') && reason == crate::family::PART_UNRECORDED), "a bucket with a missing hour says its range and that part is not recorded: {:?} for {sum:?}", row(at(mixed)).value);
-    assert!(matches!(&row(at(plain)).value, TipValue::Exact(range) if range.contains('–')), "a bucket of readings says its lowest and highest: {:?}", row(at(plain)).value);
+    assert!(matches!(&row(at(mixed)).value, TipValue::Partial { figure, reason } if figure.contains('–') && reason == crate::family::PART_UNRECORDED), "a bucket with a missing hour says its range and that part is not recorded: {:?} for {sum:?}", row(at(mixed)).value);
+    assert!(matches!(&row(at(plain)).value, TipValue::Figure(range) if range.contains('–')), "a bucket of readings says its lowest and highest: {:?}", row(at(plain)).value);
     assert!(full.series().value_at(&line.key, at(plain)).is_some() && held.series().value_at(&line.key, at(plain)).is_none(), "the held window has no reading at that hour, and invents none");
     assert!(tip(at(plain)).note.is_some_and(|n| n.contains(crate::family::HELD)), "the tooltip says the hours are one summary");
     let edge = held.hour() - 10;
-    assert!(matches!(&row(edge).value, TipValue::Exact(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
+    assert!(matches!(&row(edge).value, TipValue::Figure(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
     assert_eq!(tip(edge).note, None);
 }
 
@@ -2357,15 +2362,20 @@ fn held_and_hourly(values: &[Value], format: Format) -> (TimeChartModel, Kit) {
     (windowed(&full, 4, H1936 + 48), Kit::new())
 }
 
-fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
+fn tip_row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> widget_core::TipRow {
     let d = draw(kit, m, None, &ChartState::default(), 500.0, 300.0);
-    crate::family::tooltip(m, &d.layout, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().find(|r| r.label == "Country 0").unwrap().value
+    crate::family::tooltip(m, &d.layout, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().find(|r| r.label == "Country 0").unwrap()
 }
 
-fn exact_text(v: &TipValue) -> String {
-    match v {
-        TipValue::Exact(t) | TipValue::Partial { exact: t, .. } => t.clone(),
-        other => panic!("not a value: {other:?}"),
+fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
+    tip_row_at(kit, m, hour).value
+}
+
+fn exact_text(row: &widget_core::TipRow) -> String {
+    match (&row.exact, &row.value) {
+        (Some(exact), _) => exact.clone(),
+        (None, TipValue::Figure(t) | TipValue::Partial { figure: t, .. }) => t.clone(),
+        (None, other) => panic!("not a value: {other:?}"),
     }
 }
 
@@ -2373,19 +2383,19 @@ fn exact_text(v: &TipValue) -> String {
 fn a_held_score_of_one_tenth_prints_exactly_one_tenth() {
     let tenth = Value::known(Fixed::new(10_000, 5).unwrap());
     let (m, kit) = held_and_hourly(&[tenth], Format::Decimal1);
-    let hourly = exact_text(&row_at(&kit, &m, H1936 + 50));
+    let hourly = exact_text(&tip_row_at(&kit, &m, H1936 + 50));
     let held = row_at(&kit, &m, H1936 + 5);
-    assert!(matches!(&held, TipValue::Exact(t) if *t == hourly), "a held 0.1 prints as the hour's own reading {hourly:?}: {held:?}");
+    assert!(matches!(&held, TipValue::Figure(t) if *t == hourly), "a held 0.1 prints as the hour's own reading {hourly:?}: {held:?}");
 }
 
 #[test]
 fn a_closed_score_tooltip_keeps_distinct_recorded_extrema_at_five_decimals() {
     let (lo, hi) = (Fixed::new(102_400_001, 5).unwrap(), Fixed::new(102_400_002, 5).unwrap());
     let (m, kit) = held_and_hourly(&[Value::known(lo), Value::known(hi)], Format::Decimal1);
-    let (a, z) = (exact_text(&row_at(&kit, &m, H1936 + 50)), exact_text(&row_at(&kit, &m, H1936 + 51)));
-    assert_ne!(a, z, "the hourly readings differ");
-    let held = row_at(&kit, &m, H1936 + 5);
-    assert!(matches!(&held, TipValue::Exact(t) if *t == format!("{a} – {z}")), "a held bucket says both recorded extremes exactly: {held:?}");
+    let (a, z) = (exact_text(&tip_row_at(&kit, &m, H1936 + 50)), exact_text(&tip_row_at(&kit, &m, H1936 + 51)));
+    assert_ne!(a, z, "the hourly readings differ in their exact rows");
+    let held = tip_row_at(&kit, &m, H1936 + 5);
+    assert_eq!(held.exact, Some(format!("{a} – {z}")), "a held bucket's exact row says both recorded extremes exactly: {held:?}");
 }
 
 #[test]
@@ -2393,7 +2403,7 @@ fn a_held_partial_reading_of_thirty_is_reported_as_partial_thirty() {
     let partial = Value::partial(Fixed::integer(30), reason("only some divisions were read"), Bound::Partial);
     let (m, kit) = held_and_hourly(&[partial], Format::Integer);
     let held = row_at(&kit, &m, H1936 + 5);
-    assert!(matches!(&held, TipValue::Partial { exact, .. } if exact == "30"), "a held partial 30 is a partial 30, never an exact zero: {held:?}");
+    assert!(matches!(&held, TipValue::Partial { figure, .. } if figure == "30"), "a held partial 30 is a partial 30, never an figure zero: {held:?}");
 }
 
 #[test]
