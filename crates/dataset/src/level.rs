@@ -413,6 +413,9 @@ impl LevelBuilder {
         if records.iter().any(|r| matches!(r, Record::Set { key: RECORDED, .. } | Record::Gone { key: RECORDED })) {
             return Err(refused(format!("hour {hour} sets series key {RECORDED}, which the levels hold as the recording's coverage")));
         }
+        if (hour == self.chunk.first() || crate::stream::segment_starts(hour)) && !records.iter().any(|r| matches!(r, Record::Seed { .. })) {
+            return Err(refused(format!("hour {hour} starts a chunk or a 256-hour segment but holds no seed, so a reader starting there would not see what is held")));
+        }
         if hour == self.chunk.first() && !records.iter().any(|r| matches!(r, Record::Sight { .. } | Record::Dark(_))) {
             return Err(refused(format!("the chunk's first hour {hour} is neither lit nor dark, so it says nothing about what was recorded")));
         }

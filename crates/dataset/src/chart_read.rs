@@ -4,7 +4,7 @@ use std::sync::Arc;
 use timeline::Span;
 
 use crate::level::{Bucket, Held, LEVELS, LevelReader, Population, RECORDED, Sum, bucket_of, bucket_start, level_span};
-use crate::stream::{Decoder, Record, SEGMENT_SHIFT};
+use crate::stream::{Decoder, Record, SEGMENT_SHIFT, segment_starts};
 
 pub trait Source {
     fn chunks(&self) -> &[Span];
@@ -155,6 +155,10 @@ impl Window {
     }
 }
 
+fn seeded(records: &[Record]) -> bool {
+    records.iter().any(|r| matches!(r, Record::Seed { .. }))
+}
+
 fn unseeded(hour: i32) -> String {
     format!("the hour stream holds no seed at {hour}, where a read must start")
 }
@@ -222,7 +226,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                         return;
                     }
                     match decoder.hour(hour, bytes) {
-                        Ok(records) if hour == segment && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(unseeded(segment)),
+                        Ok(records) if hour == segment && !seeded(&records) => failed = Err(unseeded(segment)),
                         Ok(records) => drop(population.hour(hour, &records)),
                         Err(e) => failed = Err(e.to_string()),
                     }
@@ -253,7 +257,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                         return;
                     }
                     match decoder.hour(hour, bytes) {
-                        Ok(records) if hour == from && !records.iter().any(|r| matches!(r, Record::Seed { .. })) => failed = Err(unseeded(from)),
+                        Ok(records) if (hour == from || segment_starts(hour)) && !seeded(&records) => failed = Err(unseeded(hour)),
                         Ok(records) => {
                             population.hour(hour, &records);
                             let parts: BTreeMap<u64, Bucket> = population.state.iter().filter(|(_, h)| **h != Held::Absent).map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: reason_of(h) })).collect();
@@ -282,7 +286,7 @@ impl Edge {
         while self.through.is_none_or(|at| at < through) {
             let next = self.through.map_or(self.from, |at| at + 1);
             let chunk = crate::chunk_of(&chunks, next).ok_or("an hour outside the branch")?;
-            let last = through.min(chunks[chunk].last());
+            let (first, last) = (chunks[chunk].first(), through.min(chunks[chunk].last()));
             let mut failed: Result<(), String> = Ok(());
             let shows = source.hours(chunk, next, last, &mut |hour, bytes| {
                 cost.hour_entries += 1;
@@ -291,6 +295,7 @@ impl Edge {
                     return;
                 }
                 match self.decoder.hour(hour, bytes) {
+                    Ok(records) if (hour == first || segment_starts(hour)) && !seeded(&records) => failed = Err(unseeded(hour)),
                     Ok(records) => {
                         if hour > self.from && i64::from(hour) & ((1i64 << self.shift) - 1) == 0 {
                             gains.push(Gain::Closed { bucket: bucket_of(hour, self.shift) - 1 });
