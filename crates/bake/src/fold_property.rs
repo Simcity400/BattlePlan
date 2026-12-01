@@ -677,7 +677,11 @@ fn a_fixed_campaign_stores_the_same_bytes() {
     let wide = countries(40, 100);
     let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
     assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
-    assert_eq!(found, ["122421 bytes bb1ef2f118030cc80faed84a024895ce1f86c339b22d060df72fc9edc4de3921", "91995 bytes 316e43b29c82df5e1c4ceb4213f51e2793dcab2a00b14bc6a1441ee636d2b15e"]);
+    assert_eq!(found, ["122639 bytes 04832c2b4e22deea1680edef7d2c4631e5bae3ec974ffcaa5fb4199209274f15", "91995 bytes e1d762d53d46e5b08f61c86f2fb3edc1ab6550efa83faba26ce39dfe8edf1f38"]);
+    let mut versions: Vec<(&str, u32)> = instances().iter().map(|(d, _)| (d.descriptor.name, d.descriptor.version)).chain(streamed().iter().map(|(r, _)| (r.name(), r.descriptor().version))).collect();
+    versions.sort_unstable();
+    versions.dedup();
+    assert_eq!(versions, [("diplomacy.subjects", 3), ("land.army", 7), ("world.factories", 7), ("world.score", 2)], "stored bytes that change come with a raised version: the digest above and these versions move together");
 }
 
 fn alone(campaign: &Campaign, dataset: &'static Dataset, instance: &Instance) -> Vec<State> {
