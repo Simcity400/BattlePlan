@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, stride};
-use crate::core::{Delivery, Engine, Found, Progress, Request, SourceId};
+use crate::core::{Content, Delivery, Engine, Found, Progress, Request, SourceId};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -37,7 +37,7 @@ fn asks(requests: &[Request]) -> Vec<(SourceId, i32, u64)> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: state(request.hour) } }
+    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn the_cadence_is_hourly_at_low_speed_wider_as_speed_rises_and_daily_at_the_top(
 #[test]
 fn an_engine_driven_without_a_page_keeps_no_state_the_clock_has_passed() {
     let mut engine = Engine::new();
-    engine.source(army());
+    engine.source(army(), None);
     let mut passed = Vec::new();
     for hour in 0..3_000 {
         let c = clock(f64::from(hour) + 0.5, 15.0, true, u64::try_from(hour / 500).unwrap());
@@ -72,7 +72,7 @@ fn an_engine_driven_without_a_page_keeps_no_state_the_clock_has_passed() {
             if request.hour < 2_900 {
                 passed.push(Arc::clone(&state));
             }
-            engine.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state } });
+            engine.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state) } });
         }
     }
     let held = passed.iter().filter(|s| Arc::strong_count(s) > 1).count();
@@ -82,14 +82,14 @@ fn an_engine_driven_without_a_page_keeps_no_state_the_clock_has_passed() {
 #[test]
 fn pause_shows_the_exact_reading_of_the_clock_hour() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let requests = engine.frame(&clock(500.9, 0.0, false, 0)).requests;
     assert_eq!(asks(&requests), [(source, 500, 0)]);
     assert!(engine.deliver(exact(&requests[0])).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Picture);
     assert_eq!(decision.hour, 500);
-    assert_eq!(decision.now.as_deref(), Some(&*state(500)));
+    assert_eq!(decision.now.as_ref().and_then(Content::table).map(|s| &**s), Some(&*state(500)));
     assert!(decision.next.is_none());
     assert!(engine.frame(&clock(500.95, 0.0, false, 0)).requests.is_empty());
 }
@@ -97,7 +97,7 @@ fn pause_shows_the_exact_reading_of_the_clock_hour() {
 #[test]
 fn a_seek_reads_again_and_drops_what_the_older_generation_asked_for() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let before = engine.frame(&clock(100.0, 60.0, true, 0)).requests;
     let after = engine.frame(&clock(9_000.0, 60.0, true, 1)).requests;
     assert_eq!(after[0].hour, 9_000);
@@ -113,23 +113,23 @@ fn a_seek_reads_again_and_drops_what_the_older_generation_asked_for() {
 #[test]
 fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     engine.set_progress(source, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
     let request = engine.frame(&clock(2_000.0, 0.0, false, 0)).requests[0];
-    assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, state: state(1_200) } }).accepted());
+    assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, content: Content::Table(state(1_200)) } }).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Held { since: 1_200 });
     assert_eq!(decision.chip, TimeChip::Held { hour: 1_200 });
     assert_eq!(decision.progress, Some(Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 }));
     let coarse = engine.frame(&clock(2_010.0, 0.0, false, 0)).requests[0];
-    assert!(engine.deliver(Delivery { request: coarse, found: Found::Reading { shows: 1_991, quality: Quality::Coarse, state: state(1_991) } }).accepted());
+    assert!(engine.deliver(Delivery { request: coarse, found: Found::Reading { shows: 1_991, quality: Quality::Coarse, content: Content::Table(state(1_991)) } }).accepted());
     assert_eq!(engine.decide(source, false).body, Body::Held { since: 1_991 });
 }
 
 #[test]
 fn with_nothing_baked_the_widget_waits_with_progress() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests[0];
     assert!(engine.deliver(Delivery { request, found: Found::Nothing }).accepted());
     let decision = engine.decide(source, false);
@@ -141,19 +141,19 @@ fn with_nothing_baked_the_widget_waits_with_progress() {
 #[test]
 fn a_reading_the_recording_does_not_hold_shows_as_not_recorded() {
     let mut engine = Engine::new();
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests[0];
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
-    engine.deliver(Delivery { request, found: Found::Reading { shows: 10, quality: Quality::Exact, state: refused } });
+    engine.deliver(Delivery { request, found: Found::Reading { shows: 10, quality: Quality::Exact, content: Content::Table(refused) } });
     assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("not recorded")));
 }
 
 #[test]
 fn placements_reading_one_dataset_share_its_source() {
     let mut engine = Engine::new();
-    let a = engine.source(army());
-    let b = engine.source(army());
-    let host = engine.source(catalogue::ARMY.instance(catalogue::ARMY.params([("count", "host")]).unwrap()));
+    let a = engine.source(army(), None);
+    let b = engine.source(army(), None);
+    let host = engine.source(catalogue::ARMY.instance(catalogue::ARMY.params([("count", "host")]).unwrap()), None);
     assert_eq!(a, b);
     assert_ne!(a, host);
     assert_eq!(engine.frame(&clock(5.0, 0.0, false, 0)).requests.len(), 2);
@@ -165,7 +165,7 @@ proptest! {
         steps in proptest::collection::vec((0.0f64..48.0, prop_oneof![Just(0.0), Just(1.0), Just(30.0), Just(60.0), Just(240.0), Just(500.0), Just(1_440.0), Just(5_000.0)], any::<bool>(), 0u64..3), 1..60)
     ) {
         let mut engine = Engine::new();
-        let source = engine.source(army());
+        let source = engine.source(army(), None);
         let mut position = 61_000_000.0;
         let mut generation = 0;
         let mut fetched_next: Option<(i32, u64)> = None;
@@ -207,7 +207,7 @@ proptest! {
     #[test]
     fn a_delivery_from_an_older_generation_never_changes_the_picture(hours in proptest::collection::vec(0i32..5_000, 2..20)) {
         let mut engine = Engine::new();
-        let source = engine.source(army());
+        let source = engine.source(army(), None);
         let mut stale = Vec::new();
         for (generation, hour) in hours.iter().enumerate() {
             stale.extend(engine.frame(&clock(f64::from(*hour), 0.0, false, generation as u64)).requests);
@@ -232,9 +232,9 @@ impl Read for Fake {
     fn read(&mut self, _: &Instance, request: &Request) -> Delivery {
         self.reads += 1;
         let found = if request.hour <= self.frontier {
-            Found::Reading { shows: request.hour, quality: Quality::Exact, state: state(request.hour) }
+            Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) }
         } else {
-            Found::Reading { shows: self.frontier, quality: Quality::Beyond, state: state(self.frontier) }
+            Found::Reading { shows: self.frontier, quality: Quality::Beyond, content: Content::Table(state(self.frontier)) }
         };
         Delivery { request: *request, found }
     }
@@ -250,8 +250,8 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
     let cx = Ctx::new(&tokens, &styles, &text, 0);
-    let race = views::find("army-size", "race").unwrap();
-    let mix = views::find("army-size", "mix").unwrap();
+    let race = ::catalogue::view("army-size", "race").unwrap();
+    let mix = ::catalogue::view("army-size", "mix").unwrap();
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
     let placements = vec![
         Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect },
@@ -268,7 +268,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
 
     let bind = match race.program {
         views::Program::Bars(f) => f(&race.options(Vec::new()).unwrap()),
-        views::Program::BarsAt(_) | views::Program::Table(_) => unreachable!(),
+        _ => unreachable!(),
     };
     let direct_model = widget_bars::project(&bind, &state(700).table, 700).unwrap();
     let mut direct = widget_core::Panel::<widget_bars::Bars>::new(page.panel(0).frame().clone(), page.panel(0).subject().clone(), (480.0, 300.0));
@@ -313,7 +313,7 @@ fn key(view: &views::View, options: &views::Options) -> u64 {
 }
 
 fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
-    let view = views::find(kind, view).unwrap();
+    let view = ::catalogue::view(kind, view).unwrap();
     let options = view.options(Vec::new()).unwrap();
     Placement { key: key(view, &options), view, options, rect }
 }
@@ -328,7 +328,7 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
     let paused = clock(2_000.0, 0.0, false, 0);
     page.set_progress(0, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, state: state(1_200) } });
+        page.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, content: Content::Table(state(1_200)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 25% hourly, 100% daily"));
@@ -338,7 +338,7 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
 }
 
 fn hosted(rect: Rect) -> Placement {
-    let view = views::find("army-size", "race").unwrap();
+    let view = ::catalogue::view("army-size", "race").unwrap();
     let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap();
     Placement { key: key(view, &options), view, options, rect }
 }
@@ -451,7 +451,7 @@ fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sor
     assert_eq!(page.sources().count(), 1, "both families read one source");
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
@@ -530,7 +530,7 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
         let at = clock(hour as f64, 0.0, false, 0);
         let state = Arc::new(state);
         for request in page.requests(&at) {
-            page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, state: Arc::clone(&state) } });
+            page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&state)) } });
         }
         page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
         let model = page.panel(0).model().expect("a picture of the placed country");
@@ -573,7 +573,7 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_re
     bytes[at] = b'H';
     std::fs::write(&path, &bytes).unwrap();
     let mut store = Store::new(cache.clone(), recording, branch);
-    let request = Request { source: 0, hour: 12, generation: 0, serial: 0 };
+    let request = Request { source: 0, hour: 12, generation: 0, serial: 0, window: None };
     let found = store.read(&instance, &request).found;
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
     assert!(cache.discard(&key).unwrap(), "the store that found the damage no longer holds the unit, so the host can discard it");
@@ -617,7 +617,7 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_a_frame_rate
     use crate::core::AHEAD;
     let mut engine = Engine::new();
     engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     engine.set_late(1);
     let held = |e: &Engine| {
         let s = &e.sources[source];
@@ -645,7 +645,7 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_a_frame_rate
     }
     let mut rated = Engine::new();
     rated.set_extent(timeline::Span::new(0, 100_000).unwrap());
-    let other = rated.source(army());
+    let other = rated.source(army(), None);
     rated.set_late(16);
     rated.frame(&Clock { position: 100.0, speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 });
     rated.presented();
@@ -727,12 +727,12 @@ fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their
     use widget_core::{Button, Target};
     use widget_table::{TableFamily, TableTarget};
     let kit = Kit::new();
-    let table = views::find("army-size", "table").unwrap();
+    let table = ::catalogue::view("army-size", "table").unwrap();
     let at = |key: u64, x: f32| Placement { key, view: table, options: table.options(Vec::new()).unwrap(), rect: Rect::new(x, 0.0, x + 640.0, 360.0) };
     let mut page = Page::new(vec![at(1, 0.0), at(2, 700.0), at(3, 1_400.0)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     let middle = page.panel_of::<TableFamily>(1).unwrap();
@@ -757,7 +757,7 @@ fn a_widget_placed_on_a_source_in_hand_is_offered_what_the_source_holds() {
     let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(12.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 11, quality: Quality::Beyond, state: army_parts(11) } });
+        page.deliver(Delivery { request, found: Found::Reading { shows: 11, quality: Quality::Beyond, content: Content::Table(army_parts(11)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.hosted(0).body(), &Body::Held { since: 11 });
@@ -795,7 +795,7 @@ fn the_host_learns_whether_a_widget_used_an_input_so_a_wheel_it_cannot_scroll_sc
     let mut page = Page::new(vec![placement("army-size", "table", short), placement("army-size", "race", tall)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     let down = |rect: Rect| Input::Wheel { at: scene_marks::Point::new(rect.x0 + 200.0, rect.y0 + 80.0), delta: scene_marks::Point::new(0.0, 40.0) };
@@ -928,7 +928,7 @@ fn write_unit(cache: &timeline::Cache, key: &timeline::CacheKey, chunk: timeline
 #[test]
 fn progress_between_damage_and_discard() {
     let (root, cache, mut store, key, instance, chunk) = damaged_store("progress");
-    let request = Request { source: 0, hour: 12, generation: 0, serial: 0 };
+    let request = Request { source: 0, hour: 12, generation: 0, serial: 0, window: None };
     let found = store.read(&instance, &request).found;
     assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
     store.progress(&instance);
@@ -967,7 +967,7 @@ fn repair_after_source_replacement() {
 fn the_lookahead_keeps_the_windows_nearest_where_the_clock_lands_and_reaches_the_branchs_last_hour() {
     let mut engine = Engine::new();
     engine.set_extent(timeline::Span::new(0, 100_000).unwrap());
-    engine.source(army());
+    engine.source(army(), None);
     engine.set_late(1);
     let slow = Clock { position: 1_000.5, speed: 1_440.0, frame_rate: 3.0, playing: true, generation: 0 };
     let asked: Vec<i32> = engine.frame(&slow).requests.iter().map(|r| r.hour).collect();
@@ -977,7 +977,7 @@ fn the_lookahead_keeps_the_windows_nearest_where_the_clock_lands_and_reaches_the
 
     let mut engine = Engine::new();
     engine.set_extent(timeline::Span::new(0, 121).unwrap());
-    engine.source(army());
+    engine.source(army(), None);
     engine.set_late(1);
     let near = clock(120.5, 240.0, true, 0);
     let asked: Vec<i32> = engine.frame(&near).requests.iter().map(|r| r.hour).collect();
@@ -990,7 +990,7 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
     let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
     let chosen = || vec![("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("AAA"), Arc::from("BBB")]))];
     let at = |key: u64, view: &str| {
-        let view = views::find("army-size", view).unwrap();
+        let view = ::catalogue::view("army-size", view).unwrap();
         Placement { key, view, options: view.options(chosen()).unwrap(), rect }
     };
     let mut page = Page::new(vec![at(1, "race"), at(2, "table")], timeline::Span::new(0, 5_000).unwrap()).unwrap();
@@ -1000,7 +1000,7 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
     let only_aaa = Arc::new(State::new(table));
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: Arc::clone(&only_aaa) } });
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(Arc::clone(&only_aaa)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     let race = page.panel(0).model().unwrap().spec.0.unranked.clone();
@@ -1031,7 +1031,7 @@ static COUNTED: views::View = views::View {
     group: "Test",
     label: "Counted",
     family: views::Family::Table,
-    reads: &[views::Read { dataset: "land.army", params: &[("count", views::Param::Fixed("owner"))] }],
+    reads: &[views::Read { dataset: &dataset::catalogue::ARMY, params: &[("count", views::Param::Fixed("owner"))] }],
     options: &[views::common::TOP],
     program: views::Program::Table(counted),
     choose: None,
@@ -1045,7 +1045,7 @@ fn a_hidden_widget_rearranged_with_other_options_projects_nothing_until_shown() 
     let mut page = Page::new(vec![at(10)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, state: army_parts(700) } });
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     page.show(0, false);
@@ -1063,7 +1063,7 @@ fn a_hidden_widget_rearranged_with_other_options_projects_nothing_until_shown() 
 fn a_verdict_goes_with_the_answer_it_came_from() {
     let mut engine = Engine::new();
     engine.set_extent(timeline::Span::new(0, 2_499).unwrap());
-    let source = engine.source(army());
+    let source = engine.source(army(), None);
     let paused = clock(2_500.25, 0.0, false, 0);
     for request in engine.frame(&paused).requests {
         engine.deliver(Delivery { request, found: Found::Outside });
