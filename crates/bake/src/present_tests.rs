@@ -349,8 +349,10 @@ fn a_dataset_whose_fold_fails_is_withheld_by_name_and_the_others_bake() {
     let plan = Plan { instances, from: None, through: None, workers: 1, coarse: true, fine: true, registered: vec![dataset::Registration::Chain(army), dataset::Registration::Chain(faulty)] };
     let done = run(&campaign, &plan);
     let ended = format!("{:?}", done.ended);
-    assert!(!matches!(done.ended, Ended::Complete), "a run with a failed dataset is not complete");
-    assert!(ended.contains(&plan.instances[2].to_string()) && ended.contains(dataset::MISPLACED) && ended.contains("hour 4310"), "the run's ending names the failed dataset and its error: {ended}");
+    let Ended::Withheld(failed) = &done.ended else { panic!("a run with a failed dataset is withheld, not {ended}") };
+    assert_eq!(failed.len(), 1, "only the dataset that failed is withheld: {failed:?}");
+    assert_eq!(failed[0].0, plan.instances[2].to_string(), "the run's ending names the failed dataset");
+    assert!(failed[0].1.contains(dataset::MISPLACED) && failed[0].1.contains("hour 4310"), "and its error: {}", failed[0].1);
     for instance in &plan.instances[..2] {
         for chunk in &chunks {
             let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, *chunk), *chunk, dataset::StateCodec).unwrap();

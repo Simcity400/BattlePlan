@@ -87,6 +87,7 @@ pub struct Progress {
 pub enum Ended {
     Complete,
     Skipped,
+    Withheld(Vec<(String, String)>),
     Interrupted,
     Failed(io::Error),
 }
@@ -239,11 +240,34 @@ fn pool<T: Work, W: Default>(items: &[&T], workers: usize, stop: &AtomicBool, ru
 
 pub(crate) type Outcome = (Unit, Cost, io::Result<Done>);
 
+#[derive(Default)]
+pub(crate) struct Withheld {
+    held: Mutex<Vec<(usize, String, String)>>,
+}
+
+impl Withheld {
+    pub(crate) fn holds(&self, instance: usize) -> bool {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(held, ..)| *held == instance)
+    }
+
+    fn add(&self, unit: &Unit, why: String) {
+        let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !held.iter().any(|(at, ..)| *at == unit.instance) {
+            held.push((unit.instance, unit.label.clone(), why));
+        }
+    }
+
+    fn named(&self) -> Vec<(String, String)> {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(_, label, why)| (label.clone(), why.clone())).collect()
+    }
+}
+
 pub(crate) fn run_units<T: Work, W: Default>(
     items: &[T],
     workers: usize,
     stop: &AtomicBool,
     progress: &(dyn Fn(Progress) + Sync),
+    withheld: &Withheld,
     run: impl Fn(&T, &mut W) -> Vec<Outcome> + Sync,
     through: impl Fn(&Unit) -> Option<i32> + Sync,
 ) -> (Report, Ended) {
@@ -257,6 +281,10 @@ pub(crate) fn run_units<T: Work, W: Default>(
             kept.add(&unit, cost);
             let done = match done {
                 Ok(done) => done,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    withheld.add(&unit, error.to_string());
+                    continue;
+                }
                 Err(error) => {
                     failed.get_or_insert(error);
                     continue;
@@ -272,7 +300,9 @@ pub(crate) fn run_units<T: Work, W: Default>(
         }
         failed.map_or(Ok(finished), Err)
     });
+    let named = withheld.named();
     let ended = match ended {
+        Ended::Complete | Ended::Skipped if !named.is_empty() => Ended::Withheld(named),
         Ended::Complete if skipped.into_inner() => Ended::Skipped,
         ended => ended,
     };
@@ -587,9 +617,14 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
     let publication = Publication::default();
     let published = dataset::manifest_for(cache, &opened.recording).is_ok_and(|held| held.as_ref() == Some(&manifest));
     let planned = plan_units(cache, opened, plan, published);
+    let withheld = Withheld::default();
     let run = |work: &Planned, _: &mut ()| {
         let outcomes = match work {
-            Planned::Fold(job) => opened.source.in_scope(|| run_job(opened, cache, plan, job, stop)),
+            Planned::Fold(job) => {
+                let job = Job { units: job.units.iter().filter(|u| !withheld.holds(u.instance)).cloned().collect(), ..job.clone() };
+                if job.units.is_empty() { Vec::new() } else { opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop)) }
+            }
+            Planned::Decided(unit, _) if withheld.holds(unit.instance) => Vec::new(),
             Planned::Decided(unit, done) => vec![(unit.clone(), Cost::default(), Ok(*done))],
         };
         let keyed = outcomes
@@ -605,7 +640,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
         let instance = &plan.instances[unit.instance];
         registration_of(&plan.registered, instance).ok().and_then(|r| frontier(cache, &opened.recording, r, instance, unit.chunk, unit.pass))
     };
-    let (mut report, ended) = run_units(&planned, plan.workers, stop, progress, run, through);
+    let (mut report, ended) = run_units(&planned, plan.workers, stop, progress, &withheld, run, through);
     report.finish(cache, opened, plan);
     Baked { report, ended }
 }
