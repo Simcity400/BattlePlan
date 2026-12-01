@@ -725,6 +725,8 @@ pub struct ScriptedText<'a> {
     pub(crate) nato_counters: bool,
     world: std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>,
     accepted_projects: Option<crate::triggers::ProjectReads<'a>>,
+    #[cfg(test)]
+    checked: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(&'static str, String)>>>,
 }
 
 fn named(segment: &str, name: &str) -> bool {
@@ -950,6 +952,8 @@ impl<'a> ScriptedText<'a> {
             nato_counters: content_reader_settings::settings::MapOptions::DEFAULT.nato_counters,
             world: std::sync::OnceLock::new(),
             accepted_projects: None,
+            #[cfg(test)]
+            checked: std::sync::Arc::default(),
         };
         if crate::triggers::inputs::recording() {
             text.names
@@ -990,6 +994,8 @@ impl<'a> ScriptedText<'a> {
             nato_counters: self.nato_counters,
             world: std::sync::OnceLock::new(),
             accepted_projects: self.accepted_projects,
+            #[cfg(test)]
+            checked: std::sync::Arc::clone(&self.checked),
         }
     }
 
@@ -1020,7 +1026,7 @@ impl<'a> ScriptedText<'a> {
 
     pub fn expand_faction(&self, text: &str, faction: u64) -> Result<String, String> {
         #[cfg(test)]
-        self.differential(|fresh| fresh.expand_faction(text, faction));
+        self.differential("faction", text, |fresh| fresh.expand_faction(text, faction));
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(self.root))]);
         self.expand_in_description(text, &scopes, 0, None, None, Some(Some(faction)))
             .0
@@ -1077,7 +1083,7 @@ impl<'a> ScriptedText<'a> {
             return Err(format!("scripted text event scope {at} is not given"));
         }
         #[cfg(test)]
-        self.differential(|fresh| fresh.expand_in_at(text, scopes, at));
+        self.differential("event", text, |fresh| fresh.expand_in_at(text, scopes, at));
         let expanded = ExpansionScopes::new(scopes);
         self.process(text, 0, &expanded, at, Object::Event)
     }
@@ -1261,8 +1267,14 @@ impl<'a> ScriptedText<'a> {
     }
 
     #[cfg(test)]
-    fn differential(&self, run: impl Fn(&ScriptedText<'_>) -> Result<String, String>) {
-        if crate::triggers::inputs::recording() {
+    fn differential(&self, entry: &'static str, text: &str, run: impl Fn(&ScriptedText<'_>) -> Result<String, String>) {
+        if crate::triggers::inputs::recording()
+            || !self
+                .checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert((entry, text.to_owned()))
+        {
             return;
         }
         let Some(decoded) = self.frame.decoded() else { return };

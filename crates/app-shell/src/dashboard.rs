@@ -83,6 +83,19 @@ fn alone(title: &str, why: String, rect: Rect) -> Panel<Bars> {
     panel
 }
 
+pub fn aggregate(progress: &[(Instance, Progress)]) -> Progress {
+    let mut counted: Vec<&Instance> = Vec::with_capacity(progress.len());
+    let mut sum = Progress::default();
+    for (instance, p) in progress {
+        if counted.contains(&instance) {
+            continue;
+        }
+        counted.push(instance);
+        sum = Progress { hours_baked: sum.hours_baked + p.hours_baked, hours: sum.hours + p.hours, days_baked: sum.days_baked + p.days_baked, days: sum.days + p.days };
+    }
+    sum
+}
+
 pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
     Clock { position: sample.position, speed: if sample.playing { sample.hours_per_second } else { 0.0 }, frame_rate, playing: sample.playing, generation: sample.generation }
 }
@@ -485,5 +498,22 @@ impl Dashboard {
             (Some(Drawn::Engine(index)), Some(page)) => page.retry(*index),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dashboard_engine::Progress;
+    use dataset::catalogue::{ARMY, FACTORIES};
+
+    #[test]
+    fn adding_a_second_width_of_one_dataset_does_not_change_aggregate_bake_progress() {
+        let (score, subjects) = (FACTORIES.instance(FACTORIES.defaults()), ARMY.instance(ARMY.defaults()));
+        let baked = Progress { hours_baked: 1_000, hours: 1_000, days_baked: 42, days: 42 };
+        let unbaked = Progress { hours_baked: 0, hours: 1_000, days_baked: 0, days: 42 };
+        let one = super::aggregate(&[(score.clone(), baked), (subjects.clone(), unbaked)]);
+        let two = super::aggregate(&[(score.clone(), baked), (score, baked), (subjects, unbaked)]);
+        assert_eq!(one, Progress { hours_baked: 1_000, hours: 2_000, days_baked: 42, days: 84 }, "two datasets, one baked: half");
+        assert_eq!(two, one, "a second width of the baked chart is the same instance and counts once");
     }
 }

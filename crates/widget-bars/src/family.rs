@@ -18,6 +18,7 @@ impl Family for Bars {
     type State = BarsState;
     type Layout = BarsLayout;
     type Target = BarTarget;
+    type Hover = Option<BarTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -52,6 +53,20 @@ impl Family for Bars {
             }
         }
         (BarsState { list }, intents)
+    }
+
+    fn hover(state: &BarsState) -> Option<BarTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &BarsState, hover: Option<BarTarget>) -> BarsState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &BarsModel, _: &BarsLayout, _: &Option<BarTarget>, rest: &widget_core::Rest<BarTarget>) -> Option<BarTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &BarsModel, state: &BarsState, layout: &BarsLayout) -> Option<BarTarget> {

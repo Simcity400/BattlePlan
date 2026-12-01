@@ -78,7 +78,9 @@ impl StreamLane {
         }
         let refusal = self.builder.hour(hour, &self.bytes).err()?;
         let why = format!("the levels refuse hour {hour} of the stream: {refusal}");
-        self.refused = Some(why.clone());
+        if self.done.is_none() {
+            self.refused = Some(why.clone());
+        }
         Some(why)
     }
 

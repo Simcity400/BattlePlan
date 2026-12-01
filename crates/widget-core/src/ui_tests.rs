@@ -2,7 +2,7 @@ use scene_marks::{Fades, Point, Rect, Role, Scene, Tween};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 
 use crate::body::{Action, Body, Failure, Refusal, Retry, Span, Subject};
-use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Skeleton};
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Rest, Skeleton};
 use crate::frame::{self, CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
 use crate::list::{ListEvent, ListRules, ListState, Rows};
 use crate::out::{Axis, AxisKey, Moving, Out, Target};
@@ -286,6 +286,7 @@ impl Family for Dot {
     type State = ();
     type Layout = ();
     type Target = u8;
+    type Hover = ();
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -340,8 +341,9 @@ fn frame_controls_and_state_actions_answer_only_a_primary_click() {
     };
     for at in [retry, menu] {
         assert!(click(&mut panel, at, Button::Secondary, Button::Secondary).is_empty(), "a right-click at {at:?} does nothing");
-        assert!(click(&mut panel, at, Button::Primary, Button::Secondary).is_empty());
-        assert!(click(&mut panel, at, Button::Secondary, Button::Primary).is_empty());
+        assert!(click(&mut panel, at, Button::Secondary, Button::Primary).is_empty(), "a primary release with no primary press does nothing");
+        assert!(click(&mut panel, at, Button::Primary, Button::Secondary).is_empty(), "a secondary release does not act for the primary press");
+        panel.pointer_leave(&cx);
         panel.press(&cx, at, Button::Primary);
         panel.pointer_leave(&cx);
         assert!(panel.release(&cx, at, Button::Primary).is_empty(), "leaving cancels the press");
@@ -360,6 +362,7 @@ impl Family for Lit {
     type State = bool;
     type Layout = ();
     type Target = u8;
+    type Hover = ();
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -369,7 +372,7 @@ impl Family for Lit {
         static STAMPS: std::sync::OnceLock<[scene_marks::Stamp; 2]> = std::sync::OnceLock::new();
         let stamps = STAMPS.get_or_init(|| [scene_marks::Stamp::fresh(), scene_marks::Stamp::fresh()]);
         out.group(scene_marks::Key::of("lit-group"), stamps[usize::from(*on)], |out| {
-            out.hit(0, Rect::new(0.0, 0.0, 600.0, 400.0));
+            out.area(0, Rect::new(0.0, 0.0, 600.0, 400.0));
             if *on {
                 out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
             }
@@ -457,6 +460,7 @@ impl<const D: u8> Family for Mutant<D> {
     type State = MutantState;
     type Layout = MutantLayout;
     type Target = u8;
+    type Hover = ();
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -472,17 +476,17 @@ impl<const D: u8> Family for Mutant<D> {
 
     fn marks(_: &(), l: &MutantLayout, _: &MutantState, cx: &Ctx<'_>, out: &mut Out<u8>) {
         out.group(scene_marks::Key::of("mutant"), l.stamp, |out| {
-            out.hit(0, Rect::new(0.0, 0.0, l.width, 400.0));
-            out.hit(3, Rect::new(0.0, 200.0, l.width, 400.0));
+            out.area(0, Rect::new(0.0, 0.0, l.width, 400.0));
+            out.area(3, Rect::new(0.0, 200.0, l.width, 400.0));
             out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, l.width, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
         });
-        out.hit(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
+        out.area(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
         if Self::defect() == Defect::Swapped {
             let to = if l.kept { Rect::new(80.0, 0.0, 60.0, 100.0) } else { Rect::new(60.0, 0.0, 80.0, 100.0) };
-            out.hit(5, Tween::new(Rect::new(40.0, 0.0, 60.0, 100.0), to));
+            out.area(5, Tween::new(Rect::new(40.0, 0.0, 60.0, 100.0), to));
         }
         if Self::defect() == Defect::Lost && !l.kept {
-            out.hit(4, Rect::new(20.0, 0.0, 30.0, 100.0));
+            out.area(4, Rect::new(20.0, 0.0, 30.0, 100.0));
         }
         if !Self::broken(l, Defect::LostRows) {
             out.want_art(&std::sync::Arc::from("flag:mutant"));
@@ -559,13 +563,14 @@ fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
     }
 }
 
-struct Slide<const STILL: bool>;
+struct Stolen<const HAND: bool>;
 
-impl<const STILL: bool> Family for Slide<STILL> {
+impl<const HAND: bool> Family for Stolen<HAND> {
     type Model = ();
     type State = bool;
     type Layout = (Rect, scene_marks::Stamp);
     type Target = u8;
+    type Hover = ();
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -578,138 +583,13 @@ impl<const STILL: bool> Family for Slide<STILL> {
     }
 
     fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), _: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
-        let part = |x0: f32, x1: f32| Rect::new(body.x0 + x0, body.y0 + 10.0, body.x0 + x1, body.y0 + 40.0);
-        let (from, to) = (part(0.0, 100.0), part(0.0, 400.0));
-        out.group(scene_marks::Key::of("slide"), *stamp, |out| {
-            out.b.rect(scene_marks::Key::of("slide"), Tween::new(from.inset(2.0), to.inset(2.0)), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
-            out.hit(0, if STILL { Tween::from(from) } else { Tween::new(from, to) });
-            out.hit(1, part(450.0, 500.0));
-        });
-    }
-
-    fn reduce(_: &(), _: &(Rect, scene_marks::Stamp), s: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
-        match input {
-            Input::Move { over, .. } => (over.is_some(), Vec::new()),
-            Input::Leave => (false, Vec::new()),
-            _ => (*s, Vec::new()),
-        }
-    }
-
-    fn pointed(_: &(), s: &bool, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
-        s.then_some(0)
-    }
-
-    fn tooltip(_: &(), (body, _): &(Rect, scene_marks::Stamp), _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
-        Some(Tooltip { title: "slide".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
-    }
-
-    fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
-        one_reading("slide")
-    }
-}
-
-fn slide_kept<const STILL: bool>() -> Result<(), String> {
-    use crate::testing::{KeptKit, Step, kept_matches_full};
-    let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let view = |l: &(Rect, scene_marks::Stamp)| format!("{:?}", l.0);
-    let check = KeptKit::<Slide<STILL>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
-    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
-    kept_matches_full(&check, &[step(), step()]).map(|_| ())
-}
-
-#[test]
-fn the_kit_rejects_a_still_hit_shared_by_both_builds_of_a_moving_mark() {
-    assert_eq!(slide_kept::<false>(), Ok(()), "a hit that moves with its mark passes");
-    let e = slide_kept::<true>().expect_err("a still hit under a moving mark is caught although both builds agree");
-    assert!(e.contains("posed at 0.75") && e.contains("Body(0)") && e.contains("was held by"), "{e}");
-}
-
-struct Probe<const CASE: u8>;
-
-impl<const CASE: u8> Family for Probe<CASE> {
-    type Model = ();
-    type State = bool;
-    type Layout = (Rect, scene_marks::Stamp);
-    type Target = u8;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
-
-    fn layout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
-        (body, scene_marks::Stamp::fresh())
-    }
-
-    fn relayout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> (Rect, scene_marks::Stamp) {
-        if previous.layout.0 == body { previous.layout } else { (body, scene_marks::Stamp::fresh()) }
-    }
-
-    fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), _: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
-        use scene_marks::{BandEdges, BandStyle, Key, Point, RectStyle};
-        let (x, y) = (body.x0, body.y0);
-        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::new(x + x0, y + y0, x + x1, y + y1);
-        let ink = cx.ink(scene_style::ColourRole::Accent);
-        out.group(Key::of("probe"), *stamp, |out| match CASE {
-            0 => {
-                let band = |l: (f32, f32), rt: (f32, f32)| BandEdges { a0: y + l.0, a1: y + l.1, b0: y + rt.0, b1: y + rt.1 };
-                let still = band((100.0, 130.0), (270.0, 300.0));
-                let moving = Tween::new(band((250.0, 280.0), (110.0, 140.0)), band((150.0, 180.0), (20.0, 50.0)));
-                let span = (x + 50.0, x + 450.0);
-                out.b.band(Key::of("still band"), span, still, &BandStyle::solid(ink));
-                let k = out.hit(0, Rect::default());
-                out.b.hit_band(k, span, still, 0.0);
-                out.b.band(Key::of("moving band"), span, moving, &BandStyle::solid(ink));
-                let k = out.hit(1, Rect::default());
-                out.b.hit_band(k, span, moving, 0.0);
-            }
-            1 => {
-                out.hit(0, r(143.94, 10.0, 144.94, 34.0));
-                let tile = Tween::new(r(144.36, 10.0, 145.36, 34.0), r(144.493_33, 10.0, 145.493_33, 34.0));
-                out.b.rect(Key::of("tile"), tile, &RectStyle::fill(ink));
-                out.hit(1, tile);
-            }
-            2 => {
-                let centre = Point::new(x + 200.0, y + 150.0);
-                let still = (-1.45, 1.45);
-                out.b.sector(Key::of("outer slice"), centre, (30.0, 34.0), still, 0.0, ink);
-                out.hit_sector(0, centre, (30.0, 34.0), still);
-                let turning = Tween::new((-1.3, 1.3), (std::f32::consts::PI - 0.3, std::f32::consts::PI + 0.3));
-                out.b.sector(Key::of("inner slice"), centre, (20.0, 29.0), turning, 0.0, ink);
-                out.hit_sector(1, centre, (20.0, 29.0), turning);
-            }
-            3 => {
-                out.hit(0, r(0.0, 0.0, 160.0, 40.0));
-                out.hit(1, r(0.0, 2.0, 110.0, 38.0));
-                out.b.rect(Key::of("part"), Tween::new(r(0.0, 4.0, 110.0, 36.0), r(0.0, 4.0, 150.0, 36.0)), &RectStyle::fill(ink));
-            }
-            4 => {
-                let across = |y0: f32, y1: f32| Tween::new(r(120.0, y0, 120.216, y1), r(130.0, y0, 130.216, y1));
-                out.b.hatch(Key::of("gap hatch"), across(82.0, 110.0), &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
-                out.hit(0, across(86.0, 106.0));
-                out.hit(1, across(106.0, 110.0));
-            }
-            5 => {
-                let gap = Tween::new(r(163.15, 70.0, 164.0, 108.0), r(8.963, 70.0, 11.347, 108.0));
-                out.b.rect(Key::of("data at the gap's edge"), Tween::new(r(162.31, 70.0, 164.0, 108.0), r(8.11, 70.0, 10.93, 108.0)), &RectStyle::fill(ink));
-                out.b.hatch(Key::of("gap hatch"), gap, &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
-                out.hit(0, gap);
-            }
-            6 => {
-                out.hit(0, Tween::new(r(200.0, 40.0, 201.0, 300.0), r(150.0, 40.0, 151.0, 300.0)));
-                out.hit(1, r(40.0, 40.0, 500.0, 300.0));
-                out.b.rect(Key::of("thin data"), Tween::new(r(200.1, 45.0, 200.9, 295.0), r(260.1, 45.0, 260.9, 295.0)), &RectStyle::fill(ink));
-            }
-            8 => {
-                let gap = Tween::new(r(100.0, 0.0, 140.0, 40.0), r(100.0, 0.0, 115.0, 40.0));
-                out.b.rect(Key::of("run bar"), Tween::new(r(102.0, 4.0, 140.0, 36.0), r(100.0, 4.0, 140.0, 36.0)), &RectStyle::fill(ink));
-                out.hit(1, Tween::new(r(140.0, 4.0, 140.0, 36.0), r(115.0, 4.0, 140.0, 36.0)));
-                out.b.hatch(Key::of("gap hatch"), gap, &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
-                out.hit(0, gap);
-            }
-            _ => {
-                let tile = Tween::new(r(141.63, 64.0, 142.63, 88.0), r(142.40, 64.0, 143.40, 88.0));
-                out.b.rect(Key::of("tile"), tile, &RectStyle::fill(ink));
-                out.hit(1, tile);
-                out.hit(0, r(141.63, 64.0, 142.63, 88.0));
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::new(body.x0 + x0, body.y0 + y0, body.x0 + x1, body.y0 + y1);
+        out.group(scene_marks::Key::of("stolen"), *stamp, |out| {
+            out.owned(1, scene_marks::Reach::EXACT, |out| {
+                out.b.rect(scene_marks::Key::of("bar"), Tween::new(r(100.0, 100.0, 200.0, 140.0), r(100.0, 100.0, 400.0, 140.0)), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+            });
+            if HAND {
+                out.area(2, r(150.0, 90.0, 250.0, 150.0));
             }
         });
     }
@@ -723,72 +603,44 @@ impl<const CASE: u8> Family for Probe<CASE> {
     }
 
     fn pointed(_: &(), s: &bool, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
-        s.then_some(0)
+        s.then_some(1)
     }
 
     fn tooltip(_: &(), (body, _): &(Rect, scene_marks::Stamp), _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
-        Some(Tooltip { title: "probe".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+        Some(Tooltip { title: "stolen".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
     }
 
     fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
-        one_reading("probe")
+        one_reading("stolen")
     }
 }
 
-fn probe_kept<const CASE: u8>() -> Result<(), String> {
+fn stolen_kept<const HAND: bool>() -> Result<(), String> {
     use crate::testing::{KeptKit, Step, kept_matches_full};
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |l: &(Rect, scene_marks::Stamp)| format!("{:?}", l.0);
-    let check = KeptKit::<Probe<CASE>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let check = KeptKit::<Stolen<HAND>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
     let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
     kept_matches_full(&check, &[step(), step()]).map(|_| ())
 }
 
 #[test]
-fn the_probe_passes_crossing_bands_whose_boxes_nest() {
-    assert_eq!(probe_kept::<0>(), Ok(()), "a band that moves with its own hit is not held by the still band it crosses");
-}
-
-#[test]
-fn the_probe_passes_a_sub_pixel_tile_beside_a_still_hole() {
-    assert_eq!(probe_kept::<1>(), Ok(()), "a tile that moves with its own hit is not held by the still hole it overlaps by a fraction of a pixel");
-}
-
-#[test]
-fn the_probe_passes_a_slice_inside_a_neighbouring_slice_box() {
-    assert_eq!(probe_kept::<2>(), Ok(()), "a slice that turns with its own hit is not held by the box of the still slice around it");
-}
-
-#[test]
-fn the_probe_fails_a_still_hit_under_a_moving_mark_inside_a_still_row_band() {
-    let e = probe_kept::<3>().expect_err("the part's still hit is caught although a still row band still encloses the moving mark");
-    assert!(e.contains("posed at 0.75") && e.contains("Body(1)"), "{e}");
-}
-
-#[test]
-fn the_probe_passes_a_mark_spanning_several_targets_that_moves_with_all_of_them() {
-    assert_eq!(probe_kept::<4>(), Ok(()), "a hatch drawn across two lanes' gap hits, all moving together, is not a still hit under a moving mark");
-}
-
-#[test]
-fn the_probe_passes_a_thin_mark_at_the_edge_of_another_targets_hit() {
-    assert_eq!(probe_kept::<5>(), Ok(()), "a data mark half covered by a gap's hit is not that gap's mark");
-}
-
-#[test]
-fn the_probe_passes_a_hit_with_no_mark_that_is_never_the_topmost_at_its_place() {
-    assert_eq!(probe_kept::<6>(), Ok(()), "a hidden column beneath the plot's hit never takes a pick, so it holds no mark");
-}
-
-#[test]
-fn the_probe_passes_a_tile_whose_box_is_exactly_a_still_holes_box() {
-    assert_eq!(probe_kept::<7>(), Ok(()), "a tile whose own hit, beneath a still hole of the same box, moves with it");
-}
-
-#[test]
-fn the_probe_passes_a_mark_hidden_under_another_targets_paint_at_rest() {
-    assert_eq!(probe_kept::<8>(), Ok(()), "a run's bar under a gap's hatch is not the gap's mark, although the gap's hit holds its box");
+fn an_area_registered_over_an_owned_mark_cannot_take_a_point_the_mark_paints() {
+    assert_eq!(stolen_kept::<false>(), Ok(()), "an owned mark alone picks its target wherever it is drawn");
+    assert_eq!(stolen_kept::<true>(), Ok(()), "an area over part of an owned bar lies beneath it, so the kit's check holds");
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Stolen<true>> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let body = p.body_rect().expect("a body");
+    let at = |x: f32, y: f32| Point::new(body.x0 + x, body.y0 + y);
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!((p.over(at(160.0, 120.0)), p.over(at(160.0, 95.0)), p.over(at(240.0, 120.0))), (Some(Target::Body(1)), Some(Target::Body(2)), Some(Target::Body(2))), "at rest the bar ends at 200: inside it the bar, above it and beyond it the area");
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!(p.over(at(240.0, 120.0)), Some(Target::Body(1)), "halfway the bar has grown to 250 over the area, and the bar is picked where it is drawn");
 }
 
 #[test]
@@ -885,7 +737,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
     ]
 }
 
-const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "hit", "hit_sector", "still"];
+const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "legacy_hit", "legacy_hit_sector", "owned", "area", "still"];
 
 #[test]
 fn every_declaration_through_out_survives_a_kept_group() {
@@ -1115,6 +967,7 @@ impl Family for Counted {
     type State = ();
     type Layout = ();
     type Target = u8;
+    type Hover = ();
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -1200,6 +1053,7 @@ impl Family for Stilled {
     type State = ();
     type Layout = ();
     type Target = u8;
+    type Hover = ();
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -1358,7 +1212,7 @@ fn a_target_or_root_declared_in_a_dropped_group_is_not_landed() {
     out.begin();
     out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
     out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
-        out.hit(7, Rect::new(0.0, 0.0, 40.0, 40.0));
+        out.area(7, Rect::new(0.0, 0.0, 40.0, 40.0));
         out.set_root(scene_marks::Key::of("dropped-root"));
         out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
     });
@@ -1375,6 +1229,7 @@ impl Family for Glide {
     type State = Option<Hit<u8>>;
     type Layout = Rect;
     type Target = u8;
+    type Hover = Option<Hit<u8>>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -1384,8 +1239,7 @@ impl Family for Glide {
 
     fn marks(_: &(), body: &Rect, _: &Option<Hit<u8>>, _: &Ctx<'_>, out: &mut Out<u8>) {
         let at = |x: f32| Rect::new(body.x0 + x, body.y0, body.x0 + x + 100.0, body.y0 + 50.0);
-        out.b.rect(scene_marks::Key::of("glide"), Tween::new(at(0.0), at(200.0)), &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0)));
-        out.hit(0, Tween::new(at(0.0), at(200.0)));
+        out.owned(0, scene_marks::Reach::EXACT, |out| out.b.rect(scene_marks::Key::of("glide"), Tween::new(at(0.0), at(200.0)), &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0))));
         out.node(scene_marks::Node::new(scene_marks::Key::of("glide"), Role::Button, at(0.0)).name("glide"));
     }
 
@@ -1400,6 +1254,18 @@ impl Family for Glide {
 
     fn pointed(_: &(), s: &Option<Hit<u8>>, _: &Rect) -> Option<u8> {
         s.as_ref().map(|h| h.target)
+    }
+
+    fn hover(s: &Option<Hit<u8>>) -> Option<Hit<u8>> {
+        s.clone()
+    }
+
+    fn hovered(_: &Option<Hit<u8>>, hover: Option<Hit<u8>>) -> Option<Hit<u8>> {
+        hover
+    }
+
+    fn rest(_: &(), _: &Rect, _: &Option<Hit<u8>>, rest: &Rest<u8>) -> Option<Hit<u8>> {
+        rest.over.clone()
     }
 
     fn tooltip(_: &(), body: &Rect, _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
@@ -1417,6 +1283,7 @@ struct Stacked;
 struct StackedState {
     over: Option<Hit<u8>>,
     moves: u32,
+    rests: u32,
 }
 
 impl Stacked {
@@ -1431,6 +1298,7 @@ impl Family for Stacked {
     type State = StackedState;
     type Layout = Rect;
     type Target = u8;
+    type Hover = Option<Hit<u8>>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -1440,14 +1308,13 @@ impl Family for Stacked {
 
     fn marks(_: &(), body: &Rect, _: &StackedState, _: &Ctx<'_>, out: &mut Out<u8>) {
         for (part, rect) in Self::parts(body) {
-            out.b.rect(scene_marks::Key::of(("stacked", part)), rect, &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0)));
-            out.hit(part, rect);
+            out.owned(part, scene_marks::Reach::EXACT, |out| out.b.rect(scene_marks::Key::of(("stacked", part)), rect, &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0))));
         }
     }
 
     fn reduce(_: &(), _: &Rect, s: &StackedState, input: &Input<u8>, _: &Ctx<'_>) -> (StackedState, Vec<Intent>) {
         match input {
-            Input::Move { over, .. } => (StackedState { over: over.clone(), moves: s.moves + 1 }, Vec::new()),
+            Input::Move { over, .. } => (StackedState { over: over.clone(), moves: s.moves + 1, ..s.clone() }, Vec::new()),
             Input::Leave => (StackedState { over: None, ..s.clone() }, Vec::new()),
             _ => (s.clone(), Vec::new()),
         }
@@ -1455,6 +1322,18 @@ impl Family for Stacked {
 
     fn pointed(_: &(), s: &StackedState, _: &Rect) -> Option<u8> {
         s.over.as_ref().map(|h| h.target)
+    }
+
+    fn hover(s: &StackedState) -> Option<Hit<u8>> {
+        s.over.clone()
+    }
+
+    fn hovered(s: &StackedState, over: Option<Hit<u8>>) -> StackedState {
+        StackedState { over, rests: s.rests + 1, ..s.clone() }
+    }
+
+    fn rest(_: &(), _: &Rect, _: &Option<Hit<u8>>, rest: &Rest<u8>) -> Option<Hit<u8>> {
+        rest.over.clone()
     }
 
     fn tooltip(_: &(), body: &Rect, target: &u8, posed: Option<Rect>) -> Option<Tooltip> {
@@ -1482,15 +1361,17 @@ fn a_resting_pointer_follows_the_part_that_moves_under_it() {
     let at = Point::new(body.x0 + 200.0, body.y0 + 25.0);
     p.pose(&cx, &Clock::still(0.0));
     p.pointer_move(&cx, at);
-    assert_eq!(p.state().over.as_ref().map(|h| h.target), Some(1), "at the start the pointer is over B");
+    assert_eq!((p.state().over.as_ref().map(|h| h.target), p.state().moves, p.state().rests), (Some(1), 1, 0), "at the start the pointer moved onto B");
     p.pose(&cx, &Clock::still(0.5));
     assert_eq!(p.state().over, Some(Hit { target: 0, rect: posed(0, 0.5), local: at }), "halfway, A has grown under the resting pointer and the family is told so");
+    assert_eq!((p.state().moves, p.state().rests), (1, 1), "what the scene did under a still pointer reaches the family as a rest, never as a move");
     assert_eq!(p.tooltip().map(|t| (t.title, t.anchor)), Some(("part 0".to_owned(), posed(0, 0.5))), "the tooltip names and anchors on A");
-    let (moves, epoch) = (p.state().moves, p.scene().pick_epoch());
+    let (rests, epoch) = (p.state().rests, p.scene().pick_epoch());
     p.pose(&cx, &Clock::still(0.5));
-    assert_eq!((p.state().moves, p.scene().pick_epoch()), (moves, epoch), "a frame in which nothing moved leaves the scene's pick epoch alone, so the panel neither picks nor tells the family anything");
+    assert_eq!((p.state().rests, p.scene().pick_epoch()), (rests, epoch), "a frame in which nothing moved leaves the scene's pick epoch alone, so the panel neither picks nor tells the family anything");
     p.pose(&cx, &Clock::still(0.75));
-    assert_eq!(p.state().moves, moves, "a frame in which A moved again but stays under the pointer tells the family nothing new");
+    assert_eq!(p.state().over, Some(Hit { target: 0, rect: posed(0, 0.75), local: at }), "a frame in which A moved again under the pointer is a rest that carries where A is now");
+    assert_eq!(p.state().moves, 1, "and still no move");
     assert_eq!(p.tooltip().map(|t| t.anchor), Some(posed(0, 0.75)), "the tooltip still anchors on A where it is drawn now");
     p.pointer_leave(&cx);
     p.pose(&cx, &Clock::still(0.0));
@@ -1524,4 +1405,161 @@ fn a_family_is_handed_its_target_as_it_is_drawn_mid_tween() {
     assert_eq!(nodes(&p), settled, "the accessibility node describes the settled picture at every fraction");
     p.pointer_leave(&cx);
     assert_eq!(p.tooltip(), None);
+}
+
+struct Taps;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TapsState {
+    log: Vec<String>,
+    gone: bool,
+}
+
+impl Family for Taps {
+    type Model = ();
+    type State = TapsState;
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &TapsState, body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, s: &TapsState, _: &Ctx<'_>, out: &mut Out<u8>) {
+        if !s.gone {
+            out.area(1, Rect::new(body.x0 + 10.0, body.y0 + 10.0, body.x0 + 110.0, body.y0 + 60.0));
+        }
+    }
+
+    fn reduce(_: &(), _: &Rect, s: &TapsState, input: &Input<u8>, _: &Ctx<'_>) -> (TapsState, Vec<Intent>) {
+        let mut s = s.clone();
+        match input {
+            Input::Press { over, button, .. } => s.log.push(format!("press {button:?} {:?}", over.as_ref().map(|h| h.target))),
+            Input::Release { over, button, .. } => s.log.push(format!("release {button:?} {:?}", over.as_ref().map(|h| h.target))),
+            Input::Key { nav: Nav::Down, .. } => s.gone = !s.gone,
+            _ => {}
+        }
+        (s, Vec::new())
+    }
+
+    fn pointed(_: &(), _: &TapsState, _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        Vec::new()
+    }
+}
+
+fn taps() -> (Kit, Panel<Taps>) {
+    let k = kit();
+    let mut p: Panel<Taps> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    (k, p)
+}
+
+#[test]
+fn secondary_button_events_preserve_an_outstanding_primary_capture() {
+    let (k, mut p) = taps();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    p.rebuild(&cx, Fades::NONE);
+    let at = Point::new(p.body_rect().unwrap().x0 + 50.0, p.body_rect().unwrap().y0 + 30.0);
+    p.press(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Secondary);
+    p.release(&cx, at, Button::Secondary);
+    p.release(&cx, at, Button::Primary);
+    assert_eq!(p.state().log, ["press Primary Some(1)", "press Secondary Some(1)", "release Secondary Some(1)", "release Primary Some(1)"], "each button keeps the target it pressed until it is released");
+}
+
+#[test]
+fn a_target_removed_and_replaced_during_a_press_cancels_its_release() {
+    let (k, mut p) = taps();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    p.rebuild(&cx, Fades::NONE);
+    let at = Point::new(p.body_rect().unwrap().x0 + 50.0, p.body_rect().unwrap().y0 + 30.0);
+    p.press(&cx, at, Button::Primary);
+    p.rebuild(&cx, Fades::NONE);
+    p.release(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Primary);
+    p.key(&cx, Nav::Down, Mods::default(), 0);
+    p.rebuild(&cx, Fades::NONE);
+    p.key(&cx, Nav::Down, Mods::default(), 1);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.over(at), Some(Target::Body(1)), "a target of the same key is back under the pointer");
+    p.release(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Primary);
+    p.pointer_leave(&cx);
+    p.release(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Primary);
+    p.focus(&cx, false);
+    p.release(&cx, at, Button::Primary);
+    assert_eq!(
+        p.state().log,
+        ["press Primary Some(1)", "release Primary Some(1)", "press Primary Some(1)", "release Primary None", "press Primary Some(1)", "release Primary None", "press Primary Some(1)", "release Primary None"],
+        "a rebuild that keeps the target keeps the press; one that removed it cancels the press although a target of the same key returned; leaving or losing focus ends it"
+    );
+}
+
+struct Settles<const ONCE: bool>;
+
+impl<const ONCE: bool> Family for Settles<ONCE> {
+    type Model = ();
+    type State = u8;
+    type Layout = ();
+    type Target = u8;
+    type Hover = ();
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &u8, _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), _: &u8, _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &(), _: &(), s: &u8, input: &Input<u8>, _: &Ctx<'_>) -> (u8, Vec<Intent>) {
+        match input {
+            Input::Key { nav: Nav::Down, .. } => (2, Vec::new()),
+            _ => (*s, Vec::new()),
+        }
+    }
+
+    fn settle(_: &(), _: &(), s: &u8) -> u8 {
+        if ONCE { 0 } else { s.saturating_sub(1) }
+    }
+
+    fn pointed(_: &(), _: &u8, _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        one_reading("settles")
+    }
+}
+
+fn settles_kept<const ONCE: bool>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Settles<ONCE>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = |pokes: Vec<Poke>| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
+    kept_matches_full(&check, &[step(Vec::new()), step(vec![Poke::Key(Nav::Down)]), step(Vec::new())]).map(|_| ())
+}
+
+#[test]
+fn the_kit_fails_a_family_whose_settled_state_settles_again_to_another() {
+    assert_eq!(settles_kept::<true>(), Ok(()), "a settle that reaches its answer at once passes");
+    let e = settles_kept::<false>().expect_err("a settle that moves the state again on a second pass is caught");
+    assert!(e.starts_with("step 1: settling the kept panel again changes its state"), "{e}");
 }

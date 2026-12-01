@@ -21,6 +21,7 @@ impl Family for TableFamily {
     type State = TableState;
     type Layout = TableLayout;
     type Target = TableTarget;
+    type Hover = Option<TableTarget>;
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
@@ -38,6 +39,20 @@ impl Family for TableFamily {
 
     fn reduce(model: &TableModel, layout: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
         reduce(model, layout, state, input, cx)
+    }
+
+    fn hover(state: &TableState) -> Option<TableTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &TableState, hover: Option<TableTarget>) -> TableState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &TableModel, _: &TableLayout, _: &Option<TableTarget>, rest: &widget_core::Rest<TableTarget>) -> Option<TableTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
     }
 
     fn pointed(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
