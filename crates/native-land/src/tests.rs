@@ -270,3 +270,105 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     let model = program(view)(&only, state, &state.population, &views::Beside::NONE, 55).unwrap();
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, handle(2).to_string().as_str()), "chosen countries keep only their commanders");
 }
+
+spy!(DECORATED_SPY, crate::decorated::DATASET);
+
+fn summary(division: u64, available: u8, amount: i32) -> Arc<replay_data::rows::DivisionHistoryRow> {
+    let reason = if available == 0 { b"the zz history was withheld".to_vec() } else { Vec::new() };
+    Arc::new(replay_data::rows::DivisionHistoryRow { division, list: replay_data::rows::DivisionHistoryRow::SUMMARY, ordinal: 0, available, amount, reason, ..Default::default() })
+}
+
+fn decorated_campaign(hours: u32) -> Campaign {
+    use replay_data::rows::{DivisionKillsRow, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow, Recorded};
+    let recording = recording(hours.div_ceil(720), |synthetic, h| {
+        let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, COUNTRY + slot)).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let names: Vec<TagNameRow> = (0..4).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
+        snapshot(synthetic, TableId::TagNames, &names);
+        let division = |id: u64, owner: u32, template: u64| DivisionRow { id, roster_owner: owner, template, ..Default::default() };
+        let divisions = [
+            division(1, COUNTRY, 500),
+            DivisionRow { expeditionary_owner: COUNTRY + 2, ..division(2, COUNTRY + 1, 501) },
+            division(3, COUNTRY + 1, 500),
+            DivisionRow { reveal_skip: 1, ..division(4, COUNTRY, 500) },
+            division(5, COUNTRY + 3, 500),
+            division(6, 9999, 500),
+        ];
+        snapshot(synthetic, TableId::Divisions, &divisions);
+        let history = [summary(1, 1, if h >= 40 { 3 } else { 1 }), summary(2, 1, 2), summary(3, 1, i32::from(h >= 60)), summary(4, 1, 5), summary(5, 0, 0), summary(6, 1, 1)];
+        snapshot(synthetic, TableId::DivisionHistory, &history);
+        let status = [DivisionStatusRow { division: 1, career_counter: Recorded::Value(Some(120 + i32::try_from(h).unwrap())), ..Default::default() }, DivisionStatusRow { division: 2, ..Default::default() }];
+        snapshot(synthetic, TableId::DivisionStatus, &status);
+        let kills = [DivisionKillsRow { division: 1, killed_raw: 1_234_567, incomplete_from: None }, DivisionKillsRow { division: 2, killed_raw: 10, incomplete_from: Some(5) }];
+        snapshot(synthetic, TableId::DivisionKills, &kills);
+        let templates = [DivisionTemplateRow { template: 500, name: b"Zed Rifles".to_vec(), ..Default::default() }, DivisionTemplateRow { template: 501, name_key: Recorded::Value(b"ZZ_TEMPLATE_KEY".to_vec()), ..Default::default() }];
+        snapshot(synthetic, TableId::DivisionTemplates, &templates);
+        let icon = |template: u64, custom_icon: i32| DivisionTemplateIconRow { template, priority_unit: 3, priority_unit_name: b"zinfantry".to_vec(), custom_icon, ..Default::default() };
+        snapshot(synthetic, TableId::DivisionTemplateIcons, &[icon(500, -1), icon(501, 4)]);
+    });
+    let last = i32::try_from(hours).unwrap() - 1;
+    let mut names = Names::default();
+    names.insert("ZZ_TEMPLATE_KEY", "Quell Guard");
+    let facts = Facts { names: Arc::new(names), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn decorated_defaults() -> Instance {
+    crate::decorated::DECORATED.instance(crate::decorated::DECORATED.defaults())
+}
+
+#[test]
+fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_figures() {
+    let states = capture(&decorated_campaign(120), &DECORATED_SPY, &crate::decorated::DATASET, &decorated_defaults());
+    let at = &states[&30];
+    assert_eq!(known(cell(at, "1", "name")).as_deref(), Some("Zed Rifles"), "a division is named by its template's recorded name");
+    assert_eq!(known(cell(at, "2", "name")).as_deref(), Some("Quell Guard"), "a template without a literal name is named from its key");
+    assert!(matches!(cell(at, "1", "counter"), Cell::Art(art) if &*art.handle == "unit/1/zinfantry"), "the counter is the priority unit's: {:?}", cell(at, "1", "counter"));
+    assert!(matches!(cell(at, "2", "counter"), Cell::Art(art) if art.handle.contains("GFX_div_templ_4_large")), "a custom icon is the template's own: {:?}", cell(at, "2", "counter"));
+    assert_eq!(known(cell(at, "1", "country")).as_deref(), Some("K00"));
+    assert_eq!(known(cell(at, "2", "country")).as_deref(), Some("K02"), "a lent division counts for its expeditionary owner");
+    assert_eq!(number(cell(at, "1", "medals")), whole(1));
+    assert_eq!(number(cell(at, "1", "enemy-killed")), whole(12), "enemy killed in whole men, rounded");
+    assert_eq!(missing(cell(at, "2", "enemy-killed")).as_deref(), Some(crate::decorated::KILLS_UNKNOWN), "kills after an unrecorded battle exit are not known, never a lower number");
+    assert_eq!(number(cell(at, "1", "casualties")), whole(150));
+    assert!(missing(cell(at, "2", "casualties")).is_some(), "casualties not recorded are missing, never zero");
+    for absent in ["3", "4", "5", "6"] {
+        assert!(row(at, absent).is_none(), "division {absent} is not ranked at hour 30");
+    }
+    assert_eq!(at.population.unplaced, 2, "a refused history and a division whose country no slot holds are counted as not placed");
+    assert_eq!(number(cell(&states[&44], "1", "medals")), whole(3), "a medal awarded is counted from its hour");
+    assert!(states[&47].missing.is_some(), "an hour without a session is refused");
+    assert!(row(&states[&65], "3").is_some(), "a division's first medal brings it into the table");
+    let view = &crate::decorated_view::TABLE;
+    let model = program(view)(&view.options(Vec::new()).unwrap(), at, &at.population, &views::Beside::NONE, 30).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["division", "country", "medals", "enemy-killed", "casualties"]);
+    let medals = model.column("medals").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(medals).unwrap(), widget_core::Direction::Descending)), "most decorated first");
+    assert!(model.spec().warnings.iter().any(|w| w.contains("2 divisions")), "the table says how many divisions are not ranked: {:?}", model.spec().warnings);
+    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K02")]))]).unwrap();
+    let model = program(view)(&only, at, &at.population, &views::Beside::NONE, 30).unwrap();
+    assert_eq!((model.len(), model.rows().key(0).as_str()), (1, "2"), "chosen countries keep only their divisions");
+}
+
+#[test]
+fn enemy_killed_rounds_to_whole_men_and_a_counter_needs_a_priority_unit() {
+    use crate::decorated::{counter, killed};
+    assert_eq!(killed(None).measured(), whole(0), "a division without a kill row has killed no one in the battles recorded");
+    assert_eq!(killed(Some((Some(149_999), None))).measured(), whole(1));
+    assert_eq!(killed(Some((Some(49_999), None))).measured(), whole(0));
+    assert_eq!(killed(Some((Some(150_000), None))).measured(), whole(2), "half a man rounds up, as the game shows it");
+    assert!(matches!(killed(Some((Some(500_000), Some(3)))), Value::NotRecorded(_)));
+    assert!(counter(0, b"zinfantry", -1).is_none(), "a template without a priority unit has no counter");
+    assert!(counter(3, b"", -1).is_none(), "nor one whose unit is unnamed");
+}
+
+#[test]
+fn decorated_divisions_are_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Chain(&crate::decorated::DATASET);
+    let instance = decorated_defaults();
+    let campaign = decorated_campaign(120);
+    bake::testing::check_dataset(&campaign, registration, &instance, &[33, 70]).unwrap();
+    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[33, 70], 1, "5907 bytes 7e17d7b8bf273aabe30a3d03d75c0e758f2ab4ec5265355ca99bd6dd33dad96c");
+}
