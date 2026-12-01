@@ -31,6 +31,7 @@ dashboard-land = { workspace = true }
 dashboard-query = { workspace = true }
 dashboard-text = { workspace = true }
 dashboard-world = { workspace = true }
+dataset = { workspace = true }
 game-model = { workspace = true }
 replay-columnar = { workspace = true }
 replay-data = { workspace = true }
@@ -39,6 +40,7 @@ replay-frame = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 ts-rs = "11.1"
+widget-core = { workspace = true }
 
 [dev-dependencies]
 content-reader-script = { workspace = true, features = ["test-support"] }

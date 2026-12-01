@@ -330,7 +330,11 @@ pub(crate) fn registration_of(registered: &[dataset::Registration], instance: &I
 }
 
 fn fold_of(instance: &Instance) -> io::Result<&'static dataset::Dataset> {
-    dataset::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("no fold is registered for {}", instance.name())))
+    match catalogue::dataset(instance.name()) {
+        Some(dataset::Registration::Chain(dataset)) => Ok(dataset),
+        Some(dataset::Registration::Stream(_)) => Err(io::Error::other(format!("{} is a stream dataset, not a table chain", instance.name()))),
+        None => Err(io::Error::other(format!("no fold is registered for {}", instance.name()))),
+    }
 }
 
 pub(crate) fn combine(a: io::Result<Done>, b: io::Result<Done>) -> io::Result<Done> {
