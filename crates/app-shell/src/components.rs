@@ -273,29 +273,41 @@ fn tip_value(kit: &Kit, value: &TipValue, tone: Tone) -> (String, Color32, Optio
 
 pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect) {
     let c = &kit.c;
-    let at = egui::pos2(anchor.right() + c.tooltip_offset, anchor.top());
+    let at = match ctx.pointer_hover_pos().filter(|p| anchor.contains(*p)) {
+        Some(p) => p + Vec2::splat(c.tooltip_offset),
+        None => egui::pos2(anchor.right() + c.tooltip_offset, anchor.top()),
+    };
+    let lift = kit.tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Overlay).shadow[0];
+    let [r, g, b, a] = [lift.colour.srgb.r, lift.colour.srgb.g, lift.colour.srgb.b, scene_style::pack_alpha(lift.colour.alpha)];
+    let whole = |v: f32| v.round().clamp(0.0, f32::from(u8::MAX)) as u8;
+    let shadow = egui::Shadow { offset: [lift.x.round() as i8, lift.y.round() as i8], blur: whole(lift.blur), spread: whole(lift.spread), color: Color32::from_rgba_unmultiplied(r, g, b, a) };
     let frame = egui::Frame::new()
         .fill(kit.ink(c.overlay_plate))
         .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_line)))
         .corner_radius(kit.radius(c.chip_radius))
+        .shadow(shadow)
         .inner_margin(Kit::margin(c.tooltip_pad_x, c.tooltip_pad_y));
     egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(at).constrain(true).interactable(false).show(ctx, |ui| {
         overlay(ui, kit, frame, |ui| {
             ui.set_max_width(c.tooltip_max_width);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.spacing_mut().item_spacing.y = c.tooltip_row_gap;
+            ui.spacing_mut().interact_size.y = 0.0;
             let font = kit.font(c.tooltip_font);
+            let small = kit.font(TypeRole::Label);
             ui.label(RichText::new(&tip.title).font(kit.font(c.tooltip_title_font)).color(kit.ink(c.overlay_ink)));
             if let Some(hour) = tip.hour {
-                ui.label(RichText::new(widget_core::date::format_date_time(hour)).font(font.clone()).color(kit.ink(c.overlay_quiet_ink)));
+                ui.label(RichText::new(widget_core::date::format_date_time(hour)).font(small.clone()).color(kit.ink(c.overlay_quiet_ink)));
             }
-            egui::Grid::new(id.with("rows")).spacing(Vec2::new(c.button_gap, c.tooltip_row_gap)).show(ui, |ui| {
+            ui.add_space(kit.space(scene_style::SpaceRole::Xs));
+            egui::Grid::new(id.with("rows")).spacing(Vec2::new(kit.space(scene_style::SpaceRole::Xl), c.tooltip_row_gap)).show(ui, |ui| {
                 for row in &tip.rows {
                     if row.divider {
                         ui.separator();
                         ui.separator();
                         ui.end_row();
                     }
-                    ui.horizontal_top(|ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         if row.indent {
                             ui.add_space(c.tooltip_swatch_size + c.tooltip_row_gap);
                         }
@@ -308,14 +320,14 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         ui.label(if row.strong { label.strong() } else { label });
                     });
                     let (text, ink, why) = tip_value(kit, &row.value, row.tone);
-                    ui.vertical(|ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                         let value = RichText::new(text).font(font.clone()).color(ink);
                         ui.label(if row.strong { value.strong() } else { value });
                         if let Some(hour) = row.hour {
-                            ui.label(RichText::new(widget_core::date::format_date_time(hour)).font(font.clone()).color(kit.ink(c.overlay_quiet_ink)));
+                            ui.label(RichText::new(widget_core::date::format_date_time(hour)).font(small.clone()).color(kit.ink(c.overlay_quiet_ink)));
                         }
                         if let Some(why) = why {
-                            ui.label(RichText::new(why).font(font.clone()).color(kit.ink(c.overlay_quiet_ink)));
+                            ui.label(RichText::new(why).font(small.clone()).color(kit.ink(c.overlay_quiet_ink)));
                         }
                     });
                     ui.end_row();

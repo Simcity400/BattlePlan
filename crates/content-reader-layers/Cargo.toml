@@ -49,15 +49,9 @@ content-reader-layers = { workspace = true, features = ["layer-fixtures", "test-
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { workspace = true }
-unify-bytemuck = { workspace = true }
-unify-num-traits = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-layers = { workspace = true, features = ["layer-fixtures", "test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-bitflags-2 = { package = "bitflags", version = "2.13.1", default-features = false, features = ["serde", "serde_core", "std"] }
-unify-bytemuck = { package = "bytemuck", version = "1.25.2", default-features = false, features = ["aarch64_simd", "bytemuck_derive", "derive", "extern_crate_alloc", "min_const_generics"] }
-unify-num-traits = { workspace = true }
