@@ -14,6 +14,7 @@ use crate::window::{Base, Gain, Slice};
 pub struct Look {
     pub measure: &'static str,
     pub format: Format,
+    pub decimals: u8,
     pub step: bool,
     pub absent: &'static str,
     pub name: fn(u64) -> String,
@@ -31,9 +32,11 @@ fn reason(text: &str) -> widget_core::Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
+const UNSCALED: &str = "The stored value does not fit the chart's number at this scale.";
+
 pub fn value(look: &Look, held: &Held) -> Value {
     match held {
-        Held::Value(v) => Value::known(Fixed::from(*v)),
+        Held::Value(v) => Fixed::new(i128::from(*v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
         Held::Missing(why) => Value::NotRecorded(reason(why)),
         Held::Absent => Value::NotApplicable(reason(look.absent)),
     }
@@ -145,7 +148,7 @@ pub fn chart(look: &Look, slice: &Slice, hour: i32) -> Result<Valid<TimeChartMod
             b.line(&line_key, who).readings(readings);
             continue;
         }
-        let sums: Vec<Summary> = read.closed.iter().map(|m| m.get(&key).map_or(Summary::EMPTY, |b| b.sum.summary())).collect();
+        let sums: Vec<Summary> = read.closed.iter().map(|m| m.get(&key).map_or(Summary::EMPTY, |b| b.sum.summary_scaled(look.decimals))).collect();
         let enter = read.entered.get(&key).map(|held| (edge - 1, value(look, held)));
         b.line(&line_key, who).window(shift, origin, sums, enter).readings(readings);
     }
