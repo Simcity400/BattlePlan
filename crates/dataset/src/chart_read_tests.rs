@@ -19,7 +19,7 @@ pub(crate) struct Memory {
     levels: Vec<[Entries; LEVELS.len()]>,
     pub(crate) shown: Vec<[Option<i32>; 1 + LEVELS.len()]>,
     pub(crate) fail: Option<usize>,
-    garble: Option<i32>,
+    garble: Option<(i32, Vec<u8>)>,
 }
 
 fn serve(entries: &Entries, span: Span, frontier: Option<i32>, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
@@ -46,15 +46,10 @@ impl Source for Memory {
             self.fail = None;
             return Err(format!("chunk {chunk} could not be opened"));
         }
-        let garble = self.garble.filter(|at| (from..=through).contains(at));
-        if garble.is_some() {
-            self.garble = None;
-        }
+        let garble = self.garble.take_if(|(at, _)| (from..=through).contains(at));
         serve(&self.hours[chunk], self.chunks[chunk], self.shown[chunk][0], from, through, &mut |at, bytes| {
-            if Some(at) == garble {
-                let mut w = widget_core::model::Writer::default();
-                w.u8(9);
-                w.str("a reason the hour does not hold");
+            if let Some((_, prefix)) = garble.as_ref().filter(|(hour, _)| *hour == at) {
+                let mut w = widget_core::model::Writer { bytes: prefix.clone() };
                 w.bytes.extend_from_slice(bytes);
                 w.u8(200);
                 each(at, &w.bytes);
@@ -303,7 +298,10 @@ fn retrying_a_failed_cross_chunk_append_delivers_every_gain_once() {
     plan[99] = Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] };
     let (mut source, _) = memory(0, &plan, &[100]);
     let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
-    source.garble = Some(99);
+    let mut garbage = widget_core::model::Writer::default();
+    garbage.u8(9);
+    garbage.str("a reason the hour does not hold");
+    source.garble = Some((99, garbage.bytes));
     let failed = edge.append(&mut source, 99);
     assert!(failed.failed.is_some() && failed.gains.is_empty(), "an hour that does not decode is not gained");
     let retried = edge.append(&mut source, 99);
@@ -377,4 +375,48 @@ fn a_quiet_blind_hour_stays_blind_when_resumed_from_a_level() {
             assert_eq!(read.edge.population.replay().dark(), replay.dark(), "hour {hour} at shift {shift}: the edge resumed at its bucket keeps the darkness and its kind");
         }
     }
+}
+
+#[test]
+fn an_empty_interior_checkpoint_cannot_turn_a_held_score_into_an_absent_row() {
+    let mut plan = vec![Hour::Lit { fresh: false, ops: vec![Op::Set(1, 3)] }];
+    plan.extend((1..300).map(|_| Hour::Lit { fresh: false, ops: Vec::new() }));
+    let (mut source, stream) = memory(0, &plan, &[]);
+    let at = stream.iter().position(|(h, _)| *h == 256).unwrap();
+    source.hours[0][at].1.clear();
+    let mut tampered = stream.clone();
+    tampered[at].1.clear();
+    let refused = level::build(Span::new(0, 299).unwrap(), &tampered).expect_err("a segment start without its seed cannot be baked");
+    assert!(refused.to_string().contains("seed"), "the builder names the missing seed: {refused}");
+    for (first, last, shift) in [(256, 256, 0), (256, 256, 4), (250, 260, 0), (0, 299, 4)] {
+        let read = chart_read::read(&mut source, None, first, last, shift);
+        assert!(read.as_ref().is_err_and(|e| e.contains("seed")), "{first}..{last} at shift {shift}: the read says the seed is missing rather than lose the held score: {:?}", read.map(|r| r.edge.population.state));
+    }
+}
+
+#[test]
+fn a_later_chunk_seed_cannot_vouch_for_an_earlier_chunks_hour_frontier() {
+    let plan: Vec<Hour> = (0..20).map(|i| Hour::Lit { fresh: false, ops: vec![Op::Set(1, (i % 5) as u8)] }).collect();
+    let (mut source, _) = memory(4_315, &plan, &[5]);
+    source.shown[0][0] = Some(4_315);
+    let read = chart_read::read(&mut source, None, 4_315, 4_320, 4);
+    assert!(read.as_ref().is_err_and(|e| e.contains("shows")), "the first chunk's hour file shows only 4315: its level cannot be served on the strength of the next chunk's seed: {:?}", read.map(|r| r.closed.len()));
+}
+
+#[test]
+fn retrying_a_failed_hour_containing_a_seed_restores_the_previous_reason_ids() {
+    let mut plan = steady(200);
+    plan[90] = Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] };
+    plan[99] = Hour::Lit { fresh: false, ops: vec![Op::Missing(2, 0)] };
+    let (mut source, _) = memory(0, &plan, &[]);
+    let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
+    let mut garbage = widget_core::model::Writer::default();
+    garbage.u8(0);
+    garbage.str("a seed the hour does not hold");
+    source.garble = Some((99, garbage.bytes));
+    let failed = edge.append(&mut source, 99);
+    assert!(failed.failed.is_some() && failed.gains.is_empty(), "an hour that does not decode is not gained");
+    let retried = edge.append(&mut source, 99);
+    assert_eq!((hours_gained(&retried.gains), retried.failed), (vec![99], None), "and the retry gains it");
+    assert_eq!(edge.population.state.get(&2), Some(&Held::Missing(std::sync::Arc::from("the total was not recorded"))), "with the reason an earlier hour defined: the failed seed left the reason table as it was");
 }
