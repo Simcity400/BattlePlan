@@ -1094,6 +1094,27 @@ fn timeline_kit<'a>(kit: &'a Kit, view: &'a dyn Fn(&TimelineLayout) -> String, r
     KeptKit { cx: kit.cx(), frame: frame(), subject: subject(), fractions: &[0.0, 0.5, 1.0], layout: view, targets: &targets, acted: &acted, refused, seed }
 }
 
+#[test]
+fn a_zoom_settles_the_same_however_often_the_panel_rebuilds() {
+    let g = Gen { hour: 1231, lanes: Vec::new(), runs: Vec::new(), compact: false, trailing: false, gaps: Vec::new(), legend: false, open_groups: false };
+    let changes = vec![
+        (Change::Back(1), Vec::new()),
+        (Change::Back(1), Vec::new()),
+        (Change::Advance(1), Vec::new()),
+        (Change::Back(1), Vec::new()),
+        (Change::Advance(1), Vec::new()),
+        (Change::Back(1), Vec::new()),
+        (Change::Back(510), vec![5]),
+    ];
+    let kit = Kit::new();
+    let refused = refused();
+    for with_next in [false, true] {
+        let check = timeline_kit(&kit, &summary, &refused, 14_565_162_555_785_960_933);
+        let steps = steps_of(g.clone(), &changes, with_next, (240.0, 120.0));
+        assert_eq!(kept_matches_full(&check, &steps).map(|_| ()), Ok(()), "with_next {with_next}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
