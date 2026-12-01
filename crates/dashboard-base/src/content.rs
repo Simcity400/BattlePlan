@@ -144,20 +144,82 @@ type Loaded<T> = std::sync::OnceLock<Result<T, String>>;
 struct RecordedDefinitions {
     source: Arc<Source>,
     options: ContentOptions,
+    content: Loaded<Arc<content_reader_layers::content::ResolvedContent>>,
+    localisation: Loaded<Arc<Localisation>>,
     politics: Loaded<Arc<crate::products::politics_content::PoliticsContent>>,
     decisions: Loaded<Arc<content_reader_politics::decisions::Database>>,
     focuses: Loaded<content_reader_focus::focus::Focuses>,
-    traits: Loaded<content_reader_key_names::unit_leader::Traits>,
+    leaders: Loaded<content_reader_key_names::unit_leader::Leaders<String>>,
     operations: Loaded<content_reader_military::intelligence::Intelligence>,
     templates: Loaded<Arc<content_reader_politics::faction_templates::Catalog>>,
     goals: Loaded<Arc<content_reader_politics::faction_goals::Catalog>>,
+    regions: Loaded<Arc<content_reader_regions::regions::StrategicRegions>>,
+    provinces: Loaded<std::collections::BTreeMap<u32, content_reader_map::map::ProvinceDefinition>>,
+    terrain: Loaded<content_reader_key_names::terrain::TerrainDefinitions>,
+    defines: Loaded<content_reader_defines::defines::Defines>,
+    states: Loaded<content_reader_states::states::States>,
+    buildings: Loaded<content_reader_key_names::buildings::Buildings>,
+    sprites: Loaded<content_reader_gfx::gfx::SpriteSet>,
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
     held.get_or_init(load).as_ref().map_err(Clone::clone)
 }
 
+fn building_of(building: &content_reader_key_names::buildings::BuildingType) -> dataset::definitions::Building {
+    dataset::definitions::Building {
+        name_key: building.name.clone(),
+        icon_frame: u32::try_from(building.icon_frame).ok().and_then(|frame| frame.checked_sub(1)),
+        special_icon: (!building.special_icon.is_empty()).then(|| building.special_icon.clone()),
+    }
+}
+
 impl RecordedDefinitions {
+    fn new(source: Arc<Source>, options: ContentOptions) -> Self {
+        Self {
+            source,
+            options,
+            content: Default::default(),
+            localisation: Default::default(),
+            politics: Default::default(),
+            decisions: Default::default(),
+            focuses: Default::default(),
+            leaders: Default::default(),
+            operations: Default::default(),
+            templates: Default::default(),
+            goals: Default::default(),
+            regions: Default::default(),
+            provinces: Default::default(),
+            terrain: Default::default(),
+            defines: Default::default(),
+            states: Default::default(),
+            buildings: Default::default(),
+            sprites: Default::default(),
+        }
+    }
+
+    fn content(&self) -> Result<&Arc<content_reader_layers::content::ResolvedContent>, String> {
+        loaded(&self.content, || {
+            self.source
+                .in_scope(|| {
+                    let mut warnings = Vec::new();
+                    check_replay(&self.source.replay(), self.options.allow_unverified, &mut warnings)?;
+                    self.source.content(&self.options.options)
+                })
+                .map_err(|error| format!("The recording's content stack is unreadable: {error}"))
+        })
+    }
+
+    fn localisation(&self) -> Result<&Localisation, String> {
+        loaded(&self.localisation, || {
+            let resolved = self.content()?;
+            self.source
+                .in_scope(|| localisation_for(&self.source, &self.options.options, self.options.allow_unverified, resolved))
+                .map_err(|error| format!("The recording's localisation is unreadable: {error}"))
+        })
+        .map(|localisation| &**localisation)
+    }
+
     fn politics(&self) -> Result<&crate::products::politics_content::PoliticsContent, String> {
         loaded(&self.politics, || {
             self.source
@@ -168,14 +230,54 @@ impl RecordedDefinitions {
     }
 
     fn layers(&self) -> Result<&content_reader_layers::ResolvedLayers, String> {
-        Ok(&self.politics()?.catalogue.content.layers)
+        Ok(&self.content()?.layers)
+    }
+
+    fn leaders(&self) -> Result<&content_reader_key_names::unit_leader::Leaders<String>, String> {
+        loaded(&self.leaders, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_key_names::unit_leader::Leaders::<String>::load(layers, &|_| None))
+                .map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
+        })
+    }
+
+    fn provinces(&self) -> Result<&std::collections::BTreeMap<u32, content_reader_map::map::ProvinceDefinition>, String> {
+        loaded(&self.provinces, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| {
+                    let files = content_reader_key_names::terrain::read_default_map(layers)?;
+                    let definitions = content_reader_map::map::read_definitions(&layers.read(&files.file("definitions")?)?)?;
+                    Ok::<_, io::Error>(definitions.provinces)
+                })
+                .map_err(|error| format!("The recording's province definitions are unreadable: {error}"))
+        })
+    }
+
+    fn defines(&self) -> Result<&content_reader_defines::defines::Defines, String> {
+        loaded(&self.defines, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| crate::catalogue::defines_for_layers(layers))
+                .map_err(|error| format!("The recording's defines are unreadable: {error}"))
+        })
+    }
+
+    fn buildings(&self) -> Result<&content_reader_key_names::buildings::Buildings, String> {
+        loaded(&self.buildings, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_key_names::buildings::read(layers))
+                .map_err(|error| format!("The recording's building definitions are unreadable: {error}"))
+        })
     }
 
     fn bound(&self, bound: &content_reader_script::localization_binding::BoundLocalization, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<String, String> {
         if bound.is_empty() {
             return Ok(String::new());
         }
-        let localisation = &self.politics()?.catalogue.localisation;
+        let localisation = self.localisation()?;
         let text = dashboard_text::faction_names::bound_name(bound, localisation, |name| token_of(name))?;
         if let Some(open) = text.find('[') {
             let end = text[open..].find(']').map_or(text.len(), |at| open + at + 1);
@@ -248,13 +350,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn leader_trait(&self, ordinal: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> {
-        let traits = loaded(&self.traits, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_key_names::unit_leader::Leaders::<String>::load(layers, &|_| None))
-                .map(|leaders| leaders.traits)
-                .map_err(|error| format!("The recording's leader traits are unreadable: {error}"))
-        })?;
+        let traits = &self.leaders()?.traits;
         let Some(token) = traits.by_ordinal(ordinal) else { return Ok(None) };
         let sprite = traits.assignment_sprite(token).map_err(str::to_owned)?;
         Ok(Some(dataset::definitions::LeaderTrait { token: token.to_owned(), sprite }))
@@ -273,6 +369,110 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         }))
     }
 
+    fn strategic_region(&self, id: u32) -> Result<Option<dataset::definitions::StrategicRegion>, String> {
+        let regions = loaded(&self.regions, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| strategic_regions(layers))
+                .map_err(|error| format!("The recording's strategic regions are unreadable: {error}"))
+        })?;
+        let Some(region) = regions.regions.get(&id) else { return Ok(None) };
+        let sea = self.provinces().map(|provinces| {
+            region
+                .provinces
+                .iter()
+                .any(|province| provinces.get(province).is_some_and(|definition| definition.kind == content_reader_map::map::ProvinceKind::Sea))
+        });
+        Ok(Some(dataset::definitions::StrategicRegion {
+            name_key: region.name_key.clone(),
+            sea,
+            naval_terrain: region.naval_terrain.clone(),
+        }))
+    }
+
+    fn terrain(&self, name: &str) -> Result<Option<dataset::definitions::Terrain>, String> {
+        let terrain = loaded(&self.terrain, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_key_names::terrain::read_definitions(layers))
+                .map_err(|error| format!("The recording's terrain definitions are unreadable: {error}"))
+        })?;
+        Ok(terrain.category(name.as_bytes()).map(|at| dataset::definitions::Terrain {
+            minimum_seazone_dominance: terrain.categories[at].minimum_seazone_dominance,
+        }))
+    }
+
+    fn state(&self, id: u32) -> Result<Option<dataset::definitions::State>, String> {
+        let states = loaded(&self.states, || {
+            let layers = self.layers()?;
+            let defines = self.defines()?;
+            let provinces = self.provinces()?;
+            self.source
+                .in_scope(|| content_reader_states::states::read(layers, defines, provinces))
+                .map(|(states, _)| states)
+                .map_err(|error| format!("The recording's state definitions are unreadable: {error}"))
+        })?;
+        Ok(states.get(id).map(|state| dataset::definitions::State { name_key: state.name_key.clone() }))
+    }
+
+    fn building(&self, token: &str) -> Result<Option<dataset::definitions::Building>, String> {
+        let buildings = self.buildings()?;
+        Ok(buildings.by_token(token).map_err(|error| error.to_string())?.map(building_of))
+    }
+
+    fn rocket_building(&self) -> Result<Option<dataset::definitions::Building>, String> {
+        let buildings = self.buildings()?;
+        let keys: Vec<&String> = buildings
+            .declaration_order
+            .iter()
+            .filter(|key| buildings.factory_flags.get(*key).is_some_and(|flags| flags.rocket()) || buildings.ambiguous_factory_types.contains(*key))
+            .collect();
+        match keys.as_slice() {
+            [] => Ok(None),
+            [key] => {
+                if buildings.ambiguous_factory_types.contains(*key) || buildings.repeated_types.contains_key(*key) {
+                    return Err(format!("{key}: repeated Rocket building definition is ambiguous"));
+                }
+                Ok(buildings.types.get(*key).map(building_of))
+            }
+            many => Err(format!("{} content building definitions can classify Rocket production; the source name is not known", many.len())),
+        }
+    }
+
+    fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+        self.defines()?.fixed5(section, name).map_err(|error| error.to_string())
+    }
+
+    fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
+        let defines = self.defines()?;
+        let _ = defines.number(section, name).map_err(|error| error.to_string())?;
+        defines.int32(section, name).map_err(|error| error.to_string())
+    }
+
+    fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
+        let skills = &self.leaders()?.skills;
+        if !skills.conditions().is_empty() {
+            let conditions: Vec<String> = skills.conditions().iter().map(|condition| format!("{} at {}", condition.modifier, condition.place)).collect();
+            return Err(format!("Leader skill levels depend on an unrecorded modifier registry: {}", conditions.join("; ")));
+        }
+        skills
+            .next_required_experience(skill, category)
+            .ok_or_else(|| format!("Leader skill levels are unsupported: {}", skills.warnings().join("; ")))
+    }
+
+    fn sprite(&self, name: &str) -> Result<Option<dataset::definitions::Sprite>, String> {
+        let sprites = loaded(&self.sprites, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_gfx::gfx::read(layers))
+                .map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
+        })?;
+        Ok(sprites.find(name)?.map(|sprite| dataset::definitions::Sprite {
+            texture: sprite.texture.clone(),
+            frames: sprite.frames,
+        }))
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         let language = recorded_language(self.source.replay_ref());
         hash.update(b"recorded-definitions/v1");
@@ -285,17 +485,7 @@ pub fn definitions(source: &Arc<Source>, content: Option<&ContentOptions>) -> da
     let Some(content) = content else {
         return dataset::definitions::Definitions::unavailable("The recording's content definitions were not opened for this bake");
     };
-    dataset::definitions::Definitions::with_source(Arc::new(RecordedDefinitions {
-        source: Arc::clone(source),
-        options: content.clone(),
-        politics: Default::default(),
-        decisions: Default::default(),
-        focuses: Default::default(),
-        traits: Default::default(),
-        operations: Default::default(),
-        templates: Default::default(),
-        goals: Default::default(),
-    }))
+    dataset::definitions::Definitions::with_source(Arc::new(RecordedDefinitions::new(Arc::clone(source), content.clone())))
 }
 
 pub fn recorded_language(replay: &replay::campaign::Replay) -> String {
@@ -395,17 +585,7 @@ mod tests {
             asked.borrow_mut().push(name.to_vec());
             Ok(Some(31))
         };
-        let recorded = super::RecordedDefinitions {
-            source: std::sync::Arc::clone(&source),
-            options,
-            politics: Default::default(),
-            decisions: Default::default(),
-            focuses: Default::default(),
-            traits: Default::default(),
-            operations: Default::default(),
-            templates: Default::default(),
-            goals: Default::default(),
-        };
+        let recorded = super::RecordedDefinitions::new(std::sync::Arc::clone(&source), options);
         use dataset::definitions::DefinitionSource as _;
         assert_eq!(recorded.faction_template("zz_pact", &mut token_of), Ok(Some("Pact of 31".to_owned())));
         assert_eq!(*asked.borrow(), [b"zz_first".to_vec()], "a bound token argument is looked up by its spelling");
@@ -417,6 +597,76 @@ mod tests {
 
         let unopened = super::definitions(&source, None).idea("zz_quill_act").unwrap_err();
         assert!(unopened.contains("not opened"), "{unopened}");
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_place_building_define_skill_and_sprite_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                ("common/defines/zz.lua", "NDefines={NBuildings={MAX_BUILDING_LEVELS=19},NNavy={DOMINANCE_CONTROLLED_THRESHOLD_RATIO=0.73},NOperatives={OPERATIVE_CAPTURE_DURATION_IN_DAYS=47}}"),
+                ("map/default.map", "definitions = \"definition.csv\"\nprovinces = \"provinces.bmp\"\nterrain = \"terrain.bmp\"\nrivers = \"rivers.bmp\"\nheightmap = \"heightmap.bmp\"\ntree_definition = \"trees.bmp\"\n"),
+                ("map/definition.csv", "0;0;0;0;land;false;unknown;0\n1;10;0;0;sea;false;ocean;0\n2;20;0;0;land;true;plains;1\n"),
+                ("map/strategicregions/01_zz.txt", "strategic_region={ id=1 name=\"ZZ_SEA_ONE\" provinces={ 1 } naval_terrain=zz_shoals }\nstrategic_region={ id=2 name=\"ZZ_LAND_TWO\" provinces={ 2 } }\n"),
+                ("common/terrain/00_zz.txt", "categories={ ocean={ minimum_seazone_dominance=137 } zz_shoals={ minimum_seazone_dominance=61 } }\n"),
+                ("history/states/10-zz.txt", "state={ id=10 name=\"ZZ_STATE_TEN\" provinces={ 2 } }\n"),
+                ("common/buildings/00_zz.txt", "buildings={ zz_rocket_pad={ rocket_production=1 icon_frame=4 special_icon=GFX_zz_rocket } rail_way={ icon_frame=7 } }\n"),
+                ("common/unit_leader/00_zz.txt", "leader_traits={ zz_sharp_eye={ type=operative } }\nleader_skills={ 1={ type=operative cost=100 } 2={ type=operative cost=250 } }\n"),
+                ("common/operations/00_zz.txt", "zz_op_heist={ name=ZZ_OP_HEIST_NAME map_icon=GFX_zz_op_icon }\n"),
+                ("interface/zz_sprites.gfx", "spriteTypes={ spriteType={ name=\"GFX_KQA_ace_Vex_Tarn\" texturefile=\"gfx/aces/vex.dds\" noOfFrames=2 } spriteType={ name=\"GFX_zz_bad\" noOfFrames=-1 } }\n"),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-places-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+
+        let sea = defs.strategic_region(1).unwrap().unwrap();
+        assert_eq!(sea.name_key, "ZZ_SEA_ONE");
+        assert_eq!(sea.sea, Ok(true));
+        assert_eq!(sea.naval_terrain.as_deref(), Some("zz_shoals"));
+        let land = defs.strategic_region(2).unwrap().unwrap();
+        assert_eq!(land.name_key, "ZZ_LAND_TWO");
+        assert_eq!(land.sea, Ok(false));
+        assert_eq!(land.naval_terrain, None);
+        assert_eq!(defs.strategic_region(99).unwrap(), None);
+
+        assert_eq!(defs.terrain("zz_shoals").unwrap().map(|t| t.minimum_seazone_dominance), Some(6_100_000));
+        assert_eq!(defs.naval_terrain_minimum(sea.naval_terrain.as_deref()), Ok(6_100_000));
+        assert_eq!(defs.naval_terrain_minimum(None), Ok(13_700_000));
+        assert_eq!(defs.terrain("zz_absent").unwrap(), None);
+
+        let st = defs.state(10).unwrap().unwrap();
+        assert_eq!(st.name_key, Ok("ZZ_STATE_TEN".to_owned()));
+        assert_eq!(defs.state(99).unwrap(), None);
+
+        let rail = defs.building("rail_way").unwrap().unwrap();
+        assert_eq!((rail.name_key.as_str(), rail.icon_frame, rail.special_icon.as_deref()), ("rail_way", Some(6), None));
+        assert_eq!(defs.building("zz_absent").unwrap(), None);
+        let rocket = defs.rocket_building().unwrap().unwrap();
+        assert_eq!((rocket.name_key.as_str(), rocket.icon_frame, rocket.special_icon.as_deref()), ("zz_rocket_pad", Some(3), Some("GFX_zz_rocket")));
+
+        assert_eq!(defs.define_fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO"), Ok(73_000));
+        assert_eq!(defs.define_i32("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS"), Ok(47));
+        assert!(defs.define_i32("NOperatives", "ZZ_ABSENT_DEFINE").is_err(), "a missing define must be an error, never a default zero");
+        assert!(defs.define_fixed5("NNavy", "ZZ_ABSENT_DEFINE").is_err());
+
+        assert_eq!(defs.leader_trait(0).unwrap(), None);
+        assert_eq!(defs.leader_trait(1).unwrap().map(|t| t.token), Some("zz_sharp_eye".to_owned()));
+        assert_eq!(defs.leader_skill_cost(1, 3), Ok(Some(250)));
+        assert_eq!(defs.leader_skill_cost(2, 3), Ok(None));
+        assert_eq!(defs.operation("zz_op_heist").unwrap().map(|op| op.name_key), Some("ZZ_OP_HEIST_NAME".to_owned()));
+
+        let sprite = defs.sprite("GFX_KQA_ace_Vex_Tarn").unwrap().unwrap();
+        assert_eq!((sprite.texture.as_deref(), sprite.frames), (Some("gfx/aces/vex.dds"), 2));
+        assert_eq!(defs.sprite("GFX_zz_absent").unwrap(), None);
+        assert!(defs.sprite("GFX_zz_bad").is_err());
+
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
     }
