@@ -112,6 +112,8 @@ fn closing_a_gap_before_the_previous_playhead_redraws_the_recovered_hours() {
     let m = b.build().unwrap().into_model();
     let mut st = m.step(H1936 + 200).unwrap();
     st.gap_ends(H1936 + 19);
-    let stepped = st.finish();
-    assert!(stepped.is_err(), "closing the band at 19 changes hours the chart already showed, so it is not a step: {stepped:?}");
+    assert_eq!(st.finish(), Err(crate::BuildError::BeforeStep { hour: H1936 + 20, shown: H1936 + 200 }), "closing the band at 19 changes hours the chart already showed, so it is not a step");
+    let mut st = m.step(H1936 + 201).unwrap();
+    st.gap_ends(H1936 + 200);
+    assert!(st.finish().is_ok(), "closing it at the hour already shown dark adds only later hours");
 }
