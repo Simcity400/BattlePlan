@@ -4,17 +4,11 @@ use std::sync::Arc;
 use crate::stream::Record;
 use crate::stream_out::Light;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Presence {
     pub lane: u64,
     pub id: i64,
     pub began: bool,
-}
-
-impl Presence {
-    pub fn continues(self, carried: Presence) -> bool {
-        !self.began && self.lane == carried.lane && self.id == carried.id
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,15 +28,8 @@ pub struct Declared {
 impl Said {
     pub fn declare(&self, before: &Declared) -> Declared {
         let light = self.light.clone().unwrap_or_else(|| before.light.clone());
-        let mut open = BTreeMap::new();
-        if light == Light::Lit {
-            for (&key, &carried) in &before.open {
-                if !self.ended.contains(&key) {
-                    open.insert(key, Presence { began: false, ..carried });
-                }
-            }
-            open.extend(&self.presented);
-        }
+        let carried = before.open.iter().filter(|(key, _)| !self.ended.contains(key)).map(|(&key, &p)| (key, Presence { began: false, ..p }));
+        let open = if light == Light::Lit { carried.chain(self.presented.iter().map(|(&key, &p)| (key, p))).collect() } else { BTreeMap::new() };
         Declared { light, ended: self.ended.clone(), open }
     }
 
@@ -54,12 +41,8 @@ impl Said {
                 Record::Seed { .. } => seed = true,
                 Record::Sight { .. } => said.light = Some(Light::Lit),
                 Record::Dark(dark) => said.light = Some(Light::Dark(dark.clone())),
-                Record::Close { key } => {
-                    said.ended.insert(*key);
-                }
-                Record::Open { key, lane, id, known } => {
-                    said.presented.insert(*key, Presence { lane: *lane, id: *id, began: *known });
-                }
+                Record::Close { key } => _ = said.ended.insert(*key),
+                Record::Open { key, lane, id, known } => _ = said.presented.insert(*key, Presence { lane: *lane, id: *id, began: *known }),
                 Record::Set { .. } | Record::Gone { .. } => {}
             }
         }
@@ -68,7 +51,7 @@ impl Said {
 }
 
 fn continues(before: &Declared, now: &Declared, key: u64) -> bool {
-    !now.ended.contains(&key) && matches!((now.open.get(&key), before.open.get(&key)), (Some(&p), Some(&carried)) if p.continues(carried))
+    !now.ended.contains(&key) && matches!((now.open.get(&key), before.open.get(&key)), (Some(p), Some(carried)) if !p.began && p.lane == carried.lane && p.id == carried.id)
 }
 
 pub fn ends<'a>(before: &'a Declared, now: &'a Declared) -> impl Iterator<Item = (u64, bool)> + 'a {
