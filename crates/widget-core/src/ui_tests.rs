@@ -559,6 +559,72 @@ fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
     }
 }
 
+struct Slide<const STILL: bool>;
+
+impl<const STILL: bool> Family for Slide<STILL> {
+    type Model = ();
+    type State = bool;
+    type Layout = (Rect, scene_marks::Stamp);
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
+        (body, scene_marks::Stamp::fresh())
+    }
+
+    fn relayout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> (Rect, scene_marks::Stamp) {
+        if previous.layout.0 == body { previous.layout } else { (body, scene_marks::Stamp::fresh()) }
+    }
+
+    fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), _: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let part = |x0: f32, x1: f32| Rect::new(body.x0 + x0, body.y0 + 10.0, body.x0 + x1, body.y0 + 40.0);
+        let (from, to) = (part(0.0, 100.0), part(0.0, 400.0));
+        out.group(scene_marks::Key::of("slide"), *stamp, |out| {
+            out.b.rect(scene_marks::Key::of("slide"), Tween::new(from.inset(2.0), to.inset(2.0)), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+            out.hit(0, if STILL { Tween::from(from) } else { Tween::new(from, to) });
+            out.hit(1, part(450.0, 500.0));
+        });
+    }
+
+    fn reduce(_: &(), _: &(Rect, scene_marks::Stamp), s: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (over.is_some(), Vec::new()),
+            Input::Leave => (false, Vec::new()),
+            _ => (*s, Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &bool, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
+        s.then_some(0)
+    }
+
+    fn tooltip(_: &(), (body, _): &(Rect, scene_marks::Stamp), _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip { title: "slide".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+    }
+
+    fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
+        one_reading("slide")
+    }
+}
+
+fn slide_kept<const STILL: bool>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &(Rect, scene_marks::Stamp)| format!("{:?}", l.0);
+    let check = KeptKit::<Slide<STILL>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    kept_matches_full(&check, &[step(), step()]).map(|_| ())
+}
+
+#[test]
+fn the_kit_rejects_a_still_hit_shared_by_both_builds_of_a_moving_mark() {
+    assert_eq!(slide_kept::<false>(), Ok(()), "a hit that moves with its mark passes");
+    let e = slide_kept::<true>().expect_err("a still hit under a moving mark is caught although both builds agree");
+    assert!(e.contains("posed at 0.75") && e.contains("Body(0)") && e.contains("lay inside"), "{e}");
+}
+
 #[test]
 fn expected_facts_run_on_both_panels() {
     use crate::testing::{Expected, KeptKit, Step, expected_facts_hold};

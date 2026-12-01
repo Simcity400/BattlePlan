@@ -211,6 +211,53 @@ fn probes(r: Rect) -> Vec<Point> {
     vec![c, Point::new(r.x0 + ix, c.y), Point::new(r.x1 - ix, c.y), Point::new(c.x, r.y0 + iy), Point::new(c.x, r.y1 - iy)]
 }
 
+fn inside(mark: Rect, hit: Rect) -> bool {
+    let slack = f32::midpoint(0.0, 1.0);
+    mark.x0 >= hit.x0 - slack && mark.y0 >= hit.y0 - slack && mark.x1 <= hit.x1 + slack && mark.y1 <= hit.y1 + slack
+}
+
+struct Held {
+    region: usize,
+    mark: usize,
+    hit: Rect,
+    drawn: Rect,
+}
+
+fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
+    let marks = p.scene().drawn_extents();
+    let mut held = Vec::new();
+    for (region, (_, hit)) in p.scene().hit_regions().enumerate() {
+        let Some(hit) = hit else { continue };
+        for (mark, drawn) in marks.iter().enumerate() {
+            if let Some(drawn) = *drawn
+                && inside(drawn, hit)
+                && hit.inset(f32::midpoint(0.0, 1.0)).contains(drawn.centre())
+            {
+                held.push(Held { region, mark, hit, drawn });
+            }
+        }
+    }
+    held
+}
+
+fn followed<F: Family>(p: &Panel<F>, held: &[Held]) -> Result<(), String> {
+    let regions: Vec<(scene_marks::Key, Option<Rect>)> = p.scene().hit_regions().collect();
+    let marks = p.scene().drawn_extents();
+    for h in held {
+        let (Some(&(key, now)), Some(&Some(drawn))) = (regions.get(h.region), marks.get(h.mark)) else { continue };
+        if drawn == h.drawn || now.is_some_and(|now| inside(drawn, now)) {
+            continue;
+        }
+        return Err(format!(
+            "the mark drawn at {:?} lay inside the hit for {:?} at {:?} at the start of the tween; it has moved to {drawn:?} and that hit is at {now:?}, so what is under the pointer is not what is on the screen",
+            h.drawn,
+            p.picture().target(key),
+            h.hit
+        ));
+    }
+    Ok(())
+}
+
 fn same<T: PartialEq + std::fmt::Debug>(what: &str, a: &T, b: &T) -> Result<(), String> {
     if a == b { Ok(()) } else { Err(format!("{what} differ: kept {a:?}, rebuilt {b:?}")) }
 }
@@ -405,9 +452,14 @@ where
             self.hits_agree().map_err(fail)?;
         }
         let between = f32::midpoint(f32::midpoint(0.0, 1.0), 1.0);
+        self.kept.pose(&kcx, &Clock::still(0.0));
+        self.full.pose(&fcx, &Clock::still(0.0));
+        let held = (holdings(&self.kept), holdings(&self.full));
         self.kept.pose(&kcx, &Clock::still(between));
         self.full.pose(&fcx, &Clock::still(between));
         self.hits_agree().map_err(|e| format!("{what}, posed at {between}: {e}"))?;
+        followed(&self.kept, &held.0).map_err(|e| format!("{what}, posed at {between}, kept panel: {e}"))?;
+        followed(&self.full, &held.1).map_err(|e| format!("{what}, posed at {between}, rebuilt panel: {e}"))?;
         same(&format!("{what}: tooltips posed at {between}"), &self.kept.tooltip(), &self.full.tooltip())?;
         same(&format!("{what}: layouts"), &self.kept.layout().map(self.kit.layout), &self.full.layout().map(self.kit.layout))?;
         same(&format!("{what}: state"), self.kept.state(), self.full.state())?;
