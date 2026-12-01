@@ -1,9 +1,9 @@
-use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Node, Point, Rect, RectStyle, Role, ShapedText, Tween};
+use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, ShapedText, Tween};
 use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::series::{Summary, flag};
-use widget_core::paint::{hatch, legend};
+use widget_core::paint::{LegendEntry, hatch, legend};
 use widget_core::model::series::History;
 use widget_core::{Drawn, Fade, Out, Projection, Shown, Stack, StackItem, Window};
 
@@ -174,17 +174,17 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
             out.b.select_slot(time);
             if let Some(h) = &l.hover {
                 let x = h.at - l.x_origin;
-                out.legacy_hit(ChartTarget::Hour(h.hour), Rect::new(x, plot.y0, x + l.px_per_hour.recip(), plot.y1));
+                out.area(ChartTarget::Hour(h.hour), Rect::new(x, plot.y0, x + l.px_per_hour.recip(), plot.y1));
             }
             let (a, z) = (l.window.0.min(l.window_next.0), l.window.1.max(l.window_next.1));
-            out.legacy_hit(ChartTarget::Plot, Rect::new(a - l.x_origin - 1.0, plot.y0, z - l.x_origin + 1.0, plot.y1));
+            out.area(ChartTarget::Plot, Rect::new(a - l.x_origin - 1.0, plot.y0, z - l.x_origin + 1.0, plot.y1));
             out.still();
         }
         None => {
             if let Some(h) = &l.hover {
-                out.legacy_hit(ChartTarget::Hour(h.hour), Rect::new(h.px, plot.y0, h.px + 1.0, plot.y1));
+                out.area(ChartTarget::Hour(h.hour), Rect::new(h.px, plot.y0, h.px + 1.0, plot.y1));
             }
-            out.legacy_hit(ChartTarget::Plot, plot);
+            out.area(ChartTarget::Plot, plot);
         }
     }
     out.group(Key::of(("tc", "g", "time")), stamps.time, |out| time(l, &slots, cx, out));
@@ -225,13 +225,8 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.group(Key::of(("tc", "g", "who", e.key.as_str())), e.who, |out| who(e, *slot, cx, out));
         out.group(Key::of(("tc", "g", "label", e.key.as_str())), e.stamp, |out| label(e, *slot, cx, out));
     }
-    if let Some((rect, entries, hits)) = &l.legend {
-        out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| {
-            legend(out, Key::of(("tc", "legend")), *rect, entries, model.spec().unit.as_deref(), cx);
-            for (k, r) in hits {
-                out.legacy_hit(k.clone(), *r);
-            }
-        });
+    if let Some((rect, entries, placed)) = &l.legend {
+        out.group(Key::of(("tc", "g", "legend")), stamps.legend, |out| legend_entries(out, *rect, entries, placed, model.spec().unit.as_deref(), cx));
     }
     if l.hover.is_some() {
         out.b.set_clip(slots.clip);
@@ -262,19 +257,18 @@ fn time(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
     out.b.select_slot(slot);
     for g in &l.gaps {
         let k = Key::of(("tc", "gap", g.key.as_str()));
-        out.b.hatch(k, Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1), &hatch(cx, 0.0));
-        if let Some(words) = &g.label {
-            out.b.text(k.child("words"), Point::new(g.x0 - l.x_origin, (plot.y0 + st.gap_label_gap + words.ascent).round()), &lifted(words.clone(), 0.0), cx.ink(st.missing_ink));
-        }
+        out.owned(ChartTarget::Gap(g.key.clone()), Reach::EXACT, |out| {
+            out.b.hatch(k, Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1), &hatch(cx, 0.0));
+            if let Some(words) = &g.label {
+                out.b.text(k.child("words"), Point::new(g.x0 - l.x_origin, (plot.y0 + st.gap_label_gap + words.ascent).round()), &lifted(words.clone(), 0.0), cx.ink(st.missing_ink));
+            }
+        });
     }
     for (t, _) in &l.time_ticks {
         if t.major && t.label.is_some() {
             let at = (i64::from(t.hour) - i64::from(l.origin)) as f32 - l.x_origin;
             out.b.line(Key::of(("tc", "year", t.hour)), (Point::new(at, plot.y0), Point::new(at, plot.y1)), cx.hairline(), cx.ink(st.grid));
         }
-    }
-    for g in &l.gaps {
-        out.legacy_hit(ChartTarget::Gap(g.key.clone()), Rect::new(g.x0 - l.x_origin, plot.y0, g.x1 - l.x_origin, plot.y1));
     }
 }
 
@@ -301,24 +295,21 @@ fn tlabels(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarg
 fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     let lane = l.marker_lane;
+    let reach = Reach::EXACT.at_least(st.marker_icon);
     out.b.select_slot(lane_slot);
     for m in l.markers.iter().filter(|m| m.icon.is_none()) {
         let tick = if lane.height() >= st.marker_lane { st.marker_tick } else { st.marker_tick_small };
         let y = lane.centre().y;
         let x = m.at - l.x_origin;
-        out.b.line(Key::of(("tc", "marker", m.key.as_str())), (Point::new(x, y - f32::midpoint(tick, 0.0)), Point::new(x, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
+        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| {
+            out.b.line(Key::of(("tc", "marker", m.key.as_str())), (Point::new(x, y - f32::midpoint(tick, 0.0)), Point::new(x, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
+        });
     }
     for (m, slot) in l.markers.iter().filter(|m| m.icon.is_some()).zip(icons) {
         let Some(icon) = &m.icon else { continue };
         out.b.select_slot(*slot);
         let h = f32::midpoint(st.marker_icon, 0.0);
-        art(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx);
-    }
-    out.b.select_slot(lane_slot);
-    for m in l.markers.iter().filter(|m| m.icon.is_none()).chain(l.markers.iter().filter(|m| m.icon.is_some())) {
-        let half = f32::midpoint(m.hit.width(), 0.0) / l.px_per_hour.max(f32::MIN_POSITIVE);
-        let x = m.at - l.x_origin;
-        out.legacy_hit(ChartTarget::Marker(m.key.clone()), Rect::new(x - half, m.hit.y0, x + half, m.hit.y1));
+        out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| art(out, Key::of(("tc", "marker-icon", m.key.as_str())).child("art"), Rect::new(-h, -h, h, h), icon, cx.radius(RadiusRole::Mark), cx));
     }
 }
 
@@ -328,10 +319,18 @@ fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
     (art, art + e.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap))
 }
 
+fn label_reach(cx: &Ctx<'_>) -> Reach {
+    Reach::EXACT.at_least(cx.styles.time_chart.end_label_height)
+}
+
 fn who(e: &EndLabel, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    out.b.select_slot(slot);
+    out.owned(ChartTarget::Label(e.key.clone()), label_reach(cx), |out| who_marks(e, cx, out));
+}
+
+fn who_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let b = &cx.styles.bars;
     let h = cx.styles.time_chart.end_label_height;
-    out.b.select_slot(slot);
     let k = Key::of(("tc", "label-marks", e.key.as_str()));
     let row = (-f32::midpoint(h, 0.0), h);
     if let Some(a) = &e.art {
@@ -347,8 +346,12 @@ fn who(e: &EndLabel, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
 }
 
 fn label(e: &EndLabel, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    let h = cx.styles.time_chart.end_label_height;
     out.b.select_slot(slot);
+    out.owned(ChartTarget::Label(e.key.clone()), label_reach(cx), |out| label_marks(e, cx, out));
+}
+
+fn label_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let h = cx.styles.time_chart.end_label_height;
     let k = Key::of(("tc", "label-marks", e.key.as_str()));
     let row = (-f32::midpoint(h, 0.0), h);
     let x = label_x(e, cx).1;
@@ -358,7 +361,23 @@ fn label(e: &EndLabel, slot: Key, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
         let tx = (x + e.value.width + cx.styles.bars.partial_tab_gap).round();
         out.b.hatch(k.child("partial"), Rect::from_size(tx, (-f32::midpoint(tab.partial_tab_h, 0.0)).round(), tab.partial_tab_w, tab.partial_tab_h), &hatch(cx, 0.0));
     }
-    out.legacy_hit(ChartTarget::Label(e.key.clone()), Rect::new(0.0, row.0, e.width.max(x + e.value.width), row.0 + row.1));
+}
+
+fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], note: Option<&str>, cx: &Ctx<'_>) {
+    let key = Key::of(("tc", "legend"));
+    let reach = Reach::EXACT.at_least(cx.styles.legend.row_height);
+    let first_row = |r: &Rect| Rect::new(rect.x0, rect.y0, rect.x1, r.y1);
+    let mut noted = note.is_none();
+    for (i, ((target, r), entry)) in placed.iter().zip(entries).enumerate() {
+        if !noted && r.y0 > rect.y0 {
+            legend(out, key.child("note"), first_row(&placed[0].1), &[], note, cx);
+            noted = true;
+        }
+        out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
+    }
+    if !noted && let Some((_, r)) = placed.first() {
+        legend(out, key.child("note"), first_row(r), &[], note, cx);
+    }
 }
 
 fn heads(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {

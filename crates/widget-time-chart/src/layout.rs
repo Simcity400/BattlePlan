@@ -361,7 +361,7 @@ fn head_of(model: &TimeChartModel, next: Option<&TimeChartModel>, key: &RowKey, 
     Some(Head { from, now, next, shown: shown? })
 }
 
-fn legend_hits(entries: &[LegendEntry], keys: &[ChartTarget], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<(ChartTarget, Rect)> {
+fn legend_places(entries: &[LegendEntry], keys: &[ChartTarget], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<(ChartTarget, Rect)> {
     let l = &cx.styles.legend;
     let rows = legend_rows(entries, rect.width(), note, cx);
     let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
@@ -718,7 +718,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 kept
             }
             None => {
-                let hits = legend_hits(&entries, &legend_keys, rect, spec.unit.as_deref(), cx);
+                let hits = legend_places(&entries, &legend_keys, rect, spec.unit.as_deref(), cx);
                 (rect, entries, hits)
             }
         }
