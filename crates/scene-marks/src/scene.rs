@@ -313,6 +313,14 @@ impl Scene {
         Faults(self.resolved().faults.clone())
     }
 
+    pub fn preserve_faults(&mut self, faults: Faults) {
+        if faults.is_empty() {
+            return;
+        }
+        self.faults.extend(faults.0);
+        self.resolved = std::cell::OnceCell::new();
+    }
+
     fn resolved(&self) -> &Resolved {
         self.resolved.get_or_init(|| {
             let nodes: Vec<&BuiltNode> = self.items.iter().flat_map(|it| &it.nodes).collect();
