@@ -1329,7 +1329,7 @@ fn clicking_the_full_centre_node_name_targets_its_country() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = trade();
-    b.node("USA", Side::Centre, Who::named("United States of America")).country(text("USA"));
+    b.node("USA", Side::Centre, Who::named("Central Example Federation")).country(text("USA"));
     b.node("HOL", Side::Left, Who::named("Netherlands"));
     b.node("ENG", Side::Right, Who::named("England"));
     b.edge("HOL", "USA", known(26));
