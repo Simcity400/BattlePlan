@@ -16,6 +16,7 @@ pub mod map;
 pub mod pool;
 pub mod progress;
 pub mod publish;
+pub mod revision;
 pub mod script;
 pub mod settings_page;
 pub mod shell;

@@ -189,6 +189,7 @@ pub const NEW_PAGE: &str = "New page";
 pub const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget does not support that time mode. Choose a supported mode in its settings.";
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
+pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which the native app can’t apply yet, so it shows nothing rather than every country. Its saved settings are retained.";
 
 pub const OFF_THE_GRID: &str = "A widget must sit inside the grid, at least one cell wide and tall.";
 pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
@@ -284,9 +285,13 @@ impl Catalogue {
 
     pub fn unavailable(&self, placement: &Placement) -> Option<String> {
         let Some(entry) = self.view(&placement.view) else { return Some(not_installed(&placement.view.kind)) };
+        if matches!(placement.countries, Countries::Group(_)) {
+            return Some(GROUP_UNAVAILABLE.into());
+        }
         if !entry.times.contains(&placement.time.kind()) {
             return Some(UNSUPPORTED_TIME.into());
         }
+
         entry.options.iter().find(|option| placement.options.get(&option.name).is_some_and(|value| !option.kind.holds(value))).map(|option| retired(&option.label))
     }
 

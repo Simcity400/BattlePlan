@@ -28,11 +28,6 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     Ok(RecordingId(campaign.iter().map(|byte| format!("{byte:02x}")).collect()))
 }
 
-pub fn revision(path: &Path) -> io::Result<String> {
-    off_frame();
-    Ok(blake3::hash(&dataset::recording_identity(path)?).to_hex().to_string())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rebuilt {
     Done,
@@ -61,6 +56,10 @@ impl Reader {
         self.variants.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned()
     }
 
+    pub fn revision(&self) -> String {
+        blake3::hash(&self.identity).to_hex().to_string()
+    }
+
     pub fn repoint(&self, path: PathBuf) {
         *self.path.write().unwrap_or_else(PoisonError::into_inner) = path;
     }
@@ -73,7 +72,8 @@ impl Reader {
             return countries.clone();
         }
         let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
-        let countries = bake::open_with(&self.path(), &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}")).and_then(crate::header::Countries::read).map(Arc::new);
+        let path = self.path();
+        let countries = crate::revision::follow(&path, &self.revision()).and_then(|()| bake::open_with(&path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))).and_then(crate::header::Countries::read).map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }
@@ -208,7 +208,6 @@ pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance
     Ok(path)
 }
 
-pub const MOVED_ELSEWHERE: &str = "The recording seems to have moved, but the file there is a different recording, so BattlePlan did not follow it:";
 pub const CHANGED_WHILE_OPENING: &str = "The recording changed on disk while it was being opened, so it was not opened; open it again";
 
 fn revision_of(path: &Path) -> Option<(same_file::Handle, u64, Option<std::time::SystemTime>)> {
