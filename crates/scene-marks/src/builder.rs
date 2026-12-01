@@ -449,7 +449,7 @@ struct Context {
     clip_refused: bool,
     parent: Option<Key>,
     parent_refused: bool,
-    owner: Option<(Key, [u32; 2])>,
+    owner: Option<(Key, [u32; 8])>,
 }
 
 #[derive(Clone, Copy)]

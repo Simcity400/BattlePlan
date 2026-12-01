@@ -1345,14 +1345,9 @@ impl Scene {
             .filter(|r| self.takes_input(r.slot))
             .filter_map(|r| {
                 let t = self.slot_transform(r.slot);
-                let b = crate::pick::extent(r, &t, self.fraction, region.laid)?;
-                let grow = |lo: f32, hi: f32| {
-                    let need = (region.reach.at_least - (hi - lo)).max(0.0) * 0.5 + region.reach.pad;
-                    (lo - need, hi + need)
-                };
-                let ((x0, x1), (y0, y1)) = (grow(b.x0, b.x1), grow(b.y0, b.y1));
+                let b = crate::pick::reach_extent(r, &t, self.fraction, region.laid, region.reach)?;
                 let clip = self.clip_rect(r.clip);
-                let shown = clipped(Rect::new(x0, y0, x1, y1), clip);
+                let shown = clipped(b, clip);
                 (!shown.is_empty() && clip.is_none_or(|c| meets(r, &t, self.fraction, c))).then_some(shown)
             })
             .reduce(|a, b| a.union(&b))
