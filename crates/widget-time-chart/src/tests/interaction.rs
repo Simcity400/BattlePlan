@@ -49,7 +49,7 @@ fn a_click_pins_what_the_hover_showed() {
     let hovered = panel.tooltip().expect("the hover shows the gap");
     assert_eq!(hovered.note.as_deref(), Some("No session was recorded. Game not running"), "the note is the kind, then the text: {hovered:?}");
     click(&kit, &mut panel, mid);
-    assert_eq!(panel.tooltip(), Some(hovered), "the pin shows what the hover showed");
+    assert_eq!(panel.tooltip(), Some(widget_core::Tooltip { pinned: true, ..hovered }), "the pin shows what the hover showed, and says it is pinned");
 }
 
 fn branch(origin: i32, hour: i32) -> TimeChartModel {

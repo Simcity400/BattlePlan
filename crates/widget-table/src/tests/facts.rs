@@ -101,7 +101,7 @@ fn a_lower_bound_says_at_least_on_every_surface() {
     assert!(copy(&m, "a", 2).starts_with("at least 300"), "copy: {}", copy(&m, "a", 2));
     let t_a = row_tip(&m, &d, "a");
     let row = t_a.rows.iter().find(|r| r.label == "Value").expect("the value's row");
-    assert_eq!(row.value, TipValue::AtLeast { exact: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the bound: {}", rows_said(&t_a));
+    assert_eq!(row.value, TipValue::AtLeast { figure: "300".into(), reason: "2 days unread".into() }, "the tooltip keeps the bound: {}", rows_said(&t_a));
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let date = t.date("d", "Date").id();
@@ -111,7 +111,7 @@ fn a_lower_bound_says_at_least_on_every_surface() {
     let when = widget_core::date::format_date_time(60_759_360);
     assert_eq!(cell_of(placed(&d, "r"), date.index()).spoken, format!("at least {when}: 2 days unread"), "a lower-bound date speaks as every bound does");
     let t_r = row_tip(&m, &d, "r");
-    assert!(has_row(&t_r, |r| r.value == TipValue::AtLeast { exact: when.clone(), reason: "2 days unread".into() }), "{}", rows_said(&t_r));
+    assert!(has_row(&t_r, |r| r.value == TipValue::AtLeast { figure: when.clone(), reason: "2 days unread".into() }), "{}", rows_said(&t_r));
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn sort_ranks_on_what_is_reported() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(1400.0, 300.0));
     let t_r = row_tip(&m, &d, "r");
-    assert!(has_row(&t_r, |r| r.label == "Balance" && r.value == TipValue::Exact("\u{2212}4".into())), "the measure a stock ranks on is shown: {}", rows_said(&t_r));
+    assert!(has_row(&t_r, |r| r.label == "Balance" && r.value == TipValue::Figure("\u{2212}4".into())), "the measure a stock ranks on is shown: {}", rows_said(&t_r));
     assert!(!marks_of(placed(&d, "r"), win.index()).iter().any(|k| matches!(k, Mark::Fill { .. })), "a rate the model withholds draws no bar");
     assert_eq!((shown(&m, &d, "r", "w won"), shown(&m, &d, "r", "w rate")), (Some(Shown::Partial), Some(Shown::Missing)), "the counts are drawn with their states, and the withheld rate as missing");
     let s = m.rows().position(&RowKey::from("s")).unwrap();
@@ -461,9 +461,9 @@ fn every_kind(e: &Every) -> TableModel {
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
     match (&row.value, f.look) {
-        (TipValue::Exact(x), Look::Figure | Look::Zero) => x == &f.exact,
-        (TipValue::AtLeast { exact, reason }, Look::AtLeast) => exact == &f.exact && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
-        (TipValue::Partial { exact, reason }, Look::Partial) => (exact == &f.exact || exact.ends_with(" listed") || exact == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::Figure(x), Look::Figure | Look::Zero) => x == &f.exact,
+        (TipValue::AtLeast { figure, reason }, Look::AtLeast) => figure == &f.exact && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
+        (TipValue::Partial { figure, reason }, Look::Partial) => (figure == &f.exact || figure.ends_with(" listed") || figure == "None") && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
         (TipValue::NotRecorded(r), Look::NotRecorded | Look::GameWindowMissing) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref().is_some_and(|x| x.as_str() == r),
         _ => false,
     }

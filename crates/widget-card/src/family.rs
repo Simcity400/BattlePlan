@@ -92,6 +92,10 @@ impl Family for Card {
         CardState { list: state.list.settled(&layout.rows(model)) }
     }
 
+    fn pinned(state: &CardState, target: &CardTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
     fn drawn(_model: &CardModel, layout: &CardLayout) -> Vec<Drawn> {
         let mut all = Vec::new();
         if layout.head.flag.is_some() {
@@ -117,7 +121,7 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let spec = &model.spec.0;
             let h = spec.heroes.iter().find(|h| &h.key == key)?;
             let facts = hero(spec, &model.head, h);
-            Some(Tooltip { title: h.label.to_string(), hour: Some(model.hour), rows: facts.tip_rows(), note: None, anchor: l.hero_rect(key)? })
+            Some(Tooltip::new(h.label.to_string(), Some(model.hour), facts.tip_rows(), l.hero_rect(key)?))
         }
         CardTarget::Row(key) => {
             let i = model.rows.position(key)?;
@@ -146,7 +150,7 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     (title, rows, note)
                 }
             };
-            Some(Tooltip { title, hour: Some(model.hour), rows, note, anchor })
+            Some(Tooltip::new(title, Some(model.hour), rows, anchor).note(note))
         }
     }
 }

@@ -52,6 +52,7 @@ struct FrameInputs {
     size: (f32, f32),
     shows: bool,
     hover: Option<FrameControl>,
+    lit: bool,
 }
 
 pub struct Panel<F: Family> {
@@ -75,6 +76,7 @@ pub struct Panel<F: Family> {
     hover: Option<FrameControl>,
     pressed: Presses<F::Target>,
     pointer: Option<Point>,
+    focused: bool,
     under: Option<Target<F::Target>>,
     picked: u64,
     dirty: bool,
@@ -103,6 +105,7 @@ impl<F: Family> Panel<F> {
             hover: None,
             pressed: Presses::NONE,
             pointer: None,
+            focused: false,
             under: None,
             picked: 0,
             dirty: true,
@@ -240,16 +243,16 @@ impl<F: Family> Panel<F> {
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
         let shows = state_body.shows_picture();
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
-            f.content == self.frame && f.size == self.size && f.shows == shows && f.hover == self.hover
+            f.content == self.frame && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit()
         });
         if !unchanged || self.frame_layout.is_none() {
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, shows, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows, hover: self.hover });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows, hover: self.hover, lit: self.lit() });
             self.frame_stamp = Stamp::fresh();
         }
         let fl = self.frame_layout.as_ref().expect("frame layout");
-        let (content, hover) = (&self.frame, self.hover);
-        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, cx, out));
+        let (content, hover, lit) = (&self.frame, self.hover, self.lit());
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
         let body = fl.body;
         self.out.begin_body(states::opacity(state_body, cx));
         match (&self.model, shows) {
@@ -303,11 +306,11 @@ impl<F: Family> Panel<F> {
             self.out.forget();
             self.out.begin();
             self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover });
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, lit: self.lit() });
             self.frame_stamp = Stamp::fresh();
             let fl = self.frame_layout.as_ref().expect("frame layout");
-            let (content, hover) = (&self.frame, self.hover);
-            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, cx, out));
+            let (content, hover, lit) = (&self.frame, self.hover, self.lit());
+            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
             self.out.begin_body(states::opacity(&failed, cx));
             let text = failed.text(&self.subject);
             states::marks(&failed, &text, F::SKELETON, fl.body, cx, &mut self.out);
@@ -416,7 +419,8 @@ impl<F: Family> Panel<F> {
     pub fn tooltip(&self) -> Option<Tooltip> {
         let (model, layout) = self.shown()?;
         let target = F::pointed(model, &self.state, layout)?;
-        F::tooltip(model, layout, &target, self.posed(&target))
+        let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
+        Some(Tooltip { pinned: F::pinned(&self.state, &target), ..tip })
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
@@ -436,7 +440,12 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    fn lit(&self) -> bool {
+        self.pointer.is_some() || self.focused
+    }
+
     pub fn pointer_move(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
+        self.dirty |= self.pointer.is_none();
         let over = self.pick(at);
         self.pointer = Some(at);
         self.picked = self.scene.pick_epoch();
@@ -453,6 +462,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn pointer_leave(&mut self, cx: &Ctx<'_>) -> Vec<Intent> {
+        self.dirty |= self.pointer.is_some();
         self.set_hover(None);
         self.pressed = Presses::NONE;
         self.pointer = None;
@@ -493,6 +503,8 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn focus(&mut self, cx: &Ctx<'_>, on: bool) -> Vec<Intent> {
+        self.dirty |= self.focused != on;
+        self.focused = on;
         if !on {
             self.pressed = Presses::NONE;
         }

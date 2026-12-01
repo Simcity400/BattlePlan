@@ -249,7 +249,7 @@ impl Whole<'_> {
             let mut row = TipRow::new(c.label, TipValue::of(c.text()));
             if let Some(n) = note {
                 row = TipRow { value: match row.value {
-                    TipValue::Exact(e) => TipValue::Exact(format!("{e} ({n})")),
+                    TipValue::Figure(e) => TipValue::Figure(format!("{e} ({n})")),
                     other => other,
                 }, ..row };
             }

@@ -515,7 +515,7 @@ impl CellFacts<'_> {
             Shape::Figure(f) => {
                 let t = f.value.text();
                 if focus && exact(t) && t.exact != t.drawn {
-                    rows.push(TipRow::new(EXACT_VALUE, TipValue::Exact(t.exact.clone())));
+                    rows.push(TipRow::new(EXACT_VALUE, TipValue::Figure(t.exact.clone())));
                 }
                 rows.extend(f.prefix.as_ref().map(Item::row));
                 rows.push(tone(f.value.row()));
@@ -539,8 +539,8 @@ impl CellFacts<'_> {
                 if l.items.is_empty() || !exact(l.list.text()) {
                     let t = l.list.text();
                     let value = match t.look {
-                        Look::Partial => TipValue::Partial { exact: if l.items.is_empty() { NONE.to_owned() } else { format!("{} listed", l.items.len()) }, reason: t.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() },
-                        _ => TipValue::Exact(t.exact.clone()),
+                        Look::Partial => TipValue::Partial { figure: if l.items.is_empty() { NONE.to_owned() } else { format!("{} listed", l.items.len()) }, reason: t.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() },
+                        _ => TipValue::Figure(t.exact.clone()),
                     };
                     rows.push(TipRow::new(self.label, value));
                 }
@@ -565,6 +565,6 @@ pub fn rank_row(rank: u32, unranked: Option<&str>) -> Option<TipRow> {
     match (rank, unranked) {
         (_, Some(why)) => Some(TipRow::new(RANK, TipValue::NotApplicable(why.to_owned()))),
         (0, None) => None,
-        (n, None) => Some(TipRow::new(RANK, TipValue::Exact(n.to_string()))),
+        (n, None) => Some(TipRow::new(RANK, TipValue::Figure(n.to_string()))),
     }
 }

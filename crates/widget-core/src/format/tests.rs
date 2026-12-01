@@ -96,7 +96,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         ),
         ("15", "15", "at least 15: Gaps")
     );
-    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::AtLeast { exact: "15".into(), reason: "Gaps".into() });
+    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::AtLeast { figure: "15".into(), reason: "Gaps".into() });
 }
 
 #[test]

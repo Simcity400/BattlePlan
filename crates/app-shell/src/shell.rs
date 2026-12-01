@@ -165,7 +165,7 @@ pub enum Done {
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Moved { role: Role, event: CampaignEvent },
     FoldersChecked { token: Token, refused: Option<String> },
-    HeaderFlag { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
+    ChromeArt { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -291,7 +291,7 @@ pub struct Shell {
     scratch: Option<PathBuf>,
     watch_failed: Option<PathBuf>,
     pub(crate) countries_requests: u64,
-    header_flags: BTreeMap<(u64, Arc<str>), Result<egui::TextureHandle, String>>,
+    chrome_art: BTreeMap<(u64, Arc<str>), Result<egui::TextureHandle, String>>,
     pub(crate) releases: Vec<u32>,
     pub(crate) presses: Vec<u32>,
     pub(crate) paged: Vec<String>,
@@ -480,7 +480,7 @@ impl Shell {
             scratch: None,
             watch_failed: None,
             countries_requests: 0,
-            header_flags: BTreeMap::new(),
+            chrome_art: BTreeMap::new(),
             releases: Vec::new(),
             presses: Vec::new(),
             paged: Vec::new(),
@@ -946,6 +946,7 @@ impl Shell {
         let semantics = self.semantics();
         let spots = self.spots();
         let tooltips = self.tooltips();
+        let tooltip_art = self.tooltip_art(&tooltips);
         let columns = self.columns(&arrangement);
         let shown = crate::chrome::Shown {
             grid_height,
@@ -955,6 +956,7 @@ impl Shell {
             map_refused: self.map.refused.as_deref(),
             spots: &spots,
             tooltips: &tooltips,
+            tooltip_art: &tooltip_art,
             columns: &columns,
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 columns: arrangement.columns,
@@ -1129,24 +1131,35 @@ impl Shell {
             app_state::country::Followed::Gone { tag } => Some((tag.to_owned(), u32::MAX)),
         }
         .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, art: None }));
-        let mut flag = None;
-        let source = self.art.token();
-        self.header_flags.retain(|(from, _), _| *from == source);
-        if let Some(country) = chosen.as_ref().filter(|_| !pending) {
-            match (country.art.as_ref().and_then(|art| self.header_flags.get(&(source, Arc::clone(art)))), self.art.loader(), &country.art) {
-                (Some(Ok(texture)), ..) => flag = Some(Ok(texture.id())),
-                (Some(Err(why)), ..) => flag = Some(Err(why.clone())),
-                (None, Some(loader), Some(art)) => {
-                    let art = Arc::clone(art);
-                    self.header_flags.insert((source, Arc::clone(&art)), Err(crate::art::NO_GAME_FOLDER.to_owned()));
-                    let failed = Arc::clone(&art);
-                    self.pool.run(move || Done::HeaderFlag { source, result: crate::art::dispatch(&*loader, &art).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderFlag { source, art: failed, result: Err(why) });
-                }
-                (None, None, _) => flag = Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
-                (None, Some(_), None) => flag = Some(Err(crate::header::NO_FLAG.to_owned())),
-            }
-        }
+        let flag = match chosen.as_ref().filter(|_| !pending).map(|country| country.art.clone()) {
+            None => None,
+            Some(Some(art)) => self.chrome_texture(&art),
+            Some(None) if self.art.loader().is_none() => Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
+            Some(None) => Some(Err(crate::header::NO_FLAG.to_owned())),
+        };
         Some(crate::chrome::HeaderShown { role, chosen, flag, list })
+    }
+
+    fn chrome_texture(&mut self, art: &Arc<str>) -> Option<Result<egui::TextureId, String>> {
+        let source = self.art.token();
+        self.chrome_art.retain(|(from, _), _| *from == source);
+        let key = (source, Arc::clone(art));
+        if let Some(shown) = self.chrome_art.get(&key) {
+            return Some(shown.as_ref().map(egui::TextureHandle::id).map_err(Clone::clone));
+        }
+        let Some(loader) = self.art.loader() else { return Some(Err(crate::art::NO_GAME_FOLDER.to_owned())) };
+        self.chrome_art.insert(key, Err(crate::art::NO_GAME_FOLDER.to_owned()));
+        let (art, failed) = (Arc::clone(art), Arc::clone(art));
+        self.pool.run(move || Done::ChromeArt { source, result: crate::art::dispatch(&*loader, &art).map_err(|unavailable| unavailable.reason), art }, move |why| Done::ChromeArt { source, art: failed, result: Err(why) });
+        None
+    }
+
+    fn tooltip_art(&mut self, tooltips: &[(widget_core::Tooltip, egui::Rect)]) -> BTreeMap<Arc<str>, egui::TextureId> {
+        let handles: std::collections::BTreeSet<Arc<str>> = tooltips.iter().flat_map(|(tip, _)| tip.art.iter().chain(tip.rows.iter().filter_map(|row| row.art.as_ref()))).map(|art| Arc::clone(&art.handle)).collect();
+        handles.into_iter().filter_map(|handle| match self.chrome_texture(&handle) {
+            Some(Ok(texture)) => Some((handle, texture)),
+            _ => None,
+        }).collect()
     }
 
     fn act(&mut self, event: AppEvent) {
@@ -2154,10 +2167,10 @@ impl Shell {
                 }
                 self.redraw = true;
             }
-            Done::HeaderFlag { source, .. } if source != self.art.token() => {}
-            Done::HeaderFlag { source, art, result } => {
+            Done::ChromeArt { source, .. } if source != self.art.token() => {}
+            Done::ChromeArt { source, art, result } => {
                 let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {source} {art}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
-                self.header_flags.insert((source, art), shown);
+                self.chrome_art.insert((source, art), shown);
                 self.redraw = true;
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),

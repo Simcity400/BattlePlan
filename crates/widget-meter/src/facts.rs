@@ -309,9 +309,9 @@ impl Facts<'_> {
         for t in &self.ticks {
             let at = t.at.text();
             let value = match (&t.reached, TipValue::of(at)) {
-                (Reached::Yes, TipValue::Exact(e)) => TipValue::Exact(format!("{e}, {REACHED}")),
-                (Reached::No, TipValue::Exact(e)) => TipValue::Exact(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Exact(e)) => TipValue::Partial { exact: e, reason: r.as_str().to_owned() },
+                (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
+                (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
+                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.as_str().to_owned() },
                 (_, other) => other,
             };
             rows.push(TipRow::new(t.named(), value));

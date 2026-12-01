@@ -49,7 +49,7 @@ pub fn text_of(t: &TextValue) -> Formatted {
 }
 
 fn tip_text(f: Formatted, printed: String) -> TipValue {
-    if matches!(f.look, Look::Figure | Look::Zero) { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed, ..f }) }
+    if matches!(f.look, Look::Figure | Look::Zero) { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), drawn: printed, ..f }) }
 }
 
 pub fn tween_to<'a>(model: &BarsModel, next: Option<&'a BarsModel>) -> Option<&'a BarsModel> {
@@ -220,7 +220,7 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
     let count = p.count.text();
     match &p.share {
         Some(s) if matches!(count.look, Look::Figure | Look::Zero) && matches!(s.text().look, Look::Figure | Look::Zero) => {
-            rows.push(dress(TipRow::new(p.count.label, TipValue::Exact(format!("{} ({})", count.exact, s.text().exact)))));
+            rows.push(dress(TipRow::new(p.count.label, TipValue::Figure(format!("{} ({})", widget_core::tooltip::figure(count), widget_core::tooltip::figure(s.text()))))));
         }
         Some(s) => {
             rows.push(dress(tip_row(&p.count)));
@@ -233,7 +233,7 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
 fn exact_row(f: &Fact<'_>, rows: &mut Vec<(About, TipRow)>) {
     let t = f.text();
     if matches!(t.look, Look::Figure | Look::Zero) && t.exact != t.drawn {
-        rows.push((About::Row, TipRow::new(EXACT_VALUE, TipValue::Exact(t.exact.clone()))));
+        rows.push((About::Row, TipRow::new(EXACT_VALUE, TipValue::Figure(t.exact.clone()))));
     }
 }
 
@@ -344,7 +344,7 @@ impl Facts<'_> {
             rows.push((About::Row, TipRow::new(readout_label, v)));
         }
         match &self.rank {
-            Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Exact(n.to_string())))),
+            Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(n.to_string())))),
             Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotApplicable(why.to_string())))),
             None => {}
         }

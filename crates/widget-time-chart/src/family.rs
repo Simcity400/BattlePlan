@@ -1,8 +1,7 @@
 use scene_marks::{Point as Point2, Rect};
-use widget_core::date::format_date_time;
 use widget_core::list::ListRules;
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
 
 use crate::facts::{said_at, said_last};
@@ -70,6 +69,10 @@ impl Family for TimeChart {
             (ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
+    }
+
+    fn pinned(state: &ChartState, target: &ChartTarget) -> bool {
+        state.pinned.as_ref().is_some_and(|p| p.target() == *target)
     }
 
     fn drawn(model: &TimeChartModel, layout: &ChartLayout) -> Vec<widget_core::Drawn> {
@@ -402,17 +405,12 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         ChartTarget::Hour(h) => {
             let mut rows = Vec::new();
             let mut held = Vec::new();
-            let nearest = l.hover.as_ref().and_then(|x| x.nearest.clone());
             for key in model.keys() {
                 let Some(said) = said_at(model, key, *h) else { continue };
                 if let Some(span) = said.span {
                     held.push((span, said.name.drawn.clone()));
                 }
-                let mut row = said.row().swatch(model.paint(key));
-                if nearest.as_ref() == Some(key) {
-                    row = row.tone(Tone::Positive);
-                }
-                rows.push(row);
+                rows.push(said.row().swatch(model.paint(key)).art(model.art(key).cloned()));
             }
             let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
             let composed = (model.spec().form != Form::Lines).then(|| model.held_column(*h)).flatten().and_then(|c| match c {
@@ -429,14 +427,15 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 (Some(n), Some(c)) => Some(format!("{n} {c}")),
                 (n, c) => n.or_else(|| c.map(str::to_owned)),
             };
-            Some(Tooltip { title: format_date_time(*h), hour: Some(*h), rows, note, anchor: Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1) })
+            let read = rows.first().and_then(|r| r.hour).filter(|&at| rows.iter().all(|r| r.hour == Some(at)));
+            Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)).note(note))
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
             let mut rows = vec![TipRow::new(said.label, said.tip()).swatch(model.paint(k)).at(said.at)];
             rows.extend(l.labels.iter().find(|e| &e.key == k).and_then(|e| e.unshown.as_deref()).map(crate::facts::unshown_row));
             let note = said.span.and_then(|span| held_note(&[(span, said.name.drawn.clone())]));
-            Some(Tooltip { title: said.name.drawn, hour: Some(said.at), rows, note, anchor: l.plot })
+            Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()).note(note))
         }
         ChartTarget::LegendMore | ChartTarget::Plot => None,
         ChartTarget::Gap(k) => {
@@ -446,7 +445,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let f = formatted(&widget_core::Value::NotRecorded(reason), model);
             let rows = vec![TipRow::new(model.spec().measure.to_string(), TipValue::of(&f)).at(g.first)];
             let anchor = l.gaps.iter().find(|p| &p.key == k).map_or(l.plot, |p| Rect::new(l.to_px(p.x0), l.plot.y0, l.to_px(p.x1), l.plot.y1));
-            Some(Tooltip { title: widget_core::date::format_date_range(g.first, last), hour: Some(g.first), rows, note: Some(format!("{}. {}", g.kind.words(), g.reason)), anchor })
+            Some(Tooltip::new(widget_core::date::format_date_range(g.first, last), Some(g.first), rows, anchor).note(Some(format!("{}. {}", g.kind.words(), g.reason))))
         }
         ChartTarget::Marker(k) => {
             let t = &model.markers;
@@ -456,7 +455,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let placed = l.markers.iter().find(|m| &m.key == k);
             let anchor = placed.map_or(l.marker_lane, |m| m.hit);
             let rows = placed.and_then(|m| m.unshown.as_deref()).map(crate::facts::unshown_row).into_iter().collect();
-            Some(Tooltip { title: text(col::TITLE).unwrap_or_default(), hour, rows, note: text(col::DETAIL), anchor })
+            Some(Tooltip::new(text(col::TITLE).unwrap_or_default(), hour, rows, anchor).note(text(col::DETAIL)))
         }
     }
 }

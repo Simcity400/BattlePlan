@@ -68,6 +68,11 @@ pub trait Family {
     fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;
+
+    fn pinned(state: &Self::State, target: &Self::Target) -> bool {
+        let _ = (state, target);
+        false
+    }
 }
 
 pub struct Previous<'a, F: Family + ?Sized> {

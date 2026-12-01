@@ -667,7 +667,7 @@ fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
     };
     let pinned = |p: &Panel<HeatMatrix>| {
         let tip = p.tooltip().ok_or("no tooltip")?;
-        if tip.title == "United Kingdom → France" && tip.rows[0].value == TipValue::Exact("50".into()) { Ok(()) } else { Err(format!("{tip:?}")) }
+        if tip.title == "United Kingdom → France" && tip.rows[0].value == TipValue::Figure("50".into()) { Ok(()) } else { Err(format!("{tip:?}")) }
     };
     let unread_not_lowest = |p: &Panel<HeatMatrix>| {
         let l = p.layout().ok_or("no layout")?;
