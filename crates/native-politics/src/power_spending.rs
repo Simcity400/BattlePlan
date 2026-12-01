@@ -1,0 +1,1281 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::parts::{self, Row};
+use dataset::rows::{Population, reason};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use replay_data::rows::{PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow, TableId};
+use widget_core::model::{Cell, Column, Paint};
+use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+
+pub const CURRENCY: ParamSpec = ParamSpec {
+    name: "currency",
+    choices: &["political", "command"],
+    default: "political",
+    meaning: "Which power currency to accumulate: political power (PP) or command power (CP)",
+};
+
+pub const LAST: ColumnSpec = ColumnSpec::new(
+    "last",
+    CellKind::Value,
+    "The latest game hour a payment or daily charge was read for this category or item; empty on the owner's whole row",
+)
+.label("Last")
+.unit("hour");
+
+pub const GAINED: ColumnSpec = ColumnSpec::new(
+    "gained",
+    CellKind::Value,
+    "Cumulative power gained before the cap since the stretch's first covered hour, in hundred-thousandths of a point; populated on the owner's whole row",
+)
+.label("Gained")
+.decimals(5)
+.unit("points");
+
+pub const LOST_AT_CAP: ColumnSpec = ColumnSpec::new(
+    "lost-at-cap",
+    CellKind::Value,
+    "Cumulative power lost at the cap since the stretch's first covered hour, in hundred-thousandths of a point; populated on the owner's whole row",
+)
+.label("Lost at cap")
+.decimals(5)
+.unit("points");
+
+const SPENT_SPEC: ColumnSpec = ColumnSpec::new(
+    parts::VALUE,
+    CellKind::Value,
+    "Cumulative power spent since the stretch's first covered hour, in hundred-thousandths of a point",
+)
+.label("Spent")
+.decimals(5)
+.unit("points");
+
+const COLUMNS: [ColumnSpec; 11] = {
+    let base = parts::columns(SPENT_SPEC);
+    [base[0], base[1], base[2], base[3], base[4], base[5], base[6], base[7], LAST, GAINED, LOST_AT_CAP]
+};
+
+pub static POWER_SPENDING: Descriptor = Descriptor {
+    name: "politics.power-spending",
+    version: 1,
+    title: "Power spending",
+    shape: Shape::Table,
+    key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category) and item (TAG#slot/category/item) for cumulative spending since the stretch's first covered hour",
+    columns: &COLUMNS,
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[CURRENCY],
+    missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour or after any coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, the country's whole row is not recorded with the coverage reason and no parts are summed over the hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason",
+};
+
+const COV_FIELDS: [&str; 4] = ["political", "command", "reason", "input_reason"];
+const PAY_FIELDS: [&str; 6] = ["ordinal", "known", "payments", "unknown", "uncovered", "latest_hour"];
+const DAY_FIELDS: [&str; 8] = ["ordinal", "day", "days", "payments", "charge", "unknown", "uncovered", "credits"];
+const GAIN_FIELDS: [&str; 5] = ["gained", "capped", "days", "unknown_days", "unmatched"];
+const ITEM_FIELDS: [&str; 13] = [
+    "kind",
+    "currency",
+    "cause",
+    "component",
+    "charged",
+    "action",
+    "item_token",
+    "item_key",
+    "slot_key",
+    "character",
+    "object_kind",
+    "object_reference",
+    "target_country",
+];
+const LEXICAL_FIELDS: [&str; 1] = ["literal"];
+const LINK_FIELDS: [&str; 1] = ["canonical_slot"];
+const CHAR_FIELDS: [&str; 2] = ["token", "name_token_id"];
+const LEADER_FIELDS: [&str; 1] = ["character_id"];
+const ORG_FIELDS: [&str; 2] = ["token", "name"];
+const MODIFIER_FIELDS: [&str; 2] = ["name_key", "argument"];
+
+const COV: usize = 2;
+const PAYMENTS: usize = 3;
+const DAYS: usize = 4;
+const GAINS: usize = 5;
+const ITEMS: usize = 6;
+const LEXICAL: usize = 7;
+const LINKS: usize = 8;
+const CHARACTERS: usize = 9;
+const LEADERS: usize = 10;
+const ORGS: usize = 11;
+const MODIFIERS: usize = 12;
+
+const COST_MODIFIER_INDEX: u128 = 0x26;
+const IMPROVE_RELATIONS_TOKEN: u32 = 0x2CD7;
+const OTHER_CATEGORY: &str = "notIdentified";
+const COVERAGE_NOT_RECORDED: &str = "Spending coverage was not recorded";
+const COVERAGE_INCOMPLETE: &str = "Spending was not recorded whole";
+const ITEM_ABSENT: &str = "Its item was not among the power items read when it was charged";
+const COST_NOT_RECORDED: &str = "Some payment costs were not recorded";
+const PAYMENTS_UNCOVERED: &str = "Some payments may be missing";
+const GAIN_NOT_RECORDED: &str = "Some gains were not recorded";
+const LOSS_NOT_RECORDED: &str = "Some losses at the cap were not recorded";
+const GAINS_NEVER_RECORDED: &str = "Gains were not recorded";
+const NOTHING_SPENT: &str = "Nothing spent yet";
+const UNPLACED_WHY: &str = "Some power spending could not be placed on a country because who holds a tag is not known at this hour";
+const SERIES_SLOTS: u8 = 10;
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &POWER_SPENDING,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::PowerSpendCoverage, columns: &COV_FIELDS, keyed: true },
+        Input { table: TableId::PowerSpendPayments, columns: &PAY_FIELDS, keyed: false },
+        Input { table: TableId::PowerSpendDays, columns: &DAY_FIELDS, keyed: false },
+        Input { table: TableId::PowerSpendGains, columns: &GAIN_FIELDS, keyed: false },
+        Input { table: TableId::PowerItems, columns: &ITEM_FIELDS, keyed: true },
+        Input { table: TableId::LexicalTokens, columns: &LEXICAL_FIELDS, keyed: true },
+        Input { table: TableId::CountryLinks, columns: &LINK_FIELDS, keyed: true },
+        Input { table: TableId::Characters, columns: &CHAR_FIELDS, keyed: true },
+        Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
+        Input { table: TableId::IndustrialOrganisations, columns: &ORG_FIELDS, keyed: true },
+        Input { table: TableId::ModifierDefinitions, columns: &MODIFIER_FIELDS, keyed: true },
+    ],
+    stored: Stored::Chain,
+    seed: Seed::RunStart,
+    series: false,
+    open: |instance, facts| {
+        let currency = match instance.params.get(CURRENCY.name) {
+            Some("command") => PowerCurrency::Command as u8,
+            _ => PowerCurrency::Political as u8,
+        };
+        fold::lent(PowerSpending::new(currency, Arc::clone(&facts.names)), facts, DATASET.inputs)
+    },
+};
+
+fn state_columns() -> Vec<Column> {
+    COLUMNS
+        .iter()
+        .map(|c| match c.key {
+            parts::VALUE | "gained" | "lost-at-cap" => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(0))),
+            "last" => Column::new(c.key, c.label).format(Format::Integer),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+fn known_text(value: &str) -> TextValue {
+    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+}
+
+fn partial_text(value: &str, why: &str) -> TextValue {
+    let r = reason(why);
+    match Text::new(value) {
+        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
+        Err(_) => TextValue::NotRecorded(r),
+    }
+}
+
+fn fixed5(raw: i128) -> Value {
+    Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason("The recorded power figure is out of range")), Value::known)
+}
+
+fn fixed5_partial(raw: i128, why: &str, bound: Bound) -> Value {
+    match Fixed::new(raw, 5) {
+        Ok(fixed) => Value::partial(fixed, reason(why), bound),
+        Err(_) => Value::NotRecorded(reason("The recorded power figure is out of range")),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SpendAcc {
+    known_sum: i128,
+    has_known: bool,
+    has_unknown: bool,
+    has_uncovered: bool,
+}
+
+impl SpendAcc {
+    fn add(&mut self, charge: Option<i64>, unknown: bool, uncovered: bool) {
+        match charge {
+            Some(amount) => {
+                self.known_sum = self.known_sum.saturating_add(i128::from(amount));
+                self.has_known = true;
+                if uncovered {
+                    self.has_uncovered = true;
+                }
+                if unknown {
+                    self.has_unknown = true;
+                }
+            }
+            None => {
+                self.has_unknown = true;
+            }
+        }
+    }
+
+    fn value(&self) -> Value {
+        if self.has_unknown && !self.has_known {
+            Value::NotRecorded(reason(COST_NOT_RECORDED))
+        } else if self.has_unknown {
+            fixed5_partial(self.known_sum, COST_NOT_RECORDED, Bound::AtLeast)
+        } else if self.has_uncovered {
+            fixed5_partial(self.known_sum, PAYMENTS_UNCOVERED, Bound::Partial)
+        } else {
+            fixed5(self.known_sum)
+        }
+    }
+
+    fn reason_note(&self) -> Option<&'static str> {
+        if self.has_unknown {
+            Some(COST_NOT_RECORDED)
+        } else if self.has_uncovered {
+            Some(PAYMENTS_UNCOVERED)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct GainAcc {
+    seen: bool,
+    sum: i128,
+    reason: Option<String>,
+}
+
+impl GainAcc {
+    fn add(&mut self, amount: Option<i64>, exact: bool, missing: &str) {
+        self.seen = true;
+        match amount {
+            Some(value) => self.sum = self.sum.saturating_add(i128::from(value)),
+            None => {
+                self.reason.get_or_insert_with(|| missing.to_owned());
+            }
+        }
+        if !exact {
+            self.reason.get_or_insert_with(|| missing.to_owned());
+        }
+    }
+
+    fn record_gap(&mut self, why: &str) -> bool {
+        if self.reason.is_none() {
+            self.reason = Some(why.to_owned());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn value(&self) -> Value {
+        if !self.seen {
+            return Value::NotRecorded(reason(self.reason.as_deref().unwrap_or(GAINS_NEVER_RECORDED)));
+        }
+        match self.reason.as_deref() {
+            Some(why) => fixed5_partial(self.sum, why, Bound::Partial),
+            None => fixed5(self.sum),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedItem {
+    category_id: String,
+    category_name: TextValue,
+    category_paint: Option<Paint>,
+    item_key: Option<(u64, u64)>,
+    item_name: TextValue,
+    note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ItemSpend {
+    name: TextValue,
+    acc: SpendAcc,
+    last: i32,
+    note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CategorySpend {
+    name: TextValue,
+    paint: Option<Paint>,
+    acc: SpendAcc,
+    last: i32,
+    note: Option<String>,
+    items: BTreeMap<(u64, u64), ItemSpend>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct HolderSpend {
+    seen_covered: bool,
+    pending_reason: Option<String>,
+    hole_reason: Option<String>,
+    total: SpendAcc,
+    categories: BTreeMap<String, CategorySpend>,
+    gained: GainAcc,
+    lost_at_cap: GainAcc,
+    ordinal_meta: HashMap<u32, ResolvedItem>,
+}
+
+impl HolderSpend {
+    fn record_spend_gap(&mut self, why: &str) -> bool {
+        if self.seen_covered {
+            if self.hole_reason.is_none() {
+                self.hole_reason = Some(why.to_owned());
+                return true;
+            }
+            false
+        } else if self.pending_reason.as_deref() != Some(why) {
+            self.pending_reason = Some(why.to_owned());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn record_gain_gap(&mut self, why: &str) -> bool {
+        let a = self.gained.record_gap(why);
+        let b = self.lost_at_cap.record_gap(why);
+        a || b
+    }
+
+    fn apply_spend(&mut self, resolved: &ResolvedItem, charge: Option<i64>, unknown: bool, uncovered: bool, hour: i32) {
+        self.total.add(charge, unknown, uncovered);
+        let cat = self.categories.entry(resolved.category_id.clone()).or_insert_with(|| CategorySpend {
+            name: resolved.category_name.clone(),
+            paint: resolved.category_paint,
+            acc: SpendAcc::default(),
+            last: hour,
+            note: None,
+            items: BTreeMap::new(),
+        });
+        cat.acc.add(charge, unknown, uncovered);
+        cat.last = cat.last.max(hour);
+        if resolved.item_key.is_none()
+            && let Some(ref note) = resolved.note
+        {
+            cat.note.get_or_insert_with(|| note.clone());
+        }
+        if let Some(key) = resolved.item_key {
+            let item = cat.items.entry(key).or_insert_with(|| ItemSpend {
+                name: resolved.item_name.clone(),
+                acc: SpendAcc::default(),
+                last: hour,
+                note: resolved.note.clone(),
+            });
+            item.acc.add(charge, unknown, uncovered);
+            item.last = item.last.max(hour);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct RowId(u32, u8, u64, u64, u64);
+
+impl RowId {
+    fn whole(slot: u32) -> Self {
+        Self(slot, 0, 0, 0, 0)
+    }
+
+    fn category(slot: u32, cat_id: &str) -> Self {
+        Self(slot, 1, hash64(cat_id), 0, 0)
+    }
+
+    fn item(slot: u32, cat_id: &str, key: (u64, u64)) -> Self {
+        Self(slot, 2, hash64(cat_id), key.0, key.1)
+    }
+}
+
+fn hash64(text: &str) -> u64 {
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for &b in text.as_bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+struct Fields {
+    cov: [usize; 4],
+    pay: [usize; 6],
+    day: [usize; 8],
+    gain: [usize; 5],
+    item: [usize; 13],
+    lexical: usize,
+    link: usize,
+    character: [usize; 2],
+    leader: usize,
+    org: [usize; 2],
+    modifier: [usize; 2],
+}
+
+impl Fields {
+    fn new() -> Self {
+        Self {
+            cov: COV_FIELDS.map(|f| fold::column(TableId::PowerSpendCoverage, f)),
+            pay: PAY_FIELDS.map(|f| fold::column(TableId::PowerSpendPayments, f)),
+            day: DAY_FIELDS.map(|f| fold::column(TableId::PowerSpendDays, f)),
+            gain: GAIN_FIELDS.map(|f| fold::column(TableId::PowerSpendGains, f)),
+            item: ITEM_FIELDS.map(|f| fold::column(TableId::PowerItems, f)),
+            lexical: fold::column(TableId::LexicalTokens, LEXICAL_FIELDS[0]),
+            link: fold::column(TableId::CountryLinks, LINK_FIELDS[0]),
+            character: CHAR_FIELDS.map(|f| fold::column(TableId::Characters, f)),
+            leader: fold::column(TableId::UnitLeaders, LEADER_FIELDS[0]),
+            org: ORG_FIELDS.map(|f| fold::column(TableId::IndustrialOrganisations, f)),
+            modifier: MODIFIER_FIELDS.map(|f| fold::column(TableId::ModifierDefinitions, f)),
+        }
+    }
+}
+
+fn cause_category(cause: PowerCause) -> (&'static str, &'static str, u8) {
+    match cause {
+        PowerCause::Idea => ("ideas", "Ideas", 0),
+        PowerCause::Advisor | PowerCause::AdvisorRemoval => ("advisors", "Advisors", 1),
+        PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout => ("decisions", "Decisions", 2),
+        PowerCause::Diplomacy | PowerCause::JoinWar => ("diplomacy", "Diplomacy", 3),
+        PowerCause::WarJustification => ("warJustification", "War justification", 4),
+        PowerCause::Focus | PowerCause::FocusRefund => ("focus", "Focus", 5),
+        PowerCause::ScriptEffect | PowerCause::ScaledScriptEffect => ("scriptEffects", "Script effects", 6),
+        PowerCause::Autonomy => ("autonomy", "Autonomy", 7),
+        PowerCause::SpyMaster => ("spyMaster", "Spy master", 8),
+        PowerCause::ScientistRecruitment | PowerCause::ScientistFaction => ("scientists", "Scientists", 9),
+        PowerCause::ScorchedEarth => ("scorchedEarth", "Scorched earth", 0),
+        PowerCause::PrideOfFleet => ("prideOfFleet", "Pride of the fleet", 1),
+        PowerCause::Blockade => ("blockade", "Blockade", 2),
+        PowerCause::MioPolicy => ("mioPolicy", "Organisation policies", 3),
+        PowerCause::Medal => ("medals", "Medals", 4),
+        PowerCause::Console => ("console", "Console", 5),
+        PowerCause::ResetSetup => ("setup", "Setup", 6),
+        PowerCause::AbilityActivation => ("abilities", "Abilities", 0),
+        PowerCause::AbilityUpkeep => ("upkeep", "Upkeep", 1),
+        PowerCause::Allocation | PowerCause::AllocationRefund => ("allocation", "Allocation", 2),
+        PowerCause::LeaderTrait => ("traits", "Traits", 3),
+        PowerCause::LeaderPromotion => ("promotions", "Promotions", 4),
+        PowerCause::LeaderAssignment => ("assignments", "Assignments", 5),
+        PowerCause::LeaderRecruitment => ("recruitment", "Recruitment", 6),
+        PowerCause::Raid => ("raids", "Raids", 7),
+        PowerCause::AirAction => ("airActions", "Air actions", 8),
+        PowerCause::PreferredTactic => ("tactics", "Preferred tactics", 9),
+        PowerCause::OfficerUpgrade => ("officerUpgrades", "Officer upgrades", 7),
+        PowerCause::CaptainUpgrade => ("captainUpgrades", "Captain upgrades", 8),
+        PowerCause::TimedActivity => ("timedActivities", "Timed activities", 9),
+        PowerCause::DailyGain => ("dailyDeficit", "Daily deficit", 4),
+        PowerCause::CapCorrection => ("capCorrection", "Cap correction", 5),
+        PowerCause::NotIdentified => (OTHER_CATEGORY, "Other spending", SERIES_SLOTS),
+    }
+}
+
+struct Hasher128 {
+    a: u64,
+    b: u64,
+}
+
+impl Hasher128 {
+    fn new() -> Self {
+        Self { a: 0xCBF2_9CE4_8422_2325, b: 0x8422_2325_CBF2_9CE4 }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.a = (self.a ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
+            self.b = (self.b ^ u64::from(byte.wrapping_add(17))).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+
+    fn word(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn opt(&mut self, v: Option<u64>) {
+        match v {
+            Some(x) => {
+                self.word(1);
+                self.word(x);
+            }
+            None => self.word(0),
+        }
+    }
+
+    fn str(&mut self, s: &str) {
+        self.word(s.len() as u64);
+        self.bytes(s.as_bytes());
+    }
+
+    fn finish(self) -> (u64, u64) {
+        (self.a, self.b)
+    }
+}
+
+fn coverage_reason(code: Option<usize>, input_reason: Option<&[u8]>) -> String {
+    let named = code
+        .and_then(|c| PowerSpendCoverageRow::REASONS.get(c))
+        .filter(|text| !text.is_empty())
+        .map(|text| (*text).to_owned());
+    let extra = input_reason.filter(|bytes| !bytes.is_empty()).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+    match (named, extra) {
+        (Some(named), Some(extra)) => format!("{named} ({extra})"),
+        (Some(named), None) => named,
+        (None, Some(extra)) => extra,
+        (None, None) => COVERAGE_INCOMPLETE.to_owned(),
+    }
+}
+
+fn utf8_nonempty(bytes: Option<&[u8]>) -> Result<Option<&str>, &'static str> {
+    match bytes {
+        None | Some([]) => Ok(None),
+        Some(raw) => match std::str::from_utf8(raw) {
+            Ok(text) if text.is_empty() => Ok(None),
+            Ok(text) => Ok(Some(text)),
+            Err(_) => Err("Recorded text is not valid UTF-8"),
+        },
+    }
+}
+
+fn append_target(name: TextValue, target: Option<TextValue>) -> TextValue {
+    let Some(target) = target else { return name };
+    let Some(target_text) = target.text() else { return name };
+    match name {
+        TextValue::Known(base) => known_text(&format!("{}: {}", base.as_str(), target_text.as_str())),
+        TextValue::Partial { text, reason, bound } => match Text::new(format!("{}: {}", text.as_str(), target_text.as_str())) {
+            Ok(joined) => TextValue::Partial { text: joined, reason, bound },
+            Err(_) => TextValue::Partial { text, reason, bound },
+        },
+        other => other,
+    }
+}
+
+pub struct PowerSpending {
+    currency: u8,
+    names: Arc<Names>,
+    fields: Fields,
+    shown: Shown<RowId>,
+    holders: HashMap<u32, HolderSpend>,
+    emitted: HashMap<u32, Vec<RowId>>,
+    dirty: BTreeSet<u32>,
+    refused: bool,
+    population: Option<Population>,
+}
+
+impl PowerSpending {
+    pub fn new(currency: u8, names: Arc<Names>) -> Self {
+        Self {
+            currency,
+            names,
+            fields: Fields::new(),
+            shown: Shown::new(state_columns()),
+            holders: HashMap::new(),
+            emitted: HashMap::new(),
+            dirty: BTreeSet::new(),
+            refused: false,
+            population: None,
+        }
+    }
+
+    fn reset_stretch(&mut self) {
+        self.holders.clear();
+        self.emitted.clear();
+        self.dirty.clear();
+        self.shown.clear();
+        self.shown.populate(Population::default());
+        self.refused = false;
+        self.population = None;
+    }
+
+    fn refuse(&mut self, why: &str) {
+        self.shown.clear();
+        self.emitted.clear();
+        self.dirty.clear();
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why)));
+        self.population = None;
+        self.refused = true;
+    }
+
+    fn lexical(&self, tokens: &In<'_>, token_id: u32) -> Result<Option<String>, String> {
+        if !tokens.complete() {
+            return Err(tokens.refusal(TableId::LexicalTokens));
+        }
+        let Some(slot) = tokens.find(u128::from(token_id)) else { return Ok(None) };
+        match utf8_nonempty(tokens.text(self.fields.lexical, slot)) {
+            Ok(text) => Ok(text.map(str::to_owned)),
+            Err(why) => Err(why.to_owned()),
+        }
+    }
+
+    fn target_name(&self, links: &In<'_>, holders: &Holders, raw_country: u32) -> TextValue {
+        if !links.complete() {
+            return TextValue::NotRecorded(reason(&links.refusal(TableId::CountryLinks)));
+        }
+        let Some(link_slot) = links.find(u128::from(raw_country)) else {
+            return partial_text(&raw_country.to_string(), "Target country link was not recorded");
+        };
+        let Some(canonical_slot) = links.number(self.fields.link, link_slot).map(|v| v as u32) else {
+            return partial_text(&raw_country.to_string(), "Target country slot was not recorded");
+        };
+        match holders.country(canonical_slot) {
+            Some(country) => match &country.cells[0] {
+                Cell::Text(text) => text.clone(),
+                _ => partial_text(&raw_country.to_string(), "Target country has no name at this hour"),
+            },
+            None => partial_text(&raw_country.to_string(), "Target country has no holder at this hour"),
+        }
+    }
+
+    fn character_name(&self, characters: &In<'_>, tokens: &In<'_>, char_id: u32) -> TextValue {
+        if !characters.complete() {
+            return TextValue::NotRecorded(reason(&characters.refusal(TableId::Characters)));
+        }
+        let Some(slot) = characters.find(u128::from(char_id)) else {
+            return TextValue::NotRecorded(reason("Character row was not recorded"));
+        };
+        match utf8_nonempty(characters.text(self.fields.character[0], slot)) {
+            Ok(Some(saved)) => return self.names.text(saved),
+            Err(why) => return TextValue::NotRecorded(reason(why)),
+            Ok(None) => {}
+        }
+        if let Some(token_id) = characters.number(self.fields.character[1], slot).and_then(|v| u32::try_from(v).ok()) {
+            match self.lexical(tokens, token_id) {
+                Ok(Some(script_token)) => return self.names.text(&script_token),
+                Ok(None) => {}
+                Err(why) => return TextValue::NotRecorded(reason(&why)),
+            }
+        }
+        TextValue::NotRecorded(reason("Character name key was not recorded"))
+    }
+
+    fn organisation_name(&self, orgs: &In<'_>, tokens: &In<'_>, reference: u64) -> TextValue {
+        if !orgs.complete() {
+            return TextValue::NotRecorded(reason(&orgs.refusal(TableId::IndustrialOrganisations)));
+        }
+        let Some(slot) = orgs.find(u128::from(reference)) else {
+            return TextValue::NotRecorded(reason("Industrial organisation was not recorded"));
+        };
+        match utf8_nonempty(orgs.text(self.fields.org[1], slot)) {
+            Ok(Some(custom)) => return known_text(custom),
+            Err(why) => return TextValue::NotRecorded(reason(why)),
+            Ok(None) => {}
+        }
+        if let Some(token_id) = orgs.number(self.fields.org[0], slot).map(|v| v as u32) {
+            match self.lexical(tokens, token_id) {
+                Ok(Some(literal)) => return self.names.text(&literal),
+                Ok(None) => {}
+                Err(why) => return TextValue::NotRecorded(reason(&why)),
+            }
+        }
+        TextValue::NotRecorded(reason("Industrial organisation name was not recorded"))
+    }
+
+    fn modifier_name(&self, modifiers: &In<'_>) -> TextValue {
+        if !modifiers.complete() {
+            return TextValue::NotRecorded(reason(&modifiers.refusal(TableId::ModifierDefinitions)));
+        }
+        let Some(slot) = modifiers.find(COST_MODIFIER_INDEX) else {
+            return TextValue::NotRecorded(reason("Daily cost modifier definition was not recorded"));
+        };
+        let key = match utf8_nonempty(modifiers.text(self.fields.modifier[0], slot)) {
+            Ok(Some(k)) => k,
+            Ok(None) => return TextValue::NotRecorded(reason("Daily cost modifier key was not recorded")),
+            Err(why) => return TextValue::NotRecorded(reason(why)),
+        };
+        let arg = match utf8_nonempty(modifiers.text(self.fields.modifier[1], slot)) {
+            Ok(arg) => arg,
+            Err(why) => return TextValue::NotRecorded(reason(why)),
+        };
+        match arg {
+            None => self.names.text(key),
+            Some(_) => partial_text(key, "Daily cost modifier formatting with arguments requires template support not yet on dataset::Names"),
+        }
+    }
+
+    fn resolve_item(&self, at: &Hour<'_>, holder: u32, ordinal: u32) -> (ResolvedItem, bool) {
+        let items = at.input(ITEMS);
+        if !items.complete() {
+            return (
+                ResolvedItem {
+                    category_id: OTHER_CATEGORY.to_owned(),
+                    category_name: known_text("Other spending"),
+                    category_paint: None,
+                    item_key: None,
+                    item_name: TextValue::NotRecorded(reason(&items.refusal(TableId::PowerItems))),
+                    note: Some(items.refusal(TableId::PowerItems)),
+                },
+                false,
+            );
+        }
+        let item_key_id = (u128::from(holder) << 32) | u128::from(ordinal);
+        let Some(slot) = items.find(item_key_id) else {
+            return (
+                ResolvedItem {
+                    category_id: OTHER_CATEGORY.to_owned(),
+                    category_name: known_text("Other spending"),
+                    category_paint: None,
+                    item_key: None,
+                    item_name: TextValue::NotRecorded(reason(ITEM_ABSENT)),
+                    note: Some(ITEM_ABSENT.to_owned()),
+                },
+                false,
+            );
+        };
+
+        let kind = items.number(self.fields.item[0], slot).map_or(0, |v| v as u8);
+        let cause_raw = items.number(self.fields.item[2], slot).map_or(0, |v| v as u16);
+        let component = items.number(self.fields.item[3], slot).map(|v| v as u32);
+        let charged = items.number(self.fields.item[4], slot) == Some(1);
+        let item_token = items.number(self.fields.item[6], slot).map(|v| v as u32);
+        let item_key_bytes = items.text(self.fields.item[7], slot);
+        let character = items.number(self.fields.item[9], slot).map(|v| v as u32);
+        let object_kind_raw = items.number(self.fields.item[10], slot).map_or(0, |v| v as u8);
+        let object_reference = items.number(self.fields.item[11], slot).map(|v| v as u64);
+        let target_country = items.number(self.fields.item[12], slot).map(|v| v as u32);
+
+        let object_kind = PowerObjectKind::try_from(object_kind_raw).ok().unwrap_or(PowerObjectKind::None);
+        let cause = PowerCause::try_from(cause_raw).ok();
+
+        let (category_id, category_name, category_paint) = match cause {
+            Some(PowerCause::DailyGain) if kind == PowerItemRow::COST => match component.and_then(|c| PowerDailyCostKind::try_from(c as u8).ok()) {
+                Some(PowerDailyCostKind::MioResearch | PowerDailyCostKind::MioProduction) => {
+                    ("organisationUpkeep".to_owned(), known_text("Organisation upkeep"), Some(Paint::Series(8)))
+                }
+                _ => ("dailyCosts".to_owned(), known_text("Daily costs"), Some(Paint::Series(7))),
+            },
+            Some(known_cause) => {
+                let (id, fallback, slot_paint) = cause_category(known_cause);
+                let loc_key = match id {
+                    "diplomacy" => Some("TOPBAR_DIPLOMACY"),
+                    "decisions" => Some("TOPBAR_DECISIONVIEW"),
+                    _ => None,
+                };
+                let label = loc_key
+                    .and_then(|k| self.names.get(k).ok().flatten())
+                    .map_or_else(|| known_text(fallback), |text| known_text(&text));
+                let paint = (slot_paint < SERIES_SLOTS).then_some(Paint::Series(slot_paint));
+                (id.to_owned(), label, paint)
+            }
+            None => (
+                format!("unknown-cause:{cause_raw}"),
+                partial_text(&format!("Cause {cause_raw}"), &format!("Power spending cause {cause_raw} is not recognised")),
+                None,
+            ),
+        };
+
+        if cause == Some(PowerCause::NotIdentified) {
+            return (
+                ResolvedItem {
+                    category_id,
+                    category_name,
+                    category_paint,
+                    item_key: None,
+                    item_name: TextValue::NotRecorded(reason("The cause of this spending was not recorded")),
+                    note: Some("The cause of this spending was not recorded".to_owned()),
+                },
+                true,
+            );
+        }
+
+        if cause == Some(PowerCause::AbilityUpkeep) {
+            return (
+                ResolvedItem {
+                    category_id,
+                    category_name,
+                    category_paint,
+                    item_key: None,
+                    item_name: known_text("Ability upkeep"),
+                    note: None,
+                },
+                true,
+            );
+        }
+
+        let tokens = at.input(LEXICAL);
+        let links = at.input(LINKS);
+        let characters = at.input(CHARACTERS);
+        let leaders = at.input(LEADERS);
+        let orgs = at.input(ORGS);
+        let modifiers = at.input(MODIFIERS);
+        let holders = at.holders();
+
+        let token_res: Result<Option<String>, String> = match utf8_nonempty(item_key_bytes) {
+            Ok(Some(text)) => Ok(Some(text.to_owned())),
+            Err(why) => Err(why.to_owned()),
+            Ok(None) => match item_token {
+                Some(id) => self.lexical(&tokens, id),
+                None => Ok(None),
+            },
+        };
+
+        let resolved_character = character.or_else(|| {
+            (object_kind == PowerObjectKind::Leader)
+                .then(|| {
+                    if !leaders.complete() {
+                        return None;
+                    }
+                    let leader_slot = leaders.find(u128::from(object_reference?))?;
+                    leaders.number(self.fields.leader, leader_slot).map(|v| v as u32)
+                })
+                .flatten()
+        });
+
+        let target = target_country.map(|raw| self.target_name(&links, holders, raw));
+
+        let item_name = if self.currency == PowerCurrency::Command as u8 && cause == Some(PowerCause::DailyGain) {
+            known_text("Daily deficit")
+        } else if object_kind == PowerObjectKind::Organisation
+            && let Some(reference) = object_reference
+        {
+            self.organisation_name(&orgs, &tokens, reference)
+        } else if kind == PowerItemRow::COST && component == Some(PowerDailyCostKind::PoliticalPowerCostModifier as u32) {
+            self.modifier_name(&modifiers)
+        } else if matches!(
+            cause,
+            Some(
+                PowerCause::Advisor
+                    | PowerCause::AdvisorRemoval
+                    | PowerCause::LeaderPromotion
+                    | PowerCause::LeaderAssignment
+                    | PowerCause::LeaderRecruitment
+                    | PowerCause::ScientistRecruitment
+                    | PowerCause::ScientistFaction
+                    | PowerCause::OfficerUpgrade
+                    | PowerCause::CaptainUpgrade
+            )
+        ) {
+            match resolved_character {
+                Some(char_id) => self.character_name(&characters, &tokens, char_id),
+                None => match &token_res {
+                    Ok(Some(tok)) => self.names.text(tok),
+                    Ok(None) => TextValue::NotRecorded(reason("No character or item token was recorded for this spending item")),
+                    Err(why) => TextValue::NotRecorded(reason(why)),
+                },
+            }
+        } else if matches!(cause, Some(PowerCause::WarJustification | PowerCause::JoinWar)) {
+            target.clone().unwrap_or_else(|| TextValue::NotRecorded(reason("Target country was not recorded")))
+        } else if cause == Some(PowerCause::Diplomacy) {
+            let base = if component == Some(PowerDailyCostKind::Relation as u32) {
+                self.names.text("DIPLOMACY_IMPROVERELATION_TITLE")
+            } else if let Ok(Some(key)) = utf8_nonempty(item_key_bytes) {
+                if key.is_ascii() {
+                    self.names.text(&key.to_ascii_uppercase())
+                } else {
+                    partial_text(key, "Scripted diplomatic action key is not ASCII")
+                }
+            } else if charged && item_token == Some(IMPROVE_RELATIONS_TOKEN) {
+                self.names.text("DIPLOMACY_IMPROVERELATION")
+            } else {
+                TextValue::NotRecorded(reason("Diplomatic action token is not identified"))
+            };
+            append_target(base, target.clone())
+        } else {
+            let base = match &token_res {
+                Ok(Some(tok)) => self.names.text(tok),
+                Ok(None) => target.clone().unwrap_or_else(|| TextValue::NotRecorded(reason("No item token was recorded for this spending item"))),
+                Err(why) => TextValue::NotRecorded(reason(why)),
+            };
+            if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
+                append_target(base, target.clone())
+            } else {
+                base
+            }
+        };
+
+        let mut h = Hasher128::new();
+        h.str(&category_id);
+        h.word(u64::from(kind));
+        h.word(u64::from(cause_raw));
+        h.opt(component.map(u64::from));
+        h.word(u64::from(charged));
+        match &token_res {
+            Ok(Some(tok)) => h.str(tok),
+            _ => h.opt(item_token.map(u64::from)),
+        }
+        h.opt(resolved_character.map(u64::from));
+        h.word(u64::from(object_kind_raw));
+        h.opt(object_reference);
+        h.opt(target_country.map(u64::from));
+
+        (ResolvedItem { category_id, category_name, category_paint, item_key: Some(h.finish()), item_name, note: None }, true)
+    }
+
+    fn sync_slot(&mut self, slot: u32, holders: &Holders) {
+        let Some(country) = holders.country(slot) else {
+            if let Some(old) = self.emitted.remove(&slot) {
+                for id in old {
+                    self.shown.remove(id);
+                }
+            }
+            return;
+        };
+        let Some(hs) = self.holders.get(&slot) else {
+            if let Some(old) = self.emitted.remove(&slot) {
+                for id in old {
+                    self.shown.remove(id);
+                }
+            }
+            return;
+        };
+
+        let owner = country.key.as_str();
+        let owner_name = match &country.cells[0] {
+            Cell::Text(text) => text.clone(),
+            _ => TextValue::NotRecorded(reason("The recording holds no name for this country")),
+        };
+        let owner_paint = match &country.cells[1] {
+            Cell::Paint(paint) => Some(*paint),
+            _ => None,
+        };
+        let owner_art = match &country.cells[2] {
+            Cell::Art(art) => Some(art.clone()),
+            _ => None,
+        };
+
+        let mut next_ids: Vec<RowId> = Vec::new();
+        let blocked_reason = if let Some(ref why) = hs.hole_reason {
+            Some(why.as_str())
+        } else if !hs.seen_covered {
+            Some(hs.pending_reason.as_deref().unwrap_or(COVERAGE_NOT_RECORDED))
+        } else {
+            None
+        };
+
+        let (whole_val, whole_comp) = match blocked_reason {
+            Some(why) => (Value::NotRecorded(reason(why)), Some(known_text(why))),
+            None => {
+                let val = hs.total.value();
+                let comp = if hs.categories.is_empty() && val == Value::Zero {
+                    Some(known_text(NOTHING_SPENT))
+                } else {
+                    hs.total.reason_note().map(known_text)
+                };
+                (val, comp)
+            }
+        };
+
+        let whole_row = Row {
+            owner,
+            parent: None,
+            part: None,
+            name: owner_name,
+            paint: owner_paint,
+            art: owner_art,
+            value: whole_val,
+            composition: whole_comp,
+        };
+        let whole_key = whole_row.key();
+        let mut whole_cells = whole_row.cells();
+        whole_cells.push(Cell::Empty);
+        whole_cells.push(Cell::Value(hs.gained.value()));
+        whole_cells.push(Cell::Value(hs.lost_at_cap.value()));
+        let whole_id = RowId::whole(slot);
+        self.shown.set(whole_id, whole_key, whole_cells);
+        next_ids.push(whole_id);
+
+        if blocked_reason.is_none() {
+            for (cat_id, cat) in &hs.categories {
+                let comp_text = cat.note.as_deref().or_else(|| cat.acc.reason_note()).map(known_text);
+                let cat_row = Row {
+                    owner,
+                    parent: None,
+                    part: Some(cat_id.as_str()),
+                    name: cat.name.clone(),
+                    paint: cat.paint,
+                    art: None,
+                    value: cat.acc.value(),
+                    composition: comp_text,
+                };
+                let cat_key = cat_row.key();
+                let mut cat_cells = cat_row.cells();
+                cat_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(cat.last)))));
+                cat_cells.push(Cell::Empty);
+                cat_cells.push(Cell::Empty);
+                let row_id = RowId::category(slot, cat_id);
+                self.shown.set(row_id, cat_key, cat_cells);
+                next_ids.push(row_id);
+
+                for (&item_key, item) in &cat.items {
+                    let part_str = format!("{:016x}{:016x}", item_key.0, item_key.1);
+                    let item_comp = item.note.as_deref().or_else(|| item.acc.reason_note()).map(known_text);
+                    let item_row = Row {
+                        owner,
+                        parent: Some(cat_id.as_str()),
+                        part: Some(part_str.as_str()),
+                        name: item.name.clone(),
+                        paint: None,
+                        art: None,
+                        value: item.acc.value(),
+                        composition: item_comp,
+                    };
+                    let row_key = item_row.key();
+                    let mut item_cells = item_row.cells();
+                    item_cells.push(Cell::Value(Value::known(Fixed::from(i64::from(item.last)))));
+                    item_cells.push(Cell::Empty);
+                    item_cells.push(Cell::Empty);
+                    let row_id = RowId::item(slot, cat_id, item_key);
+                    self.shown.set(row_id, row_key, item_cells);
+                    next_ids.push(row_id);
+                }
+            }
+        }
+
+        if let Some(old) = self.emitted.get(&slot) {
+            for &id in old {
+                if !next_ids.contains(&id) {
+                    self.shown.remove(id);
+                }
+            }
+        }
+        self.emitted.insert(slot, next_ids);
+    }
+}
+
+impl Fold for PowerSpending {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.reset_stretch();
+        }
+        let coverage = at.input(COV);
+        let payments = at.input(PAYMENTS);
+        let days = at.input(DAYS);
+        let gains = at.input(GAINS);
+        let holders = at.holders();
+
+        let gain_table_gap = (!gains.complete()).then(|| gains.refusal(TableId::PowerSpendGains));
+
+        if !coverage.complete() {
+            let why = format!("Power spending coverage is not known at this hour: {}", coverage.refusal(TableId::PowerSpendCoverage));
+            for hs in self.holders.values_mut() {
+                hs.record_spend_gap(&why);
+                if let Some(ref gap) = gain_table_gap {
+                    hs.record_gain_gap(gap);
+                }
+            }
+            self.refuse(&why);
+            return;
+        }
+
+        let spend_table_gap = if !payments.complete() {
+            Some(payments.refusal(TableId::PowerSpendPayments))
+        } else if !days.complete() {
+            Some(days.refusal(TableId::PowerSpendDays))
+        } else {
+            None
+        };
+
+        let mut active_slots: BTreeSet<u32> = self.holders.keys().copied().collect();
+        let mut seen_this_hour: BTreeSet<u32> = BTreeSet::new();
+        let mut covered_now: BTreeSet<u32> = BTreeSet::new();
+        if holders.holding().refused().is_none() {
+            active_slots.extend(holders.slots());
+        }
+        for (_, key) in coverage.rows() {
+            let slot = key as u32;
+            active_slots.insert(slot);
+            seen_this_hour.insert(slot);
+        }
+
+        let cov_col = if self.currency == PowerCurrency::Political as u8 { self.fields.cov[0] } else { self.fields.cov[1] };
+
+        for slot in active_slots {
+            let held = holders.holding().refused().is_none() && holders.country(slot).is_some();
+            let (mut covered, mut why) = match coverage.find(u128::from(slot)) {
+                Some(row_slot) => {
+                    let ok = coverage.number(cov_col, row_slot) == Some(1);
+                    if ok {
+                        (true, None)
+                    } else {
+                        let code = coverage.number(self.fields.cov[2], row_slot).and_then(|c| usize::try_from(c).ok());
+                        let extra = coverage.text(self.fields.cov[3], row_slot);
+                        (false, Some(coverage_reason(code, extra)))
+                    }
+                }
+                None if !held && spend_table_gap.is_none() => continue,
+                None => (false, Some(COVERAGE_NOT_RECORDED.to_owned())),
+            };
+            if let Some(ref gap) = spend_table_gap {
+                covered = false;
+                why = Some(gap.clone());
+            }
+            let hs = self.holders.entry(slot).or_default();
+            if covered {
+                covered_now.insert(slot);
+                if !hs.seen_covered {
+                    hs.seen_covered = true;
+                    hs.pending_reason = None;
+                    self.dirty.insert(slot);
+                }
+            } else if hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
+                self.dirty.insert(slot);
+            }
+            if let Some(ref gap) = gain_table_gap {
+                if hs.record_gain_gap(gap) {
+                    self.dirty.insert(slot);
+                }
+            } else if covered && !hs.gained.seen {
+                hs.gained.seen = true;
+                hs.lost_at_cap.seen = true;
+                self.dirty.insert(slot);
+            }
+        }
+
+        if payments.complete() {
+            for (row_slot, key) in payments.rows() {
+                let holder = (key >> 72) as u32;
+                let row_hour = (key >> 40) as u32 as i32;
+                let currency = ((key >> 32) & 0xff) as u8;
+                if row_hour != at.hour || currency != self.currency {
+                    continue;
+                }
+                let count_payments = payments.number(self.fields.pay[2], row_slot).unwrap_or(0);
+                if count_payments <= 0 {
+                    continue;
+                }
+                seen_this_hour.insert(holder);
+                if !covered_now.contains(&holder) {
+                    if self.holders.entry(holder).or_default().record_spend_gap(COVERAGE_NOT_RECORDED) {
+                        self.dirty.insert(holder);
+                    }
+                    continue;
+                }
+                let Some(ordinal) = payments.number(self.fields.pay[0], row_slot).map(|v| v as u32) else {
+                    continue;
+                };
+                let charge = payments.number(self.fields.pay[1], row_slot);
+                let unknown = payments.number(self.fields.pay[3], row_slot).unwrap_or(0) > 0;
+                let uncovered = payments.number(self.fields.pay[4], row_slot).unwrap_or(0) > 0;
+                let resolved = if let Some(cached) = self.holders.get(&holder).and_then(|hs| hs.ordinal_meta.get(&ordinal)).cloned() {
+                    cached
+                } else {
+                    let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
+                    if cacheable {
+                        self.holders.entry(holder).or_default().ordinal_meta.insert(ordinal, fresh.clone());
+                    }
+                    fresh
+                };
+                self.holders.entry(holder).or_default().apply_spend(&resolved, charge, unknown, uncovered, at.hour);
+                self.dirty.insert(holder);
+            }
+        }
+
+        if days.complete() {
+            for (row_slot, key) in days.rows() {
+                let holder = (key >> 72) as u32;
+                let row_hour = (key >> 40) as u32 as i32;
+                let currency = ((key >> 32) & 0xff) as u8;
+                if row_hour != at.hour || currency != self.currency {
+                    continue;
+                }
+                let count_days = days.number(self.fields.day[2], row_slot).unwrap_or(0);
+                let count_payments = days.number(self.fields.day[3], row_slot).unwrap_or(0);
+                let credits = days.number(self.fields.day[7], row_slot).unwrap_or(0);
+                if count_days <= 0 && count_payments <= 0 && credits <= 0 {
+                    continue;
+                }
+                if count_payments <= 0 && credits > 0 {
+                    continue;
+                }
+                seen_this_hour.insert(holder);
+                if !covered_now.contains(&holder) {
+                    if self.holders.entry(holder).or_default().record_spend_gap(COVERAGE_NOT_RECORDED) {
+                        self.dirty.insert(holder);
+                    }
+                    continue;
+                }
+                let Some(ordinal) = days.number(self.fields.day[0], row_slot).map(|v| v as u32) else {
+                    continue;
+                };
+                let charge = days.number(self.fields.day[4], row_slot);
+                let unknown = days.number(self.fields.day[5], row_slot).unwrap_or(0) > 0;
+                let uncovered = days.number(self.fields.day[6], row_slot).unwrap_or(0) > 0;
+                let resolved = if let Some(cached) = self.holders.get(&holder).and_then(|hs| hs.ordinal_meta.get(&ordinal)).cloned() {
+                    cached
+                } else {
+                    let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
+                    if cacheable {
+                        self.holders.entry(holder).or_default().ordinal_meta.insert(ordinal, fresh.clone());
+                    }
+                    fresh
+                };
+                self.holders.entry(holder).or_default().apply_spend(&resolved, charge, unknown, uncovered, at.hour);
+                self.dirty.insert(holder);
+            }
+        }
+
+        if gains.complete() {
+            for (row_slot, key) in gains.rows() {
+                let holder = (key >> 72) as u32;
+                let row_hour = (key >> 40) as u32 as i32;
+                let currency = ((key >> 32) & 0xff) as u8;
+                if row_hour != at.hour || currency != self.currency {
+                    continue;
+                }
+                let gained_raw = gains.number(self.fields.gain[0], row_slot);
+                let capped_raw = gains.number(self.fields.gain[1], row_slot);
+                let count_days = gains.number(self.fields.gain[2], row_slot).unwrap_or(0);
+                let unknown_days = gains.number(self.fields.gain[3], row_slot).unwrap_or(0);
+                let unmatched = gains.number(self.fields.gain[4], row_slot).unwrap_or(0);
+                if count_days <= 0 && unknown_days <= 0 && unmatched <= 0 && gained_raw == Some(0) && capped_raw == Some(0) {
+                    continue;
+                }
+                seen_this_hour.insert(holder);
+                let exact = unknown_days <= 0 && unmatched <= 0;
+                let hs = self.holders.entry(holder).or_default();
+                hs.gained.add(gained_raw, exact, GAIN_NOT_RECORDED);
+                hs.lost_at_cap.add(capped_raw, exact, LOSS_NOT_RECORDED);
+                self.dirty.insert(holder);
+            }
+        }
+
+        if let Some(why) = holders.holding().refused() {
+            self.refuse(why);
+            return;
+        }
+
+        if self.refused || holders.whole() || holders.renamed() {
+            self.refused = false;
+            self.shown.refuse(None);
+            self.dirty.extend(self.holders.keys().copied());
+            self.dirty.extend(self.emitted.keys().copied());
+        } else {
+            self.dirty.extend(holders.changed().iter().copied());
+        }
+
+        let dirty: Vec<u32> = std::mem::take(&mut self.dirty).into_iter().collect();
+        for slot in dirty {
+            self.sync_slot(slot, holders);
+        }
+
+        let unplaced = seen_this_hour.iter().filter(|&&slot| holders.country(slot).is_none()).count() as u32;
+        let unresolved = holders.holding().unresolved();
+        let next_pop = Population {
+            unplaced,
+            refused: match (unplaced > 0, unresolved) {
+                (true, Some(why)) => Some(reason(&why)),
+                (true, None) => Some(reason(UNPLACED_WHY)),
+                (false, Some(why)) => Some(reason(&why)),
+                (false, None) => None,
+            },
+            ..Population::default()
+        };
+        if self.population.as_ref() != Some(&next_pop) {
+            self.population = Some(next_pop.clone());
+            self.shown.populate(next_pop);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.reset_stretch();
+        self.refuse(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
