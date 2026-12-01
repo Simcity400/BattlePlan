@@ -2577,3 +2577,46 @@ fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
     assert_ne!(undated(H1936 + 12, H1936 + 10), undated(H1936 + 22, H1936 + 20), "a gap and a blindness with one text are spoken apart");
     assert_ne!(row(H1936 + 12), row(H1936 + 22), "and the hour rows tell them apart");
 }
+
+#[test]
+fn disjoint_contributors_in_one_held_bucket_never_form_an_exact_stack_or_share() {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let kit = Kit::new();
+    let ten = |breaks: u8| Summary { first: 10.0, last: 10.0, min: 10.0, max: 10.0, flags: flag::VALUE | flag::EXACT | flag::ABSENT | breaks, ..Summary::EMPTY };
+    let steady = Summary { first: 4.0, last: 4.0, min: 4.0, max: 4.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let columns = |share: bool, a: Summary, b: Summary| {
+        let mut builder = if share { TimeChartBuilder::share(H1936, H1936 + 15, "Factories", Format::Integer) } else { TimeChartBuilder::stacked(H1936, H1936 + 15, "Factories", Format::Integer) };
+        builder.line("A", who("A", 0)).window(4, H1936, vec![a], Some(Exact::new(0, vec![(10, 10)])), None);
+        builder.line("B", who("B", 1)).window(4, H1936, vec![b], Some(Exact::new(0, vec![(10, 10)])), None);
+        let m = builder.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+        TimeChart::drawn(&m, &d.layout).into_iter().filter(|x| x.fact == "column").map(|x| x.shown).collect::<Vec<_>>()
+    };
+    for share in [true, false] {
+        let disjoint = columns(share, ten(flag::BREAK_AFTER), ten(flag::BREAK_BEFORE));
+        assert!(!disjoint.is_empty() && !disjoint.contains(&widget_core::Shown::Exact), "share {share}: A at 0 to 7 and B at 8 to 15 never form one exact column: {disjoint:?}");
+        let steady = columns(share, steady, steady);
+        assert!(steady.contains(&widget_core::Shown::Exact), "share {share}: two unchanged present values across the bucket do: {steady:?}");
+    }
+}
+
+#[test]
+fn a_dropped_gap_redraws_the_kept_stacked_columns_it_darkened() {
+    let kit = Kit::new();
+    let script = Script { form: 1, step: false, days: None, keys: vec!["L0".to_owned()], born: 1, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: 60_759_384, origin: 60_759_360, legend: None };
+    let edits = vec![(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::Late(Some(G::V(-2))), Vec::new()), (Edit::GapBegin, Vec::new()), (Edit::DropGap, Vec::new())];
+    let steps = script_steps(script, &edits, false, (200.0, 140.0));
+    let check = widget_core::testing::KeptKit::<TimeChart> {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Value".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: &summary,
+        targets: &chart_targets,
+        acted: &widget_core::testing::acts_through_intents,
+        refused: &refused_set(),
+        seed: 244_622_588_812_829_177,
+    };
+    let result = widget_core::testing::kept_matches_full(&check, &steps);
+    assert!(result.is_ok(), "{result:?}");
+}

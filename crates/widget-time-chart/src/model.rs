@@ -310,6 +310,16 @@ impl TimeChartModel {
         })
     }
 
+    pub(crate) fn coverage_extends(&self, earlier: &TimeChartModel) -> bool {
+        let (a, b) = (&earlier.gaps, &self.gaps);
+        let (Some(last), Some(first)) = (a.column(col::LAST), b.column(col::FIRST)) else { return false };
+        if b.len() < a.len() || self.spec.0.partly != earlier.spec.0.partly {
+            return false;
+        }
+        let kept = a.rows().zip(b.rows()).enumerate().all(|(i, (x, y))| x == y || (i + 1 == a.len() && x.key == y.key && x.cells[last] == Cell::Empty && x.cells.iter().zip(&y.cells).enumerate().all(|(c, (p, q))| c == last || p == q)));
+        kept && b.rows().skip(a.len()).all(|r| r.cells[first].int().is_some_and(|f| f > i64::from(earlier.hour())))
+    }
+
     pub fn open_gap(&self) -> Option<GapSpan> {
         let t = &self.gaps;
         let r = t.rows().next_back()?;

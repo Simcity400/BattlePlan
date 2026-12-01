@@ -566,7 +566,14 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], share: bo
     columns(raws, k, (b << 1) + 1, &right, share, out, cols);
 }
 
-fn column_shown(col: &[Summary], share: bool, known: bool) -> Option<Shown> {
+fn steady(v: &Summary) -> bool {
+    if !v.has_value() {
+        return !v.is_missing() && !v.is_partial();
+    }
+    v.whole() && !v.is_partial() && v.first == v.last && v.min == v.max && v.first == v.min
+}
+
+fn column_shown(col: &[Summary], share: bool, (known, held): (bool, bool)) -> Option<Shown> {
     if !known && col.iter().any(|v| !v.is_empty()) {
         return Some(Shown::Missing);
     }
@@ -584,19 +591,27 @@ fn column_shown(col: &[Summary], share: bool, known: bool) -> Option<Shown> {
     if share && valued && total <= 0.0 {
         return Some(Shown::Withheld);
     }
+    if held && valued && !col.iter().all(steady) {
+        let whole = col.iter().all(|v| if v.has_value() { v.whole() } else { steady(v) });
+        return Some(if whole { Shown::Partial } else { Shown::Withheld });
+    }
     valued.then_some(Shown::Exact)
 }
 
 struct Columns {
     spans: Vec<(u64, u64)>,
     cols: Vec<Summary>,
-    known: Vec<bool>,
+    known: Vec<(bool, bool)>,
     own: std::ops::Range<usize>,
 }
 
-fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
+fn held_end(model: &TimeChartModel) -> u64 {
+    model.series.lines().iter().filter_map(|l| l.history.prefix().map(|p| p.end())).max().unwrap_or(0)
+}
+
+fn known_over(model: &TimeChartModel, held: u64, (a, z): (u64, u64)) -> (bool, bool) {
     let s = &model.series;
-    model.known(s.hour_of(a), s.hour_of(z.saturating_sub(1).max(a)).min(model.hour()))
+    (model.known(s.hour_of(a), s.hour_of(z.saturating_sub(1).max(a)).min(model.hour())), a < held)
 }
 
 fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours: bool) -> Option<Columns> {
@@ -634,7 +649,8 @@ fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours
         spans.push(span);
         cols.extend(col);
     }
-    let known = spans.iter().map(|&span| known_over(model, span)).collect();
+    let held = held_end(model);
+    let known = spans.iter().map(|&span| known_over(model, held, span)).collect();
     Some(Columns { spans, cols, known, own })
 }
 
@@ -666,15 +682,16 @@ pub fn seam(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> u64 {
     let share = l.form == Form::Share;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut at: Vec<Option<Knot>> = Vec::new();
+    let held = held_end(model);
     if let Some((span, col)) = lo.checked_sub(1).and_then(|b| edge(model, l, b, false)) {
-        let exact = knots(&col, share, known_over(model, span), &mut at) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, held, span), &mut at) == Some(Shown::Exact);
         (span, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| (k.bottom.to_bits(), k.top.to_bits(), k.up)).hash(&mut h);
         }
     }
     if let Some((span, col)) = (hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
-        let exact = knots(&col, share, known_over(model, span), &mut at) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, held, span), &mut at) == Some(Shown::Exact);
         (span.0, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| k.up).hash(&mut h);
@@ -690,7 +707,7 @@ struct Knot {
     up: bool,
 }
 
-fn knots(col: &[Summary], share: bool, known: bool, out: &mut Vec<Option<Knot>>) -> Option<Shown> {
+fn knots(col: &[Summary], share: bool, known: (bool, bool), out: &mut Vec<Option<Knot>>) -> Option<Shown> {
     let shown = column_shown(col, share, known);
     let gap = shown != Some(Shown::Exact);
     let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
