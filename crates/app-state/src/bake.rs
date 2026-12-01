@@ -259,6 +259,7 @@ pub enum Rebaked {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Try {
+    Waiting,
     Running { token: Token },
     Due { left: f64 },
 }
@@ -349,6 +350,12 @@ pub fn unanswered() -> String {
     format!("A background bake that was no longer wanted didn’t answer within {STOP_SECONDS:.0} seconds of being started; if it starts later, BattlePlan stops it.")
 }
 
+pub const SIGNALLED: &str = "ended unexpectedly: the system stopped it before it could finish, so the widgets show only what it had prepared";
+
+pub fn signalled_end(pid: u32) -> String {
+    format!("The background bake (process {pid}) {SIGNALLED}.")
+}
+
 pub fn still_held(part: &Part, tries: u32, spent: f64, reason: &str) -> String {
     format!("Couldn’t rebuild a damaged part of {}: {STILL_HELD} after {tries} tries over {spent:.0} seconds ({reason}), so BattlePlan stopped asking.", part.label())
 }
@@ -389,7 +396,7 @@ impl Bakes {
         });
         let retries = self.rebuilds.iter().filter_map(|rebuild| match rebuild.now {
             Try::Due { left } => Some(left),
-            Try::Running { .. } => None,
+            Try::Waiting | Try::Running { .. } => None,
         });
         stops.chain(retries).map(|left| left.max(0.0)).reduce(f64::min)
     }
@@ -403,9 +410,27 @@ impl Bakes {
             .iter()
             .filter_map(|rebuild| match rebuild.now {
                 Try::Running { token } => Some(token),
-                Try::Due { .. } => None,
+                Try::Waiting | Try::Due { .. } => None,
             })
             .collect()
+    }
+
+    pub fn acting(&self, chain: &Chain) -> bool {
+        self.launches.values().any(|launch| launch.order.chain == *chain && launch.child.in_flight()) || self.rebuilds.iter().any(|rebuild| rebuild.chain == *chain && rebuild.now != Try::Waiting)
+    }
+
+    fn advance(&mut self) -> Vec<BakeEffect> {
+        let mut effects = Vec::new();
+        for at in 0..self.rebuilds.len() {
+            if self.rebuilds[at].now != Try::Waiting || self.acting(&self.rebuilds[at].chain) {
+                continue;
+            }
+            let token = self.mint.next();
+            let rebuild = &mut self.rebuilds[at];
+            rebuild.now = Try::Running { token };
+            effects.push(BakeEffect::Rebake { token, role: rebuild.role, branch: rebuild.chain.branch, part: rebuild.part.clone() });
+        }
+        effects
     }
 
     pub fn wants(&self, chain: &Chain) -> bool {
@@ -421,16 +446,28 @@ impl Bakes {
         }
         self.launches.retain(|_, launch| launch.child != Child::Gone);
         self.rebuilds.retain(|rebuild| wanted(&rebuild.chain));
+        effects.extend(self.advance());
         effects
     }
 
     fn reply(&mut self, token: Token, event: ChildEvent) -> Outcome<BakeEffect> {
         let Some(launch) = self.launches.get_mut(&token) else { return Outcome::Ignored(Ignored::Stale) };
         let outcome = launch.child.step(event).map(|ChildEffect::Stop { token }| BakeEffect::Stop { token });
+        let signalled = match launch.child {
+            Child::Ended { pid, exit: Exit { code: None } } if outcome.applied() => Some(pid),
+            _ => None,
+        };
         if launch.child == Child::Gone {
             self.launches.remove(&token);
         }
-        outcome
+        match outcome {
+            Outcome::Applied(mut effects) => {
+                effects.extend(signalled.map(|pid| BakeEffect::Tell { about: format!("{ABOUT} {pid} ended"), text: signalled_end(pid) }));
+                effects.extend(self.advance());
+                Outcome::Applied(effects)
+            }
+            outcome => outcome,
+        }
     }
 
     fn tick(&mut self, seconds: f64) -> Outcome<BakeEffect> {
@@ -474,27 +511,29 @@ impl Bakes {
     fn rebaked(&mut self, token: Token, outcome: Rebaked) -> Outcome<BakeEffect> {
         let Some(at) = self.rebuilds.iter().position(|rebuild| rebuild.now == Try::Running { token }) else { return Outcome::Ignored(Ignored::Stale) };
         let failed = |rebuild: &Rebuild, text: String| BakeEffect::Tell { about: format!("{} failed", rebuild.part.rebuilding()), text };
+        let mut effects = Vec::new();
         match outcome {
             Rebaked::Done => {
-                self.rebuilds.remove(at);
-                Outcome::none()
+                let rebuild = self.rebuilds.remove(at);
+                self.launches.retain(|_, launch| launch.order.chain != rebuild.chain || launch.child.in_flight() || matches!(launch.child, Child::Stuck { .. }));
             }
             Rebaked::Failed(why) => {
                 let rebuild = self.rebuilds.remove(at);
-                Outcome::one(failed(&rebuild, why))
+                effects.push(failed(&rebuild, why));
             }
             Rebaked::Held(reason) if self.rebuilds[at].tries >= BUSY_TRIES => {
                 let rebuild = self.rebuilds.remove(at);
                 let text = still_held(&rebuild.part, rebuild.tries, rebuild.spent, &reason);
-                Outcome::one(failed(&rebuild, text))
+                effects.push(failed(&rebuild, text));
             }
             Rebaked::Held(_) => {
                 let rebuild = &mut self.rebuilds[at];
                 rebuild.now = Try::Due { left: wait(rebuild.tries) };
                 rebuild.tries += 1;
-                Outcome::none()
             }
         }
+        effects.extend(self.advance());
+        Outcome::Applied(effects)
     }
 
     pub fn step(&mut self, event: BakeEvent) -> Outcome<BakeEffect> {
@@ -514,6 +553,9 @@ impl Bakes {
                 if self.launches.values().any(|launch| launch.order.chain == order.chain && launch.child.live()) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
+                if self.acting(&order.chain) || self.rebuilds.iter().any(|rebuild| rebuild.chain == order.chain) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
                 let token = self.mint.next();
                 self.launches.insert(token, Launch { order: order.clone(), child: Child::start(token) });
                 Outcome::one(BakeEffect::Spawn { token, order })
@@ -525,10 +567,13 @@ impl Bakes {
                 if self.rebuilds.iter().any(|rebuild| rebuild.chain == chain && rebuild.part == part) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                let token = self.mint.next();
-                let branch = chain.branch;
-                self.rebuilds.push(Rebuild { chain, role, part: part.clone(), tries: 1, spent: 0.0, now: Try::Running { token } });
-                Outcome::one(BakeEffect::Rebake { token, role, branch, part })
+                let mut effects = Vec::new();
+                for launch in self.launches.values_mut().filter(|launch| launch.order.chain == chain && matches!(launch.child, Child::Starting { .. } | Child::Running { .. })) {
+                    effects.extend(launch.child.step(ChildEvent::Unwanted).effects().into_iter().map(|ChildEffect::Stop { token }| BakeEffect::Stop { token }));
+                }
+                self.rebuilds.push(Rebuild { chain, role, part, tries: 1, spent: 0.0, now: Try::Waiting });
+                effects.extend(self.advance());
+                Outcome::Applied(effects)
             }
             BakeEvent::Started { token, pid } => self.reply(token, ChildEvent::Started { token, pid }),
             BakeEvent::NotStarted { token, why } => self.reply(token, ChildEvent::NotStarted { token, why }),

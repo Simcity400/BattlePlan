@@ -26,7 +26,8 @@ fn requests(effects: &[AppEffect]) -> Vec<(Request, Token)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
+            AppEffect::Campaign(role, CampaignEffect::Open { token, .. } | CampaignEffect::Check { token, .. }) => Some((Request::Campaign { role: *role }, *token)),
+            AppEffect::CheckFolders { token, .. } => Some((Request::Folders, *token)),
             AppEffect::Bake(BakeEffect::Spawn { token, .. }) => Some((Request::Bake, *token)),
             AppEffect::Bake(BakeEffect::Rebake { token, .. }) => Some((Request::Rebuild, *token)),
             AppEffect::Header(role, HeaderEffect::Resolve { token, .. }) => Some((Request::HeaderCountry { role: *role }, *token)),
@@ -54,6 +55,7 @@ fn reply_of(event: &AppEvent) -> Option<(Request, Token)> {
         AppEvent::Library(event) => (Request::Library, event.reply()),
         AppEvent::LayoutsWrite(event) => (Request::Layouts, event.reply()),
         AppEvent::SettingsWrite(event) => (Request::Settings, event.reply()),
+        AppEvent::FoldersChecked { token, .. } => (Request::Folders, Some(*token)),
         AppEvent::NotesWrite(event) => (Request::Notes, event.reply()),
         AppEvent::Export(event) => (Request::Export, event.reply()),
         AppEvent::Update(event) => (Request::Update, event.reply()),
@@ -71,7 +73,9 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
     let why = "The audit answered with a failure.".to_owned();
     let snapshot = app.snapshot();
     match request {
+        Request::Campaign { role } if app.campaigns().slot(*role).is_some_and(|slot| slot.kind() == "moving") => AppEvent::Campaign(*role, CampaignEvent::NotRepointed { token, why }),
         Request::Campaign { role } => AppEvent::Campaign(*role, CampaignEvent::NotOpened { token, why }),
+        Request::Folders => AppEvent::FoldersChecked { token, refused: Some(why) },
         Request::Bake => match app.bakes().launches().find(|(_, launch)| launch.child.token() == Some(token)).map(|(_, launch)| &launch.child) {
             Some(Child::Starting { .. } | Child::Abandoned { .. } | Child::Unanswered { .. }) => AppEvent::Bake(BakeEvent::NotStarted { token, why }),
             _ => AppEvent::Bake(BakeEvent::Exited { token, exit: Exit { code: None } }),
@@ -702,6 +706,7 @@ impl Children {
                 AppEvent::Bake(BakeEvent::NotStarted { token, .. } | BakeEvent::Exited { token, .. }) => {
                     self.alive.remove(token);
                 }
+                AppEvent::Damaged { revision, branch, .. } => self.alive.retain(|_, chain| chain.revision != *revision || chain.branch != *branch),
                 _ => {}
             }
         }
@@ -727,6 +732,13 @@ impl Children {
         assert_eq!(believed, self.alive, "B2: the children the bake machine believes alive are not the ones the open campaigns asked for, after {next:?}");
         let keys: BTreeSet<&crate::bake::Chain> = believed.values().collect();
         assert_eq!(keys.len(), believed.len(), "B2: two children bake one revision, branch and join chain, after {next:?}");
+        let mut acting = BTreeSet::new();
+        for (_, launch) in app.bakes().launches().filter(|(_, launch)| launch.child.in_flight()) {
+            assert!(acting.insert(launch.order.chain.clone()), "B4: a child starts while another of its chain may still run, after {next:?}");
+        }
+        for rebuild in app.bakes().rebuilds().iter().filter(|rebuild| rebuild.now != crate::bake::Try::Waiting) {
+            assert!(acting.insert(rebuild.chain.clone()), "B4: a discard acts beside a child or another discard of its chain, after {next:?}");
+        }
         if effects.iter().any(|effect| matches!(effect, AppEffect::Exit | AppEffect::Update(UpdateEffect::Install { .. }))) {
             assert!(!app.bakes().in_flight(), "B3: the app left with a bake child in flight, after {next:?}");
         }

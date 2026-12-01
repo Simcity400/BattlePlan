@@ -56,6 +56,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::Leave(Leave::Close),
         AppEvent::Leave(Leave::Restart),
         AppEvent::Settings(Settings::default()),
+        AppEvent::FoldersChecked { token: token(3), refused: Some("The data folder is inside it.".into()) },
         AppEvent::Visible(true),
         AppEvent::Visible(false),
         AppEvent::Width(1400),
@@ -70,6 +71,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             CampaignEvent::Moved(PathBuf::from("/moved/one.battleplan")),
             CampaignEvent::Opened { token: token(1), recording },
             CampaignEvent::NotOpened { token: token(1), why: "Not a recording.".into() },
+            CampaignEvent::Repointed { token: token(1) },
+            CampaignEvent::NotRepointed { token: token(1), why: "Another revision.".into() },
         ]
         .map(|event| AppEvent::Campaign(role, event)),
     );
@@ -379,7 +382,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Leaving(event) => ("leaving", event.kind()),
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::Visible(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } => return None,
     })
 }
 

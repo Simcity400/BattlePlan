@@ -27,7 +27,7 @@ pub const GRID: crate::layout::GridMetrics = crate::layout::GridMetrics { row: 2
 pub fn start() -> App {
     let mut settings = Settings::default();
     settings.folders.recordings = Some(PathBuf::from("/recordings"));
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID });
     assert!(matches!(effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "{effects:?}");
     app
 }
@@ -114,7 +114,94 @@ fn a_recording_moved_on_disk_is_repointed_from_the_library_listing() {
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
     let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name }];
     let effects = app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects();
+    let [AppEffect::Campaign(r, CampaignEffect::Check { token, revision, path: to })] = &effects[..] else { panic!("{effects:?}") };
+    assert_eq!((*r, revision.as_str(), to.as_path()), (role, recording.revision.as_str(), std::path::Path::new("moved/campaign-0.battleplan")), "the file there is checked for the revision the reader was opened at");
+    assert_eq!(app.campaigns().slot(role).and_then(|slot| slot.path()), Some(&path(0)), "the slot keeps its file until the check says the moved one is the same revision");
+    let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token })).effects();
     assert!(matches!(&effects[..], [AppEffect::Campaign(r, CampaignEffect::Repoint { path, .. })] if *r == role && path.as_path() == std::path::Path::new("moved/campaign-0.battleplan")), "{effects:?}");
+}
+
+fn revision_at(app: &mut App, at: &str, revision: &str, last: i32) -> Role {
+    let (role, token) = opening(&app.step(AppEvent::Load(PathBuf::from(at))).effects());
+    let mut held = recording(&PathBuf::from(at), 2);
+    (held.id, held.revision) = (crate::session::RecordingId("one campaign".into()), revision.into());
+    for branch in &mut held.branches {
+        branch.extent = playback_clock::Extent { first: 0, last };
+    }
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: held })).applied());
+    role
+}
+
+fn listed(app: &mut App, paths: &[&str]) -> Vec<AppEffect> {
+    let token = match app.library().awaiting()[..] {
+        [token] => token,
+        _ => {
+            let effects = app.step(AppEvent::Library(LibraryEvent::Refresh)).effects();
+            effects.iter().find_map(|effect| match effect {
+                AppEffect::Library(LibraryEffect::List { token, .. }) => Some(*token),
+                _ => None,
+            }).expect("a listing")
+        }
+    };
+    let entries = paths.iter().map(|at| Entry { id: crate::session::RecordingId("one campaign".into()), path: PathBuf::from(at), name: (*at).into() }).collect();
+    app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects()
+}
+
+fn bake_paths(effects: &[AppEffect]) -> Vec<(String, PathBuf)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::Bake(crate::bake::BakeEffect::Spawn { order, .. }) => Some((order.chain.revision.clone(), order.path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
+    let mut app = start();
+    let older = revision_at(&mut app, "/recordings/backup/one.battleplan", "old", 50);
+    let newer = revision_at(&mut app, "/recordings/one.battleplan", "new", 150);
+    for order in [["/recordings/backup/one.battleplan", "/recordings/one.battleplan"], ["/recordings/one.battleplan", "/recordings/backup/one.battleplan"]] {
+        let effects = listed(&mut app, &order);
+        assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Campaign(..))), "both files are still listed, so neither reader moves: {effects:?}");
+    }
+    assert_eq!(app.campaigns().slot(older).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/backup/one.battleplan")));
+    assert_eq!(app.campaigns().slot(newer).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/one.battleplan")));
+    let baked = [(older, "old"), (newer, "new")].map(|(role, revision)| bake_paths(&app.step(AppEvent::Missing { role, revision: revision.into(), branch: 1, from: None }).effects()));
+    assert_eq!(baked[0], vec![("old".to_owned(), PathBuf::from("/recordings/backup/one.battleplan"))]);
+    assert_eq!(baked[1], vec![("new".to_owned(), PathBuf::from("/recordings/one.battleplan"))], "each bake order names its own revision's file");
+    let effects = listed(&mut app, &["/recordings/one.battleplan"]);
+    assert!(effects.iter().all(|effect| !matches!(effect, AppEffect::Campaign(..))), "the backup is gone and the only listed file is held by the other revision's reader, so it is not offered: {effects:?}");
+}
+
+#[test]
+fn a_late_move_cannot_repoint_a_reused_role() {
+    let mut app = start();
+    let role = revision_at(&mut app, "/recordings/a.battleplan", "a", 50);
+    let effects = listed(&mut app, &["/recordings/moved/a.battleplan"]);
+    let [AppEffect::Campaign(_, CampaignEffect::Check { token: late, .. })] = effects[..] else { panic!("{effects:?}") };
+    app.step(AppEvent::Campaign(role, CampaignEvent::Close));
+    let reused = revision_at(&mut app, "/recordings/b.battleplan", "b", 50);
+    assert_eq!(reused, role, "the freed role is taken by the next campaign");
+    let effects = listed(&mut app, &["/recordings/moved/b.battleplan"]);
+    assert!(matches!(effects[..], [AppEffect::Campaign(_, CampaignEffect::Check { token, .. })] if token != late), "{effects:?}");
+    assert_eq!(app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: late })), Outcome::Ignored(Ignored::Stale), "the closed campaign's check is not this reader's");
+    assert_eq!(app.campaigns().slot(role).map(|slot| slot.kind()), Some("moving"), "the reader's own check still waits");
+    assert_eq!(app.campaigns().slot(role).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/b.battleplan")));
+}
+
+#[test]
+fn switching_revisions_rebinds_the_clock_to_the_shown_extent() {
+    let mut app = start();
+    let long = revision_at(&mut app, "/recordings/long.battleplan", "long", 500);
+    let short = revision_at(&mut app, "/recordings/short.battleplan", "short", 100);
+    app.step(AppEvent::Show(long));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(400)));
+    assert_eq!(app.sample().map(|sample| sample.hour()), Some(400));
+    app.step(AppEvent::Show(short));
+    assert_eq!(app.playback().extent(), Some(playback_clock::Extent { first: 0, last: 100 }), "the clock is bound to the shown revision's history");
+    assert!(app.sample().is_some_and(|sample| sample.hour() <= 100), "{:?}", app.sample());
 }
 
 #[test]
@@ -302,7 +389,7 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
-    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
     assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
     assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
@@ -387,7 +474,8 @@ fn choosing_a_recordings_folder_reads_it_and_a_channel_change_checks_again() {
     let mut next = app.settings().value().clone();
     next.folders.recordings = Some(PathBuf::from("/elsewhere"));
     next.channel = crate::settings::Channel::Nightly;
-    let effects = app.step(AppEvent::Settings(next)).effects();
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    let effects = checked(&mut app, stepped);
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if folder.as_path() == std::path::Path::new("/elsewhere"))), "{effects:?}");
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Update(UpdateEffect::Check { .. }))), "{effects:?}");
 }
@@ -489,7 +577,76 @@ const FOLDERS: [&str; 10] = [r"C:\Games\Hearts", "C:/Games", r"\\server\share\ga
 pub fn started(paths: PathSyntax, folders: crate::settings::Folders) -> (App, Vec<AppEffect>) {
     let mut settings = Settings::default();
     settings.folders = folders;
-    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), built_in_themes: Vec::new(), paths, grid: GRID })
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths, grid: GRID })
+}
+
+pub fn checked(app: &mut App, effects: Vec<AppEffect>) -> Vec<AppEffect> {
+    let mut out = Vec::new();
+    for effect in effects {
+        match effect {
+            AppEffect::CheckFolders { token, .. } => out.extend(app.step(AppEvent::FoldersChecked { token, refused: None }).effects()),
+            effect => out.push(effect),
+        }
+    }
+    out
+}
+
+fn folder_check(effects: &[AppEffect]) -> Option<(Token, crate::settings::Folders)> {
+    effects.iter().find_map(|effect| match effect {
+        AppEffect::CheckFolders { token, folders } => Some((*token, folders.clone())),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_folder_setting_is_taken_only_after_its_check_and_a_refused_one_is_named_and_not_saved() {
+    use crate::settings::Folders;
+    let (mut app, _) = started(PathSyntax::Unix, Folders::default());
+    let mut next = app.settings().value().clone();
+    next.folders.user = Some(PathBuf::from("/data/parent"));
+    let effects = app.step(AppEvent::Settings(next.clone())).effects();
+    let Some((refused, asked)) = folder_check(&effects) else { panic!("a changed folder is checked: {effects:?}") };
+    assert_eq!(asked.user, Some(PathBuf::from("/data/parent")));
+    assert!(app.settings().value().folders.user.is_none() && app.settings().awaiting().is_empty(), "nothing is taken or written before the check answers");
+    next.folders.user = None;
+    next.folders.game = Some(PathBuf::from("/games/hearts"));
+    let effects = app.step(AppEvent::Settings(next)).effects();
+    let Some((token, asked)) = folder_check(&effects) else { panic!("{effects:?}") };
+    assert_eq!(asked, Folders { game: Some(PathBuf::from("/games/hearts")), user: Some(PathBuf::from("/data/parent")), recordings: None }, "a second change, made from what is saved, is asked on top of the first");
+    assert_eq!(app.step(AppEvent::FoldersChecked { token: refused, refused: None }), Outcome::Ignored(Ignored::Stale), "the answer to a superseded request is not taken");
+    let why = "BattlePlan keeps its data folder outside the game install: /games/hearts is inside one of them.";
+    assert_eq!(app.step(AppEvent::FoldersChecked { token, refused: Some(why.into()) }), Outcome::none());
+    assert_eq!(app.settings().value().folders, Folders::default(), "a refused folder is not saved");
+    assert!(app.notices().shown().iter().any(|notice| notice.text == why), "it is refused by name");
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(PathBuf::from("/recordings"));
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    let effects = checked(&mut app, stepped);
+    assert_eq!(app.settings().value().folders.recordings, Some(PathBuf::from("/recordings")));
+    assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Settings(SaveEffect::Write { .. }))) && effects.iter().any(|effect| matches!(effect, AppEffect::Library(LibraryEffect::List { .. }))), "an accepted folder is saved and used: {effects:?}");
+}
+
+#[test]
+fn a_saved_folder_set_aside_at_start_is_named_unused_and_kept() {
+    use crate::settings::Folders;
+    let saved = Folders { game: Some(PathBuf::from("/games/hearts")), user: None, recordings: Some(PathBuf::from("/home")) };
+    let mut settings = Settings::default();
+    settings.folders = saved.clone();
+    let set_aside = Folders { recordings: saved.recordings.clone(), ..Folders::default() };
+    let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders::default(), set_aside, built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    assert!(effects.is_empty(), "nothing is read from the set-aside folder: {effects:?}");
+    assert_eq!(app.in_use(), Folders { recordings: None, ..saved.clone() });
+    assert_eq!(app.folders().recordings, None);
+    assert!(app.notices().shown().iter().any(|notice| notice.text.contains(crate::app::SET_ASIDE) && notice.text.contains("recordings folder /home")), "{:?}", app.notices().shown());
+    let mut next = app.settings().value().clone();
+    next.appearance.contrast = 90.0;
+    let written = app.step(AppEvent::Settings(next)).effects();
+    assert!(written.iter().any(|effect| matches!(effect, AppEffect::Settings(SaveEffect::Write { document, .. }) if document.0.folders == saved)), "another change writes the saved folder as it was: {written:?}");
+    let mut next = app.settings().value().clone();
+    next.folders.recordings = Some(PathBuf::from("/recordings"));
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    checked(&mut app, stepped);
+    assert_eq!(app.folders().recordings, Some(PathBuf::from("/recordings")), "a folder chosen again is used once its check passes");
 }
 
 #[test]
@@ -499,20 +656,25 @@ fn a_folder_given_for_the_session_is_used_and_never_saved() {
     let session = Folders { game: None, user: Some(PathBuf::from("/session/user")), recordings: Some(PathBuf::from("/session/recordings")) };
     let mut settings = Settings::default();
     settings.folders = saved.clone();
-    let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: session.clone(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (mut app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: session.clone(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
     assert!(matches!(&effects[..], [AppEffect::Library(LibraryEffect::List { folder, .. })] if folder.as_path() == std::path::Path::new("/session/recordings")), "the session's folder is the one read: {effects:?}");
     assert_eq!(app.folders(), Folders { game: saved.game.clone(), user: session.user.clone(), recordings: session.recordings.clone() });
     assert_eq!(app.settings().value().folders, saved, "the saved folders are the document's own");
     let mut next = app.settings().value().clone();
     next.appearance.contrast = 90.0;
     next.folders.recordings = Some(PathBuf::from("/chosen/recordings"));
-    let effects = app.step(AppEvent::Settings(next)).effects();
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    if let Some(token) = app.settings().awaiting().first() {
+        app.step(AppEvent::SettingsWrite(SaveEvent::Written(*token)));
+    }
+    let effects = checked(&mut app, stepped);
     let written: Vec<_> = effects.iter().filter_map(|effect| match effect { AppEffect::Settings(SaveEffect::Write { document, .. }) => Some(document.0.folders.clone()), _ => None }).collect();
-    assert_eq!(written, [Folders { game: saved.game, user: None, recordings: Some(PathBuf::from("/chosen/recordings")) }], "what is written is what the user chose, never the session's folders");
+    assert_eq!(written.last(), Some(&Folders { game: saved.game.clone(), user: None, recordings: Some(PathBuf::from("/chosen/recordings")) }), "what is written is what the user chose, never the session's folders");
+    assert!(written.iter().all(|folders| folders.user.is_none() && folders.game == saved.game), "{written:?}");
     assert!(!effects.iter().any(|effect| matches!(effect, AppEffect::Library(_))), "the session's folder still stands, so the library is not read again: {effects:?}");
     assert_eq!(app.folders().recordings, session.recordings);
     assert_eq!(app.snapshot().settings.session, session);
-    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Missing, notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders { game: None, user: None, recordings: Some(PathBuf::from("recordings")) }, built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let (app, effects) = App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Missing, notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Folders { game: None, user: None, recordings: Some(PathBuf::from("recordings")) }, set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
     assert!(effects.is_empty(), "a session folder that is not a full path here is never read: {effects:?}");
     assert_eq!(app.folders(), Folders::default());
     assert!(app.notices().about(&crate::notice::About::Refusal("settings".into())).is_some());
@@ -542,7 +704,8 @@ fn a_folder_that_is_not_a_full_path_here_is_refused_by_name_before_it_is_stored_
     let (mut app, _) = started(PathSyntax::Windows, Folders::default());
     let mut next = app.settings().value().clone();
     next.folders.recordings = Some(windows.clone());
-    let effects = app.step(AppEvent::Settings(next)).effects();
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    let effects = checked(&mut app, stepped);
     assert!(effects.iter().any(|e| matches!(e, AppEffect::Library(LibraryEffect::List { folder, .. }) if *folder == windows)), "{effects:?}");
 }
 
@@ -560,7 +723,8 @@ fn no_folder_that_is_not_a_full_path_here_is_ever_stored_or_listed_under_either_
                     1 => next.folders.user = folder(pick / 3),
                     _ => next.folders.recordings = folder(pick / 3),
                 }
-                effects.extend(app.step(AppEvent::Settings(next)).effects());
+                let stepped = app.step(AppEvent::Settings(next)).effects();
+                effects.extend(checked(&mut app, stepped));
                 if let Some(token) = app.settings().awaiting().first() {
                     app.step(AppEvent::SettingsWrite(SaveEvent::Written(*token)));
                 }
@@ -670,7 +834,8 @@ fn clearing_the_folder_invalidates_its_listing() {
     let token = app.library().awaiting()[0];
     let mut next = app.settings().value().clone();
     next.folders.recordings = None;
-    app.step(AppEvent::Settings(next));
+    let stepped = app.step(AppEvent::Settings(next)).effects();
+    checked(&mut app, stepped);
     assert_eq!(app.library().kind(), "no-folder");
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
     let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("/moved/campaign-0.battleplan"), name: recording.name }];

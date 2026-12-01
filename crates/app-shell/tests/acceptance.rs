@@ -691,20 +691,36 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     assert!(!tip["rows"].as_array().unwrap().is_empty(), "with its rows: {tip:#}");
 }
 
+fn real_baker() -> Option<String> {
+    std::env::var_os("BATTLEPLAN_SHELL_BAKE").map(|baker| baker.to_string_lossy().into_owned())
+}
+
 #[test]
-fn a_damaged_unit_is_named_rebaked_on_the_pool_and_read_again() {
+fn a_bake_child_exit_refreshes_the_store_then_the_page() {
     let run = Run::new("damage");
     let recording = run.recording("campaign");
-    if !run.baked(&recording) {
-        return;
-    }
-    let settle: Vec<Value> = (0..4).flat_map(|_| [frames(10), json!("settle")]).chain([frames(10)]).collect();
-    let steps = script([vec![json!({ "damage": recording })], opened(&recording), settle, vec![json!({ "shot": run.path("repaired.png") })]]);
-    let end = run.play(steps, &[]);
+    let Some(baker) = real_baker().filter(|_| run.baked(&recording)) else { return };
+    let steps = script([vec![json!({ "damage": recording })], opened(&recording), vec![json!("settle"), frames(1), json!("settle"), frames(1), json!("wait-bakes"), frames(2), json!("settle"), frames(2), json!({ "shot": run.path("repaired.png") })]]);
+    let end = run.play(steps, &["--baker", &baker]);
     assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
-    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "{:#} {:?}", end["rebakes"], notices(&end));
+    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "the damaged unit was discarded: {:#} {:?}", end["rebakes"], notices(&end));
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the ordinary bake child wrote it again and its end was delivered: {:#}", end["rebakes"]);
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
-    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget reads again: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
+    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget comes back with no user action once the child has baked: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
+}
+
+#[test]
+fn a_paused_dashboard_reads_the_data_when_its_bake_exits() {
+    let run = Run::new("paused-bake");
+    let recording = run.recording("campaign");
+    let Some(baker) = real_baker() else { return };
+    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("waiting.json") }), json!("wait-bakes"), frames(2), json!("settle"), frames(1)]]);
+    let end = run.play(steps, &["--baker", &baker]);
+    let waiting = run.snapshot("waiting.json");
+    assert!(waiting["bakes"].as_array().unwrap().iter().any(|bake| bake["bake"]["state"] == "running" || bake["bake"]["state"] == "starting"), "the bake was running while the dashboard waited: {:#}", waiting["bakes"]);
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "{:#}", end["rebakes"]);
+    let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
+    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "a paused dashboard reads what its bake prepared within frames of its exit: {bodies:?} {:?}", notices(&end));
 }
 
 #[test]
@@ -1862,6 +1878,46 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": moved })), frames(2), json!("settle"), frames(1)]]), &[]);
     assert!(end["documents"]["settings"]["folders"]["user"].is_null(), "a folder setting that holds the data folder is refused: {:#}", end["documents"]["settings"]["folders"]);
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "by name: {:?}", notices(&end));
+}
+
+#[test]
+fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
+    let run = Run::new("typed-folder");
+    let typed = run.dir.to_string_lossy().into_owned();
+    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    assert!(end["documents"]["settings"]["folders"]["recordings"].is_null(), "a typed folder that holds the data folder is not saved: {:#}", end["documents"]["settings"]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
+    let again = run.attempt(script([vec![frames(1)]]), &run.dir.join("again.json"), &[]);
+    assert!(again.status.success(), "the profile still opens: {}", String::from_utf8_lossy(&again.stderr));
+}
+
+#[test]
+fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
+    let run = Run::new("set-aside");
+    let mut settings = app_state::settings::Settings::default();
+    settings.folders.recordings = Some(run.dir.clone());
+    std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    let end = run.play(script([vec![frames(2), json!("settle"), frames(1)]]), &[]);
+    let set_aside: Vec<String> = notices(&end).into_iter().filter(|text| text.contains(app_state::app::SET_ASIDE)).collect();
+    assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*run.dir.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
+    assert!(end["library"]["watching"].is_null(), "nothing is read from the set-aside folder: {:#}", end["library"]);
+    let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert!(written.to_string().contains("recordings"), "the saved setting itself is left as it was: {written:#}");
+}
+
+#[test]
+fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
+    let run = Run::new("blocked-folder");
+    let mut chosen = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    chosen["folders"]["user"] = json!(run.dir.join("elsewhere").to_string_lossy());
+    let steps = script([vec![frames(1), json!("hold-pool"), app(json!({ "Settings": chosen })), frames(2), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
+    let end = run.play(steps, &[]);
+    let held = run.snapshot("held.json");
+    assert_eq!(held["app"]["location"], json!({ "Settings": "Folders" }), "the press after the folder change was taken while its check was held");
+    assert!(held["app"]["awaiting"].as_array().unwrap().iter().any(|awaited| awaited["for"] == "Folders"), "the check waits on a worker: {:#}", held["app"]["awaiting"]);
+    assert!(held["app"]["settings"]["folders"]["user"].is_null(), "the folder is not taken before its check answers");
+    assert_eq!(end["app"]["settings"]["folders"]["user"], chosen["folders"]["user"], "and is taken once it does: {:?}", notices(&end));
 }
 
 #[test]
