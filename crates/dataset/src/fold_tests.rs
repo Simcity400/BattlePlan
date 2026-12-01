@@ -557,3 +557,30 @@ fn a_rejected_cell_delta_preserves_its_missing_reason_and_population() {
     assert!(timeline::Codec::apply_delta(&mut StateCodec, &mut held, &bytes[..bytes.len() - 1]).is_err(), "a delta cut in its last cell is refused");
     assert_eq!(held, base, "and leaves the reason, the population and the cells as they were");
 }
+
+#[test]
+fn duplicate_row_keys_refuse_the_hour_before_any_delta_is_published() {
+    let wide = || vec![Column::new("name", "name"), Column::new("battalions", "Battalions"), Column::new("extra", "Extra")];
+    let cases: [(&str, &dyn Fn(&mut crate::Shown<u32>)); 3] = [
+        ("a column change", &|s| {
+            s.reset(wide());
+            s.set(1, RowKey::new("AAA#1"), vec![Cell::Empty, known(1), known(1)]);
+            s.set(2, RowKey::new("AAA#1"), vec![Cell::Empty, known(2), known(2)]);
+        }),
+        ("a key another shown row holds", &|s| s.set(3, RowKey::new("AAA#1"), vec![Cell::Empty, known(3)])),
+        ("two new rows with one key", &|s| {
+            s.set(3, RowKey::new("ZZZ"), vec![Cell::Empty, known(3)]);
+            s.set(4, RowKey::new("ZZZ"), vec![Cell::Empty, known(4)]);
+        }),
+    ];
+    for (named, mistake) in cases {
+        let mut shown = shown_rows(&[1, 2]);
+        let before = shown.shown().clone();
+        mistake(&mut shown);
+        let mut bytes = Vec::new();
+        assert!(!shown.take(&mut bytes), "{named}: the hour is refused");
+        assert!(bytes.is_empty(), "{named}: and writes nothing: {bytes:?}");
+        assert_eq!(shown.shown(), &before, "{named}: the shown state does not advance");
+        assert!(shown.fault().is_some_and(|why| why.starts_with(crate::MISPLACED) && why.contains("key another row")), "{named}: {:?}", shown.fault());
+    }
+}

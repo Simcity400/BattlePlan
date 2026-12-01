@@ -566,8 +566,10 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
         };
         for id in doubled {
             misplaced(fault, || format!("row {id:?} was set with a key another row already shows"));
-            inserted.retain(|(other, ..)| *other != id);
         }
+    }
+    if fault.is_some() {
+        return false;
     }
     changed.sort_by_key(|&(at, column, _)| (at, column));
     let gone_before = |at: usize| removed.partition_point(|&r| r < at);
@@ -716,6 +718,12 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        if self.fault.is_some() {
+            self.rows.clear();
+            self.cells.clear();
+            self.reset = None;
+            return false;
+        }
         let mut w = Writer { bytes: std::mem::take(out) };
         let changed = match self.reset.take() {
             Some(columns) => self.take_reset(columns, &mut w),
@@ -726,6 +734,9 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        if self.fault.is_some() {
+            return false;
+        }
         let mut w = Writer { bytes: std::mem::take(out) };
         let changed = match self.day.start.take() {
             Some(start) => {
@@ -834,31 +845,39 @@ impl<K: Ord + Copy + Debug> Shown<K> {
     }
 
     fn take_reset(&mut self, columns: Vec<Column>, w: &mut Writer) -> bool {
-        if self.day.start.is_none() {
-            self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
-            let (start, whole) = self.day_start();
-            if !whole {
-                misplaced(&mut self.fault, || "the day's starting rows do not rebuild into one table".to_owned());
-            }
-            self.day.start = Some(start);
-        }
-        self.day.began(0);
-        let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
+        let width = columns.len();
         let mut table = Table::new(columns);
-        self.ids.clear();
+        let mut ids = Vec::new();
         crate::fold::visit(self.rows.len());
         if let Some(&(id, column, _)) = self.cells.iter().find(|(id, ..)| !self.rows.contains_key(id)) {
             misplaced(&mut self.fault, || format!("the columns changed this hour and row {id:?} was not set whole, so column {column} has nowhere to go"));
         }
         self.cells.clear();
         for (id, row) in std::mem::take(&mut self.rows) {
-            if let Some((key, cells)) = row {
-                match table.push(key, cells) {
-                    Ok(_) => self.ids.push(id),
-                    Err(why) => misplaced(&mut self.fault, || format!("row {id:?} does not fit the new columns: {why:?}")),
-                }
+            let Some((key, cells)) = row else { continue };
+            if cells.len() != width {
+                misplaced(&mut self.fault, || format!("row {id:?} was set with {} cells for {width} columns", cells.len()));
+            } else if table.push(key, cells).is_err() {
+                misplaced(&mut self.fault, || format!("row {id:?} was set with a key another row already shows"));
+            } else {
+                ids.push(id);
             }
         }
+        if self.fault.is_some() {
+            return false;
+        }
+        if self.day.start.is_none() {
+            self.day.cells.sort_unstable_by_key(|&(id, column, _)| (id, column));
+            let (start, whole) = self.day_start();
+            if !whole {
+                misplaced(&mut self.fault, || "the day's starting rows do not rebuild into one table".to_owned());
+                return false;
+            }
+            self.day.start = Some(start);
+        }
+        self.day.began(0);
+        self.ids = ids;
+        let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
         let population = self.population.take().unwrap_or_else(|| self.state.population.clone());
         let next = State { table, missing, population };
         let changed = next != self.state;
