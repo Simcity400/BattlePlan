@@ -1,4 +1,4 @@
-use super::{Content, IDENTITY, Tags, branch, missing, placements::{ACTIVE, MISSION, Operative, working}};
+use super::{Content, IDENTITY, Tags, branch, missing, placements::{ACTIVE, Operative, working}};
 use dashboard_base::{Source, products::{Country as ParamCountry, LoadContext, at_hour::{At, AtHour, Edits, Held, Read, ReadsAt, field_columns, warnings_through}, validate_country}};
 use dashboard_follow::live::Live;
 use dashboard_world::products::groups::{FactionAt, FactionGroup, factions_at, factions_valid_through};
@@ -14,7 +14,6 @@ use std::{
 use ts_rs::TS;
 
 const TABLES: [TableId; 4] = [TableId::OperativeMemberships, TableId::IntelligenceAgencies, IDENTITY[0], IDENTITY[1]];
-const COUNTER_INTELLIGENCE: u32 = 3;
 const TARGET_NOT_RECORDED: &str = "An operative's target country was not recorded at this hour";
 const TARGET_UNRESOLVED: &str = "An operative's target country could not be resolved at this hour";
 const TARGET_UNKNOWN_BOTH: &str = "An operative's target country was not recorded or could not be resolved at this hour";
@@ -168,7 +167,7 @@ pub fn census(memberships: &[OperativeMembershipRow], agencies: Result<&[Intelli
         match row.target_country {
             Recorded::Value(Some(target)) => {
                 if let Some(target) = tags.tag(target) {
-                    if target == owner && !(row.assignment == MISSION && row.action_variant == Some(COUNTER_INTELLIGENCE)) {
+                    if target == owner && !game_model::operatives::counts_at_home(row.assignment, row.action_variant) {
                         continue;
                     }
                     out.pairs.entry((owner, target)).or_default().push(Operative::of(row, content));
@@ -527,6 +526,7 @@ impl AtHour for OperativeMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::placements::MISSION;
 
     fn operative(id: u64) -> Operative {
         Operative { id: id.to_string(), name: Some(format!("Agent {id}")), name_missing: None }
