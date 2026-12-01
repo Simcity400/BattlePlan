@@ -33,6 +33,7 @@ pub enum Op {
     Twin { slot: u8, on: bool },
     TwinFactories { slot: u8, military: Option<u8> },
     Spell { token: u8, literal: u8 },
+    Handover { slot: u8, military: u8 },
     SubjectEnds { overlord: u8, subject: u8, after: Option<u8> },
 }
 
@@ -201,6 +202,10 @@ impl World {
             Op::Spell { token, literal } => {
                 self.spelled.insert(token, literal);
             }
+            Op::Handover { slot, military } => {
+                self.factories.remove(&slot);
+                self.twin_factories.insert(slot, military);
+            }
             Op::SubjectEnds { overlord, subject, after } => {
                 if let Some(relation) = self.subjects.get_mut(&(overlord, subject)) {
                     match after {
@@ -276,6 +281,7 @@ pub struct Campaign {
     pub recording: Recording,
     pub stretches: Vec<(u32, i32, i32)>,
     pub span: Span,
+    pub unread: BTreeSet<i32>,
 }
 
 impl Campaign {
@@ -294,6 +300,7 @@ impl Plan {
         let mut worlds: Vec<Vec<(World, [Coverage; 7])>> = Vec::new();
         let mut firsts = Vec::new();
         let mut stretches: Vec<(u32, i32, i32)> = Vec::new();
+        let mut unread = BTreeSet::new();
         let mut hour = self.first_hour();
         for (index, run) in (0u32..).zip(&self.runs) {
             if index > 0 {
@@ -305,6 +312,9 @@ impl Plan {
             for planned in &run.hours {
                 for &op in &planned.ops {
                     world.apply(op, hour);
+                }
+                if planned.recorded && matches!(planned.coverage[6], Coverage::Unavailable | Coverage::NotRecorded) {
+                    unread.insert(hour);
                 }
                 held.push((world.clone(), planned.coverage));
                 if planned.recorded {
@@ -328,7 +338,7 @@ impl Plan {
             write(synthetic, plan, world, coverage);
         });
         let span = Span::new(self.first_hour(), last.max(self.first_hour())).unwrap();
-        Campaign { facts: self.facts(span), recording: Recording::open(bytes).unwrap(), stretches, span }
+        Campaign { facts: self.facts(span), recording: Recording::open(bytes).unwrap(), stretches, span, unread }
     }
 
     pub fn facts(&self, span: Span) -> crate::Facts {
@@ -373,6 +383,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0..5u8, any::<bool>()).prop_map(|(slot, on)| Op::Twin { slot, on }),
         3 => (0..5u8, proptest::option::weighted(0.85, 0..20u8)).prop_map(|(slot, military)| Op::TwinFactories { slot, military }),
         2 => (0..2u8, 0..3u8).prop_map(|(token, literal)| Op::Spell { token, literal }),
+        2 => (0..5u8, 0..20u8).prop_map(|(slot, military)| Op::Handover { slot, military }),
         2 => (0..3u8, 0..5u8, proptest::option::weighted(0.7, 0..6u8)).prop_map(|(overlord, subject, after)| Op::SubjectEnds { overlord, subject, after }),
     ]
 }

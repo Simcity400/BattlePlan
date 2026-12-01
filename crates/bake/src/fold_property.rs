@@ -372,6 +372,14 @@ pub(crate) fn check_with(plan: &Plan, chunking: &Chunking<'_>) -> Result<(), Tes
         for (hour, state) in daily(&campaign, dataset, &instance) {
             same("(b) daily against hourly", &instance, hour, &state, &states[usize::try_from(hour - campaign.span.first()).unwrap()])?;
         }
+        if dataset.descriptor.name == dataset::army::ARMY.name {
+            for &hour in &campaign.unread {
+                let state = &states[usize::try_from(hour - campaign.span.first()).unwrap()];
+                if let Some(named) = state.table.columns().iter().find(|c| c.key.starts_with(dataset::army::PART) && !c.key.starts_with("part:unknown:Unresolved sub-unit token")) {
+                    return Err(TestCaseError::fail(format!("(e) {instance} at hour {hour} assigns battalions to {} while the token dictionary is not readable", named.key)));
+                }
+            }
+        }
         all.push(states);
     }
     let mut seen = Vec::new();
@@ -559,7 +567,7 @@ fn countries(count: u32, hours: u32) -> Campaign {
         snapshot(synthetic, TableId::ArmyMix, &mix);
     });
     let last = i32::try_from(hours).unwrap() - 1;
-    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap() }
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), unread: std::collections::BTreeSet::new() }
 }
 
 struct Hashing(std::rc::Rc<std::cell::RefCell<(blake3::Hasher, u64)>>);
@@ -720,7 +728,7 @@ fn factories_campaign(hours: u32) -> Campaign {
         snapshot(synthetic, TableId::CountryFactories, &rows);
     });
     let last = i32::try_from(hours).unwrap() - 1;
-    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap() }
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap(), unread: std::collections::BTreeSet::new() }
 }
 
 #[test]
