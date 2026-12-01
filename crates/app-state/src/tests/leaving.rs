@@ -1,6 +1,6 @@
 use crate::check::Explore;
 use crate::layout::PageId;
-use crate::leaving::{Item, Leave, Leaving, LeavingEffect, LeavingEvent, Pending, Unsaved};
+use crate::leaving::{Item, Leave, Leaving, LeavingEffect, LeavingEvent, Pending, Unsaved, FINISH_SECONDS};
 use crate::machine::{Ignored, Machine, Outcome};
 
 fn page(label: &str) -> Item {
@@ -32,7 +32,8 @@ fn leaving_asks_finishes_and_goes_and_never_sticks() {
         seed: 0x1ea7_1e00,
         cases: 1536,
         start: || Leaving::Staying,
-        decode: |_, choice, pick| match choice % 7 {
+        decode: |_, choice, pick| match choice % 8 {
+            7 => LeavingEvent::Tick([1.0, FINISH_SECONDS][pick as usize % 2]),
             0 | 1 => LeavingEvent::Request { kind: if pick % 3 == 0 { Leave::Restart } else { Leave::Close }, unsaved: unsaved(pick / 3 % 512 & (pick % 7)) },
             2 => LeavingEvent::Stay,
             3 => LeavingEvent::Discard,

@@ -24,6 +24,7 @@ struct Driver {
     wait: f64,
     shot: Option<std::path::PathBuf>,
     pressing: Option<(String, Option<egui::Pos2>, u32)>,
+    clicking: Option<(String, Option<egui::Pos2>, u64, u32)>,
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
@@ -36,7 +37,7 @@ impl Driver {
         while self.wait <= 0.0 {
             let Some(action) = self.actions.pop_front() else { return Ok(()) };
             match action {
-                Action::App(event) => app.push(event),
+                Action::App(event) => app.push(*event),
                 Action::DownOn(label) => {
                     let at = shell.pressable(&label, shell.find(&label))?;
                     self.pointer = at;
@@ -68,9 +69,31 @@ impl Driver {
                 Action::HoldFiles(held) => shell.hold_files(held),
                 Action::HoldPool(held) => shell.hold_pool(held),
                 Action::OsClick(label) => {
-                    let at = shell.pressable(&label, shell.find(&label))? * shell.chrome_scale();
-                    let window = self.window.as_ref().ok_or("os-click needs the window")?;
-                    native_click(window, at)?;
+                    let (drawn, now) = (shell.frames_drawn(), shell.find(&label));
+                    let settled = shell.drawn_zoom() == shell.interface_zoom();
+                    let tries = match self.clicking.take() {
+                        Some((clicked, at, seen, tries)) if clicked == label && drawn > seen => {
+                            if settled && now.is_some() && now == at || tries >= crate::headless::PRESS_FRAMES {
+                                let window = self.window.as_ref().ok_or("os-click needs the window")?;
+                                let at = shell.pressable(&label, now)? * (window.scale_factor() as f32 * shell.drawn_zoom());
+                                native_click(window, at)?;
+                                continue;
+                            }
+                            tries + 1
+                        }
+                        Some((clicked, at, seen, tries)) if clicked == label => {
+                            self.clicking = Some((clicked, at, seen, tries));
+                            self.actions.push_front(Action::OsClick(label));
+                            self.wait = f64::MIN_POSITIVE;
+                            app.push(AppEvent::Tick(0.0));
+                            continue;
+                        }
+                        _ => 0,
+                    };
+                    self.clicking = Some((label.clone(), now, drawn, tries));
+                    self.actions.push_front(Action::OsClick(label));
+                    self.wait = f64::MIN_POSITIVE;
+                    app.push(AppEvent::Tick(0.0));
                 }
                 Action::Rename([from, to]) => shell.rename(&from, &to)?,
                 Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
@@ -79,6 +102,7 @@ impl Driver {
                 Action::Say(text) => crate::script::say(&text)?,
                 Action::WaitInput => crate::script::wait_input()?,
                 Action::FailWrites(writes) => shell.fail_writes(writes),
+                Action::UnconfirmWrites(writes) => shell.unconfirm_writes(writes),
                 Action::FailJobs(jobs) => shell.fail_jobs(jobs),
                 Action::Scramble(seed) => shell.scramble(seed),
                 Action::Timeout(_) => {}
@@ -136,7 +160,7 @@ enum Message {
 }
 
 enum Back {
-    Platform(egui::PlatformOutput),
+    Platform(Box<egui::PlatformOutput>),
     Access(egui_winit::accesskit_winit::Event),
     Resize([u32; 2]),
     Exit,
@@ -224,7 +248,7 @@ impl ApplicationHandler<Back> for Main {
         match back {
             Back::Platform(output) => {
                 if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
-                    state.handle_platform_output(window, output);
+                    state.handle_platform_output(window, *output);
                 }
             }
             Back::Access(event) => {
@@ -295,6 +319,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let mut lost = SurfaceState::default();
     let (mut events, mut focused, mut last) = (Vec::new(), true, Instant::now());
     let mut app = Vec::new();
+    let mut turns = || -> Result<(), String> {
     loop {
         let zoom = shell.interface_zoom();
         let waiting = !state.visible() || turned == Turn::Idle;
@@ -367,15 +392,18 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
             },
         }
         if let Some(platform) = output.platform {
-            let _ = proxy.send_event(Back::Platform(platform));
+            let _ = proxy.send_event(Back::Platform(Box::new(platform)));
         }
         if output.exit {
-            let finished = shell.finish();
-            shell.shutdown();
-            finished?;
             return Ok(());
         }
     }
+    };
+    let turned = turns();
+    let ended = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
+    shell.shutdown();
+    let failures: Vec<String> = [turned, ended].into_iter().filter_map(Result::err).collect();
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
 pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>) -> Result<(), String> {
