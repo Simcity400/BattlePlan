@@ -404,6 +404,144 @@ fn unplaced_survives_empty_population() {
     check(&plan, &[], (false, 0, 0)).unwrap();
 }
 
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+
+    fn small(&mut self, n: u64) -> u8 {
+        u8::try_from(self.next(n)).unwrap()
+    }
+}
+
+fn fixed_plan() -> Plan {
+    let mut lcg = Lcg(0x9e37_79b9_7f4a_7c15);
+    let coverages = [Coverage::Truncated, Coverage::Unavailable, Coverage::NotRecorded];
+    let runs = (0..3)
+        .map(|_| {
+            let hours = (0..70)
+                .map(|_| {
+                    let ops = (0..lcg.next(4))
+                        .map(|_| match lcg.next(9) {
+                            0 => Op::Hold { slot: lcg.small(5), number: lcg.small(3) },
+                            1 => Op::Release { slot: lcg.small(5), number: lcg.small(3) },
+                            2 => Op::Unknown(lcg.next(2) == 0),
+                            3 => Op::Unresolved { number: lcg.small(3), on: lcg.next(2) == 0 },
+                            4 => Op::Factories { slot: lcg.small(5), military: (lcg.next(7) != 0).then(|| lcg.small(20)) },
+                            5 => Op::Total { slot: lcg.small(5), battalions: (lcg.next(7) != 0).then(|| (lcg.next(5) != 0).then(|| lcg.small(20))) },
+                            6 => Op::Mix { slot: lcg.small(5), token: lcg.small(2), battalions: (lcg.next(5) != 0).then(|| lcg.small(9)) },
+                            7 => Op::Score { slot: lcg.small(5), total: (lcg.next(7) != 0).then(|| (lcg.next(5) != 0).then(|| lcg.small(20))) },
+                            _ => Op::Subject { overlord: lcg.small(3), subject: lcg.small(5), on: lcg.next(2) == 0 },
+                        })
+                        .collect();
+                    let planned = if lcg.next(25) == 0 { HourPlan::gap() } else { HourPlan::recorded(ops) };
+                    if lcg.next(10) == 0 { planned.covered(dataset::testing::COVERED[lcg.next(6) as usize], coverages[lcg.next(3) as usize]) } else { planned }
+                })
+                .collect();
+            RunPlan { after: lcg.small(3), tags: [lcg.small(5), lcg.small(5), lcg.small(5)], tokens: [lcg.small(3), lcg.small(3)], hours }
+        })
+        .collect();
+    Plan { start: 5, begin: Begin::Held, content: Some(dataset::testing::Content { renamed: 40, unknown: Some(90) }), runs }
+}
+
+fn countries(count: u32, hours: u32) -> Campaign {
+    use dataset::testing::{holder, recording, snapshot};
+    use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TagHolderRow, TagNameRow};
+    let tags: Vec<String> = (0..count).map(|i| format!("T{i:03}")).collect();
+    let recording = recording(hours, |synthetic, hour| {
+        let holders: Vec<TagHolderRow> = (0..count).filter(|&i| i != 3 || !(30..50).contains(&hour)).map(|i| holder(&tags[usize::try_from(if i == 5 && hour >= 60 { 6 } else { i }).unwrap()], i, i, 1000 + i)).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let names: Vec<TagNameRow> = (0..count).map(|i| TagNameRow { number: i, tag: tags[usize::try_from(i).unwrap()].as_bytes().to_vec() }).collect();
+        snapshot(synthetic, TableId::TagNames, &names);
+        let tokens: Vec<LexicalTokenRow> = ["infantry", "armour", "artillery"].iter().zip(0u32..).map(|(l, t)| LexicalTokenRow { token: t, literal: l.as_bytes().to_vec() }).collect();
+        snapshot(synthetic, TableId::LexicalTokens, &tokens);
+        let factories: Vec<CountryFactoriesRow> = (0..count).map(|i| CountryFactoriesRow { country: 1000 + i, military_total_raw: i64::from((hour + i * 7) / 48) * 100_000, civilian_total_raw: i64::from((hour + i * 3) / 96) * 100_000, ..Default::default() }).collect();
+        snapshot(synthetic, TableId::CountryFactories, &factories);
+        let n = |i: u32, step: u32| i64::from((hour + i * 11) / step);
+        let totals: Vec<ArmyTotalRow> = (0..count).filter(|&i| i != 8 || hour % 40 < 30).map(|i| ArmyTotalRow { slot: i, owner_battalions: Recorded::Value(n(i, 24) * 3), host_battalions: Recorded::Value(n(i, 24) * 2), ..Default::default() }).collect();
+        snapshot(synthetic, TableId::ArmyTotals, &totals);
+        let mix: Vec<ArmyMixRow> = (0..count).flat_map(|i| (0..if hour > 70 { 3 } else { 2 }).map(move |t| ArmyMixRow { slot: i, attribution: 0, token: t, battalions: n(i, 24) })).collect();
+        snapshot(synthetic, TableId::ArmyMix, &mix);
+    });
+    let last = i32::try_from(hours).unwrap() - 1;
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, last)], span: Span::new(0, last).unwrap() }
+}
+
+struct Hashing(std::rc::Rc<std::cell::RefCell<(blake3::Hasher, u64)>>);
+
+impl Hashing {
+    fn take(&self, kind: u8, bytes: &[u8]) {
+        let mut held = self.0.borrow_mut();
+        held.0.update(&[kind]);
+        held.0.update(&(bytes.len() as u64).to_le_bytes());
+        held.0.update(bytes);
+        held.1 += bytes.len() as u64;
+    }
+}
+
+impl timeline::Codec for Hashing {
+    type State = std::sync::Arc<State>;
+
+    fn encode_full(&mut self, state: &Self::State, out: &mut Vec<u8>) {
+        StateCodec.encode_full(state, out);
+    }
+
+    fn decode_full(&mut self, bytes: &[u8]) -> Result<Self::State, timeline::CodecError> {
+        self.take(0, bytes);
+        StateCodec.decode_full(bytes)
+    }
+
+    fn encode_delta(&mut self, base: &Self::State, new: &Self::State, out: &mut Vec<u8>) {
+        StateCodec.encode_delta(base, new, out);
+    }
+
+    fn apply_delta(&mut self, state: &mut Self::State, delta: &[u8]) -> Result<(), timeline::CodecError> {
+        self.take(1, delta);
+        StateCodec.apply_delta(state, delta)
+    }
+}
+
+fn stored_digest(campaign: &Campaign, cuts: &[i32]) -> String {
+    let span = campaign.span;
+    let mut firsts: Vec<i32> = cuts.iter().map(|c| span.first() + c).collect();
+    firsts.insert(0, span.first());
+    let chunks: Vec<Span> = firsts.iter().enumerate().map(|(i, &first)| Span::new(first, firsts.get(i + 1).map_or(span.last(), |next| next - 1)).unwrap()).collect();
+    let root = dir();
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    for &chunk in &chunks {
+        job(&cache, campaign, chunk, None, 5).unwrap();
+    }
+    let held = std::rc::Rc::new(std::cell::RefCell::new((blake3::Hasher::new(), 0u64)));
+    for &chunk in &chunks {
+        for (_, instance) in instances() {
+            let mut cursor = cache.open(&key(&instance, chunk), chunk, Hashing(std::rc::Rc::clone(&held))).unwrap().expect("a stored chain");
+            cursor.verify_chain().unwrap();
+        }
+        for (_, instance) in streamed() {
+            for level in crate::stream_tests::read_back(&cache, &stream_keys(&instance, chunk), chunk) {
+                for (hour, bytes) in level {
+                    Hashing(std::rc::Rc::clone(&held)).take(2, &hour.to_le_bytes());
+                    Hashing(std::rc::Rc::clone(&held)).take(3, &bytes);
+                }
+            }
+        }
+    }
+    let (hash, bytes) = &*held.borrow();
+    format!("{bytes} bytes {}", hash.finalize().to_hex())
+}
+
+#[test]
+fn a_fixed_campaign_stores_the_same_bytes() {
+    let planned = fixed_plan().write();
+    let wide = countries(40, 100);
+    let found = [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])];
+    assert_eq!(found, [stored_digest(&planned, &[50, 120]), stored_digest(&wide, &[45])], "a bake is a function of its campaign");
+    assert_eq!(found, ["122085 bytes 7b28cdc55036f6804b2a55037cd03a1e669c895ef63ba6be25c8c09418bf2d76", "91598 bytes 72225c1cfbb0270bee35f091e87c3d24ae6af282ff12030ffc88773a25b20742"]);
+}
+
 #[test]
 fn a_killed_job_resumes_over_a_committed_prefix() {
     let hours = (0..30u8).map(|n| HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(n % 7) }])).collect();
