@@ -492,7 +492,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
                 [
                     FilesEvent::Start(Job::ImportTheme { from: "/themes/a.json".into() }),
                     FilesEvent::Start(Job::StoreImage { from: "/images/a.png".into(), use_for: ImageUse::Backdrop }),
-                    FilesEvent::Imported { token, theme: theme.clone() },
+                    FilesEvent::Imported { token, theme },
                     FilesEvent::Stored { token, image: "img".into() },
                     FilesEvent::NotDone { token, why: "Unreadable.".into() },
                 ][pick as usize / 3 % 5]
@@ -512,7 +512,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
             ][pick as usize % 3]
                 .clone()
         }
-        27 => AppEvent::Theme([crate::settings::ThemeEvent::Begin { base: None, draft: theme.clone() }, crate::settings::ThemeEvent::Save, crate::settings::ThemeEvent::Cancel][pick as usize % 3].clone()),
+        27 => AppEvent::Theme([crate::settings::ThemeEvent::Begin { base: None, draft: theme }, crate::settings::ThemeEvent::Save, crate::settings::ThemeEvent::Cancel][pick as usize % 3].clone()),
         28 => AppEvent::ExportOf([Target::Map, Target::Page(crate::layout::PageId("land".into()))][pick as usize % 2].clone()),
         29 => AppEvent::Frames(crate::frame::FramesEvent::Undo),
         30 => AppEvent::Pages([PagesEvent::Name("Copy".into()), PagesEvent::Save(SaveAs::New), PagesEvent::Save(SaveAs::Update), PagesEvent::Discard, PagesEvent::Confirm][pick as usize % 5].clone()),
@@ -592,7 +592,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
             let failed = |request: Request| token_for(app, |r| *r == request, pick | 1);
             match (app.leaving().kind(), app.files().kind(), pick % 3) {
                 ("staying", "idle", 0) => AppEvent::Note(NoteEdit::Rename(RecordingId("r".into()), format!("Name {}", pick % 7))),
-                ("staying", "idle", _) => AppEvent::Files(FilesEvent::Start([Job::StoreImage { from: "/images/a.png".into(), use_for: ImageUse::Backdrop }, Job::ExportTheme { theme: theme.clone(), to: "/themes/x.json".into() }][pick as usize / 3 % 2].clone())),
+                ("staying", "idle", _) => AppEvent::Files(FilesEvent::Start([Job::StoreImage { from: "/images/a.png".into(), use_for: ImageUse::Backdrop }, Job::ExportTheme { theme, to: "/themes/x.json".into() }][pick as usize / 3 % 2].clone())),
                 ("staying", ..) => AppEvent::Leave(Leave::Close),
                 ("asking", ..) => AppEvent::Leaving([LeavingEvent::Discard, LeavingEvent::Discard, LeavingEvent::Save][pick as usize % 3].clone()),
                 (_, "busy", 0) => AppEvent::Files(FilesEvent::NotDone { token: failed(Request::Files), why: "Unreadable.".into() }),
