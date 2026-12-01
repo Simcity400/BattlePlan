@@ -101,7 +101,7 @@ fn light_ink_rasters_carry_the_stem_darkening_and_dark_ink_rasters_do_not() {
 fn the_atlas_evicts_unreferenced_glyphs_under_its_budget_and_refuses_when_all_are_held() {
     let text = std::sync::Arc::new(TextSystem::bundled_only());
     let shaped = text.shape("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", &style(12.0, 400, false), None);
-    let mut atlas = GlyphAtlas::new(64, 64 * 64, text.clone());
+    let mut atlas = GlyphAtlas::new(64, 64 * 64, text);
     for g in &shaped.glyphs {
         let e = atlas.acquire(InkedGlyph { id: g.id, ink: Ink::Dark });
         assert!(e.w > 0);
@@ -127,7 +127,7 @@ fn a_refused_glyph_keeps_its_reference_and_is_placed_when_space_opens() {
     let text = std::sync::Arc::new(TextSystem::bundled_only());
     let ids: Vec<InkedGlyph> = text.shape("ABC", &style(12.0, 400, false), None).glyphs.iter().map(|g| InkedGlyph { id: g.id, ink: Ink::Dark }).collect();
     let [a, b, c] = ids[..] else { panic!("three glyphs") };
-    let mut atlas = GlyphAtlas::new(16, 16 * 16, text.clone());
+    let mut atlas = GlyphAtlas::new(16, 16 * 16, text);
     assert!(atlas.acquire(a).w > 0);
     assert_eq!(atlas.acquire(b).w, 0);
     atlas.release(a);
@@ -378,7 +378,7 @@ fn the_glyph_atlas_rasterises_with_its_own_text_system() {
     let b = TextSystem::bundled_only();
     let id = a.shape("A", &style(12.0, 400, false), None).glyphs[0].id;
     let foreign = InkedGlyph { id: b.shape("A", &style(12.0, 400, false), None).glyphs[0].id, ink: Ink::Dark };
-    let mut atlas = GlyphAtlas::new(64, 64 * 64, a.clone());
+    let mut atlas = GlyphAtlas::new(64, 64 * 64, a);
     assert_eq!(atlas.acquire(foreign), crate::AtlasEntry::default());
     assert_eq!(atlas.stats().resident, 0, "a glyph its text system never interned was cached");
     assert!(atlas.acquire(InkedGlyph { id, ink: Ink::Dark }).w > 0);
