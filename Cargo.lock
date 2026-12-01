@@ -373,6 +373,7 @@ dependencies = [
  "wgpu",
  "widget-bars",
  "widget-core",
+ "widget-heat",
  "widget-table",
  "widget-time-chart",
  "windows-sys 0.52.0",
