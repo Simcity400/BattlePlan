@@ -136,6 +136,10 @@ pub(crate) fn take_chain(fold: &mut dyn Fold, chunk: Span, hour: i32, bytes: &mu
 
 pub(crate) trait Feed {
     fn hour(&mut self, hour: i32, folds: &mut [Folding], costs: &mut [Cost]) -> io::Result<()>;
+
+    fn faults(&mut self) -> Vec<(usize, String)> {
+        Vec::new()
+    }
 }
 
 struct Held {
@@ -158,6 +162,7 @@ pub(crate) struct Readers<'a> {
     holders: Holders,
     fields: Vec<Vec<Vec<usize>>>,
     lends: Vec<bool>,
+    warmed: Vec<(usize, String)>,
 }
 
 impl<'a> Readers<'a> {
@@ -191,7 +196,7 @@ impl<'a> Readers<'a> {
         let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
         let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]).filter(|_| lends.contains(&true));
-        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields, lends }
+        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields, lends, warmed: Vec::new() }
     }
 
     #[cfg(test)]
@@ -247,6 +252,10 @@ impl<'a> Readers<'a> {
 }
 
 impl Feed for Readers<'_> {
+    fn faults(&mut self) -> Vec<(usize, String)> {
+        std::mem::take(&mut self.warmed)
+    }
+
     fn hour(&mut self, hour: i32, folds: &mut [Folding], costs: &mut [Cost]) -> io::Result<()> {
         let at = self.stretches.partition_point(|&(_, _, last)| last < hour);
         let Some(&(run, first, _)) = self.stretches.get(at).filter(|&&(_, first, _)| first <= hour) else {
@@ -277,8 +286,12 @@ impl Feed for Readers<'_> {
                 let mut outputs = Outputs::default();
                 self.fold(&held, true, folds, costs);
                 while held.hour < hour {
-                    for fold in folds.iter_mut() {
-                        let _ = fold.take_hour(ahead, held.hour, &mut outputs);
+                    for (index, fold) in folds.iter_mut().enumerate() {
+                        if let Err(fault) = fold.take_hour(ahead, held.hour, &mut outputs)
+                            && !self.warmed.iter().any(|(at, _)| *at == index)
+                        {
+                            self.warmed.push((index, fault.to_string()));
+                        }
                     }
                     Self::settle(&mut held);
                     let (stepped, spent) = timed(|| self.step(&mut held));
@@ -399,13 +412,18 @@ pub(crate) fn run_lanes(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams:
             }
             break;
         }
+        let warmed = feed.faults();
         for (index, fold) in folds.iter_mut().enumerate() {
+            if let Some((_, why)) = warmed.iter().find(|(at, _)| *at == index) {
+                taken[index] = Err(why.clone());
+                continue;
+            }
             let (took, spent) = timed(|| fold.take_hour(chunk, hour, &mut outputs[index]));
             costs[index].fold_ns += spent;
             taken[index] = took.map_err(|fault| fault.to_string());
         }
-        for lane in streams.iter_mut().filter(|lane| lane.done.is_none()) {
-            if taken[lane.fold].is_err() {
+        for lane in streams.iter_mut().filter(|lane| !matches!(lane.done, Some(Err(_)))) {
+            if taken[lane.fold].is_err() || matches!(folds[lane.fold], Folding::Idle) {
                 continue;
             }
             let (refusal, spent) = timed(|| lane.take(chunk, hour, &mut outputs[lane.fold].series, &mut folds[lane.fold]));
