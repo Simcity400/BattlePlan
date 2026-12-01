@@ -703,7 +703,7 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     assert!(chart_model.gap_spans().iter().all(|g| g.reason == GAP || g.reason.contains("read only in part")), "each gap says why");
     assert_eq!(**chart_model, *native_world_chart(&shown, hour), "the stepped chart is its window projected at the hour");
     let (_, said) = chart_model.series.value_at(&widget_core::model::RowKey::from("100"), hour).unwrap();
-    assert_eq!(said.measured(), Some(widget_core::Fixed::new(i128::from(score(0, hour)), native_world::game_score::POINTS_DECIMALS).unwrap()), "a stored score is the game's points times 100,000, and the chart says the points");
+    assert_eq!(said.measured(), Some(widget_core::Fixed::new(i128::from(score(0, hour)), native_world::score::TOTAL.decimals).unwrap()), "a stored score is the game's points times 100,000, and the chart says the points");
     let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
     let (window, _) = page.hosted(1).shows().unwrap();
     assert_eq!(**runs, *views::history::timeline(&native_diplomacy::subjects_view::LOOK, window.slice().unwrap(), hour).unwrap());

@@ -148,10 +148,6 @@ fn appearance(settings: &Settings) -> scene_style::Appearance {
             app_state::settings::ChartMotion::Smooth => scene_style::ChartMotion::Smooth,
             app_state::settings::ChartMotion::Cinematic => scene_style::ChartMotion::Cinematic,
         },
-        country_colours: match look.country_colours {
-            app_state::settings::CountryColours::Raw => scene_style::CountryColours::Raw,
-            app_state::settings::CountryColours::Fixed => scene_style::CountryColours::Fixed,
-        },
     }
 }
 
