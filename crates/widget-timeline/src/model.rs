@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Log, LogDelta, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
+pub use widget_core::model::Darkness;
 use widget_core::value::{Reason, Text};
 use widget_core::{Art, TextValue};
 
@@ -140,6 +141,7 @@ pub enum Height {
 pub struct Gap {
     pub first: i32,
     pub last: Option<i32>,
+    pub kind: Darkness,
     pub reason: Reason,
 }
 
@@ -697,8 +699,8 @@ impl TimelineBuilder {
         self
     }
 
-    pub fn gap(&mut self, first: i32, last: Option<i32>, reason: Reason) -> &mut Self {
-        self.spec.gaps.push(Gap { first, last, reason });
+    pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: Reason) -> &mut Self {
+        self.spec.gaps.push(Gap { first, last, kind, reason });
         self
     }
 
@@ -786,13 +788,15 @@ impl Codec for Gap {
     fn encode(&self, w: &mut Writer) {
         w.i64(i64::from(self.first));
         w.opt(&self.last, |w, l| w.i64(i64::from(*l)));
+        self.kind.encode(w);
         self.reason.encode(w);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let first = hour_of(r)?;
         let last = r.opt(hour_of)?;
-        Ok(Gap { first, last, reason: Reason::decode(r)? })
+        let kind = Darkness::decode(r)?;
+        Ok(Gap { first, last, kind, reason: Reason::decode(r)? })
     }
 }
 
