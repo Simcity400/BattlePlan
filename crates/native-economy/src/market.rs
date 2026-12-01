@@ -416,7 +416,6 @@ pub trait Rows: Send + 'static {
     const TABLE: TableId;
     const WHAT: &'static str;
     const EXTRA: Option<TableId> = None;
-    const PARTIAL: bool = false;
 
     fn columns() -> Vec<Column>;
 
@@ -548,15 +547,9 @@ impl<R: Rows> Market<R> {
         self.owners.insert(key, Owner { rows: ids, variants });
     }
 
-    fn population(&self, main: &In<'_>, truncated: bool) -> Population {
-        let mut why: Vec<String> = Vec::new();
-        if truncated {
-            why.push(format!("{} are listed only where they were read at this hour: {}", R::WHAT, main.refusal(R::TABLE)));
-        }
-        if let Some((_, first)) = self.broken.first_key_value() {
-            why.push(format!("{} rows of {} are not listed because they do not read: {first}", self.broken.len(), R::TABLE.words()));
-        }
-        Population { refused: (!why.is_empty()).then(|| reason(&why.join("; "))), unplaced: 0, breakdown: None }
+    fn population(&self) -> Population {
+        let refused = self.broken.first_key_value().map(|(_, first)| reason(&format!("{} rows of {} are not listed because they do not read: {first}", self.broken.len(), R::TABLE.words())));
+        Population { refused, unplaced: 0, breakdown: None }
     }
 }
 
@@ -567,11 +560,10 @@ impl<R: Rows> Fold for Market<R> {
         if let Some(why) = held.holding().refused() {
             return self.refuse(why.to_owned());
         }
-        let truncated = R::PARTIAL && !main.complete() && main.rows().iter().any(|&(slot, _)| main.witnessed(slot));
-        if !main.complete() && !truncated {
+        if !main.complete() {
             return self.refuse(format!("{} are not known at this hour: {}", R::WHAT, main.refusal(R::TABLE)));
         }
-        let mut all = truncated || main.whole || main.moved;
+        let mut all = main.whole || main.moved;
         if self.refused.take().is_some() {
             self.shown.refuse(None);
             all = true;
@@ -589,9 +581,7 @@ impl<R: Rows> Fold for Market<R> {
             self.extras.clear();
             self.broken.clear();
             for (slot, key) in main.rows() {
-                if !truncated || main.witnessed(slot) {
-                    self.build(at, held, main, extra, slot, key);
-                }
+                self.build(at, held, main, extra, slot, key);
             }
         } else {
             for &(_, key) in main.deleted() {
@@ -614,7 +604,7 @@ impl<R: Rows> Fold for Market<R> {
                 }
             }
         }
-        let population = self.population(&main, truncated);
+        let population = self.population();
         self.shown.populate(population);
     }
 
