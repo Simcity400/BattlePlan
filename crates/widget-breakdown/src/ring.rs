@@ -273,6 +273,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let names = spec.names_in_ring && !narrow && !hatched_ring;
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     let mut slices = Vec::new();
+    let mut hidden = Vec::new();
     let mut entries = vec![Entry { piece: Piece::Whole, name: label(&spec.label), span: (0.0, 0.0), node: None }];
     let wide = (inner.0, outer.1);
     for (n, arc) in now.iter().enumerate() {
@@ -354,7 +355,11 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 }
                 shown_as(&mut picture, &c.subject(*row), "slice", if *hatched { Shown::Partial } else { Shown::Exact });
                 slices.push(Slice { piece: arc.piece.clone(), radii: outer, a0: arc.a0, a1: arc.a1, then: to });
-                if !show_legend {
+                if show_legend {
+                    if let Some(p) = c.tree.parent[*row] {
+                        hidden.push((arc.piece.clone(), p));
+                    }
+                } else {
                     let it = c.item(*row);
                     entries.push(Entry { piece: arc.piece.clone(), name: c.model.rows.cell(*row, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((arc_bounds(centre, outer.1, arc.a0, arc.a1), item_spoken(c, &it))) });
                 }
@@ -455,9 +460,19 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         entries.extend(more);
         area
     });
+    let listed: std::collections::HashMap<&Piece, usize> = entries.iter().enumerate().map(|(i, e)| (&e.piece, i)).collect();
+    let unlisted = hidden
+        .into_iter()
+        .filter(|(piece, _)| !listed.contains_key(piece))
+        .map(|(piece, p)| {
+            let parent = Piece::Row(c.model.rows.rows()[p].key.clone());
+            let at = listed.get(&parent).copied().unwrap_or(0);
+            (piece, at)
+        })
+        .collect();
     composition_shown(c, &mut picture);
     let ring = Some(RingGeo { centre, inner, outer: if w2 < st.outer_min { (0.0, 0.0) } else { outer }, slices, bounds });
-    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, ring, open, expandable, composition: Default::default() }
+    BreakdownLayout { body, form: Form::Ring, narrow, cols: c.cols.clone(), picture, picture_hits: hits, picture_stamp: Stamp::fresh(), whole_rect, list, entries, unlisted, ring, open, expandable, composition: Default::default() }
 }
 
 fn centre_marks(c: &Ctx2<'_, '_>, hole: Rect, wide: f32, narrow: bool, nothing: bool, marks: &mut Vec<Mark>) -> Rect {
