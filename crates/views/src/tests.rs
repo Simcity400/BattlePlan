@@ -272,7 +272,7 @@ fn a_gone_row_has_no_line_from_that_hour_and_a_missing_one_with_the_absence_text
         let read = dataset::chart_read::read(source, None, 0, last, 4).unwrap();
         let gains: Vec<(i32, crate::window::Gain)> = read.gains.iter().map(|g| (0, crate::window::Gain::Series(g.clone()))).collect();
         let edge = read.edge.clone();
-        let window = crate::window::Window::new(crate::window::Base::Series(read), 0, last, gains);
+        let window = crate::window::Window::new(crate::window::Base::Series(Box::new(read)), 0, last, gains);
         (crate::series::chart(&look, &crate::window::Slice { window, through: last }, last).unwrap(), edge)
     };
     let (read_whole, _) = chart(&mut source, 40);
@@ -339,7 +339,7 @@ impl Played {
         let gains = tagged(std::mem::take(&mut read.gains), shift);
         let edge = read.edge.clone();
         let from = i32::try_from(dataset::level::bucket_start(read.first, shift)).unwrap().max(source.chunks[0].first());
-        Played { window: crate::window::Window::new(crate::window::Base::Series(read), from, last, gains), edge, shift }
+        Played { window: crate::window::Window::new(crate::window::Base::Series(Box::new(read)), from, last, gains), edge, shift }
     }
 
     fn slice(&self, through: i32) -> crate::window::Slice {
