@@ -3,10 +3,10 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dataset::{Instance, Recording, State, StateCodec};
-use timeline::{Cache, Cursor, Quality, Span};
+use dataset::{Instance, Level, Recording, Registration, State, StateCodec};
+use timeline::{Cache, CacheKey, Cursor, Quality, Span, StreamCursor};
 
-use crate::drive::{Feed, Readers};
+use crate::drive::{Feed, Folding, Readers};
 use crate::{Cost, Opened, fold_of};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,7 +108,7 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
             let inside: Vec<i32> = wanted.iter().copied().filter(|&h| chunk.contains(h)).collect();
             let Some(&last) = inside.last() else { continue };
             let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
-            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
+            let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset], &opened.facts);
             let mut costs = [Cost::default()];
             let mut scratch = Vec::new();
             for hour in chunk.first()..=last {
@@ -126,9 +126,151 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
     })
 }
 
+fn registration(instance: &Instance) -> io::Result<Registration> {
+    catalogue::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("{instance} cannot be verified or compared: it is not a catalogued dataset")))
+}
+
 pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
-    let dataset = fold_of(instance)?;
-    opened.source.in_scope(|| verify_with(&opened.recording, opened.span, cache, instance, stop, |chunk, cursor, out| against_fresh(opened, dataset, instance, chunk, cursor, stop, out)))
+    let registration = registration(instance)?;
+    let mut out = match registration {
+        Registration::Chain(dataset) => opened.source.in_scope(|| verify_with(&opened.recording, opened.span, cache, instance, stop, |chunk, cursor, out| against_fresh(opened, dataset, instance, chunk, cursor, stop, out)))?,
+        Registration::Stream(_) => Verified::default(),
+    };
+    if registration.streams().is_some() && !out.stopped {
+        opened.source.in_scope(|| verify_streams(opened, cache, registration, instance, stop, &mut out))?;
+    }
+    Ok(out)
+}
+
+fn level_name(level: Level) -> String {
+    match level {
+        Level::Hour => "hour stream".to_owned(),
+        Level::Shift(shift) => format!("level of {} hours", 1u64 << shift),
+    }
+}
+
+fn first_hour(level: Level, entry: i32) -> i32 {
+    match level {
+        Level::Hour => entry,
+        Level::Shift(shift) => i32::try_from(i64::from(entry) << shift).unwrap_or(entry),
+    }
+}
+
+fn whereabouts(instance: &Instance, chunk: Span, level: Level) -> String {
+    format!("{instance} hours {}..{}, {}", chunk.first(), chunk.last(), level_name(level))
+}
+
+enum Stream {
+    Absent,
+    Damaged(String),
+    Held { entries: Vec<(i32, Vec<u8>)>, whole: bool },
+}
+
+fn read_stream(path: &std::path::Path, key: &CacheKey, span: Span) -> io::Result<Stream> {
+    let mut cursor = match StreamCursor::open(path, key, span) {
+        Ok(cursor) => cursor,
+        Err(timeline::Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(Stream::Absent),
+        Err(timeline::Error::InUse) => return Ok(Stream::Absent),
+        Err(timeline::Error::Corrupt(why) | timeline::Error::Mismatch(why)) => return Ok(Stream::Damaged(why.to_owned())),
+        Err(timeline::Error::Codec(why)) => return Ok(Stream::Damaged(why.to_string())),
+        Err(timeline::Error::ForeignKey) => return Ok(Stream::Damaged("the file holds another unit's stream".to_owned())),
+        Err(other) => return Err(error(other)),
+    };
+    match cursor.verify() {
+        Ok(None) => {}
+        Ok(Some(hour)) => return Ok(Stream::Damaged(format!("its checksums fail at entry {hour}"))),
+        Err(timeline::Error::Corrupt(why)) => return Ok(Stream::Damaged(why.to_owned())),
+        Err(other) => return Err(error(other)),
+    }
+    let through = cursor.frontier().fine_through;
+    let mut entries = Vec::new();
+    if through >= span.first() {
+        cursor.each_hour(span.first(), through, |entry, bytes| entries.push((entry, bytes.to_vec()))).map_err(error)?;
+    }
+    Ok(Stream::Held { entries, whole: through == span.last() })
+}
+
+fn held_stream(read: Stream, at: impl Fn() -> String, side: &str, hour: i32, out: &mut Verified) -> Option<(Vec<(i32, Vec<u8>)>, bool)> {
+    match read {
+        Stream::Held { entries, whole } => Some((entries, whole)),
+        Stream::Absent => {
+            out.not_exact += 1;
+            None
+        }
+        Stream::Damaged(why) => {
+            out.damaged += 1;
+            out.first_difference.get_or_insert((hour, format!("{}: the stored file{side} is damaged: {why}", at())));
+            None
+        }
+    }
+}
+
+fn verify_streams(opened: &Opened, cache: &Cache, registration: Registration, instance: &Instance, stop: &AtomicBool, out: &mut Verified) -> io::Result<()> {
+    for chunk in dataset::chunks(opened.span) {
+        let keys = crate::streams::stream_keys(&opened.recording, instance, chunk);
+        let Some((hours, whole)) = held_stream(read_stream(&cache.stream_path(&keys[0].1), &keys[0].1, chunk)?, || whereabouts(instance, chunk, Level::Hour), "", chunk.first(), out) else { continue };
+        let mut folds = vec![Folding::open(registration, instance, &opened.facts)];
+        let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
+        let mut costs = [Cost::default()];
+        let mut scratch = Vec::new();
+        for (hour, stored) in &hours {
+            if stop.load(Ordering::Relaxed) {
+                out.stopped = true;
+                return Ok(());
+            }
+            feed.hour(*hour, &mut folds, &mut costs)?;
+            if registration.chain() {
+                folds[0].chain().take(&mut scratch);
+                scratch.clear();
+            }
+            let mut fresh = Vec::new();
+            if *hour == chunk.first() {
+                folds[0].stream_take(&mut scratch);
+                scratch.clear();
+                folds[0].stream_seed(&mut fresh);
+            } else {
+                folds[0].stream_take(&mut fresh);
+            }
+            out.compared += 1;
+            if fresh == *stored {
+                out.equal += 1;
+            } else if out.first_difference.is_none() {
+                out.first_difference = Some((*hour, format!("{}: the stored hour is not what a fresh fold of the recording writes", whereabouts(instance, chunk, Level::Hour))));
+            }
+        }
+        if !whole {
+            out.not_exact += 1;
+            continue;
+        }
+        let levels = match dataset::level::build(chunk, &hours) {
+            Ok(levels) => levels,
+            Err(why) => {
+                out.first_difference.get_or_insert((chunk.first(), format!("{}: the stored hours do not build levels: {why}", whereabouts(instance, chunk, Level::Hour))));
+                continue;
+            }
+        };
+        for ((level, key), expected) in keys.iter().skip(1).zip(&levels) {
+            let at = || whereabouts(instance, chunk, *level);
+            let Some((stored, _)) = held_stream(read_stream(&cache.stream_path(key), key, level.span(chunk))?, at, "", chunk.first(), out) else { continue };
+            entries_agree(&stored, expected, *level, || format!("{}: the stored level is not the levels rebuilt from the hour stream", at()), out);
+        }
+    }
+    Ok(())
+}
+
+fn entries_agree(stored: &[(i32, Vec<u8>)], expected: &[(i32, Vec<u8>)], level: Level, why: impl Fn() -> String, out: &mut Verified) {
+    for at in 0..stored.len().max(expected.len()) {
+        out.compared += 1;
+        match (stored.get(at), expected.get(at)) {
+            (Some(a), Some(b)) if a == b => out.equal += 1,
+            (a, b) => {
+                if out.first_difference.is_none() {
+                    let entry = a.or(b).map_or(0, |(entry, _)| *entry);
+                    out.first_difference = Some((first_hour(level, entry), why()));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, instance: &Instance, stop: &AtomicBool, mut fresh: impl FnMut(Span, &mut Cursor<StateCodec>, &mut Verified) -> io::Result<bool>) -> io::Result<Verified> {
@@ -154,7 +296,7 @@ pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, inst
 
 fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
     let mut folds = vec![crate::drive::Folding::Chain((dataset.open)(instance, &opened.facts))];
-    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset]);
+    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[dataset], &opened.facts);
     let mut costs = [Cost::default()];
     let mut scratch = Vec::new();
     let frontier = cursor.frontier();
@@ -222,6 +364,36 @@ pub fn compare(opened: &Opened, cache: &Cache, other: &ReadOnly, instance: &Inst
 }
 
 pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
+    let registration = registration(instance)?;
+    let mut out = if registration.chain() { compare_chains(recording, span, cache, other, instance, stop)? } else { Verified::default() };
+    if registration.streams().is_some() && !out.stopped {
+        compare_streams(recording, span, cache, other, instance, stop, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn other_stream_path(other: &ReadOnly, cache: &Cache, key: &CacheKey) -> std::path::PathBuf {
+    let name = cache.stream_path(key).file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    other.root.join("timelines").join(format!("v{}", timeline::FORMAT_VERSION)).join(key.recording_dir()).join(name)
+}
+
+fn compare_streams(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool, out: &mut Verified) -> io::Result<()> {
+    for chunk in dataset::chunks(span) {
+        for (level, key) in crate::streams::stream_keys(recording, instance, chunk) {
+            if stop.load(Ordering::Relaxed) {
+                out.stopped = true;
+                return Ok(());
+            }
+            let at = || whereabouts(instance, chunk, level);
+            let Some((a, _)) = held_stream(read_stream(&cache.stream_path(&key), &key, level.span(chunk))?, at, "", chunk.first(), out) else { continue };
+            let Some((b, _)) = held_stream(read_stream(&other_stream_path(other, cache, &key), &key, level.span(chunk))?, at, " in the other cache", chunk.first(), out) else { continue };
+            entries_agree(&a, &b, level, || format!("{}: this cache and the other differ", at()), out);
+        }
+    }
+    Ok(())
+}
+
+fn compare_chains(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
     let mut out = Verified::default();
     for chunk in dataset::chunks(span) {
         let key = dataset::cache_key(recording, instance, chunk);

@@ -62,8 +62,16 @@ impl<D: Send + 'static> Pool<D> {
             let (queue, finished, wake) = (Arc::clone(&queue), finished.clone(), Arc::clone(&wake));
             spawned.push(std::thread::Builder::new().name(format!("battleplan work {at}")).spawn(move || {
                 loop {
-                    let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                    let Ok(task) = next else { return };
+                    let waiting = queue.lock().unwrap_or_else(PoisonError::into_inner).try_recv();
+                    let task = match waiting {
+                        Ok(task) => task,
+                        Err(mpsc::TryRecvError::Disconnected) => return,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            engine_heap::return_freed();
+                            let Ok(task) = queue.lock().unwrap_or_else(PoisonError::into_inner).recv() else { return };
+                            task
+                        }
+                    };
                     if finished.send(task()).is_err() {
                         return;
                     }
