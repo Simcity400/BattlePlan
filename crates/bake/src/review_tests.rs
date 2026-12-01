@@ -414,10 +414,11 @@ fn item_r3_10_a_variant_without_a_readable_timeline_never_hides_a_finished_one()
     let key_b = dataset::cache_key(&b.recording, &instance, span);
     let published = crate::Publication::default();
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "variant B has no readable timeline yet, so A stays discoverable");
+    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a.clone()], "variant B has no readable timeline yet, so A stays discoverable");
     let Ok(Ok(writer)) = acquire(&cache, &key_b, span, || named("hour 0")) else { panic!("variant B gets a writer") };
     publish_one(&cache, &b, &key_b, span, &published, crate::Done::Baked);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b], "once B's timeline is readable it replaces A");
+    assert_eq!(dataset::manifest_for(&cache, &b.recording).unwrap(), Some(b), "once B's timeline is readable B is published");
+    assert_eq!(dataset::manifest_for(&cache, &a.recording).unwrap(), Some(a), "beside A, which it does not touch");
     drop(writer);
 }
 
@@ -819,7 +820,7 @@ fn a_stop_ends_a_comparison_when_no_chunk_is_stored() {
 }
 
 #[test]
-fn a_displaced_manifest_comes_back_when_its_successor_is_taken_back() {
+fn a_variant_taken_back_leaves_the_earlier_one_published() {
     let root = dir("displaced");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let span = Span::new(0, 47).unwrap();
@@ -833,7 +834,7 @@ fn a_displaced_manifest_comes_back_when_its_successor_is_taken_back() {
     let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
     let publication = crate::Publication::default();
     crate::publish_job(&cache, &b, vec![(healthy, false, (unit(0), crate::Cost::default(), Ok(Done::Baked)))], &publication);
-    assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [b.clone()], "B displaced A while it bakes");
+    assert_eq!(dataset::manifest_for(&cache, &a.recording).unwrap(), Some(a.clone()), "B's publication leaves A published while B bakes");
     let held = crate::Cost { damaged: 1, ..crate::Cost::default() };
     crate::publish_job(&cache, &b, vec![(dataset::cache_key(&b.recording, &army, span), false, (unit(1), held, Ok(Done::Skipped(Skip::ReadersPresent))))], &publication);
     assert_eq!(dataset::read_manifests(&cache, &[9; 8]).unwrap(), [a], "readers are never left with nothing while A's files exist");
@@ -876,4 +877,118 @@ fn datasets_over_shared_tables_share_one_reader_per_table() {
     let alone = |dataset: &'static dataset::Dataset| drive::Readers::new(&recording.recording, &recording.stretches, &[dataset], &recording.facts).tables();
     assert_eq!((alone(army), alone(factories)), (5, 3));
     assert_eq!(drive::Readers::new(&recording.recording, &recording.stretches, &[army, factories], &recording.facts).tables(), 6, "the holder tables both read are opened once");
+}
+
+fn chains(span: Span) -> (dataset::Manifest, dataset::Manifest) {
+    let chain = |segments: &[(u32, i32, i32)]| dataset::Manifest { recording: crate::open::recording(vec![9; 8], 1, segments, None), span };
+    (chain(&[(0, 0, 47)]), chain(&[(0, 0, 23), (1, 24, 47)]))
+}
+
+fn publish_chain(cache: &Cache, manifest: &dataset::Manifest, publication: &crate::Publication) {
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    stored_unit(cache, &manifest.recording, &factories, manifest.span);
+    publish_one(cache, manifest, &dataset::cache_key(&manifest.recording, &factories, manifest.span), manifest.span, publication, Done::Baked);
+}
+
+fn finds_held_damage(cache: &Cache, manifest: &dataset::Manifest, publication: &crate::Publication) {
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let unit = Unit { instance: 1, chunk: manifest.span, pass: Pass::Fine, label: "test".into() };
+    let held = crate::Cost { damaged: 1, ..crate::Cost::default() };
+    crate::publish_job(cache, manifest, vec![(dataset::cache_key(&manifest.recording, &army, manifest.span), false, (unit, held, Ok(Done::Skipped(Skip::ReadersPresent))))], publication);
+}
+
+fn manifests(cache: &Cache) -> Vec<dataset::Manifest> {
+    dataset::read_manifests(cache, &[9; 8]).unwrap()
+}
+
+fn a_untouched(cache: &Cache, a: &dataset::Manifest, what: &str) {
+    assert_eq!(manifests(cache), [a.clone()], "{what}");
+    assert_eq!(dataset::manifest_for(cache, &a.recording).unwrap(), Some(a.clone()), "{what}");
+}
+
+#[test]
+fn a_take_back_never_puts_back_the_chain_it_takes_back() {
+    let root = dir("put-back");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let (a, b) = chains(Span::new(0, 47).unwrap());
+    publish_chain(&cache, &b, &crate::Publication::default());
+    publish_chain(&cache, &a, &crate::Publication::default());
+    finds_held_damage(&cache, &b, &crate::Publication::default());
+    assert!(manifests(&cache).iter().all(|held| *held != b), "a bake that found a unit of B damaged and held put B's manifest back in place: {:?}", manifests(&cache));
+    a_untouched(&cache, &a, "and B's take-back touched A");
+}
+
+#[test]
+fn a_finishing_bake_keeps_the_copy_another_chain_made_of_it() {
+    let root = dir("finish-keeps-copy");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let (a, b) = chains(Span::new(0, 47).unwrap());
+    let (of_a, of_b) = (crate::Publication::default(), crate::Publication::default());
+    publish_chain(&cache, &a, &of_a);
+    publish_chain(&cache, &b, &of_b);
+    finds_held_damage(&cache, &b, &of_b);
+    a_untouched(&cache, &a, "A's complete bake was lost to B's, which was taken back");
+}
+
+#[test]
+fn an_interrupted_republication_leaves_the_complete_chain_restorable() {
+    let root = dir("interrupted-republication");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let (a, b) = chains(Span::new(0, 47).unwrap());
+    publish_chain(&cache, &a, &crate::Publication::default());
+    let of_b = crate::Publication::default();
+    publish_chain(&cache, &b, &of_b);
+    dataset::write_manifest(&cache, &a).unwrap();
+    finds_held_damage(&cache, &b, &of_b);
+    a_untouched(&cache, &a, "a republication of A beside B's bake left A's complete bake unpublished");
+}
+
+#[test]
+fn a_publication_between_another_runs_displace_and_write_is_kept() {
+    let root = dir("displace-write-race");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let (a, b) = chains(Span::new(0, 47).unwrap());
+    publish_chain(&cache, &a, &crate::Publication::default());
+    dataset::write_manifest(&cache, &b).unwrap();
+    finds_held_damage(&cache, &b, &crate::Publication::default());
+    a_untouched(&cache, &a, "B's write replaced A's complete bake, published before it");
+}
+
+#[test]
+fn a_bake_that_skipped_a_busy_unit_keeps_the_displaced_copy() {
+    let root = dir("busy-skip");
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let span = Span::new(0, 47).unwrap();
+    let (a, b) = chains(span);
+    publish_chain(&cache, &a, &crate::Publication::default());
+    let factories = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    stored_unit(&cache, &b.recording, &factories, span);
+    let unit = |instance: usize| Unit { instance, chunk: span, pass: Pass::Fine, label: "test".into() };
+    let outcomes = vec![
+        (dataset::cache_key(&b.recording, &factories, span), false, (unit(0), crate::Cost::default(), Ok(Done::Baked))),
+        (dataset::cache_key(&b.recording, &army, span), false, (unit(1), crate::Cost::default(), Ok(Done::Skipped(Skip::WriterBusy)))),
+    ];
+    crate::publish_job(&cache, &b, outcomes, &crate::Publication::default());
+    finds_held_damage(&cache, &b, &crate::Publication::default());
+    a_untouched(&cache, &a, "a bake of B that left a unit to another writer, then lost B to damage, took A with it");
+}
+
+#[test]
+fn a_run_that_skipped_a_unit_does_not_end_complete() {
+    let mut second = unit(Pass::Coarse);
+    second.instance = 1;
+    let units = [unit(Pass::Coarse), second];
+    let (_, ended) = crate::run_units(
+        &units,
+        1,
+        &AtomicBool::new(false),
+        &|_| {},
+        |u: &Unit, _: &mut ()| {
+            let done = if u.instance == 0 { Done::Baked } else { Done::Skipped(Skip::WriterBusy) };
+            vec![(u.clone(), crate::Cost::default(), Ok(done))]
+        },
+        |_| None,
+    );
+    assert!(matches!(ended, Ended::Skipped), "a run that left a unit to another writer reported every unit baked: {ended:?}");
 }

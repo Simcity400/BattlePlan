@@ -180,8 +180,18 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| text.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect()
 }
 
+fn manifest_name(recording: &Recording) -> String {
+    let mut key = CacheKey::new(recording.key_bytes(), u32::try_from(recording.branch).unwrap_or(u32::MAX), ViewKey::new("manifest"), 0);
+    if let Some((content, language)) = &recording.content {
+        key = key.with_content(content.to_vec(), language.clone());
+    }
+    let mut low = [0u8; 16];
+    low.copy_from_slice(&blake3::hash(&key.canonical()).as_bytes()[..16]);
+    format!("branch-{:020}{:039}", recording.branch, u128::from_le_bytes(low))
+}
+
 pub fn manifest_path(cache: &timeline::Cache, recording: &Recording) -> std::path::PathBuf {
-    manifest_dir(cache, &recording.identity).join(format!("branch-{}.manifest", recording.branch))
+    manifest_dir(cache, &recording.identity).join(format!("{}.manifest", manifest_name(recording)))
 }
 
 pub fn write_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
@@ -204,7 +214,7 @@ language={language}
     }
     let path = manifest_path(cache, &manifest.recording);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let temp = dir.join(format!("branch-{}.{}-{stamp:x}-{}.manifest-tmp", manifest.recording.branch, std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let temp = dir.join(format!("{}.{}-{stamp:x}-{}.manifest-tmp", manifest_name(&manifest.recording), std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&temp, text)?;
     let mut tries = 0;
     loop {
@@ -245,10 +255,6 @@ fn parse_manifest(text: &str) -> Option<Manifest> {
     Some(Manifest { recording: Recording { identity, branch, segments, content }, span })
 }
 
-fn displaced_path(cache: &timeline::Cache, recording: &Recording) -> std::path::PathBuf {
-    manifest_dir(cache, &recording.identity).join(format!("branch-{}.displaced", recording.branch))
-}
-
 fn held_manifest(path: &Path) -> io::Result<Option<(String, Option<Manifest>)>> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
@@ -267,38 +273,32 @@ fn absent_ok(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-pub fn displace_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
-    let Some((text, held)) = held_manifest(&manifest_path(cache, &manifest.recording))? else { return Ok(()) };
-    match held {
-        Some(held) if held != *manifest && held.recording.identity == manifest.recording.identity => std::fs::write(displaced_path(cache, &manifest.recording), text),
-        _ => Ok(()),
-    }
-}
-
 pub fn take_back_manifest(cache: &timeline::Cache, manifest: &Manifest) -> io::Result<()> {
     let path = manifest_path(cache, &manifest.recording);
     if held_manifest(&path)?.is_some_and(|(_, held)| held.as_ref() == Some(manifest)) {
         absent_ok(std::fs::remove_file(&path))?;
     }
-    let displaced = displaced_path(cache, &manifest.recording);
-    match held_manifest(&displaced)? {
-        Some((_, Some(_))) => std::fs::rename(&displaced, &path),
-        Some((_, None)) => absent_ok(std::fs::remove_file(&displaced)),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
-pub fn settle_manifest(cache: &timeline::Cache, recording: &Recording) -> io::Result<()> {
-    absent_ok(std::fs::remove_file(displaced_path(cache, recording)))
+pub fn manifest_for(cache: &timeline::Cache, recording: &Recording) -> io::Result<Option<Manifest>> {
+    let Some((_, Some(held))) = held_manifest(&manifest_path(cache, recording))? else { return Ok(None) };
+    Ok(Some(held).filter(|held| held.recording == *recording))
 }
 
-pub fn manifest_for(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &[(u32, i32, i32)]) -> io::Result<Option<Manifest>> {
-    let probe = Recording { identity: identity.to_vec(), branch, segments: Vec::new(), content: None };
-    let Some((_, Some(held))) = held_manifest(&manifest_path(cache, &probe))? else { return Ok(None) };
-    Ok(Some(held).filter(|held| held.recording.identity == identity && held.recording.branch == branch && held.recording.segments == segments))
+pub fn chain_manifests(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &[(u32, i32, i32)]) -> io::Result<Vec<Manifest>> {
+    let mut out: Vec<(std::time::SystemTime, Manifest)> = listed(cache, identity)?.into_iter().filter(|(_, m)| m.recording.branch == branch && m.recording.segments == segments).collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(out.into_iter().map(|(_, m)| m).collect())
 }
 
 pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<Manifest>> {
+    let mut out: Vec<Manifest> = listed(cache, identity)?.into_iter().map(|(_, m)| m).collect();
+    out.sort_by_key(|m| std::cmp::Reverse(hours(m.span)));
+    Ok(out)
+}
+
+fn listed(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Vec<(std::time::SystemTime, Manifest)>> {
     let dir = manifest_dir(cache, identity);
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(&dir) {
@@ -312,9 +312,10 @@ pub fn read_manifests(cache: &timeline::Cache, identity: &[u8]) -> io::Result<Ve
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let parsed = parse_manifest(&text);
-        out.extend(parsed.filter(|m| m.recording.identity == identity));
+        let named = |m: &Manifest| path.file_stem().and_then(|s| s.to_str()) == Some(manifest_name(&m.recording).as_str());
+        let Some(manifest) = parse_manifest(&text).filter(|m| m.recording.identity == identity && named(m)) else { continue };
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        out.push((modified, manifest));
     }
-    out.sort_by_key(|m| std::cmp::Reverse(hours(m.span)));
     Ok(out)
 }
