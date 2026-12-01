@@ -220,9 +220,9 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
         return Err(format!("a press holds the hour {} outside {first}..={last}", p.hour));
     }
     if let Some(crate::Zoom::Window(a, z)) = s.zoom
-        && !(inside(a) && inside(z) && a < z)
+        && !(inside(a) && a < z)
     {
-        return Err(format!("a zoom window {a}..{z} outside {first}..={last}"));
+        return Err(format!("a zoom window {a}..{z} starts outside {first}..={last}"));
     }
     let line = |k: &RowKey| m.series.line(k).is_some();
     for (what, k) in [("selected", &s.line), ("focused", &s.focus)] {
@@ -259,7 +259,7 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
 }
 
 #[test]
-fn a_zoom_made_against_a_longer_recording_settles_inside_the_shorter_one() {
+fn a_zoom_made_at_a_later_hour_keeps_its_requested_end_when_the_shown_hour_moves_back() {
     let kit = Kit::new();
     let cx = kit.cx();
     let model = |hour: i32| {
@@ -274,6 +274,7 @@ fn a_zoom_made_against_a_longer_recording_settles_inside_the_shorter_one() {
     let _ = panel.wheel(&cx, Point::new(79.94, 85.2), Point::new(0.0, -1.0));
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!(names_only_what_is_displayed(&panel), Ok(()));
+    assert!(matches!(panel.state().zoom, Some(crate::Zoom::Window(a, z)) if a <= H1936 + 24 && z > H1936 + 24), "the zoom keeps the end it was given: {:?}", panel.state().zoom);
 }
 
 proptest! {
