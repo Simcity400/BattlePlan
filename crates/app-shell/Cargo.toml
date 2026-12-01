@@ -63,6 +63,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 libc.workspace = true
 
 [dev-dependencies]
+dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
 replay = { workspace = true, features = ["test-support"] }

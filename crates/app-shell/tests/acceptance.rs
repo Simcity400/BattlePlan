@@ -85,10 +85,24 @@ fn synthetic(path: &Path) {
 }
 
 fn synthetic_of(path: &Path, campaign: &[u8]) {
-    use dashboard_core::test_fixtures::{records, source};
-    let frames = (0..48).map(|hour| source(1, hour, Some(1))).collect();
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), campaign.into(), &[records(1, frames)]).unwrap();
-    std::fs::write(path, replay.bytes()).unwrap();
+    synthetic_hours(path, campaign, 48);
+}
+
+fn synthetic_hours(path: &Path, campaign: &[u8], hours: i32) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static BUILT: OnceLock<Mutex<HashMap<(Vec<u8>, i32), Vec<u8>>>> = OnceLock::new();
+    let cache = BUILT.get_or_init(Mutex::default);
+    let key = (campaign.to_vec(), hours);
+    let bytes = cache.lock().unwrap().get(&key).cloned();
+    match bytes {
+        Some(bytes) => std::fs::write(path, bytes).unwrap(),
+        None => {
+            dashboard_base::test_fixtures::bakeable_recording(path, campaign, hours);
+            let bytes = std::fs::read(path).unwrap();
+            cache.lock().unwrap().insert(key, bytes);
+        }
+    }
 }
 
 fn frames(count: u32) -> Value {
