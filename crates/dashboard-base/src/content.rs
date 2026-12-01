@@ -100,6 +100,24 @@ impl dataset::NameSource for RecordedNames {
         crate::catalogue::localised(&self.0, key, crate::catalogue::View::Scripted).map(Some)
     }
 
+    fn format(&self, key: &str, args: &[(&str, dataset::Arg<'_>)]) -> Result<Option<String>, String> {
+        if self.0.get(key).is_none() {
+            return Ok(None);
+        }
+        let args: Vec<(&str, localisation::Argument<'_>)> = args
+            .iter()
+            .map(|&(name, arg)| {
+                let arg = match arg {
+                    dataset::Arg::Text(text) => localisation::Argument::Text(text),
+                    dataset::Arg::Int(value) => localisation::Argument::Int32(value),
+                    dataset::Arg::Fixed5(value) => localisation::Argument::Fixed5(value),
+                };
+                (name, arg)
+            })
+            .collect();
+        crate::catalogue::localised_with(&self.0, key, &args, crate::catalogue::View::Scripted).map(Some)
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         hash.update(&(self.0.len() as u64).to_le_bytes());
         for (key, value) in self.0.iter() {
@@ -178,6 +196,24 @@ pub fn check_replay(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn recorded_names_fill_a_template_through_the_recorded_formatter() {
+        use dataset::{Arg, NameSource};
+        let localisation: content_reader_localisation::localisation::Localisation = [
+            ("ZZ_HELD_BY".to_owned(), "Held by $WHO$".to_owned()),
+            ("ZZ_COUNTED".to_owned(), "$NUM$ quills".to_owned()),
+            ("ZZ_SCRIPTED".to_owned(), "[Root.GetName] quills".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let names = super::RecordedNames(std::sync::Arc::new(localisation));
+        assert_eq!(names.format("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]), Ok(Some("Held by Quorl".to_owned())));
+        assert_eq!(names.format("ZZ_COUNTED", &[("NUM", Arg::Int(7))]), Ok(Some("7 quills".to_owned())));
+        assert_eq!(names.format("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]), Ok(None));
+        let scripted = names.format("ZZ_SCRIPTED", &[]).unwrap_err();
+        assert!(scripted.contains("[Root.GetName]"), "a scripted expression is refused by name: {scripted}");
+    }
 
     #[test]
     fn warm_checked_surfaces_content_load_failures() {
