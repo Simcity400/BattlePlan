@@ -14,6 +14,24 @@ enum Expect {
     Refuse { text: bool },
 }
 
+const RESTRUCTURED: &str = "this design changes which glass surfaces exist or which setting owns them: regenerate and rebuild, then check";
+
+fn structure(text: &str) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let names = |surfaces: &[GlassSurface]| surfaces.iter().map(|s| s.name().to_owned()).collect::<BTreeSet<_>>();
+    let built = [("surfaces", names(&GlassSurface::ALL)), ("owner glass", names(GLASS_SETTING.surfaces)), ("owner chromeGlass", names(CHROME_GLASS_SETTING.surfaces))];
+    for (record, wanted) in built {
+        let words = record.split(' ').count();
+        let handed: Option<BTreeSet<String>> = text.lines().find(|line| line.split(' ').take(words).eq(record.split(' '))).map(|line| line.split(' ').skip(words).map(str::to_owned).collect());
+        match handed {
+            Some(handed) if handed == wanted => {}
+            Some(handed) => return Err(format!("{RESTRUCTURED} ({record}: {handed:?}, built with {wanted:?})")),
+            None => return Err(format!("{RESTRUCTURED} (no {record} record)")),
+        }
+    }
+    Ok(())
+}
+
 struct ModeData {
     sources: [Option<Source>; ColourRole::COUNT],
     order: Vec<ColourRole>,
@@ -171,6 +189,7 @@ fn parse(text: &str) -> Handed {
             "source" => modes[mode_of(t[1])].sources[role(t[2]) as usize] = Some(source(&t[3..])),
             "gate" => panel = Some((role(t[1]), role(t[2]), role(t[3]), number(t[4]), number(t[5]), number(t[6]), number(t[7]), number(t[8]), number(t[9]))),
             "lights" => lights = t[1..].iter().map(|n| role(n)).collect(),
+            "surfaces" | "owner" => {}
             "glass" => glass[surface(t[1]) as usize] = Some((role(t[2]), role(t[3]))),
             "band" => bands[mode_of(t[1])] = (number(t[2]), number(t[3])),
             "pending" => pending.push((leak(t[1]), number(t[2]))),
@@ -406,7 +425,17 @@ fn every_design_handed_as_data_derives_themes_that_draw_what_the_gate_passes() {
     let mut files: Vec<_> = std::fs::read_dir(Path::new(&folder)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "design")).collect();
     files.sort();
     assert_eq!(files.len(), count, "{folder}");
-    let handed: Vec<Handed> = files.iter().map(|f| parse(&std::fs::read_to_string(f).unwrap())).collect();
+    let mut handed = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        let restructured = text.lines().any(|line| line == "expect restructured");
+        match (structure(&text), restructured) {
+            (Err(why), true) => assert!(why.starts_with(RESTRUCTURED), "{}: {why}", file.display()),
+            (Err(why), false) => panic!("{}: {why}", file.display()),
+            (Ok(()), true) => panic!("{}: a design that keeps the build's glass structure was handed as restructured", file.display()),
+            (Ok(()), false) => handed.push(parse(&text)),
+        }
+    }
     let base = handed.iter().find(|h| h.label == "base").expect("a base design");
     let base_derived = derive(&base.views());
     let built_in = derive(&[Mode::Dark, Mode::Light].map(ModeDesign::live));
