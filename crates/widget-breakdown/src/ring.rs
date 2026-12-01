@@ -296,7 +296,8 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                 if let Split::Withheld(_) = it.split {
                     shown_as(&mut picture, &subject, "split", Shown::Withheld);
                 }
-                let thick = (arc.a1 - arc.a0) * f32::midpoint(inner.0, inner.1) >= cx.ty(st.sector_share_font).size;
+                let (o0, o1) = (arc.a0.max(to.0), arc.a1.min(to.1));
+                let thick = (o1 - o0) * f32::midpoint(inner.0, inner.1) >= cx.ty(st.sector_share_font).size;
                 if !hatched_ring && thick {
                     let share = it.share.as_ref().filter(|s| !s.text().look.is_missing());
                     let on = crate::layout::on_fill(shownc, cx);
@@ -308,14 +309,14 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
                         if names {
                             let w = nt.width.max(stt.width + tab_w);
                             let h = nt.ascent + nt.descent + stt.ascent + stt.descent;
-                            place_box(w, h, centre, inner, arc.a0, arc.a1, cx).map(|p| (p, Some((nt.clone(), w, h)), Some((stt, tab_w))))
+                            place_box(w, h, centre, inner, o0, o1, cx).map(|p| (p, Some((nt.clone(), w, h)), Some((stt, tab_w))))
                         } else {
                             let w = stt.width + tab_w;
                             let h = stt.ascent + stt.descent;
-                            place_box(w, h, centre, inner, arc.a0, arc.a1, cx).map(|p| (p, None, Some((stt, tab_w))))
+                            place_box(w, h, centre, inner, o0, o1, cx).map(|p| (p, None, Some((stt, tab_w))))
                         }
                     });
-                    let placed = placed.or_else(|| names.then(|| place_box(nt.width, nt.ascent + nt.descent, centre, inner, arc.a0, arc.a1, cx).map(|p| (p, Some((nt.clone(), nt.width, nt.ascent + nt.descent)), None))).flatten());
+                    let placed = placed.or_else(|| names.then(|| place_box(nt.width, nt.ascent + nt.descent, centre, inner, o0, o1, cx).map(|p| (p, Some((nt.clone(), nt.width, nt.ascent + nt.descent)), None))).flatten());
                     if let Some((p, name_line, share_line)) = placed {
                         let total_h = name_line.as_ref().map_or(0.0, |(t, _, _)| t.ascent + t.descent) + share_line.as_ref().map_or(0.0, |(t, _)| t.ascent + t.descent);
                         let mut top = p.y - f32::midpoint(total_h, 0.0);
