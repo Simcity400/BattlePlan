@@ -8,7 +8,7 @@ use widget_core::value::Direction;
 use widget_core::{Reason, TextValue, Value};
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, countries};
-use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View, register};
+use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 
 const MODE: OptionSpec = OptionSpec {
     name: "mode",
@@ -16,7 +16,7 @@ const MODE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top bar")], default: "available" },
 };
 const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by type", kind: OptionKind::Toggle { default: false } };
-const READS: &[Read] = &[Read { dataset: "world.factories", params: &[] }];
+const READS: &[Read] = &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }];
 
 fn groups(o: &Options) -> Parts {
     Parts::Columns(FACTORY_GROUPS.iter().map(|g| Arc::from(format!("{g}.{}", o.choice(MODE.name)))).collect())
@@ -40,7 +40,6 @@ pub static RACE: View = View {
     choose: None,
     program: Program::Bars(race),
 };
-register!(RACE);
 
 pub static MIX: View = View {
     kind: "factories",
@@ -54,7 +53,6 @@ pub static MIX: View = View {
     choose: None,
     program: Program::Bars(|o| countries(Bind::shares(&format!("all.{}", o.choice(MODE.name)), groups(o)), o)),
 };
-register!(MIX);
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";
 
@@ -92,4 +90,3 @@ pub static COUNTRY_VIEW: View = View {
     program: Program::BarsAt(one_country),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
-register!(COUNTRY_VIEW);

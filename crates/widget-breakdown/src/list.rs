@@ -288,7 +288,7 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
         missing_marks(Key::of(("breakdown", "unsplit")), Rect::new(bar_x, rect.y0, bar_x + bar_w, rect.y0 + st.parts_row_height), &f, false, cx, &mut m);
         picture.extend(m);
     }
-    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, ring: None, open: opened, expandable, composition: Default::default() }
+    BreakdownLayout { body, form: Form::Parts, narrow, cols: c.cols.clone(), picture, picture_hits, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: Some(list), entries, unlisted: Vec::new(), ring: None, open: opened, expandable, composition: Default::default() }
 }
 
 fn scale_of(parts: &[usize], value: impl Fn(usize) -> Value, rest: Option<&Value>) -> f64 {

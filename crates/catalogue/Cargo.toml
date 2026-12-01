@@ -1,0 +1,19 @@
+[package]
+name = "catalogue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+dataset.workspace = true
+native-diplomacy.workspace = true
+native-world.workspace = true
+views.workspace = true
+
+[lints]
+workspace = true

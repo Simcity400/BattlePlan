@@ -287,7 +287,7 @@ fn the_unaccounted_share_of_a_recorded_whole_is_drawn_as_unaccounted_and_parts_a
     let m = unaccounted(Form::Ring);
     let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
     let ring = d.layout.ring.as_ref().unwrap();
-    let ger = ring.slices.iter().find(|s| s.piece == Piece::Row(RowKey::from("GER")) && !s.outer).unwrap();
+    let ger = ring.slices.iter().find(|s| s.piece == Piece::Row(RowKey::from("GER")) && s.radii == ring.inner).unwrap();
     assert!((ger.a1 - ger.a0 - std::f32::consts::TAU * 5.0 / 12.0).abs() < 1e-3, "five of twelve fill five twelfths of the ring");
     assert_eq!(shown_of(&m, &d.layout, "", "unaccounted"), Some(Shown::Missing));
     let mo = unaccounted(Form::Mosaic);
@@ -422,7 +422,7 @@ fn fifteen_hundred_parts_place_only_the_visible_rows_and_a_ring_keeps_every_slic
         assert!(l.rows.len() < 30, "{form:?} placed {} rows", l.rows.len());
         assert_eq!(l.pieces.len(), 1500);
         if form == Form::Ring {
-            let mut inner: Vec<_> = d.layout.ring.as_ref().unwrap().slices.iter().filter(|s| !s.outer).cloned().collect();
+            let mut inner: Vec<_> = d.layout.ring.as_ref().unwrap().slices.iter().filter(|s| s.radii == d.layout.ring.as_ref().unwrap().inner).cloned().collect();
             inner.sort_by(|a, b| a.a0.total_cmp(&b.a0));
             assert_eq!(inner.len(), 1500);
             for w in inner.windows(2) {
@@ -655,7 +655,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
 }
 
 fn target_rects(l: &BreakdownLayout) -> Vec<Rect> {
-    let mut out: Vec<Rect> = l.picture_hits.iter().map(|(_, r)| *r).collect();
+    let mut out: Vec<Rect> = l.picture_hits.iter().map(|(_, r)| r.from).collect();
     if let Some(list) = &l.list {
         for row in &list.rows {
             let dy = list.rect.y0 + row.top - list.scroll;
@@ -848,10 +848,7 @@ proptest! {
         if let Some(ring) = &d.layout.ring {
             for s in ring.slices.iter().filter(|s| s.a1 - s.a0 > 0.05) {
                 let a = f32::midpoint(s.a0, s.a1);
-                let r = if s.outer { f32::midpoint(ring.outer.0, ring.outer.1) } else { f32::midpoint(ring.inner.0, ring.inner.1) };
-                if s.outer && ring.outer.1 <= 0.0 {
-                    continue;
-                }
+                let r = f32::midpoint(s.radii.0, s.radii.1);
                 let p = Point::new(ring.centre.x + r * a.cos(), ring.centre.y + r * a.sin());
                 prop_assert_eq!(d.scene.hit(p).and_then(|k| d.picture.target(k)), Some(Target::Body(s.piece.clone())));
             }
@@ -951,7 +948,7 @@ fn a_press_on_one_slice_released_on_another_does_not_act() {
         }
     };
     let mid = |p: &Piece| {
-        let s = ring.slices.iter().find(|s| &s.piece == p && !s.outer).unwrap();
+        let s = ring.slices.iter().find(|s| &s.piece == p && s.radii == ring.inner).unwrap();
         let a = f32::midpoint(s.a0, s.a1);
         let r = f32::midpoint(ring.inner.0, ring.inner.1);
         Point::new(ring.centre.x + r * a.cos(), ring.centre.y + r * a.sin())
@@ -1147,4 +1144,150 @@ fn ring_hover_follows_visible_slice() {
     let _ = p.pointer_move(&cx, at);
     let tip = p.tooltip().map(|t| t.title);
     assert_eq!(tip.as_deref(), Some("Arvenia"), "halfway from 25/75 to 75/25, three-eighths of a turn lies in A's visible slice");
+}
+
+fn ring_panel(kit: &Kit, model: Valid<BreakdownModel>) -> Panel<Breakdown> {
+    let cx = kit.cx();
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (1100.0, 340.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(model, None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p
+}
+
+fn on_ring(ring: &crate::layout::RingGeo, turn: f32, r: f32) -> Point {
+    let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * turn;
+    Point::new(ring.centre.x + r * angle.cos(), ring.centre.y + r * angle.sin())
+}
+
+#[test]
+fn every_painted_ring_remainder_resolves_to_its_owner() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+    b.whole(known(40));
+    let mut p = ring_panel(&kit, b.build().unwrap());
+    let ring = p.layout().unwrap().ring.clone().expect("a ring");
+    let _ = p.pointer_move(&cx, on_ring(&ring, 0.25, f32::midpoint(ring.inner.0, ring.outer.1)));
+    assert_eq!(p.state().list.hover, Some(Piece::Whole), "the unsplit whole's hatched annulus is the whole's");
+
+    let mut b = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+    b.whole(known(10));
+    b.part("P", who("Parent", 0), known(10));
+    b.child("P", "x", kid("x"), Tint::Of(0), known(4));
+    b.child("P", "y", kid("y"), Tint::Of(1), known(3));
+    let mut p = ring_panel(&kit, b.build().unwrap());
+    let ring = p.layout().unwrap().ring.clone().expect("a ring");
+    let _ = p.pointer_move(&cx, on_ring(&ring, 0.85, f32::midpoint(ring.outer.0, ring.outer.1)));
+    assert_eq!(p.state().list.hover, Some(Piece::Row(RowKey::from("P"))), "a parent's hatched child remainder is the parent's");
+
+    let mut p = ring_panel(&kit, unaccounted(Form::Ring));
+    let ring = p.layout().unwrap().ring.clone().expect("a ring");
+    let _ = p.pointer_move(&cx, on_ring(&ring, 0.75, ring.outer.0 - kit.styles.breakdown.ring_gap * 0.5));
+    assert_eq!(p.state().list.hover, Some(Piece::Rest), "the unaccounted remainder paints across the gap between the rings, and owns it");
+}
+
+#[test]
+fn a_visible_child_slice_can_be_hovered_with_its_legend_parent_collapsed() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+    b.whole(known(20)).names_in_ring(false);
+    b.part("P", who("First", 0), known(10));
+    b.child("P", "a", kid("Alder"), Tint::Of(0), known(6));
+    b.child("P", "b", kid("Birch"), Tint::Of(1), known(4));
+    b.part("Q", who("Second", 1), known(10));
+    b.child("Q", "c", kid("Cedar"), Tint::Of(0), known(6));
+    b.child("Q", "d", kid("Dogwood"), Tint::Of(1), known(4));
+    let mut p = ring_panel(&kit, b.build().unwrap());
+    let l = p.layout().unwrap();
+    assert_eq!(l.open, vec![RowKey::from("P")], "the first parent's legend row is open, the second's collapsed");
+    let ring = l.ring.clone().expect("a ring");
+    let cedar = Piece::Row(RowKey::from(child_key("Q", "c").as_str()));
+    let s = ring.slices.iter().find(|s| s.piece == cedar).expect("Cedar's slice is drawn");
+    let mid = f32::midpoint(s.a0, s.a1) + std::f32::consts::FRAC_PI_2;
+    let at = on_ring(&ring, mid / std::f32::consts::TAU, f32::midpoint(ring.outer.0, ring.outer.1));
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.tooltip().map(|t| t.title).as_deref(), Some("Cedar"), "the painted child shows its own tooltip with its parent's legend row collapsed");
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.hover, Some(cedar), "settling keeps the hover on the painted child");
+}
+
+#[test]
+fn a_ring_name_stays_on_the_slice_its_pointer_target_names() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::ring(10, "Spent", Format::Integer);
+        m.whole(known(100)).names_in_ring(true);
+        m.part("A", who("Al", 0), known(a));
+        m.part("B", who("Bo", 1), known(b));
+        m.build().unwrap()
+    };
+    let names = |l: &BreakdownLayout| -> Vec<(Piece, Point)> {
+        let mut found = Vec::new();
+        for piece in [Piece::Row(RowKey::from("A")), Piece::Row(RowKey::from("B"))] {
+            for n in 0..8u64 {
+                let key = scene_marks::Key::of(("breakdown", "arc", n, format!("{piece:?}").as_str())).child("name");
+                for m in &l.picture {
+                    if let Mark::Text { key: k, origin, text, .. } = m
+                        && *k == key
+                    {
+                        found.push((piece.clone(), Point::new(origin.x + text.width * 0.5, origin.y + (text.descent - text.ascent) * 0.5)));
+                    }
+                }
+            }
+        }
+        found
+    };
+    let rest = ring_panel(&kit, with(20, 80));
+    assert_eq!(names(rest.layout().unwrap()).len(), 2, "at rest both names fit in their slices");
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (1100.0, 340.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(with(20, 80), Some(with(95, 5)));
+    p.rebuild(&cx, Fades::NONE);
+    for f in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        p.pose(&cx, &Clock::still(f));
+        for (piece, at) in names(p.layout().unwrap()) {
+            let got = p.pick(at).map(|h| h.target);
+            assert_eq!(got, Some(Target::Body(piece.clone())), "at fraction {f}, the name of {piece:?} is painted over the slice the pointer resolves to");
+        }
+    }
+}
+
+#[test]
+fn a_mosaic_tile_under_the_pointer_is_the_tile_on_the_screen() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let with = |a: i64, b: i64| {
+        let mut m = BreakdownBuilder::mosaic(10, "Spent", Format::Integer);
+        m.whole(known(100));
+        m.part("A", who("Arvenia", 0), known(a));
+        m.part("B", who("Belmar", 1), known(b));
+        m.build().unwrap()
+    };
+    let mut p = Panel::<Breakdown>::new(widget_core::FrameContent { title: "Spending".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "spending".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 300.0));
+    p.set_body(widget_core::Body::Picture);
+    p.set_model(with(30, 70), Some(with(45, 55)));
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.5));
+    let a = Piece::Row(RowKey::from("A"));
+    let key = scene_marks::Key::of(("breakdown", "tile", format!("{a:?}").as_str()));
+    let tile = p.layout().unwrap().picture.iter().find_map(|m| match m {
+        Mark::Fill { key: k, rect, .. } if *k == key => Some(*rect),
+        _ => None,
+    });
+    let tile = tile.expect("A's tile");
+    let mid = Rect::new(f32::midpoint(tile.from.x0, tile.to.x0), f32::midpoint(tile.from.y0, tile.to.y0), f32::midpoint(tile.from.x1, tile.to.x1), f32::midpoint(tile.from.y1, tile.to.y1));
+    let at = if mid.x1 > tile.from.x1 + 1.0 {
+        Point::new(f32::midpoint(tile.from.x1, mid.x1), mid.centre().y)
+    } else {
+        assert!(mid.y1 > tile.from.y1 + 1.0, "A's tile grows: {tile:?}");
+        Point::new(mid.centre().x, f32::midpoint(tile.from.y1, mid.y1))
+    };
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.state().list.hover, Some(a), "halfway from 30/70 to 45/55, the point lies in A's tile as drawn");
+    let tip = p.tooltip().expect("A's tooltip");
+    assert_eq!(tip.anchor, mid, "the tooltip points at A's tile as drawn halfway");
 }

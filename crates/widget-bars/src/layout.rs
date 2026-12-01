@@ -262,6 +262,7 @@ pub struct Placed {
     pub marks: Vec<Mark>,
     pub labels: Vec<Rect>,
     pub hits: Vec<(BarTarget, Option<usize>, Tween<Rect>)>,
+    pub entering: Vec<(Arc<str>, Arc<str>)>,
     pub spoken: Spoken,
     pub section: bool,
     pub axes: u32,
@@ -281,6 +282,7 @@ impl PartialEq for Placed {
             && self.marks == o.marks
             && self.labels == o.labels
             && self.hits == o.hits
+            && self.entering == o.entering
             && self.spoken == o.spoken
             && self.ids == o.ids
     }
@@ -410,7 +412,10 @@ impl Rows<BarTarget> for RowsOf<'_> {
         let valid = !is_section(t, c, i)
             && match target {
                 BarTarget::Row(_) => form != Form::Split || held(c.value),
-                BarTarget::Part(_, part) => matches!(form, Form::Shares | Form::Stacked) && c.parts.iter().any(|&p| *t.columns()[p].key == **part),
+                BarTarget::Part(_, part) => {
+                    matches!(form, Form::Shares | Form::Stacked)
+                        && (c.parts.iter().any(|&p| *t.columns()[p].key == **part) || self.layout.placed(target.row()).is_some_and(|p| p.entering.iter().any(|(k, _)| k == part)))
+                }
                 BarTarget::Side(..) => form == Form::Paired,
                 BarTarget::Opponent(_, opp) => form == Form::Split && held(c.opp_value) && cell(t, i, c.opp).key() == opp.as_ref(),
             };
@@ -996,6 +1001,7 @@ struct Row<'a, 'b> {
     marks: Vec<Mark>,
     labels: Vec<Rect>,
     hits: Vec<(BarTarget, Option<usize>, Tween<Rect>)>,
+    entering: Vec<(Arc<str>, Arc<str>)>,
 }
 
 impl Row<'_, '_> {
@@ -1145,7 +1151,7 @@ fn place(
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
     let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), hits: Vec::new() };
+    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), hits: Vec::new(), entering: Vec::new() };
     let band = Rect::new(g.left, 0.0, g.right, height);
 
     if is_section(t, cols, i) {
@@ -1154,7 +1160,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
+        return Placed { index: i, key, top, height, marks: r.marks, labels: Vec::new(), hits: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -1396,10 +1402,11 @@ fn place(
             } else {
                 let a = axes[0];
                 let pieces: Vec<Piece> = parts.iter().map(|p| piece(t, p, p.share.as_ref().and_then(Share::fraction))).collect();
-                let ends: Option<Vec<Piece>> = later.as_ref().filter(|_| split_next).and_then(|n| match &n.shape {
-                    Shape::Shares { parts, .. } => Some(parts.iter().map(|p| piece(next_table, p, p.share.as_ref().and_then(Share::fraction))).collect()),
+                let next_parts = later.as_ref().filter(|_| split_next).and_then(|n| match &n.shape {
+                    Shape::Shares { parts, .. } => Some(parts),
                     _ => None,
                 });
+                let ends: Option<Vec<Piece>> = next_parts.map(|parts| parts.iter().map(|p| piece(next_table, p, p.share.as_ref().and_then(Share::fraction))).collect());
                 let (spans, end, unread) = spans(&pieces, 1.0, ends.as_deref().map(|e| (e, 1.0)));
                 let rest = (unread || whole.value().reason().is_some()) && (end.0 < 1.0 || end.1 < 1.0);
                 let gap = f64::from(a.data(st.segment_gap));
@@ -1415,7 +1422,14 @@ fn place(
                     };
                     let rect = s.rect(by, bar_h, if last { 0.0 } else { gap });
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: pc, corners, radius, sign: Sign::Any });
-                    let Some(p) = s.index.map(|k| &parts[k]) else { continue };
+                    let hit = Tween::new(Rect::new(s.from.0 as f32, 0.0, s.from.1 as f32, height), Rect::new(s.to.0 as f32, 0.0, s.to.1 as f32, height));
+                    let Some(p) = s.index.map(|k| &parts[k]) else {
+                        if let Some(q) = next_parts.zip(s.then).map(|(n, k)| &n[k]) {
+                            r.entering.push((q.key.clone(), Arc::from(q.count.label)));
+                            r.hits.push((BarTarget::Part(key.clone(), q.key.clone()), Some(0), hit));
+                        }
+                        continue;
+                    };
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
                     if let Some(share) = &p.share {
                         let px = a.px(x1) - a.px(x0);
@@ -1441,8 +1455,7 @@ fn place(
                         }
                         r.shows(Field::Share(p.key.clone()), st_.look);
                     }
-                    let then = Rect::new(s.to.0 as f32, 0.0, s.to.1 as f32, height);
-                    r.hits.push((BarTarget::Part(key.clone(), p.key.clone()), Some(0), Tween::new(Rect::new(x0, 0.0, x1, height), then)));
+                    r.hits.push((BarTarget::Part(key.clone(), p.key.clone()), Some(0), hit));
                 }
                 if rest {
                     r.marks.push(Mark::Hatch { axis: Some(0), rect: Tween::new(Rect::new(end.0 as f32, by, 1.0, by + bar_h), Rect::new(end.1 as f32, by, 1.0, by + bar_h)) });
@@ -1701,7 +1714,7 @@ fn place(
     let ids = Ids::of(&key);
     let axes = axes_of(&r.marks, &r.hits);
     let opp_art = facts.opp_art.clone();
-    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh() }
+    Placed { index: i, key, top, height, marks: r.marks, labels: r.labels, hits: r.hits, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh() }
 }
 
 #[derive(Clone, Debug)]
@@ -1713,6 +1726,7 @@ struct Piece {
 
 struct Span {
     index: Option<usize>,
+    then: Option<usize>,
     paint: Option<Paint>,
     from: (f64, f64),
     to: (f64, f64),
@@ -1745,7 +1759,7 @@ fn spans(now: &[Piece], len_now: f64, next: Option<(&[Piece], f64)>) -> (Vec<Spa
         let (e_now, e_next) = ((at_now + w_now).min(1.0), (at_next + w_next).min(1.0));
         if w_now > 0.0 || w_next > 0.0 {
             let paint = a.and_then(|k| now[k].paint).or_else(|| next.and_then(|(n, _)| b.and_then(|k| n[k].paint)));
-            out.push(Span { index: a, paint, from: (at_now * len_now, e_now * len_now), to: (at_next * len_next, e_next * len_next) });
+            out.push(Span { index: a, then: b, paint, from: (at_now * len_now, e_now * len_now), to: (at_next * len_next, e_next * len_next) });
         }
         at_now = e_now;
         at_next = e_next;
@@ -1785,6 +1799,8 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> String {
     }
 }
 
+
+pub const ENTERING: &str = "This part has no reading at this hour; it first appears in the next reading.";
 
 pub const UNDRAWABLE: &str = "This row's figures are too large or too small to draw.";
 
