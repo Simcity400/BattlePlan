@@ -24,7 +24,6 @@ pub struct Cost {
     pub in_use: u64,
     pub readers_present: u64,
     pub corrupt: u64,
-    pub day_unheld: u64,
     pub rebuilt: u64,
     pub damaged: u64,
 }
@@ -49,7 +48,6 @@ impl Cost {
         self.in_use += other.in_use;
         self.readers_present += other.readers_present;
         self.corrupt += other.corrupt;
-        self.day_unheld += other.day_unheld;
         self.rebuilt += other.rebuilt;
         self.damaged += other.damaged;
     }
@@ -60,12 +58,11 @@ impl Cost {
             Skip::InUse => &mut self.in_use,
             Skip::ReadersPresent => &mut self.readers_present,
             Skip::Corrupt => &mut self.corrupt,
-            Skip::DayUnheld => &mut self.day_unheld,
         } += 1;
     }
 
     pub fn skips(&self) -> u64 {
-        self.writer_busy + self.in_use + self.readers_present + self.corrupt + self.day_unheld
+        self.writer_busy + self.in_use + self.readers_present + self.corrupt
     }
 }
 
