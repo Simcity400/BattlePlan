@@ -170,6 +170,14 @@ impl Root {
         }
     }
 
+    pub(crate) fn discard(&self, instance: &Instance) {
+        for chunk in dataset::chunks(self.branch) {
+            for level in Level::all() {
+                self.cache.discard_stream(&stream_key(&self.recording, instance, chunk, level)).unwrap();
+            }
+        }
+    }
+
     pub(crate) fn store(&self) -> Store {
         Store::new(self.cache.clone(), self.recording.clone(), self.branch)
     }
@@ -863,4 +871,36 @@ fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
     let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
     let again = page.arrange(vec![Placement { key: 0, view: &BOTH, options: BOTH.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 300.0) }]);
     assert!(matches!(again, Err(views::ViewError::Reads { .. })), "nor arranged onto a page: {again:?}");
+}
+
+#[test]
+fn paused_charts_of_different_widths_both_recover_when_the_bake_finishes() {
+    let branch = Span::new(180_000, 180_000 + 2 * YEAR).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("recover", branch);
+    root.write(&scores(), &hours, branch.first() + 3_000, true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0)), (&CHART, Rect::new(0.0, 0.0, 1_400.0, 300.0))], branch);
+    assert_ne!(page.hosted(0).source(), page.hosted(1).source(), "two widths are two sources of one instance");
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    page.progress(&mut store);
+    for _ in 0..3 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    for widget in 0..2 {
+        assert!(matches!(page.hosted(widget).body(), Body::Held { .. }), "widget {widget} holds what is baked: {:?}", page.hosted(widget).body());
+    }
+    drop(store);
+    root.discard(&scores());
+    root.write(&scores(), &hours, branch.last(), true);
+    let mut store = root.store();
+    let progress = store.progress(&scores());
+    page.set_progress(&scores(), progress);
+    for _ in 0..2 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    for widget in 0..2 {
+        assert_eq!(page.hosted(widget).body(), &Body::Picture, "widget {widget} wakes when its instance's bake finishes");
+    }
 }

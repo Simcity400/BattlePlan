@@ -114,7 +114,7 @@ fn a_seek_reads_again_and_drops_what_the_older_generation_asked_for() {
 fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    engine.set_progress(source, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
+    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
     let request = engine.frame(&clock(2_000.0, 0.0, false, 0)).requests[0];
     assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, content: Content::Table(state(1_200)) } }).accepted());
     let decision = engine.decide(source, false);
@@ -326,14 +326,14 @@ fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_
     let sources: Vec<(SourceId, String)> = page.sources().map(|(source, instance)| (source, instance.name().to_owned())).collect();
     assert_eq!(sources, [(0, "land.army".to_owned()), (1, "world.factories".to_owned())]);
     let paused = clock(2_000.0, 0.0, false, 0);
-    page.set_progress(0, Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
+    page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1 });
     for request in page.requests(&paused) {
         page.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, content: Content::Table(state(1_200)) } });
     }
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 25% hourly, 100% daily"));
     assert!(page.requests(&paused).is_empty(), "nothing moved");
-    page.set_progress(0, Progress { hours_baked: 2, hours: 4, days_baked: 1, days: 1 });
+    page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 2, hours: 4, days_baked: 1, days: 1 });
     assert_eq!(asks(&page.requests(&paused)), [(0, 2_000, 0)], "new coverage asks again, for that source only");
 }
 
@@ -712,7 +712,7 @@ fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_
     page.arrange(Vec::new()).unwrap();
     page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
     let (source, _) = page.sources().next().unwrap();
-    page.set_progress(source, Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208 });
+    page.set_progress(&page.engine().instance(source).clone(), Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208 });
     let after = page.frame(&paused).requests;
     assert_eq!(after.len(), 1);
     assert!(!page.deliver(Delivery { request: before[0], found: Found::Nothing }), "the reply to a request made before the release is obsolete");
@@ -851,7 +851,7 @@ fn resume_rejects_the_abandoned_reply() {
     assert_eq!(late.iter().map(|r| r.hour).collect::<Vec<_>>(), [101]);
     let paused = clock(100.5, 0.0, false, 0);
     page.requests(&paused);
-    page.set_progress(0, Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208 });
+    page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208 });
     let resumed = clock(100.75, 30.0, true, 0);
     let again = page.requests(&resumed);
     assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [101], "the dropped lookahead is asked again");
