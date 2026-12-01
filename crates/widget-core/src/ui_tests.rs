@@ -559,9 +559,9 @@ fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
     }
 }
 
-struct Slide<const STILL: bool>;
+struct Slide<const STILL: bool, const TWIN: bool = false>;
 
-impl<const STILL: bool> Family for Slide<STILL> {
+impl<const STILL: bool, const TWIN: bool> Family for Slide<STILL, TWIN> {
     type Model = ();
     type State = bool;
     type Layout = (Rect, scene_marks::Stamp);
@@ -581,6 +581,10 @@ impl<const STILL: bool> Family for Slide<STILL> {
         let part = |x0: f32, x1: f32| Rect::new(body.x0 + x0, body.y0 + 10.0, body.x0 + x1, body.y0 + 40.0);
         let (from, to) = (part(0.0, 100.0), part(0.0, 400.0));
         out.group(scene_marks::Key::of("slide"), *stamp, |out| {
+            if TWIN {
+                out.b.rect(scene_marks::Key::of("twin"), from.inset(2.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+                out.hit(2, from);
+            }
             out.b.rect(scene_marks::Key::of("slide"), Tween::new(from.inset(2.0), to.inset(2.0)), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
             out.hit(0, if STILL { Tween::from(from) } else { Tween::new(from, to) });
             out.hit(1, part(450.0, 500.0));
@@ -608,20 +612,27 @@ impl<const STILL: bool> Family for Slide<STILL> {
     }
 }
 
-fn slide_kept<const STILL: bool>() -> Result<(), String> {
+fn slide_kept<const STILL: bool, const TWIN: bool>() -> Result<(), String> {
     use crate::testing::{KeptKit, Step, kept_matches_full};
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let view = |l: &(Rect, scene_marks::Stamp)| format!("{:?}", l.0);
-    let check = KeptKit::<Slide<STILL>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let check = KeptKit::<Slide<STILL, TWIN>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
     let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
     kept_matches_full(&check, &[step(), step()]).map(|_| ())
 }
 
 #[test]
 fn the_kit_rejects_a_still_hit_shared_by_both_builds_of_a_moving_mark() {
-    assert_eq!(slide_kept::<false>(), Ok(()), "a hit that moves with its mark passes");
-    let e = slide_kept::<true>().expect_err("a still hit under a moving mark is caught although both builds agree");
+    assert_eq!(slide_kept::<false, false>(), Ok(()), "a hit that moves with its mark passes");
+    let e = slide_kept::<true, false>().expect_err("a still hit under a moving mark is caught although both builds agree");
+    assert!(e.contains("posed at 0.75") && e.contains("Body(0)") && e.contains("lay inside"), "{e}");
+}
+
+#[test]
+fn a_still_mark_that_starts_under_a_moving_neighbour_s_hit_is_held_by_its_own() {
+    assert_eq!(slide_kept::<false, true>(), Ok(()), "the still twin stays inside its own still hit while the slide's hit moves away from it");
+    let e = slide_kept::<true, true>().expect_err("the slide's own still hit is still caught beside the twin");
     assert!(e.contains("posed at 0.75") && e.contains("Body(0)") && e.contains("lay inside"), "{e}");
 }
 

@@ -243,9 +243,10 @@ fn holdings<F: Family>(p: &Panel<F>) -> Vec<Held> {
 fn followed<F: Family>(p: &Panel<F>, held: &[Held]) -> Result<(), String> {
     let regions: Vec<(scene_marks::Key, Option<Rect>)> = p.scene().hit_regions().collect();
     let marks = p.scene().drawn_extents();
+    let keeps = |h: &Held| matches!((regions.get(h.region), marks.get(h.mark)), (Some(&(_, Some(now))), Some(&Some(drawn))) if inside(drawn, now));
     for h in held {
         let (Some(&(key, now)), Some(&Some(drawn))) = (regions.get(h.region), marks.get(h.mark)) else { continue };
-        if drawn == h.drawn || now.is_some_and(|now| inside(drawn, now)) {
+        if drawn == h.drawn || held.iter().any(|o| o.mark == h.mark && keeps(o)) {
             continue;
         }
         return Err(format!(
