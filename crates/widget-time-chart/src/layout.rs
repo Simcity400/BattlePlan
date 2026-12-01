@@ -285,8 +285,8 @@ fn window_of(model: &TimeChartModel, zoom: Option<Zoom>) -> (f32, f32) {
     let off = |h: i32| (i64::from(h) - i64::from(s.origin())) as f32;
     let (a, z) = match (zoom, model.spec().span) {
         (Some(Zoom::Window(a, z)), _) => (off(a), off(z).min(head)),
-        (Some(Zoom::Whole), _) | (None, Span::All) => (0.0, head),
-        (None, Span::Trailing { hours }) => (head - hours as f32, head),
+        (Some(Zoom::Whole), _) | (None, Span::All) => (off(model.first()), head),
+        (None, Span::Trailing { hours }) => ((head - hours as f32).max(off(model.first())), head),
     };
     let a = a.min(z);
     (a, if z > a { z } else { a + 1.0 })

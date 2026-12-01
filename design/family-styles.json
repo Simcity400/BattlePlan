@@ -1428,21 +1428,21 @@
   "buttonPressBand": "fill-press",
   "buttonInk": {
    "role": "text-primary",
-   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand"]
+   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand", "chrome", "chrome+overlayPlate+buttonBand", "chrome+overlayPlate+buttonHoverBand", "chrome+overlayPlate+buttonPressBand", "backdrop+buttonBand", "backdrop+buttonHoverBand", "backdrop+buttonPressBand", "backdrop+overlayPlate+buttonBand", "backdrop+overlayPlate+buttonHoverBand", "backdrop+overlayPlate+buttonPressBand", "backdrop+overlayGround+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate+buttonHoverBand", "backdrop+overlayGround+overlayPlate+buttonPressBand"]
   },
   "primaryBand": "accent",
   "primaryInk": {
    "role": "text-on-accent",
-   "on": ["chrome+primaryBand"]
+   "on": ["chrome+primaryBand", "backdrop+primaryBand", "backdrop+overlayPlate+primaryBand", "backdrop+overlayGround+overlayPlate+primaryBand"]
   },
   "quietInk": {
    "role": "text-secondary",
-   "on": ["chrome"]
+   "on": ["chrome", "chrome+buttonBand", "chrome+overlayPlate", "chrome+overlayPlate+buttonBand", "backdrop", "backdrop+buttonBand", "backdrop+overlayPlate", "backdrop+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate", "backdrop+overlayGround+overlayPlate+buttonBand"]
   },
   "dangerBand": {"role": "negative", "opacity": "dangerOpacity"},
   "dangerInk": {
    "role": "text-primary",
-   "on": ["chrome+dangerBand"]
+   "on": ["backdrop+overlayPlate+dangerBand", "backdrop+overlayGround+overlayPlate+dangerBand", "panel+dangerBand"]
   },
   "controlLine": "hairline-strong",
   "dividerLine": "hairline",
@@ -1450,50 +1450,50 @@
   "rowSelectedBand": "row-selected",
   "rowInk": {
    "role": "text-primary",
-   "on": ["chrome+rowHoverBand", "chrome+rowSelectedBand"]
+   "on": ["chrome", "chrome+rowHoverBand", "chrome+rowSelectedBand", "chrome+overlayPlate", "chrome+overlayPlate+rowHoverBand", "chrome+overlayPlate+rowSelectedBand", "backdrop+overlayPlate", "backdrop+overlayPlate+rowHoverBand", "backdrop+overlayPlate+rowSelectedBand", "backdrop+overlayGround+overlayPlate", "backdrop+overlayGround+overlayPlate+rowHoverBand", "backdrop+overlayGround+overlayPlate+rowSelectedBand"]
   },
   "tabTrackBand": "fill-control",
   "tabSelectedBand": "accent-soft",
   "tabInk": {
    "role": "text-secondary",
-   "on": ["chrome+tabTrackBand"]
+   "on": ["chrome+tabTrackBand", "backdrop+tabTrackBand", "backdrop+overlayGround+overlayPlate+tabTrackBand"]
   },
   "tabSelectedInk": {
    "role": "text-primary",
-   "on": ["chrome+tabTrackBand+tabSelectedBand"]
+   "on": ["chrome+tabTrackBand+tabSelectedBand", "backdrop+tabTrackBand+tabSelectedBand", "backdrop+overlayGround+overlayPlate+tabTrackBand+tabSelectedBand"]
   },
   "groupInk": {
    "role": "text-secondary",
-   "on": ["chrome"]
+   "on": ["chrome", "backdrop", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate"]
   },
   "overlayPlate": "glass-overlay-flat",
   "overlayGround": "surface-canvas",
   "overlayLine": "glass-edge",
   "overlayInk": {
    "role": "text-primary",
-   "on": ["overlayPlate"]
+   "on": ["chrome", "backdrop", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate"]
   },
   "overlayQuietInk": {
    "role": "text-secondary",
-   "on": ["overlayPlate"]
+   "on": ["backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate"]
   },
   "positiveInk": {
    "role": "text-positive",
-   "on": ["overlayPlate"]
+   "on": ["backdrop+overlayGround+overlayPlate"]
   },
   "negativeInk": {
    "role": "text-negative",
-   "on": ["overlayPlate"]
+   "on": ["backdrop+overlayGround+overlayPlate"]
   },
   "noticeBand": {"role": "warning", "opacity": "noticeOpacity"},
   "noticeInk": {
    "role": "text-primary",
-   "on": ["chrome+noticeBand"]
+   "on": ["chrome+overlayGround+noticeBand", "chrome+overlayPlate+overlayGround+noticeBand", "backdrop+overlayGround+noticeBand"]
   },
   "errorBand": {"role": "negative", "opacity": "noticeOpacity"},
   "errorInk": {
    "role": "text-primary",
-   "on": ["chrome+errorBand"]
+   "on": ["chrome+overlayGround+errorBand", "chrome+overlayPlate+overlayGround+errorBand", "backdrop+overlayGround+errorBand", "backdrop+overlayPlate+overlayGround+errorBand", "backdrop+overlayPlate"]
   },
   "scrimBand": {"role": "surface-canvas", "opacity": "scrimOpacity"},
   "dropBand": {"role": "accent", "opacity": "dropOpacity"},
@@ -1501,7 +1501,7 @@
   "focusLine": "focus-ring",
   "transportMark": {
    "role": "text-primary",
-   "on": ["chrome+buttonBand", "chrome+buttonHoverBand"]
+   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand"]
   },
   "scrollTint": "hairline-strong"
  }

@@ -56,6 +56,7 @@ pub struct ChartSpec {
     pub legend: bool,
     pub area: bool,
     pub followed: Option<RowKey>,
+    pub first: Option<i32>,
 }
 
 pub mod col {
@@ -130,6 +131,11 @@ impl TimeChartModel {
         self.series.hour()
     }
 
+    pub fn first(&self) -> i32 {
+        let origin = self.series.origin();
+        self.spec.0.first.map_or(origin, |f| f.clamp(origin, self.hour().max(origin)))
+    }
+
     pub fn spec(&self) -> &ChartSpec {
         &self.spec.0
     }
@@ -155,6 +161,29 @@ impl TimeChartModel {
             .and_then(|r| usize::try_from(r).ok())
             .and_then(|r| ROLES.get(r).copied())
             .unwrap_or(Role::Primary)
+    }
+
+    pub fn gap_at(&self, hour: i32) -> Option<(i32, Reason)> {
+        let t = &self.gaps;
+        let at = |k: &str| t.column(k).unwrap_or_default();
+        let (first, last, reason) = (at(col::FIRST), at(col::LAST), at(col::REASON));
+        t.rows().rev().find_map(|r| {
+            let from = i32::try_from(r.cells[first].int()?).ok()?;
+            let until = r.cells[last].int().and_then(|v| i32::try_from(v).ok());
+            let inside = from <= hour && until.is_none_or(|l| hour <= l);
+            inside.then(|| r.cells[reason].text().and_then(TextValue::text).and_then(|t| Reason::new(t.as_str()).ok())).flatten().map(|why| (from, why))
+        })
+    }
+
+    pub fn value_at(&self, key: &RowKey, hour: i32) -> Option<(i32, Value)> {
+        let read = self.series.value_at(key, hour);
+        if read.as_ref().is_some_and(|(_, v)| matches!(v, Value::NotRecorded(_))) || self.series.line(key).is_none() {
+            return read;
+        }
+        match self.gap_at(hour) {
+            Some((first, why)) => Some((first.max(self.first()), Value::NotRecorded(why))),
+            None => read,
+        }
     }
 
     pub fn gap_spans(&self) -> Vec<GapSpan> {
@@ -449,7 +478,7 @@ fn role_index(role: Role) -> i64 {
     ROLES.iter().position(|r| *r == role).and_then(|i| i64::try_from(i).ok()).unwrap_or_default()
 }
 
-type Window = (u32, i32, Vec<widget_core::model::series::Summary>, Option<(i32, Value)>);
+type Window = (u32, i32, Vec<widget_core::model::series::Summary>, Option<widget_core::model::series::Exact>, Option<(i32, Value)>);
 
 pub struct TimeChartBuilder {
     spec: ChartSpec,
@@ -483,9 +512,9 @@ impl LineMut<'_> {
         self
     }
 
-    pub fn window(self, shift: u32, first: i32, sums: Vec<widget_core::model::series::Summary>, enter: Option<(i32, Value)>) -> Self {
+    pub fn window(self, shift: u32, first: i32, sums: Vec<widget_core::model::series::Summary>, exact: Option<widget_core::model::series::Exact>, enter: Option<(i32, Value)>) -> Self {
         if let Some(i) = self.line {
-            self.b.windows.insert(i, (shift, first, sums, enter));
+            self.b.windows.insert(i, (shift, first, sums, exact, enter));
         }
         self
     }
@@ -539,6 +568,7 @@ impl TimeChartBuilder {
                 legend: form != Form::Lines,
                 area: false,
                 followed: None,
+                first: None,
             },
             origin,
             hour,
@@ -623,6 +653,11 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn first(&mut self, hour: i32) -> &mut Self {
+        self.spec.first = Some(hour);
+        self
+    }
+
     pub fn line(&mut self, key: &str, who: Who) -> LineMut<'_> {
         let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role))];
         let line = match self.looks.push(RowKey::from(key), cells) {
@@ -678,7 +713,7 @@ impl TimeChartBuilder {
         let mut windows = self.windows;
         for (li, (key, readings)) in self.lines.into_iter().enumerate() {
             match windows.remove(&li) {
-                Some((shift, first, sums, enter)) => series.add_window(key.clone(), shift, first, sums, enter.as_ref().map(|(h, v)| (*h, v))).map_err(BuildError::Series)?,
+                Some((shift, first, sums, exact, enter)) => series.add_window(key.clone(), shift, first, sums, exact, enter.as_ref().map(|(h, v)| (*h, v))).map_err(BuildError::Series)?,
                 None => series.add_line(key.clone()).map_err(BuildError::Series)?,
             };
             let mut readings = readings;
@@ -842,6 +877,7 @@ impl Codec for ChartSpec {
         w.bool(self.legend);
         w.bool(self.area);
         w.opt(&self.followed, |w, k| k.encode(w));
+        w.opt(&self.first, |w, h| w.i64(i64::from(*h)));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -859,7 +895,8 @@ impl Codec for ChartSpec {
         let legend = r.bool()?;
         let area = r.bool()?;
         let followed = r.opt(RowKey::decode)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed })
+        let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first })
     }
 }
 

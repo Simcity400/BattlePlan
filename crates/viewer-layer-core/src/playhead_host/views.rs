@@ -8,7 +8,7 @@ pub mod view;
 use super::{
     Entry, lock,
     mirror::{Mirror, Mirrors},
-    script_values::{ExactColumns, ScriptValues, TABLE as SCRIPT_VALUES},
+    script_values::{ExactColumns, RequiredScriptValues, ScriptValues, TABLE as SCRIPT_VALUES},
 };
 use crate::rebuilt::panicked;
 use playhead::changes::{Changes, Lives};
@@ -787,6 +787,7 @@ struct Shared {
     unwritten: Vec<std::sync::OnceLock<SharedView>>,
     entry: Arc<Entry>,
     script_values: Arc<ScriptValues>,
+    required_script_values: Arc<RequiredScriptValues>,
     exact_columns: Mutex<BTreeMap<usize, Arc<ExactColumns>>>,
     script_values_view: Mutex<Option<((Hour, BranchId, u64), SharedView)>>,
     learned: Mutex<BTreeMap<(&'static str, usize), (Option<Hour>, u64)>>,
@@ -911,6 +912,7 @@ impl Store {
             written,
             unwritten: (0..TABLE_COUNT).map(|_| std::sync::OnceLock::new()).collect(),
             entry: Arc::clone(entry),
+            required_script_values: Arc::new(RequiredScriptValues(Arc::clone(&script_values))),
             script_values,
             exact_columns: Mutex::default(),
             script_values_view: Mutex::default(),
@@ -1215,6 +1217,11 @@ pub struct Views {
 }
 
 impl Views {
+    pub fn require_script_variables(&self, frame: &mut DecodedFrame) {
+        let values = &mut frame.tables[SCRIPT_VALUES.index()];
+        *values = values.clone().with_stamp(Stamp::new(frame.hour)).with_keyed_numbers(self.shared.required_script_values.clone());
+    }
+
     pub fn show_through(&self, hour: Option<Hour>) {
         self.shared.display.store(hour.map_or(NOT_SHOWN, i64::from), Ordering::Release);
     }

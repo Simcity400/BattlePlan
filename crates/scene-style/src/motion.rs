@@ -90,13 +90,20 @@ impl Spring {
     }
 
     pub fn step(self, follower: Follower, target: f32, dt: f32) -> Follower {
-        let w = self.omega;
-        if !w.is_finite() {
-            return Follower { position: target, velocity: 0.0 };
+        let settled = Follower { position: target, velocity: 0.0 };
+        if !self.omega.is_finite() {
+            return settled;
         }
-        let x = follower.position - target;
+        if dt == 0.0 {
+            return follower;
+        }
+        let (w, dt, target) = (f64::from(self.omega), f64::from(dt), f64::from(target));
         let e = (-w * dt).exp();
-        let tmp = (follower.velocity + w * x) * dt;
-        Follower { position: target + (x + tmp) * e, velocity: (follower.velocity - w * tmp) * e }
+        if e == 0.0 {
+            return settled;
+        }
+        let x = f64::from(follower.position) - target;
+        let tmp = (f64::from(follower.velocity) + w * x) * dt;
+        Follower { position: (target + (x + tmp) * e) as f32, velocity: ((f64::from(follower.velocity) - w * tmp) * e) as f32 }
     }
 }

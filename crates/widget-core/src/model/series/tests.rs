@@ -541,7 +541,7 @@ fn windowed_from(full: &History, covered: u64, shift: u32, first: u64, edge: u64
     let mut sums = Vec::new();
     full.buckets(shift, first, count, &mut sums);
     let enter = edge.checked_sub(1).and_then(|e| full.at(e)).filter(|_| edge > 0);
-    let mut h = History::windowed(shift, first, sums, enter, edge);
+    let mut h = History::windowed(shift, first, sums, None, enter, edge);
     for p in full.points().into_iter().filter(|p| u64::from(p.at) >= edge) {
         h.push(p).unwrap();
     }
@@ -591,7 +591,7 @@ fn windowed_series(full: &Series, shift: u32, edge: u64) -> Series {
         let mut sums = Vec::new();
         line.history.buckets(shift, 0, count, &mut sums);
         let enter = edge.checked_sub(1).and_then(|e| line.history.at(e)).map(|p| (full.hour_of(u64::from(p.at)), full.value(&p.reading)));
-        let i = out.add_window(line.key.clone(), shift, full.origin(), sums, enter.as_ref().map(|(h, v)| (*h, v))).unwrap();
+        let i = out.add_window(line.key.clone(), shift, full.origin(), sums, None, enter.as_ref().map(|(h, v)| (*h, v))).unwrap();
         for p in line.history.points().into_iter().filter(|p| u64::from(p.at) >= edge) {
             let v = full.value(&p.reading);
             out.record(i, full.hour_of(u64::from(p.at)), &v).unwrap();
@@ -639,8 +639,8 @@ proptest! {
 #[test]
 fn an_hourly_window_is_given_as_its_readings_so_the_picture_is_the_hourly_truth() {
     let mut s = Series::new(ORIGIN, ORIGIN + 100).unwrap();
-    assert_eq!(s.add_window(key(0), 0, ORIGIN, vec![Summary::EMPTY; 4], None), Err(SeriesError::Hourly { key: key(0) }));
-    assert!(s.add_window(key(0), 1, ORIGIN, vec![Summary::EMPTY; 4], None).is_ok(), "a window of two-hour buckets is held as summaries");
+    assert_eq!(s.add_window(key(0), 0, ORIGIN, vec![Summary::EMPTY; 4], None, None), Err(SeriesError::Hourly { key: key(0) }));
+    assert!(s.add_window(key(0), 1, ORIGIN, vec![Summary::EMPTY; 4], None, None).is_ok(), "a window of two-hour buckets is held as summaries");
 }
 
 #[test]
