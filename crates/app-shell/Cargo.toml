@@ -67,6 +67,8 @@ widget-card.workspace = true
 widget-meter.workspace = true
 widget-heat.workspace = true
 widget-time-chart.workspace = true
+widget-flow.workspace = true
+widget-timeline.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
