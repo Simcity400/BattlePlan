@@ -26,6 +26,49 @@ use std::{
 };
 
 #[test]
+fn a_stepped_window_lays_the_overlay_again_when_a_product_changes_under_its_layout() {
+    use super::{LayerParts, NoProducts, OrdersPolicy, OverlayStep, Overlaying};
+    use replay_data::{BranchId, Hour};
+    use viewer_foundation::perspective::Choice;
+
+    struct ChangingOverlay(Arc<AtomicU32>);
+
+    impl Overlaying<NoProducts> for ChangingOverlay {
+        fn ask(&mut self, ask: std::convert::Infallible) { match ask {} }
+        fn ask_step(&mut self, _side: OverlayStep<'_>, whole: bool, lay: bool, _moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool {
+            if whole && lay {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            true
+        }
+        fn join(&mut self, _layers: &[Box<dyn Layer>], _view: &Choice, _branch: Option<BranchId>, _settling: Settling) -> bool { true }
+        fn stepped(&mut self) {}
+        fn stands_at(&self, _hour: Hour) -> bool { true }
+        fn take(&mut self) -> Option<viewer_runtime::landed::Landed<std::convert::Infallible>> { None }
+        fn reset(&mut self) {}
+        fn generation(&self) -> u64 { 0 }
+        fn hour(&self) -> Option<Hour> { Some(2) }
+        fn loading(&self) -> &[String] { &[] }
+        fn missed(&self) -> &[TableId] { &[] }
+        fn refused(&self) -> bool { false }
+        fn needs_reask(&self) -> bool { false }
+        fn offered_stale(&self, _layers: LayerParts<'_>, _branch: Option<BranchId>) -> bool { false }
+        fn exact_products_match(&self, _layers: LayerParts<'_>, _branch: Option<BranchId>) -> bool {
+            self.0.load(Ordering::Relaxed) >= 2
+        }
+    }
+
+    let (recording, _) = record(1, 8, busy);
+    let entry = open(units(recording, "stepped overlay with a changed Scripts reply"), quick()).unwrap();
+    let mut side = MapSide::with_orders_policy(Arc::clone(&entry), vec![Box::new(Sum::new(&Arc::default()))], View::default(), OrdersPolicy::MayLag).unwrap();
+    let layouts = Arc::new(AtomicU32::new(0));
+    side.set_overlay(Box::new(ChangingOverlay(Arc::clone(&layouts))));
+    entry.anchor(2, false, 0.0, true);
+    side.catch_up(2).unwrap();
+    assert_eq!(layouts.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn a_stopped_map_rebuilds_its_rows_when_the_shared_playhead_has_passed_the_hour() {
     use std::sync::atomic::AtomicBool;
     use crate::{playhead_host::{OrdersPolicy, views::tests::hourly_steps}, test_support::recorded::record};
@@ -1949,9 +1992,13 @@ fn take_reset(entry: &super::Entry, consumer: &mut playhead::Consumer, head: i32
     }
 }
 
+fn origin() -> Instant {
+    Instant::now()
+}
+
 fn runs_from(entry: &super::Entry, hour: i32, held_by: &str) {
     assert_eq!(entry.playhead().holding(), None, "the clock is held at the seek by {held_by}");
-    let later = Instant::now() + Duration::from_secs(10);
+    let later = origin() + Duration::from_secs(10);
     assert!(entry.playhead().head(later) > hour, "the head stays at {hour}, held by {held_by}");
 }
 
@@ -2720,10 +2767,11 @@ fn an_exact_rebuild_decided_before_a_newer_seek_leaves_that_seek_in_place() {
         store.status(TableId::Countries.index(), Status::Complete, true, Some(at as i32), true).unwrap();
     });
     let entry = open(units, hourly_steps()).unwrap();
-    entry.follow(4.75, false, 1.0, Instant::now(), true);
+    let now = origin();
+    entry.follow(4.75, false, 1.0, now, true);
     let decided = entry.playhead().epoch();
-    entry.follow(8.0, true, 1.0, Instant::now(), true);
+    entry.follow(8.0, true, 1.0, now, true);
     let sought = entry.playhead().epoch();
     assert!(!entry.exact(4, decided));
-    assert_eq!((entry.playhead().epoch(), entry.playhead().head(Instant::now())), (sought, 8), "the rebuild decided at hour 4 came after the seek to 8");
+    assert_eq!((entry.playhead().epoch(), entry.playhead().head(now)), (sought, 8), "the rebuild decided at hour 4 came after the seek to 8");
 }

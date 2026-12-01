@@ -76,9 +76,12 @@ pub struct Run<'a> {
 }
 
 pub fn write_snapshot(shell: &Shell, path: &Path) -> Result<(), String> {
-    shell.guard().check(path)?;
     let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(shell)).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| out.write_all(text.as_bytes())).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+pub fn write_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
@@ -105,6 +108,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         }
         Ok(())
     };
+    let play = || -> Result<(), String> {
     for step in steps {
         match script::action(step)? {
             Action::App(event) => app.push(event),
@@ -132,6 +136,14 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 events.extend(script::click(at, egui::PointerButton::Primary));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
+            Action::HoldPool(held) => shell.hold_pool(held),
+            Action::OsClick(label) => return Err(format!("os-click “{label}” needs a window; the headless driver has none")),
+            Action::Rename([from, to]) => std::fs::rename(&from, &to).map_err(|error| format!("{}: {error}", from.display()))?,
+            Action::ReplaceOnOpen(from) => shell.replace_on_open(from),
+            Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
+            Action::Say(text) => script::say(&text)?,
+            Action::WaitInput => script::wait_input()?,
+            Action::FailWrites(writes) => shell.fail_writes(writes),
             Action::FailJobs(jobs) => shell.fail_jobs(jobs),
             Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => failing.set(turns),
@@ -168,7 +180,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::Visible(on) => window.minimised = !on,
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
-            Action::Shot(path) => shell.guard().check(&path).and_then(|()| target.shot(shell.gpu()))?.write_png(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+            Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
         }
         if shell.exiting() {
@@ -178,16 +190,15 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     if !app.is_empty() || !events.is_empty() {
         turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
     }
-    shell.finish()?;
-    if let Some(path) = run.shot {
-        shell.guard().check(path)?;
-        target.shot(shell.gpu())?.write_png(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    }
-    if let Some(path) = run.snapshot {
-        write_snapshot(&shell, path)?;
-    }
-    shell.shutdown();
     Ok(())
+    };
+    let played = play();
+    let finished = shell.finish();
+    let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| write_shot(&shell, &shot, path)));
+    let snapshot = run.snapshot.map_or(Ok(()), |path| write_snapshot(&shell, path));
+    shell.shutdown();
+    let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
 pub fn quiet() -> Arc<dyn Fn() + Send + Sync> {

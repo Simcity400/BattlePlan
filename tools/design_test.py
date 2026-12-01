@@ -279,7 +279,7 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.edit(root, "family-styles.json", lambda s: s["frame"].update(
-                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand"], "opacity": "heldOpacity"},
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand", "backdrop+chipBand"], "opacity": "heldOpacity"},
                 chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
                 chipSelectedBand="accent-soft",
                 heldOpacity=0.37,
@@ -287,7 +287,7 @@ class Design(unittest.TestCase):
             ))
             self.assertEqual(run(root, "generate")[0], 0)
             line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)
-            self.assertIn("on: &[(GlassSurface::Panel, &[]), (GlassSurface::Panel, &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]), (GlassSurface::Chrome, &[]), (GlassSurface::Chrome, &[(ColourRole::FillControl, 0.25)])], opacity: 0.37 }", line)
+            self.assertIn("on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 0.25), (ColourRole::AccentSoft, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 0.25)]), (Ground::Backdrop, &[(ColourRole::FillControl, 0.25)])], opacity: 0.37 }", line)
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
@@ -313,6 +313,37 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", chart({"snappyMs": 45}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_every_schema_declared_follower_duration_follows_chart_motion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.edit(root, "schema.json", lambda c: c["followers"]["rank-follower"].append("holdMs"))
+            self.edit(root, "tokens.json", lambda t: next(f for f in t["followers"] if f["role"] == "rank-follower").update(holdMs=2))
+            self.assertEqual(run(root, "generate")[0], 0)
+            scaled = (root / design.OUTPUT).read_text(encoding="utf-8").split("fn scaled(", 1)[1].split("\n    }\n", 1)[0]
+            for field in ("rank_follower.min_ms", "rank_follower.max_ms", "rank_follower.hold_ms", "axis_follower.shrink_delay_ms"):
+                self.assertIn(f"ms(self.{field})", scaled)
+            for field in ("rank_follower.interval_count", "axis_follower.grow_ratio", "axis_follower.shrink_ratio"):
+                self.assertIn(f": self.{field}", scaled)
+
+    def test_accepted_radius_ranges_produce_finite_radii_at_scale_one(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            radius = lambda change: lambda t: t["appearance"]["radius"].update(change)
+            self.refused(root, "tokens.json", radius({"reference": 1e-45, "min": 0}), "appearance.radius", "finite")
+            self.refused(root, "tokens.json", radius({"max": 3e38}), "appearance.radius", "finite")
+            self.edit(root, "tokens.json", radius({"reference": 0.5, "min": 0}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
+    def test_the_decimal_immediately_below_the_f32_overflow_midpoint_is_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            below = 2**128 - 2**103 - 1
+            self.edit(root, "tokens.json", lambda t: t["appearance"]["chromeGlass"].update(max=below))
+            code, out = run(root, "generate")
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"max: {below}.0", (root / design.OUTPUT).read_text(encoding="utf-8"))
+            self.refused(root, "tokens.json", lambda t: t["appearance"]["chromeGlass"].update(max=below + 1), "appearance.chromeGlass", "too large")
+
     def test_glass_reference_and_max_must_be_distinct_as_f32(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
@@ -320,6 +351,15 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", setting("glass", {"max": 78.000001}), "appearance.glass", "f32")
             self.refused(root, "tokens.json", setting("radius", {"reference": 1e-46, "min": 0}), "appearance.radius", "f32")
             self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
+            self.assertEqual(run(root, "generate")[0], 0)
+
+    def test_glass_at_max_keeps_its_opaque_tint_when_chrome_names_the_same_role(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            surface = lambda name, change: lambda t: t["glass"]["surfaces"][name].update(change)
+            self.refused(root, "tokens.json", surface("chrome", {"tint": "glass-panel"}), "glass.surfaces.chrome.tint", "glass-panel", "appearance.glass", "appearance.chromeGlass")
+            self.refused(root, "tokens.json", surface("chrome", {"flatTint": "glass-overlay"}), "glass.surfaces.chrome.flatTint", "glass-overlay")
+            self.edit(root, "tokens.json", surface("overlay", {"flatTint": "glass-panel-flat"}))
             self.assertEqual(run(root, "generate")[0], 0)
 
     def test_chrome_at_max_has_zero_blur_when_panel_and_chrome_share_a_role(self):
@@ -503,6 +543,31 @@ class Property(unittest.TestCase):
             entry = next(e for e in t["colour"] if e["role"] == role)
             entry.update(dark="rgba(0,0,0,0)", light="rgba(0,0,0,0)", derive={"keep": "fixed"})
         return f"unseen-{cls}-{role}", f"refuse {cls}", None, change
+
+    def test_handed_chrome_tint_edit_refuses_secondary_ink_on_itself(self):
+        cases = [("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))]
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            out = temp / "designs"
+            out.mkdir()
+            for i, (label, expect, change) in enumerate(cases):
+                root = temp / f"{i:03}"
+                shutil.copytree(ROOT / "design", root / "design")
+                (root / design.OUTPUT).parent.mkdir(parents=True)
+                self.edit_design(root, change)
+                self.assertEqual(run(root, "generate")[0], 0, label)
+                (out / f"{i:03}-{label}.design").write_text(f"case {label}\nexpect {expect}\n{design.render_data(root)}", encoding="utf-8", newline="\n")
+            env = os.environ | {"SCENE_STYLE_DESIGNS": str(out), "SCENE_STYLE_DESIGN_COUNT": str(len(cases))}
+            cargo = subprocess.run(["cargo", "test", "-p", "scene-style", "--lib", "--", HANDED, "--exact"], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            self.assertEqual(cargo.returncode, 0, cargo.stdout[-6000:] + cargo.stderr[-3000:])
+            self.assertIn("1 passed", cargo.stdout)
+
+    def edit_design(self, root, change):
+        tokens = json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8"))
+        styles = json.loads((root / "design" / "family-styles.json").read_text(encoding="utf-8"))
+        change(tokens, styles)
+        (root / "design" / "tokens.json").write_text(json.dumps(tokens, indent=1), encoding="utf-8")
+        (root / "design" / "family-styles.json").write_text(json.dumps(styles, indent=1), encoding="utf-8")
 
     def test_seeded_valid_edits_keep_what_the_design_resolves_to_and_what_the_gate_passes(self):
         started = time.perf_counter()

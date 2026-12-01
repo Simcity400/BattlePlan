@@ -47,6 +47,9 @@ impl Family for TimeChart {
     }
 
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        if let (ChartTarget::Hour(h), Some(column)) = (target, posed) {
+            return hour_tooltip(model, layout, *h, column);
+        }
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
             (ChartTarget::Gap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
@@ -59,13 +62,34 @@ impl Family for TimeChart {
     }
 }
 
+fn hour_tooltip(model: &TimeChartModel, l: &ChartLayout, hour: i32, column: Rect) -> Option<Tooltip> {
+    let plot = l.plot;
+    let width = plot.width();
+    let ((s0, e0), (s1, e1)) = (l.window, l.window_next);
+    let at = (hour - l.origin) as f32;
+    let placed = column.x0 > plot.x0 && width > 0.0;
+    let c = (column.x0 - plot.x0) / width;
+    let (ds, de) = (s1 - s0, e1 - e0);
+    let den = c * (de - ds) + ds;
+    let f = if placed && den != 0.0 { ((at - s0 - c * (e0 - s0)) / den).clamp(0.0, 1.0) } else { 0.0 };
+    let (a, z) = (s0 + f * ds, e0 + f * de);
+    let to_px = |d: f32| plot.x0 + (d - a) / (z - a) * width;
+    let shown = match l.pointer.filter(|_| placed && z > a) {
+        Some(px) => (l.origin.saturating_add((a + (px - plot.x0) / width * (z - a)).round() as i32)).clamp(model.series.origin(), model.hour()),
+        None => hour,
+    };
+    let x = if placed && z > a { to_px((shown - l.origin) as f32) } else { column.x0 };
+    let tip = tooltip(model, l, &ChartTarget::Hour(shown))?;
+    Some(Tooltip { anchor: Rect::new(x, tip.anchor.y0, x + 1.0, tip.anchor.y1), ..tip })
+}
+
 fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {
     let o = model.series.origin();
     (o.saturating_add(l.window.0.floor() as i32), o.saturating_add(l.window.1.ceil() as i32))
 }
 
 fn zoom_to(model: &TimeChartModel, a: f64, span: f64, cx: &Ctx<'_>) -> Zoom {
-    let (first, last) = (i64::from(model.series.origin()), i64::from(model.hour()));
+    let (first, last) = (i64::from(model.first()), i64::from(model.hour()));
     let total = (last - first).max(1);
     let min = i64::from(cx.styles.time_chart.min_zoom_count).clamp(1, total);
     let span = (span.round() as i64).clamp(min, total);
@@ -80,7 +104,7 @@ fn zoom_to(model: &TimeChartModel, a: f64, span: f64, cx: &Ctx<'_>) -> Zoom {
 fn shown(model: &TimeChartModel, l: &ChartLayout, zoom: Option<Zoom>) -> (i32, i32) {
     match zoom {
         Some(Zoom::Window(a, z)) => (a, z),
-        Some(Zoom::Whole) => (model.series.origin(), model.hour()),
+        Some(Zoom::Whole) => (model.first(), model.hour()),
         None => hours(model, l),
     }
 }
@@ -97,7 +121,7 @@ pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&H
     let h = match hit {
         Some(Hit { target: ChartTarget::Plot | ChartTarget::Gap(_), local, .. }) => {
             let at = (l.x_origin + local.x).round().clamp(0.0, (l.covered.saturating_sub(1)) as f32);
-            l.origin.saturating_add(at as i32)
+            l.origin.saturating_add(at as i32).max(model.first())
         }
         _ => l.hour_at(at.x),
     };
@@ -140,18 +164,19 @@ fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
 }
 
 pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> ChartState {
-    let (first, last) = (model.series.origin(), model.hour());
+    let (first, last) = (model.first(), model.hour());
     let inside = |h: &i32| (first..=last).contains(h);
     let line = |k: &RowKey| model.series.line(k).is_some();
     let mut s = state.clone();
     s.hover = s.hover.filter(inside);
     s.pointer_y = s.pointer_y.filter(|_| s.hover.is_some());
+    s.pointer_x = s.pointer_x.filter(|_| s.hover.is_some());
     s.cursor = s.cursor.filter(inside);
     s.pinned = s.pinned.take().filter(|p| inside(&p.hour)).and_then(|p| match p.gap {
         None => Some(p),
         Some(k) => gap_hours(model, &k).map(|(a, z)| Pin { hour: p.hour.clamp(a, z.max(a)), gap: Some(k) }),
     });
-    s.drag = s.drag.filter(|d| inside(&d.window.0) && inside(&d.window.1));
+    s.drag = s.drag.take().filter(|d| inside(&d.window.0) && inside(&d.window.1)).map(|d| Drag { pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d });
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
     s.line = s.line.take().filter(line);
     s.focus = s.focus.take().filter(line);
@@ -187,7 +212,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
     let rules = ListRules::of(cx);
     match input {
         Input::Move { at, over } => {
-            if let Some(d) = s.drag {
+            if let Some(d) = s.drag.clone() {
                 let dx = at.x - d.x;
                 if dx.abs() >= rules.click_slop || d.moved {
                     let hours_moved = if l.px_per_hour > 0.0 { f64::from(dx / l.px_per_hour) } else { 0.0 };
@@ -198,20 +223,23 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             s.over = over.as_ref().map(|h| h.target.clone());
             s.hover = under(model, l, *at, over.as_ref()).map(|p| p.hour);
             s.pointer_y = s.hover.map(|_| at.y);
+            s.pointer_x = s.hover.map(|_| at.x);
         }
         Input::Leave => {
             s.hover = None;
             s.pointer_y = None;
+            s.pointer_x = None;
             s.over = None;
             s.drag = None;
         }
-        Input::Press { at, button: Button::Primary, .. } if l.plot.contains(*at) => {
-            s.drag = Some(Drag { x: at.x, window: shown(model, l, s.zoom), moved: false });
+        Input::Press { at, over, button: Button::Primary } if l.plot.contains(*at) => {
+            let pin = under(model, l, *at, over.as_ref()).filter(|_| matches!(over.as_ref().map(|h| &h.target), Some(ChartTarget::Plot | ChartTarget::Gap(_))));
+            s.drag = Some(Drag { x: at.x, window: shown(model, l, s.zoom), moved: false, pin });
         }
         Input::Press { .. } => {}
-        Input::Release { .. } if s.drag.is_some_and(|d| d.moved) => s.drag = None,
-        Input::Release { at, over, button: Button::Primary } => {
-            s.drag = None;
+        Input::Release { .. } if s.drag.as_ref().is_some_and(|d| d.moved) => s.drag = None,
+        Input::Release { over, button: Button::Primary, .. } => {
+            let pressed = s.drag.take().and_then(|d| d.pin);
             match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_from.clone_from(&l.legend_next),
                 Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => {
@@ -226,7 +254,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                     }
                 }
                 Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
-                    if let Some(p) = under(model, l, *at, over.as_ref()) {
+                    if let Some(p) = pressed {
                         s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) };
                     }
                 }
@@ -241,7 +269,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 let factor = if delta.y > 0.0 { ratio } else { ratio.recip() };
                 let pivot = f64::from(l.hour_at(at.x));
                 let (a, z) = (f64::from(a), f64::from(z));
-                let total = (f64::from(model.hour()) - f64::from(model.series.origin())).max(1.0);
+                let total = (f64::from(model.hour()) - f64::from(model.first())).max(1.0);
                 let min = f64::from(cx.styles.time_chart.min_zoom_count).clamp(1.0, total);
                 let old = (z - a).max(1.0);
                 let span = (old * factor).round().clamp(min, total);
@@ -251,7 +279,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
         Input::Key { nav, .. } => {
             let line = s.line.clone();
             let from = s.cursor.unwrap_or(l.hour);
-            let first = model.series.origin();
+            let first = model.first();
             match nav {
                 Nav::Left | Nav::Right => {
                     if let Some(h) = change(model, line.as_ref(), from, *nav == Nav::Right) {
@@ -314,6 +342,8 @@ pub const PART_UNRECORDED: &str = "Not recorded at some of these hours.";
 pub const PART_ABSENT: &str = "Absent at some of these hours.";
 pub const NONE_RECORDED: &str = "Not recorded at any of these hours.";
 pub const NONE_HELD: &str = "Absent at all of these hours.";
+pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
+pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
 
 fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, (i32, i32))> {
     let s = &model.series;
@@ -324,16 +354,28 @@ fn held_row(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<(TipRow, 
     if sum.flags == 0 {
         return None;
     }
-    let span = (s.hour_of(b << p.shift), s.hour_of(((b + 1) << p.shift) - 1).min(model.hour()));
-    let printed = |v: f32| Fixed::from_f64(f64::from(v)).ok().map(|f| formatted(&Value::known(f), model).exact);
+    let span = (s.hour_of(b << p.shift).max(model.first()), s.hour_of(((b + 1) << p.shift) - 1).min(model.hour()));
+    let printed = |f: Fixed| formatted(&Value::known(f), model).exact;
     let tip = if sum.flags & flag::VALUE != 0 {
-        let range = if sum.min == sum.max { printed(sum.min)? } else { format!("{} – {}", printed(sum.min)?, printed(sum.max)?) };
-        if sum.flags & flag::MISSING != 0 {
-            TipValue::Partial { exact: range, reason: PART_UNRECORDED.to_owned() }
+        let (lo, hi, recorded) = match p.extent(usize::try_from(b - p.first).ok()?) {
+            Some((lo, hi)) => (lo, hi, true),
+            None => (Fixed::from_f64(f64::from(sum.drawn_min())).ok()?, Fixed::from_f64(f64::from(sum.drawn_max())).ok()?, false),
+        };
+        let range = if lo == hi { printed(lo) } else { format!("{} – {}", printed(lo), printed(hi)) };
+        let why = if sum.flags & flag::MISSING != 0 {
+            Some(PART_UNRECORDED)
         } else if sum.flags & flag::ABSENT != 0 {
-            TipValue::Partial { exact: range, reason: PART_ABSENT.to_owned() }
+            Some(PART_ABSENT)
+        } else if sum.flags & flag::PARTIAL != 0 {
+            Some(PART_PARTIAL)
+        } else if !recorded {
+            Some(PLOTTED)
         } else {
-            TipValue::Exact(range)
+            None
+        };
+        match why {
+            Some(reason) => TipValue::Partial { exact: range, reason: reason.to_owned() },
+            None => TipValue::Exact(range),
         }
     } else if sum.flags & flag::MISSING != 0 {
         TipValue::NotRecorded(NONE_RECORDED.to_owned())

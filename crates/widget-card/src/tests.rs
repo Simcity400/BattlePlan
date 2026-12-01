@@ -1139,7 +1139,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let partial_then = glance([known(412), known(1), known(2)], [partial(400), known(1), known(2)]);
     let unread_now = glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]);
     let facts = [
-        Expected { name: "pinning Manpower still names Manpower after the heroes reverse", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(mp), Poke::Key(Nav::Pin)]), step(heroes(true), None, Vec::new())], holds: &pinned_mp },
+        Expected { name: "Manpower, clicked and pinned, is still named after the heroes reverse with the pointer resting on Divisions", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(mp), Poke::Click(mp), Poke::Key(Nav::Pin)]), step(heroes(true), None, Vec::new())], holds: &pinned_mp },
         Expected { name: "a partial earlier reading withholds the change and keeps the figure exact", steps: vec![step(partial_then, None, Vec::new())], holds: &withheld },
         Expected { name: "an unread hero figure prints no digit", steps: vec![step(plain_glance(), Some(unread_now.clone()), Vec::new()), step(unread_now, None, Vec::new())], holds: &no_digit },
         Expected { name: "an unread meter arriving as the next reading prints no digit and hatches its track", steps: vec![step(dossier(known(190), false), Some(dossier(unread(), false)), Vec::new()), step(dossier(unread(), false), None, Vec::new())], holds: &unread_meter },

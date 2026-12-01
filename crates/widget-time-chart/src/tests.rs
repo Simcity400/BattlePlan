@@ -280,6 +280,54 @@ fn clicking_a_marker_seeks_to_its_hour_and_a_legend_entry_focuses_its_series() {
     assert!(dimmed.layout.line(&RowKey::from("GER")).unwrap().opacity < 1.0);
 }
 
+fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
+    let subject = widget_core::body::Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "D".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, size);
+    panel.set_body(widget_core::Body::Picture);
+    panel
+}
+
+#[test]
+fn clicking_an_icon_over_a_nearby_tick_seeks_to_the_icon() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut panel = chart_panel((800.0, 260.0));
+    panel.set_model(widget_core::model::Valid::new(crowded()).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    let (icon, tick) = (&l.markers[0], &l.markers[1]);
+    assert!(icon.icon.is_some() && tick.icon.is_none());
+    let at = Point::new(icon.hit.centre().x, l.marker_lane.centre().y);
+    let tick_x = icon.hit.centre().x + (tick.at - icon.at) * l.px_per_hour;
+    assert!((tick_x - at.x).abs() < f32::midpoint(tick.hit.width(), 0.0), "the tick's hit reaches under the icon's centre");
+    let _ = panel.pointer_move(&cx, at);
+    let mut intents = panel.press(&cx, at, widget_core::Button::Primary);
+    intents.extend(panel.release(&cx, at, widget_core::Button::Primary));
+    assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }], "the icon painted over the tick takes the click");
+}
+
+#[test]
+fn a_reading_change_during_a_plot_press_cannot_pin_a_different_hour() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 24, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let at = panel.layout().unwrap().plot.centre();
+    let _ = panel.pointer_move(&cx, at);
+    let pressed = panel.state().hover.expect("an hour under the pointer");
+    let _ = panel.press(&cx, at, widget_core::Button::Primary);
+    panel.set_model(widget_core::model::Valid::new(b).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_ne!(panel.layout().unwrap().hour_at(at.x), pressed, "the window moved under the still pointer");
+    let _ = panel.release(&cx, at, widget_core::Button::Primary);
+    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: pressed, gap: None }), "the click pins the hour it pressed");
+}
+
 #[test]
 fn time_ticks_label_days_months_and_years_as_today() {
     let st = FamilyStyles::at(Scale::ONE).time_chart;
@@ -1433,6 +1481,59 @@ fn the_hovered_hour_is_the_hour_the_screen_shows_under_the_pointer_during_a_glid
 }
 
 #[test]
+fn an_hour_tooltip_points_at_the_column_the_screen_shows_during_a_glide() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    for f in [0.0, 0.5, 1.0] {
+        panel.pose(&cx, &Clock::still(f));
+        let _ = panel.pointer_move(&cx, Point::new(l.plot.x0 + 0.4 * l.plot.width(), l.plot.centre().y));
+        let hour = panel.state().hover.expect("an hour under the pointer");
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(f));
+        let at = (hour - l.origin) as f32;
+        let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
+        let drawn = l.plot.x0 + (at - w0) * l.plot.width() / (w1 - w0);
+        let anchor = panel.tooltip().expect("the hovered hour's tooltip").anchor;
+        assert!((anchor.x0 - drawn).abs() < 0.05, "at {f} the hour {hour} is drawn at x {drawn} and its tooltip points at {}", anchor.x0);
+        assert_eq!((anchor.y0, anchor.y1), (l.plot.y0, l.plot.y1));
+    }
+}
+
+#[test]
+fn a_resting_pointer_s_tooltip_names_the_hour_drawn_under_it_as_the_chart_glides() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
+    let mut b = a.clone();
+    b.change(&step_to(&a, a.hour() + 72, 1)).unwrap();
+    let mut panel = chart_panel((720.0, 420.0));
+    panel.set_model(widget_core::model::Valid::new(a).unwrap(), Some(widget_core::model::Valid::new(b).unwrap()));
+    panel.rebuild(&cx, Fades::NONE);
+    let l = panel.layout().unwrap().clone();
+    let x = l.plot.x0 + 0.4 * l.plot.width();
+    let _ = panel.pose(&cx, &Clock::still(0.0));
+    let _ = panel.pointer_move(&cx, Point::new(x, l.plot.centre().y));
+    panel.rebuild(&cx, Fades::NONE);
+    for f in [0.0, 0.5, 1.0] {
+        let _ = panel.pose(&cx, &Clock::still(f));
+        let (w0, w1) = (l.window.0 + (l.window_next.0 - l.window.0) * f, l.window.1 + (l.window_next.1 - l.window.1) * f);
+        let under = w0 + (x - l.plot.x0) * (w1 - w0) / l.plot.width();
+        let hour = l.origin + under.round() as i32;
+        let drawn = l.plot.x0 + (under.round() - w0) * l.plot.width() / (w1 - w0);
+        let tip = panel.tooltip().expect("the hour under the resting pointer");
+        assert_eq!(tip.hour, Some(hour), "at {f} the pointer rests over the hour {hour}");
+        assert!((tip.anchor.x0 - drawn).abs() < 0.05, "at {f} the hour {hour} is drawn at {drawn} and its tooltip points at {}", tip.anchor.x0);
+    }
+}
+
+#[test]
 fn a_linear_stacked_band_slopes_at_both_edges() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 40, "Factories", Format::Integer);
@@ -2036,6 +2137,29 @@ mod interaction;
 mod said;
 mod reading;
 
+fn extents_of(h: &widget_core::model::series::History, shift: u32, count: usize) -> Option<widget_core::model::series::Exact> {
+    use widget_core::model::series::{Exact, Reading};
+    let mut scale = 0u8;
+    h.runs(0, (count as u64) << shift, |_, _, r| {
+        if let Some(Reading::Value { scale: s, .. }) = r {
+            scale = scale.max(*s);
+        }
+    });
+    let units = (0..count as u64)
+        .map(|b| {
+            let mut e: Option<(i64, i64)> = None;
+            h.runs(b << shift, (b + 1) << shift, |_, _, r| {
+                if let Some(Reading::Value { units, scale: s, .. }) = r {
+                    let u = units * 10i64.pow(u32::from(scale - s));
+                    e = Some(e.map_or((u, u), |(lo, hi)| (lo.min(u), hi.max(u))));
+                }
+            });
+            e.unwrap_or_default()
+        })
+        .collect();
+    Some(Exact::new(scale, units))
+}
+
 pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> TimeChartModel {
     let s = &full.series;
     let origin = s.origin();
@@ -2053,7 +2177,8 @@ pub(crate) fn windowed(full: &TimeChartModel, shift: u32, edge_hour: i32) -> Tim
         let enter = edge.checked_sub(1).and_then(|e| line.history.at(e)).map(|p| (s.hour_of(u64::from(p.at)), s.value(&p.reading)));
         let name = full.name(&line.key).and_then(|t| t.text()).map_or_else(String::new, |t| t.as_str().to_owned());
         let readings: Vec<(i32, Value)> = line.history.points().into_iter().filter(|p| u64::from(p.at) >= edge).map(|p| (s.hour_of(u64::from(p.at)), s.value(&p.reading))).collect();
-        b.line(line.key.as_str(), who(&name, (i % 20) as u8)).window(shift, origin, sums, enter).readings(readings);
+        let extents = extents_of(&line.history, shift, sums.len());
+        b.line(line.key.as_str(), who(&name, (i % 20) as u8)).window(shift, origin, sums, extents, enter).readings(readings);
     }
     b.build().unwrap().into_model()
 }
@@ -2151,4 +2276,83 @@ fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its
     let edge = held.hour() - 10;
     assert!(matches!(&row(edge).value, TipValue::Exact(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
     assert_eq!(tip(edge).note, None);
+}
+
+fn held_and_hourly(values: &[Value], format: Format) -> (TimeChartModel, Kit) {
+    let end = H1936 + 63;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Score", format);
+    b.line("a", who("Country 0", 0)).readings((H1936..=end).map(|h| (h, values[usize::try_from(h - H1936).unwrap() % values.len()].clone())));
+    let full = b.build().unwrap().into_model();
+    (windowed(&full, 4, H1936 + 48), Kit::new())
+}
+
+fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
+    let d = draw(kit, m, None, &ChartState::default(), 500.0, 300.0);
+    crate::family::tooltip(m, &d.layout, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().find(|r| r.label == "Country 0").unwrap().value
+}
+
+fn exact_text(v: &TipValue) -> String {
+    match v {
+        TipValue::Exact(t) | TipValue::Partial { exact: t, .. } => t.clone(),
+        other => panic!("not a value: {other:?}"),
+    }
+}
+
+#[test]
+fn a_held_score_of_one_tenth_prints_exactly_one_tenth() {
+    let tenth = Value::known(Fixed::new(10_000, 5).unwrap());
+    let (m, kit) = held_and_hourly(&[tenth], Format::Decimal1);
+    let hourly = exact_text(&row_at(&kit, &m, H1936 + 50));
+    let held = row_at(&kit, &m, H1936 + 5);
+    assert!(matches!(&held, TipValue::Exact(t) if *t == hourly), "a held 0.1 prints as the hour's own reading {hourly:?}: {held:?}");
+}
+
+#[test]
+fn a_closed_score_tooltip_keeps_distinct_recorded_extrema_at_five_decimals() {
+    let (lo, hi) = (Fixed::new(102_400_001, 5).unwrap(), Fixed::new(102_400_002, 5).unwrap());
+    let (m, kit) = held_and_hourly(&[Value::known(lo), Value::known(hi)], Format::Decimal1);
+    let (a, z) = (exact_text(&row_at(&kit, &m, H1936 + 50)), exact_text(&row_at(&kit, &m, H1936 + 51)));
+    assert_ne!(a, z, "the hourly readings differ");
+    let held = row_at(&kit, &m, H1936 + 5);
+    assert!(matches!(&held, TipValue::Exact(t) if *t == format!("{a} – {z}")), "a held bucket says both recorded extremes exactly: {held:?}");
+}
+
+#[test]
+fn a_held_partial_reading_of_thirty_is_reported_as_partial_thirty() {
+    let partial = Value::partial(Fixed::integer(30), reason("only some divisions were read"), Bound::Partial);
+    let (m, kit) = held_and_hourly(&[partial], Format::Integer);
+    let held = row_at(&kit, &m, H1936 + 5);
+    assert!(matches!(&held, TipValue::Partial { exact, .. } if exact == "30"), "a held partial 30 is a partial 30, never an exact zero: {held:?}");
+}
+
+#[test]
+fn a_wider_draw_bucket_keeps_the_valued_child_of_a_mixed_held_bucket() {
+    use widget_core::model::series::{History, Summary, flag};
+    let known = Summary { first: 5.0, last: 5.0, min: 5.0, max: 5.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let missing = Summary { flags: flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER, ..Summary::EMPTY };
+    let h = History::windowed(4, 0, vec![known, missing], None, None, 32);
+    let pieces = crate::facts::pieces_of(&h, 5, 0, 31.0);
+    assert!(pieces.iter().any(|p| p.sum.has_value() && p.lo == 0 && p.hi == 16), "the known half is drawn: {pieces:?}");
+    assert!(pieces.iter().any(|p| p.sum.is_missing() && p.lo == 16), "and the missing half is a break: {pieces:?}");
+}
+
+#[test]
+fn hovering_before_the_first_recorded_hour_finds_nothing() {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let first = H1936 + 5;
+    let seven = Summary { first: 7.0, last: 7.0, min: 7.0, max: 7.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let exact = Some(Exact::new(0, vec![(7, 7), (7, 7)]));
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 40, "Score", Format::Integer);
+    b.first(first);
+    b.line("a", who("Country 0", 0)).window(4, H1936, vec![seven, seven], exact, Some((H1936 + 31, known(7)))).readings([(H1936 + 35, known(8))]);
+    let m = b.build().unwrap().into_model();
+    let kit = Kit::new();
+    let d = draw(&kit, &m, None, &ChartState::default(), 500.0, 300.0);
+    assert!(d.layout.window.0 >= 5.0, "the whole chart starts at its first recorded hour: {:?}", d.layout.window);
+    let settled = crate::family::settle(&m, &d.layout, &ChartState { hover: Some(H1936 + 2), cursor: Some(H1936 + 2), ..ChartState::default() });
+    assert_eq!((settled.hover, settled.cursor), (None, None), "an hour before the first recorded hour is not inside the chart");
+    let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(first + 3)).unwrap();
+    let row = tip.rows.iter().find(|r| r.label == "Country 0").unwrap();
+    assert_eq!(row.hour, Some(first), "the held bucket is labelled from the first recorded hour");
+    assert!(tip.note.as_deref().is_some_and(|n| n.starts_with(&widget_core::date::format_date_range(first, H1936 + 15))), "{:?}", tip.note);
 }

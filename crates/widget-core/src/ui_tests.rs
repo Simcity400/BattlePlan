@@ -559,6 +559,238 @@ fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
     }
 }
 
+struct Slide<const STILL: bool>;
+
+impl<const STILL: bool> Family for Slide<STILL> {
+    type Model = ();
+    type State = bool;
+    type Layout = (Rect, scene_marks::Stamp);
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
+        (body, scene_marks::Stamp::fresh())
+    }
+
+    fn relayout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> (Rect, scene_marks::Stamp) {
+        if previous.layout.0 == body { previous.layout } else { (body, scene_marks::Stamp::fresh()) }
+    }
+
+    fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), _: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let part = |x0: f32, x1: f32| Rect::new(body.x0 + x0, body.y0 + 10.0, body.x0 + x1, body.y0 + 40.0);
+        let (from, to) = (part(0.0, 100.0), part(0.0, 400.0));
+        out.group(scene_marks::Key::of("slide"), *stamp, |out| {
+            out.b.rect(scene_marks::Key::of("slide"), Tween::new(from.inset(2.0), to.inset(2.0)), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+            out.hit(0, if STILL { Tween::from(from) } else { Tween::new(from, to) });
+            out.hit(1, part(450.0, 500.0));
+        });
+    }
+
+    fn reduce(_: &(), _: &(Rect, scene_marks::Stamp), s: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (over.is_some(), Vec::new()),
+            Input::Leave => (false, Vec::new()),
+            _ => (*s, Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &bool, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
+        s.then_some(0)
+    }
+
+    fn tooltip(_: &(), (body, _): &(Rect, scene_marks::Stamp), _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip { title: "slide".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+    }
+
+    fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
+        one_reading("slide")
+    }
+}
+
+fn slide_kept<const STILL: bool>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &(Rect, scene_marks::Stamp)| format!("{:?}", l.0);
+    let check = KeptKit::<Slide<STILL>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    kept_matches_full(&check, &[step(), step()]).map(|_| ())
+}
+
+#[test]
+fn the_kit_rejects_a_still_hit_shared_by_both_builds_of_a_moving_mark() {
+    assert_eq!(slide_kept::<false>(), Ok(()), "a hit that moves with its mark passes");
+    let e = slide_kept::<true>().expect_err("a still hit under a moving mark is caught although both builds agree");
+    assert!(e.contains("posed at 0.75") && e.contains("Body(0)") && e.contains("was held by"), "{e}");
+}
+
+struct Probe<const CASE: u8>;
+
+impl<const CASE: u8> Family for Probe<CASE> {
+    type Model = ();
+    type State = bool;
+    type Layout = (Rect, scene_marks::Stamp);
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
+        (body, scene_marks::Stamp::fresh())
+    }
+
+    fn relayout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> (Rect, scene_marks::Stamp) {
+        if previous.layout.0 == body { previous.layout } else { (body, scene_marks::Stamp::fresh()) }
+    }
+
+    fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), _: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        use scene_marks::{BandEdges, BandStyle, Key, Point, RectStyle};
+        let (x, y) = (body.x0, body.y0);
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::new(x + x0, y + y0, x + x1, y + y1);
+        let ink = cx.ink(scene_style::ColourRole::Accent);
+        out.group(Key::of("probe"), *stamp, |out| match CASE {
+            0 => {
+                let band = |l: (f32, f32), rt: (f32, f32)| BandEdges { a0: y + l.0, a1: y + l.1, b0: y + rt.0, b1: y + rt.1 };
+                let still = band((100.0, 130.0), (270.0, 300.0));
+                let moving = Tween::new(band((250.0, 280.0), (110.0, 140.0)), band((150.0, 180.0), (20.0, 50.0)));
+                let span = (x + 50.0, x + 450.0);
+                out.b.band(Key::of("still band"), span, still, &BandStyle::solid(ink));
+                let k = out.hit(0, Rect::default());
+                out.b.hit_band(k, span, still, 0.0);
+                out.b.band(Key::of("moving band"), span, moving, &BandStyle::solid(ink));
+                let k = out.hit(1, Rect::default());
+                out.b.hit_band(k, span, moving, 0.0);
+            }
+            1 => {
+                out.hit(0, r(143.94, 10.0, 144.94, 34.0));
+                let tile = Tween::new(r(144.36, 10.0, 145.36, 34.0), r(144.493_33, 10.0, 145.493_33, 34.0));
+                out.b.rect(Key::of("tile"), tile, &RectStyle::fill(ink));
+                out.hit(1, tile);
+            }
+            2 => {
+                let centre = Point::new(x + 200.0, y + 150.0);
+                let still = (-1.45, 1.45);
+                out.b.sector(Key::of("outer slice"), centre, (30.0, 34.0), still, 0.0, ink);
+                out.hit_sector(0, centre, (30.0, 34.0), still);
+                let turning = Tween::new((-1.3, 1.3), (std::f32::consts::PI - 0.3, std::f32::consts::PI + 0.3));
+                out.b.sector(Key::of("inner slice"), centre, (20.0, 29.0), turning, 0.0, ink);
+                out.hit_sector(1, centre, (20.0, 29.0), turning);
+            }
+            3 => {
+                out.hit(0, r(0.0, 0.0, 160.0, 40.0));
+                out.hit(1, r(0.0, 2.0, 110.0, 38.0));
+                out.b.rect(Key::of("part"), Tween::new(r(0.0, 4.0, 110.0, 36.0), r(0.0, 4.0, 150.0, 36.0)), &RectStyle::fill(ink));
+            }
+            4 => {
+                let across = |y0: f32, y1: f32| Tween::new(r(120.0, y0, 120.216, y1), r(130.0, y0, 130.216, y1));
+                out.b.hatch(Key::of("gap hatch"), across(82.0, 110.0), &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
+                out.hit(0, across(86.0, 106.0));
+                out.hit(1, across(106.0, 110.0));
+            }
+            5 => {
+                let gap = Tween::new(r(163.15, 70.0, 164.0, 108.0), r(8.963, 70.0, 11.347, 108.0));
+                out.b.rect(Key::of("data at the gap's edge"), Tween::new(r(162.31, 70.0, 164.0, 108.0), r(8.11, 70.0, 10.93, 108.0)), &RectStyle::fill(ink));
+                out.b.hatch(Key::of("gap hatch"), gap, &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
+                out.hit(0, gap);
+            }
+            6 => {
+                out.hit(0, Tween::new(r(200.0, 40.0, 201.0, 300.0), r(150.0, 40.0, 151.0, 300.0)));
+                out.hit(1, r(40.0, 40.0, 500.0, 300.0));
+                out.b.rect(Key::of("thin data"), Tween::new(r(200.1, 45.0, 200.9, 295.0), r(260.1, 45.0, 260.9, 295.0)), &RectStyle::fill(ink));
+            }
+            8 => {
+                let gap = Tween::new(r(100.0, 0.0, 140.0, 40.0), r(100.0, 0.0, 115.0, 40.0));
+                out.b.rect(Key::of("run bar"), Tween::new(r(102.0, 4.0, 140.0, 36.0), r(100.0, 4.0, 140.0, 36.0)), &RectStyle::fill(ink));
+                out.hit(1, Tween::new(r(140.0, 4.0, 140.0, 36.0), r(115.0, 4.0, 140.0, 36.0)));
+                out.b.hatch(Key::of("gap hatch"), gap, &scene_marks::Hatch { pitch: 4.0, width: 1.0, radius: 0.0, line: ink, ground: ink });
+                out.hit(0, gap);
+            }
+            _ => {
+                let tile = Tween::new(r(141.63, 64.0, 142.63, 88.0), r(142.40, 64.0, 143.40, 88.0));
+                out.b.rect(Key::of("tile"), tile, &RectStyle::fill(ink));
+                out.hit(1, tile);
+                out.hit(0, r(141.63, 64.0, 142.63, 88.0));
+            }
+        });
+    }
+
+    fn reduce(_: &(), _: &(Rect, scene_marks::Stamp), s: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (over.is_some(), Vec::new()),
+            Input::Leave => (false, Vec::new()),
+            _ => (*s, Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &bool, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
+        s.then_some(0)
+    }
+
+    fn tooltip(_: &(), (body, _): &(Rect, scene_marks::Stamp), _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip { title: "probe".into(), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+    }
+
+    fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
+        one_reading("probe")
+    }
+}
+
+fn probe_kept<const CASE: u8>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &(Rect, scene_marks::Stamp)| format!("{:?}", l.0);
+    let check = KeptKit::<Probe<CASE>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    kept_matches_full(&check, &[step(), step()]).map(|_| ())
+}
+
+#[test]
+fn the_probe_passes_crossing_bands_whose_boxes_nest() {
+    assert_eq!(probe_kept::<0>(), Ok(()), "a band that moves with its own hit is not held by the still band it crosses");
+}
+
+#[test]
+fn the_probe_passes_a_sub_pixel_tile_beside_a_still_hole() {
+    assert_eq!(probe_kept::<1>(), Ok(()), "a tile that moves with its own hit is not held by the still hole it overlaps by a fraction of a pixel");
+}
+
+#[test]
+fn the_probe_passes_a_slice_inside_a_neighbouring_slice_box() {
+    assert_eq!(probe_kept::<2>(), Ok(()), "a slice that turns with its own hit is not held by the box of the still slice around it");
+}
+
+#[test]
+fn the_probe_fails_a_still_hit_under_a_moving_mark_inside_a_still_row_band() {
+    let e = probe_kept::<3>().expect_err("the part's still hit is caught although a still row band still encloses the moving mark");
+    assert!(e.contains("posed at 0.75") && e.contains("Body(1)"), "{e}");
+}
+
+#[test]
+fn the_probe_passes_a_mark_spanning_several_targets_that_moves_with_all_of_them() {
+    assert_eq!(probe_kept::<4>(), Ok(()), "a hatch drawn across two lanes' gap hits, all moving together, is not a still hit under a moving mark");
+}
+
+#[test]
+fn the_probe_passes_a_thin_mark_at_the_edge_of_another_targets_hit() {
+    assert_eq!(probe_kept::<5>(), Ok(()), "a data mark half covered by a gap's hit is not that gap's mark");
+}
+
+#[test]
+fn the_probe_passes_a_hit_with_no_mark_that_is_never_the_topmost_at_its_place() {
+    assert_eq!(probe_kept::<6>(), Ok(()), "a hidden column beneath the plot's hit never takes a pick, so it holds no mark");
+}
+
+#[test]
+fn the_probe_passes_a_tile_whose_box_is_exactly_a_still_holes_box() {
+    assert_eq!(probe_kept::<7>(), Ok(()), "a tile whose own hit, beneath a still hole of the same box, moves with it");
+}
+
+#[test]
+fn the_probe_passes_a_mark_hidden_under_another_targets_paint_at_rest() {
+    assert_eq!(probe_kept::<8>(), Ok(()), "a run's bar under a gap's hatch is not the gap's mark, although the gap's hit holds its box");
+}
+
 #[test]
 fn expected_facts_run_on_both_panels() {
     use crate::testing::{Expected, KeptKit, Step, expected_facts_hold};
@@ -1161,6 +1393,7 @@ impl Family for Glide {
         match input {
             Input::Move { over, .. } => (over.clone(), Vec::new()),
             Input::Leave => (None, Vec::new()),
+            Input::Key { nav: Nav::Pin, .. } => (Some(Hit { target: 0, rect: Rect::default(), local: Point::new(0.0, 0.0) }), Vec::new()),
             _ => (s.clone(), Vec::new()),
         }
     }
@@ -1176,6 +1409,92 @@ impl Family for Glide {
     fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
         one_reading("glide")
     }
+}
+
+struct Stacked;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct StackedState {
+    over: Option<Hit<u8>>,
+    moves: u32,
+}
+
+impl Stacked {
+    fn parts(body: &Rect) -> [(u8, Tween<Rect>); 2] {
+        let at = |x0: f32, x1: f32| Rect::new(body.x0 + x0, body.y0, body.x0 + x1, body.y0 + 50.0);
+        [(0, Tween::new(at(0.0, 100.0), at(0.0, 400.0))), (1, Tween::new(at(100.0, 500.0), at(400.0, 500.0)))]
+    }
+}
+
+impl Family for Stacked {
+    type Model = ();
+    type State = StackedState;
+    type Layout = Rect;
+    type Target = u8;
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &StackedState, body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &StackedState, _: &Ctx<'_>, out: &mut Out<u8>) {
+        for (part, rect) in Self::parts(body) {
+            out.b.rect(scene_marks::Key::of(("stacked", part)), rect, &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0)));
+            out.hit(part, rect);
+        }
+    }
+
+    fn reduce(_: &(), _: &Rect, s: &StackedState, input: &Input<u8>, _: &Ctx<'_>) -> (StackedState, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (StackedState { over: over.clone(), moves: s.moves + 1 }, Vec::new()),
+            Input::Leave => (StackedState { over: None, ..s.clone() }, Vec::new()),
+            _ => (s.clone(), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &StackedState, _: &Rect) -> Option<u8> {
+        s.over.as_ref().map(|h| h.target)
+    }
+
+    fn tooltip(_: &(), body: &Rect, target: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip { title: format!("part {target}"), hour: None, rows: Vec::new(), note: None, anchor: posed.unwrap_or(*body) })
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("stacked")
+    }
+}
+
+#[test]
+fn a_resting_pointer_follows_the_part_that_moves_under_it() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Stacked> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let body = p.body_rect().expect("a body");
+    let posed = |part: usize, f: f32| {
+        let r = Stacked::parts(&body)[part].1;
+        Rect::new(r.from.x0 + (r.to.x0 - r.from.x0) * f, r.from.y0, r.from.x1 + (r.to.x1 - r.from.x1) * f, r.from.y1)
+    };
+    let at = Point::new(body.x0 + 200.0, body.y0 + 25.0);
+    p.pose(&cx, &Clock::still(0.0));
+    p.pointer_move(&cx, at);
+    assert_eq!(p.state().over.as_ref().map(|h| h.target), Some(1), "at the start the pointer is over B");
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!(p.state().over, Some(Hit { target: 0, rect: posed(0, 0.5), local: at }), "halfway, A has grown under the resting pointer and the family is told so");
+    assert_eq!(p.tooltip().map(|t| (t.title, t.anchor)), Some(("part 0".to_owned(), posed(0, 0.5))), "the tooltip names and anchors on A");
+    let (moves, epoch) = (p.state().moves, p.scene().pick_epoch());
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!((p.state().moves, p.scene().pick_epoch()), (moves, epoch), "a frame in which nothing moved leaves the scene's pick epoch alone, so the panel neither picks nor tells the family anything");
+    p.pose(&cx, &Clock::still(0.75));
+    assert_eq!(p.state().moves, moves, "a frame in which A moved again but stays under the pointer tells the family nothing new");
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(posed(0, 0.75)), "the tooltip still anchors on A where it is drawn now");
+    p.pointer_leave(&cx);
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!(p.state().over, None, "a pointer that left follows nothing");
 }
 
 #[test]
@@ -1199,7 +1518,9 @@ fn a_family_is_handed_its_target_as_it_is_drawn_mid_tween() {
     assert_eq!(p.state(), &Some(Hit { target: 0, rect: at(100.0), local: pointer }), "reduce is handed the posed target, its posed rectangle and the pointer in its slot");
     assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(100.0)), "the tooltip is anchored where the target is drawn");
     p.pose(&cx, &Clock::still(1.0));
-    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(200.0)), "the anchor follows the target while the pointer rests off it");
+    assert_eq!((p.state(), p.tooltip()), (&None, None), "the target slid out from under the resting pointer, so it is no longer hovered");
+    p.key(&cx, Nav::Pin, Mods::default(), 0);
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(200.0)), "a pointed target the pointer is not over is anchored where it is drawn");
     assert_eq!(nodes(&p), settled, "the accessibility node describes the settled picture at every fraction");
     p.pointer_leave(&cx);
     assert_eq!(p.tooltip(), None);

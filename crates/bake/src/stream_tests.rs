@@ -510,6 +510,7 @@ fn a_busy_chain_releases_daily_before_images_while_its_series_runs() {
     let stop = AtomicBool::new(false);
     let churning = crate::test_fold::Churning::new();
     let shown = std::sync::Arc::clone(&churning.shown);
+    let days = std::sync::Arc::clone(&churning.days);
     let mut lanes = [Lane::new(key)];
     let mut stream = [StreamLane::new(0, keys("churning", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(churning))];
@@ -518,6 +519,8 @@ fn a_busy_chain_releases_daily_before_images_while_its_series_runs() {
     assert!(stream[0].done.as_ref().is_some_and(|done| done.is_ok()), "the series lane ran its whole pass: {:?}", stream[0].done);
     let records = shown.lock().unwrap().day_records();
     assert!(records <= 48, "a row came and went every hour for 500 hours and the dead chain's day still holds {records} records");
+    let taken = days.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(taken, 22, "the dead chain's day is taken once at the first hour and at each of the chunk's 21 day ends, not every quiet hour");
     drop(held);
 }
 

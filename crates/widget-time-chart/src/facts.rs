@@ -53,14 +53,18 @@ fn said<'a>(model: &'a TimeChartModel, key: &RowKey, at: i32, value: Value) -> S
 }
 
 pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option<Said<'a>> {
-    let (at, value) = model.series.value_at(key, hour)?;
+    let (at, value) = model.value_at(key, hour)?;
     Some(said(model, key, at, value))
 }
 
 pub fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>> {
     let s = &model.series;
     let p = s.line(key)?.history.last()?;
-    Some(said(model, key, s.hour_of(u64::from(p.at)), s.value(&p.reading)))
+    let at = s.hour_of(u64::from(p.at));
+    match model.gap_at(at) {
+        Some((first, why)) if !matches!(p.reading, widget_core::model::Reading::Gap { kind: widget_core::model::series::GapKind::NotRecorded, .. }) => Some(said(model, key, first.max(model.first()), Value::NotRecorded(why))),
+        _ => Some(said(model, key, at, s.value(&p.reading))),
+    }
 }
 
 impl Said<'_> {
@@ -182,6 +186,9 @@ impl<'a> Raw<'a> {
 
     pub fn sum(&mut self, at: u64, n: u64) -> Summary {
         let (h, lo, hi) = (self.history, self.lo, self.hi);
+        if h.prefix().is_some_and(|p| at < p.end()) {
+            return h.range(at, at + n, 0);
+        }
         let hours = self.hours.get_or_insert_with(|| {
             let mut v = Vec::new();
             h.buckets(0, lo, usize::try_from(hi.saturating_sub(lo)).unwrap_or_default(), &mut v);
@@ -247,6 +254,9 @@ pub fn bands_at(model: &TimeChartModel) -> Vec<Option<(f32, f32)>> {
     let s = &model.series;
     let none = vec![None; s.lines().len()];
     let Some(head) = s.covered().checked_sub(1) else { return none };
+    if model.gap_at(model.hour()).is_some() {
+        return none;
+    }
     let readings: Vec<Option<widget_core::model::Reading>> = s.lines().iter().map(|l| l.history.at(head).map(|p| p.reading)).collect();
     let unknown = readings.iter().flatten().any(|r| match r {
         widget_core::model::Reading::Value { bound, .. } => bound.is_some(),
