@@ -32,6 +32,8 @@ fn state(hour: i32) -> Arc<State> {
     Arc::new(State::new(table))
 }
 
+const CHECKSUM: &str = "a stored hour fails its checksum";
+
 fn asks(requests: &[Request]) -> Vec<(SourceId, i32, u64)> {
     requests.iter().map(|r| (r.source, r.hour, r.generation)).collect()
 }
@@ -381,7 +383,7 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
     page.arrange(vec![hosted(small)]).unwrap();
-    assert_eq!(asks(&page.requests(&later)), [(1, 800, 0)], "a source shown again reads again, in the released slot");
+    assert_eq!(asks(&page.requests(&later)), [(2, 800, 0)], "a source shown again reads again, under an id never given before");
 }
 
 fn find(panel: &widget_core::Panel<widget_bars::Bars>, wanted: impl Fn(&widget_core::Target<widget_bars::BarTarget>) -> bool) -> scene_marks::Point {
@@ -575,7 +577,7 @@ fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_re
     let mut store = Store::new(cache.clone(), recording, branch, crate::stream_tests::registered);
     let request = Request { source: 0, hour: 12, generation: 0, serial: 0, window: None };
     let found = store.read(&instance, &request).found;
-    assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
+    assert!(matches!(found, Found::Damaged { chunk: at, .. } if at == chunk), "{found:?}");
     assert!(cache.discard(&key).unwrap(), "the store that found the damage no longer holds the unit, so the host can discard it");
     write(&cache);
     store.repaired(&crate::core::Damage { instance: instance.clone(), chunk });
@@ -664,7 +666,7 @@ fn a_repair_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_an
     let unit = timeline::Span::new(4_320, 4_487).unwrap();
     let first = clock(4_319.25, 15.0, true, 0);
     for request in page.frame(&first).requests {
-        let found = if request.hour == 4_320 { Found::Damaged(unit) } else { exact(&request).found };
+        let found = if request.hour == 4_320 { Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } } else { exact(&request).found };
         page.deliver(Delivery { request, found });
     }
     page.update(&kit.cx(), &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -692,7 +694,7 @@ fn a_damaged_unit_is_reported_once_per_generation_even_across_its_widgets_remova
     let damage = |page: &mut Page| {
         let frame = page.frame(&paused);
         for request in frame.requests {
-            page.deliver(Delivery { request, found: Found::Damaged(unit) });
+            page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
         }
         frame.damaged.len() + page.frame(&paused).damaged.len()
     };
@@ -719,6 +721,25 @@ fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_
     assert!(page.deliver(exact(&after[0])));
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(0).body(), &Body::Picture);
+}
+
+#[test]
+fn reusing_a_source_before_update_never_offers_host_counts_to_the_owner_widget() {
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let mut page = Page::new(vec![hosted(rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    let (host, _) = page.sources().next().unwrap();
+    assert_eq!(exact_everywhere(&mut page, &paused).len(), 1, "the host count is answered and accepted, not yet presented");
+    page.arrange(Vec::new()).unwrap();
+    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
+    let owner = page.hosted(0).source();
+    let asked = page.frame(&paused).requests;
+    assert_eq!(asked.iter().map(|r| r.source).collect::<Vec<_>>(), [owner], "the owner read is outstanding");
+    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+    assert!(page.hosted(0).shows().is_none(), "the owner widget has received no owner data, so it shows none: {:?}", page.hosted(0).body());
+    assert!(matches!(page.hosted(0).body(), Body::Loading { .. }), "{:?}", page.hosted(0).body());
+    assert_ne!(owner, host, "a released source's id is never given to another source");
 }
 
 #[test]
@@ -871,7 +892,7 @@ fn repair_covers_reads_already_in_flight() {
     let playing = clock(100.25, 15.0, true, 0);
     let asked = page.requests(&playing);
     assert_eq!(asked.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101]);
-    page.deliver(Delivery { request: asked[0], found: Found::Damaged(unit) });
+    page.deliver(Delivery { request: asked[0], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
     page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     let later = clock(100.5, 15.0, true, 0);
     let frame = page.frame(&later);
@@ -880,7 +901,7 @@ fn repair_covers_reads_already_in_flight() {
     for request in page.requests(&later) {
         page.deliver(exact(&request));
     }
-    assert!(!page.deliver(Delivery { request: asked[1], found: Found::Damaged(unit) }), "a read made before the repair does not land after it");
+    assert!(!page.deliver(Delivery { request: asked[1], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } }), "a read made before the repair does not land after it");
     let at = clock(101.0, 0.0, false, 0);
     for request in page.requests(&at) {
         page.deliver(exact(&request));
@@ -930,7 +951,7 @@ fn progress_between_damage_and_discard() {
     let (root, cache, mut store, key, instance, chunk) = damaged_store("progress");
     let request = Request { source: 0, hour: 12, generation: 0, serial: 0, window: None };
     let found = store.read(&instance, &request).found;
-    assert!(matches!(found, Found::Damaged(at) if at == chunk), "{found:?}");
+    assert!(matches!(found, Found::Damaged { chunk: at, .. } if at == chunk), "{found:?}");
     store.progress(&instance);
     let discarded = cache.discard(&key).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
@@ -945,7 +966,7 @@ fn repair_after_source_replacement() {
     let unit = timeline::Span::new(0, 167).unwrap();
     let paused = clock(12.0, 0.0, false, 0);
     for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Damaged(unit) });
+        page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
     }
     page.arrange(Vec::new()).unwrap();
     page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
@@ -957,7 +978,7 @@ fn repair_after_source_replacement() {
     assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
     page.repaired(&frame.damaged[0]);
     let asked = page.requests(&paused);
-    assert_eq!(asks(&asked), [(0, 12, 0)], "the repair re-asks");
+    assert_eq!(asks(&asked), [(page.hosted(0).source(), 12, 0)], "the repair re-asks");
     page.deliver(exact(&asked[0]));
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(0).body(), &Body::Picture);

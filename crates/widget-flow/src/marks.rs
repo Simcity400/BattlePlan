@@ -59,11 +59,11 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
             for h in &p.hits {
                 match h {
                     Hit::Rect(r) => {
-                        out.hit(p.target.clone(), *r);
+                        out.legacy_hit(p.target.clone(), *r);
                     }
                     Hit::Band { x, edges, curvature } => {
-                        let key = out.hit(p.target.clone(), Rect::default());
-                        out.b.hit_band(key, *x, *edges, *curvature);
+                        let key = out.legacy_hit(p.target.clone(), Rect::default());
+                        out.b.legacy_hit_band(key, *x, *edges, *curvature);
                     }
                 }
             }

@@ -364,6 +364,19 @@ class Design(unittest.TestCase):
             self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
             self.assertEqual(run(root, "generate")[0], 0)
 
+    def test_glazing_preserves_a_colour_alias_without_an_alpha_override(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            def alias(value):
+                def change(t):
+                    entry = next(e for e in t["colour"] if e["role"] == "fill-control")
+                    entry.update(dark=value, light=value)
+                    entry.pop("derive", None)
+                return change
+            self.refused(root, "tokens.json", alias("=glass-chrome-flat"), "colour.fill-control.dark", "glass-chrome-flat", "may not alias a glass tint")
+            self.edit(root, "tokens.json", alias("=glass-chrome-flat/0.5"))
+            self.assertEqual(run(root, "generate")[0], 0)
+
     def test_glass_at_max_keeps_its_opaque_tint_when_chrome_names_the_same_role(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
@@ -381,6 +394,21 @@ class Design(unittest.TestCase):
             self.refused(root, "tokens.json", surfaces(lambda g, b: b.update(bakeBlur="blur-panel")), "glass.backdrop.bakeBlur", "blur-panel", "appearance.glass")
             self.edit(root, "tokens.json", surfaces(lambda g, b: g["overlay"].update(blur="blur-panel")))
             self.assertEqual(run(root, "generate")[0], 0)
+
+    def test_rebuilt_checker_measures_its_own_two_word_surface_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            def change(t):
+                t["glass"]["surfaces"]["card body"] = dict(t["glass"]["surfaces"]["panel"])
+                t["appearance"]["glass"]["surfaces"].append("card body")
+            self.edit(root, "tokens.json", change)
+            self.edit(root, "family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["card body"]}))
+            self.assertEqual(run(root, "generate")[0], 0)
+            records = [line.split(" ") for line in design.render_data(root).splitlines()]
+            self.assertIn(["surfaces", "panel", "chrome", "overlay", "card%20body"], records)
+            self.assertIn(["glass", "card%20body", "glass-panel", "glass-panel-flat"], records)
+            title = next(r for r in records if r[:2] == ["pairing", "frame.titleInk"])
+            self.assertEqual(title[5:], ["card%20body"])
 
     def test_every_size_scales_with_the_interface_and_nothing_else_does(self):
         tokens, styles = (json.loads((ROOT / "design" / n).read_text(encoding="utf-8"), parse_float=design.Decimal) for n in ("tokens.json", "family-styles.json"))
@@ -555,10 +583,18 @@ class Property(unittest.TestCase):
             entry.update(dark="rgba(0,0,0,0)", light="rgba(0,0,0,0)", derive={"keep": "fixed"})
         return f"unseen-{cls}-{role}", f"refuse {cls}", None, change
 
-    def test_handed_flat_tint_and_regenerated_build_hold_the_same_chrome_glass(self):
-        self.handed([("base", "hold", lambda t, s: None), ("chrome-flat-tint-is-the-highlight", "hold", lambda t, s: t["glass"]["surfaces"]["chrome"].update(flatTint="glass-highlight"))])
+    def test_handed_surface_the_build_lacks_is_refused_by_name_before_the_reference_appearance_is_measured(self):
+        def change(t, s):
+            t["glass"]["surfaces"]["card"] = dict(t["glass"]["surfaces"]["panel"])
+            t["appearance"]["glass"]["surfaces"].append("card")
+            ink = s["frame"]["titleInk"]
+            s["frame"]["titleInk"] = {"role": ink if isinstance(ink, str) else ink["role"], "on": ["card"]}
+        self.handed([("base", "hold", lambda t, s: None), ("card-surface", "restructured", change)])
 
-    def test_handed_chrome_tint_edit_refuses_secondary_ink_on_itself(self):
+    def test_handed_glass_reference_edit_measures_as_the_unchanged_design_at_the_reference_appearance(self):
+        self.handed([("base", "hold", lambda t, s: None), ("glass-reference-40", "equal", lambda t, s: t["appearance"]["glass"].update(reference=40, min=0))])
+
+    def test_handed_chrome_tint_edit_refuses_secondary_ink_on_itself_at_the_reference_appearance(self):
         self.handed([("base", "hold", lambda t, s: None), ("chrome-tint-is-secondary-ink", "refused", lambda t, s: t["glass"]["surfaces"]["chrome"].update(tint="text-secondary"))])
 
     def handed(self, cases):

@@ -19,6 +19,7 @@ impl Family for TimeChart {
     type State = ChartState;
     type Layout = ChartLayout;
     type Target = ChartTarget;
+    type Hover = (Option<ChartTarget>, Option<i32>, Option<f32>, Option<f32>);
 
     const SKELETON: Skeleton = Skeleton::Lines;
 
@@ -40,6 +41,22 @@ impl Family for TimeChart {
 
     fn pointed(_: &TimeChartModel, state: &ChartState, _: &ChartLayout) -> Option<ChartTarget> {
         state.pointed()
+    }
+
+    fn hover(state: &ChartState) -> Self::Hover {
+        (state.over.clone(), state.hover, state.pointer_x, state.pointer_y)
+    }
+
+    fn hovered(state: &ChartState, (over, hover, pointer_x, pointer_y): Self::Hover) -> ChartState {
+        ChartState { over, hover, pointer_x, pointer_y, ..state.clone() }
+    }
+
+    fn rest(model: &TimeChartModel, layout: &ChartLayout, hover: &Self::Hover, rest: &widget_core::Rest<ChartTarget>) -> Self::Hover {
+        if rest.over.as_ref().map(|h| &h.target) == hover.0.as_ref() {
+            return hover.clone();
+        }
+        let hour = under(model, layout, rest.at, rest.over.as_ref()).map(|p| p.hour);
+        (rest.over.as_ref().map(|h| h.target.clone()), hour, hour.map(|_| rest.at.x), hour.map(|_| rest.at.y))
     }
 
     fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {

@@ -15,6 +15,7 @@ pub trait Family {
     type State: Clone + Default + PartialEq + Debug;
     type Layout;
     type Target: Clone + Eq + Hash + Debug;
+    type Hover: Clone + Default + PartialEq + Debug;
 
     const SKELETON: Skeleton;
 
@@ -43,6 +44,21 @@ pub trait Family {
     ) -> (Self::State, Vec<Intent>);
 
     fn pointed(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<Self::Target>;
+
+    fn hover(state: &Self::State) -> Self::Hover {
+        let _ = state;
+        Self::Hover::default()
+    }
+
+    fn hovered(state: &Self::State, hover: Self::Hover) -> Self::State {
+        let _ = hover;
+        state.clone()
+    }
+
+    fn rest(model: &Self::Model, layout: &Self::Layout, hover: &Self::Hover, rest: &Rest<Self::Target>) -> Self::Hover {
+        let _ = (model, layout, rest);
+        hover.clone()
+    }
 
     fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {
         let _ = (model, layout);
@@ -104,6 +120,12 @@ pub struct Hit<T> {
     pub target: T,
     pub rect: Rect,
     pub local: Point,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rest<T> {
+    pub at: Point,
+    pub over: Option<Hit<T>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
