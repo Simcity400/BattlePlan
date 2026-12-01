@@ -62,7 +62,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
                     focus_ring(out, h.ids.marks.child("focus"), h.rect, cx);
                 }
                 emit(out, h.ids.marks, &h.drawn.marks, cx);
-                out.legacy_hit(CardTarget::Hero(h.key.clone()), h.rect);
+                out.area(CardTarget::Hero(h.key.clone()), h.rect);
                 let s = &h.drawn.spoken;
                 out.b.node_in(Node::new(h.ids.node, Role::ListItem, h.rect).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone()), list_key());
             });
@@ -80,7 +80,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             let node = if p.kind == RowKind::Section {
                 Node::new(p.ids.node, Role::Label, band).name(s.spoken.clone())
             } else {
-                out.legacy_hit(CardTarget::Row(p.key.clone()), band);
+                out.area(CardTarget::Row(p.key.clone()), band);
                 Node::new(p.ids.node, Role::ListItem, band).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone())
             };
             out.b.node_in(node, list_key());
