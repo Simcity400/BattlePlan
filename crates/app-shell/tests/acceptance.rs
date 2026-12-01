@@ -2072,6 +2072,7 @@ fn appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion
     use app_state::settings::{ChartMotion, Settings};
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
+        node(6, "GenericContainer", None, None),
         node(7, "Label", None, Some("Themes")),
         node(8, "TextRun", None, Some("Themes")),
         node(7, "Slider", Some("Glass"), None),
@@ -2138,10 +2139,11 @@ fn appearance_controls(tree: &[Value]) -> Vec<String> {
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
     let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
-    let page = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page opens with its themes");
+    let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
+    let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
     let mut offered = Vec::new();
     let mut grouped = std::collections::BTreeSet::new();
-    for at in (page..tree.len()).take_while(|&at| at == page || depth(at) >= depth(page)) {
+    for at in (page + 1..tree.len()).take_while(|&at| depth(at) > depth(page)) {
         match role(at) {
             r if VALUE_ROLES.contains(&r) => offered.push(name(at)),
             "SpinButton" if role(at - 1) == "Slider" => {}
@@ -2719,4 +2721,20 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let clicked = run.snapshot("clicked.json");
         assert!(clicked["app"]["location"].to_string().contains("Settings"), "{scale}%: a native click at the drawn Settings control opens Settings: {}", clicked["app"]["location"]);
     }
+}
+
+#[test]
+fn appearance_controls_include_a_checkbox_before_the_themes_heading() {
+    let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
+    let tree = vec![
+        node(5, "GenericContainer", None, None),
+        node(6, "Button", Some("Settings sidebar row"), None),
+        node(6, "GenericContainer", None, None),
+        node(7, "CheckBox", Some("Before the themes"), None),
+        node(7, "Label", None, Some("Themes")),
+        node(8, "TextRun", None, Some("Themes")),
+        node(7, "Slider", Some("Glass"), None),
+        node(5, "CheckBox", Some("Outside the page"), None),
+    ];
+    assert_eq!(appearance_controls(&tree), ["Before the themes", "Glass"], "the whole page is enumerated, and nothing outside it");
 }
