@@ -50,7 +50,7 @@ name = "formal-models"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["formal/tla/**", "tools/tla.py", "crates/timeline/src/**"]
+inputs = ["formal/tla/**", "tools/tla.py", "crates/timeline/src/**", "crates/bake/src/**", "crates/dataset/src/store.rs"]
 ci-only = true
 command = ["{python}", "tools/tla.py"]
 
